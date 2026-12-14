@@ -1,0 +1,1476 @@
+# Tidepool - product requirements document
+
+**Status:** Draft v0.1
+**Owner:** TBD
+**Last updated:** 2026-12-14
+
+---
+
+## 1. Summary
+
+Tidepool manages ephemeral development servers. Developers create a server when they need one, connect to it over SSH, mosh or a browser terminal, and Tidepool stops or terminates it automatically after a period of inactivity or when it reaches its maximum lifetime. Each user's home directory and each server's data volume persist across those terminations, so a fresh server picks up where the last one left off. A developer can pause auto-termination on a single server when they need it to stay up.
+
+Tidepool runs as a single container on its own server (the control server). It keeps everything it manages in one SQLite database, serves a web UI that shows what is happening across the fleet as it happens, and records sessions for playback in the style of Gravitational Teleport. Servers are created through pluggable providers: scripts or OpenTofu/Terraform modules, with examples for DigitalOcean, AWS EC2, Incus/LXD, OrbStack and Docker.
+
+## 2. Design philosophy
+
+Where a trade-off exists between **end-user friendliness** and **strict correctness**, this document prefers end-user friendliness, with the correctness cost called out inline using a **⚖ Trade-off** callout. This is the same principle the Logpond PRD follows.
+
+The callouts make these choices visible so future maintainers and operators can revisit them without re-discovering the rationale. Every trade-off callout in the body has a corresponding entry in §16; the index is the canonical list.
+
+A second principle runs through the design: **admins set policy on templates, developers act within it.** Nearly every behavior in this document (idle action, recording, previews, pausing, storage mode, networking) is a template field with a global default. Developers never need to understand the policy to use a server; admins never need to edit code to change it.
+
+## 3. Goals and non-goals
+
+### 3.1 Goals
+
+- Create development servers on demand from the web UI, the CLI, the API, or by connecting to a server that does not exist yet.
+- Stop or terminate servers automatically after a period of inactivity, and when they reach a maximum lifetime, with notices before either happens.
+- Let users pause auto-termination per server, within limits the template sets.
+- Persist each user's home directory across servers, and each named server's data volume across terminate and recreate.
+- Support SSH and mosh through a gateway on the control server, direct SSH and mosh to the server where a template allows it, and a browser terminal in the web UI.
+- Record sessions for playback, live viewing and search, with a recording policy per template.
+- Let owners share servers, let permitted users join live sessions, and expose HTTP and TCP ports through preview URLs.
+- Pull secrets onto servers on demand from an external secret store, without Tidepool ever holding the secret values.
+- Provide a web UI, mobile-friendly throughout, that shows activity, server state and timers as they change.
+- Run as one Docker container on its own server, with all control state in one SQLite database.
+
+### 3.2 Non-goals (v1)
+
+- A multi-node or highly available control plane. An active/standby control server is a future enhancement (§18).
+- Kubernetes as a provider or as a deployment target for Tidepool.
+- Graphical desktop access (VNC, RDP).
+- Port-forward UIs beyond the preview URLs of §7.18 and SSH's own forwarding.
+- Billing. Cost estimates feed budgets (§7.21); Tidepool does not invoice anyone.
+- Go-native cloud drivers. Every provider is a script or an OpenTofu/Terraform module in v1 (§7.3).
+- First-class IDE integration. IDEs connect over SSH like any other client (§7.11.5).
+
+## 4. Target user and use case
+
+The intended users are a small engineering team (up to about 25 people) and the one operator or admin who runs Tidepool for them. Developers want a clean, capable machine for a branch, a review, an experiment or a long-running build, without keeping a fleet of personal VMs alive and paying for them overnight. They want their shell setup and dotfiles to be there every time, their work to survive the machine going away, and to connect with the tools they already use: `ssh`, `mosh`, VS Code Remote-SSH, or a browser when nothing else is at hand, including from a phone.
+
+The admin wants spending to stay bounded without chasing people, wants to know who did what on which machine, and wants to change images, sizes and policies in one place.
+
+## 5. Assumptions and constraints
+
+- One control server per installation, run by one operator. Concurrent admin actions are not a design concern.
+- Scale target for v1: up to about 25 users, about 50 servers and about 50 concurrent sessions on one control server.
+- The operator has credentials for at least one provider, and the control server can reach that provider's API.
+- Servers can reach the control server over the network (for the agent's outbound tunnel, §7.6), or the control server can reach them over a private network (VPC or WireGuard), as the template's reachability mode says (§7.10).
+- If a VM goes away while Tidepool is down, Tidepool learns about it at the next reconciliation (§7.1.4). VMs keep running while the control server is down (§8.4).
+- TLS for preview URLs is the operator's: a wildcard certificate, or TLS ending at a reverse proxy in front of Tidepool (§7.18).
+- Secret values live in the operator's or users' secret stores, which must accept OIDC-federated identity for the default path (§7.19).
+
+## 6. Terminology
+
+- **Control server.** The host that runs the Tidepool container: the web UI and API, the SSH gateway, the mosh manager, the lifecycle manager and the SQLite database.
+- **Gateway.** Tidepool's SSH server on the control server. It authenticates users, routes their connections to servers and records sessions.
+- **Server (VM).** A development machine Tidepool manages: a cloud VM, an Incus instance or an OrbStack machine. "Server" in the UI and docs; "VM" in the API and data model.
+- **Provider.** A configured way to create and destroy servers: a script or an OpenTofu/Terraform module plus its credentials (§7.3).
+- **Template.** An admin-defined, versioned recipe for a server: provider, image, size, regions and every policy (§7.2).
+- **Global defaults.** The configuration block every template inherits and overrides (§7.28).
+- **Agent.** The `tidepool agent` process on each server. It joins the control server, keeps the tunnel open, reports activity, mounts storage, fetches secrets and records direct sessions (§7.6).
+- **Join token.** A one-time credential in a new server's user-data that the agent exchanges for its identity (§7.4).
+- **Home volume.** A user's persistent home directory. How it follows the user depends on the template's home storage mode (§7.9).
+- **Seed mode.** How a new home gets its contents: `files` (template home files, user home files, an uploaded archive) or `volume` (a seed snapshot) (§7.9.2.1).
+- **Home files.** Files with a path, mode and content (text with variables, or a secret ref) that seed new homes, edited in the UI by admins per template and by users for themselves (§7.9.2.1).
+- **Group.** A set of users, local or linked to an auth proxy group, that permission sets, quotas and server shares can target (§7.26.5).
+- **Data volume.** A persistent volume that belongs to a named server and mounts at `/workspace` by default (§7.9.4).
+- **Session.** One interactive connection to a server: SSH, mosh or web terminal, through the gateway or direct.
+- **Recording.** The captured terminal stream of a session (or job) in asciicast v2 format, plus its metadata (§7.15).
+- **Idle.** No activity signal (§7.7) seen within the template's idle timeout.
+- **Lifetime.** The time since a server reached `running`. The maximum lifetime is a template field.
+- **Pause.** A hold on a server's idle and lifetime timers, with an expiry (§7.8).
+- **Warm pool.** Pre-provisioned, unclaimed servers for a template, ready to be claimed by a user (§7.5).
+- **Preview.** A URL on the control server that forwards to a port on a server (§7.18).
+- **Job.** A non-interactive run: create a server, run a command, collect output and artifacts, terminate (§7.31).
+- **Permission set.** An admin-defined set of permissions that can be granted to users or on a server (§7.26.4).
+- **Secret store / secret ref.** An external secret backend and a mapping from one of its paths to an env var or file on the server (§7.19).
+
+## 7. Functional requirements
+
+### 7.1 Server lifecycle
+
+#### 7.1.1 States
+
+| State          | Meaning                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| `pending`      | Accepted and queued; nothing created at the provider yet.                                 |
+| `provisioning` | The provider is creating the instance.                                                    |
+| `bootstrapping`| The instance exists; the agent is joining, mounting storage and running setup (§7.4).     |
+| `running`      | Ready for sessions. Idle and lifetime timers run.                                         |
+| `stopping`     | Being powered off (idle or lifetime action `stop`, or a user/admin stop).                 |
+| `stopped`      | Powered off; disk kept. Can be started again.                                             |
+| `terminating`  | Volumes detaching and the instance being destroyed.                                       |
+| `terminated`   | Destroyed and verified gone at the provider. The row is kept for history.                 |
+| `failed`       | A step failed after its retries (§7.34). The error is shown in the UI and a notice sent.  |
+
+```
+             create
+               │
+               ▼
+           pending ──► provisioning ──► bootstrapping ──► running
+               │             │                │            │  ▲
+               │             ▼                ▼            │  │ start
+               └────────► failed ◄────────────┘            ▼  │
+                             │                         stopping
+                             │                            │
+                             ▼                            ▼
+                        terminating ◄─────────────── stopped
+                             │        (lifetime, idle in stop state,
+                             ▼         user/admin terminate)
+                         terminated
+```
+
+A `running` server can go straight to `terminating` when its template's idle or lifetime action is `terminate`, or when a user or admin terminates it. A `failed` server goes to `terminating` through a cleanup job (§7.34.2).
+
+#### 7.1.2 Creating a server
+
+A server is created through any of these channels. All of them take the same options and end in the same flow (§7.4).
+
+- **Web UI.** A "New server" button opens a form with name, template, region, data volume size, repo URL and branch, and an optional pause. Submitting opens the server's detail page with the live progress log and a Connect menu (web terminal, SSH and mosh commands, ssh_config for IDEs).
+- **CLI.** `tidepool create [name] [--template t] [--region r] [--size 50G] [--repo url] [--branch b] [--preset p] [--connect]`. It streams the progress log; `--connect` opens a shell when the server is ready.
+- **SSH.** Connecting to a name that does not exist (`ssh brave-otter@gateway`), or choosing "Create" in the interactive menu (§7.11.2). What happens is the connect behavior of §7.1.3.
+- **API.** `POST /api/vms` (§13.2) returns the server and a job id.
+- **Jobs.** `tidepool run` creates a job server (§7.31).
+
+**Nothing is required.** With no options, the name is generated (an adjective and an animal, such as `brave-otter`), and the user's default template and region apply (§7.1.5). A user may only use templates their permission sets allow (§7.26.4).
+
+**Naming.** Names are unique per user and route SSH and previews, so they must be valid in a DNS label: lowercase letters, digits and hyphens, starting with a letter or digit, at most 32 characters. A user can have as many servers as their quota allows (§7.21). Servers cannot be renamed or transferred to another owner in v1.
+
+**No duplicate.** There is no "duplicate server" action. To start from an existing server's data, users clone its data volume (§7.29).
+
+#### 7.1.3 Connecting to a missing or stopped server
+
+When a user connects (SSH, mosh or web terminal) to a server that does not exist or is stopped, Tidepool does one of three things:
+
+- **create** - create (or start) it, stream the progress log in the session, then open the shell;
+- **prompt** - ask the user to confirm and, when creating, to pick a template and region;
+- **refuse** - print the CLI or UI command that would create or start it.
+
+Admins set this as a global default (`connect.on_missing`, `connect.on_stopped`) with a per-template override for stopped servers. For a missing server there is no template yet, so the global default (or the user's default template's override) applies.
+
+#### 7.1.4 Reconciliation
+
+Every provider resource Tidepool creates carries labels (or tags, where the provider uses that term) with the installation id, the server id and the template id and version. At startup and periodically after, Tidepool lists each provider's resources by installation label and compares them with the database:
+
+- a labeled resource with no row is an **orphan resource**;
+- a row whose resource is gone is an **orphan row**.
+
+Both are listed on the admin "Needs attention" page (§14.6), where an admin adopts or destroys each one (§7.34.3). Tidepool never destroys an orphan on its own.
+
+#### 7.1.5 User defaults and presets
+
+Each user can set a default template and a default region (used when the template allows it), and can save **presets**: named sets of create options (template, region, data size, repo and branch). `tidepool create --preset api-work` and the "New server" form's preset picker apply one.
+
+### 7.2 Templates
+
+Admins define templates; developers pick one. A template holds:
+
+| Group        | Fields                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------------------ |
+| Identity     | name, description, version (§7.28), cost estimate from the provider (§7.21)                            |
+| Infra        | provider, image, size, architecture (`amd64` or `arm64`), allowed regions (the first is the default)  |
+| Bootstrap    | agent install mode (§7.4.3), setup script, home seed mode and home files or seed snapshot (§7.9.2.1), whether users may seed from their own snapshots, devcontainer support (§7.20.3) |
+| Lifecycle    | idle timeout, max lifetime, idle action and lifetime action (`stop` or `terminate`), activity signals (§7.7), warning times |
+| Pause        | pausing allowed, longest pause, whether a pause holds the lifetime timer (§7.8)                        |
+| Storage      | home storage mode and its settings (§7.9), second-server home behavior (§7.9.3), data volume default size and mount path, data volume expiry (§7.29), snapshot schedule (§7.29), persistence excludes |
+| Networking   | network mode (`private` or `public`), direct SSH/mosh allowed, reachability (`tunnel` or `private_network`) (§7.10) |
+| Sessions     | recording policy (`off`, `output`, `output_input`) (§7.15), max session duration, idle-session disconnect (§7.11.6) |
+| Previews     | preview access policy (owner's choice, or forced `private` or `public`), rate limit (§7.18)            |
+| Agent        | offline grace and offline action (§7.6.6), provider retry limit (§7.34.1)                              |
+| Pool         | warm pool mode (`off`, `fixed`, `schedule`), size or schedule, max age (§7.5)                          |
+| Secrets      | template secret refs (§7.19)                                                                           |
+| Jobs         | max job runtime, whether jobs use the pool, whether jobs attach volumes (§7.31)                         |
+| Connect      | override for connecting to a stopped server (§7.1.3)                                                   |
+
+Any field left unset inherits from the global defaults block (§7.28). Templates are edited in the template editor (§14.5), which validates the template against its provider (for example, refusing block home storage on a provider that has no volumes) and offers a **test provision** button that creates, bootstraps and terminates a throwaway server and shows its progress log.
+
+### 7.3 Providers
+
+A provider is a configured way to create and destroy servers. v1 has two provider types and no Go-native cloud drivers.
+
+> **⚖ Trade-off.** Scripts and modules are slower to start and harder to type-check than native drivers, and error messages depend on the script author. We accept this so that any cloud, hypervisor or in-house tool works on day one, and so that the four shipped clouds are examples an operator can read and change rather than code compiled into the binary.
+
+#### 7.3.1 Script providers
+
+An executable invoked as a subprocess, in the shape of Logpond's archive script contract (Logpond §7.9.3). Each call is one mode:
+
+| Mode       | Purpose                                                             |
+| ---------- | ------------------------------------------------------------------- |
+| `create`   | Create an instance from the request; return its id and addresses.  |
+| `start`    | Power on a stopped instance.                                        |
+| `stop`     | Power off an instance, keeping its disk.                            |
+| `destroy`  | Destroy an instance.                                                |
+| `status`   | Report an instance's state.                                         |
+| `list`     | List instances with the installation label (for reconciliation).    |
+| `volume-create`, `volume-attach`, `volume-detach`, `volume-delete`, `volume-resize` | Manage volumes. |
+| `snapshot-create`, `snapshot-delete`, `volume-from-snapshot` | Manage snapshots.     |
+| `regions`, `sizes` | Report what the template editor may offer.                  |
+
+The request is JSON on stdin: the mode, the template's infra fields, the region, labels, the user-data (§7.4.2), volume specs, and the **state blob** from the previous call for this resource. The response is JSON on stdout: the result, an optional new state blob, and an optional `cost_estimate` (§7.21). Diagnostics go to stderr and are shown in the progress log. Exit 0 is success, exit 64 (`EX_USAGE`) means the script does not support the mode (shown in the template editor and used by template validation), and any other exit is a failure that is retried as §7.34.1 describes.
+
+The state blob is opaque to Tidepool. It is stored in the database (§7.33) and handed back on every later call, so scripts keep no state of their own.
+
+#### 7.3.2 OpenTofu/Terraform module providers
+
+A module directory (or registry address) the service runs with `tofu` (or `terraform`, as configured). Each server gets its own state. The module contract:
+
+- **Inputs:** `tidepool_vm` (id, name, owner, region, labels), `tidepool_template` (infra fields), `tidepool_user_data`, `tidepool_volumes` (home and data volume specs), `tidepool_power` (`on` or `off`).
+- **Outputs:** `instance_id`, `addresses` (public and private), `volume_ids`, and optionally `cost_estimate`.
+
+Create is `apply` with `tidepool_power = "on"`; stop and start are `apply` with the power input changed; terminate is `destroy` of the instance resources while volume resources are kept (modules put volumes in a separate state or mark them per the shipped examples); volume and snapshot operations are applies of the module's volume submodule. `plan` output is shown in the progress log. State is kept in Tidepool's own database through the OpenTofu `http` backend (§7.33.1).
+
+#### 7.3.3 Shipped examples
+
+The repository ships each of these as both a script and a module, where the platform makes a module sensible:
+
+| Platform        | Instances                  | Volumes                        | Notes |
+| --------------- | -------------------------- | ------------------------------ | ----- |
+| DigitalOcean    | Droplets                   | Block storage volumes          | |
+| AWS EC2         | EC2 instances              | EBS volumes                    | IAM instance profiles also give the agent native access to AWS Secrets Manager (§7.19). |
+| Incus/LXD       | VMs or system containers   | Custom storage volumes         | Block home mode uses custom storage volumes. |
+| OrbStack        | Linux machines             | None (see §7.9.6)              | For running all of Tidepool on a Mac for development and testing, and as a remote Mac host driven over SSH. |
+| Docker          | Containers                 | Named volumes or bind mounts   | Script only. See §7.3.5. |
+
+#### 7.3.4 Provider health
+
+A provider whose calls fail for reasons that are not the request's fault (API errors, timeouts, authentication failures) is marked **degraded** in the UI (§7.34.4).
+
+#### 7.3.5 Docker
+
+The Docker example is a script provider (no module) that runs each server as a container.
+
+- **Hosts.** A Docker provider has one or more Docker hosts: the control server's own Docker (through its socket mounted into the Tidepool container), remote hosts over `ssh://` (Docker's SSH transport) or `tcp://` with client TLS certificates, and OrbStack's Docker engine on a Mac. **Each host is a region**: a template's allowed regions are host names, and named volumes live on their host.
+- **Sizes.** A template's sizes are named CPU and memory limit sets (for example `2cpu-4g`), applied as container limits.
+- **Agent as PID 1.** Containers have no init system or cloud-init, so the container's entrypoint is `tidepool agent` (under `tini`). The agent runs sshd itself and does the bootstrap steps of §7.4.1 from the user-data the script passes in as a file, in place of cloud-init.
+- **Agent install.** The template chooses, as with other providers (§7.4.3): an image built `FROM` the shipped Tidepool base image (agent and sshd included), or any image with the agent binary bind-mounted in by the script and sshd installed by the agent if missing.
+- **Storage.** The template chooses named volumes or bind mounts (directories on the host) for homes and data volumes. Either counts as `block` home mode, tied to its host the way a block volume is tied to a region. The shipped script implements the snapshot modes by archiving a volume on its host.
+- **Stop and start.** Stop is `docker stop`, which keeps the container and its filesystem; start resumes it. Terminate removes the container and keeps the volumes.
+- **Isolation.** The template chooses the runtime: `runc` unprivileged (the default), gVisor (`runsc`), Sysbox, or privileged. Devcontainers (§7.20.3) need Sysbox or privileged. The template editor warns that a privileged container is root on its host.
+- **Reachability.** The template chooses the agent's tunnel (§7.6.2), or, for containers on the control server's own host, a Docker network shared with the Tidepool container. No ports are published in either case.
+
+> **⚖ Trade-off.** Giving Tidepool the control server's Docker socket gives it root on that host, and so gives root on the control server to anything that compromises Tidepool. We allow it, with a warning in the docs and the provider settings, because running servers next to Tidepool is the simplest setup for a small team and for local development. Remote Docker hosts avoid it.
+
+### 7.4 Spawn flow and bootstrap
+
+#### 7.4.1 The flow
+
+1. **Trigger.** A create comes from one of the channels in §7.1.2. Quotas are checked (§7.21); a `block` quota action refuses here.
+2. **Warm pool.** If the template has a warm pool with an unclaimed server in the chosen region, that server is claimed and the flow continues at step 6 (§7.5).
+3. **Provision.** A job calls the provider's `create` with labels and user-data. The server is `provisioning`.
+4. **Bootstrap.** The instance boots. User-data carries a one-time join token, the control server's URL and CA certificate, and (for the cloud-init install mode) the agent install step.
+5. **Agent joins.** The agent exchanges the join token for its identity (§7.4.4) and, in `tunnel` reachability mode, opens its tunnel (§7.6.2). The server is `bootstrapping`.
+6. **Attach and set up.** The control server attaches the home and data volumes through the provider. The agent then mounts them, creates the user account with the user's UID/GID (§7.9.2), runs the template's setup script, fetches secrets (§7.19), runs the user's dotfiles or setup hook when the home is new (§7.20), clones the repo if one was given, and builds the devcontainer if the template supports it and the repo has one (§7.20.3).
+7. **Running.** The idle and lifetime timers start.
+
+Each step reports to the **progress log**, which streams to the server's detail page, the CLI, and any SSH session waiting on the server. If any step runs out of time or fails after retries (§7.34.1), the server becomes `failed` and a cleanup job destroys the instance and detaches its volumes (§7.34.2).
+
+#### 7.4.2 User-data
+
+Tidepool generates cloud-init user-data for every server. Providers pass it to the instance unchanged (cloud-init for clouds and Incus; the OrbStack example runs the same steps through `orb` after the machine starts).
+
+#### 7.4.3 Agent install mode
+
+Set per template:
+
+- **Prebaked image.** The image already has the agent installed. Fastest start.
+- **Cloud-init install.** A stock image; user-data downloads the agent from the control server (`GET /agent/download?arch=...`, §13.12) and starts it.
+
+#### 7.4.4 Join token and agent identity
+
+The join token is valid once, for 15 minutes. The agent exchanges it for an mTLS client certificate issued by Tidepool's internal CA, valid for 24 hours and renewed by the agent at half its lifetime. The certificate names the server id. Terminating a server revokes its certificate. A join token that expires before use leaves the server in `bootstrapping` until the step times out, and the server becomes `failed`.
+
+#### 7.4.5 Stop, start and terminate
+
+- **Stop** powers the instance off through the provider and keeps its disk and volumes attached.
+- **Start** powers it on. The agent rejoins with its certificate (or a fresh join token, if the certificate expired while stopped), remounts, and re-runs the setup steps that must run on every boot (secret fetch, mounts). The home and data volumes are as they were.
+- **Terminate** stops sessions, has the agent flush recordings and unmount (when it is reachable), detaches the volumes, destroys the instance, and calls `status` (or `list`) until the provider confirms it is gone.
+
+### 7.5 Warm pools
+
+A template can keep a warm pool: servers that are booted, have a joined agent and have run the template's setup script, but have no user, no volumes and no secrets.
+
+- **Claim.** A create for that template and region claims a pool server instead of provisioning one, then attaches volumes, creates the user, fetches secrets, and runs dotfiles and the repo clone (§7.4.1 step 6).
+- **Sizing.** Each template chooses `fixed` (keep N ready; refill after each claim) or `schedule` (sizes by weekday and time of day, for example 3 on weekdays from 08:00 to 18:00 and 0 otherwise). A schedule can name a time zone; otherwise it uses the installation's (`server.time_zone`, default UTC).
+- **Recycling.** A pool server older than the template's max age (default 24 hours) is terminated and replaced. Pool servers are also replaced when the template's version changes (§7.28).
+- **Cost.** Unclaimed pool servers are tracked against an org/admin pool budget, not against any user. A claimed server counts against the user from the moment it is claimed (§7.21).
+- **Jobs.** Each template decides whether jobs can claim from its pool (§7.31).
+
+### 7.6 Agent
+
+The agent is the same Go binary as the server, run as `tidepool agent`. It is built for Linux `amd64` and `arm64`.
+
+#### 7.6.1 Responsibilities
+
+- Join the control server and hold its identity (§7.4.4).
+- Keep the tunnel open in `tunnel` reachability mode (§7.6.2).
+- Report activity for the idle timer (§7.7).
+- Mount and unmount the home and data volumes, and run network filesystem mount scripts (§7.9).
+- Create user accounts with the UIDs and GIDs the control server assigns.
+- Fetch secrets from secret stores (§7.19).
+- Run the setup script, dotfiles, repo clone and devcontainer build, reporting each to the progress log.
+- Record direct sessions and upload the recordings (§7.12).
+- Show termination notices in open sessions (§7.22).
+- Run jobs and collect their artifacts (§7.31).
+- Push home directories in sync storage mode (§7.9.5).
+
+#### 7.6.2 Tunnel
+
+In `tunnel` mode the agent opens an outbound connection to the control server over TLS with its client certificate, and keeps it open, reconnecting with backoff. The gateway reaches the server's sshd and preview ports through this tunnel. Because the connection is outbound, a server needs no open ingress port. In `private_network` mode there is no tunnel and the gateway connects to the server's private address (§7.10).
+
+#### 7.6.3 Activity reports
+
+The agent reports the activity signals its template enables (§7.7) on a heartbeat over the tunnel or the API (§13.12).
+
+#### 7.6.4 Upgrades
+
+The control server serves the agent binary matching its own version. When an agent sees that the server's version differs from its own, it downloads the new binary, checks its signature against the control server's CA, replaces itself and restarts. Open sessions are not interrupted: sshd owns them, and the agent restarts beside them.
+
+#### 7.6.5 Tampering
+
+A user with root on a server can stop or change the agent. Gateway sessions are recorded on the control server and are not affected. Direct sessions are recorded by the agent and so are best effort: when a server's agent stops sending heartbeats while it is `running`, the server is flagged "agent missing" in the UI and an audit event is written.
+
+> **⚖ Trade-off.** Recording of direct sessions can be defeated by a user with root on the server. We accept best-effort recording with a visible flag rather than taking root away from developers or forbidding direct access everywhere. Templates that need recording on every session turn direct SSH/mosh off (§7.10).
+
+#### 7.6.6 Offline behavior
+
+When the agent loses contact with the control server, the server keeps working: direct sessions continue, and the agent buffers activity reports and recordings to upload when it reconnects. The control server does not apply idle actions to a server it cannot reach until the template's offline grace has passed. Each template sets the offline grace (default 6 hours) and the offline action (default: the agent stops the server itself, by powering it off from inside, after the grace). A template can set the offline action to `none`.
+
+### 7.7 Inactivity, lifetime and termination
+
+#### 7.7.1 Activity signals
+
+Each template chooses which of these signals keep a server active:
+
+| Signal         | Counts as active when                                                                                    |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| Open sessions  | Any SSH, mosh, web terminal or job session is connected, even with no input.                             |
+| Recent input   | A session has had input or output within the idle timeout.                                               |
+| Agent load     | The server's 5-minute CPU average is above 10%, or a process on the template's process list is running. |
+| Preview traffic| A request or connection went through one of the server's previews (§7.18).                              |
+
+The defaults enable all four. The idle timer resets on any enabled signal.
+
+#### 7.7.2 Timers and actions
+
+- **Idle timeout:** default 1 hour. When it passes with no activity, the template's **idle action** runs: `stop` or `terminate`.
+- **Max lifetime:** default 24 hours from reaching `running`. When it passes, the template's **lifetime action** runs: `stop` or `terminate`.
+- **Warnings:** default 15 minutes and 1 minute before either action (§7.22).
+- **Extend:** users with the permission can extend the lifetime of their server within the template's max lifetime rules, or pause it (§7.8).
+
+A stopped server's own timers stop. When a template's idle action is `stop`, its lifetime action still terminates a stopped server whose lifetime passes, if the lifetime action is `terminate`.
+
+### 7.8 Pausing auto-termination
+
+A user with the permission on a server can pause it. A pause:
+
+- holds both the idle and the max-lifetime timers until it expires or is removed;
+- has an expiry, chosen by the user up to the template's longest pause;
+- is shown on the server's card and detail page with its expiry and who set it;
+- is recorded in the audit log and sent as an event (§7.32).
+
+Templates can force pause settings (a fixed longest pause, or not holding the lifetime timer) or turn pausing off. When a pause expires, the timers resume where they were, and a server already past its idle timeout gets the normal warnings before its action runs.
+
+### 7.9 Persistent storage
+
+#### 7.9.1 Overview
+
+Every user has a **home** that follows them to their servers, and every named server can keep a **data volume** across terminate and recreate. The template's home storage mode decides how the home follows the user, because block volumes cannot move between providers or regions.
+
+#### 7.9.2 Users on servers
+
+The control server assigns each user a stable UID and GID when they are invited, starting at 10000 (`users.uid_base`, configurable) and never reused. The agent creates the user's account with those ids on every server, so files on a home or data volume keep their owner everywhere.
+
+Homes are a fixed size set by the admin (default 20G). Encryption at rest is whatever the provider offers.
+
+#### 7.9.2.1 Seeding a new home
+
+When a user's home is created for the first time, the template's **seed mode** decides where its contents come from. A template uses one of two modes:
+
+- **`files`** - the home is built from files, in this order, with a later source winning when two set the same path:
+  1. the template's **home files**, edited by admins in the template editor (this replaces a separate `/etc/skel`-style skel);
+  2. the user's own **home files**, edited in their Account page;
+  3. the user's **uploaded archive**, a tar or zip unpacked into the home.
+- **`volume`** - the home starts as a copy of a seed snapshot: the template's admin snapshot, or, when the template allows it, one of the user's own saved home snapshots. Seed volumes work in `block` home mode only (§7.9.3), because snapshots are tied to a provider and region; template validation refuses `volume` with other modes.
+
+After either mode, every new home also gets:
+
+- the user's dotfiles or setup hook (§7.20.1);
+- `~/.ssh/authorized_keys` with the user's keys, when the template allows direct SSH;
+- the user's chosen login shell (for example bash, zsh or fish), installed if missing and set.
+
+**Home files.** Each file has a path relative to the home, a mode, and its content, which is either text typed in the UI or a secret ref (§7.19) whose value the agent fetches at write time, so Tidepool never stores it. Text content can use these variables, and a missing value renders as empty: `{{user.username}}`, `{{user.name}}` (the display name, or the username when none is set), `{{user.email}}`, `{{server.name}}`, `{{server.region}}`, `{{template.name}}` and `{{tidepool.url}}`.
+
+**When they apply.** Home files and archives are applied when a home is new, never again on their own. Users re-apply them on demand from the server's page or with `tidepool home apply`, which shows which files would be overwritten and asks before overwriting.
+
+**Storage and limits.** Home files and uploaded archives are stored in the database, so seeding needs nothing outside it. An uploaded archive is limited to 50MB, and each user's archives to 200MB in total.
+
+#### 7.9.3 Home storage modes
+
+| Mode              | How the home follows the user                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `block`           | A block volume per user per provider and region, attached to the server and mounted at the home path.     |
+| `sync`            | Restored from S3-compatible object storage at start, pushed while running and at stop (§7.9.5).           |
+| `network`         | Mounted from a network filesystem by the template's mount script (§7.9.6).                                |
+
+A block volume can be attached to only one server at a time. Each template decides what a user's second concurrent server gets when the home is already attached elsewhere:
+
+- `refuse` - the create fails with a message naming the server that holds the home;
+- `fresh` - an empty home for this server only, discarded at terminate;
+- `snapshot_copy` - a read-only copy from the home's latest snapshot;
+- `require_network` - the template must use `network` mode for concurrent use (template validation refuses `block` with this setting).
+
+> **⚖ Trade-off.** In `block` mode a user's home is in one provider and region, and a second server cannot share it live. We accept this because block volumes are the fastest and simplest home on every cloud. Templates that need a home everywhere at once use `sync` or `network` mode.
+
+On a shared server (§7.17), each user who connects gets their own home mounted, where the storage mode allows it.
+
+#### 7.9.4 Data volumes
+
+- A data volume belongs to the server name. Recreating a server with the same name in the same provider and region reattaches it.
+- It mounts at the template's mount path, default `/workspace`. A repo given at create is cloned into `/workspace/<repo>`.
+- It can be detached and attached to another of the owner's servers in the same provider and region.
+- The template sets a default size (default 50G). Users can choose a larger size at create and grow it later; size counts toward their storage quota (§7.21).
+- Cloning and seeding are in §7.29.
+
+#### 7.9.5 Sync mode
+
+- **Restore** at start from the user's home prefix in the configured object storage.
+- **Push** every 15 minutes while running (templates can change the interval) and at stop or terminate.
+- **Write lease.** One server holds the home's write lease; it pushes. Other concurrent servers get read-only restores and do not push. The lease passes on when the holder stops or terminates.
+- **Excludes.** The template sets default exclude patterns (for example `~/.cache` and `node_modules`), and users can add their own. Excludes apply to sync pushes and to snapshots.
+
+#### 7.9.6 Network mode
+
+The template supplies a mount script and an unmount script. The agent runs them with the user name, UID, GID, home path and server id in the environment. The repository ships NFS and JuiceFS examples. If the filesystem is unreachable at boot, the template decides whether bootstrap fails (`failed`) or the user gets a temporary local home, with warnings in every session and on the server's page.
+
+Performance is best effort. The documentation says heavy builds belong on the data volume.
+
+**OrbStack.** OrbStack has no attachable volume API, so its templates use `sync` or `network` mode, on isolated machines by default. A template can opt into non-isolated machines with host-directory homes and data, where the OrbStack script maps them to directories on the Mac. The template editor warns that a non-isolated machine can read the Mac's whole filesystem at `/mnt/mac`.
+
+### 7.10 Networking
+
+Each template sets:
+
+- **Network mode.** `private`: no ingress ports are open, though the server may still have a public IP for outbound traffic. `public`: ingress allowed per the provider's firewall settings in the template.
+- **Direct access.** Whether direct SSH and mosh to the server are allowed (§7.12, §7.13.4). Direct access needs ingress, so it implies `public` for those ports.
+- **Reachability.** How the gateway reaches the server: `tunnel` (the agent's outbound tunnel, §7.6.2) or `private_network` (a VPC or WireGuard network shared with the control server, where the gateway connects to the server's private address). For Docker servers on the control server's own host, `private_network` is a Docker network shared with the Tidepool container (§7.3.5).
+
+### 7.11 SSH gateway
+
+#### 7.11.1 Server
+
+The gateway is an SSH server built into Tidepool (`golang.org/x/crypto/ssh`), listening on a configurable port (default 22, §15.3). It has its own host key, generated at first start and kept under `/data/keys`.
+
+#### 7.11.2 Addressing
+
+| Form                               | Meaning                                                                                  |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ssh brave-otter@gateway`          | Connect to the caller's server `brave-otter`. The user is identified by their key.       |
+| `ssh jose+brave-otter@gateway`     | Connect as login user `jose` to server `brave-otter`, for shared servers (§7.17) or users with more than one Tidepool account on one key. |
+| `ssh -J gateway brave-otter`       | ProxyJump. `tidepool ssh-config` writes `Host` entries for every server the user can reach. |
+| `ssh gateway`                      | No server named: an interactive menu lists the user's servers (and shared ones) with state, and offers Connect, Start and Create. |
+
+The server name in these forms resolves first among the caller's own servers, then among servers shared with them where the name is unambiguous; `owner/name` in the menu and `owner+name` style routing break ties.
+
+#### 7.11.3 Authentication
+
+Users authenticate with SSH public keys they have uploaded (§7.26.2). The gateway then connects to the server's sshd with a certificate signed by Tidepool's internal SSH CA, valid for 1 hour, naming the user as its principal. Servers trust the CA through user-data (`TrustedUserCAKeys`), so users' own keys are written to a server only when its template allows direct SSH (§7.12).
+
+#### 7.11.4 Channels
+
+- **Shell and exec** sessions are proxied and recorded per the template's policy (§7.15).
+- **scp and sftp** are proxied. Their file names and sizes are recorded as session metadata, not their contents.
+- **Port forwarding** (`-L`, `-R`) and **agent forwarding** (`-A`) are allowed or refused per permission set (§7.26.4). Forwarded channels are recorded as metadata (direction, ports, bytes).
+
+#### 7.11.5 IDEs
+
+IDEs that connect over SSH (VS Code Remote-SSH, JetBrains Gateway) work through ProxyJump with the ssh_config `tidepool ssh-config` generates. Their connections are sessions like any other and count as activity. There is no IDE-specific support in v1.
+
+#### 7.11.6 Session limits
+
+- At most 20 concurrent sessions per user, across all servers (global default).
+- A session ends after the template's max session duration (default 24 hours), with a warning shown in the session first.
+- A template can set an idle-session disconnect: a session with no input for that long is closed. Off by default. This is separate from the server's idle timer.
+
+### 7.12 Direct SSH
+
+When a template allows direct access, users can SSH straight to the server's public address with their own keys, which the agent writes to `authorized_keys`. The agent wraps the user's login shell (through sshd's `ForceCommand` or an equivalent PAM hook) to record the session per the template's policy and report activity. Recordings upload to the control server as they are written and are buffered locally while the control server is unreachable. Recording here is best effort (§7.6.5).
+
+### 7.13 Mosh
+
+#### 7.13.1 Why mosh needs special handling
+
+Mosh uses SSH only to start: the client runs `mosh-server` on the target over SSH, `mosh-server` opens a UDP port and prints a session key, and from then on the client talks to that UDP port directly, encrypted with that key. An SSH gateway sees only the start. A plain UDP relay could forward the packets, but it cannot read them, so it cannot record the session or see its activity.
+
+#### 7.13.2 Mosh through the gateway
+
+Tidepool runs `mosh-server` on the control server. When a user runs `mosh brave-otter@gateway`, the gateway handles the `mosh-server` exec request itself: it starts a `mosh-server` process whose child is Tidepool's own SSH hop to the server, the same hop a gateway SSH session uses. The mosh client talks UDP to the control server; the hop from the control server to the server is ordinary SSH, recorded and counted like any other gateway session. Mosh's roaming and local echo still work, because they only matter between the user and the control server.
+
+#### 7.13.3 UDP ports and limits
+
+`mosh-server` processes on the control server use the configured UDP port range, default 60000-61000. Mosh sessions count toward the per-user session limit (§7.11.6). The Docker container uses host networking so this range is reachable (§15).
+
+#### 7.13.4 Direct mosh
+
+When a template allows direct access, users can run mosh straight to the server; the agent records it like a direct SSH session (§7.12).
+
+### 7.14 Web terminal
+
+The server's detail page and the Connect menu open a terminal in the browser. It is xterm.js over a WebSocket to the control server (`GET /api/vms/{id}/terminal`, §13.6), which makes the same SSH hop to the server as a gateway session. Web terminal sessions are recorded, count as activity, and count toward session limits like any other session. The terminal works on phones and tablets, with an on-screen key bar for keys mobile keyboards lack (Esc, Ctrl, Tab, arrows).
+
+> **⚖ Trade-off.** xterm.js is larger than the rest of the UI's JavaScript put together. It is loaded only on pages that show a terminal or a live session, outside the main asset budget (§11), so the rest of the UI stays small.
+
+### 7.15 Session recording and playback
+
+#### 7.15.1 Policy
+
+Each template sets the recording policy:
+
+- `off` - no terminal capture; session metadata (who, when, where, how long) is still recorded;
+- `output` - terminal output with timing;
+- `output_input` - terminal output and keystrokes with timing.
+
+> **⚖ Trade-off.** `output_input` captures everything a user types, including secrets typed at prompts that do not echo. We make it a per-template choice rather than a global one so that admins can capture input only where an audit need outweighs that risk, and the template editor says so next to the setting.
+
+#### 7.15.2 Format and capture
+
+Recordings use the asciicast v2 format: a header with terminal size and metadata, then timed output events (`o`), input events (`i`, when captured) and resize events (`r`). Tidepool also writes its own events into the stream as markers: joins and leaves (§7.17), termination warnings, and the session's end reason.
+
+Gateway, mosh and web terminal sessions are captured on the control server. Direct sessions are captured by the agent (§7.12). Non-PTY exec sessions record the command line, exit status and byte counts, and their output when the policy is `output` or higher. File transfers and port forwards are metadata only (§7.11.4).
+
+#### 7.15.3 Live view and playback
+
+- **Live view.** Users permitted to view a session can watch it as it happens from the server's page (§7.17.2).
+- **Playback.** The session player (§14.4) uses asciinema-player, with a timeline that marks Tidepool's events, speed control, and jumping to search hits (§7.30).
+
+### 7.16 Recording retention and archive
+
+Recordings are written under `/data/recordings` as sessions run, and follow the Logpond archive model (Logpond §7.9, §7.10):
+
+- **Archive** to the configured backend, S3-compatible storage or a script, after 7 days (default).
+- **Delete the local copy** after 30 days (default), once archived.
+- **Delete from the archive** after 1 year (default).
+- **Rehydrate** an archived recording for playback; rehydrated copies are deleted again after the local retention.
+- **Legal hold** exempts a recording from every deletion (§7.30.4).
+
+> **⚖ Trade-off.** Recordings are the one kind of state that does not live in the database (§7.33), so recordings that have not been archived yet exist only on the control server's disk. We accept this because recordings are by far the largest thing Tidepool keeps and grow with every byte of terminal output: in SQLite they would grow the database by orders of magnitude, send every byte through continuous replication (§7.33.2) and into every snapshot, and make archiving a delete-and-vacuum of a large database. As files they are plain asciicast that plays without Tidepool. The archive delay is configurable for operators who want recordings off the host sooner.
+
+**Disk full.** Tidepool keeps a free-space reserve on the control server's disk (`recordings.disk_reserve`, default 5GB). Below it, new sessions are refused with a message saying why, and admins are alerted (§7.22). Sessions already running keep recording until 1GB is free, and then end with a message in the session. Tidepool never deletes recordings ahead of their retention to make room.
+
+### 7.17 Shared servers and live session join
+
+#### 7.17.1 Sharing
+
+A server's owner can share it with other users, or with groups (§7.26.5), by granting a permission set (§7.26.4). Group grants follow membership: a user added to the group gets access at once, and a user removed loses it. Admins define the permission sets that can be granted, for example "viewer" (watch sessions), "user" (connect) and "co-owner" (connect, pause, stop, share, manage previews). Each user who connects to a shared server gets their own account and home on it (§7.9.3).
+
+#### 7.17.2 Joining live sessions
+
+A user with the permission can ask to join another user's live session, as view-only or read-write, from the server's page, the CLI (`tidepool sessions join`), or the gateway (`ssh join+<session-id>@gateway`). Every join needs the session owner's approval: the owner gets a prompt in their terminal (and on the server's page) naming who wants to join and how, and accepts or declines. The owner sees a banner when someone joins or leaves, and joins and leaves are written into the recording (§7.15.2) and the audit log.
+
+**Admin watching.** Admins can watch any live session view-only without asking and without a banner. Each silent watch is written to the audit log with the admin, the session and the times. Read-write joins by admins go through the owner's approval like anyone else's.
+
+> **⚖ Trade-off.** Silent admin watching means a developer cannot always know who is watching. We allow it because a banner would defeat its use in investigating an incident, and make it accountable instead: every silent watch is in the audit log.
+
+### 7.18 HTTP port previews
+
+#### 7.18.1 URLs
+
+A preview forwards a URL on the control server to a port on a server. The default URL is `<port>-<vm>-<user>.<domain>`, for example `3000-brave-otter-jose.preview.example.com`. The owner can choose a custom subdomain, which replaces the `<port>-<vm>-<user>` part and must be unique in the installation. TLS is the operator's: a wildcard certificate for the preview domain, or TLS ending at a reverse proxy in front of Tidepool (§15.5).
+
+#### 7.18.2 Access
+
+For each preview the owner chooses **private** (signed-in users with access to the server) or **public** (anyone with the link). A template can force one of the two, in which case the choice is not offered.
+
+#### 7.18.3 Behavior
+
+- WebSocket upgrades pass through, for dev servers with hot reload.
+- Each preview has a rate limit, default 100 requests per second with a burst of 200. Private previews are exempt unless their template sets a limit.
+- Preview traffic counts as activity when the template enables that signal (§7.7.1).
+- Raw TCP ports (for example a database) are forwarded through the CLI only: `tidepool forward brave-otter 5432` listens locally and tunnels to the port through the gateway.
+
+### 7.19 Secrets
+
+#### 7.19.1 Principle
+
+Tidepool never holds secret values. It keeps only where secrets are and how they map onto a server; the agent fetches the values straight from the secret store during bootstrap and on each start.
+
+#### 7.19.2 Model
+
+The model follows External Secrets Operator's, without depending on it:
+
+- A **secret store** is a backend's configuration: type (Vault, AWS Secrets Manager, GCP Secret Manager or Azure Key Vault), address, and the role or audience Tidepool's identity tokens are accepted under. Admins define stores.
+- A **secret ref** maps a path in a store to an environment variable or a file (path, mode) on the server. Templates have refs, and users have their own refs, which apply to every server they own.
+
+Tidepool's clients for the four backends are its own small implementations; it does not import ESO's provider packages, which depend on Kubernetes.
+
+#### 7.19.3 Identity
+
+Tidepool is an OIDC issuer. For each server it signs a short-lived identity token with the claims `user`, `template` and `vm`, published under its issuer URL with a JWKS endpoint (§13.12). The agent presents this token to the secret store: Vault's JWT auth, AWS `AssumeRoleWithWebIdentity`, and GCP and Azure workload identity federation. The store's own policy uses the claims to scope access, for example limiting each user to their own paths.
+
+#### 7.19.4 Stored-credential fallback
+
+For a backend that cannot accept a federated token, an admin can opt in to a stored credential for that store. This breaks the principle of §7.19.1 for that store, and the admin UI marks such stores.
+
+> **⚖ Trade-off.** A stored credential makes Tidepool a holder of a secret that can read other secrets. We allow it, opt-in and per store, because some teams' secret stores offer nothing else, and refusing would push those teams to put secrets in dotfiles.
+
+### 7.20 Dotfiles, setup hooks and devcontainers
+
+#### 7.20.1 Dotfiles and setup hooks
+
+Each user can set a dotfiles repo or a setup script. A dotfiles repo is cloned into the home and installed with the command the user sets; with no command set, Tidepool runs the first of `install.sh`, `bootstrap.sh` or `setup.sh` it finds, and only clones when there is none. It runs when the user's home is created, never again on its own; users re-run it from the CLI (`tidepool dotfiles run`) or the server's page. A failure is shown in the progress log and does not fail the server.
+
+#### 7.20.2 Template setup script
+
+The template's setup script runs on every new server (and on pool servers before claim, §7.5) as root, before the user exists. A failure fails the bootstrap step (§7.34.1).
+
+#### 7.20.3 Devcontainers
+
+When the template supports devcontainers and the repo given at create has a `devcontainer.json`, the agent builds and runs the container after the clone. Sessions for that user then start inside the container. The server itself is reachable only by admins, or by users passing `--host` to the CLI or choosing "host shell" in the Connect menu when their permission set allows it.
+
+### 7.21 Quotas and budgets
+
+#### 7.21.1 Quotas
+
+Quotas are set in the global defaults and can be changed per user or per group (§7.26.5); a user's own setting wins over their groups', and between groups the most generous limit applies. Each quota has its own action when exceeded: `warn` (notify the user and admins), `block` (refuse new servers and starts), or `stop` (also stop running servers after a warning).
+
+| Quota                  | Default     | Default action |
+| ---------------------- | ----------- | -------------- |
+| Concurrent servers     | 3           | `block`        |
+| Storage (home + data)  | 200G        | `block`        |
+| Server hours per month | unlimited   | (set by admin) |
+| Estimated cost per month | unlimited | (set by admin) |
+| Concurrent jobs        | 5           | `block`        |
+| Job hours per month    | unlimited   | (set by admin) |
+
+Caps an admin sets for hours or cost warn at 80% of the cap, as well as acting at 100%.
+
+#### 7.21.2 Cost estimates
+
+Providers report a cost estimate as an output (`cost_estimate` in a script response or a module output, §7.3), as an hourly rate for the instance and a monthly rate for each volume. Tidepool accumulates these over each server's running and stopped time to produce per-user and per-template estimates for budgets and the fleet page (§14.6). Unclaimed warm pool servers count against the pool budget (§7.5).
+
+### 7.22 Notifications
+
+- **In-session messages** before a stop or terminate (default 15 minutes and 1 minute before), before a pause expires, and before a session's max duration.
+- **Webhooks, Slack/Discord and email** (§7.32) for termination warnings, quota and budget warnings, failures, and "needs attention" items for admins.
+
+Users choose which channels they get, among those the admin has configured.
+
+### 7.23 CLI client
+
+The CLI is the same binary (`tidepool`), authenticating with an API token (§7.26.3) that `tidepool login` creates through a browser sign-in.
+
+| Group              | Commands                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| Servers            | `login`, `create`, `list`, `show`, `ssh`, `mosh`, `stop`, `start`, `terminate`, `pause`, `unpause`, `extend` |
+| Sharing, previews  | `share`, `unshare`, `preview add`, `preview list`, `preview rm`, `forward`                          |
+| Jobs, recordings   | `run`, `logs`, `recordings list`, `recordings play`, `recordings download`, `sessions join`         |
+| Config helpers     | `ssh-config`, `keys add`, `keys list`, `keys rm`, `tokens`, `completion`, `dotfiles run`, `home apply` |
+
+`tidepool ssh` and `tidepool mosh` wrap the system `ssh` and `mosh` through the gateway, so the user's own client, config and keys are used.
+
+### 7.24 Web UI
+
+The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale of Logpond §11, and is fully usable on phones and tablets. Views:
+
+- **Activity feed (home).** Recent lifecycle events and sessions across the servers the user can see, with the user's server cards on the side (§14.2).
+- **Server detail.** State, timers, pause, progress log, sessions, previews, sharing and the Connect menu (§14.3).
+- **Terminal.** The web terminal (§7.14).
+- **Sessions.** Search and the session player, including live view (§14.4).
+- **Account.** Display name and email, SSH keys, API tokens, dotfiles and install command, home files and uploaded archives (§7.9.2.1), saved home snapshots, default template and region, presets, notification channels, password.
+- **Admin.** Templates and the template editor (§14.5), providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log.
+
+The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11).
+
+### 7.25 Configuration
+
+Configuration is a YAML file (`/data/tidepool.yml`) plus environment variables (`TIDEPOOL_*`), with environment variables winning, in the Logpond style. The full reference is in §7.25.1.
+
+#### 7.25.1 Configuration reference
+
+```yaml
+server:
+  public_url: https://tidepool.example.com
+  http_listen: ":8080"
+  ssh_listen: ":22"
+  mosh_udp_ports: "60000-61000"
+  time_zone: UTC
+
+users:
+  uid_base: 10000
+  preview:
+    domain: preview.example.com
+    tls_cert_file: ""          # wildcard cert; empty when TLS ends at a proxy
+    tls_key_file: ""
+
+storage:
+  data_dir: /data
+  object_storage:              # used by sync home mode and the S3 archive backend
+    endpoint: ""
+    bucket: ""
+    prefix: tidepool
+    region: ""
+
+archive:
+  backend: s3                  # s3 | script | none
+  script:
+    path: ""
+
+backup:
+  snapshot_interval: 24h
+  replication: true
+
+opentofu:
+  binary: tofu                 # or terraform
+  state_encryption: true
+  state_key_file: /data/keys/tofu-state.key   # or TIDEPOOL_TOFU_STATE_KEY
+
+connect:
+  on_missing: prompt           # create | prompt | refuse
+  on_stopped: create           # create | prompt | refuse
+
+auth:                          # same keys and defaults as Logpond §7.14
+  proxy:
+    user_header: ""
+    trusted_proxies: []
+    admin_group: ""
+
+notifications:
+  smtp: {}
+  webhooks: []
+
+defaults:                      # the global defaults block (§7.28)
+  idle_timeout: 1h
+  max_lifetime: 24h
+  idle_action: stop
+  lifetime_action: terminate
+  warnings: [15m, 1m]
+  activity_signals: [sessions, input, agent_load, previews]
+  agent_load: { cpu_percent: 10, window: 5m, processes: [] }
+  pause: { allowed: true, holds_lifetime: true, max: 24h }
+  recording: output
+  sessions: { max_per_user: 20, max_duration: 24h, idle_disconnect: off }
+  home: { mode: block, size: 20G, second_server: refuse, excludes: ["~/.cache", "node_modules"] }
+  data: { size: 50G, mount_path: /workspace, expiry: 30d }
+  snapshots: { schedule: off }
+  sync: { push_interval: 15m }
+  network: { mode: private, direct_access: false, reachability: tunnel }
+  previews: { access: owner_choice, rate_limit: { rps: 100, burst: 200 } }
+  agent: { offline_grace: 6h, offline_action: stop }
+  pool: { mode: off, max_age: 24h }
+  retries: { attempts: 5, initial_backoff: 15s }
+  jobs: { max_runtime: 2h, use_pool: false, attach_volumes: false }
+
+quotas:
+  concurrent_vms: { limit: 3, action: block }
+  storage: { limit: 200G, action: block }
+  vm_hours: { limit: unlimited }
+  cost: { limit: unlimited }
+  concurrent_jobs: { limit: 5, action: block }
+  job_hours: { limit: unlimited }
+  warn_at: 80%
+
+retention:
+  recordings: { archive_after: 7d, local: 30d, archive: 1y, disk_reserve: 5GB }
+  audit: 1y
+  offboarded_volumes: 30d
+```
+
+Providers, templates, secret stores and permission sets are managed in the admin UI and API and stored in the database; they can also be declared in YAML, in which case the YAML version wins and the UI shows it as read-only, following Logpond's config-wins rule (Logpond §7.4.2).
+
+#### 7.25.2 Reloadable and non-reloadable
+
+Everything except the listen addresses, the data directory and the UDP port range reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28).
+
+### 7.26 Authentication and roles
+
+#### 7.26.1 Web sign-in
+
+Built-in users with argon2id passwords, server-side sessions, login rate limiting and proxy-header sign-in all follow Logpond §7.14, with its values: a 7-day sliding idle timeout and a 30-day absolute lifetime for sessions, the same password length rules, and the same rate limits.
+
+#### 7.26.2 Users and keys
+
+- **Invites.** Admins invite users by link. Accepting an invite sets a password (or signs in through the proxy) and assigns the user's UID and GID (§7.9.2).
+- **Profile.** Users can set a display name (shown in the UI and used as `{{user.name}}`, falling back to the username) and an email address. Both are optional; without an email, email notices are skipped and `{{user.email}}` renders empty.
+- **SSH keys.** Users upload SSH public keys in the Account page or with `tidepool keys add`. Keys are used by the gateway, and written to servers only where direct SSH is allowed.
+- **Offboarding.** Disabling a user stops their servers, revokes their API tokens and SSH certificates, ends their sessions, and keeps their volumes for 30 days (default) before deleting them. An admin can extend or shorten that per user.
+
+#### 7.26.3 API tokens
+
+Tokens have a scope (`read`, `vm_control` or `admin`, the last only for admins), may be limited to specific servers, and must have an expiry. Tokens are created in a browser session, like Logpond's.
+
+#### 7.26.4 Roles and permission sets
+
+There are two roles: **developer** and **admin**. Admins can do everything. What developers can do, beyond using their own servers, comes from **permission sets** that admins define and assign to users or groups (§7.26.5), or that owners grant on servers:
+
+- which templates a user can use;
+- what an owner can grant when sharing a server (§7.17.1);
+- connect, view sessions, join sessions (read-only or read-write), pause, stop, terminate, share, manage previews;
+- which recordings a user can watch, search and export (§7.30);
+- port and agent forwarding (§7.11.4);
+- host shell access on devcontainer servers (§7.20.3).
+
+#### 7.26.5 Groups
+
+Admins create groups and add users to them. A group can also be linked to a group name from the auth proxy's header: proxy sign-ins then keep that group's membership in step with the proxy, as Logpond does for its admin group. Groups are assigned permission sets and quotas (§7.21.1), and owners can share servers with them (§7.17.1).
+
+### 7.27 Audit log
+
+Every write request, every lifecycle change, every session start and end, every join, every pause, every preview change and every sign-in is recorded, with the actor (a user, a token, or `system` for automatic actions such as idle stops and pool recycling), the target, a before/after diff with secrets dropped, and the result. The audit log's storage, aggregation of failures, admin query UI and CSV export follow Logpond §7.15. Entries are kept for 1 year (default).
+
+### 7.28 Templates: versioning and defaults
+
+- **Versions.** Every change an admin publishes makes a new template version. Servers keep the version they were created with until they are recreated.
+- **Applying policy.** The publish dialog has an option, off by default, to apply the new version's **policy** fields (lifecycle, pause, sessions, recording, previews, agent offline, connect) to running servers. Infra and storage fields always wait for a recreate.
+- **Pools.** Warm pool servers on an older version are replaced (§7.5).
+- **Global defaults.** One `defaults` block (§7.25.1) that every template inherits and overrides field by field. There is no inheritance between templates.
+
+### 7.29 Snapshots, cloning and volume expiry
+
+- **Snapshots.** Templates can set a snapshot schedule for home and data volumes (off by default). Users and admins can take snapshots on demand. Snapshots use the provider's snapshot mode (§7.3) and honour the excludes in `sync` mode (§7.9.5).
+- **Restore.** A snapshot restores into a new volume.
+- **Cloning.** Users can clone their own data volumes, and data volumes shared with them, into a new server's data volume, from a snapshot.
+- **Seeding.** A template can seed every new data volume from an admin's snapshot, for example a prebuilt repo with its dependencies.
+- **Expiry.** Each template sets data volume expiry: by default a data volume that has been unattached for 30 days is deleted, with warnings to the owner at 7 days and 1 day before. Home volumes are only deleted explicitly, by the user or an admin, or by offboarding (§7.26.2).
+
+### 7.30 Recording search, access and export
+
+#### 7.30.1 Search
+
+Recordings can be searched by metadata (user, server, template, time, duration, session kind), by text that appeared in the terminal output, and by commands, when the template captured input. Each recording is indexed when its session ends.
+
+#### 7.30.2 Access
+
+Who can watch, search and export which recordings is part of the permission sets (§7.26.4).
+
+#### 7.30.3 Export
+
+- **Download** a recording as a `.cast` file.
+- **Signed export bundle.** A recording with its metadata and the related audit events, plus a manifest of checksums signed by the installation's key, for audits.
+
+#### 7.30.4 Legal hold
+
+Admins can place recordings under legal hold, which exempts them from every retention deletion (§7.16) until the hold is lifted. Holds are audited.
+
+### 7.31 Non-interactive jobs
+
+A job creates a server, runs one command, streams its output, and terminates the server when the command exits.
+
+- **Start.** `tidepool run --template ci -- make test`, or `POST /api/jobs` (§13.9).
+- **Output** is recorded and searchable like a session (§7.15, §7.30).
+- **Artifacts.** Files under a path given at start are collected into the archive backend when the job ends.
+- **Timeout.** The template's max job runtime (default 2 hours). A job past it is killed and its server terminated.
+- **Keep on failure.** An option keeps the server running after a failed command, under the template's normal idle rules, for debugging.
+- **Environment.** Templates decide whether jobs claim from the warm pool and whether the user's volumes attach.
+- **Quotas.** Jobs have their own quotas: concurrent jobs (default 5) and job hours (§7.21).
+
+### 7.32 Integrations
+
+- **Webhooks.** Signed (HMAC-SHA256 over the body, with a timestamp header) event deliveries for lifecycle, session, quota and pause events, with retries.
+- **Slack and Discord.** Built-in message formats for termination warnings, quota alerts and failures, sent to their incoming webhooks.
+- **Email.** SMTP for the same notices.
+- **Prometheus.** `GET /metrics` (§13.13) with servers by state and template, sessions by kind, provisioning step durations, pool levels, provider errors, recording bytes and cost estimates.
+
+### 7.33 State storage and backups
+
+#### 7.33.1 One database
+
+All control state lives in one SQLite database at `/data/tidepool.db`.
+
+- **OpenTofu state.** Tidepool implements the OpenTofu `http` state backend (§13.12): `GET` reads a server's state, `POST` writes it, `DELETE` removes it, and `LOCK`/`UNLOCK` take and release its lock, answering `423` or `409` with the holder when it is already locked. State and locks are rows in the database. Each module run gets credentials for that server's state only, through the `TF_HTTP_*` environment variables.
+- **State encryption.** OpenTofu's client-side state encryption (`aes_gcm`) is on by default. Its key comes from `TIDEPOOL_TOFU_STATE_KEY`, or from `/data/keys/tofu-state.key`, generated at first start. The key is never stored in the database.
+- **Script state.** The state blobs of §7.3.1 are rows in the database.
+
+> **⚖ Trade-off.** Keeping the state encryption key out of the database means a database backup alone cannot decrypt OpenTofu state, which is the point, but also that restoring needs the key file too. The backup documentation (§15.7) says so plainly. We accept a second item to back up in exchange for state that stays encrypted wherever the database goes.
+
+Recordings are the only state outside the database (§7.16).
+
+#### 7.33.2 Backups
+
+- **Snapshots** of the database to the archive backend on a schedule (default daily).
+- **Continuous replication** of the database to S3-compatible storage, in the manner of Litestream, so a restore loses at most the last moments of writes.
+
+### 7.34 Failure handling
+
+#### 7.34.1 Retries
+
+Provider calls and bootstrap steps that fail for transient reasons are retried with exponential backoff: by default 5 attempts, starting at 15 seconds and doubling (about 10 minutes in total). Templates can change the limit. After the last attempt the server is `failed`, the error is shown on its page and in the feed, and a notice is sent (§7.22).
+
+#### 7.34.2 Cleanup
+
+Cleanup work (destroying a failed server's instance, detaching volumes, deleting expired volumes and snapshots) runs as durable jobs that retry until they succeed. A cleanup job that keeps failing raises an admin alert and appears on the "Needs attention" page.
+
+#### 7.34.3 Orphans
+
+Reconciliation (§7.1.4) lists orphan resources and orphan rows on the "Needs attention" page. An admin **adopts** an orphan resource (creating a row for it, under an owner and template they pick) or **destroys** it, and **removes** or **re-links** an orphan row. Nothing is destroyed automatically.
+
+#### 7.34.4 Provider outages
+
+When a provider is degraded (§7.3.4), its templates show a banner, creates on them are refused or queued (the user chooses in the UI; the CLI queues with `--queue`), and idle and lifetime actions for its servers wait until the provider recovers, so that no server is left half-stopped or half-terminated. The warning notices say the action is delayed.
+
+## 8. Non-functional requirements
+
+### 8.1 Performance
+
+| Metric                                         | Target                                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------------- |
+| Keystroke latency added by gateway + recording | < 5ms p99 over a direct connection on the same network                    |
+| Provisioning time (cold create, pool claim)    | Best effort in v1: measured per step and template, shown in the UI and in `/metrics`, no target |
+
+### 8.2 Scale
+
+One control server must handle the v1 scale target with the budgets above: up to about 25 users, about 50 servers and about 50 concurrent sessions, including recording, live views and the activity feed.
+
+### 8.3 Durability and data integrity
+
+- The database uses SQLite transactions; reconciliation (§7.1.4) repairs the database's view of providers after a crash.
+- Recordings are appended as sessions run, so a crash loses at most the unflushed tail of a recording.
+- Agents buffer recordings and activity while the control server is unreachable (§7.6.6).
+- Backups and replication are in §7.33.2.
+
+### 8.4 Control server outages
+
+When the control server is down, servers keep running. Gateway, mosh and web terminal sessions drop; direct sessions continue; agents apply their offline policy (§7.6.6); and Tidepool reconciles state when it restarts. Idle and lifetime actions that came due while it was down run after the restart, with their normal warnings first.
+
+### 8.5 Operability
+
+- Structured JSON logs to stdout.
+- `GET /healthz` (§13.13) and `GET /metrics` (§7.32).
+- No external service required to start, other than the providers and archive backend it is configured with.
+
+### 8.6 Compatibility
+
+- The control server container is built for `linux/amd64` and `linux/arm64`.
+- The agent runs on Linux `amd64` and `arm64`. Templates declare their architecture.
+- Recordings are standard asciicast v2, playable by asciinema without Tidepool.
+
+### 8.7 Security model
+
+#### 8.7.1 Identities and credentials
+
+| Credential                         | Issued to         | Lifetime                         | Purpose                                     |
+| ---------------------------------- | ----------------- | -------------------------------- | ------------------------------------------- |
+| User password (argon2id)           | Users             | Until changed                    | Web sign-in (§7.26.1)                       |
+| Web session                        | Users             | 7d idle, 30d absolute            | Web UI                                       |
+| API token                          | Users             | Required expiry; scoped          | CLI and API (§7.26.3)                       |
+| User SSH key                       | Users             | Until removed                    | Gateway auth; direct SSH where allowed      |
+| Gateway SSH host key               | Gateway           | Long-lived, in `/data/keys`      | Users verify the gateway                    |
+| Internal SSH CA                    | Control server    | Long-lived, in `/data/keys`      | Signs gateway-to-server certificates        |
+| Gateway-to-server SSH certificate  | Gateway           | 1 hour                           | Gateway logs in to the server's sshd        |
+| Join token                         | New server        | One use, 15 minutes              | Agent's first contact (§7.4.4)              |
+| Agent mTLS certificate             | Agent             | 24 hours, renewed at half-life   | Agent identity, tunnel                      |
+| OIDC identity token                | Agent             | Short-lived                      | Secret store access (§7.19.3)               |
+| OpenTofu state key                 | Control server    | Long-lived, outside the database | State encryption (§7.33.1)                  |
+
+#### 8.7.2 Threat model
+
+- **A leaked join token** can be used once, within 15 minutes, and only to join as the server it was issued for.
+- **A compromised server** holds its own agent certificate, its users' homes and data, and its secrets. It cannot reach other servers through Tidepool, cannot sign SSH certificates, and its certificate is revoked when it is terminated.
+- **A user with root on a server** can defeat direct-session recording and read anything on that server, including other users' homes on a shared server. Gateway recordings are unaffected (§7.6.5). Templates that must contain this turn off direct access and sharing.
+- **A compromised control server** can reach every server and every provider credential, but not secret values, except those of stores with a stored credential (§7.19.4).
+- **A leaked database backup** does not include the OpenTofu state key (§7.33.1), passwords are argon2id hashes, and API tokens are stored hashed.
+- **Public previews** expose a server port to anyone with the link, limited by rate limits; templates can forbid them (§7.18.2).
+- **Non-isolated OrbStack machines** can read the Mac's filesystem (§7.9.6).
+- **The control server's Docker socket**, when the Docker provider uses it, is root on the control server (§7.3.5); privileged Docker servers are root on their host.
+- **Silent admin watching** is invisible to the session owner but always audited (§7.17.2).
+
+### 8.8 Accessibility
+
+The web UI meets WCAG 2.2 AA. The web terminal and the session player have keyboard controls for every action and screen-reader labels; the player's controls are reachable without a mouse, and the terminal announces session events (joins, warnings) through a live region.
+
+## 9. Architecture overview
+
+One Go binary, `tidepool`, runs as the control server (`tidepool server`), the agent (`tidepool agent`) and the CLI (every other subcommand).
+
+```
+   developer                                  control server (Docker, host networking)
+ ┌────────────┐   ssh :22            ┌───────────────────────────────────────────────┐
+ │ ssh / IDE  │─────────────────────►│ SSH gateway ──┐                               │
+ │ mosh       │── udp 60000-61000 ──►│ mosh manager ─┼─► SSH hop ─┐                  │
+ │ browser    │── https/wss ────────►│ HTTP: UI, API, │  + recorder │                  │
+ │ tidepool   │                      │ previews, OIDC,│             │                  │
+ └────────────┘                      │ tofu backend   │             │                  │
+                                     │ lifecycle mgr, job queue,    │                  │
+                                     │ provider runner (scripts,    │                  │
+                                     │ tofu), reconciler            │                  │
+                                     │ SQLite /data/tidepool.db     │                  │
+                                     │ recordings /data/recordings  │                  │
+                                     └──────────────┬───────────────┼──────────────────┘
+                                                    │ provider APIs │ tunnel (agent dials out)
+                                                    ▼               ▼  or private network
+                                     ┌──────────────────────────────────────────┐
+                                     │ server (VM)                              │
+                                     │  sshd (trusts Tidepool SSH CA)           │
+                                     │  tidepool agent ── secret stores (OIDC)  │
+                                     │  /home/<user>  (home volume / sync / nfs)│
+                                     │  /workspace    (data volume)             │
+                                     └──────────────────────────────────────────┘
+```
+
+Subsystems of the control server:
+
+- **HTTP server**: web UI, JSON API, SSE and WebSocket streams, previews, the OIDC issuer, the OpenTofu state backend and the agent endpoints.
+- **SSH gateway** and **mosh manager** (§7.11, §7.13), sharing one SSH hop and recorder.
+- **Lifecycle manager**: idle and lifetime timers, pauses, warnings, pool sizing and recycling, quota checks.
+- **Provider runner**: runs scripts and `tofu` with per-run state credentials.
+- **Reconciler**: provider listing and orphan detection (§7.1.4).
+- **Job queue**: durable jobs for provisioning, cleanup, archive and indexing, in the database.
+- **Recording store**: recordings on disk, indexing, archive and rehydrate.
+
+On-disk layout:
+
+- `/data/tidepool.db` - the database
+- `/data/tidepool.yml` - configuration
+- `/data/keys/` - gateway host key, SSH CA, TLS CA, OIDC signing key, OpenTofu state key
+- `/data/recordings/` - local recordings, including rehydrated ones
+- `/data/providers/` - provider scripts and modules, and per-run working directories
+- `/data/agent/` - agent binaries served to servers
+
+## 10. Data model
+
+### 10.1 Database schema (SQLite)
+
+The main tables, with their key columns:
+
+```sql
+CREATE TABLE users (
+  id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  role TEXT NOT NULL,                 -- developer | admin
+  display_name TEXT, email TEXT,
+  uid INTEGER UNIQUE NOT NULL, gid INTEGER UNIQUE NOT NULL,
+  shell TEXT, dotfiles_repo TEXT, setup_script TEXT,
+  default_template_id TEXT, default_region TEXT,
+  disabled_at TIMESTAMP, volumes_delete_after TIMESTAMP,
+  created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE invites (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, role TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP);
+CREATE TABLE ssh_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, fingerprint TEXT UNIQUE NOT NULL, name TEXT, created_at TIMESTAMP NOT NULL);
+CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token_hash TEXT NOT NULL, scope TEXT NOT NULL, vm_ids TEXT, expires_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP);
+CREATE TABLE presets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, options TEXT NOT NULL, UNIQUE (user_id, name));
+
+CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, type TEXT NOT NULL, config TEXT NOT NULL, health TEXT NOT NULL);
+CREATE TABLE templates (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, current_version INTEGER NOT NULL);
+CREATE TABLE template_versions (template_id TEXT NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, published_by TEXT NOT NULL, published_at TIMESTAMP NOT NULL, PRIMARY KEY (template_id, version));
+
+CREATE TABLE vms (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL,
+  template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
+  provider_id TEXT NOT NULL, region TEXT NOT NULL, arch TEXT NOT NULL,
+  state TEXT NOT NULL, instance_id TEXT, addresses TEXT,
+  pool_state TEXT,                    -- null | ready | claimed
+  is_job INTEGER NOT NULL DEFAULT 0,
+  running_since TIMESTAMP, last_activity_at TIMESTAMP,
+  agent_last_seen_at TIMESTAMP, agent_cert_serial TEXT,
+  error TEXT, created_at TIMESTAMP NOT NULL, terminated_at TIMESTAMP,
+  UNIQUE (owner_id, name, terminated_at)
+);
+CREATE TABLE vm_events (id INTEGER PRIMARY KEY, vm_id TEXT NOT NULL, at TIMESTAMP NOT NULL, kind TEXT NOT NULL, detail TEXT);  -- progress log and lifecycle
+CREATE TABLE pauses (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, set_by TEXT NOT NULL, holds_lifetime INTEGER NOT NULL, expires_at TIMESTAMP NOT NULL, removed_at TIMESTAMP);
+CREATE TABLE vm_grants (vm_id TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, granted_by TEXT NOT NULL, PRIMARY KEY (vm_id, subject_kind, subject_id));  -- subject: user | group
+
+CREATE TABLE volumes (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL,   -- home | data
+  owner_id TEXT NOT NULL, vm_name TEXT,       -- data volumes belong to a server name
+  provider_id TEXT NOT NULL, region TEXT NOT NULL, provider_volume_id TEXT,
+  size_bytes INTEGER NOT NULL, attached_vm_id TEXT, last_detached_at TIMESTAMP,
+  write_lease_vm_id TEXT,                     -- sync mode
+  delete_after TIMESTAMP, created_at TIMESTAMP NOT NULL
+);
+CREATE TABLE snapshots (id TEXT PRIMARY KEY, volume_id TEXT NOT NULL, provider_snapshot_id TEXT, created_by TEXT NOT NULL, scheduled INTEGER NOT NULL, created_at TIMESTAMP NOT NULL);
+
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,                 -- ssh | mosh | web | direct_ssh | direct_mosh | job | exec | sftp
+  path TEXT NOT NULL,                 -- gateway | direct
+  started_at TIMESTAMP NOT NULL, ended_at TIMESTAMP, end_reason TEXT,
+  client_addr TEXT, bytes_in INTEGER, bytes_out INTEGER
+);
+CREATE TABLE session_joins (session_id TEXT NOT NULL, user_id TEXT NOT NULL, mode TEXT NOT NULL, joined_at TIMESTAMP NOT NULL, left_at TIMESTAMP);
+CREATE TABLE recordings (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, policy TEXT NOT NULL,
+  state TEXT NOT NULL,                -- recording | local | archived | rehydrated | deleted
+  local_path TEXT, archive_ref TEXT, size_bytes INTEGER, sha256 TEXT,
+  legal_hold INTEGER NOT NULL DEFAULT 0, indexed_at TIMESTAMP
+);
+CREATE VIRTUAL TABLE recording_text USING fts5 (recording_id UNINDEXED, output, commands);
+
+CREATE TABLE previews (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, port INTEGER NOT NULL, protocol TEXT NOT NULL, subdomain TEXT UNIQUE NOT NULL, access TEXT NOT NULL, rate_rps INTEGER, rate_burst INTEGER);
+
+CREATE TABLE secret_stores (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, type TEXT NOT NULL, config TEXT NOT NULL, stored_credential INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE secret_refs (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, store_id TEXT NOT NULL, remote_path TEXT NOT NULL, target_kind TEXT NOT NULL, target TEXT NOT NULL);
+
+CREATE TABLE permission_sets (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, permissions TEXT NOT NULL);
+CREATE TABLE subject_permission_sets (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, permission_set_id));  -- user | group
+CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, proxy_group TEXT UNIQUE);
+CREATE TABLE group_members (group_id TEXT NOT NULL, user_id TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (group_id, user_id));  -- source: local | proxy
+CREATE TABLE home_files (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, path TEXT NOT NULL, mode INTEGER NOT NULL, content TEXT, secret_ref_id TEXT, UNIQUE (owner_kind, owner_id, path));  -- owner: template_version | user
+CREATE TABLE home_archives (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, size_bytes INTEGER NOT NULL, data BLOB NOT NULL, uploaded_at TIMESTAMP NOT NULL);
+CREATE TABLE quotas (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, quota TEXT NOT NULL, limit_value TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, quota));
+CREATE TABLE cost_ledger (vm_id TEXT, volume_id TEXT, period_start TIMESTAMP NOT NULL, period_end TIMESTAMP NOT NULL, estimate_cents INTEGER NOT NULL, billed_to TEXT NOT NULL);  -- user id or 'pool'
+
+CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, vm_id TEXT, payload TEXT NOT NULL, attempts INTEGER NOT NULL, next_run_at TIMESTAMP, error TEXT);
+CREATE TABLE run_jobs (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL, command TEXT NOT NULL, artifact_path TEXT, keep_on_failure INTEGER NOT NULL, exit_code INTEGER, started_at TIMESTAMP, ended_at TIMESTAMP);
+CREATE TABLE provider_state (resource_key TEXT PRIMARY KEY, kind TEXT NOT NULL, state BLOB, lock_id TEXT, lock_info TEXT, updated_at TIMESTAMP NOT NULL);  -- tofu http backend and script blobs
+
+CREATE TABLE web_sessions (...);    -- as Logpond
+CREATE TABLE audit_events (...);    -- as Logpond §10.2
+CREATE TABLE webhooks (id TEXT PRIMARY KEY, url TEXT NOT NULL, kind TEXT NOT NULL, events TEXT NOT NULL, secret_ref TEXT);
+```
+
+`users.uid` and `users.gid` start at a configured base and are never reused. `run_jobs` are user-facing non-interactive jobs (§7.31); `jobs` is the internal job queue.
+
+### 10.2 Recording format
+
+Recordings are asciicast v2 files (§7.15.2), one per session, named `{recording_id}.cast` under `/data/recordings/YYYY/MM/DD/`. The archive layout mirrors it under the backend's prefix.
+
+## 11. Frontend stack
+
+The stack is Logpond's (Logpond §11): server-rendered HTML, HTMX for server interactions, Alpine.js for client state, a small custom stylesheet in the Tide look, all embedded in the binary with no build step and no CDN. The differences:
+
+- **xterm.js** and its fit add-on, loaded only on pages with a terminal or live session view (§7.14).
+- **asciinema-player**, loaded only on the session player page.
+- **HTMX's SSE extension** for the activity feed, timers and progress logs, alongside the WebSocket extension Logpond already uses.
+- **Mobile layouts** for every page (§12).
+
+The main pages keep Logpond's approximately-60KB gzipped budget; the terminal and player pages are measured and reported separately.
+
+## 12. Visual style
+
+Tidepool uses Tide, the theme shared by the Dokku projects, with Logpond's type, color, spacing, theme modes (Auto, Light, Dark) and density rules (Logpond §12). Tidepool adds:
+
+- **State colors** for server states: running, stopped, transitional states (pending, provisioning, bootstrapping, stopping, terminating), failed, and paused as an overlay.
+- **Countdown chips** for idle and lifetime timers, which change color as warnings approach.
+- **Mobile layouts**: server cards stack, the activity feed becomes the full width, and the terminal fills the screen with the on-screen key bar (§7.14).
+- **Terminal and player** use the monospace font from Logpond §12.2 and follow the theme's light and dark palettes.
+
+## 13. API specification
+
+### 13.1 General conventions
+
+- JSON over HTTPS under `/api`. Fragment endpoints for the UI live under `/ui` and are not part of the contract, as in Logpond §11.2.
+- Authentication: a web session cookie or `Authorization: Bearer tp_...` API token (§7.26.3). Agent endpoints use the agent's mTLS certificate.
+- The API is unversioned, as in Logpond. The CLI and server ship together, and the CLI warns when its version differs from the server's.
+- Errors: `{"error": {"code": "...", "message": "...", "details": {}}}` with the HTTP status. Common codes: `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `quota_exceeded`, `provider_degraded`, `template_not_allowed`.
+- Long operations return `202` with a job id; `GET /api/jobs/{id}` reports progress, and the server's event stream (§13.11) carries the progress log.
+- Lists are paginated with an opaque `cursor` and `limit`.
+
+### 13.2 Servers
+
+| Method and path                        | Purpose                                                    |
+| -------------------------------------- | ---------------------------------------------------------- |
+| `GET /api/vms`                         | List servers the caller can see (filters: owner, state, template). |
+| `POST /api/vms`                        | Create. Body: all optional: `name`, `template`, `region`, `data_size`, `repo`, `branch`, `preset`, `pause`. Returns `202` with the server and job id. |
+| `GET /api/vms/{id}`                    | Detail, including timers, pause, previews and grants.      |
+| `POST /api/vms/{id}/start`             | Start a stopped server.                                    |
+| `POST /api/vms/{id}/stop`              | Stop.                                                      |
+| `DELETE /api/vms/{id}`                 | Terminate.                                                 |
+| `PUT /api/vms/{id}/pause`              | Pause. Body: `expires_at` or `duration`.                   |
+| `DELETE /api/vms/{id}/pause`           | Remove the pause.                                          |
+| `POST /api/vms/{id}/extend`            | Extend the lifetime, within template rules.                |
+| `GET /api/vms/{id}/events`             | Progress log and lifecycle events.                         |
+| `PUT /api/vms/{id}/grants/{kind}/{id}` | Share with a user or group (`kind` is `user` or `group`) under a permission set. `DELETE` to unshare. |
+| `POST /api/vms/{id}/home/apply`        | Re-apply the caller's home files and archive (§7.9.2.1). Returns the files that would be overwritten unless `confirm` is set. |
+| `POST /api/vms/{id}/dotfiles/run`      | Re-run the owner's dotfiles.                               |
+
+### 13.3 Volumes and snapshots
+
+| Method and path                               | Purpose                                                 |
+| --------------------------------------------- | ------------------------------------------------------- |
+| `GET /api/volumes`                            | List the caller's volumes.                              |
+| `POST /api/volumes/{id}/attach`, `/detach`    | Attach a data volume to another of the owner's servers (same provider and region), or detach it. |
+| `PATCH /api/volumes/{id}`                     | Grow a data volume.                                     |
+| `DELETE /api/volumes/{id}`                    | Delete.                                                 |
+| `POST /api/volumes/{id}/snapshots`            | Snapshot now.                                           |
+| `GET /api/volumes/{id}/snapshots`             | List snapshots.                                         |
+| `POST /api/snapshots/{id}/restore`            | Restore into a new volume, or into a new server's data volume (cloning). |
+
+### 13.4 Sessions and recordings
+
+| Method and path                               | Purpose                                                  |
+| --------------------------------------------- | -------------------------------------------------------- |
+| `GET /api/sessions`                           | List and search (metadata filters, `q` for output and command text). |
+| `GET /api/sessions/{id}`                      | Detail.                                                  |
+| `GET /api/sessions/{id}/live` (WebSocket)     | Watch or join (`mode=view` or `mode=write`).             |
+| `GET /api/recordings/{id}.cast`               | Download.                                                |
+| `POST /api/recordings/{id}/export`            | Build a signed export bundle; returns a job id.          |
+| `POST /api/recordings/{id}/rehydrate`         | Fetch from the archive for playback.                     |
+| `PUT /api/recordings/{id}/hold`, `DELETE`     | Set or lift legal hold (admins).                         |
+
+### 13.5 Previews
+
+| Method and path                     | Purpose                                                       |
+| ----------------------------------- | ------------------------------------------------------------- |
+| `GET /api/vms/{id}/previews`        | List.                                                         |
+| `POST /api/vms/{id}/previews`       | Add: `port`, optional `subdomain`, `access` (`private` or `public`, unless the template forces one). |
+| `PATCH /api/previews/{id}`, `DELETE`| Change or remove.                                             |
+
+### 13.6 Terminal
+
+`GET /api/vms/{id}/terminal` upgrades to a WebSocket that carries terminal input and output and resize messages for a web terminal session (§7.14).
+
+### 13.7 Users, keys, tokens and presets
+
+`GET/PATCH /api/me`, `GET/POST/DELETE /api/me/keys`, `GET/POST/DELETE /api/me/tokens`, `GET/POST/PATCH/DELETE /api/me/presets`, `GET/PUT /api/me/notifications`, `GET/POST/PATCH/DELETE /api/me/home-files`, `GET/POST/DELETE /api/me/home-archives` (50MB each, 200MB per user). Admins: `GET/POST/PATCH /api/users`, `POST /api/users/{id}/disable`, `POST /api/invites`.
+
+### 13.8 Admin
+
+`/api/admin/templates` (list, create, publish a version with `apply_policy_to_running`, test provision), `/api/admin/providers`, `/api/admin/secret-stores`, `/api/admin/permission-sets`, `/api/admin/groups`, `/api/admin/templates/{id}/home-files`, `/api/admin/quotas`, `/api/admin/pools`, `/api/admin/needs-attention` (orphans and stuck cleanups, with `adopt`, `destroy`, `remove` and `relink` actions), `/api/admin/audit`, `POST /api/admin/reload`.
+
+### 13.9 Jobs (non-interactive)
+
+| Method and path             | Purpose                                                                 |
+| --------------------------- | ----------------------------------------------------------------------- |
+| `POST /api/jobs`            | Start: `template`, `region`, `command`, `artifact_path`, `keep_on_failure`. |
+| `GET /api/jobs/{id}`        | Status, exit code, artifacts. (Also reports internal job progress, §13.1.) |
+| `GET /api/jobs/{id}/output` | Stream output (SSE).                                                     |
+
+### 13.10 Webhook deliveries
+
+`POST` to configured URLs with headers `Tidepool-Event`, `Tidepool-Timestamp` and `Tidepool-Signature` (§7.32), and a JSON body `{"event": "...", "at": "...", "data": {...}}`.
+
+### 13.11 Event streams
+
+- `GET /api/events` (SSE): the activity feed for the caller.
+- `GET /api/vms/{id}/stream` (SSE): a server's state, timers and progress log.
+
+### 13.12 Agent, OIDC and state backend endpoints
+
+| Method and path                                  | Auth          | Purpose                                         |
+| ------------------------------------------------ | ------------- | ----------------------------------------------- |
+| `GET /agent/download?arch=`                      | none          | Agent binary for cloud-init install.            |
+| `POST /agent/join`                               | join token    | Exchange for an mTLS certificate.               |
+| `POST /agent/renew`                              | mTLS          | Renew the certificate.                          |
+| `GET /agent/tunnel` (WebSocket)                  | mTLS          | The tunnel (§7.6.2).                            |
+| `POST /agent/heartbeat`                          | mTLS          | Activity, health, version.                      |
+| `POST /agent/recordings/{session}`               | mTLS          | Upload direct-session recordings.               |
+| `POST /agent/identity-token`                     | mTLS          | Get an OIDC identity token for secret stores.   |
+| `GET /.well-known/openid-configuration`, `/oidc/jwks` | none     | OIDC discovery for secret stores.               |
+| `GET/POST/DELETE/LOCK/UNLOCK /tofu/state/{key}`  | per-run basic | OpenTofu `http` backend (§7.33.1).              |
+
+### 13.13 Health and metrics
+
+`GET /healthz` returns `200` when the database, gateway and HTTP server are up, and `503` otherwise. `GET /metrics` is Prometheus format (§7.32).
+
+## 14. Web UI sketches
+
+### 14.1 Top bar (all views)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ◉ tidepool   Activity  Servers  Sessions  Admin        [+ New server] ◐ jose ▾ │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+On phones the links collapse into a menu and "+ New server" stays visible.
+
+### 14.2 Activity feed (`GET /`)
+
+```
+┌───────────────────────────────────────────────┬──────────────────────────┐
+│ Activity                       [Mine ▾] [All] │ My servers               │
+│                                               │ ┌──────────────────────┐ │
+│ 10:42  brave-otter  running      go-dev       │ │ brave-otter  ● running│ │
+│ 10:41  brave-otter  setup: dotfiles ✓         │ │ go-dev · nyc3         │ │
+│ 10:39  brave-otter  claimed from pool         │ │ idle 52m · life 21h   │ │
+│ 10:31  calm-heron   ssh session ended (1h2m)  │ │ [Connect ▾] [Pause]   │ │
+│ 10:15  calm-heron   paused until 18:00 by ana │ └──────────────────────┘ │
+│ 09:58  quick-lynx   stopped (idle 1h)         │ ┌──────────────────────┐ │
+│ 09:57  quick-lynx   warning: stopping in 1m   │ │ calm-heron  ⏸ paused │ │
+│ 09:02  job 4f1c     make test ✓ (6m)          │ │ until 18:00           │ │
+│                                   [Load more] │ └──────────────────────┘ │
+└───────────────────────────────────────────────┴──────────────────────────┘
+```
+
+Entries arrive live. On phones the cards move above the feed as a horizontal strip.
+
+### 14.3 Server detail (`GET /vms/{id}`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ brave-otter   ● running   go-dev v7 · DigitalOcean nyc3 · amd64          │
+│ [Connect ▾] [Pause ▾] [Extend] [Stop] [Terminate]                        │
+│ Idle: 52m left  ▓▓▓▓▓▓▓▓░░   Lifetime: 21h left ▓▓▓▓▓▓▓▓▓░             │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Progress | Sessions | Previews | Sharing | Storage | Settings            │
+│                                                                          │
+│ Sessions                                                                 │
+│  ● jose   ssh   gateway  10:43-now    [Watch] [Join]                     │
+│    ana    web   gateway  09:12-09:40  [Play]                             │
+│                                                                          │
+│ Previews                                                                 │
+│  3000  https://3000-brave-otter-jose.preview.example.com  private  [⋯]  │
+│  [+ Add preview]                                                         │
+│                                                                          │
+│ Storage                                                                  │
+│  home  block 20G  attached                                               │
+│  data  /workspace 50G  attached   [Snapshot] [Grow]                      │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+The Connect menu offers Web terminal, copyable `ssh` and `mosh` commands, and the ssh_config snippet. The Progress tab is the live progress log.
+
+### 14.4 Session player and live view (`GET /sessions/{id}`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ jose on brave-otter · ssh via gateway · 10:43-11:05 · output+input       │
+│ [Download .cast] [Export bundle] [Legal hold]                            │
+├──────────────────────────────────────────────────────────────────────────┤
+│ ┌──────────────────────────────────────────────────────────────────────┐ │
+│ │ $ go test ./...                                                      │ │
+│ │ ok   example.com/api   1.2s                                          │ │
+│ │ ...                                                                  │ │
+│ └──────────────────────────────────────────────────────────────────────┘ │
+│ ▶ ━━━━━━━━━━●━━━━━━━━━━━━━━━━━━━━━  04:12 / 22:03   1x ▾                 │
+│    ▲ ana joined (view)   ▲ warning 15m                                   │
+│ Search in session: [ go test           ]  3 hits ‹ ›                     │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+For a live session the timeline is replaced by "Live", with Watch and Join (read-only or read-write) as the viewer's permissions allow.
+
+### 14.5 Template editor (`GET /admin/templates/{id}`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Template: go-dev   v7 (published)   [Test provision] [Publish v8]        │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Infra      Provider [DigitalOcean (module) ▾] Image [tidepool-go ▾]      │
+│            Size [s-4vcpu-8gb ▾] Arch [amd64] Regions [nyc3, sfo3]        │
+│ Lifecycle  Idle [1h] → [stop ▾]   Lifetime [24h] → [terminate ▾]         │
+│            Signals [✓ sessions ✓ input ✓ agent load ✓ previews]          │
+│ Pause      [✓ allowed] longest [24h] [✓ holds lifetime]                  │
+│ Storage    Home [block ▾] second server [refuse ▾]  Data [50G] [/workspace]│
+│ Home seed  [files ▾]  Home files (4) [Edit]   [ ] users may seed from snapshots│
+│ Network    [private ▾] direct access [ ] reachability [tunnel ▾]         │
+│ Recording  [output ▾]  ⚠ output+input also captures typed secrets         │
+│ Previews   access [owner's choice ▾] rate [100/s burst 200]              │
+│ Pool       [schedule ▾] weekdays 08-18: 3, otherwise 0; max age [24h]    │
+│ ...                                                                      │
+│ Fields marked ↺ inherit from global defaults.                            │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+Publishing opens a dialog with "Apply policy changes to running servers" (off by default) and the list of fields that changed.
+
+### 14.6 Fleet, quotas and needs attention (`GET /admin/fleet`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Fleet   [All states ▾] [All templates ▾]        Pool budget: $41 / month │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Server        Owner  Template  State      Idle   Life  Est. $/mo  Agent  │
+│ brave-otter   jose   go-dev    running    52m    21h   $24        ✓      │
+│ calm-heron    ana    go-dev    paused     -      -     $24        ✓      │
+│ old-crow      lee    py-gpu    running    3h     40h   $310       ⚠ missing│
+├──────────────────────────────────────────────────────────────────────────┤
+│ Quotas        Servers  Storage   Hours   Est. cost                        │
+│ jose          2 / 3    120/200G  -       $48                              │
+│ lee           1 / 3    80/200G   -       $310                             │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Needs attention (2)                                                      │
+│ orphan droplet 3829 (labels: vm 7a2c, terminated)   [Adopt] [Destroy]    │
+│ cleanup: detach vol-91 failing 3h                   [Retry] [Details]    │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+## 15. Deployment
+
+### 15.1 Overview
+
+Tidepool runs as one Docker container on its own server, with host networking so the SSH port, the mosh UDP range and the HTTP port are reachable directly. Everything it keeps is under one volume mounted at `/data`.
+
+### 15.2 Running the container
+
+```sh
+docker run -d --name tidepool \
+  --network host \
+  --restart unless-stopped \
+  -v /var/lib/tidepool:/data \
+  -e TIDEPOOL_PUBLIC_URL=https://tidepool.example.com \
+  -e TIDEPOOL_PREVIEW_DOMAIN=preview.example.com \
+  -e TIDEPOOL_BOOTSTRAP_ADMIN=admin \
+  ghcr.io/<org>/tidepool:latest
+```
+
+Provider credentials are passed as environment variables or files under `/data/providers`, as each provider example documents. The image includes `tofu`, `mosh-server` and the agent binaries for both architectures.
+
+### 15.3 SSH port and the host's sshd
+
+The gateway listens on port 22 by default (`TIDEPOOL_SSH_LISTEN`), so users can type `ssh brave-otter@tidepool.example.com`. The host's own sshd must then move to another port (for example 2222) before Tidepool starts; the documentation walks through this, and through the alternative of leaving the host's sshd on 22 and setting the gateway to another port, which `tidepool ssh-config` hides from users.
+
+### 15.4 Network and firewall
+
+Open the gateway's SSH port (TCP), the mosh range (UDP 60000-61000 by default), and HTTPS. In `private_network` reachability, the control server must also be on the providers' private networks.
+
+### 15.5 TLS
+
+TLS for the UI, the API and previews is the operator's: either give Tidepool a certificate for the public URL and a wildcard certificate for the preview domain, or put a reverse proxy in front that ends TLS and forwards to Tidepool's HTTP port, with a wildcard DNS record for the preview domain pointing at it. Tidepool does not request certificates itself.
+
+### 15.6 Upgrading
+
+Pull the new image and restart the container. Database migrations run at startup. Gateway, mosh and web terminal sessions drop during the restart; direct sessions continue. Agents see the new version and upgrade themselves (§7.6.4).
+
+### 15.7 Backup and restore
+
+Back up:
+
+1. the database, which replication and snapshots (§7.33.2) already send to the archive backend;
+2. the `/data/keys` directory, which holds the OpenTofu state key, the SSH CA, the TLS CA, the OIDC signing key and the gateway host key, and is not in the database (§7.33.1);
+3. recordings not yet archived, if losing them would matter (§7.16).
+
+To restore, put the keys back under `/data/keys`, restore the database from the latest replica or snapshot, and start Tidepool. Reconciliation (§7.1.4) then reports any difference between the restored database and the providers.
+
+### 15.8 Local quick start
+
+Two ways to run all of Tidepool on one machine, for trying it out and for developing Tidepool itself.
+
+**macOS with OrbStack.**
+
+1. Install OrbStack and run the Tidepool container in OrbStack's Docker, with the gateway on port 2222.
+2. Configure the shipped OrbStack provider script in local mode (it calls `orb` on the same Mac) and the shipped `orbstack-dev` template: isolated machines, `sync` home mode against a local MinIO container, tunnel reachability.
+3. Sign in as the bootstrap admin, add an SSH key, and run `tidepool create --connect`.
+
+**Linux with Incus.**
+
+1. Install Incus and initialize a storage pool.
+2. Run the Tidepool container with host networking and access to the Incus socket.
+3. Configure the shipped Incus provider (script or module) and the `incus-dev` template: `block` home mode on Incus custom storage volumes, tunnel reachability.
+4. Sign in, add an SSH key, and run `tidepool create --connect`.
+
+## 16. Resolved trade-offs index
+
+- **Scripts and OpenTofu modules instead of native cloud drivers** (§7.3).
+- **Best-effort recording of direct sessions**, flagged when the agent goes missing (§7.6.5).
+- **Block-mode homes live in one provider and region** and cannot be shared live by a second server (§7.9.3).
+- **xterm.js loaded only on terminal pages**, outside the main asset budget (§7.14).
+- **Input capture is a per-template choice** despite capturing typed secrets (§7.15.1).
+- **Unarchived recordings exist only on the control server's disk** (§7.16).
+- **Opt-in stored credentials for secret stores without federation** (§7.19.4).
+- **OpenTofu state key kept outside the database**, so backups need the key file too (§7.33.1).
+- **The control server's Docker socket allowed** for the Docker provider, despite being root on the host (§7.3.5).
+- **Silent, audited admin watching** of live sessions (§7.17.2).
+
+## 17. Open questions
+
+None at the time of writing. Every question raised while drafting this document has been settled; new questions raised in review go here.
+
+## 18. Future enhancements (post-v1)
+
+- OIDC sign-in for the web UI (proxy-header sign-in covers SSO through an auth proxy today, §7.26.1).
+- Short-lived SSH certificates for users, in place of uploaded keys.
+- An active/standby or multi-node control plane (§8.4).
+- Go-native cloud drivers alongside scripts and modules (§7.3).
+- First-class IDE integration (§7.11.5).
+
+## 19. Success criteria
+
+The v1 release is considered successful if:
+
+1. The gateway and recording add under 5ms p99 per keystroke over a direct connection on the same network (§8.1).
+2. One control server handles about 25 users, about 50 servers and about 50 concurrent sessions, with recording and live views on (§8.2).
+3. The full cycle of create, idle, stop or terminate, and recreate with the same home and data volume works on every shipped provider example: DigitalOcean, AWS EC2, Incus/LXD, OrbStack and Docker (local, remote and OrbStack Docker hosts), as scripts and as modules where shipped (§7.3.3, §7.3.5).
+4. Gateway, mosh and web terminal sessions are recorded, play back in the session player, and are found by metadata, output and command search (§7.15, §7.30).
+5. The local quick start works end to end on a Mac with OrbStack and on Linux with Incus (§15.8).
+6. The web UI meets WCAG 2.2 AA (§8.8), and every view, including the web terminal, works on a phone.
+7. Provisioning times are measured and shown per step and template (§8.1).
