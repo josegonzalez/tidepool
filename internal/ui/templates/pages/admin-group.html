@@ -1,0 +1,113 @@
+{{/* Admin: one group (PRD §7.26.5): its name, description and proxy
+     link, its members and its permission sets. */}}
+{{define "content" -}}
+{{with .Page -}}{{$g := .}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="group-heading">
+      <div class="card-head"><h2 id="group-heading">Group</h2></div>
+      <form method="post" action="/admin/groups/{{.ID}}" hx-post="/admin/groups/{{.ID}}" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="group_name">Name</label>
+          <div class="field"><input id="group_name" type="text" name="name" value="{{.Name}}" maxlength="64" required></div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="group_description">Description</label>
+          <div class="field"><input id="group_description" type="text" name="description" value="{{.Description}}" maxlength="256"></div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="group_proxy">Proxy group</label>
+          <div class="field">
+            <input id="group_proxy" type="text" name="proxy_group" value="{{.ProxyGroup}}" maxlength="256" spellcheck="false" autocapitalize="none">
+            <span class="muted small">Leave empty to unlink. Changing or removing the link drops the members the proxy added.{{if not .ProxyHeader}} The proxy's groups header isn't set, so links keep nothing in step yet.{{end}}</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Save group</button></div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="members-heading">
+      <div class="card-head"><h2 id="members-heading">Members</h2><span class="grow"></span><span class="muted small" data-count>{{len .Members}}</span></div>
+      <form method="post" action="/admin/groups/{{.ID}}/members" hx-post="/admin/groups/{{.ID}}/members" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="member_username">Add a member</label>
+          <div class="field inline-row">
+            <input id="member_username" type="text" name="username" value="{{.Member}}" maxlength="128" required spellcheck="false" autocapitalize="none" placeholder="username">
+            <button class="btn" type="submit">Add</button>
+          </div>
+        </div>
+      </form>
+      {{- if .Members}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">User</th><th scope="col" role="columnheader">Added by</th><th scope="col" role="columnheader">Since</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Members}}
+          <tr role="row">
+            <td role="cell" data-label="User"><a href="/admin/users/{{.UserID}}">{{.Username}}</a></td>
+            <td role="cell" data-label="Added by">{{if eq .Source "proxy"}}<span class="chip">proxy</span>{{else}}an admin{{end}}</td>
+            <td role="cell" data-label="Since"><time datetime="{{.AddedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.AddedAt.UTC.Format "Jan 2, 2006"}}</time></td>
+            <td role="cell" class="row-actions">
+              <form method="post" action="/admin/groups/{{$g.ID}}/members/{{.UserID}}/remove" hx-post="/admin/groups/{{$g.ID}}/members/{{.UserID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+                    hx-confirm="Remove {{.Username}} from {{$g.Name}}?{{if eq .Source "proxy"}} The proxy adds them again at their next sign-in while it sends the group.{{end}}">
+                <button class="btn btn-danger" type="submit" aria-label="Remove {{.Username}}">Remove</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="members"><p class="muted">No members yet.</p></div>
+      {{- end}}
+    </section>
+
+    <section class="card" aria-labelledby="group-sets-heading">
+      <div class="card-head"><h2 id="group-sets-heading">Permission sets</h2><span class="grow"></span><span class="muted small">Every member gets them</span></div>
+      <div class="form-row">
+        <span class="caption">Assigned</span>
+        <div class="field">
+          {{- if .Sets}}
+          <ul class="tag-list">
+            {{- range .Sets}}
+            <li><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
+              <form method="post" action="/admin/groups/{{$g.ID}}/permission-sets/{{.ID}}/remove" hx-post="/admin/groups/{{$g.ID}}/permission-sets/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+                <button class="btn btn-small" type="submit" aria-label="Unassign {{.Name}}">Unassign</button>
+              </form>
+            </li>
+            {{- end}}
+          </ul>
+          {{- else}}<span class="muted">None.</span>{{end}}
+        </div>
+      </div>
+      {{- if .Assignable}}
+      <form method="post" action="/admin/groups/{{.ID}}/permission-sets" hx-post="/admin/groups/{{.ID}}/permission-sets" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="group-set">Assign a set</label>
+          <div class="field inline-row">
+            <select id="group-set" name="set_id" required>
+              <option value="">Choose a set</option>
+              {{- range .Assignable}}<option value="{{.ID}}">{{.Name}}{{if .Config}} (config){{end}}</option>{{end}}
+            </select>
+            <button class="btn" type="submit">Assign</button>
+          </div>
+        </div>
+      </form>
+      {{- end}}
+    </section>
+
+    <section class="card card-danger" aria-labelledby="delete-group-heading">
+      <div class="card-head"><h2 id="delete-group-heading">Delete the group</h2></div>
+      <div class="card-foot">
+        <span class="muted small">Deleting removes its memberships and permission set assignments. Its members keep their accounts.</span><span class="grow"></span>
+        <form method="post" action="/admin/groups/{{.ID}}/delete" data-confirm="Delete the group {{.Name}}?">
+          <button class="btn btn-danger" type="submit">Delete group</button>
+        </form>
+      </div>
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

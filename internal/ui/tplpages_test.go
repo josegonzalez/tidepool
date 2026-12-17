@@ -124,9 +124,6 @@ func TestTemplatePages(t *testing.T) {
 	s := newEditorSite(t)
 	base := s.svc.Base().FlatValues()
 
-	if w := s.send(http.MethodGet, "/admin", nil); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin/templates" {
-		t.Fatalf("GET /admin = %d %q, want a redirect to the templates", w.Code, w.Header().Get("Location"))
-	}
 	expectPage(t, s.send(http.MethodGet, "/admin/templates", nil), http.StatusOK, "No templates yet", "New template")
 	expectPage(t, s.send(http.MethodGet, "/admin/templates/new", nil), http.StatusOK, "New template", "Create template",
 		`name="f.idle_timeout" value="`+base["idle_timeout"]+`"`, "↺", `x-data="templateEditor"`)

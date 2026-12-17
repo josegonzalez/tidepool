@@ -1,0 +1,53 @@
+{{/* Admin: the permission sets, the configuration file's first and read
+     only, and making one (PRD §7.26.4). */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="sets-heading">
+      <div class="card-head"><h2 id="sets-heading">Permission sets</h2><span class="grow"></span><span class="muted small">Assigned to users and groups, or granted by owners on servers</span></div>
+      {{- if .Sets}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Allows</th><th scope="col" role="columnheader">Source</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Sets}}
+          <tr role="row">
+            <td role="cell" data-label="Name"><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a></td>
+            <td role="cell" data-label="Description">{{if .Description}}{{.Description}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Allows">{{if .Summary}}{{range $i, $r := .Summary}}{{if $i}}; {{end}}<span class="muted">{{$r.Label}}:</span> {{$r.Value}}{{end}}{{else}}<span class="muted">nothing yet</span>{{end}}</td>
+            <td role="cell" data-label="Source">{{if .Config}}<span class="chip">config</span>{{else if .Hidden}}<span class="chip chip-warn" title="A set of the same name in the configuration file applies instead">hidden by config</span>{{else}}<span class="muted">database</span>{{end}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="sets">
+        <p class="empty-title">No permission sets</p>
+        <p class="muted">Without one, a developer can use no template.</p>
+      </div>
+      {{- end}}
+    </section>
+    <section class="card" aria-labelledby="new-set-heading">
+      <div class="card-head"><h2 id="new-set-heading">Make a permission set</h2></div>
+      <form method="post" action="/admin/permission-sets">
+        <div class="form-row">
+          <label class="caption" for="set_name">Name</label>
+          <div class="field">
+            <input id="set_name" type="text" name="name" value="{{.Name}}" maxlength="64" required placeholder="go developers">
+            <span class="muted small">Letters, digits, spaces and . _ -, up to 64 characters. You choose what it allows next.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="set_description">Description</label>
+          <div class="field"><input id="set_description" type="text" name="description" value="{{.Description}}" maxlength="256"></div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Make permission set</button></div>
+      </form>
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

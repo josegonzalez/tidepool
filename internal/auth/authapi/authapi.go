@@ -9,9 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -63,6 +61,8 @@ func Mount(o Options) func(chi.Router) {
 			r.Use(auth.RequireAdmin)
 			r.Get("/api/users", a.listUsers)
 			r.Get("/api/users/{id}", a.getUser)
+			r.Get("/api/users/{id}/keys", a.listUserKeys)
+			r.Get("/api/invites", a.listInvites)
 			r.Group(func(r chi.Router) {
 				r.Use(auth.RequireSession)
 				r.Post("/api/users", a.createUser)
@@ -216,7 +216,34 @@ func keyJSON(k auth.SSHKey) gen.SSHKey {
 }
 
 func (a *api) listKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := a.svc.ListKeys(r.Context(), auth.FromContext(r.Context()).User.ID)
+	a.writeKeys(w, r, auth.FromContext(r.Context()).User.ID)
+}
+
+func (a *api) listUserKeys(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := a.svc.GetUser(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.writeKeys(w, r, id)
+}
+
+func (a *api) listInvites(w http.ResponseWriter, r *http.Request) {
+	invites, err := a.svc.ListInvites(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := gen.InviteList{Items: make([]gen.Invite, len(invites))}
+	for i, inv := range invites {
+		out.Items[i] = gen.Invite{Id: inv.ID, Role: gen.Role(inv.Role), CreatedBy: inv.CreatedBy, CreatedByName: inv.CreatedByName,
+			CreatedAt: inv.CreatedAt, ExpiresAt: inv.ExpiresAt, Usable: inv.Usable}
+	}
+	server.WriteJSON(w, http.StatusOK, out)
+}
+
+func (a *api) writeKeys(w http.ResponseWriter, r *http.Request, userID string) {
+	keys, err := a.svc.ListKeys(r.Context(), userID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -364,20 +391,12 @@ func (a *api) enableUser(w http.ResponseWriter, r *http.Request) { a.setDisabled
 
 // InvitePath is the UI page an invite link opens, with the token in the
 // query, which the request log never records.
-const InvitePath = "/invite"
+const InvitePath = auth.InvitePage
 
 // inviteURL is the link for token on server.public_url, or on the
 // request's own host when that is unset.
 func (a *api) inviteURL(r *http.Request, token string) string {
-	base := strings.TrimSuffix(a.cfg().Server.PublicURL, "/")
-	if base == "" {
-		scheme := "http"
-		if server.RequestHTTPS(r, a.cfg().Auth.Proxy) {
-			scheme = "https"
-		}
-		base = scheme + "://" + r.Host
-	}
-	return base + InvitePath + "?token=" + url.QueryEscape(token)
+	return auth.InviteURL(a.cfg(), r, token)
 }
 
 func (a *api) createInvite(w http.ResponseWriter, r *http.Request) {

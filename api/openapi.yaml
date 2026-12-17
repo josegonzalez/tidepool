@@ -797,6 +797,32 @@ paths:
           $ref: "#/components/responses/InternalError"
 
   /api/invites:
+    get:
+      operationId: listInvites
+      tags: [Users]
+      summary: List pending invites
+      description: |
+        The invites that haven't been used, revoked or expired, newest
+        first, at most 500, without their tokens. `usable` is false when
+        the inviter is disabled or, for an admin invite, no longer an
+        admin, so the link doesn't work. Used, revoked and expired invites
+        are in the audit log. Admins only.
+      responses:
+        "200":
+          description: The pending invites.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
     post:
       operationId: createInvite
       tags: [Users]
@@ -1044,6 +1070,33 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Access"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/keys:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listUserKeys
+      tags: [Users]
+      summary: List a user's SSH keys
+      description: The user's SSH public keys, oldest first. Only the user can add or delete them. Admins only.
+      responses:
+        "200":
+          description: The keys.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SSHKeyList"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2656,6 +2709,39 @@ components:
         created_at:
           type: string
           format: date-time
+    Invite:
+      type: object
+      required: [id, role, created_by, created_by_name, created_at, expires_at, usable]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        created_by:
+          type: string
+          description: The inviting admin's user id.
+        created_by_name:
+          type: string
+          description: The inviting admin's username.
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        usable:
+          type: boolean
+          description: False when the inviter is disabled or, for an admin invite, no longer an admin.
+    InviteList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Invite"
     InviteAccept:
       type: object
       required: [token]

@@ -1,0 +1,208 @@
+{{/* Admin: one user (PRD §7.26.2 to §7.26.4): their account, role and
+     state, groups, permission sets, API tokens and SSH keys. */}}
+{{define "content" -}}
+{{with .Page -}}{{$u := .}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    {{- if .ID}}
+    <section class="card" aria-labelledby="account-heading">
+      <div class="card-head"><h2 id="account-heading">Account</h2><span class="grow"></span>
+        {{- if .Disabled}}<span class="chip chip-danger">disabled</span>{{else if .MustChange}}<span class="chip chip-warn">temporary password</span>{{end}}</div>
+      <dl class="facts">
+        <div><dt>Username</dt><dd class="mono">{{.Username}}</dd></div>
+        <div><dt>Name</dt><dd>{{if .DisplayName}}{{.DisplayName}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
+        <div><dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
+        <div><dt>Sign-in</dt><dd>{{if .Proxy}}Through the auth proxy{{else}}Password{{end}}</dd></div>
+        <div><dt>UID and GID</dt><dd class="mono">{{.UID}} / {{.GID}}</dd></div>
+        <div><dt>Joined</dt><dd><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></dd></div>
+        <div><dt>Last seen</dt><dd>{{.LastSeen}}</dd></div>
+        {{- if .Disabled}}
+        <div><dt>Volumes deleted</dt><dd><time datetime="{{.VolumesDelete.ISO}}">{{.VolumesDelete.Text}}</time></dd></div>
+        {{- end}}
+      </dl>
+      <form method="post" action="/admin/users/{{.ID}}/role" hx-post="/admin/users/{{.ID}}/role" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <span class="caption" id="role-label">Role</span>
+          <div class="field choices" role="radiogroup" aria-labelledby="role-label">
+            <label class="choice"><input type="radio" name="role" value="developer"{{if eq .Role "developer"}} checked{{end}}{{if .Self}} disabled{{end}}><span>Developer <span class="muted">uses their own servers, and what their permission sets allow</span></span></label>
+            <label class="choice"><input type="radio" name="role" value="admin"{{if eq .Role "admin"}} checked{{end}}{{if .Self}} disabled{{end}}><span>Admin <span class="muted">can do everything</span></span></label>
+            {{- if .Self}}<span class="muted small">You can't change your own role.</span>{{else}}<span class="muted small">Demoting an admin revokes their admin tokens and the tokens they made for others.</span>{{end}}
+          </div>
+        </div>
+        {{- if not .Self}}
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Save role</button></div>
+        {{- end}}
+      </form>
+      {{- if not .Self}}
+      <div class="card-foot">
+        {{- if .Disabled}}
+        <span class="muted small">Enabling the user again keeps their volumes.</span><span class="grow"></span>
+        <form method="post" action="/admin/users/{{.ID}}/enable" hx-post="/admin/users/{{.ID}}/enable" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+          <button class="btn" type="submit">Enable {{.Username}}</button>
+        </form>
+        {{- else}}
+        <span class="muted small">Disabling ends their sessions, revokes their API tokens and schedules their volumes for deletion.</span><span class="grow"></span>
+        <form method="post" action="/admin/users/{{.ID}}/disable" hx-post="/admin/users/{{.ID}}/disable" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+              hx-confirm="Disable {{.Username}}? Their sessions end, their API tokens are revoked and their volumes are deleted after the retention period.">
+          <button class="btn btn-danger" type="submit">Disable {{.Username}}</button>
+        </form>
+        {{- end}}
+      </div>
+      {{- end}}
+    </section>
+
+    <section class="card" aria-labelledby="sets-heading">
+      <div class="card-head"><h2 id="sets-heading">Groups and permission sets</h2></div>
+      <div class="form-row">
+        <span class="caption">Groups</span>
+        <div class="field">
+          {{- if .Groups}}
+          <ul class="inline-list">
+            {{- range .Groups}}<li><a href="/admin/groups/{{.GroupID}}">{{.GroupName}}</a>{{if eq .Source "proxy"}} <span class="chip">proxy</span>{{end}}</li>{{end}}
+          </ul>
+          {{- else}}<span class="muted">None. Add members on a group's page.</span>{{end}}
+        </div>
+      </div>
+      <div class="form-row">
+        <span class="caption">Assigned</span>
+        <div class="field">
+          {{- if .Direct}}
+          <ul class="tag-list">
+            {{- range .Direct}}
+            <li><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
+              <form method="post" action="/admin/users/{{$u.ID}}/permission-sets/{{.ID}}/remove" hx-post="/admin/users/{{$u.ID}}/permission-sets/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+                <button class="btn btn-small" type="submit" aria-label="Unassign {{.Name}}">Unassign</button>
+              </form>
+            </li>
+            {{- end}}
+          </ul>
+          {{- else}}<span class="muted">None.</span>{{end}}
+          {{- with .Inherited}}
+          <span class="muted small">Through groups: {{range $i, $s := .}}{{if $i}}, {{end}}<a href="/admin/permission-sets/{{$s.Set.ID}}">{{$s.Set.Name}}</a> ({{$s.GroupName}}){{end}}.</span>
+          {{- end}}
+        </div>
+      </div>
+      {{- if .Assignable}}
+      <form method="post" action="/admin/users/{{.ID}}/permission-sets" hx-post="/admin/users/{{.ID}}/permission-sets" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="user-set">Assign a set</label>
+          <div class="field inline-row">
+            <select id="user-set" name="set_id" required>
+              <option value="">Choose a set</option>
+              {{- range .Assignable}}<option value="{{.ID}}">{{.Name}}{{if .Config}} (config){{end}}</option>{{end}}
+            </select>
+            <button class="btn" type="submit">Assign</button>
+          </div>
+        </div>
+      </form>
+      {{- end}}
+      <div class="form-row">
+        <span class="caption">Allowed</span>
+        <div class="field">
+          {{- if .Permissions}}
+          <dl class="summary">{{range .Permissions}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>
+          {{- else}}<span class="muted">Nothing beyond their own servers. With no set, a developer can use no template.</span>{{end}}
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="tokens-heading">
+      <div class="card-head"><h2 id="tokens-heading">API tokens</h2><span class="grow"></span><span class="muted small" data-count>{{.ActiveTokens}} of {{.MaxTokens}}</span></div>
+      {{- with .NewToken}}
+      <div class="card-body token-reveal" x-data="copyValue">
+        <p>Copy the new token now: it is shown only this once. Pass it to its owner safely.</p>
+        <div class="reveal-value">
+          <code id="new-token-value" x-ref="value">{{.}}</code>
+          <button class="btn" type="button" @click="copy" x-text="label">Copy</button>
+        </div>
+      </div>
+      {{- end}}
+      {{- if .TokenBlock}}
+      <div class="card-body"><p class="muted">{{.TokenBlock}}</p></div>
+      {{- else}}
+      <form method="post" action="/admin/users/{{.ID}}/tokens" hx-post="/admin/users/{{.ID}}/tokens" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="form_id" value="{{.FormID}}">
+        <div class="form-row">
+          <label class="caption" for="token_name">Name</label>
+          <div class="field"><input id="token_name" type="text" name="name" value="{{.TokenName}}" maxlength="128" required placeholder="ci deploy"></div>
+        </div>
+        <div class="form-row">
+          <span class="caption" id="scope-label">Scope</span>
+          <div class="field choices" role="radiogroup" aria-labelledby="scope-label">
+            <label class="choice"><input type="radio" name="scope" value="read"{{if eq .Scope "read"}} checked{{end}}><span><span class="mono">read</span> <span class="muted">GET requests only</span></span></label>
+            <label class="choice"><input type="radio" name="scope" value="vm_control"{{if eq .Scope "vm_control"}} checked{{end}}><span><span class="mono">vm_control</span> <span class="muted">read, plus server actions such as connect, pause and stop</span></span></label>
+            <span class="muted small">Tokens for others can't have the admin scope, and never do more than {{.Username}}'s role allows.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="expires_in_days">Expires in</label>
+          <div class="field">
+            <span class="inline-field"><input id="expires_in_days" type="number" name="expires_in_days" value="{{.ExpiresDays}}" min="1" max="365" step="1" inputmode="numeric" required> days</span>
+            <span class="muted small">Required, from 1 to 365 days.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="servers">Servers</label>
+          <div class="field">
+            <input id="servers" type="text" name="servers" value="{{.Servers}}" spellcheck="false" autocapitalize="none">
+            <span class="muted small">Optional. Server ids, separated by commas or spaces, to limit the token to those servers.</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Create token</button></div>
+      </form>
+      {{- end}}
+      {{- if .Tokens}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Token</th><th scope="col" role="columnheader">Scope</th><th scope="col" role="columnheader">Servers</th><th scope="col" role="columnheader">Expires</th><th scope="col" role="columnheader">Last used</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Tokens}}
+          <tr role="row">
+            <td role="cell" data-label="Name">{{.Name}}{{if .ByAdmin}} <span class="muted small">made by an admin</span>{{end}}</td>
+            <td role="cell" data-label="Token" class="mono">{{.Prefix}}…</td>
+            <td role="cell" data-label="Scope"><span class="chip">{{.Scope}}</span></td>
+            <td role="cell" data-label="Servers">{{if .Servers}}<span class="mono">{{.Servers}}</span>{{else}}<span class="muted">all</span>{{end}}</td>
+            <td role="cell" data-label="Expires">{{if .Expired}}<span class="chip chip-danger">expired</span>{{else}}<time datetime="{{.Expires.ISO}}"{{if .Soon}} class="chip chip-warn"{{end}}>{{.Expires.Text}}</time>{{end}}</td>
+            <td role="cell" data-label="Last used">{{.LastUsed}}</td>
+            <td role="cell" class="row-actions">
+              <form method="post" action="/admin/users/{{$u.ID}}/tokens/{{.ID}}/revoke" hx-post="/admin/users/{{$u.ID}}/tokens/{{.ID}}/revoke" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+                    hx-confirm="Revoke the token {{.Name}}? Anything using it is refused from then on.">
+                <button class="btn btn-danger" type="submit" aria-label="Revoke the token {{.Name}}">Revoke</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="tokens"><p class="muted">No API tokens.</p></div>
+      {{- end}}
+    </section>
+
+    <section class="card" aria-labelledby="keys-heading">
+      <div class="card-head"><h2 id="keys-heading">SSH keys</h2><span class="grow"></span><span class="muted small">Only {{.Username}} can add or delete them</span></div>
+      {{- if .Keys}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Type</th><th scope="col" role="columnheader">Fingerprint</th><th scope="col" role="columnheader">Added</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Keys}}
+          <tr role="row">
+            <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
+            <td role="cell" data-label="Type">{{.Type}}</td>
+            <td role="cell" data-label="Fingerprint" class="mono wrap">{{.Fingerprint}}</td>
+            <td role="cell" data-label="Added"><time datetime="{{.Added.ISO}}">{{.Added.Text}}</time></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="keys"><p class="muted">No SSH keys.</p></div>
+      {{- end}}
+    </section>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
+{{- end}}

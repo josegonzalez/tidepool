@@ -1287,6 +1287,25 @@ type Health struct {
 	Status CheckStatus            `json:"status"`
 }
 
+// Invite defines model for Invite.
+type Invite struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// CreatedBy The inviting admin's user id.
+	CreatedBy string `json:"created_by"`
+
+	// CreatedByName The inviting admin's username.
+	CreatedByName string    `json:"created_by_name"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	Id            string    `json:"id"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role Role `json:"role"`
+
+	// Usable False when the inviter is disabled or, for an admin invite, no longer an admin.
+	Usable bool `json:"usable"`
+}
+
 // InviteAccept defines model for InviteAccept.
 type InviteAccept struct {
 	// Password Required unless signed in through the auth proxy; at least 12 characters.
@@ -1320,6 +1339,11 @@ type InviteCreated struct {
 
 	// Url The link to send, on `server.public_url` (or the request's host when that is unset).
 	Url string `json:"url"`
+}
+
+// InviteList defines model for InviteList.
+type InviteList struct {
+	Items []Invite `json:"items"`
 }
 
 // JobAccepted defines model for JobAccepted.

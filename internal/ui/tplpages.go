@@ -186,6 +186,9 @@ type versionView struct {
 
 // templateEditor is the editor page's data.
 type templateEditor struct {
+	// adminFrame is the admin sidebar; its Notice and Error are the
+	// editor's own fields below.
+	adminFrame
 	// New is the page that creates a template.
 	New  bool
 	ID   string
@@ -234,6 +237,7 @@ type templateRow struct {
 
 // templateList is the list page's data.
 type templateList struct {
+	adminFrame
 	Rows   []templateRow
 	Notice string
 }
@@ -372,6 +376,7 @@ func (u *UI) templatesList(w http.ResponseWriter, r *http.Request) {
 		// Fixed text: the query string is anyone's to write.
 		data.Notice = "Deleted the template."
 	}
+	data.adminFrame = u.newFrame(templatesPage, "Templates")
 	u.renderPage(w, r, "templates", pageData{Title: "Templates", Nav: nav("Admin"), Page: data})
 }
 
@@ -379,6 +384,7 @@ func (u *UI) newTemplatePage(w http.ResponseWriter, r *http.Request) {
 	base := u.templates.Base().FlatValues()
 	defaults := fieldState{values: base}
 	e := &templateEditor{New: true, Rows: editorRowsFor(defaults, defaults, base, nil)}
+	e.adminFrame = u.editorFrame()
 	u.renderPage(w, r, "template", pageData{Title: "New template", Nav: nav("Admin"), Page: e})
 }
 
@@ -408,6 +414,7 @@ func (u *UI) templatePage(w http.ResponseWriter, r *http.Request) {
 	case q.Get("created") != "":
 		e.Notice = "Created the template."
 	}
+	e.adminFrame = u.editorFrame()
 	u.renderPage(w, r, "template", pageData{Title: "Template " + t.Name, Nav: nav("Admin"), Page: e})
 }
 
@@ -529,6 +536,7 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 	if !e.New {
 		title = "Template " + e.Name
 	}
+	e.adminFrame = u.editorFrame()
 	u.renderStatus(w, r, status, "template", pageData{Title: title, Nav: nav("Admin"), Page: e})
 }
 
@@ -546,4 +554,12 @@ func (u *UI) failTemplates(w http.ResponseWriter, r *http.Request, err error) {
 			slog.String("request_id", server.RequestID(r.Context())))
 		http.Error(w, "Something went wrong. Try again; the request ID names the problem in the server log.", http.StatusInternalServerError)
 	}
+}
+
+// editorFrame is the admin sidebar of a template's page, with Templates
+// current.
+func (u *UI) editorFrame() adminFrame {
+	f := u.newFrame(templatesPage, "")
+	f.Back = &link{Label: "Templates", Href: templatesPage}
+	return f
 }

@@ -1,0 +1,119 @@
+{{/* Admin: the audit log (PRD §7.27): search with the query language and
+     a range, newest first, export as CSV, and purge matching entries
+     after a dry run. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="search-heading">
+      <div class="card-head"><h2 id="search-heading">Search</h2></div>
+      <form method="get" action="/admin/audit" role="search">
+        <div class="form-row">
+          <label class="caption" for="audit_q">Query</label>
+          <div class="field wide">
+            <input id="audit_q" type="search" name="q" value="{{.Query}}" maxlength="2048" spellcheck="false" autocapitalize="none" class="mono" placeholder="action:user.* who:vera result:failed">
+            <span class="muted small">Fields such as <span class="mono">who</span>, <span class="mono">action</span>, <span class="mono">result</span>, <span class="mono">target</span>, <span class="mono">ip</span> and <span class="mono">status</span>; wildcards, <span class="mono">AND</span>, <span class="mono">OR</span>, <span class="mono">-</span>, parentheses and <span class="mono">@path:value</span> into the details.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <span class="caption" id="range-label">Range (UTC)</span>
+          <div class="field selects" role="group" aria-labelledby="range-label">
+            <label>From <input type="datetime-local" name="from" value="{{.From}}"></label>
+            <label>To <input type="datetime-local" name="to" value="{{.To}}"></label>
+          </div>
+        </div>
+        <div class="form-actions">
+          {{- with .ExportURL}}
+          <a class="btn" href="{{.}}" download>Export CSV</a>
+          {{- end}}
+          <button class="btn btn-primary" type="submit">Search</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="entries-heading">
+      <div class="card-head"><h2 id="entries-heading">Entries</h2><span class="grow"></span><span class="muted small">Newest first</span></div>
+      {{- if .Events}}
+      <table class="rows-table audit-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Time</th><th scope="col" role="columnheader">Actor</th><th scope="col" role="columnheader">Action</th><th scope="col" role="columnheader">Target</th><th scope="col" role="columnheader">Result</th><th scope="col" role="columnheader">Details</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Events}}
+          <tr role="row" data-entry="{{.ID}}">
+            <td role="cell" data-label="Time"><time datetime="{{.AtISO}}">{{.At}}</time></td>
+            <td role="cell" data-label="Actor">{{.Actor}}{{if ne .ActorKind "user"}} <span class="muted small">{{.ActorKind}}</span>{{end}}</td>
+            <td role="cell" data-label="Action" class="mono">{{.Action}}{{if gt .Repeat 1}} <span class="chip">×{{.Repeat}}</span>{{end}}</td>
+            <td role="cell" data-label="Target">{{if .Target}}{{with .TargetType}}<span class="muted small">{{.}}</span> {{end}}{{.Target}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Result">{{if eq .Outcome "failure"}}<span class="chip chip-danger">failed{{with .Status}} {{.}}{{end}}</span>{{with .Code}} <span class="mono small">{{.}}</span>{{end}}{{else}}<span class="muted">ok</span>{{end}}</td>
+            <td role="cell" data-label="Details">
+              <details class="entry-details">
+                <summary>Show</summary>
+                <dl class="summary">
+                  {{- with .IP}}<div><dt>Client</dt><dd class="mono">{{.}}</dd></div>{{end}}
+                  {{- with .Request}}<div><dt>Request</dt><dd class="mono">{{.}}</dd></div>{{end}}
+                  {{- with .RequestID}}<div><dt>Request ID</dt><dd class="mono">{{.}}</dd></div>{{end}}
+                  {{- with .ActorID}}<div><dt>Actor ID</dt><dd class="mono">{{.}}</dd></div>{{end}}
+                </dl>
+                {{- with .Det}}<pre class="details-json">{{.}}</pre>{{end}}
+              </details>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else if .Searched}}
+      <div class="empty-state" data-empty="entries">
+        <p class="empty-title">No entries match</p>
+        <p class="muted">Try a wider range or a shorter query.</p>
+      </div>
+      {{- end}}
+      {{- if or .Next .Newest}}
+      <div class="card-foot">
+        {{- with .Newest}}<a href="{{.}}">Newest entries</a>{{end}}
+        <span class="grow"></span>
+        {{- with .Next}}<a href="{{.}}">Older entries</a>{{end}}
+      </div>
+      {{- end}}
+    </section>
+
+    <section class="card card-danger" aria-labelledby="purge-heading">
+      <div class="card-head"><h2 id="purge-heading">Purge matching entries</h2></div>
+      {{- if .Filtered}}
+      <form method="post" action="/admin/audit/purge" hx-post="/admin/audit/purge" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="q" value="{{.Query}}">
+        <input type="hidden" name="from" value="{{.From}}">
+        <input type="hidden" name="to" value="{{.To}}">
+        <div class="card-body">
+          <p class="muted small">Deletes the entries the search above matches, before retention would, for example to honour an erasure request. Successful purge entries are kept. The purge is recorded with its reason.</p>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="purge_reason">Reason</label>
+          <div class="field"><textarea id="purge_reason" name="reason" rows="2" maxlength="1000" required>{{.Reason}}</textarea></div>
+        </div>
+        {{- if .Counted}}
+        <input type="hidden" name="step" value="purge">
+        <input type="hidden" name="expected_count" value="{{.Count}}">
+        <div class="form-row">
+          <label class="caption" for="purge_confirm">Confirm</label>
+          <div class="field">
+            <p class="purge-count" data-count><strong>{{.Count}}</strong> {{if eq .Count 1}}entry matches{{else}}entries match{{end}}.</p>
+            <input id="purge_confirm" type="text" name="confirm" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="purge">
+            <span class="muted small">Type purge to delete them. If a different number matches by then, nothing is deleted.</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-danger" type="submit"{{if eq .Count 0}} disabled{{end}}>Delete {{.Count}} {{if eq .Count 1}}entry{{else}}entries{{end}}</button></div>
+        {{- else}}
+        <input type="hidden" name="step" value="count">
+        <div class="form-actions"><button class="btn" type="submit">Count matching entries</button></div>
+        {{- end}}
+      </form>
+      {{- else}}
+      <div class="card-body"><p class="muted">Search with a query or a range first: a purge never deletes the whole log at once.</p></div>
+      {{- end}}
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

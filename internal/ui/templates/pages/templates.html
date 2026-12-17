@@ -2,6 +2,9 @@
      the database's. */}}
 {{define "content" -}}
 {{- with .Page}}
+<div class="admin-layout">
+{{template "admin-sidebar" .}}
+<div class="admin-main">
 <section class="tpl-head">
   <h1>Templates</h1>
   <span class="grow"></span>
@@ -35,5 +38,7 @@
   <p class="empty">No templates yet. A template is the recipe for a server: its provider, image and size, and how long it lives. Fields it doesn't set inherit from the defaults block.</p>
   {{- end}}
 </section>
+</div>
+</div>
 {{- end}}
 {{- end}}

@@ -381,6 +381,39 @@ func setUsers(ctx context.Context, q querier, setID string) ([]string, error) {
 		ON a.subject_kind = 'group' AND a.subject_id = m.group_id WHERE a.permission_set_id = ?`, setID, setID)
 }
 
+// Assignment is a user or group a permission set is assigned to.
+type Assignment struct {
+	// Kind is SubjectUser or SubjectGroup.
+	Kind string
+	ID   string
+	Name string
+}
+
+// ListAssignments returns the users and then the groups the permission
+// set with the id is assigned to, each ordered by name. A set the
+// configuration file no longer declares can still have assignments, so
+// the id isn't checked.
+func (s *Service) ListAssignments(ctx context.Context, setID string) ([]Assignment, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT 'user', u.id, u.username FROM subject_permission_sets a
+		JOIN users u ON a.subject_kind = 'user' AND u.id = a.subject_id WHERE a.permission_set_id = ?
+		UNION ALL SELECT 'group', g.id, g.name FROM subject_permission_sets a
+		JOIN groups g ON a.subject_kind = 'group' AND g.id = a.subject_id WHERE a.permission_set_id = ?
+		ORDER BY 1 DESC, 3 COLLATE NOCASE`, setID, setID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Assignment{}
+	for rows.Next() {
+		var a Assignment
+		if err := rows.Scan(&a.Kind, &a.ID, &a.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]string, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {

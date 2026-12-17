@@ -61,7 +61,6 @@ func TestHomePage(t *testing.T) {
 		`<a href="/sessions">Sessions</a>`,
 		`<a href="/hosts">Hosts</a>`,
 		`<a href="/access">Access</a>`,
-		`<a href="/admin">Admin</a>`,
 		`href="/vms/new">+ New server</a>`,
 		`data-theme-toggle`,
 		`id="account-menu"`,
@@ -78,6 +77,10 @@ func TestHomePage(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the home page lacks %s", want)
 		}
+	}
+	// Only admins see the Admin link.
+	if strings.Contains(body, ">Admin</a>") {
+		t.Error("the signed-out home page links the admin pages")
 	}
 	// Every asset is linked by its hashed URL, and app.js loads before
 	// Alpine.

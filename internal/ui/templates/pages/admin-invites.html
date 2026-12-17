@@ -1,0 +1,76 @@
+{{/* Admin: invite someone by link, and the pending invites (PRD
+     §7.26.2). */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    {{- with .NewLink}}
+    <section class="card token-reveal" aria-labelledby="new-invite-heading" x-data="copyValue">
+      <div class="card-head"><h2 id="new-invite-heading">The invite link</h2></div>
+      <div class="card-body">
+        <p>Copy it now: it is shown only this once. It works once, until it expires.</p>
+        <div class="reveal-value">
+          <code id="new-invite-link" x-ref="value">{{.}}</code>
+          <button class="btn" type="button" @click="copy" x-text="label">Copy</button>
+        </div>
+      </div>
+    </section>
+    {{- end}}
+    <section class="card" aria-labelledby="invite-heading">
+      <div class="card-head"><h2 id="invite-heading">Invite someone</h2></div>
+      <form method="post" action="/admin/invites" hx-post="/admin/invites" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="form_id" value="{{.FormID}}">
+        <div class="form-row">
+          <span class="caption" id="invite-role-label">Role</span>
+          <div class="field choices" role="radiogroup" aria-labelledby="invite-role-label">
+            <label class="choice"><input type="radio" name="role" value="developer"{{if eq .Role "developer"}} checked{{end}}><span>Developer</span></label>
+            <label class="choice"><input type="radio" name="role" value="admin"{{if eq .Role "admin"}} checked{{end}}{{if .NoAdmin}} disabled{{end}}><span>Admin{{if .NoAdmin}} <span class="muted">only an admin by stored role can invite admins</span>{{end}}</span></label>
+            <span class="muted small">The person chooses their username and password, or takes the role on their proxy account.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="invite_days">Expires in</label>
+          <div class="field">
+            <span class="inline-field"><input id="invite_days" type="number" name="expires_in_days" value="{{.Days}}" min="1" max="30" step="1" inputmode="numeric" required> days</span>
+            <span class="muted small">From 1 to 30 days.</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Create invite</button></div>
+      </form>
+    </section>
+    <section class="card" aria-labelledby="invites-heading">
+      <div class="card-head"><h2 id="invites-heading">Pending invites</h2><span class="grow"></span><span class="muted small">Used and revoked invites are in the audit log</span></div>
+      {{- if .Invites}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Role</th><th scope="col" role="columnheader">Invited by</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Expires</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Invites}}
+          <tr role="row">
+            <td role="cell" data-label="Role">{{if eq .Role "admin"}}Admin{{else}}Developer{{end}}{{if not .Usable}} <span class="chip chip-warn" title="The inviter is disabled or no longer an admin">not usable</span>{{end}}</td>
+            <td role="cell" data-label="Invited by">{{.By}}</td>
+            <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
+            <td role="cell" data-label="Expires"><time datetime="{{.Expires.ISO}}">{{.Expires.Text}}</time></td>
+            <td role="cell" class="row-actions">
+              <form method="post" action="/admin/invites/{{.ID}}/revoke" hx-post="/admin/invites/{{.ID}}/revoke" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+                    hx-confirm="Revoke this invite? Its link stops working.">
+                <button class="btn btn-danger" type="submit" aria-label="Revoke the {{.Role}} invite made {{.Created.Text}} by {{.By}}">Revoke</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="invites">
+        <p class="empty-title">No pending invites</p>
+        <p class="muted">Make one above and send its link.</p>
+      </div>
+      {{- end}}
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

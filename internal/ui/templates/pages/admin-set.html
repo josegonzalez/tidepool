@@ -1,0 +1,173 @@
+{{/* Admin: one permission set (PRD §7.26.4): the editor, or the
+     document read only for a set the configuration file declares or
+     hides, and who it is assigned to. Templates are checkboxes by name
+     that send ids (templateOptions). */}}
+{{define "content" -}}
+{{with .Page -}}{{$s := .}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    {{- if .Config}}
+    <p class="note">Declared in the configuration file, so it is read-only here. Change it in the file and reload the server.</p>
+    {{- else if .Hidden}}
+    <p class="note">A set of the same name in the configuration file applies instead, to this set's assignments too. This one can only be deleted; assign the declared set instead.</p>
+    {{- end}}
+    <section class="card" aria-labelledby="editor-heading">
+      <div class="card-head"><h2 id="editor-heading">What it allows</h2><span class="grow"></span>{{with .Updated.Text}}<span class="muted small">Changed {{.}}</span>{{end}}</div>
+      <form method="post" action="/admin/permission-sets/{{.ID}}" hx-post="/admin/permission-sets/{{.ID}}" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <fieldset class="plain"{{if .ReadOnly}} disabled{{end}}>
+          <legend class="visually-hidden">The permission set {{.Name}}</legend>
+          <div class="form-row">
+            <label class="caption" for="set_name">Name</label>
+            <div class="field"><input id="set_name" type="text" name="name" value="{{.Name}}" maxlength="64" required></div>
+          </div>
+          <div class="form-row">
+            <label class="caption" for="set_description">Description</label>
+            <div class="field"><input id="set_description" type="text" name="description" value="{{.Description}}" maxlength="256"></div>
+          </div>
+          <div class="form-row">
+            <span class="caption" id="templates-label">Templates</span>
+            <div class="field">
+              <div class="checks" role="group" aria-labelledby="templates-label" aria-describedby="templates-help">
+                {{- range .Templates}}
+                <label class="choice"><input type="checkbox" name="templates" value="{{.Value}}"{{if .Checked}} checked{{end}}{{if .Disabled}} disabled{{end}}><span>{{.Label}}</span></label>
+                {{- end}}
+              </div>
+              <span class="muted small" id="templates-help">The templates members can make servers from; with none, no template.</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="caption" id="server-label">Server actions</span>
+            <div class="field checks" role="group" aria-labelledby="server-label">
+              {{- range .Server}}
+              <label class="choice"><input type="checkbox" name="server" value="{{.Value}}"{{if .Checked}} checked{{end}}><span>{{.Label}}</span></label>
+              {{- end}}
+              <span class="muted small">On every server the user can reach when assigned to a user or group; on one server when its owner grants the set.</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="caption" for="set_grantable">Grantable</label>
+            <div class="field">
+              <input id="set_grantable" type="text" name="grantable" value="{{.Grantable}}" spellcheck="false" placeholder="viewer, user">
+              <span class="muted small">Permission sets an owner may grant when sharing a server, by name, separated by commas, or * for any.</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="caption" id="recordings-label">Recordings</span>
+            <div class="field selects" role="group" aria-labelledby="recordings-label">
+              <label>Watch <select name="watch">
+                <option value=""{{if eq .Watch ""}} selected{{end}}>own only</option>
+                <option value="shared"{{if eq .Watch "shared"}} selected{{end}}>shared servers</option>
+                <option value="all"{{if eq .Watch "all"}} selected{{end}}>all</option>
+              </select></label>
+              <label>Search <select name="search">
+                <option value=""{{if eq .Search ""}} selected{{end}}>own only</option>
+                <option value="shared"{{if eq .Search "shared"}} selected{{end}}>shared servers</option>
+                <option value="all"{{if eq .Search "all"}} selected{{end}}>all</option>
+              </select></label>
+              <label>Export <select name="export">
+                <option value=""{{if eq .Export ""}} selected{{end}}>own only</option>
+                <option value="shared"{{if eq .Export "shared"}} selected{{end}}>shared servers</option>
+                <option value="all"{{if eq .Export "all"}} selected{{end}}>all</option>
+              </select></label>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="caption" id="flags-label">Also</span>
+            <div class="field checks" role="group" aria-labelledby="flags-label">
+              <label class="choice"><input type="checkbox" name="port_forwarding" value="1"{{if .PortForwarding}} checked{{end}}><span>Port forwarding</span></label>
+              <label class="choice"><input type="checkbox" name="agent_forwarding" value="1"{{if .AgentForwarding}} checked{{end}}><span>Agent forwarding</span></label>
+              <label class="choice"><input type="checkbox" name="host_shell" value="1"{{if .HostShell}} checked{{end}}><span>Host shell on devcontainer servers</span></label>
+              <label class="choice"><input type="checkbox" name="break_glass" value="1"{{if .BreakGlass}} checked{{end}}><span>Break-glass access <span class="muted">alerts admins</span></span></label>
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="caption" for="set_rules">Host rules</label>
+            <div class="field">
+              <textarea id="set_rules" name="rules" class="mono" rows="6" spellcheck="false" autocapitalize="none" placeholder="host_logins:
+  - labels: { env: prod }
+    logins: [deploy]
+    sudo: false
+approve_access:
+  - labels: { env: prod }
+enroll_hosts:
+  - profiles: [web]
+    labels: { env: &quot;*&quot; }">{{.Rules}}</textarea>
+              <span class="muted small">YAML or JSON with host_logins, approve_access and enroll_hosts. A host must have every label of an entry; "*" matches any value.</span>
+            </div>
+          </div>
+        </fieldset>
+        {{- if not .ReadOnly}}
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Save permission set</button></div>
+        {{- end}}
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="assigned-heading">
+      <div class="card-head"><h2 id="assigned-heading">Assigned to</h2><span class="grow"></span><span class="muted small" data-count>{{len .Assignments}}</span></div>
+      {{- if .Assignments}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Kind</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Assignments}}
+          <tr role="row">
+            <td role="cell" data-label="Name">{{if eq .Kind "user"}}<a href="/admin/users/{{.ID}}">{{.Name}}</a>{{else}}<a href="/admin/groups/{{.ID}}">{{.Name}}</a>{{end}}</td>
+            <td role="cell" data-label="Kind">{{if eq .Kind "user"}}User{{else}}Group{{end}}</td>
+            <td role="cell" class="row-actions">
+              <form method="post" action="/admin/permission-sets/{{$s.ID}}/assignments/{{.Kind}}/{{.ID}}/remove" hx-post="/admin/permission-sets/{{$s.ID}}/assignments/{{.Kind}}/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+                <button class="btn" type="submit" aria-label="Unassign from {{.Name}}">Unassign</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="assignments"><p class="muted">Not assigned to anyone.</p></div>
+      {{- end}}
+      {{- if not .Hidden}}
+      <form method="post" action="/admin/permission-sets/{{.ID}}/assignments" hx-post="/admin/permission-sets/{{.ID}}/assignments" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="kind" value="user">
+        <div class="form-row">
+          <label class="caption" for="assign_user">Assign to a user</label>
+          <div class="field inline-row">
+            <input id="assign_user" type="text" name="username" value="{{.AssignUser}}" maxlength="128" required spellcheck="false" autocapitalize="none" placeholder="username">
+            <button class="btn" type="submit">Assign</button>
+          </div>
+        </div>
+      </form>
+      {{- if .Groups}}
+      <form method="post" action="/admin/permission-sets/{{.ID}}/assignments" hx-post="/admin/permission-sets/{{.ID}}/assignments" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="kind" value="group">
+        <div class="form-row">
+          <label class="caption" for="assign_group">Assign to a group</label>
+          <div class="field inline-row">
+            <select id="assign_group" name="group_id" required>
+              <option value="">Choose a group</option>
+              {{- range .Groups}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+            <button class="btn" type="submit">Assign</button>
+          </div>
+        </div>
+      </form>
+      {{- end}}
+      {{- end}}
+    </section>
+
+    {{- if not .Config}}
+    <section class="card card-danger" aria-labelledby="delete-set-heading">
+      <div class="card-head"><h2 id="delete-set-heading">Delete the permission set</h2></div>
+      <div class="card-foot">
+        <span class="muted small">Deleting removes its assignments; owners can no longer grant it.</span><span class="grow"></span>
+        <form method="post" action="/admin/permission-sets/{{.ID}}/delete" data-confirm="Delete the permission set {{.Name}} and its assignments?">
+          <button class="btn btn-danger" type="submit">Delete permission set</button>
+        </form>
+      </div>
+    </section>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
+{{- end}}

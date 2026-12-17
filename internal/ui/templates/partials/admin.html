@@ -1,0 +1,28 @@
+{{/* The admin pages' shared parts (ui-layout.md): the sidebar with a
+     link per page, which collapses into a menu button on phones, and
+     the page's heading. Each page's heading and cards sit in
+     #admin-panel, which htmx swaps after a form; the notice or error a
+     form leaves is "account-messages". */}}
+{{define "admin-sidebar" -}}
+<aside class="admin-sidebar" x-data="adminNav" @keydown.escape="close">
+  <button class="admin-nav-toggle" type="button" x-cloak x-ref="toggle" @click="toggle" aria-controls="admin-nav" aria-expanded="false" :aria-expanded="open">
+    <span class="muted">Admin</span><span class="admin-nav-current">{{.Section}}</span>
+    <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+  </button>
+  <nav id="admin-nav" class="admin-nav" aria-label="Admin" :data-collapse="true" :class="navClass">
+    <span class="admin-nav-title">Admin</span>
+    {{- range .Sidebar}}
+    <a href="{{.Href}}"{{if .Active}} class="active" aria-current="{{if $.Back}}true{{else}}page{{end}}"{{end}}>{{.Label}}</a>
+    {{- end}}
+  </nav>
+</aside>
+{{- end}}
+
+{{define "admin-heading" -}}
+<div class="admin-heading">
+  {{- with .Back}}
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="{{.Href}}">{{.Label}}</a><span aria-hidden="true">/</span></nav>
+  {{- end}}
+  <h1>{{.Heading}}</h1>
+</div>
+{{- end}}
