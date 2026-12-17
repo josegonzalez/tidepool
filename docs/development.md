@@ -166,6 +166,12 @@ Who reads the feed comes from an `activity.ViewerFunc`. A zero `activity.Viewer`
 
 The browser tests publish entries through `POST /test/activity` and `POST /test/activity/seed`, and read the feed as a signed-in user named by the `tidepool_test_viewer` cookie (`commands/uitest.go`). These exist only in binaries built with `-tags uitest`, as `mise run test:ui` builds them; release builds never have them.
 
+## Calling providers
+
+`internal/providers` is the provider framework (PRD §7.3). `tidepool server` makes one `providers.Service` with the script runner's factory (`script.Factory`); call a provider through it with `svc.Call(ctx, name, resource, providers.Request{Mode: providers.ModeCreate, ...})`. `resource` names what the call is about, such as `vm:<id>`: the Service hands the provider that resource's stored state blob and stores the one the response returns, so pass the same resource on every call for it, and `""` for `list`, `regions` and `sizes`. Read the result with `resp.Decode(&providers.CreateResult{})`. A mode the provider doesn't support answers an error that is `providers.ErrUnsupported`; any other failure is a `*providers.Error`, whose `Kind` says why, whose `Stderr` holds the script's diagnostics for the progress log, and which counts against the provider's health unless the caller cancelled it. Put template values in the request's fields, never in a command line.
+
+A new provider type implements `providers.Provider` and passes `providertest.Run`, the conformance suite. Code that calls providers tests against `providertest.Fake`, an in-memory provider whose `FailNext` makes calls fail. The script runner's tests use the test binary itself as the script (`internal/providers/script/helper_test.go`).
+
 ## Layout
 
 | Path | What it holds |
@@ -179,6 +185,7 @@ The browser tests publish entries through `POST /test/activity` and `POST /test/
 | `internal/auth/` | Users, sessions, sign-in, invites, SSH keys, API tokens, groups, permission sets and the route rules, with their API in `authapi/` (see [signing in](#signing-in-and-authenticating-api-calls)). |
 | `internal/permissions/` | The permission set document, its validation, and the union and checks over it. |
 | `internal/templates/` | Templates and their versions, merged with the defaults block when read (`config.ResolveTemplate`), the declared templates' sync, and the API in `templatesapi/`. |
+| `internal/providers/` | The provider framework: requests, responses, state blobs and health, with the script runner in `script/`, the conformance suite and an in-memory `Fake` in `providertest/`, and the admin API in `providersapi/`. |
 | `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
 | `internal/events/` | The in-process publish/subscribe hub and its Server-Sent Events streams. |
 | `internal/activity/` | The activity feed: recording, listing, filters and retention, with `GET /api/events` in `activityapi/`. |

@@ -1,0 +1,181 @@
+// Package providertest has the conformance suite every provider type
+// passes (Run), and Fake, an in-memory provider for the tests of code
+// that calls providers.
+package providertest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/josegonzalez/tidepool/internal/providers"
+)
+
+// Fake is an in-memory provider. It supports the instance modes, regions
+// and sizes, and answers the volume and snapshot modes unsupported. Its
+// state blob for an instance is {"instance_id": id}, and a call for an
+// instance whose state doesn't match fails, so a caller that doesn't
+// hand the state back is caught. It is safe for concurrent use.
+type Fake struct {
+	// Name is the provider's name in errors; "fake" when empty.
+	Name string
+
+	mu        sync.Mutex
+	next      int
+	instances map[string]*fakeInstance
+	calls     []providers.Request
+	fail      map[providers.Mode][]error
+}
+
+type fakeInstance struct {
+	state  string
+	labels map[string]string
+}
+
+// FakeRegions and FakeSizes are what the Fake reports.
+var (
+	FakeRegions = []string{"local", "remote"}
+	FakeSizes   = []string{"small", "large"}
+)
+
+func (f *Fake) name() string {
+	if f.Name == "" {
+		return "fake"
+	}
+	return f.Name
+}
+
+// FailNext makes the next calls of mode fail with errs, in order; an
+// *providers.Error is returned as it is, and any other error as an
+// *providers.Error of KindExit wrapping it.
+func (f *Fake) FailNext(mode providers.Mode, errs ...error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail == nil {
+		f.fail = map[providers.Mode][]error{}
+	}
+	f.fail[mode] = append(f.fail[mode], errs...)
+}
+
+// Calls returns the requests the Fake has been given.
+func (f *Fake) Calls() []providers.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *Fake) err(mode providers.Mode, kind providers.Kind, err error) error {
+	return &providers.Error{Provider: f.name(), Mode: mode, Kind: kind, Err: err}
+}
+
+type fakeState struct {
+	InstanceID string `json:"instance_id"`
+}
+
+func result(v any, state *string) providers.Response {
+	b, _ := json.Marshal(v)
+	resp := providers.Response{Result: b}
+	if state != nil {
+		resp.State.Set = true
+		if *state != "" {
+			s, _ := json.Marshal(fakeState{InstanceID: *state})
+			resp.State.Value = s
+		}
+	}
+	return resp
+}
+
+// Call runs req.
+func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	if err := ctx.Err(); err != nil {
+		return providers.Response{}, f.err(req.Mode, providers.KindCancelled, err)
+	}
+	if errs := f.fail[req.Mode]; len(errs) > 0 {
+		f.fail[req.Mode] = errs[1:]
+		if pe, ok := errors.AsType[*providers.Error](errs[0]); ok {
+			return providers.Response{}, pe
+		}
+		return providers.Response{}, f.err(req.Mode, providers.KindExit, errs[0])
+	}
+	if f.instances == nil {
+		f.instances = map[string]*fakeInstance{}
+	}
+	switch req.Mode {
+	case providers.ModeCreate:
+		f.next++
+		id := fmt.Sprintf("i-%d", f.next)
+		f.instances[id] = &fakeInstance{state: providers.StateRunning, labels: maps.Clone(req.Labels)}
+		return result(providers.CreateResult{InstanceID: id, Addresses: providers.Addresses{Private: []string{"10.0.0.1"}}}, &id), nil
+	case providers.ModeStart, providers.ModeStop, providers.ModeDestroy, providers.ModeStatus:
+		return f.instanceCall(req)
+	case providers.ModeList:
+		out := providers.ListResult{Instances: []providers.Instance{}}
+		for _, id := range slices.Sorted(maps.Keys(f.instances)) {
+			in := f.instances[id]
+			if matches(in.labels, req.Labels) {
+				out.Instances = append(out.Instances, providers.Instance{InstanceID: id, State: in.state, Labels: maps.Clone(in.labels)})
+			}
+		}
+		return result(out, nil), nil
+	case providers.ModeRegions:
+		return result(providers.RegionsResult{Regions: FakeRegions}, nil), nil
+	case providers.ModeSizes:
+		return result(providers.SizesResult{Sizes: FakeSizes}, nil), nil
+	}
+	return providers.Response{}, f.err(req.Mode, providers.KindUnsupported, providers.ErrUnsupported)
+}
+
+func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
+	var st fakeState
+	if len(req.State) > 0 {
+		if err := json.Unmarshal(req.State, &st); err != nil {
+			return providers.Response{}, f.err(req.Mode, providers.KindExit, fmt.Errorf("the state is invalid: %w", err))
+		}
+	}
+	in := f.instances[req.InstanceID]
+	// An instance's calls must be handed the state its create returned;
+	// once it is gone there is none.
+	if (in != nil || len(req.State) > 0) && st.InstanceID != req.InstanceID {
+		return providers.Response{}, f.err(req.Mode, providers.KindExit,
+			fmt.Errorf("the state names instance %q, not %q", st.InstanceID, req.InstanceID))
+	}
+	if in == nil {
+		switch req.Mode {
+		case providers.ModeStatus:
+			return result(providers.StatusResult{State: providers.StateGone}, nil), nil
+		case providers.ModeDestroy:
+			return result(struct{}{}, nil), nil
+		}
+		return providers.Response{}, f.err(req.Mode, providers.KindExit, fmt.Errorf("no instance %q", req.InstanceID))
+	}
+	switch req.Mode {
+	case providers.ModeStart:
+		in.state = providers.StateRunning
+	case providers.ModeStop:
+		in.state = providers.StateStopped
+	case providers.ModeDestroy:
+		delete(f.instances, req.InstanceID)
+		gone := ""
+		return result(struct{}{}, &gone), nil
+	case providers.ModeStatus:
+		return result(providers.StatusResult{State: in.state}, nil), nil
+	}
+	return result(struct{}{}, nil), nil
+}
+
+// matches reports whether labels has every label of want.
+func matches(labels, want map[string]string) bool {
+	for k, v := range want {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
+}

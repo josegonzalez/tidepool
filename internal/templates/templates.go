@@ -27,6 +27,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -243,6 +244,13 @@ func resolve(c *config.Config, spec config.TemplateSpec) (config.TemplateSetting
 	settings, err := c.ResolveTemplate(spec)
 	if ve, ok := errors.AsType[*config.ValidationError](err); ok {
 		return settings, ve.Problems
+	}
+	// The provider must be one c declares (§7.3). It is checked here
+	// rather than when the configuration is read, so a declared template
+	// naming a provider the file doesn't declare is listed with the
+	// problem instead of stopping startup.
+	if _, ok := c.Providers.Find(settings.Provider); !ok {
+		return settings, []string{fmt.Sprintf("provider: no provider is named %q", settings.Provider)}
 	}
 	return settings, nil
 }

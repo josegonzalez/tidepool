@@ -48,7 +48,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, st: storetest.New(t), cfg: config.Default(), v: apitest.New(t), perms: map[string]permissions.Permissions{}}
+	h := &harness{t: t, st: storetest.New(t), cfg: testConfig(), v: apitest.New(t), perms: map[string]permissions.Permissions{}}
 	if _, err := h.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('U1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, start); err != nil {
 		t.Fatal(err)
@@ -207,7 +207,7 @@ func TestAdminTemplates(t *testing.T) {
 	// A declared template is read-only and hides the database one of the
 	// same name.
 	h.mu.Lock()
-	next := config.Default()
+	next := testConfig()
 	next.Templates = config.Templates{{Name: "golang", Spec: `{"provider":"podman"}`}}
 	h.cfg = next
 	h.mu.Unlock()
@@ -274,7 +274,7 @@ func TestUsableTemplates(t *testing.T) {
 
 	// A defaults change that breaks a template makes it unusable.
 	h.mu.Lock()
-	next := config.Default()
+	next := testConfig()
 	next.Defaults.IdleTimeout = config.Duration(20 * time.Minute)
 	next.Defaults.Warnings = nil
 	h.cfg = next

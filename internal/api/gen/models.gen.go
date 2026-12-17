@@ -247,6 +247,54 @@ func (e PermissionsServer) Valid() bool {
 	}
 }
 
+// Defines values for ProviderHealth.
+const (
+	Degraded ProviderHealth = "degraded"
+	Healthy  ProviderHealth = "healthy"
+)
+
+// Valid indicates whether the value is a known member of the ProviderHealth enum.
+func (e ProviderHealth) Valid() bool {
+	switch e {
+	case Degraded:
+		return true
+	case Healthy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProviderSource.
+const (
+	Config ProviderSource = "config"
+)
+
+// Valid indicates whether the value is a known member of the ProviderSource enum.
+func (e ProviderSource) Valid() bool {
+	switch e {
+	case Config:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProviderType.
+const (
+	Script ProviderType = "script"
+)
+
+// Valid indicates whether the value is a known member of the ProviderType enum.
+func (e ProviderType) Valid() bool {
+	switch e {
+	case Script:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RecordingAccess.
 const (
 	RecordingAccessAll    RecordingAccess = "all"
@@ -1632,6 +1680,55 @@ type ProfileUpdate struct {
 	Email *string `json:"email,omitempty"`
 }
 
+// Provider A provider (PRD §7.3): a configured way to create and destroy
+// servers. Its script's environment is not shown.
+type Provider struct {
+	// Health `degraded` after 3 calls in a row failed for reasons that
+	// aren't the caller's, until the next call succeeds (§7.3.4).
+	// Every provider starts `healthy` when the server starts.
+	Health ProviderHealth `json:"health"`
+
+	// HealthSince When the health last changed, once it has.
+	HealthSince *time.Time `json:"health_since,omitempty"`
+
+	// LastError The last failure that counted against the provider's health.
+	LastError *string        `json:"last_error,omitempty"`
+	Name      string         `json:"name"`
+	Script    ProviderScript `json:"script"`
+
+	// Source Where the provider is declared; `config` is the configuration file.
+	Source ProviderSource `json:"source"`
+	Type   ProviderType   `json:"type"`
+
+	// UnsupportedModes The modes the provider has answered it doesn't support (exit 64) since the server started.
+	UnsupportedModes []string `json:"unsupported_modes"`
+}
+
+// ProviderHealth `degraded` after 3 calls in a row failed for reasons that
+// aren't the caller's, until the next call succeeds (§7.3.4).
+// Every provider starts `healthy` when the server starts.
+type ProviderHealth string
+
+// ProviderSource Where the provider is declared; `config` is the configuration file.
+type ProviderSource string
+
+// ProviderType defines model for Provider.Type.
+type ProviderType string
+
+// ProviderList defines model for ProviderList.
+type ProviderList struct {
+	Items []Provider `json:"items"`
+}
+
+// ProviderScript defines model for ProviderScript.
+type ProviderScript struct {
+	// Path The script, an absolute path.
+	Path string `json:"path"`
+
+	// Timeout How long one call may run, such as `10m`.
+	Timeout string `json:"timeout"`
+}
+
 // RecordingAccess `shared` (on servers shared with the user) or `all`.
 type RecordingAccess string
 
@@ -2424,6 +2521,9 @@ type KeyIDPath = string
 
 // Limit defines model for Limit.
 type Limit = int
+
+// ProviderNamePath defines model for ProviderNamePath.
+type ProviderNamePath = string
 
 // SetIDPath defines model for SetIDPath.
 type SetIDPath = string

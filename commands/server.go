@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +30,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/metrics"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
+	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -199,6 +203,21 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return fmt.Errorf("storing the templates the configuration declares: %w", err)
 	}
 	authSvc.LogTemplateWarnings(ctx)
+
+	// Providers (§7.3) run their calls in working directories under
+	// <data_dir>/providers/runs, which a crash can leave behind; they are
+	// cleared at startup. A declared template naming a provider that
+	// isn't declared is logged, and can't be used until it is.
+	runDir := filepath.Join(dataDir, config.ProvidersDir, "runs")
+	if err := os.RemoveAll(runDir); err != nil {
+		return fmt.Errorf("clearing the provider run directory: %w", err)
+	}
+	provSvc := providers.New(providers.Options{Store: st, Config: mgr.Current, Clock: c.clock, Logger: logger,
+		New: script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock})})
+	for _, w := range declaredTemplateWarnings(ctx, tplSvc) {
+		logger.Warn("templates: " + w)
+	}
+
 	auditOpts := auditapi.Options{Recorder: rec, Clock: c.clock,
 		Authorize: auth.AdminCheck(auditapi.ErrUnauthenticated, auditapi.ErrForbidden)}
 
@@ -248,6 +267,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			webUI.Mount(r)
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
+			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			auditapi.Mount(auditOpts)(r)
 			if uiTest != nil {
 				uiTest.routes(feed, c.clock)(r)
@@ -368,11 +388,29 @@ func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Serv
 	if _, err := tpl.SyncConfig(ctx); err != nil {
 		warnings = append(warnings, "storing the templates the configuration declares failed: "+err.Error())
 	}
+	warnings = append(warnings, declaredTemplateWarnings(ctx, tpl)...)
 	refs, err := authSvc.CheckTemplateRefs(ctx)
 	if err != nil {
 		return append(warnings, "checking the permission sets' templates failed: "+err.Error())
 	}
 	return append(warnings, refs...)
+}
+
+// declaredTemplateWarnings names each template the configuration
+// declares that can't be used, with its problems, such as a provider the
+// file doesn't declare.
+func declaredTemplateWarnings(ctx context.Context, tpl *templates.Service) []string {
+	list, err := tpl.List(ctx)
+	if err != nil {
+		return []string{"listing the templates failed: " + err.Error()}
+	}
+	var out []string
+	for _, t := range list {
+		if t.Source == templates.SourceConfig && len(t.Problems) > 0 {
+			out = append(out, fmt.Sprintf("the declared template %q can't be used: %s", t.Name, strings.Join(t.Problems, "; ")))
+		}
+	}
+	return out
 }
 
 // templateRefs lists the templates for sign-in's permission sets.

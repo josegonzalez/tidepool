@@ -105,6 +105,7 @@ func (c *Config) Validate() error {
 	c.HostDefaults.validate(ch)
 	c.Retention.validate(ch)
 	c.PermissionSets.validate(ch)
+	c.Providers.validate(ch)
 	if len(ch.problems) > 0 {
 		return &ValidationError{Problems: ch.problems}
 	}

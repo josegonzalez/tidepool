@@ -37,7 +37,7 @@ type site struct {
 
 func newSite(t *testing.T) *site {
 	t.Helper()
-	s := &site{t: t, cfg: config.Default()}
+	s := &site{t: t, cfg: testConfig()}
 	s.cfg.Auth.BootstrapAdmin = config.BootstrapAdmin{Name: "admin", Password: config.Secret(adminPassword)}
 	st := storetest.New(t)
 	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))

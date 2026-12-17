@@ -34,7 +34,7 @@ type editorSite struct {
 
 func newEditorSite(t *testing.T) *editorSite {
 	t.Helper()
-	s := &editorSite{t: t, st: storetest.New(t), cfg: config.Default()}
+	s := &editorSite{t: t, st: storetest.New(t), cfg: testConfig()}
 	if _, err := s.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('U1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, time.Now()); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestTemplatePages(t *testing.T) {
 	// A declared template is read-only; the database one it hides can
 	// only be renamed or deleted.
 	s.mu.Lock()
-	cfg := config.Default()
+	cfg := testConfig()
 	cfg.Templates = config.Templates{{Name: "golang", Spec: `{"provider":"podman"}`}}
 	s.cfg = cfg
 	s.mu.Unlock()

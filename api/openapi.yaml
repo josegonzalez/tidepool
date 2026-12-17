@@ -2074,6 +2074,58 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/providers:
+    get:
+      operationId: listProviders
+      tags: [Admin]
+      summary: List providers
+      description: |
+        Every provider (PRD §7.3), ordered by name, with its health
+        (§7.3.4). Providers are declared in the configuration file
+        (`providers`, `source: config`) and read-only. Admins only.
+      responses:
+        "200":
+          description: The providers.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/providers/{name}:
+    parameters:
+      - $ref: "#/components/parameters/ProviderNamePath"
+    get:
+      operationId: getProvider
+      tags: [Admin]
+      summary: Read a provider
+      description: One provider, named without regard to case. Admins only.
+      responses:
+        "200":
+          description: The provider.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2102,6 +2154,13 @@ components:
         pattern: "^[A-Za-z0-9._:/-]{1,128}$"
 
   parameters:
+    ProviderNamePath:
+      name: name
+      in: path
+      required: true
+      description: The provider's name.
+      schema:
+        type: string
     IDPath:
       name: id
       in: path
@@ -3646,6 +3705,64 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Template"
+    Provider:
+      type: object
+      description: |
+        A provider (PRD §7.3): a configured way to create and destroy
+        servers. Its script's environment is not shown.
+      required: [name, type, source, health, script, unsupported_modes]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum: [script]
+        source:
+          type: string
+          enum: [config]
+          description: Where the provider is declared; `config` is the configuration file.
+        health:
+          type: string
+          enum: [healthy, degraded]
+          description: |
+            `degraded` after 3 calls in a row failed for reasons that
+            aren't the caller's, until the next call succeeds (§7.3.4).
+            Every provider starts `healthy` when the server starts.
+        health_since:
+          type: string
+          format: date-time
+          description: When the health last changed, once it has.
+        last_error:
+          type: string
+          description: The last failure that counted against the provider's health.
+        script:
+          $ref: "#/components/schemas/ProviderScript"
+        unsupported_modes:
+          type: array
+          description: The modes the provider has answered it doesn't support (exit 64) since the server started.
+          items:
+            type: string
+    ProviderScript:
+      type: object
+      required: [path, timeout]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          description: The script, an absolute path.
+        timeout:
+          type: string
+          description: How long one call may run, such as `10m`.
+    ProviderList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Provider"
     TemplateSummary:
       type: object
       description: |

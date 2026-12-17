@@ -203,10 +203,11 @@ func TestServerRunsReloadsAndStops(t *testing.T) {
 	st.writeConfig("server:\n  http_listen: \":8282\"\n  metrics_listen: \"127.0.0.1:9191\"\n  time_zone: Europe/Paris\nauth:\n  session:\n    secret: hunter2-session-secret-that-is-long-enough\n" +
 		"templates:\n  - name: go\n    provider: docker\npermission_sets:\n  - name: builders\n    permissions:\n      templates: [go, python]\n")
 	hup <- syscall.SIGHUP
-	if err := st.logs.WaitFor(t.Context(), `"msg":"configuration reload warning"`); err != nil {
+	if err := st.logs.WaitFor(t.Context(), `names template \"python\"`); err != nil {
 		t.Fatal(err)
 	}
-	if logs := st.logs.String(); !strings.Contains(logs, `names template \"python\"`) || strings.Contains(logs, `names template \"go\"`) {
+	if logs := st.logs.String(); !strings.Contains(logs, `names template \"python\"`) || strings.Contains(logs, `names template \"go\"`) ||
+		!strings.Contains(logs, `the declared template \"go\" can't be used: provider: no provider is named \"docker\"`) {
 		t.Errorf("the reload warnings:\n%s", logs)
 	}
 
@@ -346,6 +347,16 @@ func TestServerStartupErrors(t *testing.T) {
 			st.writeConfig("auth:\n  bootstrap_admin: admin\n")
 			st.breakTable("users")
 		}, "users"},
+		{"provider run directory can't be cleared", func(st *serverTest) {
+			locked := filepath.Join(st.dir, "data", "providers", "runs", "locked")
+			if err := os.MkdirAll(filepath.Join(locked, "left"), 0o700); err != nil {
+				st.t.Fatal(err)
+			}
+			if err := os.Chmod(locked, 0o500); err != nil {
+				st.t.Fatal(err)
+			}
+			st.t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		}, "clearing the provider run directory"},
 		{"http listen fails", func(st *serverTest) {
 			st.cmd.listen = func(string, string) (net.Listener, error) { return nil, errors.New("address in use") }
 		}, "listening on server.http_listen: address in use"},

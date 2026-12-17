@@ -1,0 +1,70 @@
+package providers
+
+import (
+	"errors"
+	"fmt"
+)
+
+// CheckResult checks that a response's result has the shape its mode's
+// result needs: the fields Tidepool relies on are set, and nothing is
+// there that the mode's result doesn't have.
+func CheckResult(mode Mode, resp Response) error {
+	switch mode {
+	case ModeCreate:
+		var r CreateResult
+		if err := resp.Decode(&r); err != nil {
+			return err
+		}
+		if r.InstanceID == "" {
+			return errors.New("the result has no instance_id")
+		}
+	case ModeStatus:
+		var r StatusResult
+		if err := resp.Decode(&r); err != nil {
+			return err
+		}
+		if !validState(r.State) {
+			return fmt.Errorf("the result's state %q isn't one of %s, %s, %s or %s", r.State, StatePending, StateRunning, StateStopped, StateGone)
+		}
+	case ModeList:
+		var r ListResult
+		if err := resp.Decode(&r); err != nil {
+			return err
+		}
+		for i, in := range r.Instances {
+			if in.InstanceID == "" || !validState(in.State) {
+				return fmt.Errorf("the result's instances[%d] needs an instance_id and a state", i)
+			}
+		}
+	case ModeVolumeCreate, ModeVolumeFromSnapshot:
+		var r VolumeResult
+		if err := resp.Decode(&r); err != nil {
+			return err
+		}
+		if r.VolumeID == "" {
+			return errors.New("the result has no volume_id")
+		}
+	case ModeSnapshotCreate:
+		var r SnapshotResult
+		if err := resp.Decode(&r); err != nil {
+			return err
+		}
+		if r.SnapshotID == "" {
+			return errors.New("the result has no snapshot_id")
+		}
+	case ModeRegions:
+		var r RegionsResult
+		return resp.Decode(&r)
+	case ModeSizes:
+		var r SizesResult
+		return resp.Decode(&r)
+	default:
+		var r struct{}
+		return resp.Decode(&r)
+	}
+	return nil
+}
+
+func validState(s string) bool {
+	return s == StateRunning || s == StateStopped || s == StatePending || s == StateGone
+}

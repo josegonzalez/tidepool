@@ -1,0 +1,283 @@
+package providers_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/providertest"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+)
+
+type harness struct {
+	svc     *providers.Service
+	fake    *providertest.Fake
+	clock   *clock.Fake
+	log     *logtest.Buffer
+	mu      sync.Mutex
+	changes []string
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Providers = config.Providers{
+		{Name: "Docker", Type: config.ProviderTypeScript},
+		{Name: "aws", Type: config.ProviderTypeScript},
+	}
+	h := &harness{fake: &providertest.Fake{Name: "Docker"}, clock: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		log: &logtest.Buffer{}}
+	h.svc = providers.New(providers.Options{
+		Store:  storetest.New(t),
+		Config: func() *config.Config { return cfg },
+		New: func(p config.Provider) (providers.Provider, error) {
+			if p.Name == "aws" {
+				return nil, errors.New("no factory")
+			}
+			return h.fake, nil
+		},
+		HealthChanged: func(name string, hl providers.Health, _ error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.changes = append(h.changes, name+":"+string(hl))
+		},
+		Clock:  h.clock,
+		Logger: slog.New(slog.NewTextHandler(h.log, nil)),
+	})
+	return h
+}
+
+func TestServiceConforms(t *testing.T) {
+	t.Parallel()
+	// The Service in front of a provider still meets the contract, with
+	// the state it keeps itself.
+	providertest.Run(t, func(t *testing.T) providers.Provider { return serviceProvider{newHarness(t).svc} })
+}
+
+// serviceProvider calls the Service's docker provider with one resource.
+type serviceProvider struct{ svc *providers.Service }
+
+func (p serviceProvider) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
+	resource := "vm:1"
+	if req.Mode == providers.ModeList || req.Mode == providers.ModeRegions || req.Mode == providers.ModeSizes {
+		resource = ""
+	}
+	return p.svc.Call(ctx, "docker", resource, req)
+}
+
+func TestStateKeptAndCleared(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	resp, err := h.svc.Call(ctx, "DOCKER", "vm:1", providers.Request{Mode: providers.ModeCreate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created providers.CreateResult
+	if err := resp.Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	state, err := h.svc.State(ctx, "docker", "vm:1")
+	if err != nil || string(state) != `{"instance_id":"i-1"}` {
+		t.Fatalf("state = %s, %v", state, err)
+	}
+	// The next call is handed it, with the version and the provider's
+	// declared name.
+	if _, err := h.svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeStatus, InstanceID: created.InstanceID}); err != nil {
+		t.Fatal(err)
+	}
+	calls := h.fake.Calls()
+	last := calls[len(calls)-1]
+	if string(last.State) != `{"instance_id":"i-1"}` || last.Version != providers.ContractVersion || last.Provider != "Docker" {
+		t.Errorf("request = %+v", last)
+	}
+	// Another resource has no state.
+	if _, err := h.svc.Call(ctx, "docker", "vm:2", providers.Request{Mode: providers.ModeStatus, InstanceID: "i-9"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.fake.Calls()[len(h.fake.Calls())-1].State; got != nil {
+		t.Errorf("vm:2 state = %s", got)
+	}
+	// Destroy answers a null state, which deletes it.
+	if _, err := h.svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeDestroy, InstanceID: created.InstanceID}); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := h.svc.State(ctx, "docker", "vm:1"); err != nil || state != nil {
+		t.Errorf("after destroy: %s, %v", state, err)
+	}
+}
+
+func TestDeleteState(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.DeleteState(ctx, "docker", "vm:1"); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := h.svc.State(ctx, "docker", "vm:1"); state != nil {
+		t.Errorf("state = %s", state)
+	}
+}
+
+func TestStateWithoutResourceDropped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	// A create without a resource gets a state with nowhere to keep it.
+	if _, err := h.svc.Call(context.Background(), "docker", "", providers.Request{Mode: providers.ModeCreate}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.log.String(), "dropped") {
+		t.Errorf("log = %s", h.log.String())
+	}
+}
+
+func TestCallErrors(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.svc.Call(ctx, "gcp", "", providers.Request{Mode: providers.ModeRegions}); !errors.Is(err, providers.ErrUnknownProvider) {
+		t.Errorf("unknown provider: %v", err)
+	}
+	if _, err := h.svc.Call(ctx, "docker", "", providers.Request{Mode: "fly"}); !errors.Is(err, providers.ErrInvalidMode) {
+		t.Errorf("invalid mode: %v", err)
+	}
+	if _, err := h.svc.Call(ctx, "aws", "", providers.Request{Mode: providers.ModeRegions}); err == nil {
+		t.Error("factory error: no error")
+	}
+	if got := h.svc.Health("aws"); got != providers.HealthHealthy {
+		t.Errorf("a factory error changed health: %s", got)
+	}
+}
+
+func TestHealth(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	req := providers.Request{Mode: providers.ModeRegions}
+	timeout := &providers.Error{Provider: "Docker", Mode: providers.ModeRegions, Kind: providers.KindTimeout}
+	cancelled := &providers.Error{Provider: "Docker", Mode: providers.ModeRegions, Kind: providers.KindCancelled}
+	h.fake.FailNext(providers.ModeRegions, errors.New("one"), timeout, cancelled)
+	for range 3 {
+		_, _ = h.svc.Call(ctx, "docker", "", req)
+	}
+	// A cancelled call doesn't count: two failures so far.
+	if got := h.svc.Health("docker"); got != providers.HealthHealthy {
+		t.Fatalf("after two failures: %s", got)
+	}
+	// An unsupported mode doesn't count either, and is remembered.
+	if _, err := h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeVolumeCreate}); !errors.Is(err, providers.ErrUnsupported) {
+		t.Fatalf("volume-create: %v", err)
+	}
+	h.fake.FailNext(providers.ModeRegions, errors.New("three"))
+	h.clock.Advance(time.Minute)
+	_, _ = h.svc.Call(ctx, "docker", "", req)
+	if got := h.svc.Health("Docker"); got != providers.HealthDegraded {
+		t.Fatalf("after three failures: %s", got)
+	}
+	info, err := h.svc.Get("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Health != providers.HealthDegraded || !info.HealthSince.Equal(h.clock.Now()) || !strings.Contains(info.LastError, "status") ||
+		!slices.Equal(info.Unsupported, []providers.Mode{providers.ModeVolumeCreate}) || info.Source != providers.SourceConfig || info.Type != "script" {
+		t.Errorf("info = %+v", info)
+	}
+	if !strings.Contains(h.log.String(), "provider degraded") {
+		t.Errorf("log = %s", h.log.String())
+	}
+	// The next success recovers it.
+	if _, err := h.svc.Call(ctx, "docker", "", req); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.svc.Health("docker"); got != providers.HealthHealthy {
+		t.Errorf("after a success: %s", got)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.changes, []string{"Docker:degraded", "Docker:healthy"}) {
+		t.Errorf("changes = %v", h.changes)
+	}
+}
+
+func TestBadResultDegrades(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Providers = config.Providers{{Name: "bad", Type: config.ProviderTypeScript}}
+	svc := providers.New(providers.Options{Store: storetest.New(t), Config: func() *config.Config { return cfg }, DegradeAfter: 1,
+		New: func(config.Provider) (providers.Provider, error) { return badProvider{}, nil }})
+	_, err := svc.Call(context.Background(), "bad", "vm:1", providers.Request{Mode: providers.ModeCreate})
+	var pe *providers.Error
+	if !errors.As(err, &pe) || pe.Kind != providers.KindResponse || !strings.Contains(pe.Error(), "instance_id") {
+		t.Fatalf("err = %v", err)
+	}
+	if svc.Health("bad") != providers.HealthDegraded {
+		t.Error("not degraded")
+	}
+	// Its state isn't stored.
+	if state, _ := svc.State(context.Background(), "bad", "vm:1"); state != nil {
+		t.Errorf("state = %s", state)
+	}
+}
+
+type badProvider struct{}
+
+func (badProvider) Call(context.Context, providers.Request) (providers.Response, error) {
+	return providers.Response{Result: json.RawMessage(`{}`), State: providers.StateChange{Set: true, Value: json.RawMessage(`1`)}}, nil
+}
+
+func TestList(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	list := h.svc.List()
+	if len(list) != 2 || list[0].Name != "aws" || list[1].Name != "Docker" || list[0].Health != providers.HealthHealthy {
+		t.Errorf("list = %+v", list)
+	}
+	if !h.svc.Exists("DOCKER") || h.svc.Exists("gcp") {
+		t.Error("Exists is wrong")
+	}
+	if _, err := h.svc.Get("gcp"); !errors.Is(err, providers.ErrUnknownProvider) {
+		t.Errorf("Get(gcp) = %v", err)
+	}
+	if h.svc.Health("gcp") != providers.HealthHealthy {
+		t.Error("an unknown provider isn't healthy")
+	}
+}
+
+func TestStoreErrors(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Providers = config.Providers{{Name: "docker", Type: config.ProviderTypeScript}}
+	st := storetest.New(t)
+	fake := &providertest.Fake{}
+	svc := providers.New(providers.Options{Store: st, Config: func() *config.Config { return cfg },
+		New: func(config.Provider) (providers.Provider, error) { return fake, nil }})
+	ctx := context.Background()
+	// Storing fails: the call's error says the state wasn't kept.
+	if _, err := st.DB().ExecContext(ctx, `CREATE TRIGGER refuse BEFORE INSERT ON provider_state
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate}); err == nil || !strings.Contains(err.Error(), "storing") {
+		t.Errorf("store: %v", err)
+	}
+	// Reading fails.
+	if _, err := st.DB().ExecContext(ctx, `DROP TABLE provider_state`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate}); err == nil {
+		t.Error("load: no error")
+	}
+}

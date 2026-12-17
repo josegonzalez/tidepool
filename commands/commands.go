@@ -91,5 +91,11 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"templates delete": func() (cli.Command, error) {
 			return &TemplatesDeleteCommand{apiCommand: api()}, nil
 		},
+		"providers list": func() (cli.Command, error) {
+			return &ProvidersListCommand{apiCommand: api()}, nil
+		},
+		"providers show": func() (cli.Command, error) {
+			return &ProvidersShowCommand{apiCommand: api()}, nil
+		},
 	}
 }

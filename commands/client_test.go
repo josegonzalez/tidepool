@@ -157,6 +157,10 @@ permission_sets:
   - name: ops
     permissions:
       break_glass: true
+providers:
+  - name: docker
+    type: script
+    script: { path: docker.sh }
 templates:
   - name: go
     provider: docker
@@ -273,6 +277,7 @@ templates:
 
 	veraFile, _ := veraSession.token("/api/me/tokens", "read")
 	testTemplatesCLI(t, veraFile, vera.Id)
+	testProvidersCLI(t, veraFile)
 
 	ok(t, "groups", "remove-member", "infra", "vera")
 	fail(t, "groups", "remove-member", "infra", "vera")
