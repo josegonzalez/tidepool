@@ -4,7 +4,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M0 - scaffold
 
-- [ ] M0.1 binary, tooling and CI
+- [x] M0.1 binary, tooling and CI
 - [ ] M0.2 packaging and release
 
 ## M1 - core

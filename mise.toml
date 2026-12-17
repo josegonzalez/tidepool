@@ -1,0 +1,63 @@
+# mise.lock records the download URL and checksum of every tool below for
+# Linux and macOS on x64 and arm64, and installs check downloads against it.
+# Workflows set MISE_LOCKED so they only install locked downloads, and CI
+# fails when mise.lock is out of date: after changing a version here, run
+# `mise lock` and commit mise.lock. 2026.11.0 is the first release whose
+# locked mode refuses a download without a checksum.
+min_version = "2026.11.0"
+
+[tools]
+go = "1.27.5"
+golangci-lint = "2.16.0"
+# Lint and test the shell scripts under scripts/.
+shellcheck = "0.12.0"
+bats = "1.14.0"
+
+[tasks.build]
+description = "Build the tidepool binary into bin/"
+run = 'CGO_ENABLED=0 go build -ldflags "-X main.Version=$(git describe --tags --always --dirty)" -o bin/tidepool ./cmd/tidepool'
+
+[tasks.generate]
+description = "Regenerate generated code"
+run = "go generate ./..."
+
+[tasks.test]
+description = "Run unit tests"
+run = "go test -race -count=1 -timeout 3m ./..."
+
+[tasks."test:quick"]
+description = "Run unit tests for the packages given (default ./...)"
+usage = 'arg "[packages]..." var=#true default="./..." help="Packages to test"'
+run = "go test -race -count=1 -timeout 3m ${usage_packages?}"
+
+[tasks.coverage]
+description = "Run unit tests and fail below 95% total coverage"
+run = "./scripts/coverage.sh"
+
+[tasks."lint:go"]
+description = "Run golangci-lint"
+run = "golangci-lint run ./..."
+
+[tasks."lint:shell"]
+description = "Run shellcheck on the shell scripts and bats tests"
+run = "shellcheck scripts/*.sh test/bats/*.bats"
+
+[tasks.lint]
+description = "Run every linter"
+depends = ["lint:go", "lint:shell"]
+
+[tasks."test:bats"]
+description = "Run the shell script tests"
+run = "bats test/bats"
+
+[tasks.integration]
+description = "Run integration tests against a built binary"
+run = "go test -count=1 -tags integration -timeout 30m ./test/integration/..."
+
+[tasks."test:ui"]
+description = "Run the browser tests"
+run = "echo 'The browser test suite comes with #26.'"
+
+[tasks.docs]
+description = "Build the documentation site"
+run = "echo 'The documentation site comes with #84.'"
