@@ -1,0 +1,111 @@
+# Implementation status
+
+Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
+
+## M0 - scaffold
+
+- [ ] M0.1 binary, tooling and CI
+- [ ] M0.2 packaging and release
+
+## M1 - core
+
+- [ ] M1.1 configuration
+- [ ] M1.2 store and migrations
+- [ ] M1.3 job queue and clock
+- [ ] M1.4 HTTP server
+- [ ] M1.5 audit log
+- [ ] M1.6 users, sessions and sign-in
+- [ ] M1.7 API tokens, groups and permission sets
+
+## M2 - design review
+
+- [ ] M2.1 design decisions
+
+## M3 - UI shell
+
+- [ ] M3.1 layout, theme and asset pipeline
+- [ ] M3.2 sign-in and account pages
+- [ ] M3.3 admin pages
+- [ ] M3.4 activity feed and live updates
+
+## M4 - templates and providers
+
+- [ ] M4.1 templates, versions and global defaults
+- [ ] M4.2 provider framework and script runner
+- [ ] M4.3 OpenTofu runner, state backend and state encryption
+- [ ] M4.4 reconciliation and needs attention
+- [ ] M4.5 Docker provider example
+- [ ] M4.6 OpenTofu Docker example module
+
+## M5 - agent and server lifecycle basics
+
+- [ ] M5.1 PKI, join tokens and agent enrollment
+- [ ] M5.2 agent tunnel
+- [ ] M5.3 agent bootstrap, heartbeat and progress log
+- [ ] M5.4 spawn flow and server API and CLI
+- [ ] M5.5 agent download and self-upgrade
+- [ ] M5.6 OIDC issuer
+
+## M6 - gateway and recording
+
+- [ ] M6.1 SSH gateway and certificate hop
+- [ ] M6.2 addressing, interactive menu and connect behavior
+- [ ] M6.3 session recording and playback
+- [ ] M6.4 web terminal
+- [ ] M6.5 mosh through the gateway
+- [ ] M6.6 session limits and forwarding policy
+- [ ] M6.7 direct SSH and mosh through the agent
+- [ ] M6.8 Docker end-to-end suite
+
+## M7 - lifecycle policy
+
+- [ ] M7.1 activity signals, idle and lifetime actions
+- [ ] M7.2 pausing and extending
+- [ ] M7.3 warnings and in-session notices
+- [ ] M7.4 quotas and cost
+- [ ] M7.5 warm pools
+- [ ] M7.6 failure handling
+
+## M8 - storage
+
+- [ ] M8.1 volumes, data volumes and block homes
+- [ ] M8.2 sync home mode
+- [ ] M8.3 network home mode and examples
+- [ ] M8.4 home seeding
+- [ ] M8.5 snapshots, cloning and expiry
+- [ ] M8.6 offboarding
+
+## M9 - recordings at scale
+
+- [ ] M9.1 archive, rehydrate, retention and disk reserve
+- [ ] M9.2 recording search
+- [ ] M9.3 export bundles and legal hold
+- [ ] M9.4 live view, join approvals and silent watching
+
+## M10 - previews, secrets, setup and jobs
+
+- [ ] M10.1 HTTP previews
+- [ ] M10.2 TCP forwarding
+- [ ] M10.3 secrets
+- [ ] M10.4 dotfiles, repo clone and devcontainers
+- [ ] M10.5 non-interactive jobs
+- [ ] M10.6 sharing
+
+## M11 - registered hosts
+
+- [ ] M11.1 host profiles, enrollment and labels
+- [ ] M11.2 logins, accounts, sudo and enforcement
+- [ ] M11.3 standing grants and just-in-time requests
+- [ ] M11.4 break-glass and reviews
+- [ ] M11.5 health and deregistration
+- [ ] M11.6 hosts and access UI
+- [ ] M11.7 registered hosts end-to-end suite
+
+## M12 - integrations, backups and examples
+
+- [ ] M12.1 webhooks, Slack/Discord and email
+- [ ] M12.2 backups and replication
+- [ ] M12.3 DigitalOcean and AWS examples
+- [ ] M12.4 Incus example and e2e job
+- [ ] M12.5 OrbStack examples
+- [ ] M12.6 user documentation and local quick start
