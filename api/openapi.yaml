@@ -52,6 +52,8 @@ tags:
     description: Health checks and metrics.
   - name: Admin
     description: Administration, for admins only.
+  - name: Events
+    description: Server-Sent Events streams (PRD §13.11).
 
 paths:
   /healthz:
@@ -126,6 +128,69 @@ paths:
             text/plain:
               schema:
                 type: string
+
+  /api/events:
+    get:
+      operationId: streamEvents
+      tags: [Events]
+      summary: Stream the activity feed
+      description: |
+        The caller's activity feed (PRD §7.24, §13.11) as Server-Sent
+        Events, one `activity` event per entry as it is recorded, newest
+        last. Each event's `id` is opaque; a client that reconnects sends
+        the last one in `Last-Event-ID` (browsers do this themselves) and
+        gets the entries it missed first. When those can't be replayed (the
+        server restarted, or the client was away too long) the stream
+        starts with a `reset` event whose data is `{}`: reload the feed.
+        The server asks for a 3-second `retry`, writes a `: heartbeat`
+        comment every 25 seconds while there is nothing to send, and ends
+        the stream after an hour, when the client falls too far behind or
+        stops reading, or when the server shuts down; the client
+        reconnects and resumes. A caller may have 16 streams open at once,
+        and the server 512; more answer `429` or `503` with a
+        `Retry-After` header.
+
+        The `data` of an `activity` event is one ActivityEntry as JSON.
+        `who` limits the stream to the caller's own servers and jobs, or
+        entries they caused (`mine`), or shows every entry the caller may
+        see (`all`, the default); `kind` limits it to one kind.
+      parameters:
+        - $ref: "#/components/parameters/ActivityWhoParam"
+        - $ref: "#/components/parameters/ActivityKindParam"
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The `id` of the last event received, to resume after.
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: |
+            The event stream. Events are `activity` (data: ActivityEntry)
+            and `reset` (data: `{}`); comments are heartbeats.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /api/admin/audit:
     get:
@@ -314,6 +379,24 @@ components:
       schema:
         type: string
         maxLength: 2048
+    ActivityWhoParam:
+      name: who
+      in: query
+      required: false
+      description: |
+        Whose activity: `mine` (the caller's servers and jobs, and what the
+        caller did) or `all` (everything the caller may see).
+      schema:
+        type: string
+        enum: [mine, all]
+        default: all
+    ActivityKindParam:
+      name: kind
+      in: query
+      required: false
+      description: Only entries of this kind. Omit it for every kind.
+      schema:
+        $ref: "#/components/schemas/ActivityKind"
     AuditFromParam:
       name: from
       in: query
@@ -395,6 +478,28 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: The caller has too many of these open; try again after `Retry-After` seconds.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+        Retry-After:
+          description: Seconds to wait before trying again.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: The server is shutting down (`unavailable`) or too busy (`busy`).
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     Accepted:
       description: The operation was queued as a job.
       headers:
@@ -461,6 +566,62 @@ components:
       type: string
       enum: [ok, failing]
       x-enum-varnames: [CheckStatusOk, CheckStatusFailing]
+    ActivityKind:
+      type: string
+      enum: [session, lifecycle, job]
+      x-enum-varnames: [ActivityKindSession, ActivityKindLifecycle, ActivityKindJob]
+    ActivityActor:
+      type: object
+      description: Who did it; `system` with no id for automatic work.
+      required: [name]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    ActivityTarget:
+      type: object
+      description: What an entry happened to, such as a server.
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          example: vm
+        id:
+          type: string
+        name:
+          type: string
+    ActivityEntry:
+      type: object
+      description: One line of the activity feed.
+      required: [id, at, kind, action, actor, summary]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: The entry's id; newer entries have larger ids.
+        at:
+          type: string
+          format: date-time
+        kind:
+          $ref: "#/components/schemas/ActivityKind"
+        action:
+          type: string
+          description: What happened, as `<object>.<verb>`, such as `vm.running`.
+          example: vm.running
+        actor:
+          $ref: "#/components/schemas/ActivityActor"
+        owner_id:
+          type: string
+          description: The user whose server or job it is, when there is one.
+        target:
+          $ref: "#/components/schemas/ActivityTarget"
+        summary:
+          type: string
+          description: The line the feed shows after the target's name.
+          example: running  go-dev v7
     AuditOutcome:
       type: string
       enum: [success, failure]

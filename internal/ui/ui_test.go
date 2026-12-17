@@ -12,6 +12,8 @@ import (
 	"testing/fstest"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
 )
 
 // newRouter returns a router with the embedded UI mounted, and the logs
@@ -19,7 +21,7 @@ import (
 func newRouter(t *testing.T) (http.Handler, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
-	u, err := New(Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	u, err := New(Options{Logger: slog.New(slog.NewTextHandler(&logs, nil)), Viewer: activity.PreSignIn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +84,8 @@ func TestHomePage(t *testing.T) {
 	// Every asset is linked by its hashed URL, and app.js loads before
 	// Alpine.
 	links := regexp.MustCompile(`(?:href|src)="(/static/[^"]+)"`).FindAllStringSubmatch(body, -1)
-	if len(links) != 4 {
-		t.Fatalf("static links = %v, want 4", links)
+	if len(links) != 5 {
+		t.Fatalf("static links = %v, want 5", links)
 	}
 	hashed := regexp.MustCompile(`^/static/.+\.[0-9a-f]{12}\.(css|js)$`)
 	for _, l := range links {

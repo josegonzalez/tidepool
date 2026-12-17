@@ -117,7 +117,7 @@ API tests send their requests through `internal/api/apitest`: `apitest.New(t)` r
 
 ### Browser tests
 
-`test/ui/` is a Playwright suite in JavaScript, run by `mise run test:ui`. It builds `tmp/ui-test/tidepool`, starts `tidepool server` with an empty configuration and a temporary data directory on a free port in 8200-8299, and runs `e2e/*.spec.mjs` in Chromium's headless shell. Every test fails on a console error or page error, which is also how Content-Security-Policy violations show. `e2e/screenshots.spec.mjs` writes the home page in both themes at desktop and phone sizes, and the open menu, to `test/ui/test-results/screenshots/`. Run one spec with `cd test/ui && npx playwright test e2e/shell.spec.mjs`, or see failures with `npx playwright show-report`.
+`test/ui/` is a Playwright suite in JavaScript, run by `mise run test:ui`. It builds `tmp/ui-test/tidepool`, starts `tidepool server` with an empty configuration and a temporary data directory on a free port in 8200-8299, and runs `e2e/*.spec.mjs` in Chromium's headless shell. Every test fails on a console error or page error, which is also how Content-Security-Policy violations show. `e2e/screenshots.spec.mjs` writes the home page in both themes at desktop and phone sizes, with the feed seeded with the entries of the PRD's sketch and read as their owner, so other specs' entries don't show, and the open menu, to `test/ui/test-results/screenshots/`. The server is built with the `uitest` tag, whose test-only routes publish activity entries. Run one spec with `cd test/ui && npx playwright test e2e/shell.spec.mjs`, or see failures with `npx playwright show-report`.
 
 ## Recording audit entries
 
@@ -130,6 +130,19 @@ API tests send their requests through `internal/api/apitest`: `apitest.New(t)` r
 
 Entries are searched with `internal/query`, a port of Logpond's search language that compiles to parameterized SQL for a `query.Schema`; a feature that needs search over its own table can describe its columns in a schema and reuse it. The admin routes are in `internal/audit/auditapi`, behind an `Authorizer` that refuses every request until sign-in and roles supply an admin check: search with `auditapi.Mount`, and export and purge, which can outlast the request timeout, with `auditapi.MountStreams`.
 
+## Publishing events and activity
+
+`internal/events` is the in-process publish/subscribe hub behind the event streams (PRD §13.11), and `internal/activity` is the activity feed on the home page and `GET /api/events` (PRD §7.24, §14.2). `tidepool server` makes one hub and one feed, and closes the hub when it shuts down, which ends every stream.
+
+1. To add a line to the feed outside a transaction, record it with `feed.Record(ctx, activity.Entry{Kind: activity.KindLifecycle, Action: "vm.running", OwnerID: ownerID, ActorID: userID, ActorName: username, TargetType: "vm", TargetID: id, TargetName: name, Summary: "running  go-dev v7"})`. It is stored in `activity_events` and published at once. `Kind` is `lifecycle`, `session` or `job` (the feed's kind filter); `OwnerID` is the user whose server or job it is and `ActorID` who did it (empty for the system), which together decide who sees it; `Summary` is the text after the target's name. `Record` opens its own transaction, so never call it inside a `store.Tx` callback. A change made in a transaction uses `feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error { ...; return record(e) })`, which writes the entries in the transaction and publishes them only after it commits, so the feed never shows a change that rolled back.
+2. The feed isn't the audit log: record the audit entry too (see below) when the change is a write. The feed is the short story users read; the audit log is the complete record admins search.
+3. Other events, such as a server's state and progress log for `GET /api/vms/{id}/stream`, publish straight on the hub with `hub.Publish(type, data)`, where `type` becomes the SSE event name and `data` must not be changed afterwards. A stream handler calls `hub.Serve(w, r, events.StreamOptions{Filter: ..., Render: ...})` and is mounted with `server.Options.MountStreams`. Filters run inside `Publish` under the hub's lock, so keep them to field comparisons. The hub keeps one resume window of 1,024 events for every type, so a high-volume stream, such as VM progress logs, gets its own hub (`events.New`) rather than pushing the feed's events out of the window. Pass `StreamOptions.Key` (`activity.StreamKey`: the user, or the client address before sign-in) so the per-key stream cap applies; streams also end after an hour, so the client reconnects and its access is checked again. `Serve` resumes after `Last-Event-ID` (or the `after` query parameter, which pages fill in with `hub.Cursor()` read before their data), writes a heartbeat comment every 25 seconds on the hub's clock, and sends a `reset` event when it can't replay what the client missed.
+4. Test with `events.New(events.Options{Clock: fake})` and `activity.New(activity.Options{Store: storetest.New(t), Hub: hub, Clock: fake})`, reading `sub.C()` from `hub.Subscribe`, and move heartbeats and the hourly retention purge (`retention.activity`, 90 days by default) with the fake clock.
+
+Who reads the feed comes from an `activity.ViewerFunc`. A zero `activity.Viewer` (nobody signed in) sees nothing, and a nil hook refuses every request; until sign-in exists, `tidepool server` passes `activity.PreSignIn`, an explicit mode that shows every entry. Sign-in replaces it with a function that returns the session's user or `activity.ErrUnauthenticated`.
+
+The browser tests publish entries through `POST /test/activity` and `POST /test/activity/seed`, and read the feed as a signed-in user named by the `tidepool_test_viewer` cookie (`commands/uitest.go`). These exist only in binaries built with `-tags uitest`, as `mise run test:ui` builds them; release builds never have them.
+
 ## Layout
 
 | Path | What it holds |
@@ -141,6 +154,8 @@ Entries are searched with `internal/query`, a port of Logpond's search language 
 | `internal/api/gen/` | Models generated from `api/openapi.yaml`. |
 | `internal/server/` | The HTTP router, middleware, `/healthz`, metrics and the serve and shutdown lifecycle. |
 | `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
+| `internal/events/` | The in-process publish/subscribe hub and its Server-Sent Events streams. |
+| `internal/activity/` | The activity feed: recording, listing, filters and retention, with `GET /api/events` in `activityapi/`. |
 | `internal/query/` | The search language's parser and its compiler to SQL. |
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
 | `internal/ui/` | The web UI: templates, styles, scripts and vendored files (see [the web UI](#the-web-ui)). |

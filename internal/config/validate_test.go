@@ -187,6 +187,7 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Retention.Recordings.Archive = 0 }, "retention.recordings.archive:"},
 		{func(c *Config) { c.Retention.Recordings.DiskReserve = 0 }, "retention.recordings.disk_reserve: must be a size above 0"},
 		{func(c *Config) { c.Retention.Audit = 0 }, "retention.audit"},
+		{func(c *Config) { c.Retention.Activity = 0 }, "retention.activity"},
 		{func(c *Config) { c.Retention.OffboardedVolumes = 0 }, "retention.offboarded_volumes"},
 	}
 	for _, tt := range tests {

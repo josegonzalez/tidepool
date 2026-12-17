@@ -1,0 +1,64 @@
+{{/* The activity feed (PRD §14.2), rendered in the home page and as the
+     fragments htmx asks for (activity.go). "activity" is the whole
+     section: the filters replace it, and so does a reload after the live
+     stream reset. Live entries arrive over SSE from StreamURL and go to
+     the top of the list; "Load more" replaces itself with the next page. */}}
+{{define "activity" -}}
+<section id="activity" class="card activity" aria-labelledby="activity-heading"{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
+  {{- if .SignedOut}}
+  <div class="activity-head">
+    <h2 id="activity-heading">Activity</h2>
+  </div>
+  <div class="empty-state" data-empty="signed-out">
+    <p class="empty-title">Sign in to see activity</p>
+    <p class="muted"><a href="/login">Sign in</a> to see what happened to your servers, sessions and jobs.</p>
+  </div>
+  {{- else}}
+  <div class="activity-head">
+    <h2 id="activity-heading">Activity</h2>
+    <span class="grow"></span>
+    <form class="activity-filters" action="/" method="get" hx-get="/" hx-trigger="change" hx-target="#activity" hx-swap="outerHTML" hx-push-url="true">
+      <select name="who" aria-label="Whose activity">
+        {{- range .WhoOpts}}
+        <option value="{{.Value}}"{{if .Selected}} selected{{end}}{{if .Disabled}} disabled{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+      <select name="kind" aria-label="Kind">
+        {{- range .KindOpts}}
+        <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+      <noscript><button class="btn" type="submit">Filter</button></noscript>
+    </form>
+  </div>
+  {{- with .ReloadURL}}
+  <div hidden hx-get="{{.}}" hx-trigger="sse:reset" hx-target="#activity" hx-swap="outerHTML"></div>
+  {{- end}}
+  <ol id="activity-list" class="feed" aria-live="polite"{{if .StreamURL}} sse-swap="activity" hx-swap="afterbegin"{{end}}>
+    {{- template "activity-page" .}}
+  </ol>
+  <div class="empty-state" data-empty="activity">
+    <p class="empty-title">No activity yet</p>
+    <p class="muted">Server lifecycle events, sessions and jobs appear here as they happen.</p>
+  </div>
+  {{- end}}
+</section>
+{{- end}}
+
+{{/* A page of entries, and the button that loads the next one. */}}
+{{define "activity-page" -}}
+{{range .Entries}}{{template "activity-entry" .}}{{end}}
+{{- with .MoreURL}}
+<li class="feed-more"><button class="btn" type="button" hx-get="{{.}}" hx-target="closest li" hx-swap="outerHTML">Load more</button></li>
+{{- end}}
+{{- end}}
+
+{{/* One entry: time, target, what happened, and who did it when that
+     isn't the owner. */}}
+{{define "activity-entry" -}}
+<li class="feed-entry" id="{{.DOMID}}" data-kind="{{.Kind}}">
+  <time class="feed-time" datetime="{{.ISO}}" data-local>{{.Time}}</time>
+  <span class="feed-target">{{.Target}}</span>
+  <span class="feed-summary">{{.Summary}}{{with .By}} <span class="muted">by {{.}}</span>{{end}}</span>
+</li>
+{{- end}}

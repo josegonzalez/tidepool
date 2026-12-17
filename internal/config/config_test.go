@@ -164,6 +164,7 @@ func TestDefaults(t *testing.T) {
 		"retention.recordings.archive":             "1y",
 		"retention.recordings.disk_reserve":        "5G",
 		"retention.audit":                          "1y",
+		"retention.activity":                       "90d",
 		"retention.offboarded_volumes":             "30d",
 	}
 	got := effectiveFlat(c)

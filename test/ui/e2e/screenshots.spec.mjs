@@ -10,11 +10,20 @@ const sizes = {
 
 for (const theme of ["light", "dark"]) {
   for (const [size, viewport] of Object.entries(sizes)) {
-    test(`screenshot: home, ${theme}, ${size}`, async ({ page, context, baseURL }) => {
-      await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
+    test(`screenshot: home, ${theme}, ${size}`, async ({ page, context, baseURL, request }) => {
+      // The entries of the PRD's activity sketch, recorded once per run
+      // and owned by u-jose. Reading the feed as u-jose (the uitest
+      // build's test viewer) shows them under "Mine", without the entries
+      // other specs publish meanwhile.
+      await request.post("/test/activity/seed");
+      await context.addCookies([
+        { name: "tidepool_theme", value: theme, url: baseURL },
+        { name: "tidepool_test_viewer", value: "u-jose", url: baseURL },
+      ]);
       await page.setViewportSize(viewport);
       await page.goto("/");
       await page.waitForFunction(() => window.Alpine !== undefined);
+      await page.locator("#activity-list .feed-entry").first().waitFor();
       await page.screenshot({ path: `test-results/screenshots/home-${theme}-${size}.png`, fullPage: true });
       if (size === "phone") {
         await page.getByRole("button", { name: "Menu", exact: true }).click();

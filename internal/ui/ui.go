@@ -24,9 +24,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 //go:embed templates static
@@ -36,13 +40,33 @@ var embedded embed.FS
 type Options struct {
 	// Logger receives rendering errors. The default is slog.Default().
 	Logger *slog.Logger
+	// Feed is the activity feed the home page shows. Nil shows its empty
+	// state.
+	Feed *activity.Feed
+	// Viewer returns who is signed in, for the feed, or
+	// activity.ErrUnauthenticated when nobody is: the home page then
+	// shows a sign-in prompt in place of the feed, and the feed's
+	// fragments and stream answer 401. Nil refuses everyone
+	// (activity.Nobody); until sign-in exists (#23) the server passes
+	// activity.PreSignIn, which shows everything.
+	Viewer activity.ViewerFunc
+	// ClientIP returns the client's address, which keys the open-stream
+	// cap of a request nobody is signed in for. Nil uses the TCP peer.
+	ClientIP func(*http.Request) string
+	// Clock decides which feed entries are from today; the system clock
+	// by default.
+	Clock clock.Clock
 }
 
 // UI serves the web UI's pages and static files.
 type UI struct {
-	logger *slog.Logger
-	assets *assets
-	pages  *pages
+	logger   *slog.Logger
+	feed     *activity.Feed
+	viewerFn activity.ViewerFunc
+	clientIP func(*http.Request) string
+	clock    clock.Clock
+	assets   *assets
+	pages    *pages
 }
 
 // New returns the UI built from the embedded templates and static files.
@@ -53,9 +77,18 @@ func New(o Options) (*UI, error) {
 // build returns the UI built from fsys, which holds templates/ and
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
-	u := &UI{logger: o.Logger}
+	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock}
 	if u.logger == nil {
 		u.logger = slog.Default()
+	}
+	if u.viewerFn == nil {
+		u.viewerFn = activity.Nobody
+	}
+	if u.clientIP == nil {
+		u.clientIP = peerIP
+	}
+	if u.clock == nil {
+		u.clock = clock.New()
 	}
 	static, err := fs.Sub(fsys, "static")
 	if err != nil {
@@ -80,8 +113,28 @@ func (u *UI) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(SecurityHeaders)
 		r.Get("/", u.home)
+		r.Get("/ui/activity", u.moreActivity)
 		r.Get("/static/*", u.serveStatic)
 	})
+}
+
+// MountStreams adds the UI's long-lived routes to r, behind
+// SecurityHeaders: the activity feed's live stream. Use it as
+// server.Options.MountStreams, or call it from one.
+func (u *UI) MountStreams(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(SecurityHeaders)
+		r.Get("/ui/activity/stream", u.activityStream)
+	})
+}
+
+// peerIP returns the address of the TCP peer that sent r.
+func peerIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // serveStatic serves the file named by the rest of the path after
