@@ -1,0 +1,510 @@
+// Package config loads Tidepool's configuration: a YAML file (by default
+// /data/tidepool.yml) plus TIDEPOOL_* environment variables, with the
+// environment winning (PRD §7.25). The reference, with every default, is
+// PRD §7.25.1.
+//
+// Every field carries these struct tags besides its yaml name:
+//
+//	env      on a field with yaml:"-", the environment variable (without
+//	         the prefix) it is read from, such as TOFU_STATE_KEY
+//	restart  "true" marks a field a reload cannot change (PRD §7.25.2)
+//	secret   what the redacted view shows (see secret.go)
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// DefaultPath is where the configuration file is read from when no path
+// is given.
+const DefaultPath = "/data/tidepool.yml"
+
+// Config is Tidepool's configuration.
+type Config struct {
+	Server       Server           `yaml:"server" secret:"false"`
+	Users        Users            `yaml:"users" secret:"false"`
+	Storage      Storage          `yaml:"storage"`
+	Archive      Archive          `yaml:"archive" secret:"false"`
+	Backup       Backup           `yaml:"backup" secret:"false"`
+	OpenTofu     OpenTofu         `yaml:"opentofu"`
+	Connect      Connect          `yaml:"connect" secret:"false"`
+	Auth         Auth             `yaml:"auth"`
+	Defaults     TemplateDefaults `yaml:"defaults" secret:"false"`
+	Quotas       Quotas           `yaml:"quotas" secret:"false"`
+	HostDefaults HostDefaults     `yaml:"host_defaults" secret:"false"`
+	Retention    Retention        `yaml:"retention" secret:"false"`
+	// The notifications block (email and webhooks, §7.32) comes with
+	// M12.1; until then the key is refused like any unknown key.
+}
+
+// Server holds the installation's addresses and time zone.
+type Server struct {
+	// PublicURL is the URL users, agents and identity tokens reach the
+	// control server at.
+	PublicURL    string    `yaml:"public_url" secret:"url"`
+	HTTPListen   string    `yaml:"http_listen" restart:"true"`
+	SSHListen    string    `yaml:"ssh_listen" restart:"true"`
+	MoshUDPPorts PortRange `yaml:"mosh_udp_ports" restart:"true"`
+	// TimeZone is the IANA name warm pool schedules use when they name
+	// none (§7.5).
+	TimeZone string `yaml:"time_zone"`
+}
+
+// Users holds account settings.
+type Users struct {
+	// UIDBase is the first UID and GID handed out (§7.9.2).
+	UIDBase int     `yaml:"uid_base"`
+	Preview Preview `yaml:"preview"`
+}
+
+// Preview holds the HTTP preview domain and its optional certificate
+// (§7.18.1).
+type Preview struct {
+	Domain      string `yaml:"domain"`
+	TLSCertFile string `yaml:"tls_cert_file"`
+	TLSKeyFile  string `yaml:"tls_key_file"`
+}
+
+// Storage holds the data directory and the object storage used by sync
+// home mode and the S3 archive backend.
+type Storage struct {
+	DataDir       string        `yaml:"data_dir" restart:"true" secret:"false"`
+	ObjectStorage ObjectStorage `yaml:"object_storage"`
+}
+
+// ObjectStorage is an S3-compatible bucket.
+type ObjectStorage struct {
+	Endpoint        string `yaml:"endpoint" secret:"url"`
+	Bucket          string `yaml:"bucket" secret:"false"`
+	Prefix          string `yaml:"prefix" secret:"false"`
+	Region          string `yaml:"region" secret:"false"`
+	AccessKeyID     Secret `yaml:"access_key_id" secret:"true"`
+	SecretAccessKey Secret `yaml:"secret_access_key" secret:"true"`
+}
+
+// Archive selects where recordings, job artifacts and database snapshots
+// are archived (§7.16, §7.33.2).
+type Archive struct {
+	Backend string        `yaml:"backend"`
+	Script  ArchiveScript `yaml:"script"`
+}
+
+// ArchiveScript is the script archive backend.
+type ArchiveScript struct {
+	Path string `yaml:"path"`
+}
+
+// Backup holds the database backup settings (§7.33.2).
+type Backup struct {
+	SnapshotInterval Duration `yaml:"snapshot_interval"`
+	Replication      bool     `yaml:"replication"`
+}
+
+// OpenTofu holds the module runner's settings (§7.3.2, §7.33.1).
+type OpenTofu struct {
+	Binary          string `yaml:"binary" secret:"false"`
+	StateEncryption bool   `yaml:"state_encryption"`
+	StateKeyFile    string `yaml:"state_key_file" secret:"false"`
+	// StateKey is the state encryption key itself. It is read only from
+	// TIDEPOOL_TOFU_STATE_KEY and is never written to the file or the
+	// database; when empty, StateKeyFile is used.
+	StateKey Secret `yaml:"-" env:"TOFU_STATE_KEY" secret:"true"`
+}
+
+// Connect decides what connecting to a missing or stopped server does
+// (§7.1.3).
+type Connect struct {
+	OnMissing string `yaml:"on_missing"`
+	OnStopped string `yaml:"on_stopped"`
+}
+
+// Auth holds web sign-in settings, with Logpond's keys and defaults
+// (Logpond §7.14, PRD §7.26.1).
+type Auth struct {
+	// BootstrapAdmin names the admin created when no enabled admin
+	// exists: "name" or "name:password".
+	BootstrapAdmin BootstrapAdmin `yaml:"bootstrap_admin"`
+	Session        AuthSession    `yaml:"session"`
+	Proxy          AuthProxy      `yaml:"proxy" secret:"false"`
+}
+
+// AuthSession holds the sign-in session settings.
+type AuthSession struct {
+	IdleTimeout  Duration `yaml:"idle_timeout"`
+	MaxLifetime  Duration `yaml:"max_lifetime"`
+	SecureCookie string   `yaml:"secure_cookie" secret:"false"`
+	// Secret signs session cookies; empty means one is generated.
+	Secret Secret `yaml:"secret" secret:"true"`
+}
+
+// AuthProxy holds proxy-header sign-in settings.
+type AuthProxy struct {
+	UserHeader     string   `yaml:"user_header"`
+	GroupsHeader   string   `yaml:"groups_header"`
+	AdminGroup     string   `yaml:"admin_group"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	// TrustedProxiesExplicit records whether trusted_proxies was set in
+	// the file or the environment rather than defaulted.
+	TrustedProxiesExplicit bool `yaml:"-"`
+}
+
+// TrustsForwardedHeaders reports whether X-Forwarded-For,
+// X-Forwarded-Proto and user_header are believed from a peer in
+// TrustedProxies. They are only when trusted_proxies was set explicitly
+// and isn't empty: the default list is too wide to vouch for a client.
+func (p AuthProxy) TrustsForwardedHeaders() bool {
+	return p.TrustedProxiesExplicit && len(p.TrustedProxies) > 0
+}
+
+// DefaultTrustedProxies is auth.proxy.trusted_proxies when none is set:
+// loopback and private networks, as in Logpond.
+var DefaultTrustedProxies = []string{
+	"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+}
+
+// TemplateDefaults is the global defaults block every template inherits
+// and overrides field by field (§7.28).
+type TemplateDefaults struct {
+	IdleTimeout     Duration      `yaml:"idle_timeout"`
+	MaxLifetime     Duration      `yaml:"max_lifetime"`
+	IdleAction      string        `yaml:"idle_action"`
+	LifetimeAction  string        `yaml:"lifetime_action"`
+	Warnings        []Duration    `yaml:"warnings"`
+	ActivitySignals []string      `yaml:"activity_signals"`
+	AgentLoad       AgentLoad     `yaml:"agent_load"`
+	Pause           Pause         `yaml:"pause"`
+	Recording       string        `yaml:"recording"`
+	Sessions        Sessions      `yaml:"sessions"`
+	Home            Home          `yaml:"home"`
+	Data            Data          `yaml:"data"`
+	Snapshots       Snapshots     `yaml:"snapshots"`
+	Sync            Sync          `yaml:"sync"`
+	Network         Network       `yaml:"network"`
+	Previews        Previews      `yaml:"previews"`
+	Agent           AgentDefaults `yaml:"agent"`
+	Pool            Pool          `yaml:"pool"`
+	Retries         Retries       `yaml:"retries"`
+	Jobs            Jobs          `yaml:"jobs"`
+}
+
+// AgentLoad is the agent load activity signal (§7.7.1).
+type AgentLoad struct {
+	CPUPercent int      `yaml:"cpu_percent"`
+	Window     Duration `yaml:"window"`
+	Processes  []string `yaml:"processes"`
+}
+
+// Pause holds the pause rules (§7.8).
+type Pause struct {
+	Allowed       bool     `yaml:"allowed"`
+	HoldsLifetime bool     `yaml:"holds_lifetime"`
+	Max           Duration `yaml:"max"`
+}
+
+// Sessions holds the session limits (§7.11.6).
+type Sessions struct {
+	MaxPerUser  int      `yaml:"max_per_user"`
+	MaxDuration Duration `yaml:"max_duration"`
+	// IdleDisconnect is 0 ("off") when idle sessions are kept.
+	IdleDisconnect Duration `yaml:"idle_disconnect"`
+}
+
+// Home holds the home storage settings (§7.9.2, §7.9.3, §7.9.5).
+type Home struct {
+	Mode         string   `yaml:"mode"`
+	Size         Size     `yaml:"size"`
+	SecondServer string   `yaml:"second_server"`
+	Excludes     []string `yaml:"excludes"`
+}
+
+// Data holds the data volume settings (§7.9.4, §7.29).
+type Data struct {
+	Size      Size     `yaml:"size"`
+	MountPath string   `yaml:"mount_path"`
+	Expiry    Duration `yaml:"expiry"`
+}
+
+// Snapshots holds the volume snapshot schedule (§7.29).
+type Snapshots struct {
+	Schedule string `yaml:"schedule"`
+}
+
+// Sync holds sync home mode settings (§7.9.5).
+type Sync struct {
+	PushInterval Duration `yaml:"push_interval"`
+}
+
+// Network holds the networking settings (§7.10).
+type Network struct {
+	Mode         string `yaml:"mode"`
+	DirectAccess bool   `yaml:"direct_access"`
+	Reachability string `yaml:"reachability"`
+}
+
+// Previews holds the HTTP preview settings (§7.18).
+type Previews struct {
+	Access    string    `yaml:"access"`
+	RateLimit RateLimit `yaml:"rate_limit"`
+}
+
+// RateLimit is a token bucket: a steady rate and a burst.
+type RateLimit struct {
+	RPS   int `yaml:"rps"`
+	Burst int `yaml:"burst"`
+}
+
+// AgentDefaults holds the agent's offline behavior (§7.6.6).
+type AgentDefaults struct {
+	OfflineGrace  Duration `yaml:"offline_grace"`
+	OfflineAction string   `yaml:"offline_action"`
+}
+
+// Pool holds the warm pool settings (§7.5).
+type Pool struct {
+	Mode   string   `yaml:"mode"`
+	MaxAge Duration `yaml:"max_age"`
+}
+
+// Retries holds the retry policy for provider calls and bootstrap steps
+// (§7.34.1).
+type Retries struct {
+	Attempts       int      `yaml:"attempts"`
+	InitialBackoff Duration `yaml:"initial_backoff"`
+}
+
+// Jobs holds the non-interactive job settings (§7.31).
+type Jobs struct {
+	MaxRuntime    Duration `yaml:"max_runtime"`
+	UsePool       bool     `yaml:"use_pool"`
+	AttachVolumes bool     `yaml:"attach_volumes"`
+}
+
+// Quotas holds the default quotas (§7.21.1).
+type Quotas struct {
+	ConcurrentVMs  CountQuota  `yaml:"concurrent_vms"`
+	Storage        SizeQuota   `yaml:"storage"`
+	VMHours        AmountQuota `yaml:"vm_hours"`
+	Cost           AmountQuota `yaml:"cost"`
+	ConcurrentJobs CountQuota  `yaml:"concurrent_jobs"`
+	JobHours       AmountQuota `yaml:"job_hours"`
+	// WarnAt is the share of an hours or cost cap that warns.
+	WarnAt Percent `yaml:"warn_at"`
+}
+
+// CountQuota is a quota on a number of things.
+type CountQuota struct {
+	Limit  Count  `yaml:"limit"`
+	Action string `yaml:"action"`
+}
+
+// SizeQuota is a quota on bytes.
+type SizeQuota struct {
+	Limit  SizeLimit `yaml:"limit"`
+	Action string    `yaml:"action"`
+}
+
+// AmountQuota is a quota on hours or estimated cost per month.
+type AmountQuota struct {
+	Limit  Amount `yaml:"limit"`
+	Action string `yaml:"action"`
+}
+
+// HostDefaults is the block every host profile inherits (§7.35.2).
+type HostDefaults struct {
+	Enforcement       string   `yaml:"enforcement"`
+	LoginMode         string   `yaml:"login_mode"`
+	Sudo              bool     `yaml:"sudo"`
+	Recording         string   `yaml:"recording"`
+	StandingAccess    bool     `yaml:"standing_access"`
+	JITMaxDuration    Duration `yaml:"jit_max_duration"`
+	Approvers         []string `yaml:"approvers"`
+	ApprovalsRequired int      `yaml:"approvals_required"`
+	Breakglass        bool     `yaml:"breakglass"`
+	GrantExpiry       string   `yaml:"grant_expiry"`
+}
+
+// Retention holds how long things are kept (§7.16, §7.26.2, §7.27).
+type Retention struct {
+	Recordings        RecordingRetention `yaml:"recordings"`
+	Audit             Duration           `yaml:"audit"`
+	OffboardedVolumes Duration           `yaml:"offboarded_volumes"`
+}
+
+// RecordingRetention holds the recording archive model and the disk
+// reserve (§7.16).
+type RecordingRetention struct {
+	ArchiveAfter Duration `yaml:"archive_after"`
+	Local        Duration `yaml:"local"`
+	Archive      Duration `yaml:"archive"`
+	DiskReserve  Size     `yaml:"disk_reserve"`
+}
+
+// Default returns the configuration with every default from PRD §7.25.1.
+func Default() *Config {
+	return &Config{
+		Server: Server{
+			HTTPListen:   ":8080",
+			SSHListen:    ":22",
+			MoshUDPPorts: PortRange{Low: 60000, High: 61000},
+			TimeZone:     "UTC",
+		},
+		Users:   Users{UIDBase: 10000},
+		Storage: Storage{DataDir: "/data", ObjectStorage: ObjectStorage{Prefix: "tidepool"}},
+		Archive: Archive{Backend: "s3"},
+		Backup:  Backup{SnapshotInterval: Duration(Day), Replication: true},
+		OpenTofu: OpenTofu{
+			Binary:          "tofu",
+			StateEncryption: true,
+			StateKeyFile:    "/data/keys/tofu-state.key",
+		},
+		Connect: Connect{OnMissing: "prompt", OnStopped: "create"},
+		Auth: Auth{
+			Session: AuthSession{
+				IdleTimeout:  Duration(7 * Day),
+				MaxLifetime:  Duration(30 * Day),
+				SecureCookie: "auto",
+			},
+		},
+		Defaults: TemplateDefaults{
+			IdleTimeout:     Duration(time.Hour),
+			MaxLifetime:     Duration(Day),
+			IdleAction:      "stop",
+			LifetimeAction:  "terminate",
+			Warnings:        []Duration{Duration(15 * time.Minute), Duration(time.Minute)},
+			ActivitySignals: []string{"sessions", "input", "agent_load", "previews"},
+			AgentLoad:       AgentLoad{CPUPercent: 10, Window: Duration(5 * time.Minute), Processes: []string{}},
+			Pause:           Pause{Allowed: true, HoldsLifetime: true, Max: Duration(Day)},
+			Recording:       "output",
+			Sessions:        Sessions{MaxPerUser: 20, MaxDuration: Duration(Day)},
+			Home: Home{
+				Mode:         "block",
+				Size:         20 << 30,
+				SecondServer: "refuse",
+				Excludes:     []string{"~/.cache", "node_modules"},
+			},
+			Data:      Data{Size: 50 << 30, MountPath: "/workspace", Expiry: Duration(30 * Day)},
+			Snapshots: Snapshots{Schedule: "off"},
+			Sync:      Sync{PushInterval: Duration(15 * time.Minute)},
+			Network:   Network{Mode: "private", Reachability: "tunnel"},
+			Previews:  Previews{Access: "owner_choice", RateLimit: RateLimit{RPS: 100, Burst: 200}},
+			Agent:     AgentDefaults{OfflineGrace: Duration(6 * time.Hour), OfflineAction: "stop"},
+			Pool:      Pool{Mode: "off", MaxAge: Duration(Day)},
+			Retries:   Retries{Attempts: 5, InitialBackoff: Duration(15 * time.Second)},
+			Jobs:      Jobs{MaxRuntime: Duration(2 * time.Hour)},
+		},
+		Quotas: Quotas{
+			ConcurrentVMs:  CountQuota{Limit: 3, Action: "block"},
+			Storage:        SizeQuota{Limit: 200 << 30, Action: "block"},
+			VMHours:        AmountQuota{Limit: Unlimited},
+			Cost:           AmountQuota{Limit: Unlimited},
+			ConcurrentJobs: CountQuota{Limit: 5, Action: "block"},
+			JobHours:       AmountQuota{Limit: Unlimited},
+			WarnAt:         80,
+		},
+		HostDefaults: HostDefaults{
+			Enforcement:       "gateway_only",
+			LoginMode:         "mapped",
+			Recording:         "output_input",
+			StandingAccess:    true,
+			JITMaxDuration:    Duration(8 * time.Hour),
+			Approvers:         []string{"admins", "label_approvers"},
+			ApprovalsRequired: 1,
+			GrantExpiry:       "end",
+		},
+		Retention: Retention{
+			Recordings: RecordingRetention{
+				ArchiveAfter: Duration(7 * Day),
+				Local:        Duration(30 * Day),
+				Archive:      Duration(Year),
+				DiskReserve:  5 << 30,
+			},
+			Audit:             Duration(Year),
+			OffboardedVolumes: Duration(30 * Day),
+		},
+	}
+}
+
+// LookupEnv reads an environment variable; os.LookupEnv is one.
+type LookupEnv func(key string) (string, bool)
+
+// Load reads the configuration from the file at path and the process
+// environment. See LoadWith.
+func Load(path string) (*Config, error) { return LoadWith(path, os.LookupEnv) }
+
+// defaultPath is the file an empty path reads; tests point it elsewhere.
+var defaultPath = DefaultPath
+
+// LoadWith reads the configuration: the defaults, then the YAML file at
+// path, then environment variables read through lookup, then validation.
+// An empty path reads DefaultPath, which may be missing (the defaults and
+// the environment are then the whole configuration); a path given
+// explicitly must exist. The file holds one YAML document, and unknown
+// keys in it are an error, so a misspelt key does not silently keep its
+// default.
+func LoadWith(path string, lookup LookupEnv) (*Config, error) {
+	c, _, err := load(path, lookup, false)
+	return c, err
+}
+
+// load is LoadWith, also reporting whether the file was found. With
+// mustExist, a missing DefaultPath is an error too.
+func load(path string, lookup LookupEnv, mustExist bool) (*Config, bool, error) {
+	allowMissing := false
+	if path == "" {
+		path, allowMissing = defaultPath, !mustExist
+	}
+	c := Default()
+	found, err := c.readFile(path, allowMissing)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := applyEnv(c, lookup); err != nil {
+		return nil, false, err
+	}
+	c.finish()
+	if err := c.Validate(); err != nil {
+		return nil, false, err
+	}
+	return c, found, nil
+}
+
+// readFile decodes the file at path into c and reports whether it exists.
+func (c *Config) readFile(path string, allowMissing bool) (bool, error) {
+	f, err := os.Open(path) // #nosec G304 -- the operator names the config file.
+	if errors.Is(err, os.ErrNotExist) && allowMissing {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if err := dec.Decode(c); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		return true, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return true, fmt.Errorf("parsing %s: the file must hold one YAML document", path)
+	}
+	return true, nil
+}
+
+// finish fills in values that default from others once the file and the
+// environment are read.
+func (c *Config) finish() {
+	if c.Auth.Proxy.TrustedProxies == nil {
+		c.Auth.Proxy.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)
+		return
+	}
+	c.Auth.Proxy.TrustedProxiesExplicit = true
+}
