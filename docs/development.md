@@ -49,6 +49,24 @@ Code that reads the time or waits on timers takes an `internal/clock.Clock`. Pro
 
 New code comes with tests that keep its package, and the total, at or above the gate. Keep `cmd/tidepool/main.go` trivial: command wiring lives in `commands.Commands`, which is tested.
 
+## The database
+
+`internal/store` opens the SQLite database (`/data/tidepool.db` by default) with the pure-Go `modernc.org/sqlite` driver, in WAL mode with foreign keys on. A `Store` has two pools on the file: the writer (`DB`, and `Tx` for transactions) has one connection, so writes in the process queue for it instead of failing with `SQLITE_BUSY`, and the readers (`ReadDB`, and `ReadTx` for a consistent snapshot) are a small read-only pool that WAL lets run beside the writer. Times are stored in UTC in SQLite's text format.
+
+Inside a `Tx` or `ReadTx` callback, use the `*sql.Tx` it passes for every statement. Calling `DB`, or starting another `Tx`, inside a `Tx` waits forever for the connection the transaction holds, and `ReadDB` inside a `Tx` doesn't see the transaction's uncommitted writes. Calling `ReadDB`, or starting another `ReadTx`, inside a `ReadTx` takes a second connection from the pool of four, so enough of them at once wait for each other forever.
+
+Tests that need a database call `storetest.New(t)` from `internal/store/storetest`, which opens a new file in the test's temporary directory with every migration applied and closes it when the test ends.
+
+### Adding a migration
+
+The whole schema lives in one directory, `internal/store/migrations/`, embedded in the binary. A package that needs a table or a schema change adds a file there; packages don't register migrations of their own, so the schema has one order and a migration can use any table an earlier one made.
+
+1. Name the file `NNNN_name.sql`, with the next unused four-digit version and a lowercase, underscore-separated name, such as `0007_audit_events.sql`. Versions start at `0001`, and two files can't share one.
+2. Write plain SQLite statements, as many as the change needs, including triggers. The file runs in one transaction with foreign key enforcement off, and commits only if `PRAGMA foreign_key_check` then finds no violation that wasn't there before it ran (an older orphan row doesn't block it), so a table rebuild (create the new table, copy the rows, drop the old one, rename) is safe.
+3. Run the tests: every `store.Open` and `storetest.New` applies it.
+
+`store.Open` applies the migrations the database doesn't have yet, in version order, and records each in `schema_migrations`, so restarting applies nothing new. It refuses to start, with an error that says what to do, when the database has a migration newer than any the binary knows (it was used by a newer release), or when the recorded migrations don't match the binary's. So once a migration is on `main`, never edit, rename or delete it: change the schema with a new one. When two pull requests pick the same number, the second one's tests fail after it rebases (two files with one version), and it renumbers its file.
+
 ## Layout
 
 | Path | What it holds |
@@ -56,6 +74,7 @@ New code comes with tests that keep its package, and the total, at or above the 
 | `cmd/tidepool/` | The `main` package: it calls `command.Main` from [cli-skeleton](https://github.com/josegonzalez/cli-skeleton) with `commands.Commands`. `main_test.go` runs `commandtest.ValidateCommands`. |
 | `commands/` | One file per CLI command, and `Commands`, which registers them by space-separated name (`"hosts list"`). |
 | `internal/` | The server's packages, such as `internal/clock`. |
+| `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |
 | `test/integration/` | Integration tests that build and run the binary. |
 | `test/bats/` | bats tests for `scripts/`. |
