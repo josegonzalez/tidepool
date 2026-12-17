@@ -30,6 +30,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
@@ -47,8 +48,7 @@ type Options struct {
 	// activity.ErrUnauthenticated when nobody is: the home page then
 	// shows a sign-in prompt in place of the feed, and the feed's
 	// fragments and stream answer 401. Nil refuses everyone
-	// (activity.Nobody); until sign-in exists (#23) the server passes
-	// activity.PreSignIn, which shows everything.
+	// (activity.Nobody); the server passes the signed-in user.
 	Viewer activity.ViewerFunc
 	// ClientIP returns the client's address, which keys the open-stream
 	// cap of a request nobody is signed in for. Nil uses the TCP peer.
@@ -56,6 +56,9 @@ type Options struct {
 	// Clock decides which feed entries are from today; the system clock
 	// by default.
 	Clock clock.Clock
+	// Auth signs people in. Without it the sign-in, sign-out, password
+	// and invite pages aren't mounted.
+	Auth *auth.Service
 }
 
 // UI serves the web UI's pages and static files.
@@ -65,6 +68,7 @@ type UI struct {
 	viewerFn activity.ViewerFunc
 	clientIP func(*http.Request) string
 	clock    clock.Clock
+	auth     *auth.Service
 	assets   *assets
 	pages    *pages
 }
@@ -77,7 +81,7 @@ func New(o Options) (*UI, error) {
 // build returns the UI built from fsys, which holds templates/ and
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
-	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock}
+	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -115,6 +119,15 @@ func (u *UI) Mount(r chi.Router) {
 		r.Get("/", u.home)
 		r.Get("/ui/activity", u.moreActivity)
 		r.Get("/static/*", u.serveStatic)
+		if u.auth != nil {
+			r.Get(auth.LoginPage, u.loginPage)
+			r.Post(auth.LoginPage, u.login)
+			r.Post("/logout", u.logout)
+			r.Get(auth.PasswordPage, u.passwordPage)
+			r.Post(auth.PasswordPage, u.changePassword)
+			r.Get(invitePage, u.invitePage)
+			r.Post(invitePage, u.acceptInvite)
+		}
 	})
 }
 

@@ -1,0 +1,246 @@
+package auth
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/server"
+)
+
+// DefaultPublic are the routes open without sign-in, as "METHOD
+// /pattern": the health check, static files, and the routes that sign in,
+// sign out and accept invites.
+var DefaultPublic = []string{
+	"GET /healthz",
+	"GET /static/*",
+	"POST /api/session",
+	"DELETE /api/session",
+	"POST /api/invites/accept",
+	"GET /login",
+	"POST /login",
+	"POST /logout",
+	"GET /invite",
+	"POST /invite",
+}
+
+// mustChangeAllowed are the routes a session with a temporary password
+// may use besides the public ones: reading the account, changing the
+// password and signing out.
+var mustChangeAllowed = map[string]bool{
+	"GET /api/me":            true,
+	"POST /api/me/password":  true,
+	"GET /account/password":  true,
+	"POST /account/password": true,
+}
+
+// PasswordPage is the UI page that changes a temporary password.
+const PasswordPage = "/account/password"
+
+// LoginPage is the UI's sign-in page.
+const LoginPage = "/login"
+
+// Middleware is the gate for every request to the main router (for
+// server.Options.Middleware, after the audit log's): it finds the
+// request's principal and puts it in the context and as the audit actor;
+// refuses cross-origin writes from browsers (403 cross_origin, by
+// Sec-Fetch-Site and Origin); and refuses a request without a principal
+// unless its route is public: API requests with 401, page requests with a
+// redirect to the sign-in page. A session with a temporary password may
+// only change it, read the account and sign out. Paths no route matches
+// answer 401 to callers without a principal, so only signed-in callers
+// learn which paths exist.
+func (s *Service) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !safeMethod(r.Method) {
+			if err := s.cop.Check(r); err != nil {
+				server.WriteError(w, http.StatusForbidden, "cross_origin", "Cross-origin requests that change things are refused.")
+				return
+			}
+		}
+		s.warnForwarded(r)
+		p, err := s.authenticate(w, r)
+		if d, ok := errors.AsType[*Denial](err); ok {
+			s.recordFailure(r, d.Action, audit.Target{Type: "user", Name: d.Target}, map[string]any{"reason": d.Reason}, d.Status, d.Code)
+			server.WriteError(w, d.Status, d.Code, d.Message)
+			return
+		}
+		if err != nil {
+			s.logger.Error("auth: finding the principal failed", slog.String("error", err.Error()),
+				slog.String("request_id", server.RequestID(r.Context())))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return
+		}
+		ctx := r.Context()
+		if p != nil {
+			ctx = audit.WithActor(WithPrincipal(ctx, p), p.Actor())
+			r = r.WithContext(ctx)
+		}
+		route := s.route(r)
+		switch {
+		case route != "" && s.public[route]:
+		case p == nil:
+			s.unauthorized(w, r)
+			return
+		case p.MustChangePassword() && !mustChangeAllowed[route]:
+			s.mustChange(w, r)
+			return
+		}
+		if p != nil {
+			s.slide(w, r, p)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ForwardedWarnInterval is the least time between two warnings that a
+// request came with X-Forwarded-For while auth.proxy.trusted_proxies is
+// unset.
+const ForwardedWarnInterval = time.Hour
+
+// warnForwarded warns, at most once per ForwardedWarnInterval, that a
+// request arrived through a reverse proxy the server doesn't trust: every
+// client then shares the proxy's address, and so one sign-in rate limit.
+func (s *Service) warnForwarded(r *http.Request) {
+	if r.Header.Get("X-Forwarded-For") == "" || s.cfg().Auth.Proxy.TrustsForwardedHeaders() {
+		return
+	}
+	if s.warn.allow("forwarded_untrusted", ForwardedWarnInterval, s.clock.Now()) {
+		s.logger.Warn("auth: a request came with X-Forwarded-For but auth.proxy.trusted_proxies is unset; "+
+			"every client behind the proxy shares one address and one rate limit", slog.String("peer", r.RemoteAddr))
+	}
+}
+
+func safeMethod(m string) bool {
+	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
+}
+
+// route returns "METHOD /pattern" for the route r will match, or "".
+func (s *Service) route(r *http.Request) string {
+	rc := chi.RouteContext(r.Context())
+	if rc == nil || rc.Routes == nil {
+		return ""
+	}
+	method := r.Method
+	if method == http.MethodHead {
+		// GetHead answers HEAD wherever GET is.
+		method = http.MethodGet
+	}
+	path := r.URL.RawPath
+	if path == "" {
+		path = r.URL.Path
+	}
+	pattern := rc.Routes.Find(chi.NewRouteContext(), method, path)
+	if pattern == "" {
+		return ""
+	}
+	return method + " " + pattern
+}
+
+// authenticate tries the extra authenticators, then the proxy header,
+// then the session cookie.
+func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) (*Principal, error) {
+	for _, a := range s.extra {
+		if p, err := a.Authenticate(w, r); p != nil || err != nil {
+			return p, err
+		}
+	}
+	if p, err := s.resolveProxy(r); p != nil || err != nil {
+		return p, err
+	}
+	return s.resolveSession(r)
+}
+
+func isAPI(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/") }
+
+// pageRequest reports whether r is a browser's request for a page, which
+// gets a redirect rather than an error. htmx requests and event streams
+// (EventSource asks for text/event-stream) get the error.
+func pageRequest(r *http.Request) bool {
+	return !isAPI(r) && r.Method == http.MethodGet && r.Header.Get("HX-Request") == "" &&
+		!strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+}
+func (s *Service) unauthorized(w http.ResponseWriter, r *http.Request) {
+	if pageRequest(r) {
+		target := LoginPage
+		if next := SafeNext(r.URL.RequestURI()); next != "/" {
+			target += "?next=" + url.QueryEscape(next)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return
+	}
+	server.WriteError(w, http.StatusUnauthorized, "unauthorized", "Sign in, or send an API token.")
+}
+
+func (s *Service) mustChange(w http.ResponseWriter, r *http.Request) {
+	if pageRequest(r) {
+		http.Redirect(w, r, PasswordPage, http.StatusSeeOther)
+		return
+	}
+	server.WriteError(w, http.StatusForbidden, "password_change_required", "Choose a new password first; the current one is temporary.")
+}
+
+// SafeNext returns next when it is a path on this server, and "/"
+// otherwise, so a sign-in link can't send the browser to another site.
+func SafeNext(next string) string {
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n\t") {
+		return "/"
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return "/"
+	}
+	return next
+}
+
+// RequireAdmin refuses requests whose principal isn't an admin, with 403
+// (or 401 without a principal).
+func RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := FromContext(r.Context())
+		switch {
+		case p == nil:
+			server.WriteError(w, http.StatusUnauthorized, "unauthorized", "Sign in, or send an API token.")
+		case !p.IsAdmin():
+			server.WriteError(w, http.StatusForbidden, "forbidden", "Only admins can do this.")
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+// RequireSession refuses requests that didn't sign in through a browser
+// (a session or the proxy), such as API tokens, with 403
+// session_required: account and user management need a person at a
+// browser, as in Logpond.
+func RequireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := FromContext(r.Context()); p == nil || p.Method == MethodToken {
+			server.WriteError(w, http.StatusForbidden, "session_required", "Do this from a browser session, not with an API token.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// AdminCheck reports nil for an admin principal, errUnauthenticated
+// without a principal and errForbidden for anyone else, for authorization
+// hooks such as auditapi.Options.Authorize.
+func AdminCheck(unauthenticated, forbidden error) func(r *http.Request) error {
+	return func(r *http.Request) error {
+		p := FromContext(r.Context())
+		switch {
+		case p == nil:
+			return unauthenticated
+		case !p.IsAdmin():
+			return forbidden
+		}
+		return nil
+	}
+}

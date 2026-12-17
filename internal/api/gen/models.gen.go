@@ -106,6 +106,42 @@ func (e CheckStatus) Valid() bool {
 	}
 }
 
+// Defines values for Role.
+const (
+	RoleAdmin     Role = "admin"
+	RoleDeveloper Role = "developer"
+)
+
+// Valid indicates whether the value is a known member of the Role enum.
+func (e Role) Valid() bool {
+	switch e {
+	case RoleAdmin:
+		return true
+	case RoleDeveloper:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UserSource.
+const (
+	UserSourceBuiltin UserSource = "builtin"
+	UserSourceProxy   UserSource = "proxy"
+)
+
+// Valid indicates whether the value is a known member of the UserSource enum.
+func (e UserSource) Valid() bool {
+	switch e {
+	case UserSourceBuiltin:
+		return true
+	case UserSourceProxy:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivityWhoParam.
 const (
 	ActivityWhoParamAll  ActivityWhoParam = "all"
@@ -341,6 +377,41 @@ type Health struct {
 	Status CheckStatus            `json:"status"`
 }
 
+// InviteAccept defines model for InviteAccept.
+type InviteAccept struct {
+	// Password Required unless signed in through the auth proxy; at least 12 characters.
+	Password *string `json:"password,omitempty"`
+	Token    string  `json:"token"`
+
+	// Username Required unless signed in through the auth proxy.
+	Username *string `json:"username,omitempty"`
+}
+
+// InviteCreate defines model for InviteCreate.
+type InviteCreate struct {
+	// ExpiresInHours How long the invite lasts.
+	ExpiresInHours *int `json:"expires_in_hours,omitempty"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role Role `json:"role"`
+}
+
+// InviteCreated defines model for InviteCreated.
+type InviteCreated struct {
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Id        string    `json:"id"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role Role `json:"role"`
+
+	// Token The invite token, shown only in this response.
+	Token string `json:"token"`
+
+	// Url The link to send, on `server.public_url` (or the request's host when that is unset).
+	Url string `json:"url"`
+}
+
 // JobAccepted defines model for JobAccepted.
 type JobAccepted struct {
 	// JobId The job that carries out the operation.
@@ -351,6 +422,145 @@ type JobAccepted struct {
 type Page struct {
 	// NextCursor The cursor of the next page; absent on the last page.
 	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// PasswordChange defines model for PasswordChange.
+type PasswordChange struct {
+	// CurrentPassword Required unless the current password is temporary.
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// NewPassword At least 12 characters and at most 1,024 bytes.
+	NewPassword string `json:"new_password"`
+}
+
+// ProfileUpdate defines model for ProfileUpdate.
+type ProfileUpdate struct {
+	// DisplayName At most 128 characters; an empty string clears it.
+	DisplayName *string `json:"display_name,omitempty"`
+
+	// Email A plain address such as `vera@example.com`; an empty string clears it.
+	Email *string `json:"email,omitempty"`
+}
+
+// Role `developer` or `admin` (PRD §7.26.4).
+type Role string
+
+// SSHKey defines model for SSHKey.
+type SSHKey struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// Fingerprint The SHA256 fingerprint, as `ssh-keygen -l` shows it.
+	//
+	// Example: SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+
+	// Name The key's name, from the request or the key's comment; absent when neither gave one.
+	Name *string `json:"name,omitempty"`
+
+	// PublicKey The key in `authorized_keys` form, without its comment.
+	PublicKey string `json:"public_key"`
+
+	// Type The key type, such as `ssh-ed25519`.
+	Type string `json:"type"`
+}
+
+// SSHKeyCreate defines model for SSHKeyCreate.
+type SSHKeyCreate struct {
+	// Name A name for the key; the key's comment when left out.
+	Name *string `json:"name,omitempty"`
+
+	// PublicKey One public key line, such as the contents of `~/.ssh/id_ed25519.pub`.
+	PublicKey string `json:"public_key"`
+}
+
+// SSHKeyList defines model for SSHKeyList.
+type SSHKeyList struct {
+	Items []SSHKey `json:"items"`
+}
+
+// SignInRequest defines model for SignInRequest.
+type SignInRequest struct {
+	Password string `json:"password"`
+	Username string `json:"username"`
+}
+
+// User defines model for User.
+type User struct {
+	// AdminViaGroup In `GET /api/me`, set when the caller is an admin through the
+	// auth proxy's admin group rather than their stored role, which
+	// `role` then still shows.
+	AdminViaGroup *bool      `json:"admin_via_group,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	Disabled      bool       `json:"disabled"`
+	DisabledAt    *time.Time `json:"disabled_at,omitempty"`
+
+	// DisplayName Shown in the UI and used as `{{user.name}}`; absent when not set.
+	DisplayName *string `json:"display_name,omitempty"`
+
+	// Email Absent when not set; email notices are then skipped.
+	Email *string `json:"email,omitempty"`
+
+	// Gid The user's GID on servers, equal to the UID.
+	Gid        int        `json:"gid"`
+	Id         string     `json:"id"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+
+	// MustChangePassword The password is temporary and must be changed before anything else.
+	MustChangePassword bool `json:"must_change_password"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role Role `json:"role"`
+
+	// Source `builtin` users sign in with a password, `proxy` users through the auth proxy.
+	Source UserSource `json:"source"`
+
+	// Uid The user's UID on servers, from `users.uid_base`, never reused.
+	Uid int `json:"uid"`
+
+	// Username Unique without regard to case.
+	Username string `json:"username"`
+
+	// VolumesDeleteAfter When a disabled user's volumes are deleted.
+	VolumesDeleteAfter *time.Time `json:"volumes_delete_after,omitempty"`
+}
+
+// UserSource `builtin` users sign in with a password, `proxy` users through the auth proxy.
+type UserSource string
+
+// UserCreate defines model for UserCreate.
+type UserCreate struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	Email       *string `json:"email,omitempty"`
+
+	// Password The temporary password, at least 12 characters.
+	Password string `json:"password"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role Role `json:"role"`
+
+	// Username 1-128 letters, digits and `. _ @ + -`, starting with a letter or digit.
+	Username string `json:"username"`
+}
+
+// UserPage defines model for UserPage.
+type UserPage struct {
+	Items []User `json:"items"`
+
+	// NextCursor The cursor of the next page; absent on the last page.
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// UserUpdate defines model for UserUpdate.
+type UserUpdate struct {
+	// DisplayName An empty string clears it.
+	DisplayName *string `json:"display_name,omitempty"`
+
+	// Email An empty string clears it.
+	Email *string `json:"email,omitempty"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role *Role `json:"role,omitempty"`
 }
 
 // ActivityKindParam defines model for ActivityKindParam.
@@ -370,6 +580,9 @@ type AuditToParam = time.Time
 
 // Cursor defines model for Cursor.
 type Cursor = string
+
+// IDPath defines model for IDPath.
+type IDPath = string
 
 // Limit defines model for Limit.
 type Limit = int
@@ -391,6 +604,9 @@ type InternalError = Error
 
 // NotFound The body of every error response.
 type NotFound = Error
+
+// PayloadTooLarge The body of every error response.
+type PayloadTooLarge = Error
 
 // TooManyRequests The body of every error response.
 type TooManyRequests = Error
@@ -467,5 +683,38 @@ type StreamEventsParams struct {
 // StreamEventsParamsWho defines parameters for StreamEvents.
 type StreamEventsParamsWho string
 
+// ListUsersParams defines parameters for ListUsers.
+type ListUsersParams struct {
+	// Cursor The `next_cursor` of the previous page. Omit it for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit The most items to return.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest
+
+// CreateInviteJSONRequestBody defines body for CreateInvite for application/json ContentType.
+type CreateInviteJSONRequestBody = InviteCreate
+
+// AcceptInviteJSONRequestBody defines body for AcceptInvite for application/json ContentType.
+type AcceptInviteJSONRequestBody = InviteAccept
+
+// UpdateMeJSONRequestBody defines body for UpdateMe for application/json ContentType.
+type UpdateMeJSONRequestBody = ProfileUpdate
+
+// AddMyKeyJSONRequestBody defines body for AddMyKey for application/json ContentType.
+type AddMyKeyJSONRequestBody = SSHKeyCreate
+
+// ChangeMyPasswordJSONRequestBody defines body for ChangeMyPassword for application/json ContentType.
+type ChangeMyPasswordJSONRequestBody = PasswordChange
+
+// SignInJSONRequestBody defines body for SignIn for application/json ContentType.
+type SignInJSONRequestBody = SignInRequest
+
+// CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
+type CreateUserJSONRequestBody = UserCreate
+
+// UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
+type UpdateUserJSONRequestBody = UserUpdate

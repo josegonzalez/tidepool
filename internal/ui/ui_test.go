@@ -12,8 +12,6 @@ import (
 	"testing/fstest"
 
 	"github.com/go-chi/chi/v5"
-
-	"github.com/josegonzalez/tidepool/internal/activity"
 )
 
 // newRouter returns a router with the embedded UI mounted, and the logs
@@ -21,7 +19,7 @@ import (
 func newRouter(t *testing.T) (http.Handler, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
-	u, err := New(Options{Logger: slog.New(slog.NewTextHandler(&logs, nil)), Viewer: activity.PreSignIn})
+	u, err := New(Options{Logger: slog.New(slog.NewTextHandler(&logs, nil)), Viewer: adminViewer})
 	if err != nil {
 		t.Fatal(err)
 	}

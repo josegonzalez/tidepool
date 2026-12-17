@@ -54,6 +54,12 @@ tags:
     description: Administration, for admins only.
   - name: Events
     description: Server-Sent Events streams (PRD §13.11).
+  - name: Auth
+    description: Signing in and out (PRD §7.26.1).
+  - name: Account
+    description: The signed-in user's profile, password and SSH keys (PRD §7.26.2).
+  - name: Users
+    description: Users and invites, for admins (PRD §7.26.2), and accepting an invite.
 
 paths:
   /healthz:
@@ -321,13 +327,598 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/session:
+    post:
+      operationId: signIn
+      tags: [Auth]
+      summary: Sign in with a username and password
+      description: |
+        Checks a built-in user's username and password and starts a web
+        session (PRD §7.26.1), set as the `tidepool_session` cookie
+        (`__Host-tidepool_session` over HTTPS). The cookie is `HttpOnly`
+        and `SameSite=Lax`. A session lasts 7 days without use and 30 days
+        at most (`auth.session`). Every failure answers the same `401
+        bad_credentials`, whether the name exists or not. After 5 failures
+        for one username from one client, that pair waits 1 minute,
+        doubling with each further 5 failures up to 15 minutes, and a
+        client with 30 failures in 15 minutes waits 15 minutes: those
+        attempts answer `429 rate_limited` with `Retry-After`. A user whose
+        password is temporary (`must_change_password`) can only change it,
+        read `/api/me` and sign out until they do. The body is JSON
+        (`Content-Type: application/json`, otherwise `415`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignInRequest"
+      responses:
+        "200":
+          description: Signed in; the response sets the session cookie.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Set-Cookie:
+              description: The session cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: signOut
+      tags: [Auth]
+      summary: Sign out
+      description: |
+        Ends the request's web session, if any, and clears the cookie.
+        Without a session it only clears the cookie.
+      security: []
+      responses:
+        "204":
+          description: Signed out.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me:
+    get:
+      operationId: getMe
+      tags: [Account]
+      summary: Read the signed-in user
+      description: The caller's account, with their effective role.
+      responses:
+        "200":
+          description: The caller's account.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateMe
+      tags: [Account]
+      summary: Change the signed-in user's profile
+      description: |
+        Sets the display name (shown in the UI and used as
+        `{{user.name}}`) and the email address. Both are optional; an
+        empty string clears one, and a field left out stays. The body is
+        JSON. Needs a browser session or the proxy, not an API token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfileUpdate"
+      responses:
+        "200":
+          description: The updated account.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/password:
+    post:
+      operationId: changeMyPassword
+      tags: [Account]
+      summary: Change the signed-in user's password
+      description: |
+        Sets a new password of at least 12 characters and at most 1,024
+        bytes, different from the current one. `current_password` is
+        required unless the current password is temporary, and wrong
+        guesses are rate-limited like sign-in (`429`). The user's other
+        sessions end, and the caller gets a new session cookie. Needs a
+        password session (`403 session_required` otherwise, such as for
+        proxy users). The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChange"
+      responses:
+        "204":
+          description: The password was changed; the response sets a new session cookie.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Set-Cookie:
+              description: The new session cookie.
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/keys:
+    get:
+      operationId: listMyKeys
+      tags: [Account]
+      summary: List the signed-in user's SSH keys
+      description: The caller's SSH public keys, oldest first. A user keeps at most 100.
+      responses:
+        "200":
+          description: The keys.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SSHKeyList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: addMyKey
+      tags: [Account]
+      summary: Add an SSH key
+      description: |
+        Registers an SSH public key in `authorized_keys` form (type, key
+        and an optional comment, without options): Ed25519, ECDSA
+        (including security keys) or RSA of at least 2048 bits. The name
+        defaults to the key's comment. A key registered already, to anyone,
+        answers `409`, since the gateway tells users apart by their keys.
+        The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SSHKeyCreate"
+      responses:
+        "201":
+          description: The key was added.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SSHKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    delete:
+      operationId: deleteMyKey
+      tags: [Account]
+      summary: Remove an SSH key
+      description: Removes one of the caller's SSH keys.
+      responses:
+        "204":
+          description: The key was removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users:
+    get:
+      operationId: listUsers
+      tags: [Users]
+      summary: List users
+      description: Every user, ordered by username. Admins only.
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of users.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createUser
+      tags: [Users]
+      summary: Create a user with a temporary password
+      description: |
+        Creates a built-in user with the next UID and GID (from
+        `users.uid_base`) and a temporary password, which they must change
+        at their first sign-in. Inviting by link (`POST /api/invites`) lets
+        the person choose their own. A username taken in any case answers
+        `409`. Admins only, from a browser session. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserCreate"
+      responses:
+        "201":
+          description: The user was created.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getUser
+      tags: [Users]
+      summary: Read a user
+      description: One user. Admins only.
+      responses:
+        "200":
+          description: The user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateUser
+      tags: [Users]
+      summary: Change a user's role or profile
+      description: |
+        Changes the role, display name or email; fields left out stay. An
+        admin can't change their own role, and the last enabled admin
+        can't be demoted (`409`). Admins only, from a browser session. The
+        body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserUpdate"
+      responses:
+        "200":
+          description: The updated user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: disableUser
+      tags: [Users]
+      summary: Disable a user
+      description: |
+        Disables the user (PRD §7.26.2): their sessions end, they can't
+        sign in, and their volumes are kept for
+        `retention.offboarded_volumes` (30 days by default) before
+        deletion. Stopping their servers and revoking their tokens and SSH
+        certificates come with those features. An admin can't disable
+        themselves or the last enabled admin (`409`). Admins only, from a
+        browser session.
+      responses:
+        "200":
+          description: The disabled user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/enable:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: enableUser
+      tags: [Users]
+      summary: Enable a disabled user
+      description: |
+        Lets a disabled user sign in again and cancels the deletion of
+        their volumes. Admins only, from a browser session.
+      responses:
+        "200":
+          description: The enabled user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/invites:
+    post:
+      operationId: createInvite
+      tags: [Users]
+      summary: Invite a user by link
+      description: |
+        Creates an invite for a role, valid for `expires_in_hours` (168, 7
+        days, by default; at most 720). The response holds the token and
+        the link once; only a hash is kept. Opening the link lets the
+        person choose a username and password, or, signed in through the
+        auth proxy, take the invite's role. Admins only, from a browser
+        session. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteCreate"
+      responses:
+        "201":
+          description: The invite, with its token shown this once.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/invites/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    delete:
+      operationId: revokeInvite
+      tags: [Users]
+      summary: Revoke an invite
+      description: Revokes an unused invite, so its link stops working. Admins only, from a browser session.
+      responses:
+        "204":
+          description: The invite was revoked.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/invites/accept:
+    post:
+      operationId: acceptInvite
+      tags: [Users]
+      summary: Accept an invite
+      description: |
+        Uses an invite token (PRD §7.26.2). Without a principal it creates
+        a built-in user with the username and password, the invite's role
+        and the next UID and GID, and signs them in. Signed in through the
+        auth proxy, the caller's account takes the invite's role instead,
+        and `username` and `password` are ignored. An unknown, used,
+        revoked or expired token answers `404`; a taken username `409`.
+        The body is JSON.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteAccept"
+      responses:
+        "201":
+          description: The account; a new user's response sets the session cookie.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Set-Cookie:
+              description: The session cookie, for a new user.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: tidepool_session
-      description: The web session cookie set by sign-in.
+      description: |
+        The web session cookie set by `POST /api/session`. Over HTTPS
+        (`auth.session.secure_cookie`) it is named
+        `__Host-tidepool_session` instead.
     bearerToken:
       type: http
       scheme: bearer
@@ -346,6 +937,13 @@ components:
         pattern: "^[A-Za-z0-9._:/-]{1,128}$"
 
   parameters:
+    IDPath:
+      name: id
+      in: path
+      required: true
+      description: The object's id.
+      schema:
+        type: string
     Cursor:
       name: cursor
       in: query
@@ -479,7 +1077,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     TooManyRequests:
-      description: The caller has too many of these open; try again after `Retry-After` seconds.
+      description: Too many failed attempts (`rate_limited`), or too many of these open; try again after `Retry-After` seconds.
       headers:
         X-Request-Id:
           $ref: "#/components/headers/XRequestId"
@@ -509,6 +1107,16 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/JobAccepted"
+
+    PayloadTooLarge:
+      description: The request body is larger than the endpoint takes.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
 
   schemas:
     Error:
@@ -777,3 +1385,239 @@ components:
           type: integer
           format: int64
           description: How many entries were deleted; 0 for a dry run.
+    Role:
+      type: string
+      description: "`developer` or `admin` (PRD §7.26.4)."
+      enum: [developer, admin]
+      x-enum-varnames: [RoleDeveloper, RoleAdmin]
+    User:
+      type: object
+      required: [id, username, role, source, uid, gid, disabled, must_change_password, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+          description: Unique without regard to case.
+        role:
+          $ref: "#/components/schemas/Role"
+        admin_via_group:
+          type: boolean
+          description: |
+            In `GET /api/me`, set when the caller is an admin through the
+            auth proxy's admin group rather than their stored role, which
+            `role` then still shows.
+        source:
+          type: string
+          enum: [builtin, proxy]
+          x-enum-varnames: [UserSourceBuiltin, UserSourceProxy]
+          description: "`builtin` users sign in with a password, `proxy` users through the auth proxy."
+        display_name:
+          type: string
+          description: Shown in the UI and used as `{{user.name}}`; absent when not set.
+        email:
+          type: string
+          description: Absent when not set; email notices are then skipped.
+        uid:
+          type: integer
+          description: The user's UID on servers, from `users.uid_base`, never reused.
+        gid:
+          type: integer
+          description: The user's GID on servers, equal to the UID.
+        disabled:
+          type: boolean
+        disabled_at:
+          type: string
+          format: date-time
+        volumes_delete_after:
+          type: string
+          format: date-time
+          description: When a disabled user's volumes are deleted.
+        must_change_password:
+          type: boolean
+          description: The password is temporary and must be changed before anything else.
+        last_seen_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    UserPage:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
+        next_cursor:
+          type: string
+          description: The cursor of the next page; absent on the last page.
+    SignInRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          maxLength: 128
+        password:
+          type: string
+          format: password
+    ProfileUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          maxLength: 128
+          description: At most 128 characters; an empty string clears it.
+        email:
+          type: string
+          maxLength: 254
+          description: A plain address such as `vera@example.com`; an empty string clears it.
+    PasswordChange:
+      type: object
+      required: [new_password]
+      additionalProperties: false
+      properties:
+        current_password:
+          type: string
+          format: password
+          description: Required unless the current password is temporary.
+        new_password:
+          type: string
+          format: password
+          description: At least 12 characters and at most 1,024 bytes.
+    SSHKey:
+      type: object
+      required: [id, type, fingerprint, public_key, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: The key's name, from the request or the key's comment; absent when neither gave one.
+        type:
+          type: string
+          description: The key type, such as `ssh-ed25519`.
+        fingerprint:
+          type: string
+          description: The SHA256 fingerprint, as `ssh-keygen -l` shows it.
+          example: SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s
+        public_key:
+          type: string
+          description: The key in `authorized_keys` form, without its comment.
+        created_at:
+          type: string
+          format: date-time
+    SSHKeyList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SSHKey"
+    SSHKeyCreate:
+      type: object
+      required: [public_key]
+      additionalProperties: false
+      properties:
+        public_key:
+          type: string
+          maxLength: 8192
+          description: One public key line, such as the contents of `~/.ssh/id_ed25519.pub`.
+        name:
+          type: string
+          maxLength: 128
+          description: A name for the key; the key's comment when left out.
+    UserCreate:
+      type: object
+      required: [username, role, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          maxLength: 128
+          description: 1-128 letters, digits and `. _ @ + -`, starting with a letter or digit.
+        role:
+          $ref: "#/components/schemas/Role"
+        password:
+          type: string
+          format: password
+          description: The temporary password, at least 12 characters.
+        display_name:
+          type: string
+          maxLength: 128
+        email:
+          type: string
+          maxLength: 254
+    UserUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+        display_name:
+          type: string
+          maxLength: 128
+          description: An empty string clears it.
+        email:
+          type: string
+          maxLength: 254
+          description: An empty string clears it.
+    InviteCreate:
+      type: object
+      required: [role]
+      additionalProperties: false
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+        expires_in_hours:
+          type: integer
+          minimum: 1
+          maximum: 720
+          default: 168
+          description: How long the invite lasts.
+    InviteCreated:
+      type: object
+      required: [id, role, token, url, expires_at, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        token:
+          type: string
+          description: The invite token, shown only in this response.
+        url:
+          type: string
+          description: The link to send, on `server.public_url` (or the request's host when that is unset).
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    InviteAccept:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          maxLength: 64
+        username:
+          type: string
+          maxLength: 128
+          description: Required unless signed in through the auth proxy.
+        password:
+          type: string
+          format: password
+          description: Required unless signed in through the auth proxy; at least 12 characters.

@@ -214,11 +214,16 @@ func (o OpenTofu) validate(ch *checker) {
 
 var usernameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$`)
 
+// ValidUsername reports whether s is a valid user name: 1 to 128
+// letters, digits and . _ @ + -, starting with a letter or digit, as in
+// Logpond.
+func ValidUsername(s string) bool { return usernameRE.MatchString(s) }
+
 func (a Auth) validate(ch *checker) {
 	if b := a.BootstrapAdmin; b.IsSet() {
 		pw := b.Password.Reveal()
 		switch {
-		case !usernameRE.MatchString(b.Name):
+		case !ValidUsername(b.Name):
 			// The name only: the value may hold a password.
 			ch.add("auth.bootstrap_admin", "must be name or name:password with a valid user name")
 		case pw != "" && utf8.RuneCountInString(pw) < MinPasswordLength:

@@ -1,0 +1,255 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// Roles (PRD §7.26.4).
+const (
+	RoleDeveloper = "developer"
+	RoleAdmin     = "admin"
+)
+
+// ValidRole reports whether role is a role.
+func ValidRole(role string) bool { return role == RoleDeveloper || role == RoleAdmin }
+
+// User sources: a built-in user signs in with a password, a proxy user
+// through the auth proxy's header.
+const (
+	SourceBuiltin = "builtin"
+	SourceProxy   = "proxy"
+)
+
+// MaxSessionsPerUser is how many sessions a user keeps; a new sign-in
+// beyond it ends the oldest, as in Logpond.
+const MaxSessionsPerUser = 50
+
+var (
+	// ErrNotFound means the user, key or invite doesn't exist.
+	ErrNotFound = errors.New("auth: not found")
+	// ErrUsernameTaken means another user has the name, in any case.
+	ErrUsernameTaken = errors.New("auth: username taken")
+)
+
+// User is an account.
+type User struct {
+	ID                 string
+	Username           string
+	Role               string
+	Source             string
+	DisplayName        string
+	Email              string
+	PasswordHash       string
+	MustChangePassword bool
+	UID                int
+	GID                int
+	DisabledAt         time.Time
+	VolumesDeleteAfter time.Time
+	LastSeenAt         time.Time
+	CreatedAt          time.Time
+}
+
+// Disabled reports whether the user is disabled.
+func (u User) Disabled() bool { return !u.DisabledAt.IsZero() }
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+const userColumns = `id, username, role, source, display_name, email, password_hash, must_change_password,
+	uid, gid, disabled_at, volumes_delete_after, last_seen_at, created_at`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanUser(s scanner) (User, error) {
+	var u User
+	var display, email, hash sql.NullString
+	var disabled, volumes, seen sql.NullTime
+	err := s.Scan(&u.ID, &u.Username, &u.Role, &u.Source, &display, &email, &hash, &u.MustChangePassword,
+		&u.UID, &u.GID, &disabled, &volumes, &seen, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	u.DisplayName, u.Email, u.PasswordHash = display.String, email.String, hash.String
+	u.DisabledAt, u.VolumesDeleteAfter, u.LastSeenAt = disabled.Time, volumes.Time, seen.Time
+	return u, nil
+}
+
+func getUser(ctx context.Context, q querier, id string) (User, error) {
+	return scanUser(q.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+}
+
+func getUserByName(ctx context.Context, q querier, name string) (User, error) {
+	return scanUser(q.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = ?`, name))
+}
+
+func nullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+
+func nullTime(t time.Time) sql.NullTime { return sql.NullTime{Time: t.UTC(), Valid: !t.IsZero()} }
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// insertUser adds u, giving it the next UID and GID: the highest
+// assigned plus one, and at least uidBase. Users are never deleted, so
+// an id is never handed out twice.
+func insertUser(ctx context.Context, tx *sql.Tx, u *User, uidBase int) error {
+	var next int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(MAX(uid), MAX(gid)) + 1, 0) FROM users`).Scan(&next); err != nil {
+		return err
+	}
+	u.UID, u.GID = max(next, uidBase), max(next, uidBase)
+	_, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, role, source, display_name, email, password_hash,
+		must_change_password, uid, gid, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.ID, u.Username, u.Role, u.Source, nullString(u.DisplayName), nullString(u.Email), nullString(u.PasswordHash),
+		u.MustChangePassword, u.UID, u.GID, u.CreatedAt.UTC())
+	if isUnique(err) {
+		return ErrUsernameTaken
+	}
+	return err
+}
+
+// updateUser writes u's changeable fields.
+func updateUser(ctx context.Context, tx *sql.Tx, u User) error {
+	_, err := tx.ExecContext(ctx, `UPDATE users SET role = ?, source = ?, display_name = ?, email = ?, password_hash = ?,
+		must_change_password = ?, disabled_at = ?, volumes_delete_after = ? WHERE id = ?`,
+		u.Role, u.Source, nullString(u.DisplayName), nullString(u.Email), nullString(u.PasswordHash),
+		u.MustChangePassword, nullTime(u.DisabledAt), nullTime(u.VolumesDeleteAfter), u.ID)
+	return err
+}
+
+func touchUserSeen(ctx context.Context, q querier, id string, now time.Time) error {
+	_, err := q.ExecContext(ctx, `UPDATE users SET last_seen_at = ? WHERE id = ?`, now.UTC(), id)
+	return err
+}
+
+// listUsers returns up to limit users ordered by name, after the name
+// after (case ignored).
+func listUsers(ctx context.Context, q querier, after string, limit int) ([]User, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+userColumns+` FROM users WHERE username > ? ORDER BY username LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func countEnabledAdmins(ctx context.Context, q querier) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = ? AND disabled_at IS NULL`, RoleAdmin).Scan(&n)
+	return n, err
+}
+
+// session is a row of web_sessions.
+type session struct {
+	IDHash            string
+	UserID            string
+	CreatedAt         time.Time
+	LastSeenAt        time.Time
+	ExpiresAt         time.Time
+	AbsoluteExpiresAt time.Time
+}
+
+// insertSession adds s, first deleting the user's expired sessions, and
+// ends the user's oldest sessions beyond MaxSessionsPerUser (ties broken
+// by insertion order, so the new session always stays). It returns the
+// hashes of the sessions it ended for the cap.
+func insertSession(ctx context.Context, tx *sql.Tx, s session) ([]string, error) {
+	now := s.CreatedAt.UTC()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM web_sessions WHERE user_id = ? AND (expires_at <= ? OR absolute_expires_at <= ?)`,
+		s.UserID, now, now); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO web_sessions (id_hash, user_id, created_at, last_seen_at, expires_at,
+		absolute_expires_at) VALUES (?, ?, ?, ?, ?, ?)`, s.IDHash, s.UserID, now, s.LastSeenAt.UTC(),
+		s.ExpiresAt.UTC(), s.AbsoluteExpiresAt.UTC()); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id_hash FROM web_sessions WHERE user_id = ?
+		ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`, s.UserID, MaxSessionsPerUser)
+	if err != nil {
+		return nil, err
+	}
+	var evicted []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		evicted = append(evicted, h)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for _, h := range evicted {
+		if err := deleteSession(ctx, tx, h); err != nil {
+			return nil, err
+		}
+	}
+	return evicted, nil
+}
+
+// lookupSession returns the session hashed hash and its user.
+func lookupSession(ctx context.Context, q querier, hash string) (session, User, error) {
+	var s session
+	err := q.QueryRowContext(ctx, `SELECT id_hash, user_id, created_at, last_seen_at, expires_at, absolute_expires_at
+		FROM web_sessions WHERE id_hash = ?`, hash).Scan(&s.IDHash, &s.UserID, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt,
+		&s.AbsoluteExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return session{}, User{}, ErrNotFound
+	}
+	if err != nil {
+		return session{}, User{}, err
+	}
+	u, err := getUser(ctx, q, s.UserID)
+	return s, u, err
+}
+
+func touchSession(ctx context.Context, q querier, hash string, now, expires time.Time) error {
+	_, err := q.ExecContext(ctx, `UPDATE web_sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?`,
+		now.UTC(), expires.UTC(), hash)
+	return err
+}
+
+func deleteSession(ctx context.Context, q querier, hash string) error {
+	_, err := q.ExecContext(ctx, `DELETE FROM web_sessions WHERE id_hash = ?`, hash)
+	return err
+}
+
+// deleteUserSessions ends the user's sessions except the one hashed
+// except, returning how many ended.
+func deleteUserSessions(ctx context.Context, q querier, userID, except string) (int64, error) {
+	res, err := q.ExecContext(ctx, `DELETE FROM web_sessions WHERE user_id = ? AND id_hash != ?`, userID, except)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func deleteExpiredSessions(ctx context.Context, q querier, now time.Time) (int64, error) {
+	res, err := q.ExecContext(ctx, `DELETE FROM web_sessions WHERE expires_at <= ? OR absolute_expires_at <= ?`, now.UTC(), now.UTC())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

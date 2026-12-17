@@ -7,6 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { adminState, temporaryPassword } from "./accounts.mjs";
 
 const CI = Boolean(process.env.CI);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -69,9 +70,13 @@ export default defineConfig({
     timezoneId: "UTC",
   },
   projects: [
+    // Signs in as the bootstrap admin once and saves the session for the
+    // other specs.
+    { name: "setup", testMatch: /.*\.setup\.mjs/ },
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 } },
+      dependencies: ["setup"],
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 }, storageState: adminState() },
     },
   ],
   webServer: {
@@ -86,6 +91,9 @@ export default defineConfig({
       TIDEPOOL_SERVER_HTTP_LISTEN: `127.0.0.1:${port}`,
       TIDEPOOL_SERVER_METRICS_LISTEN: "off",
       TIDEPOOL_SERVER_SSH_LISTEN: `127.0.0.1:${process.env.TIDEPOOL_UI_SSH_PORT}`,
+      // The admin signs in with this password first and must change it;
+      // see e2e/auth.setup.mjs.
+      TIDEPOOL_AUTH_BOOTSTRAP_ADMIN: `admin:${temporaryPassword}`,
     },
     reuseExistingServer: false,
     timeout: 180_000,

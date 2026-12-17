@@ -23,7 +23,10 @@ const guard = 10 * time.Second
 
 // everything is the first page of every entry, as the pre-sign-in mode
 // sees it.
-var everything = Query{Filter: Filter{Viewer: PreSignInViewer}}
+// allViewer is an admin, who sees every entry under All.
+var allViewer = Viewer{ID: "u-admin", Admin: true}
+
+var everything = Query{Filter: Filter{Viewer: allViewer, Who: WhoAll}}
 
 func newFeed(t *testing.T, o Options) (*Feed, *clock.Fake) {
 	t.Helper()
@@ -204,14 +207,12 @@ func TestListFilters(t *testing.T) {
 	}{
 		{"nobody sees nothing", Filter{}, ""},
 		{"nobody with a filter sees nothing", Filter{Who: WhoAll, Kind: KindJob}, ""},
-		{"pre-sign-in sees everything", Filter{Viewer: PreSignInViewer}, "dcba"},
-		{"pre-sign-in ignores mine", Filter{Viewer: PreSignInViewer, Who: WhoMine}, "dcba"},
 		{"a developer's mine", Filter{Viewer: u1, Who: WhoMine}, "ba"},
 		{"a developer's all is their own", Filter{Viewer: u1, Who: WhoAll}, "ba"},
 		{"an admin's all", Filter{Viewer: admin, Who: WhoAll}, "dcba"},
 		{"an admin's default", Filter{Viewer: admin}, "dcba"},
 		{"an admin's mine", Filter{Viewer: admin, Who: WhoMine}, ""},
-		{"kind", Filter{Viewer: PreSignInViewer, Kind: KindLifecycle}, "ba"},
+		{"kind", Filter{Viewer: allViewer, Kind: KindLifecycle}, "ba"},
 		{"kind and mine", Filter{Viewer: Viewer{ID: "u2"}, Who: WhoMine, Kind: KindSession}, "d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,7 +240,7 @@ func TestListFilters(t *testing.T) {
 func TestMatchesEvent(t *testing.T) {
 	t.Parallel()
 	e := Entry{Kind: KindJob, Summary: "x"}
-	f := Filter{Viewer: PreSignInViewer, Kind: KindJob}
+	f := Filter{Viewer: allViewer, Kind: KindJob}
 	if !f.MatchesEvent(events.Event{Type: EventType, Data: e}) {
 		t.Error("a matching entry doesn't match")
 	}
@@ -258,7 +259,7 @@ func TestListPages(t *testing.T) {
 		record(t, f, Entry{Kind: KindJob, Action: "a", Summary: string(rune('a' + i))})
 	}
 	var got string
-	q := Query{Filter: Filter{Viewer: PreSignInViewer}, Limit: 2}
+	q := Query{Filter: Filter{Viewer: allViewer}, Limit: 2}
 	pages := 0
 	for {
 		p, err := f.List(context.Background(), q)
@@ -405,20 +406,14 @@ func TestCut(t *testing.T) {
 
 func TestViewers(t *testing.T) {
 	t.Parallel()
-	if v, err := PreSignIn(nil); err != nil || !v.PreSignIn() || v.SignedIn() {
-		t.Errorf("PreSignIn = %+v, %v", v, err)
-	}
-	if v, err := Nobody(nil); !errors.Is(err, ErrUnauthenticated) || v.PreSignIn() || v.SignedIn() {
+	if v, err := Nobody(nil); !errors.Is(err, ErrUnauthenticated) || v.SignedIn() {
 		t.Errorf("Nobody = %+v, %v", v, err)
-	}
-	if (Viewer{}).PreSignIn() {
-		t.Error("the zero Viewer is pre-sign-in")
 	}
 	if got := StreamKey(Viewer{ID: "u1"}, "192.0.2.1"); got != "user:u1" {
 		t.Errorf("StreamKey(user) = %q", got)
 	}
-	if got := StreamKey(PreSignInViewer, "192.0.2.1"); got != "ip:192.0.2.1" {
-		t.Errorf("StreamKey(pre-sign-in) = %q", got)
+	if got := StreamKey(Viewer{}, "192.0.2.1"); got != "ip:192.0.2.1" {
+		t.Errorf("StreamKey(nobody) = %q", got)
 	}
 }
 

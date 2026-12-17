@@ -1,0 +1,19 @@
+{{/* The sign-in page (#23; the full design comes with M3.2). */}}
+{{define "content" -}}
+<section class="card auth-card" aria-labelledby="auth-heading">
+  <h1 id="auth-heading">Sign in to Tidepool</h1>
+  {{- with .Form.Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  <form class="auth-form" method="post" action="/login">
+    <input type="hidden" name="next" value="{{.Form.Next}}">
+    <label>Username
+      <input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Form.Username}}">
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn btn-primary" type="submit">Sign in</button>
+  </form>
+</section>
+{{- end}}
