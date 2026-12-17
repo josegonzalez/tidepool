@@ -92,6 +92,24 @@ test("setting provider options", async ({ page }) => {
   await expect(page.locator(".tpl-changes")).toHaveText("1 unpublished change");
 });
 
+test("a privileged runtime warns that it is root on its host", async ({ page }) => {
+  await create(page, "privileged");
+  const options = page.locator('textarea[name="f.provider_options"]');
+  const warning = page.locator("[data-privileged-warning]");
+  await expect(warning).toBeHidden();
+  await options.fill("storage=volume\n runtime = privileged ");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("root on its Docker host");
+  await options.fill("runtime=runc");
+  await expect(warning).toBeHidden();
+  // A published privileged runtime shows the warning when the page opens.
+  await options.fill("runtime=privileged");
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page).toHaveURL(/\?published=2$/);
+  await expect(warning).toBeVisible();
+});
+
 test.describe("invalid provider options", () => {
   test.use({ expectedErrors: [/^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/] });
 

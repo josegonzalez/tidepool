@@ -1,0 +1,107 @@
+# Docker provider
+
+`provider.sh` is Tidepool's Docker example provider (PRD §7.3.5): a script provider that runs each server as a container on one of its Docker hosts. It is a starting point to read and change, not code compiled into Tidepool.
+
+It needs `bash`, `jq` and the `docker` CLI on the control server, and `ssh` for `ssh://` hosts. The Tidepool image includes all of them.
+
+## Installing
+
+Scripts live in `<data_dir>/providers` (`/data/providers` in the image), a folder whoever runs the server fills. Tidepool refuses a script, or any folder from it up to `/`, that group or others can write or that isn't owned by the server's user or root, so make the folder root's and leave the script read-only for everyone else:
+
+```shell
+sudo install -d -o root -g root -m 0755 /var/lib/tidepool/providers
+sudo install -o root -g root -m 0755 examples/providers/docker/provider.sh /var/lib/tidepool/providers/docker.sh
+```
+
+Here `/var/lib/tidepool` is the folder mounted at `/data`. A provider managed in the admin pages names a file directly in the providers folder; a declared provider may also use a folder of its own under it (`docker/provider.sh`), made the same way.
+
+### Declared in the configuration file
+
+```yaml
+providers:
+  - name: docker
+    type: script
+    script:
+      path: docker.sh              # relative to <data_dir>/providers
+    env:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      DOCKER_PROVIDER_RUNTIMES: runc,runsc
+```
+
+### Managed in the admin pages
+
+A provider made in the admin pages, the API or the CLI can only set the variables the configuration file lists in `providers_allowed_env`. These are the ones this script reads that are safe to let those admins set:
+
+```yaml
+providers_allowed_env:
+  - DOCKER_PROVIDER_SIZES
+  - DOCKER_PROVIDER_TLS_CA
+  - DOCKER_PROVIDER_TLS_CERT
+  - DOCKER_PROVIDER_TLS_KEY
+  - DOCKER_PROVIDER_SSH_KEY
+  - DOCKER_PROVIDER_SSH_KNOWN_HOSTS
+```
+
+Then create the provider and choose `docker.sh` as its script:
+
+```shell
+tidepool providers create docker --script docker.sh --env-file docker.env
+```
+
+`docker.env` holds the values (`DOCKER_PROVIDER_SIZES=small=1:1g`, one per line, with quoted values for PEM keys that span lines).
+
+`DOCKER_PROVIDER_RUNTIMES` and `DOCKER_PROVIDER_NETWORKS` decide what templates may choose, so they belong to declared providers only: an admin who could set them could allow `privileged` or the `host` network, which is what these limits are there to refuse. Keep the others to declared providers too, unless the admins who manage providers may have root on the Docker hosts:
+
+- `DOCKER_HOST` and `DOCKER_PROVIDER_HOSTS` decide which Docker the script drives and where its credentials go. Either can name the control server's own socket, which is root on that host.
+- `DOCKER_PROVIDER_BIND_ROOT` and `DOCKER_PROVIDER_AGENT_BINARY` name paths on the Docker hosts that containers get.
+- `DOCKER_PROVIDER_HELPER_IMAGE` is an image that runs with volumes and the bind root mounted.
+
+## Hosts
+
+Each Docker host is a region, and a template's regions are host names.
+
+| Setting | Meaning |
+| --- | --- |
+| `DOCKER_HOST` | The only host, as region `local`. Defaults to `unix:///var/run/docker.sock`. |
+| `DOCKER_PROVIDER_HOSTS` | Several hosts, `name=url,name=url`. The first is the default region. Replaces `DOCKER_HOST`. |
+
+A host is one of:
+
+- `unix:///path/to.sock`: the control server's own Docker through its socket mounted into the Tidepool container, or OrbStack's (`unix:///Users/me/.orbstack/run/docker.sock`). Mounting the socket gives Tidepool, and anything that compromises it, root on that host. In the container, add the socket's group: `--group-add "$(stat -c %g /var/run/docker.sock)"`.
+- `ssh://[user@]host[:port]`: Docker over SSH. Set `DOCKER_PROVIDER_SSH_KNOWN_HOSTS` to the host's `known_hosts` lines (host keys are always checked) and `DOCKER_PROVIDER_SSH_KEY` to a private key, or, for a declared provider, pass `SSH_AUTH_SOCK` with `pass_env`. The user needs Docker on the host.
+- `tcp://host:port` with client TLS: set `DOCKER_PROVIDER_TLS_CA`, `DOCKER_PROVIDER_TLS_CERT` and `DOCKER_PROVIDER_TLS_KEY` to the PEM contents, or, for a declared provider, `DOCKER_CERT_PATH` to a folder holding `ca.pem`, `cert.pem` and `key.pem`. Plain `tcp://` without TLS is refused.
+
+Host names are 1-64 letters, digits, `.`, `_` and `-`. A host can't be IPv6 in brackets, and a URL with a path or anything else is refused.
+
+## Sizes
+
+`DOCKER_PROVIDER_SIZES` names CPU and memory limits, `name=cpus:memory`, such as `small=0.5:512m,2cpu-4g=2:4g`. The default is `1cpu-1g=1:1g,2cpu-4g=2:4g,4cpu-8g=4:8g`. A template's `size` must be one of them; without one, a server gets the first.
+
+## Template options
+
+A template chooses with its `provider_options` among what the operator's settings allow. Any other option, or a value the settings don't allow, fails the call with a message saying why.
+
+| Option | Values | Operator setting |
+| --- | --- | --- |
+| `runtime` | `runc`, `runsc` (gVisor), `sysbox-runc` or `privileged` | `DOCKER_PROVIDER_RUNTIMES` lists the runtimes templates may choose, `runc,runsc` by default; the first is used without the option. `privileged` is root on the host, and devcontainers need `sysbox-runc` or `privileged`. |
+| `storage` | `volume` (named volumes, the default) or `bind` (folders on the host) | `bind` needs `DOCKER_PROVIDER_BIND_ROOT`, the host folder they are made in. Make it mode 0700, owned by root, on a filesystem mounted `nosuid,nodev`, so files from inside a server can't be used on the host. |
+| `agent` | `prebaked` (the image runs the agent, the default) or `mounted` | `mounted` needs `DOCKER_PROVIDER_AGENT_BINARY`, the agent's path on every host; it is bind-mounted read-only at `/usr/local/bin/tidepool` and run as `tidepool agent` under Docker's `--init`. |
+| `network` | a Docker network name | `DOCKER_PROVIDER_NETWORKS` lists the networks templates may join; none by default, so containers use Docker's bridge and the agent's tunnel. A network shared with the Tidepool container suits containers on the control server's own host. |
+
+For example, in a template: `provider_options: { runtime: runsc, storage: bind }`.
+
+## What it does
+
+- `create` makes a container named `tpi-<16 hex digits>` with the request's labels, the size's limits, the template's platform, runtime and network, and no published ports; copies the user-data into it as `/etc/tidepool/user-data` (mode 0600) for the agent; and starts it. Volumes with an id are mounted at their mount paths; a volume without an id gets an anonymous volume that goes with the container.
+- `start` and `stop` are `docker start` and `docker stop`, which keeps the container and its filesystem. `start` unpauses a paused container, which `status` reports as stopped. `destroy` removes the container and its anonymous volumes and keeps the named ones; destroying what is gone succeeds.
+- `status` maps the container's state to `running`, `stopped`, `pending` or `gone`, with its addresses on its networks. `list` finds the containers with the request's labels on every host.
+- `volume-create` makes a named volume (`tpv-…`) or a folder under the bind root (`tpb-…`, mode 0700). Docker volumes have no size, so the requested size isn't applied. `volume-delete` refuses a volume or folder a container still mounts; a folder is emptied with only it mounted, then removed.
+- `snapshot-create` archives a volume with `tar` into a snapshot volume (`tps-…`) on the same host, in a throwaway container of `DOCKER_PROVIDER_HELPER_IMAGE` (`busybox:1.37` pinned by digest by default) with no network and without the `MKNOD`, `SETUID` and `SETGID` capabilities. `volume-from-snapshot` makes a volume from it on that host, and `snapshot-delete` removes it.
+- `volume-attach`, `volume-detach` and `volume-resize` exit 64: Docker can't change a running container's mounts, so volumes are mounted when the container is made.
+- `regions` lists the hosts and `sizes` the sizes.
+
+Ids are `<host>:<name>`, so a call that names only an id finds its host. The script keeps no state, and every value from the request is read with `jq`, checked, and passed to `docker` as an argument of its own. Labels and options with control characters, NUL included, are refused.
+
+## Testing
+
+`mise run test:bats` runs `test/bats/docker-provider.bats` with a fake `docker`, and `mise run test:docker` runs the conformance suite and more against the local Docker (`test/dockerprovider`).

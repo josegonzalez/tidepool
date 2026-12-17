@@ -54,6 +54,16 @@ function setFieldValue(el, value) {
   }
 }
 
+// setsPrivileged reports whether provider options text, one name=value
+// per line, sets runtime=privileged, reading the lines as the server
+// does: names and values trimmed (tplpages.go Privileged).
+function setsPrivileged(text) {
+  return text.split("\n").some((line) => {
+    const at = line.indexOf("=");
+    return at >= 0 && line.slice(0, at).trim() === "runtime" && line.slice(at + 1).trim() === "privileged";
+  });
+}
+
 // fieldName is a key as people read it: pause.holds_lifetime is "pause
 // holds lifetime".
 function fieldName(key) {
@@ -65,6 +75,9 @@ document.addEventListener("alpine:init", () => {
     changes: 0,
     changedKeys: [],
     leaving: false,
+    // privileged shows the warning that a privileged server is root on
+    // its host.
+    privileged: false,
 
     init() {
       this.initialName = this.$refs.name ? this.$refs.name.dataset.published || "" : "";
@@ -127,6 +140,9 @@ document.addEventListener("alpine:init", () => {
         const value = fieldValue(el);
         if (!set) {
           inherit.push(key);
+        }
+        if (key === "provider_options") {
+          this.privileged = setsPrivileged(value);
         }
         const was = this.initial[key];
         if (was && (was.value !== value || was.set !== set)) {

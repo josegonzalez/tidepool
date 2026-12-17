@@ -9,7 +9,7 @@ min_version = "2026.11.0"
 [tools]
 go = "1.27.5"
 golangci-lint = "2.16.0"
-# Lint and test the shell scripts under scripts/.
+# Lint and test the shell scripts under scripts/ and examples/.
 shellcheck = "0.12.0"
 bats = "1.14.0"
 # The browser tests in test/ui (Playwright).
@@ -46,7 +46,7 @@ run = "golangci-lint run ./..."
 
 [tasks."lint:shell"]
 description = "Run shellcheck on the shell scripts and bats tests"
-run = "shellcheck scripts/*.sh test/bats/*.bats test/image/*.sh"
+run = "shellcheck scripts/*.sh examples/providers/*/*.sh test/bats/*.bats test/image/*.sh"
 
 [tasks.lint]
 description = "Run every linter"
@@ -59,6 +59,10 @@ run = "bats test/bats"
 [tasks.integration]
 description = "Run integration tests against a built binary"
 run = "go test -count=1 -tags integration -timeout 30m ./test/integration/..."
+
+[tasks."test:docker"]
+description = "Run the Docker example provider against the local Docker (build tag dockere2e)"
+run = "go test -count=1 -tags dockere2e -timeout 10m ./test/dockerprovider/..."
 
 [tasks."test:ui"]
 description = "Run the browser tests in test/ui against a freshly built server"

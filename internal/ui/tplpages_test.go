@@ -324,6 +324,12 @@ func TestEditorProviderOptions(t *testing.T) {
 	if got.Settings.ProviderOptions["storage"] != "bind" || got.Settings.ProviderOptions["runtime"] != "runc" {
 		t.Errorf("options = %v", got.Settings.ProviderOptions)
 	}
+	// The privileged warning is there but hidden until the options set it.
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-privileged-warning x-show="privileged" x-cloak>`)
+	form.Set("base_version", "2")
+	form.Set("f.provider_options", " runtime = privileged ")
+	expectRedirect(t, s.send(http.MethodPost, page, form), page+"?published=3")
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-privileged-warning x-show="privileged">`, "root on its Docker host")
 }
 
 func TestEditorFieldHelpers(t *testing.T) {
@@ -331,6 +337,15 @@ func TestEditorFieldHelpers(t *testing.T) {
 	f := editorField{fieldDef: fieldDef{Input: inputChecks}, Value: "sessions, input"}
 	if !f.Checked("input") || f.Checked("previews") {
 		t.Error("checks")
+	}
+	for value, want := range map[string]bool{"runtime=privileged": true, "a=b\r\n runtime = privileged \n": true,
+		"runtime=runc": false, "runtime=privileged-ish": false, "xruntime=privileged": false} {
+		if got := (editorField{fieldDef: fieldDef{Key: "provider_options"}, Value: value}).Privileged(); got != want {
+			t.Errorf("Privileged(%q) = %v, want %v", value, got, want)
+		}
+	}
+	if (editorField{fieldDef: fieldDef{Key: "description"}, Value: "runtime=privileged"}).Privileged() {
+		t.Error("Privileged on another field")
 	}
 	if normalize("x", config.FieldInt, " 4 ") != "4" || normalize("x", config.FieldText, " a ") != " a " ||
 		normalize("home.excludes", config.FieldList, "b, a") != "a, b" || normalize("regions", config.FieldList, "b, a") != "b, a" {

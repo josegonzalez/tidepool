@@ -73,6 +73,7 @@
 .tf-error input, .tf-error select, .tf-error textarea { border-color: var(--status-danger); }
 .tf-message, .tpl-problems li { color: var(--text-danger); font-size: var(--text-xs); }
 .tf-note { color: var(--text-warn); }
+.tf-warning { margin: var(--space-2) 0 0; font-size: var(--text-sm); }
 
 .tpl-problems { padding: var(--space-3) var(--space-4); }
 .tpl-problems h2, .tpl-versions h2 { margin: 0 0 var(--space-2); }

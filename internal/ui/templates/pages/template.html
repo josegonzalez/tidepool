@@ -82,6 +82,9 @@
             </select></label>
             {{- else if eq .Input "textarea"}}
             <label class="tf-area">{{.Label}} <textarea name="f.{{.Key}}" rows="6" spellcheck="false">{{.Value}}</textarea></label>
+            {{- if eq .Key "provider_options"}}
+            <p class="notice notice-warn tf-warning" role="status" data-privileged-warning x-show="privileged"{{if not .Privileged}} x-cloak{{end}}>runtime=privileged: with the Docker provider, each server is a privileged container, which is root on its Docker host.</p>
+            {{- end}}
             {{- else}}
             <label>{{.Label}} <input type="text" name="f.{{.Key}}" value="{{.Value}}" class="w-{{.Width}}{{if eq .Input "number"}} mono{{end}}"{{if eq .Input "number"}} inputmode="numeric"{{end}}></label>
             {{- end}}

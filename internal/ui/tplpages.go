@@ -171,6 +171,21 @@ func (f editorField) Checked(option string) bool {
 	return slices.Contains(splitList(f.Value), option)
 }
 
+// privilegedOption is the provider option line the editor warns about:
+// the Docker provider's privileged runtime is root on its host (PRD
+// §7.3.5). js/03-templates.js reads the lines the same way as they are
+// typed.
+const privilegedOption = "runtime=privileged"
+
+// Privileged reports whether the provider options field sets
+// runtime=privileged, as the editor reads its lines.
+func (f editorField) Privileged() bool {
+	if f.Key != "provider_options" {
+		return false
+	}
+	return slices.Contains(strings.Split(config.NormalizeOptionLines(f.Value), "\n"), privilegedOption)
+}
+
 type editorRow struct {
 	Label  string
 	Fields []editorField
