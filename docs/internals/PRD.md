@@ -936,11 +936,13 @@ Recordings are the only state outside the database (§7.16).
 
 #### 7.34.1 Retries
 
-Provider calls and bootstrap steps that fail for transient reasons are retried with exponential backoff: by default 5 attempts, starting at 15 seconds and doubling (about 10 minutes in total). Templates can change the limit. After the last attempt the server is `failed`, the error is shown on its page and in the feed, and a notice is sent (§7.22).
+Provider calls and bootstrap steps that fail for transient reasons are retried with exponential backoff: by default 5 attempts, counting the first, with waits starting at 15 seconds and doubling (about 4 minutes in total). Templates can change the limit. After the last attempt the server is `failed`, the error is shown on its page and in the feed, and a notice is sent (§7.22).
 
 #### 7.34.2 Cleanup
 
 Cleanup work (destroying a failed server's instance, detaching volumes, deleting expired volumes and snapshots) runs as durable jobs that retry until they succeed. A cleanup job that keeps failing raises an admin alert and appears on the "Needs attention" page.
+
+The job queue (§9) keeps these jobs in the database. A job that retries until it succeeds waits at most 15 minutes between attempts. An attempt that runs longer than its kind's timeout (30 minutes by default) is cancelled and counts as failed, and a kind can be capped to a number of jobs at once. A job whose worker stops mid-attempt (the control server crashed or was killed) is picked up again once its lease expires: the cut-short attempt counts, a job cut short on its last attempt is failed, and a job that retries until it succeeds waits its backoff first. The job counts such attempts in a row. On a graceful shutdown, running jobs get 30 seconds to finish, then are cancelled and get 30 seconds more before the server stops without them; a job interrupted this way runs again at the next start without using up an attempt. The error a job shows is the handler's message only when the handler marks it safe to show, cut to 4 KiB, and otherwise a generic message, with the details in the server log; job payloads hold ids, not secrets. Succeeded and cancelled jobs are deleted 30 days after they finish. Failed jobs are kept until an admin retries or dismisses them, and a dismissed job is deleted 30 days after it was dismissed. Jobs carry the id of the server they are for, without a foreign key: when the lifecycle removes a server it cancels the server's pending jobs, and its cleanup jobs still run.
 
 #### 7.34.3 Orphans
 
@@ -1158,7 +1160,7 @@ Subsystems of the control server:
 - **Lifecycle manager**: idle and lifetime timers, pauses, warnings, pool sizing and recycling, quota checks.
 - **Provider runner**: runs scripts and `tofu` with per-run state credentials.
 - **Reconciler**: provider listing and orphan detection (§7.1.4).
-- **Job queue**: durable jobs for provisioning, cleanup, archive and indexing, in the database.
+- **Job queue**: durable jobs for provisioning, cleanup, archive and indexing, in the database, claimed under a renewed lease so a restart picks up what a crash left running (§7.34).
 - **Recording store**: recordings on disk, indexing, archive and rehydrate.
 
 On-disk layout:
@@ -1253,7 +1255,7 @@ CREATE TABLE home_archives (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEX
 CREATE TABLE quotas (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, quota TEXT NOT NULL, limit_value TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, quota));
 CREATE TABLE cost_ledger (vm_id TEXT, volume_id TEXT, period_start TIMESTAMP NOT NULL, period_end TIMESTAMP NOT NULL, estimate_cents INTEGER NOT NULL, billed_to TEXT NOT NULL);  -- user id or 'pool'
 
-CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, vm_id TEXT, payload TEXT NOT NULL, attempts INTEGER NOT NULL, next_run_at TIMESTAMP, error TEXT);
+CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, vm_id TEXT, payload TEXT NOT NULL, dedupe_key TEXT, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, next_run_at TIMESTAMP NOT NULL, lease_token TEXT, lease_expires_at TIMESTAMP, error TEXT, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, finished_at TIMESTAMP, dismissed_at TIMESTAMP);  -- state: pending | running | succeeded | failed | cancelled; max_attempts 0 retries until success
 CREATE TABLE run_jobs (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL, command TEXT NOT NULL, artifact_path TEXT, keep_on_failure INTEGER NOT NULL, exit_code INTEGER, started_at TIMESTAMP, ended_at TIMESTAMP);
 CREATE TABLE provider_state (resource_key TEXT PRIMARY KEY, kind TEXT NOT NULL, state BLOB, lock_id TEXT, lock_info TEXT, updated_at TIMESTAMP NOT NULL);  -- tofu http backend and script blobs
 
