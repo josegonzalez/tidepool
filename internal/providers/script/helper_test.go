@@ -44,6 +44,14 @@ import (
 
 func TestMain(m *testing.M) {
 	if b := os.Getenv("FAKE_PROVIDER"); b != "" {
+		// A coverage build writes its data as it exits, to GOCOVERDIR,
+		// and warns on stderr without one. The script writes to a
+		// directory of its own, its call's TMPDIR, rather than the
+		// test's: scripts exiting together there can name their
+		// temporary meta-data file after the same clock reading (macOS
+		// reads it to the microsecond), and the one whose rename fails
+		// says so on stderr (#112). What it would measure is test code.
+		_ = os.Setenv("GOCOVERDIR", os.TempDir())
 		os.Exit(fakeScript(b))
 	}
 	os.Exit(m.Run())
