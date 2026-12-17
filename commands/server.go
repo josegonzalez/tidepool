@@ -33,6 +33,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
+	"github.com/josegonzalez/tidepool/internal/providers/tofu"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -214,6 +215,15 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// be used until it does; a provider templates name can't be deleted.
 	// A change of a provider's health is an entry in the activity feed,
 	// which admins see.
+	//
+	// OpenTofu providers (§7.3.2) keep their states in the database,
+	// served to OpenTofu on a loopback listener of the state backend's
+	// own, with their plugins cached in
+	// <data_dir>/provider-cache/tofu. States are encrypted with the key
+	// in TIDEPOOL_TOFU_STATE_KEY or the opentofu.state_key_file, made on
+	// first start; the server won't start without it once states are
+	// encrypted with it. No run outlives the server, so the locks a crash
+	// left on states are released.
 	runDir := filepath.Join(dataDir, config.ProviderRunsDir)
 	if err := os.RemoveAll(runDir); err != nil {
 		return fmt.Errorf("clearing the provider run directory: %w", err)
@@ -226,9 +236,29 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	encrypted, err := tofu.HasEncryptedState(ctx, st)
+	if err != nil {
+		return fmt.Errorf("providers: checking for encrypted OpenTofu states: %w", err)
+	}
+	stateKey, err := tofu.LoadStateKey(cfg.OpenTofu, dataDir, encrypted)
+	if err != nil {
+		return err
+	}
+	if err := tofu.ClearLocks(ctx, st); err != nil {
+		return fmt.Errorf("providers: releasing OpenTofu state locks: %w", err)
+	}
+	tofuBackend := tofu.NewBackend(tofu.BackendOptions{Store: st, Clock: c.clock, Logger: logger})
+	defer func() { _ = tofuBackend.Close() }()
+	newProvider := providerFactory(
+		script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock}),
+		tofu.Factory(tofu.Options{RunDir: runDir, CacheDir: filepath.Join(dataDir, config.ProviderCacheDir, "tofu"),
+			OpenTofu: func() config.OpenTofu { return mgr.Current().OpenTofu }, Key: stateKey, Backend: tofuBackend,
+			Store: st, LookupEnv: c.lookupEnv, Clock: c.clock,
+			// A shutdown can't wait out opentofu.cancel_grace.
+			Stopping: ctx.Done()}))
 	var feed *activity.Feed
 	provSvc := providers.New(providers.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
-		New:    script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock}),
+		New:    newProvider,
 		InUse:  tplSvc.UsingProvider,
 		EnvKey: envKey,
 		HealthChanged: func(name string, h providers.Health, err error) {
@@ -445,6 +475,16 @@ func templateRefs(tpl *templates.Service) func(ctx context.Context) ([]auth.Temp
 			out[i] = auth.TemplateRef{ID: r.ID, Name: r.Name, Hidden: r.Hidden}
 		}
 		return out, err
+	}
+}
+
+// providerFactory makes each provider with the factory of its type.
+func providerFactory(scripts, modules providers.Factory) providers.Factory {
+	return func(d config.Provider) (providers.Provider, error) {
+		if d.Type == config.ProviderTypeOpenTofu {
+			return modules(d)
+		}
+		return scripts(d)
 	}
 }
 

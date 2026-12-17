@@ -115,6 +115,18 @@ providers:
   - name: DUP
     type: script
     script: { path: /b }
+  - name: tofu-none
+    type: opentofu
+    script: { path: /s }
+    env: { TF_HTTP_ADDRESS: a, tf_encryption: b, TF_DATA_DIR: c, TF_VAR_ok: d, TF_CLI_ARGS_apply: e,
+      TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: f }
+  - name: tofu-both
+    type: opentofu
+    module: { path: a, source: b }
+  - name: script-module
+    type: script
+    script: { path: /s }
+    module: { source: x }
 `)
 	_, err := LoadWith(p, noEnv)
 	var ve *ValidationError
@@ -123,7 +135,12 @@ providers:
 	}
 	got := strings.Join(ve.Problems, "\n")
 	for _, want := range []string{
-		"providers[0].name:", "providers[0].type:", "providers[0].script.path: must be set",
+		"providers[0].name:", "providers[0].type:",
+		"providers[3].module: must set one of path and source", "providers[3].script: is for script providers",
+		`providers[3].env: "TF_HTTP_ADDRESS" is set by Tidepool`, `providers[3].env: "tf_encryption" is set by Tidepool`,
+		`providers[3].env: "TF_DATA_DIR" is set by Tidepool`, `providers[3].env: "TF_CLI_ARGS_apply" adds flags`,
+		`providers[3].env: "TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE" lets OpenTofu skip`,
+		"providers[4].module: must set one of path and source", "providers[5].module: is for opentofu providers",
 		`providers[1].env: "1X"`, `providers[1].env: "HOME" is set by Tidepool`, `providers[1].env: "TIDEPOOL_AUTH_SESSION_SECRET"`,
 		`providers[1].pass_env[0]: "tidepool_x"`, `providers[1].pass_env[1]: "TMPDIR"`, `providers[1].pass_env[2]: "A-B"`,
 		`providers[2].name: repeats the name "DUP"`,
@@ -132,7 +149,7 @@ providers:
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	for _, ok := range []string{`"OK"`, `"FINE"`} {
+	for _, ok := range []string{`"OK"`, `"FINE"`, "TF_VAR_ok"} {
 		if strings.Contains(got, ok) {
 			t.Errorf("%s refused:\n%s", ok, got)
 		}
@@ -175,9 +192,12 @@ func TestDangerousEnv(t *testing.T) {
 		"JAVA_OPTS", "MAVEN_OPTS", "RSYNC_RSH", "CVS_RSH", "SSH_ASKPASS", "SUDO_ASKPASS", "GIT_ASKPASS", "PAGER", "MANPAGER",
 		"EDITOR", "VISUAL", "BROWSER", "SHELL", "CC", "CXX", "CFLAGS", "LDFLAGS", "GOFLAGS", "GOPROXY", "CGO_LDFLAGS",
 		"DOTNET_STARTUP_HOOKS", "CORECLR_PROFILER", "TF_CLI_ARGS", "TF_CLI_ARGS_apply", "TF_CLI_CONFIG_FILE",
+		"TF_REATTACH_PROVIDERS", "TF_ENCRYPTION", "TF_HTTP_ADDRESS", "TF_WORKSPACE", "TF_LOG", "tf_cli_args",
 		"OPENSSL_CONF", "OPENSSL_ENGINES", "KUBECONFIG", "DOCKER_CONFIG", "AWS_CONFIG_FILE", "XDG_CONFIG_HOME",
 		"JAVA_HOME", "ZDOTDIR", "TMPDIR", "GLIBC_TUNABLES", "LESSOPEN", "LESSCLOSE", "NODE_TLS_REJECT_UNAUTHORIZED",
-		"ERL_FLAGS", "NPM_CONFIG_PREFIX", "PROMPT_COMMAND", "NODE_PATH", "CLASSPATH", "malloc_conf"} {
+		"ERL_FLAGS", "NPM_CONFIG_PREFIX", "PROMPT_COMMAND", "NODE_PATH", "CLASSPATH", "malloc_conf",
+		// Where TLS trust, data files and proxies come from.
+		"XDG_DATA_DIRS", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "https_proxy", "ALL_PROXY", "no_proxy"} {
 		if !DangerousEnv(name) {
 			t.Errorf("%s isn't dangerous", name)
 		}
@@ -188,9 +208,28 @@ func TestDangerousEnv(t *testing.T) {
 		"VULTR_API_KEY", "SCW_ACCESS_KEY", "SCW_SECRET_KEY", "ARM_CLIENT_ID", "ARM_CLIENT_SECRET", "ARM_TENANT_ID",
 		"ARM_SUBSCRIPTION_ID", "AZURE_CLIENT_SECRET", "GOOGLE_CREDENTIALS", "GOOGLE_PROJECT", "CLOUDSDK_CORE_PROJECT",
 		"OS_PASSWORD", "OS_AUTH_URL", "OS_USERNAME", "PROXMOX_URL", "PROXMOX_TOKEN", "INCUS_REMOTE", "API_TOKEN",
-		"OPTIONS_FILE", "TF_VAR_region", "VSPHERE_SERVER", "VSPHERE_PASSWORD", "ORB_MACHINE"} {
+		"OPTIONS_FILE", "TF_VAR_region", "TF_TOKEN_app_terraform_io", "VSPHERE_SERVER", "VSPHERE_PASSWORD", "ORB_MACHINE"} {
 		if DangerousEnv(name) {
 			t.Errorf("%s is dangerous", name)
+		}
+	}
+}
+
+func TestRedactModuleSource(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                       "",
+		"example/mod/aws":        "example/mod/aws",
+		"github.com/org/mod":     "github.com/org/mod",
+		"git@github.com:org/mod": "git@github.com:org/mod",
+		"git::https://user:pass@git.example.com/mod.git?ref=v1.2":    "git::https://***@git.example.com/mod.git?ref=***",
+		"https://example.com/mod.zip?token=abc":                      "https://example.com/mod.zip?token=***",
+		"s3::https://s3.amazonaws.com/b/mod.zip?aws_access_key_id=k": "s3::https://s3.amazonaws.com/b/mod.zip?aws_access_key_id=***",
+		"github.com/org/mod?ref=secret":                              "github.com/org/mod?***",
+		"git::https://%zz":                                           "git::***",
+	} {
+		if got := (ProviderModule{Source: in}).ShownSource(); got != want {
+			t.Errorf("%q = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -213,6 +252,43 @@ providers:
 	}
 	if !ValidProviderName("do-1.prod") || ValidProviderName("") || ValidProviderName("a b") {
 		t.Error("ValidProviderName is wrong")
+	}
+}
+
+func TestProviderModules(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := writeConfig(t, "storage: {data_dir: "+dir+"}\nproviders:\n"+
+		"  - {name: a, type: opentofu, module: {path: do, timeout: 5m}}\n"+
+		"  - {name: b, type: opentofu, module: {source: /abs/mod}}\n"+
+		"  - {name: c, type: opentofu, module: {path: /abs/dir}}\n"+
+		"  - {name: d, type: script, script: {path: s.sh, timeout: 1m}}\n")
+	c, err := LoadWith(p, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, cc, d := c.Providers[0], c.Providers[1], c.Providers[2], c.Providers[3]
+	if a.Module.Path != filepath.Join(dir, "providers", "do") || a.Timeout() != Duration(5*time.Minute) {
+		t.Errorf("a = %+v", a)
+	}
+	if b.Module.Source != "/abs/mod" || b.Module.Path != "" || b.Timeout() != DefaultProviderTimeout {
+		t.Errorf("b = %+v", b)
+	}
+	if cc.Module.Path != "/abs/dir" {
+		t.Errorf("c = %+v", cc)
+	}
+	if d.Timeout() != Duration(time.Minute) {
+		t.Errorf("d = %+v", d)
+	}
+}
+
+func TestStateKeyPath(t *testing.T) {
+	t.Parallel()
+	if got := (OpenTofu{}).StateKeyPath("/d"); got != "/d/keys/tofu-state.key" {
+		t.Errorf("default = %s", got)
+	}
+	if got := (OpenTofu{StateKeyFile: "/k"}).StateKeyPath("/d"); got != "/k" {
+		t.Errorf("set = %s", got)
 	}
 }
 

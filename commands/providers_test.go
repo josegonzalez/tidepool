@@ -115,6 +115,45 @@ func testProvidersCLI(t *testing.T, dataDir, veraFile string) {
 	}
 	ok(t, "providers", "delete", "aws")
 	fail(t, "providers", "show", "aws")
+
+	// OpenTofu providers in the database use module folders from it.
+	if out := ok(t, "providers", "modules"); !strings.Contains(out, "No modules in") ||
+		!strings.Contains(out, "Variables providers in the database may set: KEY, OTHER, PEM") {
+		t.Errorf("providers modules = %q", out)
+	}
+	for _, mod := range []string{"do", "do2"} {
+		if err := os.MkdirAll(filepath.Join(dir, mod), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, mod, "main.tf"), []byte("# module\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := ok(t, "providers", "modules"); !strings.HasPrefix(out, "do\ndo2\n\n") {
+		t.Errorf("providers modules = %q", out)
+	}
+	if out := ok(t, "providers", "modules", "--json"); !strings.Contains(out, `"do2"`) {
+		t.Errorf("providers modules --json = %q", out)
+	}
+	fail(t, "providers", "create", "do", "--type", "pulumi", "--module", "do")
+	fail(t, "providers", "create", "do", "--type", "opentofu")
+	fail(t, "providers", "create", "do", "--type", "opentofu", "--module", "do", "--script", "aws.sh")
+	fail(t, "providers", "create", "do", "--script", "aws.sh", "--module", "do")
+	if out := ok(t, "providers", "create", "do", "--type", "opentofu", "--module", "do", "--timeout", "30m"); !strings.Contains(out, "Created provider do") {
+		t.Errorf("providers create opentofu = %q", out)
+	}
+	fail(t, "providers", "edit", "do", "--script", "aws.sh")
+	if out := ok(t, "providers", "edit", "do", "--module", "do2"); !strings.Contains(out, "Saved provider do") {
+		t.Errorf("providers edit opentofu = %q", out)
+	}
+	if out := ok(t, "providers", "show", "do"); !strings.Contains(out, "Module:       do2\n") || !strings.Contains(out, "Type:         opentofu") ||
+		!strings.Contains(out, "Timeout:      30m") {
+		t.Errorf("providers show do = %q", out)
+	}
+	if out := ok(t, "providers", "list"); !strings.Contains(out, "do2") {
+		t.Errorf("providers list = %q", out)
+	}
+	ok(t, "providers", "delete", "do")
 }
 
 func TestProviderHealthEntry(t *testing.T) {
@@ -159,11 +198,15 @@ func TestProvidersShowDegraded(t *testing.T) {
 		"script":{"path":"/aws.sh","timeout":"10m"},"env":[{"name":"K","set":false}],"pass_env":[],"unsupported_modes":["sizes","regions"]}`
 	const hidden = `{"id":"P1","name":"AWS","type":"script","source":"database","hidden_by_config":true,"health":"healthy",
 		"script":{"path":"aws.sh","timeout":"10m"},"env":[],"pass_env":[],"unsupported_modes":[]}`
+	const registry = `{"id":"config:reg","name":"reg","type":"opentofu","source":"config","hidden_by_config":false,"health":"healthy",
+		"module":{"path":"","source":"example/mod/aws","timeout":"5m"},"env":[],"pass_env":[],"unsupported_modes":[]}`
+	const broken = `{"id":"config:none","name":"none","type":"script","source":"config","hidden_by_config":false,"health":"healthy",
+		"env":[],"pass_env":[],"unsupported_modes":[]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/admin/providers":
-			_, _ = io.WriteString(w, `{"items":[`+aws+`,`+hidden+`]}`)
+			_, _ = io.WriteString(w, `{"items":[`+aws+`,`+hidden+`,`+registry+`,`+broken+`]}`)
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
 		}
@@ -185,6 +228,13 @@ func TestProvidersShowDegraded(t *testing.T) {
 	if out := ok(t, "providers", "show", "P1"); !strings.Contains(out, "hidden by a declared provider") {
 		t.Errorf("hidden = %q", out)
 	}
+	if out := ok(t, "providers", "show", "reg"); !strings.Contains(out, "Module:       example/mod/aws\n") || !strings.Contains(out, "Timeout:      5m") {
+		t.Errorf("declared module = %q", out)
+	}
+	if out := ok(t, "providers", "show", "none"); !strings.Contains(out, "Script:       \n") {
+		t.Errorf("no script = %q", out)
+	}
+	fail(t, "providers", "modules")
 	if out := ok(t, "providers", "list"); !strings.Contains(out, "database (hidden by config)") {
 		t.Errorf("list = %q", out)
 	}

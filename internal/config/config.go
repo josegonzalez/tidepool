@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -138,11 +139,26 @@ type Backup struct {
 type OpenTofu struct {
 	Binary          string `yaml:"binary" secret:"false"`
 	StateEncryption bool   `yaml:"state_encryption"`
-	StateKeyFile    string `yaml:"state_key_file" secret:"false"`
+	// StateKeyFile is the state encryption key's file; when unset,
+	// <data_dir>/keys/tofu-state.key (StateKeyPath).
+	StateKeyFile string `yaml:"state_key_file" secret:"false"`
 	// StateKey is the state encryption key itself. It is read only from
 	// TIDEPOOL_TOFU_STATE_KEY and is never written to the file or the
 	// database; when empty, StateKeyFile is used.
 	StateKey Secret `yaml:"-" env:"TOFU_STATE_KEY" secret:"true"`
+	// CancelGrace is how long OpenTofu gets to finish writing its state
+	// after a call is cancelled or times out, before it is killed. A
+	// server shutdown gives it only the short kill delay instead.
+	CancelGrace Duration `yaml:"cancel_grace"`
+}
+
+// StateKeyPath returns the state encryption key's file under the data
+// directory dataDir.
+func (o OpenTofu) StateKeyPath(dataDir string) string {
+	if o.StateKeyFile != "" {
+		return o.StateKeyFile
+	}
+	return filepath.Join(dataDir, "keys", "tofu-state.key")
 }
 
 // Connect decides what connecting to a missing or stopped server does
@@ -396,7 +412,8 @@ func Default() *Config {
 		OpenTofu: OpenTofu{
 			Binary:          "tofu",
 			StateEncryption: true,
-			StateKeyFile:    "/data/keys/tofu-state.key",
+			CancelGrace:     Duration(2 * time.Minute),
+			// StateKeyFile is <data_dir>/keys/tofu-state.key when unset.
 		},
 		Connect: Connect{OnMissing: "prompt", OnStopped: "create"},
 		Auth: Auth{

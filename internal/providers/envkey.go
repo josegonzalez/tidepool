@@ -38,33 +38,69 @@ func EnvKeyPath(dataDir string) string { return filepath.Join(dataDir, "keys", E
 // refuses rather than leave them unreadable. A key file others can read
 // or write is refused.
 func LoadEnvKey(path string, sealed bool) ([]byte, error) {
-	b, err := os.ReadFile(filepath.Clean(path))
+	return LoadKey(KeyFile{Path: path, Name: "environment key",
+		Missing: "providers in the database have variables sealed with it. Restore the file from a backup of /data/keys. " +
+			"If it is lost, make a new key with `openssl rand -base64 32`, saved in that file with mode 0600, and enter " +
+			"each provider's variables again"}, sealed, true)
+}
+
+// KeyFile is a 32-byte key kept in a file of its own under
+// <data_dir>/keys, written as base64 on one line.
+type KeyFile struct {
+	Path string
+	// Name names the key in errors, such as "environment key".
+	Name string
+	// Missing says, when the file is missing but needed, what was
+	// sealed with it and how to recover.
+	Missing string
+}
+
+// LoadKey reads the key file. When there is no file and create is set,
+// it makes a new key and writes it, readable only by the server's user,
+// in a directory only that user can open, synced so a crash can't lose
+// a key something was already sealed with; but when sealed is true,
+// something sealed with the missing key is stored, so it refuses rather
+// than leave that unreadable. Without the file and without create it
+// returns nil. A key file others can read or write is refused.
+func LoadKey(k KeyFile, sealed, create bool) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Clean(k.Path))
 	if errors.Is(err, fs.ErrNotExist) {
-		if sealed {
-			return nil, fmt.Errorf("providers: the environment key %s is missing, and providers in the database have "+
-				"variables sealed with it. Restore the file from a backup of /data/keys. If it is lost, make a new key "+
-				"with `openssl rand -base64 32`, saved in that file with mode 0600, and enter each provider's variables again", path)
+		switch {
+		case sealed:
+			return nil, fmt.Errorf("providers: the %s %s is missing, and %s", k.Name, k.Path, k.Missing)
+		case !create:
+			return nil, nil
 		}
-		return createEnvKey(path)
+		return createKey(k)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("providers: reading the environment key: %w", err)
+		return nil, fmt.Errorf("providers: reading the %s: %w", k.Name, err)
 	}
-	fi, err := os.Stat(path)
+	fi, err := os.Stat(k.Path)
 	if err != nil {
-		return nil, fmt.Errorf("providers: reading the environment key: %w", err)
+		return nil, fmt.Errorf("providers: reading the %s: %w", k.Name, err)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("providers: the environment key %s can be read or written by others (mode %#o); make it 0600", path, fi.Mode().Perm())
+		return nil, fmt.Errorf("providers: the %s %s can be read or written by others (mode %#o); make it 0600", k.Name, k.Path, fi.Mode().Perm())
 	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil || len(key) != EnvKeySize {
-		return nil, fmt.Errorf("providers: the environment key %s must be %d bytes in base64", path, EnvKeySize)
+	key, err := DecodeKey(string(b))
+	if err != nil {
+		return nil, fmt.Errorf("providers: the %s %s %w", k.Name, k.Path, err)
 	}
 	return key, nil
 }
 
-func createEnvKey(path string) ([]byte, error) {
+// DecodeKey reads a key written as base64.
+func DecodeKey(s string) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	if err != nil || len(key) != EnvKeySize {
+		return nil, fmt.Errorf("must be %d bytes in base64", EnvKeySize)
+	}
+	return key, nil
+}
+
+func createKey(k KeyFile) ([]byte, error) {
+	path := k.Path
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("providers: making the keys directory: %w", err)
 	}
@@ -73,10 +109,10 @@ func createEnvKey(path string) ([]byte, error) {
 	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		// Made by another process since it was read.
-		return LoadEnvKey(path, false)
+		return LoadKey(k, false, false)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("providers: writing the environment key: %w", err)
+		return nil, fmt.Errorf("providers: writing the %s: %w", k.Name, err)
 	}
 	// The key is synced, and so is its directory's entry, so a crash
 	// can't lose a key values were already sealed with.
@@ -92,7 +128,7 @@ func createEnvKey(path string) ([]byte, error) {
 	}
 	if err != nil {
 		_ = os.Remove(path)
-		return nil, fmt.Errorf("providers: writing the environment key: %w", err)
+		return nil, fmt.Errorf("providers: writing the %s: %w", k.Name, err)
 	}
 	return key, nil
 }

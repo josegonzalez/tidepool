@@ -1,6 +1,6 @@
 {{/* Admin: the providers (PRD §7.3), the configuration file's first and
-     read only, with their health, and making one from a script in the
-     scripts folder. */}}
+     read only, with their health, and making one from a script or an
+     OpenTofu module folder in the scripts folder. */}}
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">
@@ -12,12 +12,13 @@
       <div class="card-head"><h2 id="providers-heading">Providers</h2><span class="grow"></span><span class="muted small">What templates make servers with</span></div>
       {{- if .Providers}}
       <table class="rows-table" role="table">
-        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Script</th><th scope="col" role="columnheader">Health</th><th scope="col" role="columnheader">Source</th></tr></thead>
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Type</th><th scope="col" role="columnheader">Script or module</th><th scope="col" role="columnheader">Health</th><th scope="col" role="columnheader">Source</th></tr></thead>
         <tbody role="rowgroup">
           {{- range .Providers}}
           <tr role="row">
             <td role="cell" data-label="Name"><a href="/admin/providers/{{.ID}}">{{.Name}}</a></td>
-            <td role="cell" data-label="Script"><code>{{.Script}}</code></td>
+            <td role="cell" data-label="Type">{{if eq .Type "opentofu"}}OpenTofu{{else}}script{{end}}</td>
+            <td role="cell" data-label="Script or module"><code>{{.Script}}</code></td>
             <td role="cell" data-label="Health">{{if .Hidden}}<span class="muted">-</span>{{else if .Degraded}}<span class="chip chip-danger" title="{{.LastError}}">degraded</span>{{else}}<span class="muted">healthy</span>{{end}}</td>
             <td role="cell" data-label="Source">{{if .Config}}<span class="chip">config</span>{{else if .Hidden}}<span class="chip chip-warn" title="A provider of the same name in the configuration file is used instead">hidden by config</span>{{else}}<span class="muted">database</span>{{end}}</td>
           </tr>
@@ -33,8 +34,8 @@
     </section>
     <section class="card" aria-labelledby="new-provider-heading">
       <div class="card-head"><h2 id="new-provider-heading">Add a provider</h2></div>
-      {{- if .Scripts}}
-      <form method="post" action="/admin/providers">
+      {{- if or .Scripts .Modules}}
+      <form method="post" action="/admin/providers" x-data="providerForm" @change="pickType">
         <div class="form-row">
           <label class="caption" for="provider_name">Name</label>
           <div class="field">
@@ -43,13 +44,31 @@
           </div>
         </div>
         <div class="form-row">
+          <span class="caption" id="provider_type_label">Type</span>
+          <div class="field" role="radiogroup" aria-labelledby="provider_type_label">
+            <label class="choice"><input type="radio" name="type" value="script"{{if ne .Type "opentofu"}} checked{{end}}> Runs a script</label>
+            <label class="choice"><input type="radio" name="type" value="opentofu"{{if eq .Type "opentofu"}} checked{{end}}> Applies an OpenTofu module</label>
+            <span class="muted small">A script runs once for each call; an OpenTofu module is applied with OpenTofu, which keeps its state in Tidepool. It can't change later.</span>
+          </div>
+        </div>
+        <div class="form-row" data-provider-path="script" x-show="isScript">
           <label class="caption" for="provider_script">Script</label>
           <div class="field">
-            <select id="provider_script" name="script" required>
+            <select id="provider_script" name="script" :disabled="isModule">
               <option value="">Choose a script</option>
               {{- range .Scripts}}<option value="{{.}}"{{if eq . $.Page.Script}} selected{{end}}>{{.}}</option>{{end}}
             </select>
-            <span class="muted small">The executable files in <code>{{.Folder}}</code>, which whoever runs the server puts there.</span>
+            <span class="muted small">{{if .Scripts}}The executable files in <code>{{.Folder}}</code>, which whoever runs the server puts there.{{else}}There are no executable files in <code>{{.Folder}}</code> yet.{{end}}</span>
+          </div>
+        </div>
+        <div class="form-row" data-provider-path="module" x-show="isModule">
+          <label class="caption" for="provider_module">Module</label>
+          <div class="field">
+            <select id="provider_module" name="module" :disabled="isScript">
+              <option value="">Choose a module</option>
+              {{- range .Modules}}<option value="{{.}}"{{if eq . $.Page.Module}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+            <span class="muted small">{{if .Modules}}The folders in <code>{{.Folder}}</code>, which whoever runs the server puts there.{{else}}There are no folders in <code>{{.Folder}}</code> yet.{{end}}</span>
           </div>
         </div>
         <div class="form-row">
@@ -63,8 +82,8 @@
       </form>
       {{- else}}
       <div class="empty-state" data-empty="scripts">
-        <p class="empty-title">No scripts to choose from</p>
-        <p class="muted">A provider runs an executable file from <code>{{.Folder}}</code>. Ask whoever runs the server to put one there, then reload this page.</p>
+        <p class="empty-title">No scripts or modules to choose from</p>
+        <p class="muted">A provider runs an executable file, or applies an OpenTofu module folder, from <code>{{.Folder}}</code>. Ask whoever runs the server to put one there, then reload this page.</p>
       </div>
       {{- end}}
     </section>

@@ -276,3 +276,73 @@ func TestWrites(t *testing.T) {
 	}
 	h.send("ada", http.MethodGet, "/api/admin/providers", "", http.StatusInternalServerError)
 }
+
+func (h *harness) module(name string) {
+	h.t.Helper()
+	dir := filepath.Join(providers.ScriptDir(h.cfg.Storage.DataDir), name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte("# module\n"), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestOpenTofuProviders(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.cfg.Providers = append(h.cfg.Providers, config.Provider{Name: "registry", Type: config.ProviderTypeOpenTofu,
+		Module: config.ProviderModule{Source: "https://u:s3cret@example.com/aws.zip", Timeout: config.DefaultProviderTimeout}})
+	h.module("do")
+	h.module("do2")
+	h.script("aws.sh")
+
+	var mods gen.ProviderModuleList
+	h.send("ada", http.MethodGet, "/api/admin/providers/modules", "", http.StatusOK).JSON(t, &mods)
+	if !slices.Equal(mods.Items, []string{"do", "do2"}) || mods.Folder != providers.ScriptDir(h.cfg.Storage.DataDir) {
+		t.Errorf("modules = %+v", mods)
+	}
+	h.send("dev", http.MethodGet, "/api/admin/providers/modules", "", http.StatusForbidden)
+
+	for _, body := range []string{
+		`{"name":"t","type":"opentofu"}`,
+		`{"name":"t","type":"opentofu","module":{"path":"do","timeout":"soon"}}`,
+		`{"name":"t","type":"opentofu","script":{"path":"aws.sh"}}`,
+		`{"name":"t","module":{"path":"do"},"script":{"path":"aws.sh"}}`,
+		`{"name":"t"}`,
+	} {
+		h.send("ada", http.MethodPost, "/api/admin/providers", body, http.StatusBadRequest)
+	}
+	var p gen.Provider
+	h.send("ada", http.MethodPost, "/api/admin/providers",
+		`{"name":"tofu","type":"opentofu","module":{"path":"do","timeout":"30m"},"env":{"KEY":"v"}}`, http.StatusCreated).JSON(t, &p)
+	if p.Type != gen.ProviderTypeOpentofu || p.Script != nil || p.Module == nil || p.Module.Path != "do" || p.Module.Timeout != "30m" {
+		t.Errorf("created %+v", p)
+	}
+	h.send("ada", http.MethodPatch, "/api/admin/providers/"+p.Id, `{"module":{"path":"do2"}}`, http.StatusOK).JSON(t, &p)
+	if p.Module.Path != "do2" || len(p.Env) != 1 || p.Env[0].Set {
+		t.Errorf("updated %+v", p)
+	}
+	h.send("ada", http.MethodPatch, "/api/admin/providers/"+p.Id, `{"module":{"timeout":"x"}}`, http.StatusBadRequest)
+
+	var list gen.ProviderList
+	h.send("ada", http.MethodGet, "/api/admin/providers", "", http.StatusOK).JSON(t, &list)
+	found := false
+	for _, item := range list.Items {
+		if item.Name == "registry" {
+			found = item.Module != nil && item.Module.Source == "https://***@example.com/aws.zip" && item.Module.Path == "" && item.Script == nil
+		}
+	}
+	if !found {
+		t.Errorf("declared opentofu provider: %+v", list.Items)
+	}
+}
+
+func TestModulesFolderUnreadable(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	if err := os.WriteFile(providers.ScriptDir(h.cfg.Storage.DataDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.send("ada", http.MethodGet, "/api/admin/providers/modules", "", http.StatusInternalServerError)
+}

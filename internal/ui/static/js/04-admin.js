@@ -24,6 +24,32 @@ document.addEventListener("alpine:init", () => {
       this.$refs.toggle.focus();
     },
   }));
+
+  // The form that makes a provider: the type chosen shows its picker, a
+  // script or an OpenTofu module, and leaves the other out of the form.
+  // Without scripts, both show and the server reads the type's.
+  Alpine.data("providerForm", () => ({
+    type: "script",
+
+    init() {
+      const checked = this.$el.querySelector('input[name="type"]:checked');
+      this.type = checked ? checked.value : "script";
+    },
+
+    get isScript() {
+      return this.type !== "opentofu";
+    },
+
+    get isModule() {
+      return this.type === "opentofu";
+    },
+
+    pickType(event) {
+      if (event.target.name === "type") {
+        this.type = event.target.value;
+      }
+    },
+  }));
 });
 
 // Forms that leave the page they are on (deleting a group or a

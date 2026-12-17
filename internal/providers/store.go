@@ -24,7 +24,8 @@ import (
 // the same name, which can then only be deleted.
 //
 // A browser admin chooses only among what the operator put in place: the
-// script is a file in the scripts folder (scripts.go), and the
+// script is a file in the scripts folder (scripts.go), an OpenTofu
+// provider's module a folder in it (modules.go), and the
 // environment can only set the variables providers_allowed_env names,
 // never one that makes an interpreter or the loader run other code
 // (config.DangerousEnv). Variables of the server's own environment
@@ -93,12 +94,15 @@ func (e *HiddenError) Is(target error) bool { return target == ErrConfigManaged 
 // name and type are only set when it is made.
 type Input struct {
 	Name *string
-	// Type is ProviderTypeScript, the default.
+	// Type is ProviderTypeScript, the default, or ProviderTypeOpenTofu.
 	Type *string
-	// Script is the file name of the script in the scripts folder. A new
-	// script clears the values of the provider's variables, which must
-	// be given again for it.
+	// Script is the file name of a script provider's script in the
+	// scripts folder. A new script clears the values of the provider's
+	// variables, which must be given again for it.
 	Script *string
+	// Module is the name of an OpenTofu provider's module folder in the
+	// scripts folder; a new one clears the values as a new script does.
+	Module *string
 	// Timeout is how long a call may run; 0 is the default.
 	Timeout *time.Duration
 	// Env sets each variable to its value; a nil value removes it.
@@ -106,7 +110,9 @@ type Input struct {
 }
 
 // record is a stored provider. Its environment stays sealed until it is
-// needed (Service.openEnv).
+// needed (Service.openEnv). Script is a script provider's script, or an
+// OpenTofu provider's module folder: both are names in the scripts
+// folder, kept in the script_path column.
 type record struct {
 	ID, Name, Type, Script string
 	Timeout                time.Duration
@@ -117,8 +123,13 @@ type record struct {
 // decl is the declaration a stored provider runs as, with env, its
 // script unresolved.
 func (r record) decl(env map[string]string) config.Provider {
-	return config.Provider{Name: r.Name, Type: r.Type, Env: config.EnvFromMap(env),
-		Script: config.ProviderScript{Path: r.Script, Timeout: config.Duration(r.timeout())}}
+	d := config.Provider{Name: r.Name, Type: r.Type, Env: config.EnvFromMap(env)}
+	if r.Type == config.ProviderTypeOpenTofu {
+		d.Module = config.ProviderModule{Path: r.Script, Timeout: config.Duration(r.timeout()), Strict: true}
+	} else {
+		d.Script = config.ProviderScript{Path: r.Script, Timeout: config.Duration(r.timeout())}
+	}
+	return d
 }
 
 func (r record) timeout() time.Duration {
@@ -139,8 +150,13 @@ func view(r record, env map[string]string) map[string]any {
 	if names == nil {
 		names = []string{}
 	}
-	return map[string]any{"id": r.ID, "name": r.Name, "type": r.Type, "script": r.Script,
+	v := map[string]any{"id": r.ID, "name": r.Name, "type": r.Type, "script": r.Script,
 		"timeout": config.FormatDuration(r.Timeout), "env": names}
+	if r.Type == config.ProviderTypeOpenTofu {
+		delete(v, "script")
+		v["module"] = r.Script
+	}
+	return v
 }
 
 const columns = `id, name, type, script_path, timeout, env, created_at, updated_at`
@@ -211,13 +227,20 @@ func EnvProblem(c *config.Config, name string) string {
 	return ""
 }
 
-// check validates the fields in is given, under the configuration c.
-func (in Input) check(c *config.Config) error {
+// check validates the fields in is given for a provider of the type,
+// under the configuration c.
+func (in Input) check(c *config.Config, typ string) error {
 	if in.Name != nil && !config.ValidProviderName(*in.Name) {
 		return &InputError{Field: "name", Msg: "must be 1-64 letters, digits and . _ -, starting with a letter or digit"}
 	}
-	if in.Type != nil && *in.Type != config.ProviderTypeScript {
-		return &InputError{Field: "type", Msg: "must be script"}
+	if !slices.Contains(config.ProviderTypes, typ) {
+		return &InputError{Field: "type", Msg: "must be script or opentofu"}
+	}
+	switch {
+	case typ == config.ProviderTypeScript && in.Module != nil:
+		return &InputError{Field: "module", Msg: "is for opentofu providers; a script provider has a script"}
+	case typ == config.ProviderTypeOpenTofu && in.Script != nil:
+		return &InputError{Field: "script", Msg: "is for script providers; an opentofu provider has a module"}
 	}
 	if in.Script != nil {
 		if _, err := ResolveScript(ScriptDir(c.Storage.DataDir), *in.Script); err != nil {
@@ -225,8 +248,18 @@ func (in Input) check(c *config.Config) error {
 			return &InputError{Field: "script.path", Msg: se.Msg}
 		}
 	}
+	if in.Module != nil {
+		if _, err := ResolveModule(ScriptDir(c.Storage.DataDir), *in.Module); err != nil {
+			se, _ := errors.AsType[*ScriptError](err)
+			return &InputError{Field: "module.path", Msg: se.Msg}
+		}
+	}
 	if in.Timeout != nil && *in.Timeout < 0 {
-		return &InputError{Field: "script.timeout", Msg: "must not be negative"}
+		field := "script.timeout"
+		if typ == config.ProviderTypeOpenTofu {
+			field = "module.timeout"
+		}
+		return &InputError{Field: field, Msg: "must not be negative"}
 	}
 	for _, name := range slices.Sorted(maps.Keys(in.Env)) {
 		// A variable can always be removed, even one no longer allowed.
@@ -287,12 +320,16 @@ func (c envChange) details() map[string]any {
 	return d
 }
 
-// apply changes r and its environment env by in. A new script clears
-// every value first: they were given for the old one.
+// apply changes r and its environment env by in. A new script or module
+// clears every value first: they were given for the old one.
 func (in Input) apply(r *record, env map[string]string) envChange {
 	var c envChange
-	if in.Script != nil && *in.Script != r.Script {
-		r.Script = *in.Script
+	path := in.Script
+	if in.Module != nil {
+		path = in.Module
+	}
+	if path != nil && *path != r.Script {
+		r.Script = *path
 		for _, name := range slices.Sorted(maps.Keys(env)) {
 			if env[name] != "" {
 				env[name] = ""
@@ -331,8 +368,15 @@ func (s *Service) Create(ctx context.Context, in Input) (Info, error) {
 	if in.Name == nil {
 		return Info{}, &InputError{Field: "name", Msg: "is required"}
 	}
-	if in.Script == nil {
+	typ := config.ProviderTypeScript
+	if in.Type != nil {
+		typ = *in.Type
+	}
+	switch {
+	case typ == config.ProviderTypeScript && in.Script == nil:
 		return Info{}, &InputError{Field: "script.path", Msg: "is required"}
+	case typ == config.ProviderTypeOpenTofu && in.Module == nil:
+		return Info{}, &InputError{Field: "module.path", Msg: "is required"}
 	}
 	for _, v := range in.Env {
 		if v == nil {
@@ -340,14 +384,14 @@ func (s *Service) Create(ctx context.Context, in Input) (Info, error) {
 		}
 	}
 	c := s.cfg()
-	if err := in.check(c); err != nil {
+	if err := in.check(c, typ); err != nil {
 		return Info{}, err
 	}
 	if _, ok := c.Providers.Find(*in.Name); ok {
 		return Info{}, ErrNameTaken
 	}
 	now := s.clock.Now().UTC()
-	r := record{ID: rand.Text(), Name: *in.Name, Type: config.ProviderTypeScript, Script: *in.Script, CreatedAt: now, UpdatedAt: now}
+	r := record{ID: rand.Text(), Name: *in.Name, Type: typ, CreatedAt: now, UpdatedAt: now}
 	env := map[string]string{}
 	change := in.apply(&r, env)
 	r.sealed = sealEnv(s.envKey, r.ID, env)
@@ -389,7 +433,7 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (Info, error)
 		if d, hidden := c.Providers.Find(r.Name); hidden {
 			return &HiddenError{Name: d.Name}
 		}
-		if err := in.check(c); err != nil {
+		if err := in.check(c, r.Type); err != nil {
 			return err
 		}
 		// An environment the key doesn't open is unusable: it is
@@ -451,7 +495,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM providers WHERE id = ?`, r.ID); err != nil {
 			return err
 		}
-		prefix := r.ID + "/"
+		prefix := StatePrefix(r.ID)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM provider_state WHERE substr(resource_key, 1, ?) = ?`, len(prefix), prefix); err != nil {
 			return err
 		}

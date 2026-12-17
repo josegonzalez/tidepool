@@ -15,7 +15,7 @@
     <p class="note">A provider of the same name in the configuration file is used instead. This one can only be deleted.</p>
     {{- end}}
     {{- with .ScriptProblem}}
-    <p class="note" data-script-problem>Its script {{.}}, so calls to it fail until the script is back or another is chosen.</p>
+    <p class="note" data-script-problem>Its {{if $p.Module}}module{{else}}script{{end}} {{.}}, so calls to it fail until the {{if $p.Module}}module{{else}}script{{end}} is back or another is chosen.</p>
     {{- end}}
 
     <section class="card" aria-labelledby="health-heading">
@@ -34,10 +34,10 @@
           <legend class="visually-hidden">The provider {{.Name}}</legend>
           <div class="form-row">
             <span class="caption">Type</span>
-            <div class="field"><span>{{.Type}}</span></div>
+            <div class="field"><span>{{if .Module}}OpenTofu{{else}}script{{end}}</span></div>
           </div>
           <div class="form-row">
-            <label class="caption" for="provider_script">Script</label>
+            <label class="caption" for="provider_script">{{if .Module}}Module{{else}}Script{{end}}</label>
             <div class="field">
               {{- if .Config}}
               <code id="provider_script">{{.Script}}</code>
@@ -45,7 +45,7 @@
               <select id="provider_script" name="script" required>
                 {{- range .Scripts}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}{{if .Missing}} (not in the folder){{end}}</option>{{end}}
               </select>
-              <span class="muted small">The executable files in <code>{{.Folder}}</code>.</span>
+              <span class="muted small">{{if .Module}}The folders{{else}}The executable files{{end}} in <code>{{.Folder}}</code>.</span>
               {{- end}}
             </div>
           </div>
@@ -88,9 +88,9 @@
                 <input type="password" name="env_new_value" autocomplete="new-password" placeholder="value" aria-label="New variable value">
               </div>
               {{- end}}
-              <span class="muted small" id="env-help">Set in the script's environment. Values are secret: they are never shown again, only replaced. The variables are the ones the configuration file allows (<code>providers_allowed_env</code>){{if not .NewEnvNames}}, and there are no more to add{{end}}. Choosing another script clears the values.</span>
+              <span class="muted small" id="env-help">Set in the {{if .Module}}environment OpenTofu runs in{{else}}script's environment{{end}}. Values are secret: they are never shown again, only replaced. The variables are the ones the configuration file allows (<code>providers_allowed_env</code>){{if not .NewEnvNames}}, and there are no more to add{{end}}. Choosing another {{if .Module}}module{{else}}script{{end}} clears the values.</span>
               {{- else}}
-              <span class="muted small" id="env-help">Set in the script's environment. Values are secret and never shown.</span>
+              <span class="muted small" id="env-help">Set in the {{if .Module}}environment OpenTofu runs in{{else}}script's environment{{end}}. Values are secret and never shown.</span>
               {{- end}}
             </div>
           </div>
@@ -114,7 +114,7 @@
     <section class="card card-danger" aria-labelledby="delete-provider-heading">
       <div class="card-head"><h2 id="delete-provider-heading">Delete the provider</h2></div>
       <div class="card-foot">
-        <span class="muted small">A provider templates name can't be deleted. Its script stays in the folder.</span><span class="grow"></span>
+        <span class="muted small">A provider templates name can't be deleted. {{if .Module}}Its stored OpenTofu states are deleted with it, and its module stays in the folder.{{else}}Its script stays in the folder.{{end}}</span><span class="grow"></span>
         <form method="post" action="/admin/providers/{{.ID}}/delete" data-confirm="Delete the provider {{.Name}}?">
           <button class="btn btn-danger" type="submit">Delete provider</button>
         </form>

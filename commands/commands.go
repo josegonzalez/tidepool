@@ -109,5 +109,8 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"providers scripts": func() (cli.Command, error) {
 			return &ProvidersScriptsCommand{apiCommand: api()}, nil
 		},
+		"providers modules": func() (cli.Command, error) {
+			return &ProvidersModulesCommand{apiCommand: api()}, nil
+		},
 	}
 }

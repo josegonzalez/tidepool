@@ -73,6 +73,15 @@ type Request struct {
 	Mode Mode `json:"mode"`
 	// Provider is the provider's name; Call sets it.
 	Provider string `json:"provider"`
+	// ProviderID is the provider's id, and Resource what the call is
+	// about, such as "vm:<id>", or "" for list, regions and sizes; the
+	// Service sets both. They aren't sent to scripts, whose state blob
+	// the Service keeps; a provider type that keeps state of its own,
+	// such as OpenTofu's, keys it by them (StateKey).
+	ProviderID string `json:"-"`
+	Resource   string `json:"-"`
+	// VM is the server the call is for, for create.
+	VM *VM `json:"vm,omitempty"`
 	// Template is the template's infra fields, for create.
 	Template *Template `json:"template,omitempty"`
 	// Region is where the resource is, or is to be made.
@@ -95,6 +104,14 @@ type Request struct {
 	// State is the state blob the last call for this resource returned,
 	// or null; the Service fills it in.
 	State json.RawMessage `json:"state"`
+}
+
+// VM is the server a call is for: Tidepool's id for it, its name and
+// its owner's user name (§7.3.2).
+type VM struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Owner string `json:"owner,omitempty"`
 }
 
 // Template is a template's infra fields (§7.2).

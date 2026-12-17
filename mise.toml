@@ -12,6 +12,9 @@ golangci-lint = "2.16.0"
 # Lint and test the shell scripts under scripts/ and examples/.
 shellcheck = "0.12.0"
 bats = "1.14.0"
+# The OpenTofu provider's tests run real modules. Keep it at the version the
+# Dockerfile installs.
+opentofu = "1.13.11"
 # The browser tests in test/ui (Playwright).
 node = "26.15.0"
 # Release tooling. mise checks each download against its upstream checksums
