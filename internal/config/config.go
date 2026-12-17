@@ -45,6 +45,16 @@ type Config struct {
 	// Templates are templates declared in the file (§7.2, §7.25.1),
 	// which win over a database template of the same name.
 	Templates Templates `yaml:"templates" secret:"false"`
+	// Providers are the providers templates create servers with (§7.3),
+	// declared in the file; their env values are secret.
+	Providers Providers `yaml:"providers" secret:"false"`
+	// ProvidersAllowedEnv names the environment variables a provider
+	// managed in the database may set (§7.25.1). Only the operator sets
+	// it; none by default. It is meant for credential and endpoint names
+	// only. Names that make a script or a tool it runs run other code are
+	// refused even here (DangerousEnv), as best effort, and an endpoint or
+	// proxy variable it allows can still redirect a script's credentials.
+	ProvidersAllowedEnv []string `yaml:"providers_allowed_env" secret:"false"`
 	// The notifications block (email and webhooks, §7.32) comes with
 	// M12.1; until then the key is refused like any unknown key.
 }
@@ -535,6 +545,13 @@ func (c *Config) finish() {
 	}
 	if c.Templates == nil {
 		c.Templates = Templates{}
+	}
+	if c.Providers == nil {
+		c.Providers = Providers{}
+	}
+	c.Providers.finish(c.Storage.DataDir)
+	if c.ProvidersAllowedEnv == nil {
+		c.ProvidersAllowedEnv = []string{}
 	}
 	if c.Auth.Proxy.TrustedProxies == nil {
 		c.Auth.Proxy.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)

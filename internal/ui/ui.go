@@ -34,6 +34,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
@@ -65,6 +66,9 @@ type Options struct {
 	// Templates are the templates the editor pages manage. Without them
 	// the pages aren't mounted.
 	Templates *templates.Service
+	// Providers are the providers the admin pages manage. Without them
+	// the pages aren't mounted.
+	Providers *providers.Service
 	// Audit is the audit log the admin pages search and purge. Without
 	// it the audit page isn't mounted.
 	Audit *audit.Recorder
@@ -82,6 +86,7 @@ type UI struct {
 	clock     clock.Clock
 	auth      *auth.Service
 	templates *templates.Service
+	providers *providers.Service
 	audit     *audit.Recorder
 	cfg       func() *config.Config
 	assets    *assets
@@ -99,7 +104,7 @@ func New(o Options) (*UI, error) {
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
-		templates: o.Templates, audit: o.Audit, cfg: o.Config}
+		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}

@@ -164,6 +164,21 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/templates/{id}":                       ruleAdminBrowser,
 	"POST /admin/templates/{id}/delete":                ruleAdminBrowser,
 
+	// Providers (PRD §7.3, #31): admins manage them, with an admin-scope
+	// token through the API, and from a browser session on the admin
+	// pages.
+	"GET /api/admin/providers":          ruleAdmin,
+	"POST /api/admin/providers":         ruleAdmin,
+	"GET /api/admin/providers/scripts":  ruleAdmin,
+	"GET /api/admin/providers/{id}":     ruleAdmin,
+	"PATCH /api/admin/providers/{id}":   ruleAdmin,
+	"DELETE /api/admin/providers/{id}":  ruleAdmin,
+	"GET /admin/providers":              ruleAdmin,
+	"POST /admin/providers":             ruleAdminBrowser,
+	"GET /admin/providers/{id}":         ruleAdmin,
+	"POST /admin/providers/{id}":        ruleAdminBrowser,
+	"POST /admin/providers/{id}/delete": ruleAdminBrowser,
+
 	// The admin pages (#28): admins only, and changing anything also
 	// takes a browser session.
 	"GET /admin":                                                              ruleAdmin,

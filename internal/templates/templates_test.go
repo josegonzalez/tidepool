@@ -49,10 +49,17 @@ func (e *env) setConfig(mutate func(*config.Config)) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	c.Providers = testProviders
 	if mutate != nil {
 		mutate(c)
 	}
 	e.cfg.Store(c)
+}
+
+// testProviders are the providers the tests' templates name.
+var testProviders = config.Providers{
+	{Name: "docker", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/docker.sh"}},
+	{Name: "podman", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/podman.sh"}},
 }
 
 func spec(t *testing.T, s string) config.TemplateSpec {

@@ -27,6 +27,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -231,10 +232,64 @@ func scanTemplate(c *config.Config, sc scanner) (Template, error) {
 // sets nothing, from the defaults in effect.
 func (s *Service) Base() config.TemplateSettings { return s.cfg().TemplateBase() }
 
-// Resolve returns the settings of spec against the defaults in effect,
-// and their problems, each starting with its key.
-func (s *Service) Resolve(spec config.TemplateSpec) (config.TemplateSettings, []string) {
-	return resolve(s.cfg(), spec)
+// Resolve returns the settings of spec against the defaults and the
+// providers in effect, and their problems, each starting with its key.
+func (s *Service) Resolve(ctx context.Context, spec config.TemplateSpec) (config.TemplateSettings, []string, error) {
+	c, err := s.view(ctx, s.st.ReadDB())
+	if err != nil {
+		return config.TemplateSettings{}, nil, err
+	}
+	settings, problems := resolve(c, spec)
+	return settings, problems, nil
+}
+
+// view returns the configuration in effect with the providers stored in
+// the database (internal/providers) added to the declared ones, so a
+// template may name either (§7.3). The table is read directly, through
+// q, so a write reads it in its own transaction.
+func (s *Service) view(ctx context.Context, q querier) (*config.Config, error) {
+	c := s.cfg()
+	rows, err := q.QueryContext(ctx, `SELECT name FROM providers`)
+	if err != nil {
+		return nil, fmt.Errorf("templates: reading the providers: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return c, nil
+	}
+	v := *c
+	v.Providers = slices.Clone(c.Providers)
+	for _, n := range names {
+		v.Providers = append(v.Providers, config.Provider{Name: n})
+	}
+	return &v, nil
+}
+
+// UsingProvider returns the names of the templates listed whose provider
+// is name, matched without regard to case, for refusing to delete it.
+func (s *Service) UsingProvider(ctx context.Context, name string) ([]string, error) {
+	list, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range list {
+		if !t.HiddenByConfig && strings.EqualFold(t.Settings.Provider, name) {
+			out = append(out, t.Name)
+		}
+	}
+	return out, nil
 }
 
 // resolve returns the settings of spec against c's defaults and their
@@ -243,6 +298,13 @@ func resolve(c *config.Config, spec config.TemplateSpec) (config.TemplateSetting
 	settings, err := c.ResolveTemplate(spec)
 	if ve, ok := errors.AsType[*config.ValidationError](err); ok {
 		return settings, ve.Problems
+	}
+	// The provider must be one c declares (§7.3). It is checked here
+	// rather than when the configuration is read, so a declared template
+	// naming a provider the file doesn't declare is listed with the
+	// problem instead of stopping startup.
+	if _, ok := c.Providers.Find(settings.Provider); !ok {
+		return settings, []string{fmt.Sprintf("provider: no provider is named %q", settings.Provider)}
 	}
 	return settings, nil
 }
@@ -256,7 +318,11 @@ func declared(c *config.Config, t Template) bool {
 // List returns the declared templates and then the database's, each
 // ordered by name.
 func (s *Service) List(ctx context.Context) ([]Template, error) {
-	return s.list(ctx, s.cfg())
+	c, err := s.view(ctx, s.st.ReadDB())
+	if err != nil {
+		return nil, err
+	}
+	return s.list(ctx, c)
 }
 
 func (s *Service) list(ctx context.Context, c *config.Config) ([]Template, error) {
@@ -294,7 +360,11 @@ func get(ctx context.Context, c *config.Config, q querier, id string) (Template,
 
 // Get returns the template with the id.
 func (s *Service) Get(ctx context.Context, id string) (Template, error) {
-	return get(ctx, s.cfg(), s.st.ReadDB(), id)
+	c, err := s.view(ctx, s.st.ReadDB())
+	if err != nil {
+		return Template{}, err
+	}
+	return get(ctx, c, s.st.ReadDB(), id)
 }
 
 // Find returns the template with the id or, failing that, the name; a
@@ -396,18 +466,23 @@ func (s *Service) Create(ctx context.Context, by, name string, spec config.Templ
 	if err := checkName(name); err != nil {
 		return Template{}, err
 	}
-	c := s.cfg()
-	if _, ok := c.Templates.Find(name); ok {
+	if _, ok := s.cfg().Templates.Find(name); ok {
 		return Template{}, ErrNameTaken
-	}
-	if _, err := checkSpec(c, spec); err != nil {
-		return Template{}, err
 	}
 	now := s.clock.Now().UTC()
 	id := newID()
 	var t Template
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO templates (id, name, source, current_version, created_at, updated_at)
+		// The providers are read in the transaction, so one deleted at
+		// the same time can't be named.
+		c, err := s.view(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := checkSpec(c, spec); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO templates (id, name, source, current_version, created_at, updated_at)
 			VALUES (?, ?, ?, 1, ?, ?)`, id, name, SourceDatabase, now, now)
 		if isUnique(err) {
 			return ErrNameTaken
@@ -499,17 +574,19 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 			return Published{}, err
 		}
 	}
-	cfg := s.cfg()
 	var next config.TemplateSettings
-	if c.Spec != nil {
-		var err error
-		if next, err = checkSpec(cfg, *c.Spec); err != nil {
-			return Published{}, err
-		}
-	}
 	var out Published
 	renamed := false
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		cfg, err := s.view(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if c.Spec != nil {
+			if next, err = checkSpec(cfg, *c.Spec); err != nil {
+				return err
+			}
+		}
 		t, err := get(ctx, cfg, tx, id)
 		if err != nil {
 			return err
@@ -637,7 +714,11 @@ func scanVersion(c *config.Config, sc scanner) (Version, error) {
 
 // Versions returns the template's versions, newest first.
 func (s *Service) Versions(ctx context.Context, id string) ([]Version, error) {
-	c, q := s.cfg(), s.st.ReadDB()
+	q := s.st.ReadDB()
+	c, err := s.view(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := get(ctx, c, q, id); err != nil {
 		return nil, err
 	}
@@ -659,7 +740,11 @@ func (s *Service) Versions(ctx context.Context, id string) ([]Version, error) {
 
 // Version returns one version of the template.
 func (s *Service) Version(ctx context.Context, id string, version int) (Version, error) {
-	c, q := s.cfg(), s.st.ReadDB()
+	q := s.st.ReadDB()
+	c, err := s.view(ctx, q)
+	if err != nil {
+		return Version{}, err
+	}
 	if _, err := get(ctx, c, q, id); err != nil {
 		return Version{}, err
 	}

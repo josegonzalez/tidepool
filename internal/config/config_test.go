@@ -169,6 +169,8 @@ func TestDefaults(t *testing.T) {
 		"retention.offboarded_volumes":             "30d",
 		"permission_sets":                          "[]",
 		"templates":                                "[]",
+		"providers":                                "[]",
+		"providers_allowed_env":                    "[]",
 	}
 	got := effectiveFlat(c)
 	for k, w := range want {

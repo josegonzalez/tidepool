@@ -136,6 +136,13 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-ci-test-
+      # Provider scripts are refused when a folder above them, such as
+      # /tmp, can be written by other users, so the tests' temporary
+      # folders go under the runner's home instead.
+      - name: Use a temporary folder only the runner can write
+        run: |
+          mkdir -m 0755 -p "$HOME/tmp"
+          echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
       - name: Unit tests
         run: mise run test
       - name: Integration tests

@@ -24,6 +24,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/store"
 )
 
@@ -95,6 +97,25 @@ func (st *serverTest) breakTable(table string) {
 		st.t.Fatal(err)
 	}
 	if _, err := db.DB().Exec(`CREATE TRIGGER broken BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'broken ` + table + `'); END`); err != nil {
+		st.t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		st.t.Fatal(err)
+	}
+}
+
+// exec runs a statement on the data directory's database before the
+// server starts.
+func (st *serverTest) exec(stmt string) {
+	st.t.Helper()
+	if err := os.MkdirAll(filepath.Join(st.dir, "data"), 0o700); err != nil {
+		st.t.Fatal(err)
+	}
+	db, err := store.Open(context.Background(), filepath.Join(st.dir, "data", databaseFile))
+	if err != nil {
+		st.t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(stmt); err != nil {
 		st.t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -203,10 +224,11 @@ func TestServerRunsReloadsAndStops(t *testing.T) {
 	st.writeConfig("server:\n  http_listen: \":8282\"\n  metrics_listen: \"127.0.0.1:9191\"\n  time_zone: Europe/Paris\nauth:\n  session:\n    secret: hunter2-session-secret-that-is-long-enough\n" +
 		"templates:\n  - name: go\n    provider: docker\npermission_sets:\n  - name: builders\n    permissions:\n      templates: [go, python]\n")
 	hup <- syscall.SIGHUP
-	if err := st.logs.WaitFor(t.Context(), `"msg":"configuration reload warning"`); err != nil {
+	if err := st.logs.WaitFor(t.Context(), `names template \"python\"`); err != nil {
 		t.Fatal(err)
 	}
-	if logs := st.logs.String(); !strings.Contains(logs, `names template \"python\"`) || strings.Contains(logs, `names template \"go\"`) {
+	if logs := st.logs.String(); !strings.Contains(logs, `names template \"python\"`) || strings.Contains(logs, `names template \"go\"`) ||
+		!strings.Contains(logs, `the declared template \"go\" can't be used: provider: no provider is named \"docker\"`) {
 		t.Errorf("the reload warnings:\n%s", logs)
 	}
 
@@ -320,6 +342,15 @@ func TestServerMetricsOff(t *testing.T) {
 	}
 }
 
+// TestProviderKillDelayFitsShutdown checks a script told to stop is
+// killed before a shutdown gives up on the job that called it.
+func TestProviderKillDelayFitsShutdown(t *testing.T) {
+	t.Parallel()
+	if script.DefaultKillDelay >= JobsShutdownTimeout {
+		t.Errorf("the kill delay %s doesn't fit in the jobs' %s", script.DefaultKillDelay, JobsShutdownTimeout)
+	}
+}
+
 func TestServerStartupErrors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -346,6 +377,35 @@ func TestServerStartupErrors(t *testing.T) {
 			st.writeConfig("auth:\n  bootstrap_admin: admin\n")
 			st.breakTable("users")
 		}, "users"},
+		{"provider run directory can't be cleared", func(st *serverTest) {
+			locked := filepath.Join(st.dir, "data", "provider-runs", "locked")
+			if err := os.MkdirAll(filepath.Join(locked, "left"), 0o700); err != nil {
+				st.t.Fatal(err)
+			}
+			if err := os.Chmod(locked, 0o500); err != nil {
+				st.t.Fatal(err)
+			}
+			st.t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		}, "clearing the provider run directory"},
+		{"provider env key readable by others", func(st *serverTest) {
+			key := providers.EnvKeyPath(filepath.Join(st.dir, "data"))
+			if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+				st.t.Fatal(err)
+			}
+			if err := os.WriteFile(key, []byte("x\n"), 0o644); err != nil {
+				st.t.Fatal(err)
+			}
+			if err := os.Chmod(key, 0o644); err != nil {
+				st.t.Fatal(err)
+			}
+		}, "make it 0600"},
+		{"provider env key missing with sealed values", func(st *serverTest) {
+			st.exec(`INSERT INTO providers (id, name, type, script_path, env, created_at, updated_at)
+				VALUES ('P1', 'aws', 'script', 'aws.sh', 'v1:sealed', 0, 0)`)
+		}, "provider-env.key is missing"},
+		{"providers can't be read", func(st *serverTest) {
+			st.exec(`ALTER TABLE providers RENAME TO gone`)
+		}, "providers: checking for stored variables"},
 		{"http listen fails", func(st *serverTest) {
 			st.cmd.listen = func(string, string) (net.Listener, error) { return nil, errors.New("address in use") }
 		}, "listening on server.http_listen: address in use"},

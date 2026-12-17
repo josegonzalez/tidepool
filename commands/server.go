@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +30,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/metrics"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
+	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -199,13 +203,50 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return fmt.Errorf("storing the templates the configuration declares: %w", err)
 	}
 	authSvc.LogTemplateWarnings(ctx)
+
+	// Providers (§7.3) run their calls in working directories under
+	// <data_dir>/provider-runs, apart from the scripts, which a crash can
+	// leave behind; they are cleared at startup. The environments of
+	// database providers are sealed with the key in
+	// <data_dir>/keys/provider-env.key, made on first start; the server
+	// won't start without it once values are sealed with it. A declared
+	// template naming a provider that doesn't exist is logged, and can't
+	// be used until it does; a provider templates name can't be deleted.
+	// A change of a provider's health is an entry in the activity feed,
+	// which admins see.
+	runDir := filepath.Join(dataDir, config.ProviderRunsDir)
+	if err := os.RemoveAll(runDir); err != nil {
+		return fmt.Errorf("clearing the provider run directory: %w", err)
+	}
+	sealed, err := providers.HasSealedEnv(ctx, st)
+	if err != nil {
+		return fmt.Errorf("providers: checking for stored variables: %w", err)
+	}
+	envKey, err := providers.LoadEnvKey(providers.EnvKeyPath(dataDir), sealed)
+	if err != nil {
+		return err
+	}
+	var feed *activity.Feed
+	provSvc := providers.New(providers.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
+		New:    script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock}),
+		InUse:  tplSvc.UsingProvider,
+		EnvKey: envKey,
+		HealthChanged: func(name string, h providers.Health, err error) {
+			if _, ferr := feed.Record(context.WithoutCancel(ctx), providerHealthEntry(name, h, err)); ferr != nil {
+				logger.Error("activity: recording a provider's health", slog.String("provider", name), slog.String("error", ferr.Error()))
+			}
+		}})
+	for _, w := range declaredTemplateWarnings(ctx, tplSvc) {
+		logger.Warn("templates: " + w)
+	}
+
 	auditOpts := auditapi.Options{Recorder: rec, Clock: c.clock,
 		Authorize: auth.AdminCheck(auditapi.ErrUnauthenticated, auditapi.ErrForbidden)}
 
 	// The events hub carries the activity feed to the event streams
 	// (§13.11); closing it at shutdown ends every stream.
 	hub := events.New(events.Options{Clock: c.clock})
-	feed := activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
+	feed = activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
 		Retention: func() time.Duration { return mgr.Current().Retention.Activity.Std() }})
 
 	// The web UI's templates and static files are embedded; they are
@@ -217,7 +258,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
-		Templates: tplSvc, Audit: rec, Config: mgr.Current})
+		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current})
 	if err != nil {
 		return err
 	}
@@ -248,6 +289,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			webUI.Mount(r)
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
+			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			auditapi.Mount(auditOpts)(r)
 			if uiTest != nil {
 				uiTest.routes(feed, c.clock)(r)
@@ -275,6 +317,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	defer stop()
 	go server.ReloadOnSignal(runCtx, hup, reloadNotifier{mgr: mgr, after: func(old, next *config.Config) []string {
 		authSvc.ConfigReloaded(runCtx, old, next)
+		provSvc.ConfigReloaded(old, next)
 		return afterReload(runCtx, tplSvc, authSvc)
 	}}, logger)
 
@@ -368,11 +411,29 @@ func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Serv
 	if _, err := tpl.SyncConfig(ctx); err != nil {
 		warnings = append(warnings, "storing the templates the configuration declares failed: "+err.Error())
 	}
+	warnings = append(warnings, declaredTemplateWarnings(ctx, tpl)...)
 	refs, err := authSvc.CheckTemplateRefs(ctx)
 	if err != nil {
 		return append(warnings, "checking the permission sets' templates failed: "+err.Error())
 	}
 	return append(warnings, refs...)
+}
+
+// declaredTemplateWarnings names each template the configuration
+// declares that can't be used, with its problems, such as a provider the
+// file doesn't declare.
+func declaredTemplateWarnings(ctx context.Context, tpl *templates.Service) []string {
+	list, err := tpl.List(ctx)
+	if err != nil {
+		return []string{"listing the templates failed: " + err.Error()}
+	}
+	var out []string
+	for _, t := range list {
+		if t.Source == templates.SourceConfig && len(t.Problems) > 0 {
+			out = append(out, fmt.Sprintf("the declared template %q can't be used: %s", t.Name, strings.Join(t.Problems, "; ")))
+		}
+	}
+	return out
 }
 
 // templateRefs lists the templates for sign-in's permission sets.
@@ -385,4 +446,19 @@ func templateRefs(tpl *templates.Service) func(ctx context.Context) ([]auth.Temp
 		}
 		return out, err
 	}
+}
+
+// providerHealthEntry is the activity feed's entry for a change of a
+// provider's health (§7.3.4): the system's, on no one's server, so
+// admins see it.
+func providerHealthEntry(name string, h providers.Health, err error) activity.Entry {
+	e := activity.Entry{Kind: activity.KindLifecycle, Action: "provider.healthy", TargetType: "provider",
+		TargetID: name, TargetName: name, Summary: "healthy again"}
+	if h == providers.HealthDegraded {
+		e.Action, e.Summary = "provider.degraded", "degraded"
+		if err != nil {
+			e.Summary += ": " + err.Error()
+		}
+	}
+	return e
 }

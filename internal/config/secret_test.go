@@ -157,7 +157,7 @@ var publicKeys = []string{
 	"quotas.concurrent_vms.action", "quotas.storage.action", "quotas.vm_hours.action", "quotas.cost.action",
 	"quotas.concurrent_jobs.action", "quotas.job_hours.action",
 	"host_defaults.enforcement", "host_defaults.login_mode", "host_defaults.recording", "host_defaults.approvers",
-	"host_defaults.grant_expiry",
+	"host_defaults.grant_expiry", "providers_allowed_env",
 }
 
 // TestRedactionCoversEveryString sets every string in the config to a

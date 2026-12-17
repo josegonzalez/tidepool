@@ -29,14 +29,21 @@ func TestAfterReloadFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The template names a provider the configuration doesn't declare.
+	got := afterReload(ctx, tpl, authSvc)
+	if len(got) != 1 || got[0] != `the declared template "go" can't be used: provider: no provider is named "docker"` {
+		t.Errorf("warnings = %q", got)
+	}
+	cfg.Providers = config.Providers{{Name: "docker", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/d"}}}
 	if got := afterReload(ctx, tpl, authSvc); len(got) != 0 {
 		t.Errorf("warnings = %q", got)
 	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got := afterReload(ctx, tpl, authSvc)
-	if len(got) != 2 || !strings.Contains(got[0], "storing the templates") || !strings.Contains(got[1], "checking the permission sets") {
+	got = afterReload(ctx, tpl, authSvc)
+	if len(got) != 3 || !strings.Contains(got[0], "storing the templates") || !strings.Contains(got[1], "listing the templates") ||
+		!strings.Contains(got[2], "checking the permission sets") {
 		t.Errorf("warnings = %q", got)
 	}
 }

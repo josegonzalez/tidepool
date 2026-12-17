@@ -247,6 +247,72 @@ func (e PermissionsServer) Valid() bool {
 	}
 }
 
+// Defines values for ProviderHealth.
+const (
+	Degraded ProviderHealth = "degraded"
+	Healthy  ProviderHealth = "healthy"
+)
+
+// Valid indicates whether the value is a known member of the ProviderHealth enum.
+func (e ProviderHealth) Valid() bool {
+	switch e {
+	case Degraded:
+		return true
+	case Healthy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProviderSource.
+const (
+	Config   ProviderSource = "config"
+	Database ProviderSource = "database"
+)
+
+// Valid indicates whether the value is a known member of the ProviderSource enum.
+func (e ProviderSource) Valid() bool {
+	switch e {
+	case Config:
+		return true
+	case Database:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProviderType.
+const (
+	ProviderTypeScript ProviderType = "script"
+)
+
+// Valid indicates whether the value is a known member of the ProviderType enum.
+func (e ProviderType) Valid() bool {
+	switch e {
+	case ProviderTypeScript:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProviderCreateType.
+const (
+	ProviderCreateTypeScript ProviderCreateType = "script"
+)
+
+// Valid indicates whether the value is a known member of the ProviderCreateType enum.
+func (e ProviderCreateType) Valid() bool {
+	switch e {
+	case ProviderCreateTypeScript:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RecordingAccess.
 const (
 	RecordingAccessAll    RecordingAccess = "all"
@@ -1632,6 +1698,132 @@ type ProfileUpdate struct {
 	Email *string `json:"email,omitempty"`
 }
 
+// Provider A provider (PRD §7.3): a configured way to create and destroy
+// servers. Its environment's values are never shown, only their
+// names and whether each is set.
+type Provider struct {
+	// CreatedAt A database provider's.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// Env The variables the provider sets in its script's environment, by name.
+	Env []ProviderEnvVar `json:"env"`
+
+	// Health `degraded` after 3 calls in a row failed for reasons that
+	// aren't the caller's, until the next call succeeds (§7.3.4).
+	// Every provider starts `healthy` when the server starts.
+	Health ProviderHealth `json:"health"`
+
+	// HealthSince When the health last changed, once it has.
+	HealthSince *time.Time `json:"health_since,omitempty"`
+
+	// HiddenByConfig A database provider whose name the configuration file
+	// declares: the declared one is used, and this one can only be
+	// deleted.
+	HiddenByConfig bool `json:"hidden_by_config"`
+
+	// Id A declared provider's id is `config:` and its name in lower case.
+	Id string `json:"id"`
+
+	// LastError The last failure that counted against the provider's health.
+	LastError *string `json:"last_error,omitempty"`
+	Name      string  `json:"name"`
+
+	// PassEnv The control server's own variables the script gets too. Only
+	// a declared provider has them; a database provider's is empty.
+	PassEnv []string       `json:"pass_env"`
+	Script  ProviderScript `json:"script"`
+
+	// Source Where the provider is declared; `config` is the configuration file.
+	Source ProviderSource `json:"source"`
+	Type   ProviderType   `json:"type"`
+
+	// UnsupportedModes The modes the provider has answered it doesn't support (exit 64) since the server started.
+	UnsupportedModes []string `json:"unsupported_modes"`
+
+	// UpdatedAt A database provider's.
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// ProviderHealth `degraded` after 3 calls in a row failed for reasons that
+// aren't the caller's, until the next call succeeds (§7.3.4).
+// Every provider starts `healthy` when the server starts.
+type ProviderHealth string
+
+// ProviderSource Where the provider is declared; `config` is the configuration file.
+type ProviderSource string
+
+// ProviderType defines model for Provider.Type.
+type ProviderType string
+
+// ProviderCreate defines model for ProviderCreate.
+type ProviderCreate struct {
+	// Env The variables the script's environment gets, by name. The
+	// values are secret. Only the names providers_allowed_env lists
+	// can be set, and never one that makes an interpreter or the
+	// loader run other code.
+	Env    *map[string]string  `json:"env,omitempty"`
+	Name   string              `json:"name"`
+	Script ProviderScriptInput `json:"script"`
+
+	// Type The default.
+	Type *ProviderCreateType `json:"type,omitempty"`
+}
+
+// ProviderCreateType The default.
+type ProviderCreateType string
+
+// ProviderEnvVar defines model for ProviderEnvVar.
+type ProviderEnvVar struct {
+	Name string `json:"name"`
+
+	// Set Whether its value isn't empty. The value is never shown.
+	Set bool `json:"set"`
+}
+
+// ProviderList defines model for ProviderList.
+type ProviderList struct {
+	Items []Provider `json:"items"`
+}
+
+// ProviderScript defines model for ProviderScript.
+type ProviderScript struct {
+	// Path A database provider's script, by its file name in the
+	// scripts folder; a declared provider's, as a path.
+	Path string `json:"path"`
+
+	// Timeout How long one call may run, such as `10m`.
+	Timeout string `json:"timeout"`
+}
+
+// ProviderScriptInput defines model for ProviderScriptInput.
+type ProviderScriptInput struct {
+	// Path The file name of an executable in the scripts folder, without a slash.
+	Path *string `json:"path,omitempty"`
+
+	// Timeout How long one call may run, such as `10m`; `off` is the default, 10 minutes.
+	Timeout *string `json:"timeout,omitempty"`
+}
+
+// ProviderScriptList defines model for ProviderScriptList.
+type ProviderScriptList struct {
+	// AllowedEnv The variables database providers may set (providers_allowed_env).
+	AllowedEnv []string `json:"allowed_env"`
+
+	// Folder The scripts folder.
+	Folder string   `json:"folder"`
+	Items  []string `json:"items"`
+}
+
+// ProviderUpdate defines model for ProviderUpdate.
+type ProviderUpdate struct {
+	// Env Each variable named is set to its value, replacing the old
+	// one, or removed for `null`; the others stay. A new script
+	// path clears every value first, so they must be given again
+	// for it.
+	Env    *map[string]*string  `json:"env,omitempty"`
+	Script *ProviderScriptInput `json:"script,omitempty"`
+}
+
 // RecordingAccess `shared` (on servers shared with the user) or `all`.
 type RecordingAccess string
 
@@ -2556,6 +2748,12 @@ type CreatePermissionSetJSONRequestBody = PermissionSetCreate
 
 // UpdatePermissionSetJSONRequestBody defines body for UpdatePermissionSet for application/json ContentType.
 type UpdatePermissionSetJSONRequestBody = PermissionSetUpdate
+
+// CreateProviderJSONRequestBody defines body for CreateProvider for application/json ContentType.
+type CreateProviderJSONRequestBody = ProviderCreate
+
+// UpdateProviderJSONRequestBody defines body for UpdateProvider for application/json ContentType.
+type UpdateProviderJSONRequestBody = ProviderUpdate
 
 // CreateTemplateJSONRequestBody defines body for CreateTemplate for application/json ContentType.
 type CreateTemplateJSONRequestBody = TemplateCreate

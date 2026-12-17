@@ -528,7 +528,11 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 		return
 	}
 	if !invalid {
-		_, problems = u.templates.Resolve(spec)
+		var rerr error
+		if _, problems, rerr = u.templates.Resolve(r.Context(), spec); rerr != nil {
+			u.failTemplates(w, r, rerr)
+			return
+		}
 	}
 	e.Problems = problems
 	e.Rows = editorRowsFor(shown, published, base, problems)

@@ -64,6 +64,7 @@ var adminSections = []link{
 	{Label: "Groups", Href: adminGroupsPage},
 	{Label: "Permission sets", Href: adminSetsPage},
 	{Label: "Templates", Href: templatesPage},
+	{Label: "Providers", Href: adminProvidersPage},
 	{Label: "Audit log", Href: adminAuditPage},
 }
 
@@ -72,7 +73,8 @@ var adminSections = []link{
 func (u *UI) newFrame(section, heading string) adminFrame {
 	f := adminFrame{Heading: heading}
 	for _, l := range adminSections {
-		if (l.Href == adminAuditPage && u.audit == nil) || (l.Href == templatesPage && u.templates == nil) {
+		if (l.Href == adminAuditPage && u.audit == nil) || (l.Href == templatesPage && u.templates == nil) ||
+			(l.Href == adminProvidersPage && u.providers == nil) {
 			continue
 		}
 		l.Active = l.Href == section
@@ -122,6 +124,14 @@ func (u *UI) mountAdmin(r chi.Router) {
 	r.Post(adminSetsPage+"/{id}/assignments", u.assignSet)
 	r.Post(adminSetsPage+"/{id}/assignments/{kind}/{subject_id}/remove", u.unassignSet)
 
+	if u.providers != nil {
+		r.Get(adminProvidersPage, u.providersPage)
+		r.Post(adminProvidersPage, u.createProvider)
+		r.Get(adminProvidersPage+"/{id}", u.providerPage)
+		r.Post(adminProvidersPage+"/{id}", u.saveProvider)
+		r.Post(adminProvidersPage+"/{id}/delete", u.deleteProvider)
+	}
+
 	if u.audit != nil {
 		r.Get(adminAuditPage, u.auditPage)
 	}
@@ -152,6 +162,9 @@ var (
 // adminError turns an error of an admin form into its status and
 // message, or 0 for one the page can't explain.
 func adminError(err error) (int, string) {
+	if status, msg := providerError(err); status != 0 {
+		return status, msg
+	}
 	switch {
 	case errors.Is(err, auth.ErrSelf):
 		return http.StatusConflict, "You can't change your own role or disable yourself. Ask another admin."
