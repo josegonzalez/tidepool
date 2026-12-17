@@ -1,0 +1,41 @@
+{{/* The account's Profile tab (PRD §7.26.2): display name and email. */}}
+{{define "content" -}}
+{{with .Page -}}
+{{template "account-head" .}}
+<div id="account-panel" class="account-panel">
+  {{template "account-messages" .}}
+  <section class="card" aria-labelledby="profile-heading">
+    <div class="card-head"><h2 id="profile-heading">Profile</h2></div>
+    <form method="post" action="/account">
+      <div class="form-row">
+        <span class="caption">Username</span>
+        <div class="field"><span class="mono">{{.Username}}</span><span class="muted small">Usernames can't be changed.</span></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="display_name">Display name</label>
+        <div class="field">
+          <input id="display_name" type="text" name="display_name" value="{{.DisplayName}}" maxlength="128" autocomplete="name">
+          <span class="muted small">Optional. Shown in place of your username.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="email">Email</label>
+        <div class="field">
+          <input id="email" type="email" name="email" value="{{.Email}}" maxlength="254" autocomplete="email" placeholder="you@example.com">
+          <span class="muted small">Optional. Without one, email notices are skipped.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <span class="caption">Role</span>
+        <div class="field">
+          <span>{{if eq .Role "admin"}}Admin{{else}}Developer{{end}}</span>
+          {{- if .GroupAdmin}}<span class="muted small">Through your organization's admin group.</span>{{end}}
+          {{- if .Proxy}}<span class="muted small">You sign in through your organization's proxy.</span>{{end}}
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">Save profile</button></div>
+    </form>
+  </section>
+</div>
+{{- end}}
+{{- end}}

@@ -148,17 +148,37 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) (*Princip
 
 func isAPI(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/") }
 
-// pageRequest reports whether r is a browser's request for a page, which
-// gets a redirect rather than an error. htmx requests and event streams
-// (EventSource asks for text/event-stream) get the error.
+// pageRequest reports whether r is a browser's request for a page, or a
+// plain form post from one, which gets a redirect rather than an error.
+// htmx requests and event streams (EventSource asks for
+// text/event-stream) get the error.
 func pageRequest(r *http.Request) bool {
-	return !isAPI(r) && r.Method == http.MethodGet && r.Header.Get("HX-Request") == "" &&
+	return !isAPI(r) && (r.Method == http.MethodGet || formPost(r)) && r.Header.Get("HX-Request") == "" &&
 		!strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 }
+
+// formPost reports whether r is a browser's form post.
+func formPost(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
+}
+
+// returnTo is the page to go back to after signing in: the page asked for,
+// or for a form post, the page the form was on.
+func returnTo(r *http.Request) string {
+	if r.Method == http.MethodGet {
+		return SafeNext(r.URL.RequestURI())
+	}
+	ref, err := url.Parse(r.Referer())
+	if err != nil || ref.Host != r.Host {
+		return "/"
+	}
+	return SafeNext(ref.RequestURI())
+}
+
 func (s *Service) unauthorized(w http.ResponseWriter, r *http.Request) {
 	if pageRequest(r) {
 		target := LoginPage
-		if next := SafeNext(r.URL.RequestURI()); next != "/" {
+		if next := returnTo(r); next != "/" {
 			target += "?next=" + url.QueryEscape(next)
 		}
 		http.Redirect(w, r, target, http.StatusSeeOther)

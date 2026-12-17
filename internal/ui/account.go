@@ -14,20 +14,44 @@ import (
 // invitePage is where an invite link lands, with the token in the query.
 const invitePage = "/invite"
 
-// maxFormBody caps the sign-in, password and invite forms.
-const maxFormBody = 8 << 10
+// maxFormBody caps the sign-in and invite forms, and accountFormBody the
+// account forms, whose SSH key may be up to auth.MaxPublicKeyBytes before
+// it is URL-encoded.
+const (
+	maxFormBody     = 8 << 10
+	accountFormBody = 32 << 10
+)
 
-// readForm parses a form post, which must be sent as
-// application/x-www-form-urlencoded and be at most maxFormBody, with a
-// read deadline. It answers the error and returns false when it can't.
-func readForm(w http.ResponseWriter, r *http.Request) bool {
+// formProblem is a form post that couldn't be read.
+type formProblem struct {
+	status int
+	msg    string
+}
+
+func (fp *formProblem) Error() string { return "ui: " + fp.msg }
+
+// parseForm parses a form post, which must be sent as
+// application/x-www-form-urlencoded and be at most limit bytes, with a
+// read deadline. It returns the problem when it can't, and nil otherwise.
+func parseForm(w http.ResponseWriter, r *http.Request, limit int64) *formProblem {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
-		http.Error(w, "The form must be sent as application/x-www-form-urlencoded.", http.StatusUnsupportedMediaType)
-		return false
+		return &formProblem{http.StatusUnsupportedMediaType, "The form must be sent as application/x-www-form-urlencoded."}
 	}
-	server.LimitBody(w, r, maxFormBody)
+	server.LimitBody(w, r, limit)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "The form could not be read.", http.StatusBadRequest)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return &formProblem{http.StatusRequestEntityTooLarge, "The form is too large."}
+		}
+		return &formProblem{http.StatusBadRequest, "The form could not be read."}
+	}
+	return nil
+}
+
+// readForm is parseForm for the sign-in and invite forms: it answers the
+// problem as plain text and returns false when there is one.
+func readForm(w http.ResponseWriter, r *http.Request) bool {
+	if fp := parseForm(w, r, maxFormBody); fp != nil {
+		http.Error(w, fp.msg, fp.status)
 		return false
 	}
 	return true
@@ -40,6 +64,9 @@ func formError(err error) (int, string) {
 		return http.StatusBadRequest, "The " + friendlyField(ie.Field) + " " + ie.Msg + "."
 	}
 	if rl, ok := errors.AsType[*auth.RateLimitedError](err); ok {
+		if rl.Busy {
+			return http.StatusTooManyRequests, "The server is busy. Try again in a moment."
+		}
 		return http.StatusTooManyRequests, "Too many failed attempts. Try again in " + strconv.Itoa(rl.Minutes()) + " minute(s)."
 	}
 	switch {
@@ -61,6 +88,12 @@ func friendlyField(f string) string {
 	switch f {
 	case "new_password":
 		return "new password"
+	case "display_name":
+		return "display name"
+	case "public_key":
+		return "key"
+	case "expires_at":
+		return "expiry"
 	}
 	return f
 }
@@ -121,36 +154,54 @@ func passwordForm(r *http.Request) formData {
 	return formData{Forced: p.MustChangePassword(), Proxy: p.Method != auth.MethodSession}
 }
 
+// renderPassword writes the password page: on its own while the password
+// is temporary, and as a tab of the account pages otherwise.
+func (u *UI) renderPassword(w http.ResponseWriter, r *http.Request, status int, form formData, notice string) {
+	data := pageData{Title: "Password", Bare: form.Forced, Form: form}
+	if !form.Forced {
+		data.Nav = nav("")
+		data.Page = &accountView{Tabs: accountTabs(auth.FromContext(r.Context()), auth.PasswordPage), Error: form.Error, Notice: notice}
+	}
+	u.renderStatus(w, r, status, "password", data)
+}
+
 func (u *UI) passwordPage(w http.ResponseWriter, r *http.Request) {
 	form := passwordForm(r)
 	if form.Proxy {
 		_, form.Error = formError(auth.ErrNoPassword)
 	}
-	u.renderPage(w, r, "password", pageData{Title: "Password", Bare: form.Forced, Form: form})
+	u.renderPassword(w, r, http.StatusOK, form, "")
 }
 
 func (u *UI) changePassword(w http.ResponseWriter, r *http.Request) {
-	if !readForm(w, r) {
+	form := passwordForm(r)
+	if fp := parseForm(w, r, maxFormBody); fp != nil {
+		form.Error = fp.msg
+		u.renderPassword(w, r, fp.status, form, "")
 		return
 	}
-	form := passwordForm(r)
 	next := r.PostForm.Get("new_password")
 	if next != r.PostForm.Get("confirm_password") {
 		form.Error = "The two new passwords don't match."
-		u.renderStatus(w, r, http.StatusBadRequest, "password", pageData{Title: "Password", Bare: form.Forced, Form: form})
+		u.renderPassword(w, r, http.StatusBadRequest, form, "")
 		return
 	}
 	if err := u.auth.ChangePassword(w, r, r.PostForm.Get("current_password"), next); err != nil {
 		status, msg := formError(err)
 		if status == 0 {
-			u.failForm(w, r, "password", "Password", form, err)
-			return
+			u.logger.Error("ui: a form failed", slog.String("page", "password"), slog.String("error", err.Error()),
+				slog.String("request_id", server.RequestID(r.Context())))
+			status, msg = http.StatusInternalServerError, "Something went wrong. Try again; the request ID names the problem in the server log."
 		}
 		form.Error = msg
-		u.renderStatus(w, r, status, "password", pageData{Title: "Password", Bare: form.Forced, Form: form})
+		u.renderPassword(w, r, status, form, "")
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	if form.Forced {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	u.renderPassword(w, r, http.StatusOK, form, "Your password is changed. Your other sessions have ended.")
 }
 
 func inviteForm(r *http.Request, token string) formData {

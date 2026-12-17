@@ -22,10 +22,11 @@ import (
 const adminPassword = "correct horse battery"
 
 type site struct {
-	t   *testing.T
-	cfg *config.Config
-	svc *auth.Service
-	h   http.Handler
+	t     *testing.T
+	cfg   *config.Config
+	svc   *auth.Service
+	clock *clock.Fake
+	h     http.Handler
 }
 
 func newSite(t *testing.T) *site {
@@ -44,7 +45,7 @@ func newSite(t *testing.T) *site {
 	if err := svc.Bootstrap(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	s.svc = svc
+	s.svc, s.clock = svc, fake
 	u, err := New(Options{Logger: logger, Auth: svc})
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +161,7 @@ func TestFormRules(t *testing.T) {
 		t.Errorf("JSON sign-in form: %d", w.Code)
 	}
 	big := url.Values{"username": {strings.Repeat("a", maxFormBody)}}
-	if w := v.send(http.MethodPost, "/login", big); w.Code != http.StatusBadRequest {
+	if w := v.send(http.MethodPost, "/login", big); w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "The form is too large.") {
 		t.Errorf("huge form: %d", w.Code)
 	}
 	for range 5 {

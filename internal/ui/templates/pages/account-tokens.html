@@ -1,0 +1,92 @@
+{{/* The account's API tokens tab (PRD §7.26.3): make a token, shown
+     once, and list and revoke tokens. */}}
+{{define "content" -}}
+{{with .Page -}}
+{{template "account-head" .}}
+<div id="account-panel" class="account-panel">
+  {{template "account-messages" .}}
+  {{- with .NewToken}}
+  <section class="card token-reveal" aria-labelledby="new-token-heading" x-data="copyValue">
+    <div class="card-head"><h2 id="new-token-heading">Your new token</h2></div>
+    <div class="card-body">
+      <p>Copy it now: it is shown only this once. The CLI reads it from the file <code>--token-file</code> names.</p>
+      <div class="reveal-value">
+        <code id="new-token-value" x-ref="value">{{.}}</code>
+        <button class="btn" type="button" @click="copy" x-text="label">Copy</button>
+      </div>
+    </div>
+  </section>
+  {{- end}}
+  <section class="card" aria-labelledby="create-token-heading">
+    <div class="card-head"><h2 id="create-token-heading">Create a token</h2></div>
+    <form method="post" action="/account/tokens" hx-post="/account/tokens" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
+          x-data="tokenForm" @change="pickScope">
+      <input type="hidden" name="form_id" value="{{.FormID}}">
+      <div class="form-row">
+        <label class="caption" for="token_name">Name</label>
+        <div class="field">
+          <input id="token_name" type="text" name="name" value="{{.TokenName}}" maxlength="128" required placeholder="laptop CLI">
+        </div>
+      </div>
+      <div class="form-row">
+        <span class="caption" id="scope-label">Scope</span>
+        <div class="field choices" role="radiogroup" aria-labelledby="scope-label">
+          <label class="choice"><input type="radio" name="scope" value="read"{{if eq .Scope "read"}} checked{{end}}><span><span class="mono">read</span> <span class="muted">GET requests only</span></span></label>
+          <label class="choice"><input type="radio" name="scope" value="vm_control"{{if eq .Scope "vm_control"}} checked{{end}}><span><span class="mono">vm_control</span> <span class="muted">read, plus server actions such as connect, pause and stop</span></span></label>
+          {{- if .AdminScope}}
+          <label class="choice"><input type="radio" name="scope" value="admin"{{if eq .Scope "admin"}} checked{{end}}><span><span class="mono">admin</span> <span class="muted">everything your admin role allows</span></span></label>
+          {{- end}}
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="expires_in_days">Expires in</label>
+        <div class="field">
+          <span class="inline-field"><input id="expires_in_days" type="number" name="expires_in_days" value="{{.ExpiresDays}}" min="1" max="365" step="1" inputmode="numeric" required> days</span>
+          <span class="muted small">Required, from 1 to 365 days.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="servers">Servers</label>
+        <div class="field">
+          <input id="servers" type="text" name="servers" value="{{.Servers}}" spellcheck="false" autocapitalize="none" :disabled="adminScope">
+          <span class="muted small">Optional. Server ids, separated by commas or spaces, to limit the token to those servers. Admin tokens can't be limited.</span>
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">Create token</button></div>
+    </form>
+  </section>
+  <section class="card" aria-labelledby="tokens-heading">
+    <div class="card-head"><h2 id="tokens-heading">Your tokens</h2><span class="grow"></span><span class="muted small" data-count>{{.ActiveTokens}} of {{.MaxTokens}}</span></div>
+    {{- if .Tokens}}
+    <table class="rows-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Token</th><th scope="col" role="columnheader">Scope</th><th scope="col" role="columnheader">Servers</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Expires</th><th scope="col" role="columnheader">Last used</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Tokens}}
+        <tr role="row">
+          <td role="cell" data-label="Name">{{.Name}}{{if .ByAdmin}} <span class="muted small">made by an admin</span>{{end}}</td>
+          <td role="cell" data-label="Token" class="mono">{{.Prefix}}…</td>
+          <td role="cell" data-label="Scope"><span class="chip">{{.Scope}}</span></td>
+          <td role="cell" data-label="Servers">{{if .Servers}}<span class="mono">{{.Servers}}</span>{{else}}<span class="muted">all</span>{{end}}</td>
+          <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
+          <td role="cell" data-label="Expires">{{if .Expired}}<span class="chip chip-danger">expired</span>{{else}}<time datetime="{{.Expires.ISO}}"{{if .Soon}} class="chip chip-warn"{{end}}>{{.Expires.Text}}</time>{{end}}</td>
+          <td role="cell" data-label="Last used">{{.LastUsed}}</td>
+          <td role="cell" class="row-actions">
+            <form method="post" action="/account/tokens/{{.ID}}/revoke" hx-post="/account/tokens/{{.ID}}/revoke" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
+                  hx-confirm="Revoke the token {{.Name}}? Anything using it is refused from then on.">
+              <button class="btn btn-danger" type="submit" aria-label="Revoke the token {{.Name}}">Revoke</button>
+            </form>
+          </td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="tokens">
+      <p class="empty-title">You have no API tokens</p>
+      <p class="muted">Make one for the CLI or a script.</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

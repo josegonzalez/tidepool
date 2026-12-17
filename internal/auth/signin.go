@@ -18,7 +18,16 @@ import (
 
 // RateLimitedError is an attempt refused by the rate limiter, or because
 // password hashing stayed busy.
-type RateLimitedError struct{ Wait time.Duration }
+type RateLimitedError struct {
+	Wait time.Duration
+	// Busy means the password hashing slot was taken, not that the client
+	// failed too often: the message says the server is busy.
+	Busy bool
+}
+
+// BusyWait is how long a client is told to wait when the password
+// hashing slot is busy.
+const BusyWait = 5 * time.Second
 
 func (e *RateLimitedError) Error() string { return "auth: too many attempts" }
 
@@ -69,6 +78,13 @@ func (s *Service) limitedSignIn(r *http.Request, name string, wait time.Duration
 	return &RateLimitedError{Wait: wait}
 }
 
+// busySignIn records a sign-in refused because the hashing slot was busy.
+func (s *Service) busySignIn(r *http.Request, name string) error {
+	s.recordFailure(r, "auth.sign_in", audit.Target{Type: "user", Name: cutName(name)}, map[string]any{"reason": "busy"},
+		http.StatusTooManyRequests, "rate_limited")
+	return &RateLimitedError{Wait: BusyWait, Busy: true}
+}
+
 // SignIn checks a username and password and, when they match an enabled
 // built-in user, starts a session and sets its cookie. It returns
 // ErrBadCredentials or a *RateLimitedError otherwise.
@@ -95,7 +111,7 @@ func (s *Service) SignIn(w http.ResponseWriter, r *http.Request, name, password 
 	}
 	ok, err := s.hasher.Verify(ctx, hash, password)
 	if errors.Is(err, ErrBusy) {
-		return User{}, s.limitedSignIn(r, name, time.Minute)
+		return User{}, s.busySignIn(r, name)
 	}
 	if err != nil {
 		return User{}, err
@@ -218,10 +234,10 @@ func (s *Service) ChangePassword(w http.ResponseWriter, r *http.Request, current
 	return err
 }
 
-// busy turns ErrBusy into a rate limit, and passes other errors on.
+// busy turns ErrBusy into a busy refusal, and passes other errors on.
 func (s *Service) busy(err error) error {
 	if errors.Is(err, ErrBusy) {
-		return &RateLimitedError{Wait: time.Minute}
+		return &RateLimitedError{Wait: BusyWait, Busy: true}
 	}
 	return err
 }

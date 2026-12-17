@@ -1782,7 +1782,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     TooManyRequests:
-      description: Too many failed attempts (`rate_limited`), or too many of these open; try again after `Retry-After` seconds.
+      description: Too many failed attempts, or the password-hashing slot busy (`rate_limited`), or too many of these open; try again after `Retry-After` seconds.
       headers:
         X-Request-Id:
           $ref: "#/components/headers/XRequestId"

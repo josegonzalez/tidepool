@@ -1,5 +1,5 @@
 /* Sign-in, password and invite pages (#23): one centered card with a
- * stacked form. The full account pages come with M3.2. Also the sign-out
+ * stacked form; the account pages are in 07-account-pages.css. Also the sign-out
  * button in the account menu and the slide-in menu, styled like their
  * links. */
 .auth-card {

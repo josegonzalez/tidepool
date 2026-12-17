@@ -86,7 +86,11 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 	if rl, ok := errors.AsType[*auth.RateLimitedError](err); ok {
 		w.Header().Set("Retry-After", strconv.Itoa(rl.Seconds()))
-		server.WriteError(w, http.StatusTooManyRequests, "rate_limited", "Too many failed attempts; try again in "+strconv.Itoa(rl.Minutes())+" minute(s).")
+		msg := "Too many failed attempts; try again in " + strconv.Itoa(rl.Minutes()) + " minute(s)."
+		if rl.Busy {
+			msg = "The server is busy; try again in a moment."
+		}
+		server.WriteError(w, http.StatusTooManyRequests, "rate_limited", msg)
 		return
 	}
 	for _, e := range []struct {

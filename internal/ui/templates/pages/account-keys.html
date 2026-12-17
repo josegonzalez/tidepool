@@ -1,0 +1,59 @@
+{{/* The account's SSH keys tab (PRD §7.26.2): add a key, and list the
+     keys with their fingerprints. */}}
+{{define "content" -}}
+{{with .Page -}}
+{{template "account-head" .}}
+<div id="account-panel" class="account-panel">
+  {{template "account-messages" .}}
+  <section class="card" aria-labelledby="add-key-heading">
+    <div class="card-head"><h2 id="add-key-heading">Add an SSH key</h2></div>
+    <form method="post" action="/account/keys" hx-post="/account/keys" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors>
+      <div class="form-row">
+        <label class="caption" for="public_key">Public key</label>
+        <div class="field">
+          <textarea id="public_key" name="public_key" class="mono" rows="3" maxlength="8192" required spellcheck="false" autocapitalize="none" placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop">{{.KeyText}}</textarea>
+          <span class="muted small">One line from a .pub file, such as ~/.ssh/id_ed25519.pub: Ed25519, ECDSA, a security key, or RSA of 2048 bits or more.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="key_name">Name</label>
+        <div class="field">
+          <input id="key_name" type="text" name="name" value="{{.KeyName}}" maxlength="128" placeholder="laptop">
+          <span class="muted small">Optional. The key's comment when empty.</span>
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">Add key</button></div>
+    </form>
+  </section>
+  <section class="card" aria-labelledby="keys-heading">
+    <div class="card-head"><h2 id="keys-heading">Your SSH keys</h2><span class="grow"></span><span class="muted small" data-count>{{len .Keys}} of {{.MaxKeys}}</span></div>
+    {{- if .Keys}}
+    <table class="rows-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Type</th><th scope="col" role="columnheader">Fingerprint</th><th scope="col" role="columnheader">Added</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Keys}}
+        <tr role="row">
+          <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
+          <td role="cell" data-label="Type">{{.Type}}</td>
+          <td role="cell" data-label="Fingerprint" class="mono wrap">{{.Fingerprint}}</td>
+          <td role="cell" data-label="Added"><time datetime="{{.Added.ISO}}">{{.Added.Text}}</time></td>
+          <td role="cell" class="row-actions">
+            <form method="post" action="/account/keys/{{.ID}}/delete" hx-post="/account/keys/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
+                  hx-confirm="Delete the key {{or .Name .Fingerprint}}? You can't connect with it afterwards.">
+              <button class="btn btn-danger" type="submit" aria-label="Delete the key {{or .Name .Fingerprint}}">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="keys">
+      <p class="empty-title">You have no SSH keys</p>
+      <p class="muted">Add one to connect to your servers through the gateway.</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

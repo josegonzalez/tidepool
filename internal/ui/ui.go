@@ -56,8 +56,8 @@ type Options struct {
 	// Clock decides which feed entries are from today; the system clock
 	// by default.
 	Clock clock.Clock
-	// Auth signs people in. Without it the sign-in, sign-out, password
-	// and invite pages aren't mounted.
+	// Auth signs people in. Without it the sign-in, sign-out, invite
+	// and account pages aren't mounted.
 	Auth *auth.Service
 }
 
@@ -71,6 +71,8 @@ type UI struct {
 	auth     *auth.Service
 	assets   *assets
 	pages    *pages
+	// sent holds the token forms already sent (settings.go).
+	sent sentForms
 }
 
 // New returns the UI built from the embedded templates and static files.
@@ -127,6 +129,14 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(auth.PasswordPage, u.changePassword)
 			r.Get(invitePage, u.invitePage)
 			r.Post(invitePage, u.acceptInvite)
+			r.Get(accountPage, u.profilePage)
+			r.Post(accountPage, u.saveProfile)
+			r.Get(keysPage, u.keysPage)
+			r.Post(keysPage, u.addKey)
+			r.Post(keysPage+"/{id}/delete", u.deleteKey)
+			r.Get(tokensPage, u.tokensPage)
+			r.Post(tokensPage, u.createToken)
+			r.Post(tokensPage+"/{id}/revoke", u.revokeToken)
 		}
 	})
 }
