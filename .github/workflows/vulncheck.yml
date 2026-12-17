@@ -1,0 +1,66 @@
+name: vulncheck
+
+# Checks the Go version and modules tidepool is built with against the Go
+# vulnerability database (vuln.go.dev), and fails when tidepool's code calls
+# a vulnerable function. govulncheck is pinned by the tool directive in
+# go.mod. Runs when the code, the modules or the Go version change (new code
+# can start calling a vulnerable function), and weekly, so
+# advisories published after a change still show up.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "**/*.go"
+      - go.mod
+      - go.sum
+      - mise.toml
+      - mise.lock
+      - .github/workflows/vulncheck.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulncheck-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  # Only install the downloads and checksums recorded in mise.lock.
+  MISE_LOCKED: "1"
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # mise itself is pinned, and the action checks the downloaded binary
+      # against sha256 (the linux-x64 binary from the release's
+      # mise-v<version>-linux-x64 archive). Bump both together, and with
+      # ci.yml.
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.12.2
+          sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
+          install_args: go
+      # Restores the ci workflow's newest cache from main; this workflow
+      # never saves one.
+      - name: Restore Go modules and build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-ci-test-
+      - name: Check for known vulnerabilities
+        run: mise run vulncheck

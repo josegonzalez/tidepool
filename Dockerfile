@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+
+# The control server image (PRD §15). GoReleaser builds it from a context
+# that holds the binaries it compiled under <os>/<arch>/tidepool, so this
+# file does not compile anything: build it with `mise run release:snapshot`,
+# not `docker build .`.
+#
+# Base images are pinned by digest; Dependabot opens a pull request when a
+# tag moves. OpenTofu is pinned by version and per-architecture SHA-256 below
+# and is bumped by hand: take the checksums from the release's
+# tofu_<version>_SHA256SUMS after verifying its cosign signature.
+
+# Downloads OpenTofu and checks it against its checksum on the build
+# machine's own platform, so a cross-platform build doesn't emulate this.
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS tofu
+ARG TARGETARCH
+ARG TOFU_VERSION=1.13.11
+ARG TOFU_SHA256_AMD64=a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44
+ARG TOFU_SHA256_ARM64=f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa
+ADD https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.tar.gz /tmp/tofu.tar.gz
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) sum="$TOFU_SHA256_AMD64" ;; \
+      arm64) sum="$TOFU_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    echo "$sum  /tmp/tofu.tar.gz" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xzf /tmp/tofu.tar.gz -C /out tofu; \
+    chmod 0755 /out/tofu
+
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+# mosh provides mosh-server, which the gateway runs for mosh sessions
+# (§7.13.2). tini is PID 1: mosh-server detaches from the process that
+# started it, so something has to reap it when it exits. setpriv, which the
+# entrypoint uses to drop to the tidepool user, comes with util-linux.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates mosh tini; \
+    rm -rf /var/lib/apt/lists/*; \
+    groupadd --system --gid 65532 tidepool; \
+    useradd --system --uid 65532 --gid tidepool --home-dir /home/tidepool --create-home --shell /usr/sbin/nologin tidepool; \
+    mkdir -p /data; \
+    chown tidepool:tidepool /data; \
+    chmod 0700 /data
+
+COPY --from=tofu /out/tofu /usr/local/bin/tofu
+COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint
+ARG TARGETPLATFORM
+COPY --chmod=0755 ${TARGETPLATFORM}/tidepool /usr/local/bin/tidepool
+
+# mosh-server refuses to start without a UTF-8 locale.
+ENV LANG=C.UTF-8
+
+# /data holds the database, the keys and the recordings (§9): it is the
+# server user's alone. A new named volume takes that owner and mode from the
+# image, and the entrypoint gives a bind mount to the tidepool user.
+VOLUME ["/data"]
+WORKDIR /data
+
+# The gateway (ssh_listen), the UI and API (http_listen) and the mosh UDP
+# range (mosh_udp_ports), at their defaults. The container runs with host
+# networking (§15.1), so these document the ports rather than publish them.
+EXPOSE 22/tcp 8080/tcp 60000-61000/udp
+
+# The container starts as root so the entrypoint can fix /data's owner, and
+# the entrypoint runs tidepool as the tidepool user (scripts/
+# docker-entrypoint.sh). `docker exec` runs as root: pass `--user tidepool`
+# to run CLI commands. The server command arrives with M1.4.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint", "/usr/local/bin/tidepool"]
+CMD ["server"]

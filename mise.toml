@@ -12,6 +12,10 @@ golangci-lint = "2.16.0"
 # Lint and test the shell scripts under scripts/.
 shellcheck = "0.12.0"
 bats = "1.14.0"
+# Release tooling. mise checks each download against its upstream checksums
+# and signature or GitHub attestation.
+goreleaser = "2.20.6"
+cosign = "3.1.6"
 
 [tasks.build]
 description = "Build the tidepool binary into bin/"
@@ -40,7 +44,7 @@ run = "golangci-lint run ./..."
 
 [tasks."lint:shell"]
 description = "Run shellcheck on the shell scripts and bats tests"
-run = "shellcheck scripts/*.sh test/bats/*.bats"
+run = "shellcheck scripts/*.sh test/bats/*.bats test/image/*.sh"
 
 [tasks.lint]
 description = "Run every linter"
@@ -61,3 +65,19 @@ run = "echo 'The browser test suite comes with #26.'"
 [tasks.docs]
 description = "Build the documentation site"
 run = "echo 'The documentation site comes with #84.'"
+
+[tasks.vulncheck]
+description = "Check the Go version and modules against the Go vulnerability database"
+run = "go tool govulncheck ./..."
+
+[tasks."release:check"]
+description = "Validate .goreleaser.yaml"
+run = "goreleaser check"
+
+[tasks."release:snapshot"]
+description = "Build every binary and the image into dist/ and the local Docker, without publishing or signing"
+run = "goreleaser release --snapshot --clean --skip=sign"
+
+[tasks."test:image"]
+description = "Check the images the last release:snapshot loaded into Docker"
+run = "./test/image/check.sh"

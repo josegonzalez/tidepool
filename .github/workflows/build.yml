@@ -1,0 +1,97 @@
+name: build
+
+# Checks that the release configuration still builds: a GoReleaser snapshot
+# build of the linux binaries and of the image for both platforms, which are
+# loaded into the runner's Docker, checked and never pushed. Runs on any
+# change except documentation, tests and other workflows, so files added to
+# the binary or the image later are covered; releases are built by
+# release.yml.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!LICENSE"
+      - "!**/*_test.go"
+      - "!test/bats/**"
+      - "!test/integration/**"
+      - "!test/ui/**"
+      - "!scripts/coverage.sh"
+      - "!.golangci.yml"
+      - "!.gitignore"
+      - "!.github/**"
+      - .github/workflows/build.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  # Only install the downloads and checksums recorded in mise.lock.
+  MISE_LOCKED: "1"
+  # The image only needs the linux binaries; release.yml builds macOS too.
+  SNAPSHOT_LINUX_ONLY: "1"
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      # The full history and tags give the snapshot its version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # mise itself is pinned, and the action checks the downloaded binary
+      # against sha256 (the linux-x64 binary from the release's
+      # mise-v<version>-linux-x64 archive). Bump both together, and with
+      # ci.yml.
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.12.2
+          sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
+          install_args: go goreleaser
+      - name: Restore Go modules and build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-build-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-build-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-build-
+      # The image's arm64 half runs its package installs under emulation.
+      # The binfmt image that installs QEMU is pinned by digest, as in
+      # release.yml (see docs/development.md to bump it).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          cache-image: false
+          platforms: arm64
+
+      - name: Validate .goreleaser.yaml
+        run: mise run release:check
+      - name: Snapshot build of the binaries and the image
+        run: mise run release:snapshot
+      - name: Check the images
+        run: mise run test:image
+
+      - name: Drop module zips before the Go cache is saved
+        if: always()
+        run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
+      - name: Save Go modules and build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-build-${{ hashFiles('go.sum') }}-${{ github.sha }}

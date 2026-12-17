@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Checks the images a snapshot build loaded into Docker (`mise run
+# release:snapshot`, then `mise run test:image`): the binary and the tools
+# the server runs, the drop from root to the tidepool user, the
+# NET_BIND_SERVICE capability for port 22, running with every capability
+# dropped, and the owner of a bind-mounted /data.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+version=$(jq -r .version dist/metadata.json)
+# Make ports below 1024 privileged inside the container again, as they are
+# on the host network the server runs on, so binding 22 needs the capability.
+privileged=(--sysctl net.ipv4.ip_unprivileged_port_start=1024)
+# Binds 127.0.0.1:PORT and prints the process's uid, capabilities and
+# whether it runs in secure mode (AT_SECURE, auxv entry 23), in which Go
+# ignores GOTRACEBACK. It's Perl, which the image has, not shell.
+# shellcheck disable=SC2016
+bind='use IO::Socket::INET;
+IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0], Listen => 1) or die "bind $ARGV[0]: $!\n";
+open my $s, "<", "/proc/self/status"; my %s = map { /^(\w+):\s+(.*)/ } <$s>;
+open my $a, "<:raw", "/proc/self/auxv"; local $/; my %a = unpack "(Q Q)*", <$a>;
+print "bound $ARGV[0] uid=$s{Uid} CapEff=$s{CapEff} CapAmb=$s{CapAmb} AT_SECURE=$a{23}\n";
+exit($a{23} ? 1 : 0);'
+
+for arch in amd64 arm64; do
+  image="ghcr.io/josegonzalez/tidepool:${version}-${arch}"
+  run=(docker run --rm --platform "linux/${arch}")
+  entry=(--entrypoint /usr/local/bin/docker-entrypoint "$image")
+  echo "== $image"
+
+  "${run[@]}" "$image" version
+  "${run[@]}" "${entry[@]}" tofu version
+  "${run[@]}" "${entry[@]}" mosh-server --version | head -n 1
+
+  # A default run drops to tidepool and can bind port 22, outside secure
+  # mode.
+  "${run[@]}" "${privileged[@]}" "${entry[@]}" perl -e "$bind" 22
+  # Without NET_BIND_SERVICE it can't.
+  if "${run[@]}" "${privileged[@]}" --cap-drop NET_BIND_SERVICE "${entry[@]}" perl -e "$bind" 22; then
+    echo "bound port 22 without NET_BIND_SERVICE" >&2
+    exit 1
+  fi
+
+  # With every capability dropped it runs as --user tidepool, on a high port.
+  "${run[@]}" "${privileged[@]}" --cap-drop ALL --user tidepool "$image" version
+  "${run[@]}" "${privileged[@]}" --cap-drop ALL --user tidepool "${entry[@]}" perl -e "$bind" 2222
+  # Without --user it says what to do.
+  if out=$("${run[@]}" --cap-drop ALL "$image" version 2>&1); then
+    echo "ran as root without SETUID and SETGID" >&2
+    exit 1
+  fi
+  echo "$out"
+  [[ "$out" == *"--user 65532:65532"* ]]
+
+  # A root-owned bind mount is given to tidepool.
+  mkdir -p "${RUNNER_TEMP:-$PWD/tmp}"
+  dir=$(mktemp -d "${RUNNER_TEMP:-$PWD/tmp}/data.XXXXXX")
+  "${run[@]}" -v "$dir:/data" --entrypoint /bin/sh "$image" -c 'chown 0:0 /data && chmod 0755 /data'
+  owners=$("${run[@]}" -v "$dir:/data" "${entry[@]}" sh -c 'touch /data/new && stat -c "%u:%g" /data /data/new')
+  echo "$owners"
+  "${run[@]}" -v "$dir:/data" --entrypoint /bin/rm "$image" -rf /data/new
+  rmdir "$dir"
+  [ "$owners" = $'65532:65532\n65532:65532' ]
+done
+
+docker image ls ghcr.io/josegonzalez/tidepool
