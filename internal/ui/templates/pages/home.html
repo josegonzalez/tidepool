@@ -1,7 +1,11 @@
 {{/* The activity page (PRD §14.2, activity layout B in
      docs/internals/ui-layout.md): the user's servers first, then the
-     activity feed. Until the feed (M3.4) and servers (M5.4) exist, both
-     show their empty states. */}}
+     activity feed (partials/activity.html). Until servers (M5.4) exist,
+     the cards show their empty state. */}}
+{{define "head" -}}
+<script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 <section class="servers" aria-labelledby="servers-heading">
   <div class="section-head">
@@ -18,24 +22,5 @@
     <a class="new-server-tile" href="/vms/new">+ New server from a template</a>
   </div>
 </section>
-<section class="card activity" aria-labelledby="activity-heading">
-  <div class="activity-head">
-    <h2 id="activity-heading">Activity</h2>
-    <span class="grow"></span>
-    <select aria-label="Whose activity" disabled>
-      <option>Mine</option>
-      <option>All</option>
-    </select>
-    <select aria-label="Kind" disabled>
-      <option>All events</option>
-      <option>Sessions</option>
-      <option>Lifecycle</option>
-      <option>Jobs</option>
-    </select>
-  </div>
-  <div class="empty-state" data-empty="activity">
-    <p class="empty-title">No activity yet</p>
-    <p class="muted">Server lifecycle events, sessions and jobs appear here as they happen.</p>
-  </div>
-</section>
+{{with .Page}}{{template "activity" .}}{{end}}
 {{- end}}

@@ -45,6 +45,12 @@ func (r Response) JSON(tb testing.TB, v any) {
 	}
 }
 
+// The event streams (§13.11) are text/event-stream, which kin-openapi has
+// no decoder for; their schema is a string, so they decode as plain text.
+func init() {
+	openapi3filter.RegisterBodyDecoder("text/event-stream", openapi3filter.PlainBodyDecoder)
+}
+
 // load parses the embedded spec once for every test: parsing it is a large
 // share of a small test's time under the race detector.
 var load = sync.OnceValues(func() (*Validator, error) { return newValidator(api.Spec) })

@@ -695,6 +695,8 @@ The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale 
 
 The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11).
 
+**Activity feed.** The feed has its own table, `activity_events`, rather than reading the audit log: each entry is one line (kind, action, owner, actor, target and a short summary), recorded with the change it describes. Its kinds are `session`, `lifecycle` and `job`. "Mine" shows entries on the user's own servers and jobs, and entries the user caused. "All" shows every entry the user can see: everything for admins, and for developers their own servers and jobs plus the entries they caused, joined by shared servers once sharing (§7.17.1) and groups exist. A signed-in user starts on "Mine". The feed shows 50 entries at a time, newest first, with "Load more" for the next 50, and new entries arrive live at the top. Entries are kept for `retention.activity` (90 days by default) and deleted at startup and hourly in batches. A request nobody is signed in for sees no entries; until sign-in exists (M1.6), the server runs the feed in a pre-sign-in mode that shows every entry.
+
 ### 7.25 Configuration
 
 Configuration is a YAML file (`/data/tidepool.yml`) plus environment variables (`TIDEPOOL_*`), with environment variables winning, in the Logpond style. The full reference is in §7.25.1.
@@ -812,6 +814,7 @@ host_defaults:                 # the defaults every host profile inherits (§7.3
 retention:
   recordings: { archive_after: 7d, local: 30d, archive: 1y, disk_reserve: 5GB }
   audit: 1y
+  activity: 90d                # the activity feed (§7.24)
   offboarded_volumes: 30d
 ```
 
@@ -1281,6 +1284,7 @@ CREATE TABLE access_grants (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id 
 CREATE TABLE breakglass_reviews (grant_id TEXT PRIMARY KEY, reviewer_id TEXT, outcome TEXT, notes TEXT, completed_at TIMESTAMP);
 
 CREATE TABLE web_sessions (...);    -- as Logpond
+CREATE TABLE activity_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TIMESTAMP NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, actor_id TEXT, actor_name TEXT NOT NULL, owner_id TEXT, target_type TEXT, target_id TEXT, target_name TEXT, summary TEXT NOT NULL);  -- the activity feed (§7.24); kind: lifecycle | session | job
 CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TIMESTAMP NOT NULL, actor_kind TEXT NOT NULL, actor_id TEXT, actor_name TEXT NOT NULL, token_id TEXT, client_ip TEXT, request_id TEXT, request TEXT, action TEXT NOT NULL, outcome TEXT NOT NULL, target_type TEXT, target_id TEXT, target_name TEXT, details TEXT, status INTEGER, error_code TEXT, repeat_count INTEGER NOT NULL DEFAULT 1, last_at TIMESTAMP);  -- actor_kind: user | token | system | agent | anonymous; outcome: success | failure
 CREATE TABLE webhooks (id TEXT PRIMARY KEY, url TEXT NOT NULL, kind TEXT NOT NULL, events TEXT NOT NULL, secret_ref TEXT);
 ```
@@ -1410,6 +1414,8 @@ The audit log (§7.27): `GET /api/admin/audit` (`q`, `from`, `to`, `cursor`, `li
 
 - `GET /api/events` (SSE): the activity feed for the caller.
 - `GET /api/vms/{id}/stream` (SSE): a server's state, timers and progress log.
+
+Each event has an opaque `id`. A client that reconnects sends the last one in `Last-Event-ID` (browsers do this themselves), or in an `after` query parameter, and gets the events it missed first, from the last 1,024 the server keeps. When those can't be replayed (the server restarted, or the client was away too long) the stream starts with a `reset` event, and the client reloads what it shows. Streams ask for a 3-second `retry`, write a comment every 25 seconds while idle, and end after an hour, so the client reconnects and is checked again. They drop a client that falls 64 events behind or whose writes don't finish within three heartbeats (it reconnects and resumes), and end when the server shuts down. A user (or, without sign-in, a client address) may have 16 streams open and the server 512; more are refused with `429` or `503`. A HEAD request gets the headers alone. On `/api/events`, each `activity` event's data is the entry as JSON (the `ActivityEntry` schema), and `who` (`mine` or `all`) and `kind` filter it as on the home page.
 
 ### 13.12 Agent, OIDC and state backend endpoints
 

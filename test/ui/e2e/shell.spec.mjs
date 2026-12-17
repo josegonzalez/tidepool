@@ -20,7 +20,7 @@ async function waitForAlpine(page) {
   await page.waitForFunction(() => window.Alpine !== undefined && document.body._x_dataStack !== undefined);
 }
 
-test("the home page loads with the top bar and empty states", async ({ page }) => {
+test("the home page loads with the top bar, the server empty state and the feed", async ({ page }) => {
   await page.goto("/");
   await waitForAlpine(page);
   await expect(page).toHaveTitle("Activity · Tidepool");
@@ -35,7 +35,8 @@ test("the home page loads with the top bar and empty states", async ({ page }) =
   await expect(page.getByRole("heading", { level: 1, name: "My servers" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "Activity" })).toBeVisible();
   await expect(page.locator("[data-empty=servers]")).toContainText("You have no servers");
-  await expect(page.locator("[data-empty=activity]")).toContainText("No activity yet");
+  // The feed holds the entries other specs published (activity.spec.mjs).
+  await expect(page.locator("#activity-list")).toBeAttached();
   await expect(page.getByRole("link", { name: "+ New server from a template" })).toBeVisible();
 
   // The account menu opens, and Escape closes it.

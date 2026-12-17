@@ -7,6 +7,27 @@ import (
 	"time"
 )
 
+// Defines values for ActivityKind.
+const (
+	ActivityKindJob       ActivityKind = "job"
+	ActivityKindLifecycle ActivityKind = "lifecycle"
+	ActivityKindSession   ActivityKind = "session"
+)
+
+// Valid indicates whether the value is a known member of the ActivityKind enum.
+func (e ActivityKind) Valid() bool {
+	switch e {
+	case ActivityKindJob:
+		return true
+	case ActivityKindLifecycle:
+		return true
+	case ActivityKindSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditActorKind.
 const (
 	AuditActorKindAgent     AuditActorKind = "agent"
@@ -83,6 +104,87 @@ func (e CheckStatus) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// Defines values for ActivityWhoParam.
+const (
+	ActivityWhoParamAll  ActivityWhoParam = "all"
+	ActivityWhoParamMine ActivityWhoParam = "mine"
+)
+
+// Valid indicates whether the value is a known member of the ActivityWhoParam enum.
+func (e ActivityWhoParam) Valid() bool {
+	switch e {
+	case ActivityWhoParamAll:
+		return true
+	case ActivityWhoParamMine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamEventsParamsWho.
+const (
+	StreamEventsParamsWhoAll  StreamEventsParamsWho = "all"
+	StreamEventsParamsWhoMine StreamEventsParamsWho = "mine"
+)
+
+// Valid indicates whether the value is a known member of the StreamEventsParamsWho enum.
+func (e StreamEventsParamsWho) Valid() bool {
+	switch e {
+	case StreamEventsParamsWhoAll:
+		return true
+	case StreamEventsParamsWhoMine:
+		return true
+	default:
+		return false
+	}
+}
+
+// ActivityActor Who did it; `system` with no id for automatic work.
+type ActivityActor struct {
+	Id   *string `json:"id,omitempty"`
+	Name string  `json:"name"`
+}
+
+// ActivityEntry One line of the activity feed.
+type ActivityEntry struct {
+	// Action What happened, as `<object>.<verb>`, such as `vm.running`.
+	//
+	// Example: vm.running
+	Action string `json:"action"`
+
+	// Actor Who did it; `system` with no id for automatic work.
+	Actor ActivityActor `json:"actor"`
+	At    time.Time     `json:"at"`
+
+	// Id The entry's id; newer entries have larger ids.
+	Id   int64        `json:"id"`
+	Kind ActivityKind `json:"kind"`
+
+	// OwnerId The user whose server or job it is, when there is one.
+	OwnerId *string `json:"owner_id,omitempty"`
+
+	// Summary The line the feed shows after the target's name.
+	//
+	// Example: running  go-dev v7
+	Summary string `json:"summary"`
+
+	// Target What an entry happened to, such as a server.
+	Target *ActivityTarget `json:"target,omitempty"`
+}
+
+// ActivityKind defines model for ActivityKind.
+type ActivityKind string
+
+// ActivityTarget What an entry happened to, such as a server.
+type ActivityTarget struct {
+	Id   *string `json:"id,omitempty"`
+	Name *string `json:"name,omitempty"`
+
+	// Type Example: vm
+	Type *string `json:"type,omitempty"`
 }
 
 // AuditActor defines model for AuditActor.
@@ -251,6 +353,12 @@ type Page struct {
 	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
+// ActivityKindParam defines model for ActivityKindParam.
+type ActivityKindParam = ActivityKind
+
+// ActivityWhoParam defines model for ActivityWhoParam.
+type ActivityWhoParam string
+
 // AuditFromParam defines model for AuditFromParam.
 type AuditFromParam = time.Time
 
@@ -284,8 +392,14 @@ type InternalError = Error
 // NotFound The body of every error response.
 type NotFound = Error
 
+// TooManyRequests The body of every error response.
+type TooManyRequests = Error
+
 // Unauthorized The body of every error response.
 type Unauthorized = Error
+
+// Unavailable The body of every error response.
+type Unavailable = Error
 
 // UnsupportedMediaType The body of every error response.
 type UnsupportedMediaType = Error
@@ -333,6 +447,25 @@ type ExportAuditEventsParams struct {
 	// To Only entries before this time (RFC 3339).
 	To *AuditToParam `form:"to,omitempty" json:"to,omitempty"`
 }
+
+// StreamEventsParams defines parameters for StreamEvents.
+type StreamEventsParams struct {
+	// Who Whose activity: `mine` (the caller's servers and jobs, and what the
+	// caller did) or `all` (everything the caller may see).
+	Who *StreamEventsParamsWho `form:"who,omitempty" json:"who,omitempty"`
+
+	// Kind Only entries of this kind. Omit it for every kind.
+	Kind *ActivityKindParam `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// After The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
+	After *string `form:"after,omitempty" json:"after,omitempty"`
+
+	// LastEventID The `id` of the last event received, to resume after.
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
+}
+
+// StreamEventsParamsWho defines parameters for StreamEvents.
+type StreamEventsParamsWho string
 
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest

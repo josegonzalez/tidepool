@@ -341,10 +341,12 @@ type HostDefaults struct {
 	GrantExpiry       string   `yaml:"grant_expiry"`
 }
 
-// Retention holds how long things are kept (§7.16, §7.26.2, §7.27).
+// Retention holds how long things are kept (§7.16, §7.24, §7.26.2,
+// §7.27).
 type Retention struct {
 	Recordings        RecordingRetention `yaml:"recordings"`
 	Audit             Duration           `yaml:"audit"`
+	Activity          Duration           `yaml:"activity"`
 	OffboardedVolumes Duration           `yaml:"offboarded_volumes"`
 }
 
@@ -438,6 +440,7 @@ func Default() *Config {
 				DiskReserve:  5 << 30,
 			},
 			Audit:             Duration(Year),
+			Activity:          Duration(90 * Day),
 			OffboardedVolumes: Duration(30 * Day),
 		},
 	}

@@ -374,5 +374,6 @@ func (r Retention) validate(ch *checker) {
 		ch.add("retention.recordings.disk_reserve", "must be a size above 0")
 	}
 	ch.positive("retention.audit", r.Audit)
+	ch.positive("retention.activity", r.Activity)
 	ch.positive("retention.offboarded_volumes", r.OffboardedVolumes)
 }

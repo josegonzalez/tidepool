@@ -18,10 +18,13 @@ import (
 	"github.com/posener/complete"
 	flag "github.com/spf13/pflag"
 
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/activity/activityapi"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/audit/auditapi"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/metrics"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -44,6 +47,20 @@ const JobsShutdownTimeout = ShutdownTimeout / 2
 
 // databaseFile is the database's name in storage.data_dir (PRD §9).
 const databaseFile = "tidepool.db"
+
+// uiTest, when set, holds what only the browser tests use: routes that
+// publish activity entries, and a viewer a test picks with a cookie. It
+// is set only in binaries built with the uitest tag (uitest.go), never in
+// a release.
+var uiTest *uiTestHooks
+
+// uiTestHooks are the browser tests' hooks into the server.
+type uiTestHooks struct {
+	// routes adds the test routes.
+	routes func(feed *activity.Feed, clk clock.Clock) func(chi.Router)
+	// viewer wraps the feed's viewer.
+	viewer func(next activity.ViewerFunc) activity.ViewerFunc
+}
 
 // ServerCommand runs the control server.
 type ServerCommand struct {
@@ -146,9 +163,23 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		}
 	}()
 
+	// The events hub carries the activity feed to the event streams
+	// (§13.11); closing it at shutdown ends every stream.
+	hub := events.New(events.Options{Clock: c.clock})
+	feed := activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
+		Retention: func() time.Duration { return mgr.Current().Retention.Activity.Std() }})
+
 	// The web UI's templates and static files are embedded; they are
-	// checked here, before the server listens.
-	webUI, err := ui.New(ui.Options{Logger: logger})
+	// checked here, before the server listens. Until sign-in exists, the
+	// feed has no viewer and shows every entry.
+	// Until sign-in (#23) supplies real viewers, the feed's routes use
+	// the explicit pre-sign-in mode, which shows every entry.
+	viewer := activity.ViewerFunc(activity.PreSignIn)
+	if uiTest != nil {
+		viewer = uiTest.viewer(viewer)
+	}
+	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
+	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP})
 	if err != nil {
 		return err
 	}
@@ -181,9 +212,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Mount: func(r chi.Router) {
 			webUI.Mount(r)
 			auditapi.Mount(auditapi.Options{Recorder: rec, Clock: c.clock})(r)
+			if uiTest != nil {
+				uiTest.routes(feed, c.clock)(r)
+			}
 		},
-		// The audit export and purge can outlast the request timeout.
-		MountStreams: auditapi.MountStreams(auditapi.Options{Recorder: rec, Clock: c.clock}),
+		// The audit export and purge can outlast the request timeout, and
+		// the event streams last until the client leaves.
+		MountStreams: func(r chi.Router) {
+			auditapi.MountStreams(auditapi.Options{Recorder: rec, Clock: c.clock})(r)
+			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
+			webUI.MountStreams(r)
+		},
 	})
 
 	// runCtx ends with ctx, or when Serve fails, and stops the reload loop
@@ -203,6 +242,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { queueDone <- queue.Run(runCtx) }()
 	auditDone := make(chan struct{})
 	go func() { rec.Run(runCtx); close(auditDone) }()
+	feedDone := make(chan struct{})
+	go func() { feed.Run(runCtx); close(feedDone) }()
+	// Streams end when the hub closes, so the HTTP server's shutdown
+	// doesn't wait for SSE clients to leave.
+	go func() { <-runCtx.Done(); hub.Close() }()
 	logger.Info("job queue started")
 
 	err = srv.Serve(runCtx, ls, ShutdownTimeout)
@@ -212,6 +256,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	logger.Info("job queue stopped")
 	<-auditDone
+	<-feedDone
 	return err
 }
 

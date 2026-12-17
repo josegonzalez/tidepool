@@ -1,0 +1,98 @@
+//go:build uitest
+
+package commands
+
+import (
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/clock"
+)
+
+// The browser tests (test/ui) build the binary with the uitest tag, which
+// adds these hooks; release builds never have them.
+func init() { uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer} }
+
+// uiTestViewerCookie names the user a browser test reads the feed as.
+const uiTestViewerCookie = "tidepool_test_viewer"
+
+// uiTestViewer reads the feed as the signed-in user the
+// tidepool_test_viewer cookie names, and as next does otherwise, so a test
+// can see one user's "Mine" among other tests' entries.
+func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
+	return func(r *http.Request) (activity.Viewer, error) {
+		if c, err := r.Cookie(uiTestViewerCookie); err == nil && c.Value != "" {
+			return activity.Viewer{ID: c.Value}, nil
+		}
+		return next(r)
+	}
+}
+
+// uiTestRoutes adds the routes the browser tests drive the server with:
+//
+//   - POST /test/activity records and publishes one activity entry from
+//     the form values target, summary, kind (lifecycle when empty) and
+//     owner.
+//   - POST /test/activity/seed records the entries of the PRD's activity
+//     sketch, owned by u-jose, once per process, for screenshots.
+func uiTestRoutes(feed *activity.Feed, clk clock.Clock) func(chi.Router) {
+	var seed sync.Once
+	return func(r chi.Router) {
+		r.Post("/test/activity", func(w http.ResponseWriter, r *http.Request) {
+			kind := r.FormValue("kind")
+			if kind == "" {
+				kind = activity.KindLifecycle
+			}
+			_, err := feed.Record(r.Context(), activity.Entry{
+				Kind: kind, Action: "test.publish", TargetType: "vm", OwnerID: r.FormValue("owner"),
+				TargetName: r.FormValue("target"), Summary: r.FormValue("summary"),
+			})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/activity/seed", func(w http.ResponseWriter, r *http.Request) {
+			var err error
+			seed.Do(func() { err = seedActivity(r, feed, clk) })
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+}
+
+// seedActivity records the entries of the PRD's activity sketch (§14.2),
+// oldest first, ending a minute ago.
+func seedActivity(r *http.Request, feed *activity.Feed, clk clock.Clock) error {
+	now := clk.Now().UTC().Truncate(time.Minute)
+	entries := []struct {
+		ago                time.Duration
+		kind, target, sum  string
+		actorID, actorName string
+	}{
+		{100 * time.Minute, activity.KindJob, "job 4f1c", "make test  passed in 6m", "", ""},
+		{45 * time.Minute, activity.KindLifecycle, "quick-lynx", "warning: stopping in 1m", "", ""},
+		{27 * time.Minute, activity.KindLifecycle, "calm-heron", "paused until 18:00", "u-ana", "ana"},
+		{11 * time.Minute, activity.KindSession, "calm-heron", "ssh session ended  1h2m", "", ""},
+		{3 * time.Minute, activity.KindLifecycle, "brave-otter", "claimed from pool", "", ""},
+		{2 * time.Minute, activity.KindLifecycle, "brave-otter", "setup: dotfiles done", "", ""},
+		{1 * time.Minute, activity.KindLifecycle, "brave-otter", "running  go-dev v7", "", ""},
+	}
+	for _, e := range entries {
+		if _, err := feed.Record(r.Context(), activity.Entry{
+			At: now.Add(-e.ago), Kind: e.kind, Action: "test.seed", TargetType: "vm", TargetName: e.target,
+			Summary: e.sum, ActorID: e.actorID, ActorName: e.actorName, OwnerID: "u-jose",
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

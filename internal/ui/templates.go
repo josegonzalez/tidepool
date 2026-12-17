@@ -68,9 +68,12 @@ var signedOut = account{
 }
 
 // pages holds one parsed template per file in templates/pages/, each
-// with layout.html, by the file's name without .html.
+// with layout.html and the partials, by the file's name without .html.
 type pages struct {
 	byName map[string]*template.Template
+	// partials holds layout.html and every file in templates/partials/:
+	// the fragments htmx requests and streams get.
+	partials *template.Template
 }
 
 // loadPages parses the layout and every page, and renders each page once
@@ -81,6 +84,15 @@ func loadPages(fsys fs.FS, asset func(string) (string, error)) (*pages, error) {
 	if err != nil {
 		return nil, err
 	}
+	partials, err := fs.Glob(fsys, "partials/*.html")
+	if err != nil {
+		return nil, err
+	}
+	if len(partials) > 0 {
+		if base, err = base.ParseFS(fsys, partials...); err != nil {
+			return nil, err
+		}
+	}
 	files, err := fs.Glob(fsys, "pages/*.html")
 	if err != nil {
 		return nil, err
@@ -88,9 +100,9 @@ func loadPages(fsys fs.FS, asset func(string) (string, error)) (*pages, error) {
 	if len(files) == 0 {
 		return nil, errors.New("no templates in pages/")
 	}
-	p := &pages{byName: map[string]*template.Template{}}
+	p := &pages{byName: map[string]*template.Template{}, partials: base}
 	for _, file := range files {
-		t, err := base.Clone()
+		t, err := p.partials.Clone()
 		if err != nil {
 			return nil, err
 		}
@@ -115,6 +127,17 @@ func (p *pages) render(w io.Writer, name string, data pageData) error {
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", data); err != nil {
+		return fmt.Errorf("rendering %s: %w", name, err)
+	}
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+// renderPartial writes the named partial template to w. It renders into
+// a buffer first, so a failed render writes nothing.
+func (p *pages) renderPartial(w io.Writer, name string, data any) error {
+	var buf bytes.Buffer
+	if err := p.partials.ExecuteTemplate(&buf, name, data); err != nil {
 		return fmt.Errorf("rendering %s: %w", name, err)
 	}
 	_, err := buf.WriteTo(w)

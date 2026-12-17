@@ -75,7 +75,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `go build -o "${bin}" ./cmd/tidepool && exec "${bin}" server`,
+    // The uitest tag adds the routes specs publish activity with
+    // (commands/uitest.go); release builds never have them.
+    command: `go build -tags uitest -o "${bin}" ./cmd/tidepool && exec "${bin}" server`,
     cwd: root,
     url: `http://127.0.0.1:${port}/healthz`,
     env: {
