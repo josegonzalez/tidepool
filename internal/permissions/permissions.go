@@ -5,7 +5,8 @@
 // developer's permissions are the union of every set that reaches them.
 //
 // Each feature checks its own part when it lands: the templates a user
-// may use (§7.1.5), the server actions (§7.17.1), recordings (§7.30),
+// may use (§7.1.5, by template id in a set stored in the database and by
+// name in one the configuration file declares), the server actions (§7.17.1), recordings (§7.30),
 // host logins, approvals and enrollment (§7.35), break-glass, forwarding
 // (§7.11.4) and host shells (§7.20.3). Nothing here grants an admin
 // capability: admins can do everything, and developers can never manage
@@ -109,7 +110,10 @@ type EnrollHosts struct {
 
 // Permissions is a permission set's document, or the union of several.
 type Permissions struct {
-	// Templates are the template names the user may use, or Any.
+	// Templates are the templates the user may use, or Any: template ids
+	// in a set stored in the database, so renaming a template doesn't
+	// change who may use it, and template names in a set the
+	// configuration file declares, which internal/auth resolves to ids.
 	Templates []string `json:"templates,omitempty" yaml:"templates"`
 	// Grantable are the permission sets an owner may grant when sharing
 	// a server (§7.17.1), by name, or Any.
@@ -127,12 +131,19 @@ type Permissions struct {
 }
 
 var (
-	nameRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	// templateRE is a template name or id; the ids of templates the
+	// configuration file declares start with "config:".
+	templateRE = regexp.MustCompile(`^(config:)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	setNameRE  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?$`)
 	labelKeyRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9._/-]{0,62})$`)
 	labelValRE = regexp.MustCompile(`^[A-Za-z0-9._-]{0,63}$`)
 	loginRE    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 )
+
+// ValidTemplateName reports whether s can name a template: 1-64
+// letters, digits and . _ -, starting with a letter or digit.
+func ValidTemplateName(s string) bool { return nameRE.MatchString(s) }
 
 // ValidSetName reports whether s can name a permission set or a group:
 // 1-64 letters, digits, spaces and . _ -, starting with a letter or
@@ -188,7 +199,7 @@ func recordingLevel(field, v string) error {
 
 // Validate checks the document.
 func (p Permissions) Validate() error {
-	if err := names("templates", p.Templates, nameRE); err != nil {
+	if err := names("templates", p.Templates, templateRE); err != nil {
 		return err
 	}
 	if err := names("grantable", p.Grantable, setNameRE); err != nil {
@@ -347,8 +358,10 @@ func allows(list []string, name string) bool {
 	return slices.Contains(list, Any) || slices.Contains(list, name)
 }
 
-// CanUseTemplate reports whether the template may be used.
-func (p Permissions) CanUseTemplate(name string) bool { return allows(p.Templates, name) }
+// CanUseTemplate reports whether the template with the id may be used.
+// The document must hold template ids, as a stored set and a union of
+// resolved sets do.
+func (p Permissions) CanUseTemplate(id string) bool { return allows(p.Templates, id) }
 
 // CanGrant reports whether the permission set called name may be granted
 // when sharing a server. Names compare without regard to case.

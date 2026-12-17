@@ -162,11 +162,24 @@ func permSetJSON(ps auth.PermissionSet) gen.PermissionSet {
 	if ps.HiddenByConfig {
 		out.HiddenByConfig = &ps.HiddenByConfig
 	}
+	out.Templates = templateRefsJSON(ps.Templates)
 	return out
 }
 
+// templateRefsJSON is a set's templates, or nil for none.
+func templateRefsJSON(refs []auth.TemplateRef) *[]gen.TemplateRef {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]gen.TemplateRef, len(refs))
+	for i, r := range refs {
+		out[i] = gen.TemplateRef{Id: optional(r.ID), Name: optional(r.Name)}
+	}
+	return &out
+}
+
 func accessJSON(acc auth.Access) gen.Access {
-	out := gen.Access{Permissions: permissionsJSON(acc.Permissions)}
+	out := gen.Access{Permissions: permissionsJSON(acc.Permissions), Templates: templateRefsJSON(acc.Templates)}
 	out.Groups = make([]struct {
 		Id     string           `json:"id"`
 		Name   string           `json:"name"`

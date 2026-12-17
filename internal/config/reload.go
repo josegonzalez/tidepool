@@ -20,6 +20,11 @@ type ReloadResult struct {
 	// NeedsRestart lists the keys that changed but keep their running
 	// value until Tidepool restarts.
 	NeedsRestart []string
+	// Warnings are problems in the new configuration that didn't stop
+	// it, such as a declared permission set naming a template that
+	// doesn't exist. The configuration package itself reports none;
+	// whoever acts on a reload adds them.
+	Warnings []string
 }
 
 // Manager holds the configuration in effect and reloads it from the same

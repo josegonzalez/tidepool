@@ -32,6 +32,12 @@ var start = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
 const password = "correct horse battery"
 
+// testTemplates are the templates permission sets may name: go in the
+// database and rust declared in the configuration file.
+func testTemplates(context.Context) ([]auth.TemplateRef, error) {
+	return []auth.TemplateRef{{ID: "config:rust", Name: "rust"}, {ID: "TPLGO", Name: "go"}}, nil
+}
+
 type harness struct {
 	t     *testing.T
 	cfg   *config.Config
@@ -50,7 +56,7 @@ func newHarness(t *testing.T) *harness {
 	logger := slog.New(slog.DiscardHandler)
 	rec := audit.New(audit.Options{Store: h.st, Clock: h.clock, Logger: logger})
 	svc, err := auth.New(context.Background(), auth.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: h.clock,
-		Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
+		Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}, Templates: testTemplates})
 	if err != nil {
 		t.Fatal(err)
 	}

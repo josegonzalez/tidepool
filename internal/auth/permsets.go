@@ -58,8 +58,11 @@ type PermissionSet struct {
 	// set takes: the configuration set's permissions apply to its
 	// assignments, and it can only be deleted.
 	HiddenByConfig bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// Templates describes the templates the document names, each with
+	// its id and current name. Only the exported reads fill it in.
+	Templates []TemplateRef
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // ReadOnly reports whether the API may not change the set.
@@ -119,6 +122,21 @@ func (s *Service) withConfig(ps PermissionSet) PermissionSet {
 // ListPermissionSets returns the configuration file's sets and then the
 // database's, each ordered by name.
 func (s *Service) ListPermissionSets(ctx context.Context) ([]PermissionSet, error) {
+	idx, err := s.templateIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.listPermissionSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Templates = refs(idx, out[i])
+	}
+	return out, nil
+}
+
+func (s *Service) listPermissionSets(ctx context.Context) ([]PermissionSet, error) {
 	var out []PermissionSet
 	for _, c := range s.cfg().PermissionSets {
 		out = append(out, fromConfig(c))
@@ -158,7 +176,21 @@ func (s *Service) getPermSet(ctx context.Context, q querier, id string) (Permiss
 
 // GetPermissionSet returns the set with the id.
 func (s *Service) GetPermissionSet(ctx context.Context, id string) (PermissionSet, error) {
-	return s.getPermSet(ctx, s.st.ReadDB(), id)
+	ps, err := s.getPermSet(ctx, s.st.ReadDB(), id)
+	if err != nil {
+		return PermissionSet{}, err
+	}
+	return s.withRefs(ctx, ps)
+}
+
+// withRefs fills in the set's Templates.
+func (s *Service) withRefs(ctx context.Context, ps PermissionSet) (PermissionSet, error) {
+	idx, err := s.templateIndex(ctx)
+	if err != nil {
+		return PermissionSet{}, err
+	}
+	ps.Templates = refs(idx, ps)
+	return ps, nil
 }
 
 // PermissionSetInput is a new set, or a change to one where nil fields
@@ -206,6 +238,9 @@ func (s *Service) CreatePermissionSet(ctx context.Context, in PermissionSetInput
 	if err := s.nameFree(*in.Name); err != nil {
 		return PermissionSet{}, err
 	}
+	if err := s.resolveForWrite(ctx, in.Permissions); err != nil {
+		return PermissionSet{}, err
+	}
 	now := s.clock.Now().UTC()
 	ps := PermissionSet{ID: newID(), Name: *in.Name, Source: SourceDatabase, CreatedAt: now, UpdatedAt: now}
 	if in.Description != nil {
@@ -225,7 +260,19 @@ func (s *Service) CreatePermissionSet(ctx context.Context, in PermissionSetInput
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "permission_set.create", Target: permSetTarget(ps), After: permSetView(ps)})
 	})
-	return ps, err
+	if err != nil {
+		return PermissionSet{}, err
+	}
+	return s.refsAfterWrite(ctx, ps), nil
+}
+
+// refsAfterWrite fills in the Templates of a set just written. The write
+// stands even if the templates can't be read; they are then left out.
+func (s *Service) refsAfterWrite(ctx context.Context, ps PermissionSet) PermissionSet {
+	if out, err := s.withRefs(ctx, ps); err == nil {
+		return out
+	}
+	return ps
 }
 
 // UpdatePermissionSet changes a database set. Sets the configuration
@@ -233,6 +280,9 @@ func (s *Service) CreatePermissionSet(ctx context.Context, in PermissionSetInput
 // user the set reaches end.
 func (s *Service) UpdatePermissionSet(ctx context.Context, id string, in PermissionSetInput) (PermissionSet, error) {
 	if err := in.check(); err != nil {
+		return PermissionSet{}, err
+	}
+	if err := s.resolveForWrite(ctx, in.Permissions); err != nil {
 		return PermissionSet{}, err
 	}
 	var ps PermissionSet
@@ -280,12 +330,13 @@ func (s *Service) UpdatePermissionSet(ctx context.Context, id string, in Permiss
 	})
 	if errors.Is(err, errUnchanged) {
 		audit.Skip(ctx)
-		return ps, nil
+		return s.refsAfterWrite(ctx, ps), nil
 	}
-	if err == nil {
-		s.endUsersStreams(affected)
+	if err != nil {
+		return ps, err
 	}
-	return ps, err
+	s.endUsersStreams(affected)
+	return s.refsAfterWrite(ctx, ps), nil
 }
 
 // DeletePermissionSet deletes a database set and its assignments. A set
@@ -453,6 +504,8 @@ type Access struct {
 	Groups      []Membership
 	Sets        []AssignedSet
 	Permissions permissions.Permissions
+	// Templates describes the template ids Permissions holds.
+	Templates []TemplateRef
 }
 
 // Membership is a user's membership of a group.
@@ -496,20 +549,24 @@ func (s *Service) UserAccess(ctx context.Context, userID string) (Access, error)
 	if err != nil {
 		return Access{}, err
 	}
-	var refs []AssignedSet
+	var assigned []AssignedSet
 	for rows.Next() {
 		var r AssignedSet
 		if err := rows.Scan(&r.Set.ID, &r.Via, &r.GroupID, &r.GroupName); err != nil {
 			_ = rows.Close()
 			return Access{}, err
 		}
-		refs = append(refs, r)
+		assigned = append(assigned, r)
 	}
 	if err := rows.Close(); err != nil {
 		return Access{}, err
 	}
+	idx, err := s.templateIndex(ctx)
+	if err != nil {
+		return Access{}, err
+	}
 	var docs []permissions.Permissions
-	for _, r := range refs {
+	for _, r := range assigned {
 		ps, err := s.getPermSet(ctx, q, r.Set.ID)
 		if errors.Is(err, ErrNotFound) {
 			continue
@@ -517,21 +574,26 @@ func (s *Service) UserAccess(ctx context.Context, userID string) (Access, error)
 		if err != nil {
 			return Access{}, err
 		}
+		ps.Templates = refs(idx, ps)
 		r.Set = ps
 		a.Sets = append(a.Sets, r)
-		docs = append(docs, s.effective(ps))
+		docs = append(docs, s.effective(idx, ps))
 	}
 	a.Permissions = permissions.Union(docs...)
+	a.Templates = effectiveRefs(idx, a.Permissions)
 	return a, nil
 }
 
-// effective is the document that applies for a set: a configuration
-// set's for a database set it hides.
-func (s *Service) effective(ps PermissionSet) permissions.Permissions {
+// effective is the document that applies for a set, with template ids: a
+// configuration set's, its names resolved, for a database set it hides.
+func (s *Service) effective(idx templateIndex, ps PermissionSet) permissions.Permissions {
 	if ps.HiddenByConfig {
 		if c, ok := s.cfg().PermissionSets.Find(ps.Name); ok {
-			return c.Permissions
+			return resolveDeclared(idx, c.Permissions)
 		}
+	}
+	if ps.Source == SourceConfig {
+		return resolveDeclared(idx, ps.Permissions)
 	}
 	return ps.Permissions
 }

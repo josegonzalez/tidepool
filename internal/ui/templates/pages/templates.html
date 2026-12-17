@@ -1,0 +1,39 @@
+{{/* The templates admins manage (PRD §7.2): declared ones first, then
+     the database's. */}}
+{{define "content" -}}
+{{- with .Page}}
+<section class="tpl-head">
+  <h1>Templates</h1>
+  <span class="grow"></span>
+  <a class="btn btn-primary" href="/admin/templates/new">New template</a>
+</section>
+{{- with .Notice}}
+<p class="notice" role="status">{{.}}</p>
+{{- end}}
+<section class="card tpl-list" aria-label="Templates">
+  {{- if .Rows}}
+  <table>
+    <thead><tr><th scope="col">Name</th><th scope="col">Version</th><th scope="col">Provider</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col">Updated</th></tr></thead>
+    <tbody>
+      {{- range .Rows}}
+      <tr>
+        <td><a href="/admin/templates/{{.ID}}">{{.Name}}</a></td>
+        <td><span class="chip">v{{.Version}}</span></td>
+        <td class="mono">{{.Provider}}</td>
+        <td>{{if eq .Source "config"}}configuration file{{else}}database{{end}}</td>
+        <td>
+          {{- if .Hidden}}<span class="chip chip-warn">hidden by configuration</span>
+          {{- else if .Problems}}<span class="chip chip-danger">{{.Problems}} problem(s)</span>
+          {{- else}}<span class="state state-running">usable</span>{{end -}}
+        </td>
+        <td class="muted">{{.Updated}}</td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  {{- else}}
+  <p class="empty">No templates yet. A template is the recipe for a server: its provider, image and size, and how long it lives. Fields it doesn't set inherit from the defaults block.</p>
+  {{- end}}
+</section>
+{{- end}}
+{{- end}}

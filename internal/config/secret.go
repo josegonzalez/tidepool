@@ -197,6 +197,10 @@ func redactCopy(v reflect.Value, mode secretMode) reflect.Value {
 	if t == secretType {
 		mode = modeSecret
 	}
+	if t == templateSpecType {
+		// A spec is shown, but not its setup script.
+		return reflect.ValueOf(v.Interface().(TemplateSpec).Redacted())
+	}
 	switch v.Kind() {
 	case reflect.String:
 		out := reflect.New(t).Elem()
@@ -236,7 +240,10 @@ func (c *Config) Effective() map[string]any {
 	return yamlKeyed(redactCopy(reflect.ValueOf(c).Elem(), modeSecret)).(map[string]any)
 }
 
-var textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+var (
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+	templateSpecType  = reflect.TypeFor[TemplateSpec]()
+)
 
 // yamlKeyed converts a value to plain maps, slices and scalars.
 func yamlKeyed(v reflect.Value) any {

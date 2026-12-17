@@ -32,6 +32,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
 //go:embed templates static
@@ -59,18 +60,22 @@ type Options struct {
 	// Auth signs people in. Without it the sign-in, sign-out, invite
 	// and account pages aren't mounted.
 	Auth *auth.Service
+	// Templates are the templates the editor pages manage. Without them
+	// the pages aren't mounted.
+	Templates *templates.Service
 }
 
 // UI serves the web UI's pages and static files.
 type UI struct {
-	logger   *slog.Logger
-	feed     *activity.Feed
-	viewerFn activity.ViewerFunc
-	clientIP func(*http.Request) string
-	clock    clock.Clock
-	auth     *auth.Service
-	assets   *assets
-	pages    *pages
+	logger    *slog.Logger
+	feed      *activity.Feed
+	viewerFn  activity.ViewerFunc
+	clientIP  func(*http.Request) string
+	clock     clock.Clock
+	auth      *auth.Service
+	templates *templates.Service
+	assets    *assets
+	pages     *pages
 	// sent holds the token forms already sent (settings.go).
 	sent sentForms
 }
@@ -83,7 +88,7 @@ func New(o Options) (*UI, error) {
 // build returns the UI built from fsys, which holds templates/ and
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
-	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth}
+	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth, templates: o.Templates}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -137,6 +142,17 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(tokensPage, u.tokensPage)
 			r.Post(tokensPage, u.createToken)
 			r.Post(tokensPage+"/{id}/revoke", u.revokeToken)
+		}
+		if u.templates != nil {
+			// Until the admin area has its own page (#28), the top bar's
+			// Admin link leads to the templates.
+			r.Get("/admin", func(w http.ResponseWriter, _ *http.Request) { seeOther(w, templatesPage) })
+			r.Get(templatesPage, u.templatesList)
+			r.Get(templatesPage+"/new", u.newTemplatePage)
+			r.Post(templatesPage, u.createTemplate)
+			r.Get(templatesPage+"/{id}", u.templatePage)
+			r.Post(templatesPage+"/{id}", u.saveTemplate)
+			r.Post(templatesPage+"/{id}/delete", u.deleteTemplate)
 		}
 	})
 }

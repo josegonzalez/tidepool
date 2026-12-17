@@ -30,7 +30,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M4 - templates and providers
 
-- [ ] M4.1 templates, versions and global defaults
+- [x] M4.1 templates, versions and global defaults
 - [ ] M4.2 provider framework and script runner
 - [ ] M4.3 OpenTofu runner, state backend and state encryption
 - [ ] M4.4 reconciliation and needs attention

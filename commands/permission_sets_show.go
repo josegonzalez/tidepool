@@ -3,9 +3,12 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 )
 
 // PermissionSetsShowCommand shows a permission set.
@@ -49,11 +52,33 @@ func (c *PermissionSetsShowCommand) Run(args []string) int {
 		if err != nil {
 			return command.Internal(err)
 		}
-		c.Ui.Output(fmt.Sprintf("ID:           %s\nName:         %s\nDescription:  %s\nSource:       %s\nRead only:    %t\nPermissions:\n%s",
-			s.Id, s.Name, stringValue(s.Description), s.Source, s.ReadOnly, perms))
+		c.Ui.Output(fmt.Sprintf("ID:           %s\nName:         %s\nDescription:  %s\nSource:       %s\nRead only:    %t\nTemplates:    %s\nPermissions:\n%s",
+			s.Id, s.Name, stringValue(s.Description), s.Source, s.ReadOnly, templateRefsText(s.Templates), perms))
 		return nil
 	})
 }
 
 // setArgument is a permission set named by its name or id.
 var setArgument = command.Argument{Name: "set", Description: "the permission set's name or id", Type: command.ArgumentString}
+
+// templateRefsText lists a set's templates by name, with the id each is
+// stored as or resolves to, and marks the ones that no longer exist.
+func templateRefsText(refs *[]gen.TemplateRef) string {
+	if refs == nil || len(*refs) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(*refs))
+	for i, r := range *refs {
+		switch {
+		case r.Id == nil:
+			parts[i] = stringValue(r.Name) + " (no such template)"
+		case r.Name == nil:
+			parts[i] = *r.Id + " (deleted)"
+		case *r.Id == *r.Name:
+			parts[i] = *r.Name
+		default:
+			parts[i] = *r.Name + " (" + *r.Id + ")"
+		}
+	}
+	return strings.Join(parts, ", ")
+}

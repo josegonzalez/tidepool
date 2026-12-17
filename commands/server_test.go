@@ -198,6 +198,18 @@ func TestServerRunsReloadsAndStops(t *testing.T) {
 		t.Errorf("the reload log doesn't name the keys:\n%s", logs)
 	}
 
+	// A reload stores the declared templates and warns about template
+	// names a declared permission set gives that no template has.
+	st.writeConfig("server:\n  http_listen: \":8282\"\n  metrics_listen: \"127.0.0.1:9191\"\n  time_zone: Europe/Paris\nauth:\n  session:\n    secret: hunter2-session-secret-that-is-long-enough\n" +
+		"templates:\n  - name: go\n    provider: docker\npermission_sets:\n  - name: builders\n    permissions:\n      templates: [go, python]\n")
+	hup <- syscall.SIGHUP
+	if err := st.logs.WaitFor(t.Context(), `"msg":"configuration reload warning"`); err != nil {
+		t.Fatal(err)
+	}
+	if logs := st.logs.String(); !strings.Contains(logs, `names template \"python\"`) || strings.Contains(logs, `names template \"go\"`) {
+		t.Errorf("the reload warnings:\n%s", logs)
+	}
+
 	// An invalid reload keeps the configuration in effect.
 	st.writeConfig("server:\n  time_zone: Mars/Olympus\n")
 	hup <- syscall.SIGHUP

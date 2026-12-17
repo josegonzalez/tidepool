@@ -1,0 +1,142 @@
+{{/* The template editor (PRD §7.2, §7.28): every field shows the value
+     in effect; one the version doesn't set inherits from the defaults
+     block and is marked ↺. js/03-templates.js counts the unpublished
+     changes, resets fields to inherit, warns before leaving with
+     unpublished changes and opens the publish dialog. */}}
+{{define "content" -}}
+{{- with .Page}}
+<form id="editor" class="tpl-editor" method="post" action="{{.Action}}" x-data="templateEditor" @input="changed" @change="changed" @submit="submitting">
+  <section class="tpl-head">
+    {{- if .New}}
+    <h1>New template</h1>
+    {{- else}}
+    <h1>Template: {{.Name}}</h1>
+    <span class="chip">v{{.Version}} published</span>
+    {{- end}}
+    <span class="muted tpl-changes" x-show="hasChanges" x-text="changesLabel" x-cloak></span>
+    <span class="grow"></span>
+    {{- if .New}}
+    <button class="btn btn-primary" type="submit">Create template</button>
+    {{- else if not .ReadOnly}}
+    <button class="btn btn-primary" type="submit" @click.prevent="openPublish">Publish v{{.NextVersion}}</button>
+    {{- else if .Hidden}}
+    <button class="btn" type="submit">Rename</button>
+    {{- end}}
+  </section>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Conflict}}
+  <p class="notice notice-warn"><a href="{{.Action}}">Open the current version</a> to see what changed; your changes here are lost when you leave, so copy what you need first.</p>
+  {{- end}}
+  {{- if eq .Source "config"}}
+  <p class="notice">This template is declared in the configuration file; change it there. Each change to its fields is stored as a new version.</p>
+  {{- else if .Hidden}}
+  <p class="notice notice-warn">A template the configuration file declares has this name, so this one can't be used. Rename it or delete it.</p>
+  {{- end}}
+  {{- with .Problems}}
+  <section class="card tpl-problems" aria-labelledby="problems-heading">
+    <h2 id="problems-heading" class="caption">Problems</h2>
+    <ul>{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>
+  </section>
+  {{- end}}
+  <input type="hidden" name="inherit" value="" x-ref="inherit">
+  {{- if not .New}}
+  <input type="hidden" name="base_version" value="{{.BaseVersion}}">
+  {{- end}}
+  <section class="card tpl-rows" aria-label="Fields">
+    <div class="tpl-row">
+      <span class="caption tpl-row-label">Name</span>
+      <div class="tpl-fields">
+        <label class="tf-name">Name <input type="text" name="name" value="{{.Name}}" data-published="{{.PublishedName}}" maxlength="64" required x-ref="name"{{if eq .Source "config"}} disabled{{end}}></label>
+      </div>
+    </div>
+    <fieldset class="tpl-fieldset"{{if .ReadOnly}} disabled{{end}}>
+      <legend class="visually-hidden">Template fields</legend>
+      {{- range .Rows}}
+      <div class="tpl-row">
+        <span class="caption tpl-row-label">{{.Label}}</span>
+        <div class="tpl-fields">
+          {{- range .Fields}}
+          <div class="tf{{if .Set}} tf-set{{end}}{{if .Error}} tf-error{{end}}{{if eq .Input "textarea"}} tf-wide{{end}}" data-key="{{.Key}}" data-default="{{.Default}}" data-published="{{.Published}}" data-published-set="{{.PublishedSet}}">
+            {{- if eq .Input "check"}}
+            <label class="tf-check"><input type="checkbox" name="f.{{.Key}}" value="true"{{if .Checked ""}} checked{{end}}>{{.Label}}</label>
+            {{- else if eq .Input "checks"}}
+            <span class="tf-group" role="group" aria-label="{{.Label}}">{{.Label}}
+              {{- $f := .}}{{range .Options}}
+              <label class="tf-check"><input type="checkbox" name="f.{{$f.Key}}" value="{{.}}"{{if $f.Checked .}} checked{{end}}>{{.}}</label>
+              {{- end}}
+            </span>
+            {{- else if eq .Input "select"}}
+            {{- $v := .Value}}
+            <label>{{.Label}} <select name="f.{{.Key}}">
+              {{- range .Options}}
+              <option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>
+              {{- end}}
+            </select></label>
+            {{- else if eq .Input "textarea"}}
+            <label class="tf-area">{{.Label}} <textarea name="f.{{.Key}}" rows="6" spellcheck="false">{{.Value}}</textarea></label>
+            {{- else}}
+            <label>{{.Label}} <input type="text" name="f.{{.Key}}" value="{{.Value}}" class="w-{{.Width}}{{if eq .Input "number"}} mono{{end}}"{{if eq .Input "number"}} inputmode="numeric"{{end}}></label>
+            {{- end}}
+            <span class="tf-inherit muted" title="Inherits from the global defaults">↺</span>
+            <button class="tf-reset" type="button" @click="inherit" title="Inherit the global default{{with .Default}}: {{.}}{{end}}" aria-label="Inherit the global default for {{.Key}}">↺ default</button>
+            {{- with .Error}}
+            <span class="tf-message">{{.}}</span>
+            {{- end}}
+          </div>
+          {{- end}}
+          {{- with .Note}}
+          <span class="tf-note">{{.}}</span>
+          {{- end}}
+        </div>
+      </div>
+      {{- end}}
+    </fieldset>
+    <p class="tpl-foot muted">Fields marked ↺ inherit from the global defaults.</p>
+  </section>
+  {{- if not .New}}
+  <dialog class="card tpl-dialog" x-ref="publish" aria-labelledby="publish-heading">
+    <h2 id="publish-heading">Publish {{.Name}} v{{.NextVersion}}</h2>
+    <p x-text="changedSummary">Changed: nothing</p>
+    <label class="tf-check"><input type="checkbox" name="apply_policy" value="true">Apply policy changes to running servers</label>
+    <p class="muted small">Lifecycle, pause, sessions, recording, previews, agent and connect changes can apply to running servers; the others wait until a server is recreated.</p>
+    <div class="tpl-dialog-actions">
+      <button class="btn" type="button" @click="closePublish">Cancel</button>
+      <button class="btn btn-primary" type="submit">Publish</button>
+    </div>
+  </dialog>
+  {{- end}}
+</form>
+{{- if .Versions}}
+<section class="card tpl-versions" aria-labelledby="versions-heading">
+  <h2 id="versions-heading" class="caption">Versions</h2>
+  <table>
+    <thead><tr><th scope="col">Version</th><th scope="col">Published by</th><th scope="col">At</th><th scope="col">Running servers</th></tr></thead>
+    <tbody>
+      {{- range .Versions}}
+      <tr>
+        <td><span class="chip">v{{.Version}}</span>{{if .Current}} <span class="muted">current</span>{{end}}</td>
+        <td>{{.By}}</td>
+        <td class="muted">{{.At}}</td>
+        <td>{{if .ApplyPolicy}}policy applied{{else}}<span class="muted">on recreate</span>{{end}}</td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+</section>
+{{- end}}
+{{- if and (not .New) (eq .Source "database")}}
+<details class="card tpl-delete">
+  <summary>Delete this template</summary>
+  <form method="post" action="{{.Action}}/delete">
+    <p>Delete {{.Name}} and its {{len .Versions}} version(s)? Permission sets that name it no longer allow anything for it.</p>
+    <button class="btn btn-danger" type="submit">Delete {{.Name}}</button>
+  </form>
+</details>
+{{- end}}
+{{- end}}
+{{- end}}

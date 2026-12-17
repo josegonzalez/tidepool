@@ -162,37 +162,37 @@ func (e PermissionSetSource) Valid() bool {
 
 // Defines values for PermissionsServer.
 const (
-	Connect      PermissionsServer = "connect"
-	JoinRead     PermissionsServer = "join_read"
-	JoinWrite    PermissionsServer = "join_write"
-	Pause        PermissionsServer = "pause"
-	Previews     PermissionsServer = "previews"
-	Share        PermissionsServer = "share"
-	Stop         PermissionsServer = "stop"
-	Terminate    PermissionsServer = "terminate"
-	ViewSessions PermissionsServer = "view_sessions"
+	PermissionsServerConnect      PermissionsServer = "connect"
+	PermissionsServerJoinRead     PermissionsServer = "join_read"
+	PermissionsServerJoinWrite    PermissionsServer = "join_write"
+	PermissionsServerPause        PermissionsServer = "pause"
+	PermissionsServerPreviews     PermissionsServer = "previews"
+	PermissionsServerShare        PermissionsServer = "share"
+	PermissionsServerStop         PermissionsServer = "stop"
+	PermissionsServerTerminate    PermissionsServer = "terminate"
+	PermissionsServerViewSessions PermissionsServer = "view_sessions"
 )
 
 // Valid indicates whether the value is a known member of the PermissionsServer enum.
 func (e PermissionsServer) Valid() bool {
 	switch e {
-	case Connect:
+	case PermissionsServerConnect:
 		return true
-	case JoinRead:
+	case PermissionsServerJoinRead:
 		return true
-	case JoinWrite:
+	case PermissionsServerJoinWrite:
 		return true
-	case Pause:
+	case PermissionsServerPause:
 		return true
-	case Previews:
+	case PermissionsServerPreviews:
 		return true
-	case Share:
+	case PermissionsServerShare:
 		return true
-	case Stop:
+	case PermissionsServerStop:
 		return true
-	case Terminate:
+	case PermissionsServerTerminate:
 		return true
-	case ViewSessions:
+	case PermissionsServerViewSessions:
 		return true
 	default:
 		return false
@@ -229,6 +229,696 @@ func (e Role) Valid() bool {
 	case RoleAdmin:
 		return true
 	case RoleDeveloper:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSource.
+const (
+	TemplateSourceConfig   TemplateSource = "config"
+	TemplateSourceDatabase TemplateSource = "database"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSource enum.
+func (e TemplateSource) Valid() bool {
+	switch e {
+	case TemplateSourceConfig:
+		return true
+	case TemplateSourceDatabase:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateHomeSeedMode.
+const (
+	Files  TemplateHomeSeedMode = "files"
+	Volume TemplateHomeSeedMode = "volume"
+)
+
+// Valid indicates whether the value is a known member of the TemplateHomeSeedMode enum.
+func (e TemplateHomeSeedMode) Valid() bool {
+	switch e {
+	case Files:
+		return true
+	case Volume:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsActivitySignals.
+const (
+	TemplateSettingsActivitySignalsAgentLoad TemplateSettingsActivitySignals = "agent_load"
+	TemplateSettingsActivitySignalsInput     TemplateSettingsActivitySignals = "input"
+	TemplateSettingsActivitySignalsPreviews  TemplateSettingsActivitySignals = "previews"
+	TemplateSettingsActivitySignalsSessions  TemplateSettingsActivitySignals = "sessions"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsActivitySignals enum.
+func (e TemplateSettingsActivitySignals) Valid() bool {
+	switch e {
+	case TemplateSettingsActivitySignalsAgentLoad:
+		return true
+	case TemplateSettingsActivitySignalsInput:
+		return true
+	case TemplateSettingsActivitySignalsPreviews:
+		return true
+	case TemplateSettingsActivitySignalsSessions:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsAgentOfflineAction.
+const (
+	TemplateSettingsAgentOfflineActionNone TemplateSettingsAgentOfflineAction = "none"
+	TemplateSettingsAgentOfflineActionStop TemplateSettingsAgentOfflineAction = "stop"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsAgentOfflineAction enum.
+func (e TemplateSettingsAgentOfflineAction) Valid() bool {
+	switch e {
+	case TemplateSettingsAgentOfflineActionNone:
+		return true
+	case TemplateSettingsAgentOfflineActionStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsAgentInstall.
+const (
+	TemplateSettingsAgentInstallCloudInit TemplateSettingsAgentInstall = "cloud_init"
+	TemplateSettingsAgentInstallPrebaked  TemplateSettingsAgentInstall = "prebaked"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsAgentInstall enum.
+func (e TemplateSettingsAgentInstall) Valid() bool {
+	switch e {
+	case TemplateSettingsAgentInstallCloudInit:
+		return true
+	case TemplateSettingsAgentInstallPrebaked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsArch.
+const (
+	TemplateSettingsArchAmd64 TemplateSettingsArch = "amd64"
+	TemplateSettingsArchArm64 TemplateSettingsArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsArch enum.
+func (e TemplateSettingsArch) Valid() bool {
+	switch e {
+	case TemplateSettingsArchAmd64:
+		return true
+	case TemplateSettingsArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsConnectOnStopped.
+const (
+	TemplateSettingsConnectOnStoppedCreate TemplateSettingsConnectOnStopped = "create"
+	TemplateSettingsConnectOnStoppedPrompt TemplateSettingsConnectOnStopped = "prompt"
+	TemplateSettingsConnectOnStoppedRefuse TemplateSettingsConnectOnStopped = "refuse"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsConnectOnStopped enum.
+func (e TemplateSettingsConnectOnStopped) Valid() bool {
+	switch e {
+	case TemplateSettingsConnectOnStoppedCreate:
+		return true
+	case TemplateSettingsConnectOnStoppedPrompt:
+		return true
+	case TemplateSettingsConnectOnStoppedRefuse:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsHomeMode.
+const (
+	TemplateSettingsHomeModeBlock   TemplateSettingsHomeMode = "block"
+	TemplateSettingsHomeModeNetwork TemplateSettingsHomeMode = "network"
+	TemplateSettingsHomeModeSync    TemplateSettingsHomeMode = "sync"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsHomeMode enum.
+func (e TemplateSettingsHomeMode) Valid() bool {
+	switch e {
+	case TemplateSettingsHomeModeBlock:
+		return true
+	case TemplateSettingsHomeModeNetwork:
+		return true
+	case TemplateSettingsHomeModeSync:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsHomeSecondServer.
+const (
+	TemplateSettingsHomeSecondServerFresh          TemplateSettingsHomeSecondServer = "fresh"
+	TemplateSettingsHomeSecondServerRefuse         TemplateSettingsHomeSecondServer = "refuse"
+	TemplateSettingsHomeSecondServerRequireNetwork TemplateSettingsHomeSecondServer = "require_network"
+	TemplateSettingsHomeSecondServerSnapshotCopy   TemplateSettingsHomeSecondServer = "snapshot_copy"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsHomeSecondServer enum.
+func (e TemplateSettingsHomeSecondServer) Valid() bool {
+	switch e {
+	case TemplateSettingsHomeSecondServerFresh:
+		return true
+	case TemplateSettingsHomeSecondServerRefuse:
+		return true
+	case TemplateSettingsHomeSecondServerRequireNetwork:
+		return true
+	case TemplateSettingsHomeSecondServerSnapshotCopy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsIdleAction.
+const (
+	TemplateSettingsIdleActionStop      TemplateSettingsIdleAction = "stop"
+	TemplateSettingsIdleActionTerminate TemplateSettingsIdleAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsIdleAction enum.
+func (e TemplateSettingsIdleAction) Valid() bool {
+	switch e {
+	case TemplateSettingsIdleActionStop:
+		return true
+	case TemplateSettingsIdleActionTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsLifetimeAction.
+const (
+	TemplateSettingsLifetimeActionStop      TemplateSettingsLifetimeAction = "stop"
+	TemplateSettingsLifetimeActionTerminate TemplateSettingsLifetimeAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsLifetimeAction enum.
+func (e TemplateSettingsLifetimeAction) Valid() bool {
+	switch e {
+	case TemplateSettingsLifetimeActionStop:
+		return true
+	case TemplateSettingsLifetimeActionTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsNetworkMode.
+const (
+	TemplateSettingsNetworkModePrivate TemplateSettingsNetworkMode = "private"
+	TemplateSettingsNetworkModePublic  TemplateSettingsNetworkMode = "public"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsNetworkMode enum.
+func (e TemplateSettingsNetworkMode) Valid() bool {
+	switch e {
+	case TemplateSettingsNetworkModePrivate:
+		return true
+	case TemplateSettingsNetworkModePublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsNetworkReachability.
+const (
+	TemplateSettingsNetworkReachabilityPrivateNetwork TemplateSettingsNetworkReachability = "private_network"
+	TemplateSettingsNetworkReachabilityTunnel         TemplateSettingsNetworkReachability = "tunnel"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsNetworkReachability enum.
+func (e TemplateSettingsNetworkReachability) Valid() bool {
+	switch e {
+	case TemplateSettingsNetworkReachabilityPrivateNetwork:
+		return true
+	case TemplateSettingsNetworkReachabilityTunnel:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsPoolMode.
+const (
+	TemplateSettingsPoolModeFixed    TemplateSettingsPoolMode = "fixed"
+	TemplateSettingsPoolModeOff      TemplateSettingsPoolMode = "off"
+	TemplateSettingsPoolModeSchedule TemplateSettingsPoolMode = "schedule"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsPoolMode enum.
+func (e TemplateSettingsPoolMode) Valid() bool {
+	switch e {
+	case TemplateSettingsPoolModeFixed:
+		return true
+	case TemplateSettingsPoolModeOff:
+		return true
+	case TemplateSettingsPoolModeSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsPreviewsAccess.
+const (
+	TemplateSettingsPreviewsAccessOwnerChoice TemplateSettingsPreviewsAccess = "owner_choice"
+	TemplateSettingsPreviewsAccessPrivate     TemplateSettingsPreviewsAccess = "private"
+	TemplateSettingsPreviewsAccessPublic      TemplateSettingsPreviewsAccess = "public"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsPreviewsAccess enum.
+func (e TemplateSettingsPreviewsAccess) Valid() bool {
+	switch e {
+	case TemplateSettingsPreviewsAccessOwnerChoice:
+		return true
+	case TemplateSettingsPreviewsAccessPrivate:
+		return true
+	case TemplateSettingsPreviewsAccessPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSettingsRecording.
+const (
+	TemplateSettingsRecordingOff         TemplateSettingsRecording = "off"
+	TemplateSettingsRecordingOutput      TemplateSettingsRecording = "output"
+	TemplateSettingsRecordingOutputInput TemplateSettingsRecording = "output_input"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsRecording enum.
+func (e TemplateSettingsRecording) Valid() bool {
+	switch e {
+	case TemplateSettingsRecordingOff:
+		return true
+	case TemplateSettingsRecordingOutput:
+		return true
+	case TemplateSettingsRecordingOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecActivitySignals.
+const (
+	TemplateSpecActivitySignalsAgentLoad TemplateSpecActivitySignals = "agent_load"
+	TemplateSpecActivitySignalsInput     TemplateSpecActivitySignals = "input"
+	TemplateSpecActivitySignalsPreviews  TemplateSpecActivitySignals = "previews"
+	TemplateSpecActivitySignalsSessions  TemplateSpecActivitySignals = "sessions"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecActivitySignals enum.
+func (e TemplateSpecActivitySignals) Valid() bool {
+	switch e {
+	case TemplateSpecActivitySignalsAgentLoad:
+		return true
+	case TemplateSpecActivitySignalsInput:
+		return true
+	case TemplateSpecActivitySignalsPreviews:
+		return true
+	case TemplateSpecActivitySignalsSessions:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecAgentOfflineAction.
+const (
+	TemplateSpecAgentOfflineActionNone TemplateSpecAgentOfflineAction = "none"
+	TemplateSpecAgentOfflineActionStop TemplateSpecAgentOfflineAction = "stop"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecAgentOfflineAction enum.
+func (e TemplateSpecAgentOfflineAction) Valid() bool {
+	switch e {
+	case TemplateSpecAgentOfflineActionNone:
+		return true
+	case TemplateSpecAgentOfflineActionStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecAgentInstall.
+const (
+	TemplateSpecAgentInstallCloudInit TemplateSpecAgentInstall = "cloud_init"
+	TemplateSpecAgentInstallPrebaked  TemplateSpecAgentInstall = "prebaked"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecAgentInstall enum.
+func (e TemplateSpecAgentInstall) Valid() bool {
+	switch e {
+	case TemplateSpecAgentInstallCloudInit:
+		return true
+	case TemplateSpecAgentInstallPrebaked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecArch.
+const (
+	TemplateSpecArchAmd64 TemplateSpecArch = "amd64"
+	TemplateSpecArchArm64 TemplateSpecArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecArch enum.
+func (e TemplateSpecArch) Valid() bool {
+	switch e {
+	case TemplateSpecArchAmd64:
+		return true
+	case TemplateSpecArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecConnectOnStopped.
+const (
+	TemplateSpecConnectOnStoppedCreate TemplateSpecConnectOnStopped = "create"
+	TemplateSpecConnectOnStoppedPrompt TemplateSpecConnectOnStopped = "prompt"
+	TemplateSpecConnectOnStoppedRefuse TemplateSpecConnectOnStopped = "refuse"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecConnectOnStopped enum.
+func (e TemplateSpecConnectOnStopped) Valid() bool {
+	switch e {
+	case TemplateSpecConnectOnStoppedCreate:
+		return true
+	case TemplateSpecConnectOnStoppedPrompt:
+		return true
+	case TemplateSpecConnectOnStoppedRefuse:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecHomeMode.
+const (
+	TemplateSpecHomeModeBlock   TemplateSpecHomeMode = "block"
+	TemplateSpecHomeModeNetwork TemplateSpecHomeMode = "network"
+	TemplateSpecHomeModeSync    TemplateSpecHomeMode = "sync"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecHomeMode enum.
+func (e TemplateSpecHomeMode) Valid() bool {
+	switch e {
+	case TemplateSpecHomeModeBlock:
+		return true
+	case TemplateSpecHomeModeNetwork:
+		return true
+	case TemplateSpecHomeModeSync:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecHomeSecondServer.
+const (
+	TemplateSpecHomeSecondServerFresh          TemplateSpecHomeSecondServer = "fresh"
+	TemplateSpecHomeSecondServerRefuse         TemplateSpecHomeSecondServer = "refuse"
+	TemplateSpecHomeSecondServerRequireNetwork TemplateSpecHomeSecondServer = "require_network"
+	TemplateSpecHomeSecondServerSnapshotCopy   TemplateSpecHomeSecondServer = "snapshot_copy"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecHomeSecondServer enum.
+func (e TemplateSpecHomeSecondServer) Valid() bool {
+	switch e {
+	case TemplateSpecHomeSecondServerFresh:
+		return true
+	case TemplateSpecHomeSecondServerRefuse:
+		return true
+	case TemplateSpecHomeSecondServerRequireNetwork:
+		return true
+	case TemplateSpecHomeSecondServerSnapshotCopy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecIdleAction.
+const (
+	TemplateSpecIdleActionStop      TemplateSpecIdleAction = "stop"
+	TemplateSpecIdleActionTerminate TemplateSpecIdleAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecIdleAction enum.
+func (e TemplateSpecIdleAction) Valid() bool {
+	switch e {
+	case TemplateSpecIdleActionStop:
+		return true
+	case TemplateSpecIdleActionTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecLifetimeAction.
+const (
+	TemplateSpecLifetimeActionStop      TemplateSpecLifetimeAction = "stop"
+	TemplateSpecLifetimeActionTerminate TemplateSpecLifetimeAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecLifetimeAction enum.
+func (e TemplateSpecLifetimeAction) Valid() bool {
+	switch e {
+	case TemplateSpecLifetimeActionStop:
+		return true
+	case TemplateSpecLifetimeActionTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecNetworkMode.
+const (
+	TemplateSpecNetworkModePrivate TemplateSpecNetworkMode = "private"
+	TemplateSpecNetworkModePublic  TemplateSpecNetworkMode = "public"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecNetworkMode enum.
+func (e TemplateSpecNetworkMode) Valid() bool {
+	switch e {
+	case TemplateSpecNetworkModePrivate:
+		return true
+	case TemplateSpecNetworkModePublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecNetworkReachability.
+const (
+	TemplateSpecNetworkReachabilityPrivateNetwork TemplateSpecNetworkReachability = "private_network"
+	TemplateSpecNetworkReachabilityTunnel         TemplateSpecNetworkReachability = "tunnel"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecNetworkReachability enum.
+func (e TemplateSpecNetworkReachability) Valid() bool {
+	switch e {
+	case TemplateSpecNetworkReachabilityPrivateNetwork:
+		return true
+	case TemplateSpecNetworkReachabilityTunnel:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecPoolMode.
+const (
+	TemplateSpecPoolModeFixed    TemplateSpecPoolMode = "fixed"
+	TemplateSpecPoolModeOff      TemplateSpecPoolMode = "off"
+	TemplateSpecPoolModeSchedule TemplateSpecPoolMode = "schedule"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecPoolMode enum.
+func (e TemplateSpecPoolMode) Valid() bool {
+	switch e {
+	case TemplateSpecPoolModeFixed:
+		return true
+	case TemplateSpecPoolModeOff:
+		return true
+	case TemplateSpecPoolModeSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecPreviewsAccess.
+const (
+	TemplateSpecPreviewsAccessOwnerChoice TemplateSpecPreviewsAccess = "owner_choice"
+	TemplateSpecPreviewsAccessPrivate     TemplateSpecPreviewsAccess = "private"
+	TemplateSpecPreviewsAccessPublic      TemplateSpecPreviewsAccess = "public"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecPreviewsAccess enum.
+func (e TemplateSpecPreviewsAccess) Valid() bool {
+	switch e {
+	case TemplateSpecPreviewsAccessOwnerChoice:
+		return true
+	case TemplateSpecPreviewsAccessPrivate:
+		return true
+	case TemplateSpecPreviewsAccessPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecRecording.
+const (
+	TemplateSpecRecordingOff         TemplateSpecRecording = "off"
+	TemplateSpecRecordingOutput      TemplateSpecRecording = "output"
+	TemplateSpecRecordingOutputInput TemplateSpecRecording = "output_input"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecRecording enum.
+func (e TemplateSpecRecording) Valid() bool {
+	switch e {
+	case TemplateSpecRecordingOff:
+		return true
+	case TemplateSpecRecordingOutput:
+		return true
+	case TemplateSpecRecordingOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSummaryActivitySignals.
+const (
+	TemplateSummaryActivitySignalsAgentLoad TemplateSummaryActivitySignals = "agent_load"
+	TemplateSummaryActivitySignalsInput     TemplateSummaryActivitySignals = "input"
+	TemplateSummaryActivitySignalsPreviews  TemplateSummaryActivitySignals = "previews"
+	TemplateSummaryActivitySignalsSessions  TemplateSummaryActivitySignals = "sessions"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSummaryActivitySignals enum.
+func (e TemplateSummaryActivitySignals) Valid() bool {
+	switch e {
+	case TemplateSummaryActivitySignalsAgentLoad:
+		return true
+	case TemplateSummaryActivitySignalsInput:
+		return true
+	case TemplateSummaryActivitySignalsPreviews:
+		return true
+	case TemplateSummaryActivitySignalsSessions:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSummaryAgentOfflineAction.
+const (
+	TemplateSummaryAgentOfflineActionNone TemplateSummaryAgentOfflineAction = "none"
+	TemplateSummaryAgentOfflineActionStop TemplateSummaryAgentOfflineAction = "stop"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSummaryAgentOfflineAction enum.
+func (e TemplateSummaryAgentOfflineAction) Valid() bool {
+	switch e {
+	case TemplateSummaryAgentOfflineActionNone:
+		return true
+	case TemplateSummaryAgentOfflineActionStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSummaryArch.
+const (
+	TemplateSummaryArchAmd64 TemplateSummaryArch = "amd64"
+	TemplateSummaryArchArm64 TemplateSummaryArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSummaryArch enum.
+func (e TemplateSummaryArch) Valid() bool {
+	switch e {
+	case TemplateSummaryArchAmd64:
+		return true
+	case TemplateSummaryArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSummaryIdleAction.
+const (
+	TemplateSummaryIdleActionStop      TemplateSummaryIdleAction = "stop"
+	TemplateSummaryIdleActionTerminate TemplateSummaryIdleAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSummaryIdleAction enum.
+func (e TemplateSummaryIdleAction) Valid() bool {
+	switch e {
+	case TemplateSummaryIdleActionStop:
+		return true
+	case TemplateSummaryIdleActionTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSummaryLifetimeAction.
+const (
+	TemplateSummaryLifetimeActionStop      TemplateSummaryLifetimeAction = "stop"
+	TemplateSummaryLifetimeActionTerminate TemplateSummaryLifetimeAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSummaryLifetimeAction enum.
+func (e TemplateSummaryLifetimeAction) Valid() bool {
+	switch e {
+	case TemplateSummaryLifetimeActionStop:
+		return true
+	case TemplateSummaryLifetimeActionTerminate:
 		return true
 	default:
 		return false
@@ -332,6 +1022,9 @@ type Access struct {
 	// (PRD §7.26.4); each feature enforces its own part. Lists of names
 	// take `*` for all.
 	Permissions Permissions `json:"permissions"`
+
+	// Templates The templates the effective permissions allow, by id with their names.
+	Templates *[]TemplateRef `json:"templates,omitempty"`
 }
 
 // AccessPermissionSetsVia defines model for Access.PermissionSets.Via.
@@ -510,6 +1203,9 @@ type AuditTarget struct {
 // CheckStatus defines model for CheckStatus.
 type CheckStatus string
 
+// Duration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+type Duration = string
+
 // Error The body of every error response.
 type Error struct {
 	Error ErrorBody `json:"error"`
@@ -674,8 +1370,11 @@ type PermissionSet struct {
 	ReadOnly bool `json:"read_only"`
 
 	// Source `config` sets are declared in the configuration file and win over a database set of the same name.
-	Source    PermissionSetSource `json:"source"`
-	UpdatedAt *time.Time          `json:"updated_at,omitempty"`
+	Source PermissionSetSource `json:"source"`
+
+	// Templates The templates `permissions.templates` names, each with its id and current name.
+	Templates *[]TemplateRef `json:"templates,omitempty"`
+	UpdatedAt *time.Time     `json:"updated_at,omitempty"`
 }
 
 // PermissionSetSource `config` sets are declared in the configuration file and win over a database set of the same name.
@@ -761,7 +1460,12 @@ type Permissions struct {
 	// Server Server actions, on servers shared under the set, or on every server when the set is assigned to the user or a group.
 	Server *[]PermissionsServer `json:"server,omitempty"`
 
-	// Templates Templates the user may use.
+	// Templates Templates the user may use. A set stored in the database holds
+	// template ids, so a rename doesn't change it; requests may give
+	// names or ids, which are resolved to ids when the set is written
+	// (`400` for one no template has). A set declared in the
+	// configuration file holds names. The set's `templates` shows
+	// both.
 	Templates *[]string `json:"templates,omitempty"`
 }
 
@@ -821,6 +1525,550 @@ type SSHKeyList struct {
 type SignInRequest struct {
 	Password string `json:"password"`
 	Username string `json:"username"`
+}
+
+// Size A binary size such as `20G` (20 GiB) or `512M`.
+type Size = string
+
+// Template defines model for Template.
+type Template struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// HiddenByConfig A database template whose name a declared template takes; it can only be renamed or deleted.
+	HiddenByConfig *bool `json:"hidden_by_config,omitempty"`
+
+	// Id The template's id; `config:` and the name in lower case for a declared template.
+	Id   string `json:"id"`
+	Name string `json:"name"`
+
+	// Overridden The dotted keys the current version sets; every other field inherits from the defaults block.
+	Overridden []string `json:"overridden"`
+
+	// Problems What makes the settings invalid against the defaults in effect, each starting with its key; a template with problems can't be used.
+	Problems    []string  `json:"problems"`
+	PublishedAt time.Time `json:"published_at"`
+
+	// PublishedBy The id of the user who published the current version, or `config`.
+	PublishedBy     string  `json:"published_by"`
+	PublishedByName *string `json:"published_by_name,omitempty"`
+
+	// ReadOnly New versions can't be published through the API (a declared template, or one a declared template hides).
+	ReadOnly bool `json:"read_only"`
+
+	// Settings The template in effect, every field set: the defaults block with the version's spec applied.
+	Settings TemplateSettings `json:"settings"`
+
+	// Source `config` templates are declared in the configuration file and win over a database template of the same name.
+	Source TemplateSource `json:"source"`
+
+	// Spec The fields a template version sets (PRD §7.2): the template-only
+	// fields and any key of the defaults block (§7.25.1), each optional.
+	// A field left out, or null, inherits from the defaults block, field
+	// by field; a list replaces the default list.
+	Spec      TemplateSpec `json:"spec"`
+	UpdatedAt time.Time    `json:"updated_at"`
+
+	// Usable Servers can be made from it; it isn't hidden and has no problems.
+	Usable bool `json:"usable"`
+
+	// Version The current version, from 1.
+	Version int `json:"version"`
+}
+
+// TemplateSource `config` templates are declared in the configuration file and win over a database template of the same name.
+type TemplateSource string
+
+// TemplateCreate defines model for TemplateCreate.
+type TemplateCreate struct {
+	// Name 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
+	Name string `json:"name"`
+
+	// Spec The fields a template version sets (PRD §7.2): the template-only
+	// fields and any key of the defaults block (§7.25.1), each optional.
+	// A field left out, or null, inherits from the defaults block, field
+	// by field; a list replaces the default list.
+	Spec TemplateSpec `json:"spec"`
+}
+
+// TemplateHomeSeed How a new home gets its contents (PRD §7.9.2.1).
+type TemplateHomeSeed struct {
+	Mode *TemplateHomeSeedMode `json:"mode,omitempty"`
+
+	// Snapshot The admin's seed snapshot, for `volume`.
+	Snapshot *string `json:"snapshot,omitempty"`
+
+	// UserSnapshots Users may seed from their own home snapshots, for `volume`.
+	UserSnapshots *bool `json:"user_snapshots,omitempty"`
+}
+
+// TemplateHomeSeedMode defines model for TemplateHomeSeed.Mode.
+type TemplateHomeSeedMode string
+
+// TemplateList defines model for TemplateList.
+type TemplateList struct {
+	Items []Template `json:"items"`
+}
+
+// TemplatePublish defines model for TemplatePublish.
+type TemplatePublish struct {
+	// ApplyPolicyToRunning Apply the new version's policy fields (lifecycle, pause, sessions, recording, previews, agent offline, connect) to running servers.
+	ApplyPolicyToRunning *bool `json:"apply_policy_to_running,omitempty"`
+
+	// BaseVersion The version the spec was made from; publishing answers `409 version_conflict` when the current version is another.
+	BaseVersion *int `json:"base_version,omitempty"`
+
+	// Spec The fields a template version sets (PRD §7.2): the template-only
+	// fields and any key of the defaults block (§7.25.1), each optional.
+	// A field left out, or null, inherits from the defaults block, field
+	// by field; a list replaces the default list.
+	Spec TemplateSpec `json:"spec"`
+}
+
+// TemplatePublished defines model for TemplatePublished.
+type TemplatePublished struct {
+	// Changed The dotted keys the new version changes, in value or in being set or inherited; never empty for a new version, and empty when nothing was published.
+	Changed []string `json:"changed"`
+
+	// PolicyChanged Those of `changed` that are policy fields.
+	PolicyChanged []string `json:"policy_changed"`
+	Template      Template `json:"template"`
+}
+
+// TemplateRef A template a permission set names. A database set names templates
+// by id, shown with the template's current name, which is absent
+// when the template was deleted; a declared set names them by name,
+// shown with the id it resolves to, which is absent when no template
+// has the name. `*` is any template.
+type TemplateRef struct {
+	Id   *string `json:"id,omitempty"`
+	Name *string `json:"name,omitempty"`
+}
+
+// TemplateRename defines model for TemplateRename.
+type TemplateRename struct {
+	Name string `json:"name"`
+}
+
+// TemplateSettings The template in effect, every field set: the defaults block with the version's spec applied.
+type TemplateSettings struct {
+	ActivitySignals []TemplateSettingsActivitySignals `json:"activity_signals"`
+	Agent           struct {
+		OfflineAction *TemplateSettingsAgentOfflineAction `json:"offline_action,omitempty"`
+
+		// OfflineGrace A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		OfflineGrace *Duration `json:"offline_grace,omitempty"`
+	} `json:"agent"`
+	AgentInstall TemplateSettingsAgentInstall `json:"agent_install"`
+	AgentLoad    struct {
+		CpuPercent *int      `json:"cpu_percent,omitempty"`
+		Processes  *[]string `json:"processes,omitempty"`
+
+		// Window A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Window *Duration `json:"window,omitempty"`
+	} `json:"agent_load"`
+	Arch    TemplateSettingsArch `json:"arch"`
+	Connect struct {
+		OnStopped *TemplateSettingsConnectOnStopped `json:"on_stopped,omitempty"`
+	} `json:"connect"`
+	Data struct {
+		// Expiry A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Expiry    *Duration `json:"expiry,omitempty"`
+		MountPath *string   `json:"mount_path,omitempty"`
+
+		// Size A binary size such as `20G` (20 GiB) or `512M`.
+		Size *Size `json:"size,omitempty"`
+	} `json:"data"`
+	Description   string `json:"description"`
+	Devcontainers bool   `json:"devcontainers"`
+	Home          struct {
+		Excludes     *[]string                         `json:"excludes,omitempty"`
+		Mode         *TemplateSettingsHomeMode         `json:"mode,omitempty"`
+		SecondServer *TemplateSettingsHomeSecondServer `json:"second_server,omitempty"`
+
+		// Size A binary size such as `20G` (20 GiB) or `512M`.
+		Size *Size `json:"size,omitempty"`
+	} `json:"home"`
+
+	// HomeSeed How a new home gets its contents (PRD §7.9.2.1).
+	HomeSeed   TemplateHomeSeed           `json:"home_seed"`
+	IdleAction TemplateSettingsIdleAction `json:"idle_action"`
+
+	// IdleTimeout A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	IdleTimeout Duration `json:"idle_timeout"`
+	Image       string   `json:"image"`
+	Jobs        struct {
+		AttachVolumes *bool `json:"attach_volumes,omitempty"`
+
+		// MaxRuntime A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxRuntime *Duration `json:"max_runtime,omitempty"`
+		UsePool    *bool     `json:"use_pool,omitempty"`
+	} `json:"jobs"`
+	LifetimeAction TemplateSettingsLifetimeAction `json:"lifetime_action"`
+
+	// MaxLifetime A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	MaxLifetime Duration `json:"max_lifetime"`
+	Network     struct {
+		DirectAccess *bool                                `json:"direct_access,omitempty"`
+		Mode         *TemplateSettingsNetworkMode         `json:"mode,omitempty"`
+		Reachability *TemplateSettingsNetworkReachability `json:"reachability,omitempty"`
+	} `json:"network"`
+	Pause struct {
+		Allowed       *bool `json:"allowed,omitempty"`
+		HoldsLifetime *bool `json:"holds_lifetime,omitempty"`
+
+		// Max A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Max *Duration `json:"max,omitempty"`
+	} `json:"pause"`
+	Pool struct {
+		// MaxAge A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxAge *Duration                 `json:"max_age,omitempty"`
+		Mode   *TemplateSettingsPoolMode `json:"mode,omitempty"`
+	} `json:"pool"`
+	Previews struct {
+		Access    *TemplateSettingsPreviewsAccess `json:"access,omitempty"`
+		RateLimit *struct {
+			Burst *int `json:"burst,omitempty"`
+			Rps   *int `json:"rps,omitempty"`
+		} `json:"rate_limit,omitempty"`
+	} `json:"previews"`
+
+	// Provider The provider that creates the template's servers; required once defaults are applied.
+	Provider  string                    `json:"provider"`
+	Recording TemplateSettingsRecording `json:"recording"`
+
+	// Regions Allowed regions; the first is the default.
+	Regions []string `json:"regions"`
+	Retries struct {
+		Attempts *int `json:"attempts,omitempty"`
+
+		// InitialBackoff A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		InitialBackoff *Duration `json:"initial_backoff,omitempty"`
+	} `json:"retries"`
+	Sessions struct {
+		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
+
+		// MaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxDuration *Duration `json:"max_duration,omitempty"`
+		MaxPerUser  *int      `json:"max_per_user,omitempty"`
+	} `json:"sessions"`
+	SetupScript string `json:"setup_script"`
+
+	// Size The provider's instance size.
+	Size      string `json:"size"`
+	Snapshots struct {
+		Schedule *string `json:"schedule,omitempty"`
+	} `json:"snapshots"`
+	Sync struct {
+		// PushInterval A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		PushInterval *Duration `json:"push_interval,omitempty"`
+	} `json:"sync"`
+	Warnings []Duration `json:"warnings"`
+}
+
+// TemplateSettingsActivitySignals defines model for TemplateSettings.ActivitySignals.
+type TemplateSettingsActivitySignals string
+
+// TemplateSettingsAgentOfflineAction defines model for TemplateSettings.Agent.OfflineAction.
+type TemplateSettingsAgentOfflineAction string
+
+// TemplateSettingsAgentInstall defines model for TemplateSettings.AgentInstall.
+type TemplateSettingsAgentInstall string
+
+// TemplateSettingsArch defines model for TemplateSettings.Arch.
+type TemplateSettingsArch string
+
+// TemplateSettingsConnectOnStopped defines model for TemplateSettings.Connect.OnStopped.
+type TemplateSettingsConnectOnStopped string
+
+// TemplateSettingsHomeMode defines model for TemplateSettings.Home.Mode.
+type TemplateSettingsHomeMode string
+
+// TemplateSettingsHomeSecondServer defines model for TemplateSettings.Home.SecondServer.
+type TemplateSettingsHomeSecondServer string
+
+// TemplateSettingsIdleAction defines model for TemplateSettings.IdleAction.
+type TemplateSettingsIdleAction string
+
+// TemplateSettingsLifetimeAction defines model for TemplateSettings.LifetimeAction.
+type TemplateSettingsLifetimeAction string
+
+// TemplateSettingsNetworkMode defines model for TemplateSettings.Network.Mode.
+type TemplateSettingsNetworkMode string
+
+// TemplateSettingsNetworkReachability defines model for TemplateSettings.Network.Reachability.
+type TemplateSettingsNetworkReachability string
+
+// TemplateSettingsPoolMode defines model for TemplateSettings.Pool.Mode.
+type TemplateSettingsPoolMode string
+
+// TemplateSettingsPreviewsAccess defines model for TemplateSettings.Previews.Access.
+type TemplateSettingsPreviewsAccess string
+
+// TemplateSettingsRecording defines model for TemplateSettings.Recording.
+type TemplateSettingsRecording string
+
+// TemplateSpec The fields a template version sets (PRD §7.2): the template-only
+// fields and any key of the defaults block (§7.25.1), each optional.
+// A field left out, or null, inherits from the defaults block, field
+// by field; a list replaces the default list.
+type TemplateSpec struct {
+	ActivitySignals *[]TemplateSpecActivitySignals `json:"activity_signals,omitempty"`
+	Agent           *struct {
+		OfflineAction *TemplateSpecAgentOfflineAction `json:"offline_action,omitempty"`
+
+		// OfflineGrace A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		OfflineGrace *Duration `json:"offline_grace,omitempty"`
+	} `json:"agent,omitempty"`
+	AgentInstall *TemplateSpecAgentInstall `json:"agent_install,omitempty"`
+	AgentLoad    *struct {
+		CpuPercent *int      `json:"cpu_percent,omitempty"`
+		Processes  *[]string `json:"processes,omitempty"`
+
+		// Window A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Window *Duration `json:"window,omitempty"`
+	} `json:"agent_load,omitempty"`
+	Arch    *TemplateSpecArch `json:"arch,omitempty"`
+	Connect *struct {
+		OnStopped *TemplateSpecConnectOnStopped `json:"on_stopped,omitempty"`
+	} `json:"connect,omitempty"`
+	Data *struct {
+		// Expiry A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Expiry    *Duration `json:"expiry,omitempty"`
+		MountPath *string   `json:"mount_path,omitempty"`
+
+		// Size A binary size such as `20G` (20 GiB) or `512M`.
+		Size *Size `json:"size,omitempty"`
+	} `json:"data,omitempty"`
+	Description   *string `json:"description,omitempty"`
+	Devcontainers *bool   `json:"devcontainers,omitempty"`
+	Home          *struct {
+		Excludes     *[]string                     `json:"excludes,omitempty"`
+		Mode         *TemplateSpecHomeMode         `json:"mode,omitempty"`
+		SecondServer *TemplateSpecHomeSecondServer `json:"second_server,omitempty"`
+
+		// Size A binary size such as `20G` (20 GiB) or `512M`.
+		Size *Size `json:"size,omitempty"`
+	} `json:"home,omitempty"`
+
+	// HomeSeed How a new home gets its contents (PRD §7.9.2.1).
+	HomeSeed   *TemplateHomeSeed       `json:"home_seed,omitempty"`
+	IdleAction *TemplateSpecIdleAction `json:"idle_action,omitempty"`
+
+	// IdleTimeout A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	IdleTimeout *Duration `json:"idle_timeout,omitempty"`
+	Image       *string   `json:"image,omitempty"`
+	Jobs        *struct {
+		AttachVolumes *bool `json:"attach_volumes,omitempty"`
+
+		// MaxRuntime A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxRuntime *Duration `json:"max_runtime,omitempty"`
+		UsePool    *bool     `json:"use_pool,omitempty"`
+	} `json:"jobs,omitempty"`
+	LifetimeAction *TemplateSpecLifetimeAction `json:"lifetime_action,omitempty"`
+
+	// MaxLifetime A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	MaxLifetime *Duration `json:"max_lifetime,omitempty"`
+	Network     *struct {
+		DirectAccess *bool                            `json:"direct_access,omitempty"`
+		Mode         *TemplateSpecNetworkMode         `json:"mode,omitempty"`
+		Reachability *TemplateSpecNetworkReachability `json:"reachability,omitempty"`
+	} `json:"network,omitempty"`
+	Pause *struct {
+		Allowed       *bool `json:"allowed,omitempty"`
+		HoldsLifetime *bool `json:"holds_lifetime,omitempty"`
+
+		// Max A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Max *Duration `json:"max,omitempty"`
+	} `json:"pause,omitempty"`
+	Pool *struct {
+		// MaxAge A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxAge *Duration             `json:"max_age,omitempty"`
+		Mode   *TemplateSpecPoolMode `json:"mode,omitempty"`
+	} `json:"pool,omitempty"`
+	Previews *struct {
+		Access    *TemplateSpecPreviewsAccess `json:"access,omitempty"`
+		RateLimit *struct {
+			Burst *int `json:"burst,omitempty"`
+			Rps   *int `json:"rps,omitempty"`
+		} `json:"rate_limit,omitempty"`
+	} `json:"previews,omitempty"`
+
+	// Provider The provider that creates the template's servers; required once defaults are applied.
+	Provider  *string                `json:"provider,omitempty"`
+	Recording *TemplateSpecRecording `json:"recording,omitempty"`
+
+	// Regions Allowed regions; the first is the default.
+	Regions *[]string `json:"regions,omitempty"`
+	Retries *struct {
+		Attempts *int `json:"attempts,omitempty"`
+
+		// InitialBackoff A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		InitialBackoff *Duration `json:"initial_backoff,omitempty"`
+	} `json:"retries,omitempty"`
+	Sessions *struct {
+		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
+
+		// MaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxDuration *Duration `json:"max_duration,omitempty"`
+		MaxPerUser  *int      `json:"max_per_user,omitempty"`
+	} `json:"sessions,omitempty"`
+	SetupScript *string `json:"setup_script,omitempty"`
+
+	// Size The provider's instance size.
+	Size      *string `json:"size,omitempty"`
+	Snapshots *struct {
+		Schedule *string `json:"schedule,omitempty"`
+	} `json:"snapshots,omitempty"`
+	Sync *struct {
+		// PushInterval A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		PushInterval *Duration `json:"push_interval,omitempty"`
+	} `json:"sync,omitempty"`
+	Warnings *[]Duration `json:"warnings,omitempty"`
+}
+
+// TemplateSpecActivitySignals defines model for TemplateSpec.ActivitySignals.
+type TemplateSpecActivitySignals string
+
+// TemplateSpecAgentOfflineAction defines model for TemplateSpec.Agent.OfflineAction.
+type TemplateSpecAgentOfflineAction string
+
+// TemplateSpecAgentInstall defines model for TemplateSpec.AgentInstall.
+type TemplateSpecAgentInstall string
+
+// TemplateSpecArch defines model for TemplateSpec.Arch.
+type TemplateSpecArch string
+
+// TemplateSpecConnectOnStopped defines model for TemplateSpec.Connect.OnStopped.
+type TemplateSpecConnectOnStopped string
+
+// TemplateSpecHomeMode defines model for TemplateSpec.Home.Mode.
+type TemplateSpecHomeMode string
+
+// TemplateSpecHomeSecondServer defines model for TemplateSpec.Home.SecondServer.
+type TemplateSpecHomeSecondServer string
+
+// TemplateSpecIdleAction defines model for TemplateSpec.IdleAction.
+type TemplateSpecIdleAction string
+
+// TemplateSpecLifetimeAction defines model for TemplateSpec.LifetimeAction.
+type TemplateSpecLifetimeAction string
+
+// TemplateSpecNetworkMode defines model for TemplateSpec.Network.Mode.
+type TemplateSpecNetworkMode string
+
+// TemplateSpecNetworkReachability defines model for TemplateSpec.Network.Reachability.
+type TemplateSpecNetworkReachability string
+
+// TemplateSpecPoolMode defines model for TemplateSpec.Pool.Mode.
+type TemplateSpecPoolMode string
+
+// TemplateSpecPreviewsAccess defines model for TemplateSpec.Previews.Access.
+type TemplateSpecPreviewsAccess string
+
+// TemplateSpecRecording defines model for TemplateSpec.Recording.
+type TemplateSpecRecording string
+
+// TemplateSummary What a developer sees of a template (PRD §7.28): what its servers
+// run on and the timers that end them, with the settings that move
+// those timers. It leaves out the setup script, the publisher and
+// the problems.
+type TemplateSummary struct {
+	// ActivitySignals What counts as activity for the idle timer.
+	ActivitySignals []TemplateSummaryActivitySignals `json:"activity_signals"`
+	Agent           struct {
+		OfflineAction TemplateSummaryAgentOfflineAction `json:"offline_action"`
+
+		// OfflineGrace A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		OfflineGrace Duration `json:"offline_grace"`
+	} `json:"agent"`
+	AgentLoad struct {
+		CpuPercent int      `json:"cpu_percent"`
+		Processes  []string `json:"processes"`
+
+		// Window A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Window Duration `json:"window"`
+	} `json:"agent_load"`
+	Arch        TemplateSummaryArch       `json:"arch"`
+	Description string                    `json:"description"`
+	Id          string                    `json:"id"`
+	IdleAction  TemplateSummaryIdleAction `json:"idle_action"`
+
+	// IdleTimeout A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	IdleTimeout    Duration                      `json:"idle_timeout"`
+	Image          string                        `json:"image"`
+	LifetimeAction TemplateSummaryLifetimeAction `json:"lifetime_action"`
+
+	// MaxLifetime A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	MaxLifetime Duration `json:"max_lifetime"`
+	Name        string   `json:"name"`
+	Pause       struct {
+		Allowed       bool `json:"allowed"`
+		HoldsLifetime bool `json:"holds_lifetime"`
+
+		// Max A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		Max Duration `json:"max"`
+	} `json:"pause"`
+	Provider string `json:"provider"`
+
+	// Regions Allowed regions; the first is the default.
+	Regions  []string `json:"regions"`
+	Sessions struct {
+		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		IdleDisconnect Duration `json:"idle_disconnect"`
+
+		// MaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxDuration Duration `json:"max_duration"`
+	} `json:"sessions"`
+	Size     string     `json:"size"`
+	Version  int        `json:"version"`
+	Warnings []Duration `json:"warnings"`
+}
+
+// TemplateSummaryActivitySignals defines model for TemplateSummary.ActivitySignals.
+type TemplateSummaryActivitySignals string
+
+// TemplateSummaryAgentOfflineAction defines model for TemplateSummary.Agent.OfflineAction.
+type TemplateSummaryAgentOfflineAction string
+
+// TemplateSummaryArch defines model for TemplateSummary.Arch.
+type TemplateSummaryArch string
+
+// TemplateSummaryIdleAction defines model for TemplateSummary.IdleAction.
+type TemplateSummaryIdleAction string
+
+// TemplateSummaryLifetimeAction defines model for TemplateSummary.LifetimeAction.
+type TemplateSummaryLifetimeAction string
+
+// TemplateSummaryList defines model for TemplateSummaryList.
+type TemplateSummaryList struct {
+	Items []TemplateSummary `json:"items"`
+}
+
+// TemplateVersion defines model for TemplateVersion.
+type TemplateVersion struct {
+	ApplyPolicyToRunning bool      `json:"apply_policy_to_running"`
+	Problems             []string  `json:"problems"`
+	PublishedAt          time.Time `json:"published_at"`
+	PublishedBy          string    `json:"published_by"`
+	PublishedByName      *string   `json:"published_by_name,omitempty"`
+
+	// Settings The template in effect, every field set: the defaults block with the version's spec applied.
+	Settings TemplateSettings `json:"settings"`
+
+	// Spec The fields a template version sets (PRD §7.2): the template-only
+	// fields and any key of the defaults block (§7.25.1), each optional.
+	// A field left out, or null, inherits from the defaults block, field
+	// by field; a list replaces the default list.
+	Spec       TemplateSpec `json:"spec"`
+	TemplateId string       `json:"template_id"`
+	Version    int          `json:"version"`
+}
+
+// TemplateVersionList defines model for TemplateVersionList.
+type TemplateVersionList struct {
+	Items []TemplateVersion `json:"items"`
 }
 
 // Token defines model for Token.
@@ -1002,6 +2250,9 @@ type TokenIDPath = string
 // UserIDPath defines model for UserIDPath.
 type UserIDPath = string
 
+// VersionPath defines model for VersionPath.
+type VersionPath = int
+
 // Accepted defines model for Accepted.
 type Accepted = JobAccepted
 
@@ -1121,6 +2372,15 @@ type CreatePermissionSetJSONRequestBody = PermissionSetCreate
 
 // UpdatePermissionSetJSONRequestBody defines body for UpdatePermissionSet for application/json ContentType.
 type UpdatePermissionSetJSONRequestBody = PermissionSetUpdate
+
+// CreateTemplateJSONRequestBody defines body for CreateTemplate for application/json ContentType.
+type CreateTemplateJSONRequestBody = TemplateCreate
+
+// RenameTemplateJSONRequestBody defines body for RenameTemplate for application/json ContentType.
+type RenameTemplateJSONRequestBody = TemplateRename
+
+// PublishTemplateJSONRequestBody defines body for PublishTemplate for application/json ContentType.
+type PublishTemplateJSONRequestBody = TemplatePublish
 
 // CreateInviteJSONRequestBody defines body for CreateInvite for application/json ContentType.
 type CreateInviteJSONRequestBody = InviteCreate

@@ -29,6 +29,9 @@ func Reload(m Reloader, logger *slog.Logger) (config.ReloadResult, error) {
 		slog.Any("applied", nonNil(res.Applied)),
 		slog.Any("needs_restart", nonNil(res.NeedsRestart)),
 	)
+	for _, w := range res.Warnings {
+		logger.Warn("configuration reload warning", slog.String("warning", w))
+	}
 	return res, nil
 }
 
