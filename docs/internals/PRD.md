@@ -10,6 +10,8 @@
 
 Tidepool manages ephemeral development servers. Developers create a server when they need one, connect to it over SSH, mosh or a browser terminal, and Tidepool stops or terminates it automatically after a period of inactivity or when it reaches its maximum lifetime. Each user's home directory and each server's data volume persist across those terminations, so a fresh server picks up where the last one left off. A developer can pause auto-termination on a single server when they need it to stay up.
 
+Tidepool also gives audited SSH access to long-lived servers it did not create. These **registered hosts** enroll with the agent (or without it), and access to them is granted by label, standing or just in time with approvals, and recorded through the same gateway (§7.35).
+
 Tidepool runs as a single container on its own server (the control server). It keeps everything it manages in one SQLite database, serves a web UI that shows what is happening across the fleet as it happens, and records sessions for playback in the style of Gravitational Teleport. Servers are created through pluggable providers: scripts or OpenTofu/Terraform modules, with examples for DigitalOcean, AWS EC2, Incus/LXD, OrbStack and Docker.
 
 ## 2. Design philosophy
@@ -33,6 +35,7 @@ A second principle runs through the design: **admins set policy on templates, de
 - Let owners share servers, let permitted users join live sessions, and expose HTTP and TCP ports through preview URLs.
 - Pull secrets onto servers on demand from an external secret store, without Tidepool ever holding the secret values.
 - Provide a web UI, mobile-friendly throughout, that shows activity, server state and timers as they change.
+- Give audited SSH access to long-lived registered hosts: label-based standing access, just-in-time requests with approvals, optional break-glass, and the same recording and audit as ephemeral servers.
 - Run as one Docker container on its own server, with all control state in one SQLite database.
 
 ### 3.2 Non-goals (v1)
@@ -49,7 +52,7 @@ A second principle runs through the design: **admins set policy on templates, de
 
 The intended users are a small engineering team (up to about 25 people) and the one operator or admin who runs Tidepool for them. Developers want a clean, capable machine for a branch, a review, an experiment or a long-running build, without keeping a fleet of personal VMs alive and paying for them overnight. They want their shell setup and dotfiles to be there every time, their work to survive the machine going away, and to connect with the tools they already use: `ssh`, `mosh`, VS Code Remote-SSH, or a browser when nothing else is at hand, including from a phone.
 
-The admin wants spending to stay bounded without chasing people, wants to know who did what on which machine, and wants to change images, sizes and policies in one place.
+The admin wants spending to stay bounded without chasing people, wants to know who did what on which machine, and wants to change images, sizes and policies in one place. The same admin, or the team's operators, also want every SSH login to the team's long-lived servers to go through one audited path, with access granted for a reason and for a time rather than handed out forever.
 
 ## 5. Assumptions and constraints
 
@@ -85,6 +88,12 @@ The admin wants spending to stay bounded without chasing people, wants to know w
 - **Preview.** A URL on the control server that forwards to a port on a server (§7.18).
 - **Job.** A non-interactive run: create a server, run a command, collect output and artifacts, terminate (§7.31).
 - **Permission set.** An admin-defined set of permissions that can be granted to users or on a server (§7.26.4).
+- **Registered host.** A long-lived server Tidepool did not create, enrolled for audited SSH access (§7.35). **Agentless host:** one enrolled without the agent.
+- **Host profile.** The admin-defined, versioned policy for registered hosts (§7.35.2).
+- **Login.** The Unix account a user reaches a registered host as: a **mapped login** (an existing account such as `deploy`) or a **created account** (the user's own) (§7.35.3).
+- **Grant.** Permission to use a login on hosts: **standing** (from permission sets) or **just-in-time** (from an approved access request) (§7.35.5, §7.35.6).
+- **Access request / approver.** A user's request for a time-limited grant, and the users allowed to approve it (§7.35.6).
+- **Break-glass.** A self-granted, alerted and reviewed emergency grant (§7.35.7).
 - **Secret store / secret ref.** An external secret backend and a mapping from one of its paths to an env var or file on the server (§7.19).
 
 ## 7. Functional requirements
@@ -473,6 +482,8 @@ The gateway is an SSH server built into Tidepool (`golang.org/x/crypto/ssh`), li
 
 The server name in these forms resolves first among the caller's own servers, then among servers shared with them where the name is unambiguous; `owner/name` in the menu and `owner+name` style routing break ties.
 
+Registered hosts (§7.35) are addressed the same way: `ssh deploy+db-1@gateway` connects to host `db-1` as login `deploy`, and `ssh db-1@gateway` uses the user's only granted login there (or asks, when there are several). Host names are unique across the installation and resolve after the caller's own and shared servers. For a host, the certificate's principal is the granted login (§7.35.3). The interactive menu lists the hosts the user has grants on, and offers to request access to the others they can see.
+
 #### 7.11.3 Authentication
 
 Users authenticate with SSH public keys they have uploaded (§7.26.2). The gateway then connects to the server's sshd with a certificate signed by Tidepool's internal SSH CA, valid for 1 hour, naming the user as its principal. Servers trust the CA through user-data (`TrustedUserCAKeys`), so users' own keys are written to a server only when its template allows direct SSH (§7.12).
@@ -652,7 +663,7 @@ Providers report a cost estimate as an output (`cost_estimate` in a script respo
 ### 7.22 Notifications
 
 - **In-session messages** before a stop or terminate (default 15 minutes and 1 minute before), before a pause expires, and before a session's max duration.
-- **Webhooks, Slack/Discord and email** (§7.32) for termination warnings, quota and budget warnings, failures, and "needs attention" items for admins.
+- **Webhooks, Slack/Discord and email** (§7.32) for termination warnings, quota and budget warnings, failures, and "needs attention" items for admins; access requests to their approvers; approvals, denials and grant expiry warnings to requesters; and break-glass alerts to every admin on every configured channel (§7.35).
 
 Users choose which channels they get, among those the admin has configured.
 
@@ -666,6 +677,7 @@ The CLI is the same binary (`tidepool`), authenticating with an API token (§7.2
 | Sharing, previews  | `share`, `unshare`, `preview add`, `preview list`, `preview rm`, `forward`                          |
 | Jobs, recordings   | `run`, `logs`, `recordings list`, `recordings play`, `recordings download`, `sessions join`         |
 | Config helpers     | `ssh-config`, `keys add`, `keys list`, `keys rm`, `tokens`, `completion`, `dotfiles run`, `home apply` |
+| Registered hosts   | `hosts list`, `hosts show`, `hosts enroll-token`, `hosts labels`, `hosts deregister`, `access request`, `access list`, `access approve`, `access deny`, `access cancel`, `breakglass` |
 
 `tidepool ssh` and `tidepool mosh` wrap the system `ssh` and `mosh` through the gateway, so the user's own client, config and keys are used.
 
@@ -678,7 +690,8 @@ The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale 
 - **Terminal.** The web terminal (§7.14).
 - **Sessions.** Search and the session player, including live view (§14.4).
 - **Account.** Display name and email, SSH keys, API tokens, dotfiles and install command, home files and uploaded archives (§7.9.2.1), saved home snapshots, default template and region, presets, notification channels, password.
-- **Admin.** Templates and the template editor (§14.5), providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log.
+- **Hosts.** Registered hosts with labels, profile, mode and health, connect buttons for hosts the user has grants on, and access requests and approvals (§14.7, §14.8).
+- **Admin.** Templates and the template editor (§14.5), host profiles (§14.9), host join tokens, providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log.
 
 The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11).
 
@@ -770,6 +783,18 @@ quotas:
   job_hours: { limit: unlimited }
   warn_at: 80%
 
+host_defaults:                 # the defaults every host profile inherits (§7.35.2)
+  enforcement: gateway_only
+  login_mode: mapped
+  sudo: false
+  recording: output_input
+  standing_access: true
+  jit_max_duration: 8h
+  approvers: [admins, label_approvers]
+  approvals_required: 1
+  breakglass: false
+  grant_expiry: end            # end | continue
+
 retention:
   recordings: { archive_after: 7d, local: 30d, archive: 1y, disk_reserve: 5GB }
   audit: 1y
@@ -807,6 +832,10 @@ There are two roles: **developer** and **admin**. Admins can do everything. What
 - what an owner can grant when sharing a server (§7.17.1);
 - connect, view sessions, join sessions (read-only or read-write), pause, stop, terminate, share, manage previews;
 - which recordings a user can watch, search and export (§7.30);
+- logins on registered hosts matching labels, with or without sudo (§7.35.5);
+- approving access requests for hosts matching labels (§7.35.6);
+- enrolling hosts, limited to certain profiles and labels (§7.35.1);
+- break-glass (§7.35.7);
 - port and agent forwarding (§7.11.4);
 - host shell access on devcontainer servers (§7.20.3).
 
@@ -866,7 +895,7 @@ A job creates a server, runs one command, streams its output, and terminates the
 
 ### 7.32 Integrations
 
-- **Webhooks.** Signed (HMAC-SHA256 over the body, with a timestamp header) event deliveries for lifecycle, session, quota and pause events, with retries.
+- **Webhooks.** Signed (HMAC-SHA256 over the body, with a timestamp header) event deliveries for lifecycle, session, quota and pause events, and for host enrollment and deregistration, access requests, approvals, denials, grants, expiries and break-glass, with retries.
 - **Slack and Discord.** Built-in message formats for termination warnings, quota alerts and failures, sent to their incoming webhooks.
 - **Email.** SMTP for the same notices.
 - **Prometheus.** `GET /metrics` (§13.13) with servers by state and template, sessions by kind, provisioning step durations, pool levels, provider errors, recording bytes and cost estimates.
@@ -907,6 +936,103 @@ Reconciliation (§7.1.4) lists orphan resources and orphan rows on the "Needs at
 #### 7.34.4 Provider outages
 
 When a provider is degraded (§7.3.4), its templates show a banner, creates on them are refused or queued (the user chooses in the UI; the CLI queues with `--queue`), and idle and lifetime actions for its servers wait until the provider recovers, so that no server is left half-stopped or half-terminated. The warning notices say the action is delayed.
+
+### 7.35 Registered hosts
+
+Tidepool also gives audited SSH access to long-lived servers it did not create: **registered hosts**. They use the same gateway, SSH CA, agent, recording, live join, permission sets, groups and audit log as ephemeral servers. What differs is who owns the machine. Tidepool never creates or destroys a registered host, so providers, idle and lifetime timers, pausing, warm pools, volumes, home seeding, and server and cost quotas do not apply to them.
+
+#### 7.35.1 Enrollment
+
+- **With the agent (default).** An admin, or a user with the enroll-hosts permission (§7.26.4), creates a host join token in the UI or with `tidepool hosts enroll-token`, choosing the host profile (§7.35.2) and initial labels (§7.35.7), within the profiles and labels their permission allows. On the host, `tidepool agent enroll --token ...` (or the one-line install script the UI shows) exchanges the token for an mTLS certificate (§7.4.4), opens the tunnel (§7.6.2), and configures sshd to trust Tidepool's SSH CA. The host then reports activity and records direct sessions like an ephemeral server's agent.
+- **Agentless.** For hosts where installing software is not allowed, an admin adds Tidepool's SSH CA public key to the host's `TrustedUserCAKeys` and registers the host's address and profile in the UI. The gateway connects to the address directly (so the control server must be able to reach it). Agentless hosts have no tunnel, no host-side recording, no account creation and no enforcement by Tidepool: only sessions through the gateway are recorded, and the host's other ways in are the operator's to close.
+
+> **⚖ Trade-off.** An agentless host is only as audited as the operator makes it: Tidepool records what goes through the gateway, but cannot stop or see logins that bypass it. We offer agentless mode anyway because some hosts cannot run extra software, and gateway-recorded access to them is better than none. The hosts list marks agentless hosts, so nobody mistakes them for enforced ones.
+
+Host join tokens are valid once, for 15 minutes, like a server's (§7.4.4).
+
+#### 7.35.2 Host profiles
+
+A host profile is the registered-host counterpart of a template: admin-defined, versioned like templates (§7.28), with a `host_defaults` block (§7.25.1) every profile inherits from. Each host uses one profile. A profile holds:
+
+| Field                  | Values                                                                   | Default                         |
+| ---------------------- | ------------------------------------------------------------------------ | ------------------------------- |
+| Enforcement            | `gateway_only`, `direct_allowed`                                         | `gateway_only`                  |
+| Login mode             | `mapped`, `created`, `both`                                              | `mapped`                        |
+| Sudo for created accounts | allowed or not                                                        | not allowed                     |
+| Recording policy       | `off`, `output`, `output_input` (§7.15.1)                                | `output_input`                  |
+| Standing access        | allowed, or JIT required for every session                               | allowed                         |
+| JIT max duration       | duration                                                                 | 8h                              |
+| Approvers              | admins, label approvers, or both                                         | both                            |
+| Approvals required     | 1 or 2 distinct approvers                                                | 1                               |
+| Break-glass            | allowed or not                                                           | not allowed                     |
+| Grant expiry in session| `end` (warn at 5m and 1m, then end the session) or `continue` (block only new sessions) | `end`           |
+| Session limits         | max session duration, idle-session disconnect (§7.11.6)                  | as global defaults              |
+| Previews               | access policy and rate limit (§7.18)                                     | as global defaults              |
+| Secrets                | secret refs fetched onto the host (§7.19)                                | none                            |
+| Jobs                   | whether jobs may run on hosts with this profile, max job runtime         | as global defaults              |
+
+Publishing a new profile version applies to the profile's hosts at once, because there is nothing to recreate. Changing a host's profile is an audited admin action.
+
+#### 7.35.3 Logins and accounts
+
+- **Mapped logins.** Permission sets grant existing account names (for example `deploy` or `ubuntu`) on hosts matching labels. The gateway signs a 1-hour certificate (§7.11.3) whose principal is exactly the granted login.
+- **Created accounts.** The agent creates each user's own account on first login, with the user's stable UID and GID (§7.9.2). Homes on registered hosts are local to the host; they are not seeded or synced.
+- **Sudo.** For created accounts, the profile says whether sudo is possible, and each grant (standing or JIT) says whether this user gets it. The agent manages a sudoers drop-in for the accounts it created, adding and removing entries as grants start and end.
+
+Agentless hosts support mapped logins only.
+
+#### 7.35.4 Enforcement
+
+- **`gateway_only`.** At enrollment the agent turns off password authentication and authorized-keys authentication in sshd, leaving only certificates signed by Tidepool's CA, so the gateway is the only way in.
+- **`direct_allowed`.** Users can also SSH to the host directly with certificates from `tidepool ssh-config` (signed for their granted logins); the agent records those sessions, best effort (§7.6.5).
+
+#### 7.35.5 Standing access
+
+Permission sets (§7.26.4) can grant logins on hosts matching labels, with or without sudo, to users and groups. A profile can turn standing access off, so that every session needs a just-in-time grant.
+
+#### 7.35.6 Just-in-time access requests
+
+- **Request.** A user asks for a login on one host, or on all hosts matching a label set, for a duration up to the profile's maximum, with a reason, and with sudo if they need it and the profile allows it. Requests are made in the UI, with `tidepool access request`, or through the API.
+- **Approvers.** Each profile chooses who can approve: admins, users whose permission sets let them approve for labels the hosts match, or both. Requests are routed to every eligible approver (§7.22). A request whose hosts use several profiles needs each profile's approvals.
+- **Approvals.** Each profile requires 1 or 2 distinct approvals. Requesters can never approve their own request. Approvers can also deny, with a reason, and requesters can cancel.
+- **Grant.** Approval creates a grant from approval time until the requested duration ends. When it expires, the profile decides whether open sessions are warned at 5 minutes and 1 minute and then ended, or continue while new sessions are refused.
+- **Audit.** Requests, approvals, denials, cancellations, grants and expiries are audited and sent as events (§7.32).
+
+#### 7.35.7 Break-glass
+
+A profile can allow break-glass. A user with the break-glass permission then grants themselves access at once, without approval, with a reason and a duration up to the profile's maximum. Admins are alerted immediately on every configured channel. Each break-glass grant opens a review that an admin must complete (noting whether the use was justified); open reviews appear on the "Needs attention" page (§14.6) until done.
+
+> **⚖ Trade-off.** Break-glass lets one person reach a host with no second pair of eyes. We allow it, off by default and per profile, because an incident at 3am cannot wait for an approver, and make it loud instead of quiet: immediate alerts, a full recording, and a review that stays open until an admin closes it.
+
+#### 7.35.8 Labels
+
+A host's labels come from three places:
+
+- **Enrollment:** labels carried by the join token.
+- **The UI and API:** admins edit any host's labels; enrollers edit labels within their permission's scope.
+- **The agent:** facts about the host, such as its OS, architecture and hostname, which are read-only in the UI and updated by the agent.
+
+Access, approvals and enrollment scopes all match on labels.
+
+#### 7.35.9 What applies to registered hosts
+
+| Applies                                                                                        | Does not apply |
+| ---------------------------------------------------------------------------------------------- | -------------- |
+| Gateway SSH and scp/sftp (§7.11), mosh through the gateway (§7.13), the web terminal (§7.14)   | Providers, templates and the spawn flow |
+| Recording, live view, approved joins, silent admin watching (§7.15-§7.17)                       | Idle and lifetime timers, pausing |
+| Recording search, access, export, legal hold (§7.30)                                           | Warm pools |
+| HTTP previews and CLI TCP forwarding (§7.18)                                                   | Home and data volumes, snapshots, seeding |
+| Secrets fetched onto the host (§7.19), with agent enrollment                                   | Server, storage and cost quotas |
+| Jobs: a recorded command on one host or on every host matching labels (§7.31), without creating or terminating anything | |
+| Audit log, notifications, webhooks, metrics                                                    | |
+
+#### 7.35.10 Health
+
+Agent-enrolled hosts report heartbeats. A host whose agent stops reporting is shown as unreachable on the hosts list; Tidepool never stops or changes a registered host because of it. Agentless hosts are checked by the gateway with a connection attempt on a schedule and shown as reachable or not.
+
+#### 7.35.11 Deregistration
+
+An admin (or an enroller within scope) deregisters a host. Tidepool revokes the agent's certificate, ends open sessions, and revokes grants on the host. If the agent is reachable, it removes Tidepool's CA trust and sshd changes, the sudoers drop-in, and the accounts it created; their homes are kept unless the admin chooses to remove them. The host's recordings and audit history are kept under normal retention.
 
 ## 8. Non-functional requirements
 
@@ -958,6 +1084,7 @@ When the control server is down, servers keep running. Gateway, mosh and web ter
 | Internal SSH CA                    | Control server    | Long-lived, in `/data/keys`      | Signs gateway-to-server certificates        |
 | Gateway-to-server SSH certificate  | Gateway           | 1 hour                           | Gateway logs in to the server's sshd        |
 | Join token                         | New server        | One use, 15 minutes              | Agent's first contact (§7.4.4)              |
+| Host join token                    | Registered host   | One use, 15 minutes              | Host enrollment (§7.35.1)                   |
 | Agent mTLS certificate             | Agent             | 24 hours, renewed at half-life   | Agent identity, tunnel                      |
 | OIDC identity token                | Agent             | Short-lived                      | Secret store access (§7.19.3)               |
 | OpenTofu state key                 | Control server    | Long-lived, outside the database | State encryption (§7.33.1)                  |
@@ -971,6 +1098,10 @@ When the control server is down, servers keep running. Gateway, mosh and web ter
 - **A leaked database backup** does not include the OpenTofu state key (§7.33.1), passwords are argon2id hashes, and API tokens are stored hashed.
 - **Public previews** expose a server port to anyone with the link, limited by rate limits; templates can forbid them (§7.18.2).
 - **Non-isolated OrbStack machines** can read the Mac's filesystem (§7.9.6).
+- **Agentless hosts** are audited only for sessions through the gateway; other ways in are the operator's to close (§7.35.1).
+- **Standing grants** on registered hosts are a standing risk if a user's account is compromised; profiles can require just-in-time access for every session (§7.35.5).
+- **Break-glass** bypasses approval; it is alerted, recorded and reviewed (§7.35.7).
+- **A compromised registered host** can see what its users do on it, but holds only its own agent certificate; gateway certificates are signed per login and expire after 1 hour.
 - **The control server's Docker socket**, when the Docker provider uses it, is root on the control server (§7.3.5); privileged Docker servers are root on their host.
 - **Silent admin watching** is invisible to the session owner but always audited (§7.17.2).
 
@@ -1079,7 +1210,8 @@ CREATE TABLE volumes (
 CREATE TABLE snapshots (id TEXT PRIMARY KEY, volume_id TEXT NOT NULL, provider_snapshot_id TEXT, created_by TEXT NOT NULL, scheduled INTEGER NOT NULL, created_at TIMESTAMP NOT NULL);
 
 CREATE TABLE sessions (
-  id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  id TEXT PRIMARY KEY, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, user_id TEXT NOT NULL,  -- target: vm | host
+  login TEXT, grant_id TEXT,
   kind TEXT NOT NULL,                 -- ssh | mosh | web | direct_ssh | direct_mosh | job | exec | sftp
   path TEXT NOT NULL,                 -- gateway | direct
   started_at TIMESTAMP NOT NULL, ended_at TIMESTAMP, end_reason TEXT,
@@ -1111,6 +1243,16 @@ CREATE TABLE cost_ledger (vm_id TEXT, volume_id TEXT, period_start TIMESTAMP NOT
 CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, vm_id TEXT, payload TEXT NOT NULL, attempts INTEGER NOT NULL, next_run_at TIMESTAMP, error TEXT);
 CREATE TABLE run_jobs (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL, command TEXT NOT NULL, artifact_path TEXT, keep_on_failure INTEGER NOT NULL, exit_code INTEGER, started_at TIMESTAMP, ended_at TIMESTAMP);
 CREATE TABLE provider_state (resource_key TEXT PRIMARY KEY, kind TEXT NOT NULL, state BLOB, lock_id TEXT, lock_info TEXT, updated_at TIMESTAMP NOT NULL);  -- tofu http backend and script blobs
+
+CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, profile_id TEXT NOT NULL, mode TEXT NOT NULL, address TEXT, state TEXT NOT NULL, agent_last_seen_at TIMESTAMP, agent_cert_serial TEXT, enrolled_by TEXT NOT NULL, enrolled_at TIMESTAMP NOT NULL, deregistered_at TIMESTAMP);  -- mode: agent | agentless
+CREATE TABLE host_labels (host_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (host_id, key));  -- source: enrollment | ui | agent
+CREATE TABLE host_profiles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, current_version INTEGER NOT NULL);
+CREATE TABLE host_profile_versions (profile_id TEXT NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, published_by TEXT NOT NULL, published_at TIMESTAMP NOT NULL, PRIMARY KEY (profile_id, version));
+CREATE TABLE host_join_tokens (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, profile_id TEXT NOT NULL, labels TEXT NOT NULL, created_by TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_by_host_id TEXT);
+CREATE TABLE access_requests (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id TEXT, label_selector TEXT, login TEXT NOT NULL, sudo INTEGER NOT NULL, reason TEXT NOT NULL, duration_seconds INTEGER NOT NULL, state TEXT NOT NULL, created_at TIMESTAMP NOT NULL, decided_at TIMESTAMP);  -- state: pending | approved | denied | cancelled | expired
+CREATE TABLE access_approvals (request_id TEXT NOT NULL, approver_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, at TIMESTAMP NOT NULL, PRIMARY KEY (request_id, approver_id));
+CREATE TABLE access_grants (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id TEXT, label_selector TEXT, login TEXT NOT NULL, sudo INTEGER NOT NULL, source TEXT NOT NULL, request_id TEXT, starts_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, revoked_at TIMESTAMP);  -- source: jit | breakglass
+CREATE TABLE breakglass_reviews (grant_id TEXT PRIMARY KEY, reviewer_id TEXT, outcome TEXT, notes TEXT, completed_at TIMESTAMP);
 
 CREATE TABLE web_sessions (...);    -- as Logpond
 CREATE TABLE audit_events (...);    -- as Logpond §10.2
@@ -1247,7 +1389,24 @@ Tidepool uses Tide, the theme shared by the Dokku projects, with Logpond's type,
 | `GET /.well-known/openid-configuration`, `/oidc/jwks` | none     | OIDC discovery for secret stores.               |
 | `GET/POST/DELETE/LOCK/UNLOCK /tofu/state/{key}`  | per-run basic | OpenTofu `http` backend (§7.33.1).              |
 
-### 13.13 Health and metrics
+### 13.13 Registered hosts and access
+
+| Method and path                                   | Purpose                                                         |
+| ------------------------------------------------- | --------------------------------------------------------------- |
+| `GET /api/hosts`, `GET /api/hosts/{id}`           | List and show hosts the caller can see, with labels, profile, mode, health and the caller's grants. |
+| `POST /api/hosts`                                 | Register an agentless host: name, address, profile, labels.     |
+| `PATCH /api/hosts/{id}/labels`                    | Edit enrollment and UI labels (agent labels are read-only).     |
+| `POST /api/hosts/{id}/deregister`                 | Deregister and clean up (§7.35.11).                             |
+| `POST /api/host-join-tokens`                      | Create a host join token: profile, labels.                      |
+| `GET/POST /api/access-requests`                   | List and create requests: host or label selector, login, sudo, duration, reason. |
+| `POST /api/access-requests/{id}/approve`, `/deny`, `/cancel` | Decide or cancel.                                    |
+| `GET /api/access-grants`, `DELETE /api/access-grants/{id}` | List grants; revoke one early.                          |
+| `POST /api/breakglass`                            | Self-grant: host or label selector, login, sudo, duration, reason. |
+| `GET /api/admin/breakglass-reviews`, `POST .../{id}` | List and complete reviews.                                   |
+| `/api/admin/host-profiles`                        | List, create, publish versions.                                 |
+| `POST /agent/enroll`                              | Host join token in exchange for an mTLS certificate.            |
+
+### 13.14 Health and metrics
 
 `GET /healthz` returns `200` when the database, gateway and HTTP server are up, and `503` otherwise. `GET /metrics` is Prometheus format (§7.32).
 
@@ -1368,9 +1527,65 @@ Publishing opens a dialog with "Apply policy changes to running servers" (off by
 │ jose          2 / 3    120/200G  -       $48                              │
 │ lee           1 / 3    80/200G   -       $310                             │
 ├──────────────────────────────────────────────────────────────────────────┤
-│ Needs attention (2)                                                      │
+│ Needs attention (3)                                                      │
 │ orphan droplet 3829 (labels: vm 7a2c, terminated)   [Adopt] [Destroy]    │
+│ break-glass review: lee on db-1 (2026-12-15 03:12)  [Review]             │
 │ cleanup: detach vol-91 failing 3h                   [Retry] [Details]    │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### 14.7 Hosts (`GET /hosts`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Hosts   [env=prod ×] [+ filter]                 [Enroll host] [Requests] │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Host     Labels                    Profile    Mode       Health  Access   │
+│ db-1     env=prod team=api os=deb  prod-strict agent     ✓       [Request]│
+│ api-3    env=prod team=api         prod-strict agent     ✓       deploy 2h│
+│                                                                  [Connect ▾]│
+│ legacy-9 env=prod team=billing     legacy     agentless  ✓       [Request]│
+│ ci-2     env=ci                    default    agent      ⚠ unreachable    │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+Agentless hosts are marked as such everywhere they appear. "Enroll host" shows a join token and the one-line install command for the profiles and labels the user may enroll.
+
+### 14.8 Access requests (`GET /access`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Request access                                                           │
+│ Target   (•) host [db-1      ▾]   ( ) hosts matching [env=prod team=api] │
+│ Login    [deploy ▾]   [ ] sudo        Duration [2h ▾] (max 8h)           │
+│ Reason   [investigating replication lag, INC-412                    ]    │
+│ Needs 1 approval from: admins or team=api approvers      [Send request]  │
+├──────────────────────────────────────────────────────────────────────────┤
+│ To approve (1)                                                           │
+│ ana → deploy on api-3, 2h: "deploy hotfix" 4m ago    [Approve] [Deny]    │
+├──────────────────────────────────────────────────────────────────────────┤
+│ My requests and grants                                                   │
+│ deploy on api-3   granted by lee   expires 12:40   [Revoke]              │
+│ root on db-1      pending (0/1)                    [Cancel]              │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+Users with the break-glass permission on a profile that allows it see a "Break glass" button, which asks for a reason and warns that admins will be alerted.
+
+### 14.9 Host profile editor (`GET /admin/host-profiles/{id}`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Host profile: prod-strict   v3 (published)                 [Publish v4]  │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Enforcement  [gateway only ▾]     Login mode [both ▾]  [✓] sudo allowed   │
+│ Recording    [output+input ▾]                                            │
+│ Access       [ ] standing access allowed (JIT required for every session) │
+│ JIT          max [8h]  approvers [✓ admins ✓ label approvers]  needs [2 ▾]│
+│ Break-glass  [✓] allowed  (alerts admins; review required)               │
+│ On expiry    [end session ▾] (warn at 5m and 1m)                          │
+│ Previews, secrets, jobs, session limits ...                              │
+│ Fields marked ↺ inherit from host defaults.                              │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1450,6 +1665,8 @@ Two ways to run all of Tidepool on one machine, for trying it out and for develo
 - **OpenTofu state key kept outside the database**, so backups need the key file too (§7.33.1).
 - **The control server's Docker socket allowed** for the Docker provider, despite being root on the host (§7.3.5).
 - **Silent, audited admin watching** of live sessions (§7.17.2).
+- **Agentless hosts allowed**, audited only through the gateway (§7.35.1).
+- **Break-glass allowed per profile**, alerted and reviewed rather than prevented (§7.35.7).
 
 ## 17. Open questions
 
@@ -1474,3 +1691,4 @@ The v1 release is considered successful if:
 5. The local quick start works end to end on a Mac with OrbStack and on Linux with Incus (§15.8).
 6. The web UI meets WCAG 2.2 AA (§8.8), and every view, including the web terminal, works on a phone.
 7. Provisioning times are measured and shown per step and template (§8.1).
+8. An agent-enrolled host and an agentless host can be enrolled, reached with standing access and with an approved just-in-time grant, and every session to them appears in recordings and the audit log; on a `gateway_only` host, a login that does not go through the gateway is refused (§7.35).
