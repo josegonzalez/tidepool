@@ -269,9 +269,20 @@ func TestTokenStreams(t *testing.T) {
 		return e.openStream(b), tok
 	}
 
-	// Revoking ends the token's streams, not the user's others.
+	rechecks := e.watchRechecks()
 	revoked, tok := open()
-	other, _ := open()
+	other, otherTok := open()
+	expiring, expiringTok := open()
+	// Each stream's expiry timer and recheck ticker. The tickers start on
+	// their own goroutines, and a ticker stays registered until its stream
+	// ends, so waiting for all six now means no later Advance can run
+	// ahead of one. Waiting later could count a ticker an ended stream
+	// hasn't stopped yet.
+	if err := e.clock.BlockUntil(t.Context(), 6); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoking ends the token's streams, not the user's others.
 	if err := e.svc.RevokeToken(context.Background(), vera.ID, tok.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -282,22 +293,23 @@ func TestTokenStreams(t *testing.T) {
 	default:
 	}
 
-	// A token deleted behind the service's back ends at the recheck.
-	if _, err := e.st.DB().Exec(`DELETE FROM api_tokens`); err != nil {
+	// A token deleted behind the service's back ends at the recheck; a
+	// live one survives it.
+	if _, err := e.st.DB().Exec(`DELETE FROM api_tokens WHERE id = ?`, otherTok.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Advance(StreamRecheck)
+	kept := map[string]bool{}
+	for range 2 {
+		r := <-rechecks
+		kept[r.entry.tokenID] = r.kept
+	}
+	if kept[otherTok.ID] || !kept[expiringTok.ID] {
+		t.Fatalf("recheck kept %v, want only %s", kept, expiringTok.ID)
+	}
 	<-other
 
-	// A token's stream ends at its expiry; a live one survives the
-	// recheck.
-	expiring, _ := open()
-	e.clock.Advance(StreamRecheck)
-	select {
-	case <-expiring:
-		t.Fatal("a live token's stream ended at the recheck")
-	default:
-	}
+	// A token's stream ends at its expiry.
 	e.clock.Advance(24 * time.Hour)
 	<-expiring
 }

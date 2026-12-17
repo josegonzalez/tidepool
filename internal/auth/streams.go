@@ -26,6 +26,9 @@ type streams struct {
 	mu   sync.Mutex
 	next uint64
 	m    map[uint64]streamEntry
+	// rechecked, when set, is called after each recheck with whether it
+	// kept the stream. Tests set it before opening streams.
+	rechecked func(e streamEntry, kept bool)
 }
 
 func (st *streams) add(e streamEntry) uint64 {
@@ -110,52 +113,72 @@ func (s *Service) TrackStreams(next http.Handler) http.Handler {
 }
 
 func (s *Service) trackStream(ctx context.Context, p *Principal) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	id := s.streams.add(streamEntry{userID: p.User.ID, sessionHash: p.sessionHash, tokenID: p.TokenID, cancel: cancel})
-	stop := make(chan struct{})
-	var deadline interface{ Stop() bool }
+	var live func(context.Context, time.Time) (bool, error)
 	switch p.Method {
 	case MethodSession:
-		deadline = s.clock.AfterFunc(s.clock.Until(p.absolute), cancel)
-		go s.recheck(ctx, stop, cancel, func(ctx context.Context, now time.Time) (bool, error) {
+		live = func(ctx context.Context, now time.Time) (bool, error) {
 			sess, u, err := lookupSession(ctx, s.st.ReadDB(), p.sessionHash)
 			if errors.Is(err, ErrNotFound) {
 				return false, nil
 			}
 			return err == nil && now.Before(sess.ExpiresAt) && now.Before(sess.AbsoluteExpiresAt) && !u.Disabled(), err
-		})
-	case MethodToken:
-		deadline = s.clock.AfterFunc(s.clock.Until(p.absolute), cancel)
-		go s.recheck(ctx, stop, cancel, func(ctx context.Context, now time.Time) (bool, error) {
-			return tokenLive(ctx, s.st.ReadDB(), p.TokenID, now, s.cfg().Auth.Proxy.TokenSignInWindow.Std())
-		})
-	}
-	return ctx, func() {
-		close(stop)
-		if deadline != nil {
-			deadline.Stop()
 		}
-		s.streams.remove(id)
+	case MethodToken:
+		live = func(ctx context.Context, now time.Time) (bool, error) {
+			return tokenLive(ctx, s.st.ReadDB(), p.TokenID, now, s.cfg().Auth.Proxy.TokenSignInWindow.Std())
+		}
+	}
+	return s.track(ctx, streamEntry{userID: p.User.ID, sessionHash: p.sessionHash, tokenID: p.TokenID}, p.absolute, live)
+}
+
+// track registers a stream. With live set, the stream also ends at
+// absolute and when a check every StreamRecheck finds it no longer live.
+// The returned func ends the stream, cancelling a recheck in progress,
+// and returns only once the recheck goroutine has, so nothing the stream
+// started still reads the database after its response ends.
+func (s *Service) track(ctx context.Context, e streamEntry, absolute time.Time,
+	live func(context.Context, time.Time) (bool, error)) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	e.cancel = cancel
+	id := s.streams.add(e)
+	if live == nil {
+		return ctx, func() {
+			s.streams.remove(id)
+			cancel()
+		}
+	}
+	exited := make(chan struct{})
+	deadline := s.clock.AfterFunc(s.clock.Until(absolute), cancel)
+	go func() {
+		defer close(exited)
+		s.recheck(ctx, e, cancel, live)
+	}()
+	return ctx, func() {
+		deadline.Stop()
 		cancel()
+		<-exited
+		s.streams.remove(id)
 	}
 }
 
 // recheck ends a stream when live, called every StreamRecheck, reports
 // that its session or token is gone. A database error isn't a
-// revocation.
-func (s *Service) recheck(ctx context.Context, stop <-chan struct{}, cancel context.CancelFunc,
+// revocation, and neither is the stream ending during a check.
+func (s *Service) recheck(ctx context.Context, e streamEntry, cancel context.CancelFunc,
 	live func(context.Context, time.Time) (bool, error)) {
 	t := s.clock.NewTicker(StreamRecheck)
 	defer t.Stop()
 	for {
 		select {
-		case <-stop:
-			return
 		case <-ctx.Done():
 			return
 		case <-t.C():
-			ok, err := live(context.WithoutCancel(ctx), s.clock.Now())
-			if ok || err != nil {
+			ok, err := live(ctx, s.clock.Now())
+			kept := ok || err != nil
+			if s.streams.rechecked != nil {
+				s.streams.rechecked(e, kept)
+			}
+			if kept {
 				continue
 			}
 			cancel()
