@@ -762,6 +762,7 @@ auth:                          # same keys and defaults as Logpond §7.14, witho
     user_header: ""
     groups_header: ""
     admin_group: ""
+    token_sign_in_window: 7d   # a proxy user's API tokens stop this long after their last proxy sign-in; off never
     # X-Forwarded-For, X-Forwarded-Proto and user_header are believed only when
     # trusted_proxies is set explicitly (not left at this default) and isn't empty.
     trusted_proxies: [127.0.0.0/8, "::1/128", 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "fc00::/7"]
@@ -811,6 +812,11 @@ host_defaults:                 # the defaults every host profile inherits (§7.3
   breakglass: false
   grant_expiry: end            # end | continue
 
+permission_sets: []            # read-only sets that win over the database's (§7.26.4), such as:
+# - name: viewer
+#   description: Watch sessions
+#   permissions: { server: [view_sessions, join_read] }
+
 retention:
   recordings: { archive_after: 7d, local: 30d, archive: 1y, disk_reserve: 5GB }
   audit: 1y
@@ -818,7 +824,7 @@ retention:
   offboarded_volumes: 30d
 ```
 
-Providers, templates, secret stores and permission sets are managed in the admin UI and API and stored in the database; they can also be declared in YAML, in which case the YAML version wins and the UI shows it as read-only, following Logpond's config-wins rule (Logpond §7.4.2).
+Providers, templates, secret stores and permission sets are managed in the admin UI and API and stored in the database; they can also be declared in YAML, in which case the YAML version wins and the UI shows it as read-only, following Logpond's config-wins rule (Logpond §7.4.2). For permission sets, `permission_sets` is a list of sets with a `name`, an optional `description` and a `permissions` document (§7.26.4); `TIDEPOOL_PERMISSION_SETS` takes the same list as JSON. A declared set's id is `config:` followed by its name in lower case. The API and CLI refuse to change or delete it (`409 config_managed`), a database set of the same name (without regard to case) is hidden behind it and its assignments get the declared permissions, and no new database set can take a declared name. The list reloads with SIGHUP: an assignment of a set the file no longer declares stays in the database but grants nothing until the set comes back, and can still be removed. A reload that adds, removes or changes a declared set ends the open event streams of the users it reaches (and of those reached by the database set of that name), and one that sets or unsets `auth.proxy.groups_header` ends those of users with proxy memberships.
 
 #### 7.25.2 Reloadable and non-reloadable
 
@@ -830,7 +836,7 @@ Everything except the listen addresses (`server.http_listen`, `server.metrics_li
 
 Built-in users with argon2id passwords, server-side sessions, login rate limiting and proxy-header sign-in all follow Logpond §7.14, with its values: a 7-day sliding idle timeout and a 30-day absolute lifetime for sessions, the same password length rules (12 characters at least, 1024 bytes at most), and the same rate limits. A user has at most 50 sessions; signing in again first drops the user's expired sessions, then ends the oldest. Changing a password ends the user's other sessions. Open event streams end with the session that opened them: signing out, changing the password, being disabled, a role change, the session being ended for the cap, and the session's absolute expiry each close them (a check every 5 minutes also catches a session that idled out).
 
-- **Bootstrap admin.** When there is no enabled admin, `auth.bootstrap_admin` creates one at startup, or makes an existing user of that name an enabled admin again. A bare name gets a random temporary password, written once to the server log at startup (`auth: bootstrap admin ready with a temporary password`, field `temporary_password`); a `name:password` value uses that password. Either way the password must be changed at first sign-in, and until it is, the session can only read `/api/me` and change the password. With an enabled admin present, the setting is ignored and a line in the log says so.
+- **Bootstrap admin.** When there is no enabled admin, `auth.bootstrap_admin` creates one at startup, or makes an existing user of that name an enabled admin again, ending its sessions and revoking its API tokens. A bare name gets a random temporary password, written once to the server log at startup (`auth: bootstrap admin ready with a temporary password`, field `temporary_password`); a `name:password` value uses that password. Either way the password must be changed at first sign-in, and until it is, the session can only read `/api/me` and change the password. With an enabled admin present, the setting is ignored and a line in the log says so.
 - **Proxy-header sign-in** is used only when `auth.proxy.trusted_proxies` is set explicitly. A name the proxy sends for the first time gets a developer account straight away, with its UID and GID (§7.9.2); membership of `auth.proxy.admin_group` makes the user an admin for that request. Proxy users have no Tidepool password and sign out at the proxy. The proxy signs in only to accounts it created: a name that belongs to a built-in (password) account, matched without regard to case as usernames are, is refused with `403 forbidden`, so a proxy can never sign in as the bootstrap admin or any other password user. A blank user header counts as absent. Behind a reverse proxy without `auth.proxy.trusted_proxies`, every client shares the proxy's address and so one sign-in rate limit; the server logs a warning, at most once an hour, when a request comes with `X-Forwarded-For` while `trusted_proxies` is unset.
 - **Requests.** Every route needs a signed-in user except the health check, static files, the sign-in and invite pages and their API calls. State-changing requests from another origin are refused (`403 cross_origin`). JSON request bodies must be `application/json` and are size-limited.
 
@@ -845,6 +851,17 @@ Built-in users with argon2id passwords, server-side sessions, login rate limitin
 #### 7.26.3 API tokens
 
 Tokens have a scope (`read`, `vm_control` or `admin`, the last only for admins), may be limited to specific servers, and must have an expiry. Tokens are created in a browser session, like Logpond's.
+
+- **Value.** `tp_` and 48 lowercase hex characters (24 random bytes), shown once in the answer that creates it. Only its SHA-256 is stored, with `tp_` and the next 8 characters kept to tell tokens apart. A token is sent as `Authorization: Bearer tp_...`; an unknown or expired token answers `401`, and a disabled user's token `403`. Token values never appear in logs or audit entries.
+- **Scopes.** `read` allows `GET` and `HEAD` requests. `vm_control` adds the server actions that are marked for it (connect, pause, stop and the like, as server routes arrive). `admin` allows every request the user's role allows, and only a user whose stored role is admin can have one, so an admin through the proxy's admin group can't. A token never does more than its user's current role and permissions, and session-only routes refuse tokens (`403 session_required`): creating tokens, changing the password, the profile and SSH keys, and the admin's user, invite and token-creation routes. A request beyond the token's scope answers `403 insufficient_scope`. Revoking one of the user's own tokens (`DELETE /api/me/tokens/{id}`) is allowed with any scope, so a CLI can sign itself out.
+- **Servers.** A token can be limited to at most 100 server ids, except an `admin` token. Server routes then refuse the others.
+- **Expiry.** Required, either as `expires_at` or as `expires_in_days` (1 to 365), and at most 365 days away. There is no default. Expired tokens are refused at once and deleted with the hourly cleanup.
+- **Limits.** A user has at most 100 tokens (`409 too_many_tokens`). A token's last use is recorded, at most once a minute.
+- **For other users.** An admin can list and revoke any user's tokens, and create a `read` or `vm_control` token (never `admin`) for another user in a browser session. Only an admin by stored role can, not one through the proxy's admin group. The value is shown once to that admin, the token is capped by the target user's role (not the admin's), and the audit entry names the admin as actor and the user as the token's owner. A user who must still change a temporary password gets no token (`409 must_change_password`).
+- **Proxy users.** A user signed in through the auth proxy has no password Tidepool can check, so their tokens stop working when they haven't signed in through the proxy for `auth.proxy.token_sign_in_window` (7 days by default, `off` for never), and work again after the next proxy sign-in. Using a token doesn't count. A refused request answers `401` saying the account must sign in through the proxy again, and the audit entry's reason is `proxy_sign_in_stale`; the token's open event streams end at the next check.
+- **Revocation.** Revoking a token ends its open event streams. Disabling a user revokes all their tokens, demoting an admin revokes their `admin` tokens, and either revokes the tokens that admin made for other users. The bootstrap admin taking over an existing account (§7.26.1) revokes that account's tokens. Each revoked token gets its own `token.revoke` audit entry with the reason.
+- **Routes.** Every route has an access rule: open, any signed-in user, admins only, session only, the scope it needs, or a permission flag from §7.26.4. A route without a rule is refused for everyone (`403 forbidden`), and a test walks the router so that every route has one.
+- **CLI.** The API commands (`tidepool tokens`, `groups` and `permission-sets`) take the server's URL from `--server` (`TIDEPOOL_SERVER`) and read the token from a file named by `--token-file` (`TIDEPOOL_TOKEN_FILE`, `-` for stdin), never from a flag or the environment, where it would leak into shell history and process listings. The token is read once per command and must not be empty, and the CLI warns when other users can read the file. It refuses `http://` URLs except to this machine (`localhost`, `127.0.0.1`, `::1`) and doesn't follow redirects, so the token only goes where `--server` says. `tidepool tokens list` and `tokens revoke` work on the user's own tokens, or another user's with `--user` (admins).
 
 #### 7.26.4 Roles and permission sets
 
@@ -861,9 +878,33 @@ There are two roles: **developer** and **admin**. Admins can do everything. What
 - port and agent forwarding (§7.11.4);
 - host shell access on devcontainer servers (§7.20.3).
 
+A permission set is a name (letters, digits, spaces, `.`, `_` and `-`, at most 64 characters), an optional description and a permissions document with these keys, each optional:
+
+```yaml
+templates: [go-dev, "*"]            # templates the user may use; "*" is any
+grantable: [viewer, user]           # sets an owner may grant when sharing; "*" is any
+server: [connect, view_sessions, join_read, join_write, pause, stop, terminate, share, previews]
+recordings: { watch: shared, search: shared, export: all }   # each "", shared or all
+host_logins: [{ labels: { env: prod }, logins: [deploy], sudo: false }]
+approve_access: [{ labels: { env: prod } }]
+enroll_hosts: [{ profiles: [web], labels: { env: "*" } }]
+break_glass: false
+port_forwarding: false
+agent_forwarding: false
+host_shell: false
+```
+
+Label values match exactly, or any value with `"*"`; a host must have every label of an entry. Lists hold at most 100 entries. A user's permissions are the union of every set assigned to them and to their groups; admins have every permission. Nothing in a set grants admin powers. Server actions in a set assigned to a user or group apply to every server the user can reach; sets granted on one server by its owner come with sharing (§7.17.1). Three editable sets are created with the database, assigned to no one: `viewer` (view sessions and join read-only), `user` (connect) and `co-owner` (connect, pause, stop, share, manage previews). With no set, a developer can use no template. Sets can also be declared in the configuration file (§7.25.1), where they win.
+
+Admins manage sets with `/api/admin/permission-sets` and `tidepool permission-sets list`, `show`, `create`, `edit`, `delete`, `grant` and `revoke` (`grant` and `revoke` take `--user` or `--group`; `create` and `edit` read the document from a YAML or JSON file with `--permissions-file`). A name is unique without regard to case (`409 name_taken`). A database set hidden by a declared one can't be assigned (`409 config_managed`); assign the declared set instead. Deleting a set removes its assignments. `permission-sets revoke` also takes the id of a declared set the file no longer lists, to remove its assignments. Changing or deleting a set, and assigning or unassigning one, ends the open event streams of the users it reaches. `GET /api/me/access` shows a user their groups, sets and effective permissions, and `GET /api/users/{id}/access` shows an admin anyone's.
+
 #### 7.26.5 Groups
 
 Admins create groups and add users to them. A group can also be linked to a group name from the auth proxy's header: proxy sign-ins then keep that group's membership in step with the proxy, as Logpond does for its admin group. Groups are assigned permission sets and quotas (§7.21.1), and owners can share servers with them (§7.17.1).
+
+- **Names.** A group's name is unique without regard to case (`409 name_taken`) and a proxy group links to one group only (`409 proxy_group_taken`). A proxy group name has no commas or surrounding spaces, as the header is a comma-separated list.
+- **Members.** A membership is `local` (added by an admin) or `proxy` (from the header). On every request signed in through the proxy, with `auth.proxy.groups_header` set, the user's `proxy` memberships are made to match the linked groups named in the header: missing ones are added and others removed, in one `group.proxy_sync` audit entry. A missing or empty header means no groups. Local memberships are never touched by the proxy, and adding a user who is already a proxy member makes the membership local. Linking a group to another proxy group, or unlinking it, drops its proxy members. While `auth.proxy.groups_header` is unset, nothing keeps proxy memberships up to date, so they grant nothing and aren't listed or counted; they stay in the database and count again once the header is set.
+- **Changes.** Adding or removing a member, and changing a user's memberships through the proxy, ends that user's open event streams; deleting a group or changing its sets ends its members'. Admins use `/api/admin/groups` and `tidepool groups list`, `show`, `create`, `edit`, `delete`, `add-member`, `remove-member` and `link-proxy` (`link-proxy GROUP NAME`, or `--unlink`). Groups aren't paginated; there are few.
 
 ### 7.27 Audit log
 
@@ -1208,12 +1249,12 @@ CREATE TABLE users (
   shell TEXT, dotfiles_repo TEXT, setup_script TEXT,
   default_template_id TEXT, default_region TEXT,
   disabled_at TIMESTAMP, volumes_delete_after TIMESTAMP,
-  last_seen_at TIMESTAMP, created_at TIMESTAMP NOT NULL
+  last_seen_at TIMESTAMP, last_proxy_sign_in_at TIMESTAMP, created_at TIMESTAMP NOT NULL
 );
 CREATE TABLE web_sessions (id_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMP NOT NULL, last_seen_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, absolute_expires_at TIMESTAMP NOT NULL);
 CREATE TABLE invites (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, role TEXT NOT NULL, created_by TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, used_by TEXT);
 CREATE TABLE ssh_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, fingerprint TEXT UNIQUE NOT NULL, name TEXT, created_at TIMESTAMP NOT NULL);
-CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token_hash TEXT NOT NULL, scope TEXT NOT NULL, vm_ids TEXT, expires_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP);
+CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, prefix TEXT NOT NULL, scope TEXT NOT NULL, servers TEXT, created_by TEXT NOT NULL, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP);
 CREATE TABLE presets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, options TEXT NOT NULL, UNIQUE (user_id, name));
 
 CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, type TEXT NOT NULL, config TEXT NOT NULL, health TEXT NOT NULL);
@@ -1268,10 +1309,10 @@ CREATE TABLE previews (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, port INTEGER NO
 CREATE TABLE secret_stores (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, type TEXT NOT NULL, config TEXT NOT NULL, stored_credential INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE secret_refs (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, store_id TEXT NOT NULL, remote_path TEXT NOT NULL, target_kind TEXT NOT NULL, target TEXT NOT NULL);
 
-CREATE TABLE permission_sets (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, permissions TEXT NOT NULL);
-CREATE TABLE subject_permission_sets (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, permission_set_id));  -- user | group
-CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, proxy_group TEXT UNIQUE);
-CREATE TABLE group_members (group_id TEXT NOT NULL, user_id TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (group_id, user_id));  -- source: local | proxy
+CREATE TABLE permission_sets (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE, description TEXT, permissions TEXT NOT NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL);
+CREATE TABLE subject_permission_sets (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, permission_set_id));  -- user | group; the set id may be config:<name>
+CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE, description TEXT, proxy_group TEXT UNIQUE, created_at TIMESTAMP NOT NULL);
+CREATE TABLE group_members (group_id TEXT NOT NULL, user_id TEXT NOT NULL, source TEXT NOT NULL, added_at TIMESTAMP NOT NULL, PRIMARY KEY (group_id, user_id));  -- source: local | proxy
 CREATE TABLE home_files (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, path TEXT NOT NULL, mode INTEGER NOT NULL, content TEXT, secret_ref_id TEXT, UNIQUE (owner_kind, owner_id, path));  -- owner: template_version | user
 CREATE TABLE home_archives (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, size_bytes INTEGER NOT NULL, data BLOB NOT NULL, uploaded_at TIMESTAMP NOT NULL);
 CREATE TABLE quotas (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, quota TEXT NOT NULL, limit_value TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, quota));
@@ -1336,7 +1377,7 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 - JSON over HTTPS under `/api`. Fragment endpoints for the UI live under `/ui` and are not part of the contract, as in Logpond §11.2.
 - Authentication: a web session cookie or `Authorization: Bearer tp_...` API token (§7.26.3). Agent endpoints use the agent's mTLS certificate.
 - The API is unversioned, as in Logpond. The CLI and server ship together, and the CLI warns when its version differs from the server's.
-- Errors: `{"error": {"code": "...", "message": "...", "details": {}}}` with the HTTP status. Common codes: `bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `quota_exceeded`, `provider_degraded`, `template_not_allowed`, `internal_error`.
+- Errors: `{"error": {"code": "...", "message": "...", "details": {}}}` with the HTTP status. Common codes: `bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `quota_exceeded`, `provider_degraded`, `template_not_allowed`, `internal_error`. Access codes (§7.26): `session_required`, `insufficient_scope`, `name_taken`, `config_managed`, `proxy_group_taken`, `too_many_tokens`, `must_change_password`.
 - Long operations return `202` with a job id; `GET /api/jobs/{id}` reports progress, and the server's event stream (§13.11) carries the progress log.
 - Lists are paginated with an opaque `cursor` and `limit` (default 50, at most 200). A page carries `next_cursor`, absent on the last page.
 - Every response carries an `X-Request-Id` header, which the server log names. A request may send its own (up to 128 letters, digits, `-`, `_`, `.`, `:` or `/`); otherwise the server makes one.
@@ -1402,9 +1443,13 @@ Signing in: `POST /api/session` (`{"username", "password"}`, sets the session co
 
 `GET/PATCH /api/me`, `GET/POST/DELETE /api/me/keys`, `GET/POST/DELETE /api/me/tokens`, `GET/POST/PATCH/DELETE /api/me/presets`, `GET/PUT /api/me/notifications`, `GET/POST/PATCH/DELETE /api/me/home-files`, `GET/POST/DELETE /api/me/home-archives` (50MB each, 200MB per user). Admins: `GET/POST/PATCH /api/users`, `POST /api/users/{id}/disable`, `POST /api/users/{id}/enable`, `POST /api/invites` (answers the link once), `DELETE /api/invites/{id}` (revokes an unused invite).
 
+Tokens and access (§7.26.3 to §7.26.5): `POST /api/me/tokens` (`{"name", "scope", "servers", "expires_at" or "expires_in_days"}`, browser session only) answers `201` with the token and its `value`, once; `GET /api/me/tokens` and `DELETE /api/me/tokens/{id}`. `GET /api/me/access` answers the user's groups, permission sets and effective permissions. Admins: `GET/POST /api/users/{id}/tokens` (creating is browser session only, `read` or `vm_control` scope), `DELETE /api/users/{id}/tokens/{token_id}`, `GET /api/users/{id}/access`, and `PUT/DELETE /api/users/{id}/permission-sets/{set_id}` (assigning again changes nothing). Token lists aren't paginated, as a user has at most 100.
+
 ### 13.8 Admin
 
 `/api/admin/templates` (list, create, publish a version with `apply_policy_to_running`, test provision), `/api/admin/providers`, `/api/admin/secret-stores`, `/api/admin/permission-sets`, `/api/admin/groups`, `/api/admin/templates/{id}/home-files`, `/api/admin/quotas`, `/api/admin/pools`, `/api/admin/needs-attention` (orphans and stuck cleanups, with `adopt`, `destroy`, `remove` and `relink` actions), `/api/admin/audit`, `POST /api/admin/reload`.
+
+Groups and permission sets (§7.26.4, §7.26.5): `GET/POST /api/admin/groups`, `GET/PATCH/DELETE /api/admin/groups/{id}` (`GET` answers the members and sets; `PATCH` takes `name`, `description` and `proxy_group`, `""` unlinking), `PUT/DELETE /api/admin/groups/{id}/members/{user_id}`, `PUT/DELETE /api/admin/groups/{id}/permission-sets/{set_id}`, `GET/POST /api/admin/permission-sets` and `GET/PATCH/DELETE /api/admin/permission-sets/{id}` (sets declared in the configuration are listed first, read-only; a database set hidden by one is listed with `hidden_by_config`). Neither list is paginated.
 
 The audit log (§7.27): `GET /api/admin/audit` (`q`, `from`, `to`, `cursor`, `limit`; a query that doesn't parse answers `400 invalid_query` with `details.column`), `GET /api/admin/audit/export` (CSV, the same filters, `409` while another export runs) and `POST /api/admin/audit/purge` (`application/json` only, otherwise `415`: `{"confirm": "purge", "reason": "...", "q": "...", "from": ..., "to": ..., "dry_run": true}` answers the number that match, and the same body with `"expected_count": n` instead of `dry_run` purges, answering the numbers matched and deleted, or `409` when `n` entries no longer match).
 

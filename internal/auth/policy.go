@@ -1,0 +1,167 @@
+package auth
+
+import (
+	"log/slog"
+	"net/http"
+
+	"github.com/josegonzalez/tidepool/internal/server"
+)
+
+// Rule is what a route needs (PRD §7.26.4). Every route of the main
+// router has one, keyed "METHOD /pattern" by its chi pattern; a route
+// without a rule is refused for everyone, so a feature that forgets its
+// rule fails closed.
+type Rule struct {
+	// Public routes need no principal, and nothing else is checked.
+	Public bool
+	// Admin routes are for admins only; an API token also needs the
+	// admin scope.
+	Admin bool
+	// Session routes need a browser sign-in (a session or the proxy):
+	// API tokens get 403 session_required.
+	Session bool
+	// Scope is the least API token scope the route takes. Empty means
+	// read for GET and HEAD and admin for anything else.
+	Scope string
+	// Permission is a flag of internal/permissions that a developer's
+	// permission sets must hold; admins have every permission.
+	Permission string
+	// MustChangeOK routes stay open to a session whose temporary
+	// password must be changed first.
+	MustChangeOK bool
+}
+
+// scope is the least token scope the rule takes for method.
+func (r Rule) scope(method string) string {
+	switch {
+	case r.Admin:
+		return ScopeAdmin
+	case r.Scope != "":
+		return r.Scope
+	case safeMethod(method):
+		return ScopeRead
+	}
+	return ScopeAdmin
+}
+
+var (
+	rulePublic  = Rule{Public: true}
+	ruleRead    = Rule{}
+	ruleBrowser = Rule{Session: true}
+	ruleAdmin   = Rule{Admin: true}
+	// ruleAdminBrowser is user management and creating tokens for others:
+	// a person at a browser, as in Logpond.
+	ruleAdminBrowser = Rule{Admin: true, Session: true}
+)
+
+// DefaultRules are the rules of Tidepool's routes. Options.Rules adds
+// to them.
+var DefaultRules = map[string]Rule{
+	// Open: the health check, static files, and signing in and out and
+	// accepting invites.
+	"GET /healthz":             rulePublic,
+	"GET /static/*":            rulePublic,
+	"POST /api/session":        rulePublic,
+	"DELETE /api/session":      rulePublic,
+	"POST /api/invites/accept": rulePublic,
+	"GET " + LoginPage:         rulePublic,
+	"POST " + LoginPage:        rulePublic,
+	"POST /logout":             rulePublic,
+	"GET /invite":              rulePublic,
+	"POST /invite":             rulePublic,
+	"GET " + PasswordPage:      {MustChangeOK: true},
+	"POST " + PasswordPage:     {Session: true, MustChangeOK: true},
+	"GET /":                    ruleRead,
+	"GET /ui/activity":         ruleRead,
+	"GET /ui/activity/stream":  ruleRead,
+	"GET /api/events":          ruleRead,
+	"GET /api/me":              {MustChangeOK: true},
+	"PATCH /api/me":            ruleBrowser,
+	"POST /api/me/password":    {Session: true, MustChangeOK: true},
+	"GET /api/me/keys":         ruleRead,
+	"POST /api/me/keys":        ruleBrowser,
+	"DELETE /api/me/keys/{id}": ruleBrowser,
+	"GET /api/me/access":       ruleRead,
+	"GET /api/me/tokens":       ruleRead,
+	"POST /api/me/tokens":      ruleBrowser,
+	"DELETE /api/me/tokens/{id}": {
+		// Revoking only takes access away, so any token of the user may
+		// do it, such as a CLI signing out.
+		Scope: ScopeRead,
+	},
+
+	"GET /api/users":                                         ruleAdmin,
+	"GET /api/users/{id}":                                    ruleAdmin,
+	"POST /api/users":                                        ruleAdminBrowser,
+	"PATCH /api/users/{id}":                                  ruleAdminBrowser,
+	"POST /api/users/{id}/disable":                           ruleAdminBrowser,
+	"POST /api/users/{id}/enable":                            ruleAdminBrowser,
+	"POST /api/invites":                                      ruleAdminBrowser,
+	"DELETE /api/invites/{id}":                               ruleAdminBrowser,
+	"GET /api/users/{id}/access":                             ruleAdmin,
+	"GET /api/users/{id}/tokens":                             ruleAdmin,
+	"POST /api/users/{id}/tokens":                            ruleAdminBrowser,
+	"DELETE /api/users/{id}/tokens/{token_id}":               ruleAdmin,
+	"PUT /api/users/{id}/permission-sets/{set_id}":           ruleAdmin,
+	"DELETE /api/users/{id}/permission-sets/{set_id}":        ruleAdmin,
+	"GET /api/admin/groups":                                  ruleAdmin,
+	"POST /api/admin/groups":                                 ruleAdmin,
+	"GET /api/admin/groups/{id}":                             ruleAdmin,
+	"PATCH /api/admin/groups/{id}":                           ruleAdmin,
+	"DELETE /api/admin/groups/{id}":                          ruleAdmin,
+	"PUT /api/admin/groups/{id}/members/{user_id}":           ruleAdmin,
+	"DELETE /api/admin/groups/{id}/members/{user_id}":        ruleAdmin,
+	"PUT /api/admin/groups/{id}/permission-sets/{set_id}":    ruleAdmin,
+	"DELETE /api/admin/groups/{id}/permission-sets/{set_id}": ruleAdmin,
+	"GET /api/admin/permission-sets":                         ruleAdmin,
+	"POST /api/admin/permission-sets":                        ruleAdmin,
+	"GET /api/admin/permission-sets/{id}":                    ruleAdmin,
+	"PATCH /api/admin/permission-sets/{id}":                  ruleAdmin,
+	"DELETE /api/admin/permission-sets/{id}":                 ruleAdmin,
+	"GET /api/admin/audit":                                   ruleAdmin,
+	"GET /api/admin/audit/export":                            ruleAdmin,
+	"POST /api/admin/audit/purge":                            ruleAdmin,
+}
+
+// RuleFor returns the rule of a route, keyed "METHOD /pattern", and
+// whether it has one.
+func (s *Service) RuleFor(route string) (Rule, bool) {
+	r, ok := s.rules[route]
+	return r, ok
+}
+
+// noRule refuses a route without a rule, and logs it: it is a bug.
+func (s *Service) noRule(w http.ResponseWriter, r *http.Request, route string) {
+	s.logger.Error("auth: refused a route with no access rule", slog.String("route", route),
+		slog.String("request_id", server.RequestID(r.Context())))
+	server.WriteError(w, http.StatusForbidden, "forbidden", "No access rule covers this route.")
+}
+
+// allowed checks a principal against a rule, answering the refusal
+// itself; it reports whether the request may go on.
+func (s *Service) allowed(w http.ResponseWriter, r *http.Request, p *Principal, rule Rule) bool {
+	switch {
+	case rule.Session && p.Method == MethodToken:
+		server.WriteError(w, http.StatusForbidden, "session_required", "Do this from a browser session, not with an API token.")
+	case rule.Admin && !p.IsAdmin():
+		server.WriteError(w, http.StatusForbidden, "forbidden", "Only admins can do this.")
+	case !p.ScopeAllows(rule.scope(r.Method)):
+		server.WriteError(w, http.StatusForbidden, "insufficient_scope",
+			"The API token's scope doesn't allow this; it needs the "+rule.scope(r.Method)+" scope.")
+	case rule.Permission != "" && !p.IsAdmin():
+		perms, err := s.Permissions(r.Context(), p.User.ID)
+		if err != nil {
+			s.logger.Error("auth: reading permissions failed", slog.String("error", err.Error()),
+				slog.String("request_id", server.RequestID(r.Context())))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return false
+		}
+		if perms.Has(rule.Permission) {
+			return true
+		}
+		server.WriteError(w, http.StatusForbidden, "forbidden", "Your permission sets don't allow this.")
+	default:
+		return true
+	}
+	return false
+}

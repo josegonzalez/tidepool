@@ -286,6 +286,10 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 			if _, err := deleteUserSessions(ctx, tx, u.ID, ""); err != nil {
 				return err
 			}
+			// Whoever held the account before keeps no way in.
+			if _, err := s.revokeUserTokens(audit.WithActor(ctx, audit.System), tx, u, "", "bootstrap recovery"); err != nil {
+				return err
+			}
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &audit.System, Action: "auth.bootstrap", Target: userTarget(u),
 			Before: before, After: userView(u), Details: map[string]any{"created": created, "generated_password": generated}})
@@ -384,6 +388,13 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 	if u.Disabled() {
 		return refuse("disabled", name, "The account is disabled.")
 	}
+	if pc.GroupsHeader != "" {
+		// Without the header the proxy names no groups, so the user
+		// leaves every group the proxy put them in.
+		if err := s.syncProxyGroups(r, u, groups); err != nil {
+			return nil, err
+		}
+	}
 	p := &Principal{User: u, Role: u.Role, Method: MethodProxy}
 	if ag := pc.AdminGroup; ag != "" {
 		for _, g := range groups {
@@ -393,8 +404,10 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 			}
 		}
 	}
-	if now.Sub(u.LastSeenAt) >= time.Minute {
-		_ = touchUserSeen(context.WithoutCancel(r.Context()), s.st.DB(), u.ID, now)
+	if now.Sub(u.LastProxySignInAt) >= time.Minute {
+		// Also keeps the user's API tokens working (§7.26.3).
+		_, _ = s.st.DB().ExecContext(context.WithoutCancel(r.Context()),
+			`UPDATE users SET last_seen_at = ?, last_proxy_sign_in_at = ? WHERE id = ?`, now.UTC(), now.UTC(), u.ID)
 	}
 	return p, nil
 }

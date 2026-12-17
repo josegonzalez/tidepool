@@ -78,6 +78,8 @@ func newHarness(t *testing.T) *harness {
 type client struct {
 	h       *harness
 	cookies map[string]*http.Cookie
+	// bearer, when set, is sent as an API token.
+	bearer string
 }
 
 func (h *harness) client() *client { return &client{h: h, cookies: map[string]*http.Cookie{}} }
@@ -94,6 +96,9 @@ func (c *client) do(method, target, body string) apitest.Response {
 	}
 	for _, ck := range c.cookies {
 		req.AddCookie(ck)
+	}
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
 	resp := c.h.v.Serve(c.h.t, c.h.h, req)
 	for _, ck := range resp.Cookies() {

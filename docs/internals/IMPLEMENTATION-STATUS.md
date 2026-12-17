@@ -15,7 +15,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M1.4 HTTP server
 - [x] M1.5 audit log
 - [x] M1.6 users, sessions and sign-in
-- [ ] M1.7 API tokens, groups and permission sets
+- [x] M1.7 API tokens, groups and permission sets
 
 ## M2 - design review
 

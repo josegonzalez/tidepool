@@ -62,6 +62,8 @@ type uiTestHooks struct {
 	routes func(feed *activity.Feed, clk clock.Clock) func(chi.Router)
 	// viewer wraps the feed's viewer.
 	viewer func(next activity.ViewerFunc) activity.ViewerFunc
+	// rules are the access rules of the test routes.
+	rules map[string]auth.Rule
 }
 
 // ServerCommand runs the control server.
@@ -80,6 +82,9 @@ type ServerCommand struct {
 	queueHook func(q *jobs.Queue)
 	// hashParams are the password hashing costs; zero means the default.
 	hashParams auth.HashParams
+	// routesHook sees the main router and the access rule lookup before
+	// the server listens, so a test can check every route has a rule.
+	routesHook func(h http.Handler, rule func(route string) (auth.Rule, bool))
 }
 
 // Name returns the command's name.
@@ -171,8 +176,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// names their actors; the audit log's admin routes are for admins.
 	rec := audit.New(audit.Options{Store: st, Clock: c.clock, Logger: logger,
 		Retention: func() time.Duration { return mgr.Current().Retention.Audit.Std() }})
-	authSvc, err := auth.New(ctx, auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
-		Logger: logger, HashParams: c.hashParams})
+	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
+		Logger: logger, HashParams: c.hashParams}
+	if uiTest != nil {
+		authOpts.Rules = uiTest.rules
+	}
+	authSvc, err := auth.New(ctx, authOpts)
 	if err != nil {
 		return err
 	}
@@ -243,11 +252,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		},
 	})
 
+	if c.routesHook != nil {
+		c.routesHook(srv.Handler(), authSvc.RuleFor)
+	}
+
 	// runCtx ends with ctx, or when Serve fails, and stops the reload loop
 	// and the job queue.
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go server.ReloadOnSignal(runCtx, hup, mgr, logger)
+	go server.ReloadOnSignal(runCtx, hup, reloadNotifier{mgr: mgr, after: func(old, next *config.Config) {
+		authSvc.ConfigReloaded(runCtx, old, next)
+	}}, logger)
 
 	// The job queue (§9) runs beside the HTTP server. When runCtx ends it
 	// stops claiming and drains its handlers while Serve shuts down, and
@@ -310,4 +325,21 @@ func feedViewer(r *http.Request) (activity.Viewer, error) {
 		return activity.Viewer{}, activity.ErrUnauthenticated
 	}
 	return activity.Viewer{ID: p.User.ID, Admin: p.IsAdmin()}, nil
+}
+
+// reloadNotifier reloads the configuration through mgr and, when the
+// reload succeeds, tells after what changed, so access that depends on
+// the configuration is checked again.
+type reloadNotifier struct {
+	mgr   *config.Manager
+	after func(old, next *config.Config)
+}
+
+func (r reloadNotifier) Reload() (config.ReloadResult, error) {
+	old := r.mgr.Current()
+	res, err := r.mgr.Reload()
+	if err == nil {
+		r.after(old, r.mgr.Current())
+	}
+	return res, err
 }

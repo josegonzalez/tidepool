@@ -7,6 +7,24 @@ import (
 	"time"
 )
 
+// Defines values for AccessPermissionSetsVia.
+const (
+	AccessViaGroup AccessPermissionSetsVia = "group"
+	AccessViaUser  AccessPermissionSetsVia = "user"
+)
+
+// Valid indicates whether the value is a known member of the AccessPermissionSetsVia enum.
+func (e AccessPermissionSetsVia) Valid() bool {
+	switch e {
+	case AccessViaGroup:
+		return true
+	case AccessViaUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivityKind.
 const (
 	ActivityKindJob       ActivityKind = "job"
@@ -106,6 +124,99 @@ func (e CheckStatus) Valid() bool {
 	}
 }
 
+// Defines values for MemberSource.
+const (
+	MemberSourceLocal MemberSource = "local"
+	MemberSourceProxy MemberSource = "proxy"
+)
+
+// Valid indicates whether the value is a known member of the MemberSource enum.
+func (e MemberSource) Valid() bool {
+	switch e {
+	case MemberSourceLocal:
+		return true
+	case MemberSourceProxy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PermissionSetSource.
+const (
+	PermissionSetSourceConfig   PermissionSetSource = "config"
+	PermissionSetSourceDatabase PermissionSetSource = "database"
+)
+
+// Valid indicates whether the value is a known member of the PermissionSetSource enum.
+func (e PermissionSetSource) Valid() bool {
+	switch e {
+	case PermissionSetSourceConfig:
+		return true
+	case PermissionSetSourceDatabase:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PermissionsServer.
+const (
+	Connect      PermissionsServer = "connect"
+	JoinRead     PermissionsServer = "join_read"
+	JoinWrite    PermissionsServer = "join_write"
+	Pause        PermissionsServer = "pause"
+	Previews     PermissionsServer = "previews"
+	Share        PermissionsServer = "share"
+	Stop         PermissionsServer = "stop"
+	Terminate    PermissionsServer = "terminate"
+	ViewSessions PermissionsServer = "view_sessions"
+)
+
+// Valid indicates whether the value is a known member of the PermissionsServer enum.
+func (e PermissionsServer) Valid() bool {
+	switch e {
+	case Connect:
+		return true
+	case JoinRead:
+		return true
+	case JoinWrite:
+		return true
+	case Pause:
+		return true
+	case Previews:
+		return true
+	case Share:
+		return true
+	case Stop:
+		return true
+	case Terminate:
+		return true
+	case ViewSessions:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecordingAccess.
+const (
+	RecordingAccessAll    RecordingAccess = "all"
+	RecordingAccessShared RecordingAccess = "shared"
+)
+
+// Valid indicates whether the value is a known member of the RecordingAccess enum.
+func (e RecordingAccess) Valid() bool {
+	switch e {
+	case RecordingAccessAll:
+		return true
+	case RecordingAccessShared:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	RoleAdmin     Role = "admin"
@@ -118,6 +229,27 @@ func (e Role) Valid() bool {
 	case RoleAdmin:
 		return true
 	case RoleDeveloper:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TokenScope.
+const (
+	TokenScopeAdmin     TokenScope = "admin"
+	TokenScopeRead      TokenScope = "read"
+	TokenScopeVmControl TokenScope = "vm_control"
+)
+
+// Valid indicates whether the value is a known member of the TokenScope enum.
+func (e TokenScope) Valid() bool {
+	switch e {
+	case TokenScopeAdmin:
+		return true
+	case TokenScopeRead:
+		return true
+	case TokenScopeVmControl:
 		return true
 	default:
 		return false
@@ -177,6 +309,33 @@ func (e StreamEventsParamsWho) Valid() bool {
 		return false
 	}
 }
+
+// Access defines model for Access.
+type Access struct {
+	Groups []struct {
+		Id   string `json:"id"`
+		Name string `json:"name"`
+
+		// Source `local` members were added by an admin, `proxy` members by the auth proxy's groups header.
+		Source MemberSource `json:"source"`
+	} `json:"groups"`
+
+	// PermissionSets The sets that reach the user, each once per way it does.
+	PermissionSets []struct {
+		GroupId       *string                 `json:"group_id,omitempty"`
+		GroupName     *string                 `json:"group_name,omitempty"`
+		PermissionSet PermissionSet           `json:"permission_set"`
+		Via           AccessPermissionSetsVia `json:"via"`
+	} `json:"permission_sets"`
+
+	// Permissions What a permission set allows a developer beyond their own servers
+	// (PRD §7.26.4); each feature enforces its own part. Lists of names
+	// take `*` for all.
+	Permissions Permissions `json:"permissions"`
+}
+
+// AccessPermissionSetsVia defines model for Access.PermissionSets.Via.
+type AccessPermissionSetsVia string
 
 // ActivityActor Who did it; `system` with no id for automatic work.
 type ActivityActor struct {
@@ -370,6 +529,61 @@ type ErrorBody struct {
 	Message string `json:"message"`
 }
 
+// Group defines model for Group.
+type Group struct {
+	CreatedAt   time.Time `json:"created_at"`
+	Description *string   `json:"description,omitempty"`
+	Id          string    `json:"id"`
+	MemberCount int       `json:"member_count"`
+	Name        string    `json:"name"`
+
+	// ProxyGroup The group name in the auth proxy's groups header this group follows; absent when unlinked.
+	ProxyGroup *string `json:"proxy_group,omitempty"`
+}
+
+// GroupCreate defines model for GroupCreate.
+type GroupCreate struct {
+	Description *string `json:"description,omitempty"`
+
+	// Name 1-64 letters, digits, spaces and `. _ -`, starting with a letter or digit; unique without regard to case.
+	Name string `json:"name"`
+
+	// ProxyGroup Follow this group name from the auth proxy's groups header.
+	ProxyGroup *string `json:"proxy_group,omitempty"`
+}
+
+// GroupDetail defines model for GroupDetail.
+type GroupDetail struct {
+	Group          Group           `json:"group"`
+	Members        []GroupMember   `json:"members"`
+	PermissionSets []PermissionSet `json:"permission_sets"`
+}
+
+// GroupList defines model for GroupList.
+type GroupList struct {
+	Items []Group `json:"items"`
+}
+
+// GroupMember defines model for GroupMember.
+type GroupMember struct {
+	AddedAt time.Time `json:"added_at"`
+
+	// Source `local` members were added by an admin, `proxy` members by the auth proxy's groups header.
+	Source   MemberSource `json:"source"`
+	UserId   string       `json:"user_id"`
+	Username string       `json:"username"`
+}
+
+// GroupUpdate defines model for GroupUpdate.
+type GroupUpdate struct {
+	// Description An empty string clears it.
+	Description *string `json:"description,omitempty"`
+	Name        *string `json:"name,omitempty"`
+
+	// ProxyGroup An empty string unlinks the group.
+	ProxyGroup *string `json:"proxy_group,omitempty"`
+}
+
 // Health defines model for Health.
 type Health struct {
 	// Checks The result of each subsystem check, by name, such as `database`.
@@ -418,6 +632,12 @@ type JobAccepted struct {
 	JobId string `json:"job_id"`
 }
 
+// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+type Labels map[string]string
+
+// MemberSource `local` members were added by an admin, `proxy` members by the auth proxy's groups header.
+type MemberSource string
+
 // Page The pagination fields every list response has besides its items.
 type Page struct {
 	// NextCursor The cursor of the next page; absent on the last page.
@@ -433,6 +653,121 @@ type PasswordChange struct {
 	NewPassword string `json:"new_password"`
 }
 
+// PermissionSet defines model for PermissionSet.
+type PermissionSet struct {
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	Description *string    `json:"description,omitempty"`
+
+	// HiddenByConfig A database set whose name a configuration set takes; that set's permissions apply to its assignments.
+	HiddenByConfig *bool `json:"hidden_by_config,omitempty"`
+
+	// Id The set's id; `config:` and the name in lower case for a configuration set.
+	Id   string `json:"id"`
+	Name string `json:"name"`
+
+	// Permissions What a permission set allows a developer beyond their own servers
+	// (PRD §7.26.4); each feature enforces its own part. Lists of names
+	// take `*` for all.
+	Permissions Permissions `json:"permissions"`
+
+	// ReadOnly The API can't change the set (it is a configuration set, or hidden by one).
+	ReadOnly bool `json:"read_only"`
+
+	// Source `config` sets are declared in the configuration file and win over a database set of the same name.
+	Source    PermissionSetSource `json:"source"`
+	UpdatedAt *time.Time          `json:"updated_at,omitempty"`
+}
+
+// PermissionSetSource `config` sets are declared in the configuration file and win over a database set of the same name.
+type PermissionSetSource string
+
+// PermissionSetCreate defines model for PermissionSetCreate.
+type PermissionSetCreate struct {
+	Description *string `json:"description,omitempty"`
+
+	// Name 1-64 letters, digits, spaces and `. _ -`, starting with a letter or digit; unique without regard to case.
+	Name string `json:"name"`
+
+	// Permissions What a permission set allows a developer beyond their own servers
+	// (PRD §7.26.4); each feature enforces its own part. Lists of names
+	// take `*` for all.
+	Permissions *Permissions `json:"permissions,omitempty"`
+}
+
+// PermissionSetList defines model for PermissionSetList.
+type PermissionSetList struct {
+	Items []PermissionSet `json:"items"`
+}
+
+// PermissionSetUpdate defines model for PermissionSetUpdate.
+type PermissionSetUpdate struct {
+	// Description An empty string clears it.
+	Description *string `json:"description,omitempty"`
+	Name        *string `json:"name,omitempty"`
+
+	// Permissions What a permission set allows a developer beyond their own servers
+	// (PRD §7.26.4); each feature enforces its own part. Lists of names
+	// take `*` for all.
+	Permissions *Permissions `json:"permissions,omitempty"`
+}
+
+// Permissions What a permission set allows a developer beyond their own servers
+// (PRD §7.26.4); each feature enforces its own part. Lists of names
+// take `*` for all.
+type Permissions struct {
+	AgentForwarding *bool `json:"agent_forwarding,omitempty"`
+
+	// ApproveAccess Approving access requests for hosts matching labels.
+	ApproveAccess *[]struct {
+		// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+		Labels *Labels `json:"labels,omitempty"`
+	} `json:"approve_access,omitempty"`
+	BreakGlass *bool `json:"break_glass,omitempty"`
+
+	// EnrollHosts Enrolling hosts with these profiles, carrying labels within these.
+	EnrollHosts *[]struct {
+		// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+		Labels   *Labels  `json:"labels,omitempty"`
+		Profiles []string `json:"profiles"`
+	} `json:"enroll_hosts,omitempty"`
+
+	// Grantable Permission sets, by name, an owner may grant when sharing a server.
+	Grantable *[]string `json:"grantable,omitempty"`
+
+	// HostLogins Logins on registered hosts matching labels, with or without sudo.
+	HostLogins *[]struct {
+		// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+		Labels *Labels  `json:"labels,omitempty"`
+		Logins []string `json:"logins"`
+		Sudo   *bool    `json:"sudo,omitempty"`
+	} `json:"host_logins,omitempty"`
+
+	// HostShell Host shell access on devcontainer servers.
+	HostShell      *bool `json:"host_shell,omitempty"`
+	PortForwarding *bool `json:"port_forwarding,omitempty"`
+
+	// Recordings Other users' recordings the user may watch, search and export, beyond their own.
+	Recordings *struct {
+		// Export `shared` (on servers shared with the user) or `all`.
+		Export *RecordingAccess `json:"export,omitempty"`
+
+		// Search `shared` (on servers shared with the user) or `all`.
+		Search *RecordingAccess `json:"search,omitempty"`
+
+		// Watch `shared` (on servers shared with the user) or `all`.
+		Watch *RecordingAccess `json:"watch,omitempty"`
+	} `json:"recordings,omitempty"`
+
+	// Server Server actions, on servers shared under the set, or on every server when the set is assigned to the user or a group.
+	Server *[]PermissionsServer `json:"server,omitempty"`
+
+	// Templates Templates the user may use.
+	Templates *[]string `json:"templates,omitempty"`
+}
+
+// PermissionsServer defines model for Permissions.Server.
+type PermissionsServer string
+
 // ProfileUpdate defines model for ProfileUpdate.
 type ProfileUpdate struct {
 	// DisplayName At most 128 characters; an empty string clears it.
@@ -441,6 +776,9 @@ type ProfileUpdate struct {
 	// Email A plain address such as `vera@example.com`; an empty string clears it.
 	Email *string `json:"email,omitempty"`
 }
+
+// RecordingAccess `shared` (on servers shared with the user) or `all`.
+type RecordingAccess string
 
 // Role `developer` or `admin` (PRD §7.26.4).
 type Role string
@@ -484,6 +822,74 @@ type SignInRequest struct {
 	Password string `json:"password"`
 	Username string `json:"username"`
 }
+
+// Token defines model for Token.
+type Token struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// CreatedBy The user who made the token, the owner or an admin.
+	CreatedBy string    `json:"created_by"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Id        string    `json:"id"`
+
+	// LastUsedAt When the token was last used, to the minute; absent when never.
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	Name       string     `json:"name"`
+
+	// Prefix The start of the token's value, to tell tokens apart.
+	//
+	// Example: tp_3f9a1c2e
+	Prefix string `json:"prefix"`
+
+	// Scope `read` (GET and HEAD only), `vm_control` (also server actions) or
+	// `admin` (everything the user may do except browser-only actions;
+	// admins only) (PRD §7.26.3).
+	Scope TokenScope `json:"scope"`
+
+	// Servers The servers the token is limited to; empty for no limit.
+	Servers []string `json:"servers"`
+
+	// UserId The user the token acts as.
+	UserId string `json:"user_id"`
+}
+
+// TokenCreate defines model for TokenCreate.
+type TokenCreate struct {
+	// ExpiresAt When the token expires, at most 365 days away. Send this or `expires_in_days`.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresInDays How many days the token lasts. Send this or `expires_at`.
+	ExpiresInDays *int `json:"expires_in_days,omitempty"`
+
+	// Name What the token is for, such as `laptop CLI`.
+	Name string `json:"name"`
+
+	// Scope `read` (GET and HEAD only), `vm_control` (also server actions) or
+	// `admin` (everything the user may do except browser-only actions;
+	// admins only) (PRD §7.26.3).
+	Scope TokenScope `json:"scope"`
+
+	// Servers Limit the token to these server ids (not with `admin`).
+	Servers *[]string `json:"servers,omitempty"`
+}
+
+// TokenCreated defines model for TokenCreated.
+type TokenCreated struct {
+	Token Token `json:"token"`
+
+	// Value The token's value, `tp_` and 48 hex characters, shown only in this response.
+	Value string `json:"value"`
+}
+
+// TokenList defines model for TokenList.
+type TokenList struct {
+	Items []Token `json:"items"`
+}
+
+// TokenScope `read` (GET and HEAD only), `vm_control` (also server actions) or
+// `admin` (everything the user may do except browser-only actions;
+// admins only) (PRD §7.26.3).
+type TokenScope string
 
 // User defines model for User.
 type User struct {
@@ -586,6 +992,15 @@ type IDPath = string
 
 // Limit defines model for Limit.
 type Limit = int
+
+// SetIDPath defines model for SetIDPath.
+type SetIDPath = string
+
+// TokenIDPath defines model for TokenIDPath.
+type TokenIDPath = string
+
+// UserIDPath defines model for UserIDPath.
+type UserIDPath = string
 
 // Accepted defines model for Accepted.
 type Accepted = JobAccepted
@@ -695,6 +1110,18 @@ type ListUsersParams struct {
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest
 
+// CreateGroupJSONRequestBody defines body for CreateGroup for application/json ContentType.
+type CreateGroupJSONRequestBody = GroupCreate
+
+// UpdateGroupJSONRequestBody defines body for UpdateGroup for application/json ContentType.
+type UpdateGroupJSONRequestBody = GroupUpdate
+
+// CreatePermissionSetJSONRequestBody defines body for CreatePermissionSet for application/json ContentType.
+type CreatePermissionSetJSONRequestBody = PermissionSetCreate
+
+// UpdatePermissionSetJSONRequestBody defines body for UpdatePermissionSet for application/json ContentType.
+type UpdatePermissionSetJSONRequestBody = PermissionSetUpdate
+
 // CreateInviteJSONRequestBody defines body for CreateInvite for application/json ContentType.
 type CreateInviteJSONRequestBody = InviteCreate
 
@@ -710,6 +1137,9 @@ type AddMyKeyJSONRequestBody = SSHKeyCreate
 // ChangeMyPasswordJSONRequestBody defines body for ChangeMyPassword for application/json ContentType.
 type ChangeMyPasswordJSONRequestBody = PasswordChange
 
+// CreateMyTokenJSONRequestBody defines body for CreateMyToken for application/json ContentType.
+type CreateMyTokenJSONRequestBody = TokenCreate
+
 // SignInJSONRequestBody defines body for SignIn for application/json ContentType.
 type SignInJSONRequestBody = SignInRequest
 
@@ -718,3 +1148,6 @@ type CreateUserJSONRequestBody = UserCreate
 
 // UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
 type UpdateUserJSONRequestBody = UserUpdate
+
+// CreateUserTokenJSONRequestBody defines body for CreateUserToken for application/json ContentType.
+type CreateUserTokenJSONRequestBody = TokenCreate

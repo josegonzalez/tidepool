@@ -57,9 +57,9 @@ tags:
   - name: Auth
     description: Signing in and out (PRD §7.26.1).
   - name: Account
-    description: The signed-in user's profile, password and SSH keys (PRD §7.26.2).
+    description: The signed-in user's profile, password, SSH keys, API tokens and access (PRD §7.26.2 to §7.26.4).
   - name: Users
-    description: Users and invites, for admins (PRD §7.26.2), and accepting an invite.
+    description: Users, invites, their tokens and permission sets, for admins (PRD §7.26.2 to §7.26.4), and accepting an invite.
 
 paths:
   /healthz:
@@ -909,6 +909,690 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/access:
+    get:
+      operationId: getMyAccess
+      tags: [Account]
+      summary: Read the caller's groups and permissions
+      description: |
+        The caller's groups, the permission sets that reach them (assigned
+        to them or to one of their groups) and the union of those sets'
+        permissions (PRD §7.26.4). Admins can do everything whatever this
+        shows.
+      responses:
+        "200":
+          description: The caller's access.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Access"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/tokens:
+    get:
+      operationId: listMyTokens
+      tags: [Account]
+      summary: List the caller's API tokens
+      description: The caller's API tokens, newest first, without their values. Expired tokens are listed until the hourly cleanup deletes them.
+      responses:
+        "200":
+          description: The tokens.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createMyToken
+      tags: [Account]
+      summary: Create an API token
+      description: |
+        Creates an API token (PRD §7.26.3). The response holds its value
+        this once; only a hash is kept. A token has a scope (`read`,
+        `vm_control`, or `admin` for admins), may be limited to servers
+        (not with `admin`), and must expire within 365 days: send
+        `expires_at` or `expires_in_days`. A user has at most 100
+        unexpired tokens (`409 too_many_tokens`). From a browser session
+        only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenCreate"
+      responses:
+        "201":
+          description: The token, with its value shown this once.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/tokens/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    delete:
+      operationId: revokeMyToken
+      tags: [Account]
+      summary: Revoke one of the caller's API tokens
+      description: Deletes the token; the event streams it opened end. Any of the caller's tokens may do it, whatever its scope.
+      responses:
+        "204":
+          description: The token was revoked.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/access:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getUserAccess
+      tags: [Users]
+      summary: Read a user's groups and permissions
+      description: The user's groups, permission sets and permissions, as `GET /api/me/access` shows the caller's. Admins only.
+      responses:
+        "200":
+          description: The user's access.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Access"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/tokens:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listUserTokens
+      tags: [Users]
+      summary: List a user's API tokens
+      description: The user's API tokens, newest first, without their values. Admins only.
+      responses:
+        "200":
+          description: The tokens.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createUserToken
+      tags: [Users]
+      summary: Create an API token for a user
+      description: |
+        Creates an API token for another user, as `POST /api/me/tokens`
+        does for the caller. The scope is `read` or `vm_control`: an
+        `admin` scope answers `400`. The token is capped by that user's
+        role. The value is shown to the creating admin this once, the
+        audit log names the admin as the actor, and the token is revoked
+        when that admin is demoted or disabled. A disabled user answers
+        `404`, and a user who must change their password `409
+        must_change_password`. Only admins with the stored admin role
+        (not through the proxy's admin group), from a browser session.
+        The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenCreate"
+      responses:
+        "201":
+          description: The token, with its value shown this once.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/tokens/{token_id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/TokenIDPath"
+    delete:
+      operationId: revokeUserToken
+      tags: [Users]
+      summary: Revoke a user's API token
+      description: Deletes the token; the event streams it opened end. Admins only.
+      responses:
+        "204":
+          description: The token was revoked.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/permission-sets/{set_id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/SetIDPath"
+    put:
+      operationId: assignUserPermissionSet
+      tags: [Users]
+      summary: Assign a permission set to a user
+      description: Assigns the set; assigning it again changes nothing. The user's event streams end. Admins only.
+      responses:
+        "204":
+          description: The set is assigned.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: unassignUserPermissionSet
+      tags: [Users]
+      summary: Take a permission set away from a user
+      description: Removes the assignment, `404` when there is none. The user's event streams end. Admins only.
+      responses:
+        "204":
+          description: The set is no longer assigned.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/groups:
+    get:
+      operationId: listGroups
+      tags: [Admin]
+      summary: List groups
+      description: Every group, ordered by name. Admins only.
+      responses:
+        "200":
+          description: The groups.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createGroup
+      tags: [Admin]
+      summary: Create a group
+      description: |
+        Creates a group (PRD §7.26.5), optionally linked to a group name
+        from the auth proxy's groups header. A name or proxy group another
+        group has answers `409`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GroupCreate"
+      responses:
+        "201":
+          description: The group.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getGroup
+      tags: [Admin]
+      summary: Read a group
+      description: The group with its members and permission sets. Admins only.
+      responses:
+        "200":
+          description: The group.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateGroup
+      tags: [Admin]
+      summary: Change a group
+      description: |
+        Changes the name, description or proxy link; fields left out
+        stay, and an empty `proxy_group` unlinks the group. Changing the
+        link drops the members the proxy added; their next proxy sign-ins
+        add them under the new link. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GroupUpdate"
+      responses:
+        "200":
+          description: The group.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteGroup
+      tags: [Admin]
+      summary: Delete a group
+      description: Deletes the group with its memberships and permission set assignments; its members' event streams end. Admins only.
+      responses:
+        "204":
+          description: The group was deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/groups/{id}/members/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/UserIDPath"
+    put:
+      operationId: addGroupMember
+      tags: [Admin]
+      summary: Add a user to a group
+      description: |
+        Adds the user as a local member; adding a member again changes
+        nothing, and adding one the proxy added makes the membership
+        local, so the proxy no longer removes it. The user's event
+        streams end. Admins only.
+      responses:
+        "204":
+          description: The user is a member.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: removeGroupMember
+      tags: [Admin]
+      summary: Remove a user from a group
+      description: |
+        Removes the membership, `404` when there is none. A member the
+        proxy added comes back at their next proxy sign-in while the proxy
+        still names the group. The user's event streams end. Admins only.
+      responses:
+        "204":
+          description: The user is no longer a member.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/groups/{id}/permission-sets/{set_id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/SetIDPath"
+    put:
+      operationId: assignGroupPermissionSet
+      tags: [Admin]
+      summary: Assign a permission set to a group
+      description: Assigns the set; assigning it again changes nothing. The members' event streams end. Admins only.
+      responses:
+        "204":
+          description: The set is assigned.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: unassignGroupPermissionSet
+      tags: [Admin]
+      summary: Take a permission set away from a group
+      description: Removes the assignment, `404` when there is none. The members' event streams end. Admins only.
+      responses:
+        "204":
+          description: The set is no longer assigned.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/permission-sets:
+    get:
+      operationId: listPermissionSets
+      tags: [Admin]
+      summary: List permission sets
+      description: |
+        The sets declared in the configuration file (`source: config`,
+        read-only), then the database's, each ordered by name. A database
+        set whose name a configuration set takes is marked
+        `hidden_by_config`: the configuration set's permissions apply to
+        its assignments. Admins only.
+      responses:
+        "200":
+          description: The permission sets.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionSetList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createPermissionSet
+      tags: [Admin]
+      summary: Create a permission set
+      description: |
+        Creates a database permission set (PRD §7.26.4). A name another
+        set has, in the database or the configuration file, answers
+        `409 name_taken`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionSetCreate"
+      responses:
+        "201":
+          description: The permission set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionSet"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/permission-sets/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getPermissionSet
+      tags: [Admin]
+      summary: Read a permission set
+      description: One permission set; a configuration set's id is `config:` and its name in lower case. Admins only.
+      responses:
+        "200":
+          description: The permission set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionSet"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updatePermissionSet
+      tags: [Admin]
+      summary: Change a permission set
+      description: |
+        Changes the name, description or permissions; fields left out
+        stay, and `permissions` replaces the whole document. A set the
+        configuration file declares or hides answers `409
+        config_managed`. The event streams of every user the set reaches
+        end. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionSetUpdate"
+      responses:
+        "200":
+          description: The permission set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionSet"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deletePermissionSet
+      tags: [Admin]
+      summary: Delete a permission set
+      description: |
+        Deletes a database set and its assignments; the event streams of
+        every user it reached end. A set the configuration file hides can
+        be deleted; one it declares answers `409 config_managed`. Admins
+        only.
+      responses:
+        "204":
+          description: The permission set was deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -942,6 +1626,27 @@ components:
       in: path
       required: true
       description: The object's id.
+      schema:
+        type: string
+    TokenIDPath:
+      name: token_id
+      in: path
+      required: true
+      description: The API token's id.
+      schema:
+        type: string
+    SetIDPath:
+      name: set_id
+      in: path
+      required: true
+      description: The permission set's id.
+      schema:
+        type: string
+    UserIDPath:
+      name: user_id
+      in: path
+      required: true
+      description: The user's id.
       schema:
         type: string
     Cursor:
@@ -1621,3 +2326,383 @@ components:
           type: string
           format: password
           description: Required unless signed in through the auth proxy; at least 12 characters.
+    TokenScope:
+      type: string
+      description: |
+        `read` (GET and HEAD only), `vm_control` (also server actions) or
+        `admin` (everything the user may do except browser-only actions;
+        admins only) (PRD §7.26.3).
+      enum: [read, vm_control, admin]
+      x-enum-varnames: [TokenScopeRead, TokenScopeVmControl, TokenScopeAdmin]
+    Token:
+      type: object
+      required: [id, user_id, name, prefix, scope, servers, created_by, created_at, expires_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+          description: The user the token acts as.
+        name:
+          type: string
+        prefix:
+          type: string
+          description: The start of the token's value, to tell tokens apart.
+          example: tp_3f9a1c2e
+        scope:
+          $ref: "#/components/schemas/TokenScope"
+        servers:
+          type: array
+          description: The servers the token is limited to; empty for no limit.
+          items:
+            type: string
+        created_by:
+          type: string
+          description: The user who made the token, the owner or an admin.
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          description: When the token was last used, to the minute; absent when never.
+    TokenList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Token"
+    TokenCreate:
+      type: object
+      required: [name, scope]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          description: What the token is for, such as `laptop CLI`.
+        scope:
+          $ref: "#/components/schemas/TokenScope"
+        servers:
+          type: array
+          maxItems: 100
+          description: Limit the token to these server ids (not with `admin`).
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+          description: When the token expires, at most 365 days away. Send this or `expires_in_days`.
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          description: How many days the token lasts. Send this or `expires_at`.
+    TokenCreated:
+      type: object
+      required: [token, value]
+      additionalProperties: false
+      properties:
+        token:
+          $ref: "#/components/schemas/Token"
+        value:
+          type: string
+          description: The token's value, `tp_` and 48 hex characters, shown only in this response.
+    Labels:
+      type: object
+      description: Host labels to match; `*` matches any value of the key, and no labels match every host.
+      additionalProperties:
+        type: string
+    Permissions:
+      type: object
+      description: |
+        What a permission set allows a developer beyond their own servers
+        (PRD §7.26.4); each feature enforces its own part. Lists of names
+        take `*` for all.
+      additionalProperties: false
+      properties:
+        templates:
+          type: array
+          description: Templates the user may use.
+          items:
+            type: string
+        grantable:
+          type: array
+          description: Permission sets, by name, an owner may grant when sharing a server.
+          items:
+            type: string
+        server:
+          type: array
+          description: Server actions, on servers shared under the set, or on every server when the set is assigned to the user or a group.
+          items:
+            type: string
+            enum: [connect, view_sessions, join_read, join_write, pause, stop, terminate, share, previews]
+        recordings:
+          type: object
+          description: Other users' recordings the user may watch, search and export, beyond their own.
+          additionalProperties: false
+          properties:
+            watch:
+              $ref: "#/components/schemas/RecordingAccess"
+            search:
+              $ref: "#/components/schemas/RecordingAccess"
+            export:
+              $ref: "#/components/schemas/RecordingAccess"
+        host_logins:
+          type: array
+          description: Logins on registered hosts matching labels, with or without sudo.
+          items:
+            type: object
+            required: [logins]
+            additionalProperties: false
+            properties:
+              labels:
+                $ref: "#/components/schemas/Labels"
+              logins:
+                type: array
+                items:
+                  type: string
+              sudo:
+                type: boolean
+        approve_access:
+          type: array
+          description: Approving access requests for hosts matching labels.
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              labels:
+                $ref: "#/components/schemas/Labels"
+        enroll_hosts:
+          type: array
+          description: Enrolling hosts with these profiles, carrying labels within these.
+          items:
+            type: object
+            required: [profiles]
+            additionalProperties: false
+            properties:
+              profiles:
+                type: array
+                items:
+                  type: string
+              labels:
+                $ref: "#/components/schemas/Labels"
+        break_glass:
+          type: boolean
+        port_forwarding:
+          type: boolean
+        agent_forwarding:
+          type: boolean
+        host_shell:
+          type: boolean
+          description: Host shell access on devcontainer servers.
+    RecordingAccess:
+      type: string
+      description: "`shared` (on servers shared with the user) or `all`."
+      enum: [shared, all]
+      x-enum-varnames: [RecordingAccessShared, RecordingAccessAll]
+    PermissionSet:
+      type: object
+      required: [id, name, permissions, source, read_only]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: The set's id; `config:` and the name in lower case for a configuration set.
+        name:
+          type: string
+        description:
+          type: string
+        permissions:
+          $ref: "#/components/schemas/Permissions"
+        source:
+          type: string
+          enum: [database, config]
+          x-enum-varnames: [PermissionSetSourceDatabase, PermissionSetSourceConfig]
+          description: "`config` sets are declared in the configuration file and win over a database set of the same name."
+        read_only:
+          type: boolean
+          description: The API can't change the set (it is a configuration set, or hidden by one).
+        hidden_by_config:
+          type: boolean
+          description: A database set whose name a configuration set takes; that set's permissions apply to its assignments.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PermissionSetList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionSet"
+    PermissionSetCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          description: 1-64 letters, digits, spaces and `. _ -`, starting with a letter or digit; unique without regard to case.
+        description:
+          type: string
+          maxLength: 256
+        permissions:
+          $ref: "#/components/schemas/Permissions"
+    PermissionSetUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 256
+          description: An empty string clears it.
+        permissions:
+          $ref: "#/components/schemas/Permissions"
+    Group:
+      type: object
+      required: [id, name, member_count, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        proxy_group:
+          type: string
+          description: The group name in the auth proxy's groups header this group follows; absent when unlinked.
+        member_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+    GroupList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Group"
+    GroupMember:
+      type: object
+      required: [user_id, username, source, added_at]
+      additionalProperties: false
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        source:
+          $ref: "#/components/schemas/MemberSource"
+        added_at:
+          type: string
+          format: date-time
+    MemberSource:
+      type: string
+      description: "`local` members were added by an admin, `proxy` members by the auth proxy's groups header."
+      enum: [local, proxy]
+      x-enum-varnames: [MemberSourceLocal, MemberSourceProxy]
+    GroupDetail:
+      type: object
+      required: [group, members, permission_sets]
+      additionalProperties: false
+      properties:
+        group:
+          $ref: "#/components/schemas/Group"
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/GroupMember"
+        permission_sets:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionSet"
+    GroupCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          description: 1-64 letters, digits, spaces and `. _ -`, starting with a letter or digit; unique without regard to case.
+        description:
+          type: string
+          maxLength: 256
+        proxy_group:
+          type: string
+          maxLength: 256
+          description: Follow this group name from the auth proxy's groups header.
+    GroupUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 256
+          description: An empty string clears it.
+        proxy_group:
+          type: string
+          maxLength: 256
+          description: An empty string unlinks the group.
+    Access:
+      type: object
+      required: [groups, permission_sets, permissions]
+      additionalProperties: false
+      properties:
+        groups:
+          type: array
+          items:
+            type: object
+            required: [id, name, source]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              source:
+                $ref: "#/components/schemas/MemberSource"
+        permission_sets:
+          type: array
+          description: The sets that reach the user, each once per way it does.
+          items:
+            type: object
+            required: [permission_set, via]
+            additionalProperties: false
+            properties:
+              permission_set:
+                $ref: "#/components/schemas/PermissionSet"
+              via:
+                type: string
+                enum: [user, group]
+                x-enum-varnames: [AccessViaUser, AccessViaGroup]
+              group_id:
+                type: string
+              group_name:
+                type: string
+        permissions:
+          $ref: "#/components/schemas/Permissions"

@@ -1,15 +1,17 @@
-// Package auth is Tidepool's sign-in (PRD §7.26.1, §7.26.2), ported from
-// Logpond's: users with argon2id passwords or an auth proxy's header,
-// server-side sessions with a sliding idle timeout and an absolute
-// lifetime, sign-in rate limiting, the bootstrap admin, invites, profiles
-// and users' SSH keys.
+// Package auth is Tidepool's sign-in and access control (PRD §7.26),
+// ported from Logpond's: users with argon2id passwords or an auth proxy's
+// header, server-side sessions with a sliding idle timeout and an
+// absolute lifetime, sign-in rate limiting, the bootstrap admin, invites,
+// profiles and users' SSH keys, API tokens, groups (local and synced from
+// the proxy's groups header), and permission sets from the database and
+// the configuration file.
 //
 // Service.Middleware is the gate every request passes: it finds the
-// request's principal (from an Authenticator such as API tokens, the
+// request's principal (from an API token, another Authenticator, the
 // proxy header, or the session cookie), names it as the audit actor,
-// refuses cross-origin writes, and refuses requests without a principal
-// except on public routes. Handlers read the principal with FromContext.
-// The JSON API is in internal/auth/authapi.
+// refuses cross-origin writes, and checks the route's Rule (DefaultRules):
+// a route without a rule is refused for everyone. Handlers read the
+// principal with FromContext. The JSON API is in internal/auth/authapi.
 package auth
 
 import (
@@ -23,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,7 +40,7 @@ import (
 const (
 	MethodSession = "session"
 	MethodProxy   = "proxy"
-	// MethodToken is an API token (#24).
+	// MethodToken is an API token (§7.26.3).
 	MethodToken = "token"
 )
 
@@ -55,10 +58,29 @@ type Principal struct {
 	GroupAdmin bool
 	// TokenID is the API token, for MethodToken.
 	TokenID string
+	// Scope is the API token's scope, for MethodToken.
+	Scope string
+	// Servers are the servers an API token is limited to; empty means
+	// no limit.
+	Servers []string
 
 	sessionHash     string
 	sessionLastSeen time.Time
 	absolute        time.Time
+}
+
+// AllowsServer reports whether the principal's API token, if any, may
+// act on the server: server routes check it besides the user's own
+// access.
+func (p *Principal) AllowsServer(id string) bool {
+	return p != nil && (p.Method != MethodToken || len(p.Servers) == 0 || slices.Contains(p.Servers, id))
+}
+
+// ScopeAllows reports whether the principal may use a route that needs
+// the token scope: always for a browser sign-in, and for an API token
+// when its scope is at least scope.
+func (p *Principal) ScopeAllows(scope string) bool {
+	return p != nil && (p.Method != MethodToken || scopeRank(p.Scope) >= scopeRank(scope))
 }
 
 // IsAdmin reports whether the principal is an admin.
@@ -101,14 +123,16 @@ type Denial struct {
 	Action  string
 	Reason  string
 	Target  string
+	// TargetType is the audit target's type; "user" when empty.
+	TargetType string
 }
 
 func (d *Denial) Error() string { return "auth: " + d.Message }
 
 // Authenticator finds a request's principal by one sign-in method. It
 // returns nil and no error when the request doesn't use the method, and a
-// *Denial when it does but is refused. API tokens (#24) are one; the
-// session cookie and the proxy header are built in.
+// *Denial when it does but is refused. API tokens are one, always
+// tried first; the session cookie and the proxy header are built in.
 type Authenticator interface {
 	Authenticate(w http.ResponseWriter, r *http.Request) (*Principal, error)
 }
@@ -139,8 +163,10 @@ type Options struct {
 	// Authenticators are tried before the proxy header and the session
 	// cookie, such as API tokens.
 	Authenticators []Authenticator
-	// Public adds routes open without sign-in, as "METHOD /pattern"
-	// (chi patterns), to DefaultPublic.
+	// Rules adds or replaces route rules, keyed "METHOD /pattern" (chi
+	// patterns), over DefaultRules. A route without a rule is refused.
+	Rules map[string]Rule
+	// Public adds routes open without sign-in, as "METHOD /pattern".
 	Public []string
 	// LimiterCapacity bounds each rate limiter table; zero means 10,000.
 	LimiterCapacity int
@@ -156,7 +182,7 @@ type Service struct {
 	hasher  *hasher
 	limiter *limiter
 	extra   []Authenticator
-	public  map[string]bool
+	rules   map[string]Rule
 	cop     *http.CrossOriginProtection
 	secret  []byte
 	warn    warnTimer
@@ -174,7 +200,10 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		return nil, errors.New("auth: Store, Recorder and Config are required")
 	}
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, logger: o.Logger,
-		extra: o.Authenticators, public: map[string]bool{}, cop: http.NewCrossOriginProtection()}
+		cop: http.NewCrossOriginProtection()}
+	// API tokens come first: a request that sends one acts as its token
+	// even with a session cookie.
+	s.extra = append([]Authenticator{tokenAuthenticator{s}}, o.Authenticators...)
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -191,8 +220,15 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		capacity = limiterMapCap
 	}
 	s.limiter = newLimiter(capacity)
-	for _, p := range append(append([]string{}, DefaultPublic...), o.Public...) {
-		s.public[p] = true
+	s.rules = make(map[string]Rule, len(DefaultRules)+len(o.Rules)+len(o.Public))
+	for k, v := range DefaultRules {
+		s.rules[k] = v
+	}
+	for k, v := range o.Rules {
+		s.rules[k] = v
+	}
+	for _, p := range o.Public {
+		s.rules[p] = Rule{Public: true}
 	}
 	secret, err := loadSecret(ctx, o.Store, sessionSecretName)
 	if err != nil {
@@ -219,6 +255,9 @@ func loadSecret(ctx context.Context, st *store.Store, name string) ([]byte, erro
 	return secret, err
 }
 
+// Now returns the service clock's time.
+func (s *Service) Now() time.Time { return s.clock.Now() }
+
 // sessionSecret is auth.session.secret when set, else the generated key.
 func (s *Service) sessionSecret() []byte {
 	if sec := s.cfg().Auth.Session.Secret; sec != "" {
@@ -227,7 +266,7 @@ func (s *Service) sessionSecret() []byte {
 	return s.secret
 }
 
-// Run deletes expired sessions hourly until ctx ends.
+// Run deletes expired sessions and API tokens hourly until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	t := s.clock.NewTicker(time.Hour)
 	defer t.Stop()
@@ -250,6 +289,15 @@ func (s *Service) deleteExpired(ctx context.Context) {
 		}
 	case n > 0:
 		s.logger.Info("auth: deleted expired sessions", slog.Int64("count", n))
+	}
+	n, err = deleteExpiredTokens(ctx, s.st.DB(), s.clock.Now())
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			s.logger.Warn("auth: deleting expired API tokens failed", slog.String("error", err.Error()))
+		}
+	case n > 0:
+		s.logger.Info("auth: deleted expired API tokens", slog.Int64("count", n))
 	}
 }
 

@@ -39,6 +39,9 @@ type Config struct {
 	Quotas       Quotas           `yaml:"quotas" secret:"false"`
 	HostDefaults HostDefaults     `yaml:"host_defaults" secret:"false"`
 	Retention    Retention        `yaml:"retention" secret:"false"`
+	// PermissionSets are permission sets declared in the file (§7.26.4),
+	// which win over a database set of the same name.
+	PermissionSets PermissionSets `yaml:"permission_sets" secret:"false"`
 	// The notifications block (email and webhooks, §7.32) comes with
 	// M12.1; until then the key is refused like any unknown key.
 }
@@ -157,10 +160,14 @@ type AuthSession struct {
 
 // AuthProxy holds proxy-header sign-in settings.
 type AuthProxy struct {
-	UserHeader     string   `yaml:"user_header"`
-	GroupsHeader   string   `yaml:"groups_header"`
-	AdminGroup     string   `yaml:"admin_group"`
-	TrustedProxies []string `yaml:"trusted_proxies"`
+	UserHeader   string `yaml:"user_header"`
+	GroupsHeader string `yaml:"groups_header"`
+	AdminGroup   string `yaml:"admin_group"`
+	// TokenSignInWindow is how long a proxy user's API tokens keep
+	// working after the user's last sign-in through the proxy (§7.26.3);
+	// 0 (off) never stops them.
+	TokenSignInWindow Duration `yaml:"token_sign_in_window"`
+	TrustedProxies    []string `yaml:"trusted_proxies"`
 	// TrustedProxiesExplicit records whether trusted_proxies was set in
 	// the file or the environment rather than defaulted.
 	TrustedProxiesExplicit bool `yaml:"-"`
@@ -385,6 +392,7 @@ func Default() *Config {
 				MaxLifetime:  Duration(30 * Day),
 				SecureCookie: "auto",
 			},
+			Proxy: AuthProxy{TokenSignInWindow: Duration(7 * Day)},
 		},
 		Defaults: TemplateDefaults{
 			IdleTimeout:     Duration(time.Hour),
@@ -518,6 +526,10 @@ func (c *Config) readFile(path string, allowMissing bool) (bool, error) {
 // finish fills in values that default from others once the file and the
 // environment are read.
 func (c *Config) finish() {
+	// No sets and an empty list are the same.
+	if c.PermissionSets == nil {
+		c.PermissionSets = PermissionSets{}
+	}
 	if c.Auth.Proxy.TrustedProxies == nil {
 		c.Auth.Proxy.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)
 		return

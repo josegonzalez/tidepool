@@ -95,6 +95,7 @@ func TestDefaults(t *testing.T) {
 		"auth.proxy.user_header":                   "",
 		"auth.proxy.groups_header":                 "",
 		"auth.proxy.admin_group":                   "",
+		"auth.proxy.token_sign_in_window":          "7d",
 		"auth.proxy.trusted_proxies":               "[127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7]",
 		"defaults.idle_timeout":                    "1h",
 		"defaults.max_lifetime":                    "1d",
@@ -166,6 +167,7 @@ func TestDefaults(t *testing.T) {
 		"retention.audit":                          "1y",
 		"retention.activity":                       "90d",
 		"retention.offboarded_volumes":             "30d",
+		"permission_sets":                          "[]",
 	}
 	got := effectiveFlat(c)
 	for k, w := range want {

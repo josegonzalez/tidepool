@@ -14,32 +14,6 @@ import (
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
-// DefaultPublic are the routes open without sign-in, as "METHOD
-// /pattern": the health check, static files, and the routes that sign in,
-// sign out and accept invites.
-var DefaultPublic = []string{
-	"GET /healthz",
-	"GET /static/*",
-	"POST /api/session",
-	"DELETE /api/session",
-	"POST /api/invites/accept",
-	"GET /login",
-	"POST /login",
-	"POST /logout",
-	"GET /invite",
-	"POST /invite",
-}
-
-// mustChangeAllowed are the routes a session with a temporary password
-// may use besides the public ones: reading the account, changing the
-// password and signing out.
-var mustChangeAllowed = map[string]bool{
-	"GET /api/me":            true,
-	"POST /api/me/password":  true,
-	"GET /account/password":  true,
-	"POST /account/password": true,
-}
-
 // PasswordPage is the UI page that changes a temporary password.
 const PasswordPage = "/account/password"
 
@@ -52,8 +26,11 @@ const LoginPage = "/login"
 // refuses cross-origin writes from browsers (403 cross_origin, by
 // Sec-Fetch-Site and Origin); and refuses a request without a principal
 // unless its route is public: API requests with 401, page requests with a
-// redirect to the sign-in page. A session with a temporary password may
-// only change it, read the account and sign out. Paths no route matches
+// redirect to the sign-in page. A signed-in request must then satisfy
+// its route's Rule (DefaultRules): admin only, browser only, the API
+// token's scope and the developer's permissions; a route without a rule
+// is refused. A session with a temporary password may only change it,
+// read the account and sign out. Paths no route matches
 // answer 401 to callers without a principal, so only signed-in callers
 // learn which paths exist.
 func (s *Service) Middleware(next http.Handler) http.Handler {
@@ -67,7 +44,11 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 		s.warnForwarded(r)
 		p, err := s.authenticate(w, r)
 		if d, ok := errors.AsType[*Denial](err); ok {
-			s.recordFailure(r, d.Action, audit.Target{Type: "user", Name: d.Target}, map[string]any{"reason": d.Reason}, d.Status, d.Code)
+			typ := d.TargetType
+			if typ == "" {
+				typ = "user"
+			}
+			s.recordFailure(r, d.Action, audit.Target{Type: typ, Name: d.Target}, map[string]any{"reason": d.Reason}, d.Status, d.Code)
 			server.WriteError(w, d.Status, d.Code, d.Message)
 			return
 		}
@@ -83,13 +64,21 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			r = r.WithContext(ctx)
 		}
 		route := s.route(r)
+		rule, ruled := s.rules[route]
 		switch {
-		case route != "" && s.public[route]:
+		case rule.Public:
 		case p == nil:
 			s.unauthorized(w, r)
 			return
-		case p.MustChangePassword() && !mustChangeAllowed[route]:
+		case p.MustChangePassword() && !rule.MustChangeOK:
 			s.mustChange(w, r)
+			return
+		case route == "":
+			// No route matches: the router answers 404 or 405.
+		case !ruled:
+			s.noRule(w, r, route)
+			return
+		case !s.allowed(w, r, p, rule):
 			return
 		}
 		if p != nil {

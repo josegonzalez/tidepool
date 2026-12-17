@@ -1,6 +1,6 @@
-// Package authapi serves sign-in, the signed-in user's account and SSH
-// keys, and the admins' user and invite endpoints (PRD §13.7) over
-// internal/auth. Request bodies are JSON (415 otherwise), capped in size
+// Package authapi serves sign-in, the signed-in user's account, SSH keys,
+// API tokens and access, the admins' user, invite and token endpoints
+// (PRD §13.7), and groups and permission sets (§13.8) over internal/auth. Request bodies are JSON (415 otherwise), capped in size
 // and given a read deadline; every write is recorded in the audit log by
 // the service.
 package authapi
@@ -73,6 +73,7 @@ func Mount(o Options) func(chi.Router) {
 				r.Delete("/api/invites/{id}", a.revokeInvite)
 			})
 		})
+		a.mountAccess(r)
 	}
 }
 
@@ -104,6 +105,14 @@ func writeErr(w http.ResponseWriter, err error) {
 		{auth.ErrTooManyKeys, http.StatusConflict, "too_many_keys", "Remove a key first; a user keeps at most 100."},
 		{auth.ErrSelf, http.StatusConflict, "conflict", "You can't change your own role or disable yourself."},
 		{auth.ErrLastAdmin, http.StatusConflict, "conflict", "The last enabled admin can't be demoted or disabled."},
+		{auth.ErrTooManyTokens, http.StatusConflict, "too_many_tokens", "Revoke a token first; a user keeps at most 100."},
+		{auth.ErrAdminScope, http.StatusBadRequest, "bad_request", "The admin scope is only for admins."},
+		{auth.ErrAdminScopeForOthers, http.StatusBadRequest, "bad_request", "Tokens for other users can have the read or vm_control scope, not admin."},
+		{auth.ErrMustChangePassword, http.StatusConflict, "must_change_password", "The user must change their temporary password first."},
+		{auth.ErrForbidden, http.StatusForbidden, "forbidden", "Only admins with the stored admin role can do this."},
+		{auth.ErrNameTaken, http.StatusConflict, "name_taken", "That name is taken."},
+		{auth.ErrProxyGroupTaken, http.StatusConflict, "proxy_group_taken", "Another group is linked to that proxy group."},
+		{auth.ErrConfigManaged, http.StatusConflict, "config_managed", "This permission set is managed in the configuration file; change it there."},
 	} {
 		if errors.Is(err, e.err) {
 			server.WriteError(w, e.status, e.code, e.message)
