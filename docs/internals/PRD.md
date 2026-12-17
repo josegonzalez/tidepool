@@ -567,7 +567,7 @@ Recordings are written under `/data/recordings` as sessions run, and follow the 
 
 > **⚖ Trade-off.** Recordings are the one kind of state that does not live in the database (§7.33), so recordings that have not been archived yet exist only on the control server's disk. We accept this because recordings are by far the largest thing Tidepool keeps and grow with every byte of terminal output: in SQLite they would grow the database by orders of magnitude, send every byte through continuous replication (§7.33.2) and into every snapshot, and make archiving a delete-and-vacuum of a large database. As files they are plain asciicast that plays without Tidepool. The archive delay is configurable for operators who want recordings off the host sooner.
 
-**Disk full.** Tidepool keeps a free-space reserve on the control server's disk (`recordings.disk_reserve`, default 5GB). Below it, new sessions are refused with a message saying why, and admins are alerted (§7.22). Sessions already running keep recording until 1GB is free, and then end with a message in the session. Tidepool never deletes recordings ahead of their retention to make room.
+**Disk full.** Tidepool keeps a free-space reserve on the control server's disk (`retention.recordings.disk_reserve`, default 5GB). Below it, new sessions are refused with a message saying why, and admins are alerted (§7.22). Sessions already running keep recording until 1GB is free, and then end with a message in the session. Tidepool never deletes recordings ahead of their retention to make room.
 
 ### 7.17 Shared servers and live session join
 
@@ -699,6 +699,8 @@ The activity feed, timers, progress logs and server states update live over Serv
 
 Configuration is a YAML file (`/data/tidepool.yml`) plus environment variables (`TIDEPOOL_*`), with environment variables winning, in the Logpond style. The full reference is in §7.25.1.
 
+Every key has an environment variable named after its path, upper-cased with dots as underscores (`defaults.idle_timeout` is `TIDEPOOL_DEFAULTS_IDLE_TIMEOUT`). Lists are comma-separated. There are no shorter aliases: the path name is the only name, so `server.public_url` is `TIDEPOOL_SERVER_PUBLIC_URL`. The one variable without a YAML key is `TIDEPOOL_TOFU_STATE_KEY` (§7.33.1). Durations take Go's units plus `d` and `y` (365 days), and `off` for 0; sizes are binary (`20G` is 20 GiB). The file holds one YAML document; unknown keys and invalid values stop startup with an error naming each key, and an error never repeats a secret or a URL. `/data/tidepool.yml` may be missing, but a file named explicitly must exist, and a reload fails if the file it started from is gone. Secret values (passwords, keys and tokens) print and log as `***` wherever they appear.
+
 #### 7.25.1 Configuration reference
 
 ```yaml
@@ -719,10 +721,12 @@ users:
 storage:
   data_dir: /data
   object_storage:              # used by sync home mode and the S3 archive backend
-    endpoint: ""
+    endpoint: ""               # http(s) URL without credentials, query or fragment
     bucket: ""
     prefix: tidepool
     region: ""
+    access_key_id: ""
+    secret_access_key: ""
 
 archive:
   backend: s3                  # s3 | script | none
@@ -742,15 +746,22 @@ connect:
   on_missing: prompt           # create | prompt | refuse
   on_stopped: create           # create | prompt | refuse
 
-auth:                          # same keys and defaults as Logpond §7.14
+auth:                          # same keys and defaults as Logpond §7.14, without enabled
+  bootstrap_admin: ""          # name or name:password (TIDEPOOL_AUTH_BOOTSTRAP_ADMIN)
+  session:
+    idle_timeout: 7d
+    max_lifetime: 30d
+    secure_cookie: auto        # auto | always | never
+    secret: ""                 # generated when empty
   proxy:
     user_header: ""
-    trusted_proxies: []
+    groups_header: ""
     admin_group: ""
+    # X-Forwarded-For, X-Forwarded-Proto and user_header are believed only when
+    # trusted_proxies is set explicitly (not left at this default) and isn't empty.
+    trusted_proxies: [127.0.0.0/8, "::1/128", 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "fc00::/7"]
 
-notifications:
-  smtp: {}
-  webhooks: []
+# notifications:               # email (SMTP) and webhooks (§7.32); keys defined by M12.1
 
 defaults:                      # the global defaults block (§7.28)
   idle_timeout: 1h
@@ -805,7 +816,7 @@ Providers, templates, secret stores and permission sets are managed in the admin
 
 #### 7.25.2 Reloadable and non-reloadable
 
-Everything except the listen addresses, the data directory and the UDP port range reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28).
+Everything except the listen addresses, the data directory and the UDP port range reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
 
 ### 7.26 Authentication and roles
 
@@ -1612,19 +1623,19 @@ docker run -d --name tidepool \
   --network host \
   --restart unless-stopped \
   -v /var/lib/tidepool:/data \
-  -e TIDEPOOL_PUBLIC_URL=https://tidepool.example.com \
-  -e TIDEPOOL_PREVIEW_DOMAIN=preview.example.com \
-  -e TIDEPOOL_BOOTSTRAP_ADMIN=admin \
+  -e TIDEPOOL_SERVER_PUBLIC_URL=https://tidepool.example.com \
+  -e TIDEPOOL_USERS_PREVIEW_DOMAIN=preview.example.com \
+  -e TIDEPOOL_AUTH_BOOTSTRAP_ADMIN=admin \
   ghcr.io/josegonzalez/tidepool:latest
 ```
 
 Provider credentials are passed as environment variables or files under `/data/providers`, as each provider example documents. The image includes `tofu` and `mosh-server`, and the agent binaries for both architectures once the agent exists (M5).
 
-The container starts as root only to prepare: when `/data` doesn't belong to the unprivileged user `tidepool` (uid and gid 65532), as with a fresh bind mount, it is given to that user, and the server then runs as `tidepool`. While the container keeps the `NET_BIND_SERVICE` capability, as it does by default, the server gets that one capability, so the gateway can listen on port 22 without root. To run with every capability dropped, start the container as the user too (`--cap-drop ALL --user 65532:65532`), with `/data` already owned by uid 65532 and the gateway on a port of 1024 or above (`TIDEPOOL_SSH_LISTEN=:2222`); without `--user`, such a container stops with a message saying so. CLI commands run inside the container take `--user tidepool` (`docker exec --user tidepool tidepool tidepool ...`), since `docker exec` otherwise runs as root. Using the control server's own Docker socket (§7.3.5) also needs the socket's group added to the container (`--group-add "$(stat -c %g /var/run/docker.sock)"`), which the server keeps. Images are published for every release as `ghcr.io/josegonzalez/tidepool:<version>`, with `<major>.<minor>` and `latest` moved by releases that are not prereleases, and are signed with cosign's keyless mode.
+The container starts as root only to prepare: when `/data` doesn't belong to the unprivileged user `tidepool` (uid and gid 65532), as with a fresh bind mount, it is given to that user, and the server then runs as `tidepool`. While the container keeps the `NET_BIND_SERVICE` capability, as it does by default, the server gets that one capability, so the gateway can listen on port 22 without root. To run with every capability dropped, start the container as the user too (`--cap-drop ALL --user 65532:65532`), with `/data` already owned by uid 65532 and the gateway on a port of 1024 or above (`TIDEPOOL_SERVER_SSH_LISTEN=:2222`); without `--user`, such a container stops with a message saying so. CLI commands run inside the container take `--user tidepool` (`docker exec --user tidepool tidepool tidepool ...`), since `docker exec` otherwise runs as root. Using the control server's own Docker socket (§7.3.5) also needs the socket's group added to the container (`--group-add "$(stat -c %g /var/run/docker.sock)"`), which the server keeps. Images are published for every release as `ghcr.io/josegonzalez/tidepool:<version>`, with `<major>.<minor>` and `latest` moved by releases that are not prereleases, and are signed with cosign's keyless mode.
 
 ### 15.3 SSH port and the host's sshd
 
-The gateway listens on port 22 by default (`TIDEPOOL_SSH_LISTEN`), so users can type `ssh brave-otter@tidepool.example.com`. The host's own sshd must then move to another port (for example 2222) before Tidepool starts; the documentation walks through this, and through the alternative of leaving the host's sshd on 22 and setting the gateway to another port, which `tidepool ssh-config` hides from users.
+The gateway listens on port 22 by default (`TIDEPOOL_SERVER_SSH_LISTEN`), so users can type `ssh brave-otter@tidepool.example.com`. The host's own sshd must then move to another port (for example 2222) before Tidepool starts; the documentation walks through this, and through the alternative of leaving the host's sshd on 22 and setting the gateway to another port, which `tidepool ssh-config` hides from users.
 
 ### 15.4 Network and firewall
 

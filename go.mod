@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/josegonzalez/cli-skeleton v0.27.1
 	github.com/mitchellh/cli v1.1.5
+	go.yaml.in/yaml/v3 v3.0.6
 	modernc.org/sqlite v1.64.0
 )
 

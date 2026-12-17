@@ -23,9 +23,9 @@ Run the control server (the image runs the server from milestone 1, #21, on):
 docker run -d --name tidepool \
   --network host \
   -v /var/lib/tidepool:/data \
-  -e TIDEPOOL_PUBLIC_URL=https://tidepool.example.com \
-  -e TIDEPOOL_PREVIEW_DOMAIN=preview.example.com \
-  -e TIDEPOOL_BOOTSTRAP_ADMIN=admin \
+  -e TIDEPOOL_SERVER_PUBLIC_URL=https://tidepool.example.com \
+  -e TIDEPOOL_USERS_PREVIEW_DOMAIN=preview.example.com \
+  -e TIDEPOOL_AUTH_BOOTSTRAP_ADMIN=admin \
   ghcr.io/josegonzalez/tidepool:latest
 ```
 
