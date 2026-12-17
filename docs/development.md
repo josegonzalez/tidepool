@@ -23,7 +23,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run test:quick [packages...]` | Runs the unit tests of the packages given (default `./...`), for example `mise run test:quick ./internal/clock/...`. |
 | `mise run coverage` | Runs every unit test with the race detector and a coverage profile, and fails below 95% in total (see [the coverage gate](#the-coverage-gate)). |
 | `mise run lint` | Runs golangci-lint (`lint:go`) and shellcheck (`lint:shell`) on `scripts/`, `test/bats/` and `test/image/`. |
-| `mise run generate` | Regenerates generated code (`go generate ./...`). Run it after changing a generator's input, and commit the result. |
+| `mise run generate` | Regenerates generated code (`go generate ./...`), such as the API models (see [the HTTP API](#the-http-api)). Run it after changing a generator's input, and commit the result. |
 | `mise run test:bats` | Runs the shell script tests in `test/bats/`. |
 | `mise run integration` | Runs the integration tests in `test/integration/` (build tag `integration`). |
 | `mise run test:ui` | Runs the browser tests. A placeholder until #26 adds the suite. |
@@ -79,6 +79,25 @@ To add a job kind:
 4. Remember that the error a job stores is shown to users, in the UI, the API and notices, so it must not contain secrets. Only errors wrapped with `jobs.Safe(err)` are stored (cut to 4 KiB); any other error is stored as a generic message and logged in full, and a panic is stored as "handler panicked".
 5. Test the handler on its own, and the flow through a queue made with `jobs.New(storetest.New(t), jobs.Options{Clock: fake})`, moving time with the fake clock rather than sleeping.
 
+## Running the server
+
+`tidepool server` runs the control server. It reads the configuration file named by `--config` or `TIDEPOOL_CONFIG` (`/data/tidepool.yml` when neither is set, which may be missing) and the `TIDEPOOL_*` variables, creates `storage.data_dir` if needed, opens the database there, and serves the UI and API on `server.http_listen` and the Prometheus metrics on `server.metrics_listen`. It logs JSON to stdout. To run it from a checkout without `/data`:
+
+```shell
+mise run build
+TIDEPOOL_STORAGE_DATA_DIR=./tmp/data TIDEPOOL_SERVER_SSH_LISTEN=:2222 bin/tidepool server
+curl http://localhost:8080/healthz
+curl http://127.0.0.1:9464/metrics
+```
+
+It also runs the job queue (`internal/jobs`) on the same database; register job kinds on it before it runs. The first SIGINT or SIGTERM stops it: it stops accepting connections and claiming jobs, waits up to `commands.ShutdownTimeout` (8 seconds) for requests in flight while the queue drains its handlers (`commands.JobsShutdownTimeout`, 4 seconds before they are cancelled and 4 more), closes the database and exits 0. Routes added with `server.Options.Mount` get a 60-second request context; event streams and WebSockets go in `Options.MountStreams`, which has none. SIGHUP reloads the configuration and logs which keys applied and which need a restart (PRD §7.25.2).
+
+## The HTTP API
+
+`api/openapi.yaml` is the API's contract (PRD §13), embedded in the binary as `api.Spec`. Go models are generated from it with [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen) (models only, configured in `api/oapi-codegen.yaml`, pinned by the `tool` directive in `go.mod`) into `internal/api/gen/models.gen.go`. After changing the spec, run `mise run generate` and commit the result; CI fails when the generated code is out of date. Handlers are written by hand in `internal/server`, and use the generated types for their bodies.
+
+API tests send their requests through `internal/api/apitest`: `apitest.New(t)` returns a validator whose `Serve` (an `http.Handler`) and `Send` (a running server) fail the test unless the spec documents the path, method and status and the response's headers and body match it. `CheckSchema` checks a body against a named schema, for responses to paths the spec can't list, such as the 404 for a path that doesn't exist.
+
 ## Layout
 
 | Path | What it holds |
@@ -86,6 +105,9 @@ To add a job kind:
 | `cmd/tidepool/` | The `main` package: it calls `command.Main` from [cli-skeleton](https://github.com/josegonzalez/cli-skeleton) with `commands.Commands`. `main_test.go` runs `commandtest.ValidateCommands`. |
 | `commands/` | One file per CLI command, and `Commands`, which registers them by space-separated name (`"hosts list"`). |
 | `internal/` | The server's packages, such as `internal/clock`. |
+| `api/` | The OpenAPI document and the oapi-codegen configuration. |
+| `internal/api/gen/` | Models generated from `api/openapi.yaml`. |
+| `internal/server/` | The HTTP router, middleware, `/healthz`, metrics and the serve and shutdown lifecycle. |
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |
 | `test/integration/` | Integration tests that build and run the binary. |
@@ -115,8 +137,6 @@ If the goreleaser job fails after the tag is pushed, fix the cause and use "Re-r
 
 After the first release, make the new `tidepool` package on GHCR public once (the package's settings on GitHub, under "Change visibility"), since GHCR creates it private.
 
-No release is made before the `server` command exists (M1.4, #21): the image's default command is `server`, so the image is usable from then on.
-
 The version reaches the binary through `-ldflags "-X main.Version={{ .Version }}"` in `.goreleaser.yaml`: the tag without its `v`, or `<next patch>-SNAPSHOT-<commit>` for a snapshot. The image copies those same binaries, so `docker run --rm ghcr.io/josegonzalez/tidepool:<version> version` prints it.
 
 To check a release's files and image:
@@ -131,7 +151,7 @@ cosign verify ghcr.io/josegonzalez/tidepool:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`mise run release:snapshot` does the same build locally without publishing or signing, and loads one image per platform into Docker as `ghcr.io/josegonzalez/tidepool:<version>-amd64` and `-arm64`; building the arm64 image on an amd64 machine needs QEMU (Docker Desktop has it). `mise run test:image` then checks those images (`test/image/check.sh`): the binary, `tofu` and `mosh-server`, binding port 22 as `tidepool` and not without `NET_BIND_SERVICE`, secure mode being off, running under `--cap-drop ALL --user tidepool`, and a root-owned bind mount being given to `tidepool`. The `build` workflow sets `SNAPSHOT_LINUX_ONLY` to leave the macOS binaries out of its snapshot. The `Dockerfile` doesn't compile anything, since it copies the binaries GoReleaser built, so `docker build .` doesn't work on its own.
+`mise run release:snapshot` does the same build locally without publishing or signing, and loads one image per platform into Docker as `ghcr.io/josegonzalez/tidepool:<version>-amd64` and `-arm64`; building the arm64 image on an amd64 machine needs QEMU (Docker Desktop has it). `mise run test:image` then checks those images (`test/image/check.sh`): the binary, `tofu` and `mosh-server`, the default command starting the server (its `/healthz` answers 200) and `docker stop` stopping it with exit code 0, binding port 22 as `tidepool` and not without `NET_BIND_SERVICE`, secure mode being off, running under `--cap-drop ALL --user tidepool`, and a root-owned bind mount being given to `tidepool`. The `build` workflow sets `SNAPSHOT_LINUX_ONLY` to leave the macOS binaries out of its snapshot. The `Dockerfile` doesn't compile anything, since it copies the binaries GoReleaser built, so `docker build .` doesn't work on its own.
 
 The image is Debian slim with `mosh` (for `mosh-server`), `tini` as PID 1, and OpenTofu, pinned in the `Dockerfile` by version and SHA-256 per architecture. Dependabot moves the base image digests; OpenTofu and the tools in `mise.toml` are bumped by hand. To bump OpenTofu, download the release's `tofu_<version>_SHA256SUMS` with its `.sig` and `.pem`, verify it with `cosign verify-blob --certificate-identity-regexp '^https://github.com/opentofu/opentofu/\.github/workflows/release\.yml@refs/heads/v<major>\.<minor>$' --certificate-oidc-issuer https://token.actions.githubusercontent.com --signature <file>.sig --certificate <file>.pem tofu_<version>_SHA256SUMS`, and copy the two `linux_amd64` and `linux_arm64` `.tar.gz` checksums into the `Dockerfile`. The workflows pin the images they run by digest too: `tonistiigi/binfmt` (QEMU, in `build.yml` and `release.yml`) and `moby/buildkit` (the buildx builder, in `release.yml`). To bump them, pick the new `qemu-vX.Y.Z` or `vX.Y.Z` tag, get its digest with `docker buildx imagetools inspect <image>:<tag>`, and update the `image:` and `driver-opts` lines.
 

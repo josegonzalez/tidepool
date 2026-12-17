@@ -64,11 +64,11 @@ func TestReload(t *testing.T) {
 		},
 		{
 			name:         "restart keys keep their running value",
-			after:        "server:\n  http_listen: \":9090\"\n  ssh_listen: \":2222\"\n  mosh_udp_ports: 62000-62100\n  time_zone: Europe/Paris\nstorage:\n  data_dir: /srv/tidepool\n",
+			after:        "server:\n  http_listen: \":9090\"\n  metrics_listen: \":9091\"\n  ssh_listen: \":2222\"\n  mosh_udp_ports: 62000-62100\n  time_zone: Europe/Paris\nstorage:\n  data_dir: /srv/tidepool\n",
 			applied:      []string{"server.time_zone"},
-			needsRestart: []string{"server.http_listen", "server.ssh_listen", "server.mosh_udp_ports", "storage.data_dir"},
+			needsRestart: []string{"server.http_listen", "server.metrics_listen", "server.ssh_listen", "server.mosh_udp_ports", "storage.data_dir"},
 			check: func(c *Config) bool {
-				return c.Server.HTTPListen == ":8080" && c.Server.SSHListen == ":22" &&
+				return c.Server.HTTPListen == ":8080" && c.Server.MetricsListen == "127.0.0.1:9464" && c.Server.SSHListen == ":22" &&
 					c.Server.MoshUDPPorts.Low == 60000 && c.Storage.DataDir == "/data" && c.Server.TimeZone == "Europe/Paris"
 			},
 		},

@@ -1,0 +1,360 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/mitchellh/cli"
+
+	"github.com/josegonzalez/tidepool/internal/api/apitest"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+)
+
+// serverTest runs a ServerCommand against a temporary data directory,
+// with listeners on free loopback ports and SIGHUP delivered by the test.
+type serverTest struct {
+	t       *testing.T
+	dir     string
+	config  string
+	logs    *logtest.Buffer
+	cmd     *ServerCommand
+	mu      sync.Mutex
+	addrs   map[string]string // configured address -> real address
+	hup     chan chan<- os.Signal
+	listens chan string
+}
+
+func newServerTest(t *testing.T, yaml string) *serverTest {
+	t.Helper()
+	dir := t.TempDir()
+	st := &serverTest{
+		t:       t,
+		dir:     dir,
+		config:  filepath.Join(dir, "tidepool.yml"),
+		logs:    &logtest.Buffer{},
+		addrs:   map[string]string{},
+		hup:     make(chan chan<- os.Signal, 1),
+		listens: make(chan string, 2),
+	}
+	st.writeConfig(yaml)
+	st.cmd = &ServerCommand{
+		Meta:       *command.NewMeta(t.Context(), "tidepool", "1.2.3"),
+		configPath: st.config,
+		stdout:     st.logs,
+		lookupEnv:  func(string) (string, bool) { return "", false },
+		clock:      clock.NewFake(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)),
+		listen: func(network, addr string) (net.Listener, error) {
+			ln, err := net.Listen(network, "127.0.0.1:0")
+			if err != nil {
+				return nil, err
+			}
+			st.mu.Lock()
+			st.addrs[addr] = ln.Addr().String()
+			st.mu.Unlock()
+			st.listens <- addr
+			return ln, nil
+		},
+		notify: func(c chan<- os.Signal, sig ...os.Signal) {
+			if len(sig) != 1 || sig[0] != syscall.SIGHUP {
+				t.Errorf("notify for %v, want SIGHUP", sig)
+			}
+			st.hup <- c
+		},
+	}
+	return st
+}
+
+// writeConfig writes the configuration file, with data_dir in the test's
+// directory.
+func (st *serverTest) writeConfig(yaml string) {
+	st.t.Helper()
+	full := fmt.Sprintf("storage:\n  data_dir: %s\n%s", filepath.Join(st.dir, "data"), yaml)
+	if err := os.WriteFile(st.config, []byte(full), 0o600); err != nil {
+		st.t.Fatal(err)
+	}
+}
+
+func (st *serverTest) addr(configured string) string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.addrs[configured]
+}
+
+func (st *serverTest) get(url string) apitest.Response {
+	st.t.Helper()
+	req, err := http.NewRequestWithContext(st.t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		st.t.Fatal(err)
+	}
+	return apitest.New(st.t).Send(st.t, http.DefaultClient, req)
+}
+
+// nextListen returns the configured address of the next listener the
+// command opens, failing the test if the command returns first.
+func (st *serverTest) nextListen(done <-chan error) string {
+	st.t.Helper()
+	select {
+	case addr := <-st.listens:
+		return addr
+	case err := <-done:
+		st.t.Fatalf("the server stopped before listening: %v", err)
+		return ""
+	}
+}
+
+func TestServerRunsReloadsAndStops(t *testing.T) {
+	t.Parallel()
+	st := newServerTest(t, "server:\n  http_listen: \":8181\"\n  metrics_listen: \"127.0.0.1:9191\"\nauth:\n  session:\n    secret: hunter2-session-secret-that-is-long-enough\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- st.cmd.run(ctx) }()
+
+	for range 2 {
+		st.nextListen(done)
+	}
+	resp := st.get("http://" + st.addr(":8181") + "/healthz")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(resp.Body), `"database":"ok"`) {
+		t.Fatalf("GET /healthz = %d %s", resp.StatusCode, resp.Body)
+	}
+	resp = st.get("http://" + st.addr("127.0.0.1:9191") + "/metrics")
+	if !strings.Contains(string(resp.Body), `tidepool_build_info{goversion=`) || !strings.Contains(string(resp.Body), `version="1.2.3"`) {
+		t.Errorf("metrics lack build_info:\n%s", resp.Body)
+	}
+
+	// SIGHUP reloads: time_zone applies, http_listen needs a restart.
+	hup := <-st.hup
+	st.writeConfig("server:\n  http_listen: \":8282\"\n  metrics_listen: \"127.0.0.1:9191\"\n  time_zone: Europe/Paris\nauth:\n  session:\n    secret: hunter2-session-secret-that-is-long-enough\n")
+	hup <- syscall.SIGHUP
+	if err := st.logs.WaitFor(t.Context(), `"msg":"configuration reloaded"`); err != nil {
+		t.Fatal(err)
+	}
+	logs := st.logs.String()
+	if !strings.Contains(logs, `"applied":["server.time_zone"]`) || !strings.Contains(logs, `"needs_restart":["server.http_listen"]`) {
+		t.Errorf("the reload log doesn't name the keys:\n%s", logs)
+	}
+
+	// An invalid reload keeps the configuration in effect.
+	st.writeConfig("server:\n  time_zone: Mars/Olympus\n")
+	hup <- syscall.SIGHUP
+	if err := st.logs.WaitFor(t.Context(), `"msg":"configuration reload failed`); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run after cancel = %v, want nil", err)
+	}
+	logs = st.logs.String()
+	if strings.Contains(logs, "hunter2-session-secret-that-is-long-enough") {
+		t.Errorf("the log holds a secret:\n%s", logs)
+	}
+	for _, want := range []string{`"msg":"starting tidepool"`, `"version":"1.2.3"`, `"msg":"stopped"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the log lacks %s", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(st.dir, "data", "tidepool.db")); err != nil {
+		t.Errorf("database file: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(st.dir, "data")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("data directory: %v, mode %v; want 0700", err, info.Mode().Perm())
+	}
+}
+
+func TestServerRunsJobQueue(t *testing.T) {
+	t.Parallel()
+	st := newServerTest(t, "")
+	ran := make(chan string, 1)
+	st.cmd.queueHook = func(q *jobs.Queue) {
+		q.Register("test.ping", func(_ context.Context, j jobs.Job) error {
+			var p struct{ Msg string }
+			if err := j.Decode(&p); err != nil {
+				return err
+			}
+			ran <- p.Msg
+			return nil
+		})
+		if _, _, err := q.Enqueue(t.Context(), "test.ping", struct{ Msg string }{"pong"}); err != nil {
+			t.Errorf("Enqueue: %v", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- st.cmd.run(ctx) }()
+	select {
+	case msg := <-ran:
+		if msg != "pong" {
+			t.Errorf("handler got %q", msg)
+		}
+	case err := <-done:
+		t.Fatalf("the server stopped before the job ran: %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run = %v, want nil", err)
+	}
+	logs := st.logs.String()
+	for _, want := range []string{`"msg":"job queue started"`, `"msg":"job queue stopped"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the log lacks %s", want)
+		}
+	}
+	if JobsShutdownTimeout*2 > ShutdownTimeout {
+		t.Errorf("a queue drain (2 x %v) outlasts ShutdownTimeout %v", JobsShutdownTimeout, ShutdownTimeout)
+	}
+}
+
+func TestServerJobQueueFails(t *testing.T) {
+	t.Parallel()
+	st := newServerTest(t, "")
+	st.cmd.queueHook = func(q *jobs.Queue) {
+		// A queue runs once: running it here makes the server's Run fail.
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		_ = q.Run(ended)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- st.cmd.run(ctx) }()
+	st.nextListen(done)
+	st.nextListen(done)
+	cancel()
+	if err := <-done; !errors.Is(err, jobs.ErrStarted) {
+		t.Fatalf("run = %v, want the queue's error", err)
+	}
+}
+
+func TestServerMetricsOff(t *testing.T) {
+	t.Parallel()
+	st := newServerTest(t, "server:\n  http_listen: \":8181\"\n  metrics_listen: \"off\"\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- st.cmd.run(ctx) }()
+	if addr := st.nextListen(done); addr != ":8181" {
+		t.Fatalf("listened on %q first", addr)
+	}
+	st.get("http://" + st.addr(":8181") + "/healthz")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(st.listens) != 0 || strings.Contains(st.logs.String(), `"listener":"metrics"`) {
+		t.Error("metrics were served with metrics_listen off")
+	}
+}
+
+func TestServerStartupErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		setup func(st *serverTest)
+		want  string
+	}{
+		{"missing config file", func(st *serverTest) { st.cmd.configPath = filepath.Join(st.dir, "missing.yml") }, "missing.yml"},
+		{"invalid config", func(st *serverTest) { st.writeConfig("server:\n  time_zone: Mars/Olympus\n") }, "server.time_zone"},
+		{"data dir is a file", func(st *serverTest) {
+			if err := os.WriteFile(filepath.Join(st.dir, "data"), nil, 0o600); err != nil {
+				st.t.Fatal(err)
+			}
+		}, "creating the data directory"},
+		{"database path is a directory", func(st *serverTest) {
+			if err := os.MkdirAll(filepath.Join(st.dir, "data", "tidepool.db"), 0o700); err != nil {
+				st.t.Fatal(err)
+			}
+		}, "store: opening database"},
+		{"http listen fails", func(st *serverTest) {
+			st.cmd.listen = func(string, string) (net.Listener, error) { return nil, errors.New("address in use") }
+		}, "listening on server.http_listen: address in use"},
+		{"metrics listen fails", func(st *serverTest) {
+			real := st.cmd.listen
+			st.cmd.listen = func(network, addr string) (net.Listener, error) {
+				if addr == "127.0.0.1:9464" {
+					return nil, errors.New("address in use")
+				}
+				return real(network, addr)
+			}
+		}, "listening on server.metrics_listen: address in use"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			st := newServerTest(t, "")
+			tt.setup(st)
+			err := st.cmd.run(t.Context())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("run = %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestServerRun(t *testing.T) {
+	t.Parallel()
+	st := newServerTest(t, "")
+	ui := cli.NewMockUi()
+	ctx, cancel := context.WithCancel(t.Context())
+	st.cmd.Context = ctx
+	st.cmd.Ui = ui
+	done := make(chan error, 1)
+	code := 0
+	go func() {
+		code = st.cmd.Run([]string{"--debug", "--config", st.config})
+		done <- fmt.Errorf("exit code %d", code)
+	}()
+	st.nextListen(done)
+	st.nextListen(done)
+	st.get("http://" + st.addr(":8080") + "/healthz")
+	cancel()
+	if err := <-done; code != 0 {
+		t.Fatalf("Run: %v, want exit code 0; stderr: %s", err, ui.ErrorWriter)
+	}
+
+	bad := newServerTest(t, "")
+	ui = cli.NewMockUi()
+	bad.cmd.Ui = ui
+	if code := bad.cmd.Run([]string{"--config", filepath.Join(bad.dir, "missing.yml")}); code != 1 {
+		t.Errorf("Run with a missing file = %d, want 1", code)
+	}
+	if !strings.Contains(ui.ErrorWriter.String(), "missing.yml") {
+		t.Errorf("stderr = %q", ui.ErrorWriter)
+	}
+}
+
+func TestServerCommandText(t *testing.T) {
+	t.Parallel()
+	c := &ServerCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev")}
+	if c.Synopsis() == "" || !strings.Contains(c.Help(), "--config") || len(c.Examples()) == 0 || len(c.Arguments()) != 0 {
+		t.Error("server command help is incomplete")
+	}
+	if c.AutocompleteArgs() != nil || c.AutocompleteFlags()["--config"] == nil {
+		t.Error("server command completion is incomplete")
+	}
+	if !strings.Contains(c.Help(), "TIDEPOOL_CONFIG") {
+		t.Errorf("help doesn't name TIDEPOOL_CONFIG:\n%s", c.Help())
+	}
+}
+
+func TestServerDefaults(t *testing.T) {
+	t.Parallel()
+	c := &ServerCommand{}
+	c.defaults()
+	if c.stdout != os.Stdout || c.lookupEnv == nil || c.listen == nil || c.notify == nil || c.clock == nil {
+		t.Errorf("defaults left a seam unset: %+v", c)
+	}
+	if ShutdownTimeout >= command.DefaultGracePeriod {
+		t.Errorf("ShutdownTimeout %v is not shorter than the grace period %v", ShutdownTimeout, command.DefaultGracePeriod)
+	}
+}

@@ -116,6 +116,12 @@ func (s Server) validate(ch *checker) {
 		ch.add("server.public_url", `must be an http or https URL with a host and no user, query, fragment or "@" in its path`)
 	}
 	validListen(ch, "server.http_listen", s.HTTPListen)
+	if s.MetricsEnabled() {
+		validListen(ch, "server.metrics_listen", s.MetricsListen)
+		if listensOverlap(s.MetricsListen, s.HTTPListen) {
+			ch.add("server.metrics_listen", "must not share a port with server.http_listen (%q); got %q", s.HTTPListen, s.MetricsListen)
+		}
+	}
 	validListen(ch, "server.ssh_listen", s.SSHListen)
 	if r := s.MoshUDPPorts; r.Low < 1 || r.High > 65535 || r.Low > r.High {
 		ch.add("server.mosh_udp_ports", "must be low-high with ports from 1 to 65535; got %d-%d", r.Low, r.High)
@@ -123,6 +129,23 @@ func (s Server) validate(ch *checker) {
 	if _, err := time.LoadLocation(s.TimeZone); err != nil || s.TimeZone == "" || s.TimeZone == "Local" {
 		ch.add("server.time_zone", "must be an IANA time zone name such as UTC or Europe/Paris; got %q", s.TimeZone)
 	}
+}
+
+// listensOverlap reports whether two listen addresses would take the same
+// port on a shared address: the same port, with the same host or either
+// one on every interface.
+func listensOverlap(a, b string) bool {
+	hostA, portA, errA := net.SplitHostPort(a)
+	hostB, portB, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil || portA != portB {
+		return false
+	}
+	return hostA == hostB || wildcardHost(hostA) || wildcardHost(hostB)
+}
+
+// wildcardHost reports whether a listen host means every interface.
+func wildcardHost(h string) bool {
+	return h == "" || h == "0.0.0.0" || h == "::"
 }
 
 func validListen(ch *checker, key, addr string) {

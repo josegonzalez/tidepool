@@ -1,0 +1,291 @@
+openapi: 3.0.3
+info:
+  title: Tidepool API
+  version: unversioned
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+  description: |
+    Tidepool manages ephemeral development servers and audited SSH access
+    to long-lived ones. This document describes its HTTP API (PRD §13).
+
+    ## Conventions
+
+    - The JSON API lives under `/api`. Fragment endpoints for the web UI
+      live under `/ui` and are not part of this contract.
+    - The API is unversioned: the CLI and the server ship together, and
+      the CLI warns when its version differs from the server's.
+    - Requests authenticate with a web session cookie or an API token sent
+      as `Authorization: Bearer tp_...`. Agent endpoints use the agent's
+      mTLS certificate, which OpenAPI 3.0 cannot describe as a security
+      scheme. `/healthz` and `/metrics` need no authentication; `/metrics`
+      is served on its own address, `server.metrics_listen`.
+    - Errors are JSON, `{"error": {"code": "...", "message": "...",
+      "details": {}}}`, with the HTTP status. Common codes are
+      `bad_request`, `unauthorized`, `forbidden`, `not_found`,
+      `method_not_allowed`, `conflict`, `quota_exceeded`,
+      `provider_degraded`, `template_not_allowed` and `internal_error`.
+    - Long operations answer `202` with a job id; `GET /api/jobs/{id}`
+      reports their progress.
+    - Lists are paginated with an opaque `cursor` and a `limit` (default
+      50, at most 200). A page carries `next_cursor`, which is absent on
+      the last page.
+    - Every response carries an `X-Request-Id` header. A request may send
+      its own (up to 128 letters, digits, `-`, `_`, `.`, `:` or `/`);
+      otherwise the server makes one. Server logs name it.
+servers:
+  - url: "{scheme}://{host}"
+    description: A Tidepool control server
+    variables:
+      scheme:
+        default: http
+        enum: [http, https]
+        description: The protocol the server is reached over.
+      host:
+        default: localhost:8080
+        description: The host name and port of the server (`server.http_listen`).
+security:
+  - sessionCookie: []
+  - bearerToken: []
+tags:
+  - name: Meta
+    description: Health checks and metrics.
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [Meta]
+      summary: Report whether the server is healthy
+      description: |
+        Answers `200` when every subsystem check passes and `503` when any
+        fails. Each check reports only `ok` or `failing`; the reason is in
+        the server log.
+      security: []
+      responses:
+        "200":
+          description: Every check passes.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: At least one check fails.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+    head:
+      operationId: headHealth
+      tags: [Meta]
+      summary: Report whether the server is healthy, without a body
+      description: |
+        `GET /healthz` without the body, for probes that only read the
+        status.
+      security: []
+      responses:
+        "200":
+          description: Every check passes.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "503":
+          description: At least one check fails.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [Meta]
+      summary: Prometheus metrics
+      description: |
+        Metrics in the Prometheus text format: HTTP requests by method,
+        route pattern and status, request durations, build information,
+        and the Go runtime and process metrics.
+
+        Served only on `server.metrics_listen` (default `127.0.0.1:9464`),
+        never on `server.http_listen`, and not at all when
+        `metrics_listen` is `off`.
+      security: []
+      responses:
+        "200":
+          description: The metrics.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            text/plain:
+              schema:
+                type: string
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: tidepool_session
+      description: The web session cookie set by sign-in.
+    bearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: tp_...
+      description: An API token (PRD §7.26.3), created in a browser session.
+
+  headers:
+    XRequestId:
+      description: |
+        The request's ID: the client's own `X-Request-Id` when it is up to
+        128 letters, digits, `-`, `_`, `.`, `:` or `/`, or one the server
+        made. Server logs name it.
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._:/-]{1,128}$"
+
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: The `next_cursor` of the previous page. Omit it for the first page.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: The most items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+
+  responses:
+    BadRequest:
+      description: The request is invalid.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: The request has no valid session or token.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The caller may not do this.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: The resource does not exist or the caller can't see it.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: The request conflicts with the resource's state.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: The server failed.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Accepted:
+      description: The operation was queued as a job.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/JobAccepted"
+
+  schemas:
+    Error:
+      type: object
+      description: The body of every error response.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    ErrorBody:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: A stable, machine-readable error code, such as `not_found`.
+          example: not_found
+        message:
+          type: string
+          description: A human-readable description of the error.
+        details:
+          type: object
+          description: Extra information that depends on the code, such as the invalid fields.
+          additionalProperties: true
+    Page:
+      type: object
+      description: The pagination fields every list response has besides its items.
+      properties:
+        next_cursor:
+          type: string
+          description: The cursor of the next page; absent on the last page.
+    JobAccepted:
+      type: object
+      required: [job_id]
+      additionalProperties: false
+      properties:
+        job_id:
+          type: string
+          description: The job that carries out the operation.
+    Health:
+      type: object
+      required: [status, checks]
+      additionalProperties: false
+      properties:
+        status:
+          $ref: "#/components/schemas/CheckStatus"
+        checks:
+          type: object
+          description: The result of each subsystem check, by name, such as `database`.
+          additionalProperties:
+            $ref: "#/components/schemas/CheckStatus"
+    CheckStatus:
+      type: string
+      enum: [ok, failing]
+      x-enum-varnames: [CheckStatusOk, CheckStatusFailing]

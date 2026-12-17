@@ -35,6 +35,13 @@ func TestValidAlternatives(t *testing.T) {
 		{"public url", func(c *Config) { c.Server.PublicURL = "https://tidepool.example.com/base" }},
 		{"listen host", func(c *Config) { c.Server.HTTPListen = "127.0.0.1:8080" }},
 		{"time zone", func(c *Config) { c.Server.TimeZone = "Europe/Paris" }},
+		{"metrics on all interfaces", func(c *Config) { c.Server.MetricsListen = ":9464" }},
+		{"metrics off", func(c *Config) { c.Server.MetricsListen = MetricsOff }},
+		{"metrics empty", func(c *Config) { c.Server.MetricsListen = "" }},
+		{"metrics on the http port of another address", func(c *Config) {
+			c.Server.HTTPListen, c.Server.MetricsListen = "10.0.0.1:8080", "127.0.0.1:8080"
+		}},
+		{"metrics off on the http port", func(c *Config) { c.Server.MetricsListen = MetricsOff }},
 		{"preview tls", func(c *Config) {
 			c.Users.Preview.Domain = "preview.example.com"
 			c.Users.Preview.TLSCertFile, c.Users.Preview.TLSKeyFile = "/c", "/k"
@@ -82,6 +89,11 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Server.PublicURL = "https://x/?a=1" }, "server.public_url"},
 		{func(c *Config) { c.Server.HTTPListen = "8080" }, `server.http_listen: must be host:port or :port with a port from 1 to 65535; got "8080"`},
 		{func(c *Config) { c.Server.HTTPListen = ":0" }, "server.http_listen"},
+		{func(c *Config) { c.Server.MetricsListen = ":8080" }, `server.metrics_listen: must not share a port with server.http_listen (":8080"); got ":8080"`},
+		{func(c *Config) { c.Server.MetricsListen = "127.0.0.1:8080" }, "server.metrics_listen: must not share a port"},
+		{func(c *Config) { c.Server.HTTPListen, c.Server.MetricsListen = "127.0.0.1:8080", "[::]:8080" }, "server.metrics_listen: must not share a port"},
+		{func(c *Config) { c.Server.HTTPListen, c.Server.MetricsListen = "0.0.0.0:9", "127.0.0.1:9" }, "server.metrics_listen: must not share a port"},
+		{func(c *Config) { c.Server.MetricsListen = "9464" }, `server.metrics_listen: must be host:port or :port with a port from 1 to 65535; got "9464"`},
 		{func(c *Config) { c.Server.SSHListen = ":ssh" }, "server.ssh_listen"},
 		{func(c *Config) { c.Server.SSHListen = ":70000" }, "server.ssh_listen"},
 		{func(c *Config) { c.Server.MoshUDPPorts = PortRange{Low: 0, High: 99999} }, "server.mosh_udp_ports: must be low-high with ports from 1 to 65535; got 0-99999"},

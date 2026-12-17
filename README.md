@@ -17,7 +17,7 @@ A self-hosted manager for ephemeral development servers. Developers spin up a se
 
 ## Quick start
 
-Run the control server (the image runs the server from milestone 1, #21, on):
+Run the control server:
 
 ```bash
 docker run -d --name tidepool \
