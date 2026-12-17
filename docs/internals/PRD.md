@@ -528,7 +528,7 @@ When a template allows direct access, users can run mosh straight to the server;
 
 ### 7.14 Web terminal
 
-The server's detail page and the Connect menu open a terminal in the browser. It is xterm.js over a WebSocket to the control server (`GET /api/vms/{id}/terminal`, §13.6), which makes the same SSH hop to the server as a gateway session. Web terminal sessions are recorded, count as activity, and count toward session limits like any other session. The terminal works on phones and tablets, with an on-screen key bar for keys mobile keyboards lack (Esc, Ctrl, Tab, arrows).
+The server's detail page and the Connect menu open a terminal in the browser. It is xterm.js over a WebSocket to the control server (`GET /api/vms/{id}/terminal`, §13.6), which makes the same SSH hop to the server as a gateway session. Web terminal sessions are recorded, count as activity, and count toward session limits like any other session. The terminal works on phones and tablets, with an on-screen key bar for keys mobile keyboards lack: two fixed rows of six keys (Esc, Tab, Ctrl, Alt, the arrows, `|`, `~`, `/`) and a key that hides the system keyboard.
 
 > **⚖ Trade-off.** xterm.js is larger than the rest of the UI's JavaScript put together. It is loaded only on pages that show a terminal or a live session, outside the main asset budget (§11), so the rest of the UI stays small.
 
@@ -1282,7 +1282,11 @@ Tidepool uses Tide, the theme shared by the Dokku projects, with Logpond's type,
 
 - **State colors** for server states: running, stopped, transitional states (pending, provisioning, bootstrapping, stopping, terminating), failed, and paused as an overlay.
 - **Countdown chips** for idle and lifetime timers, which change color as warnings approach.
-- **Mobile layouts**: server cards stack, the activity feed becomes the full width, and the terminal fills the screen with the on-screen key bar (§7.14).
+- **Mobile layouts**: the server cards become a sideways strip above the full-width activity feed, server detail sections stack under a two-by-two grid of actions, the top bar's links move into a slide-in menu, and the terminal fills the screen with the two-row on-screen key bar (§7.14).
+- **States and timers**: a server state is a colored dot followed by the state's name. Timers are outlined monospace chips (`idle 52m`) that turn amber within the warning window and red in the final minute; paused shows as an amber chip (`paused until 18:00`).
+- **CLI output**: progress is one line per step with a checkmark (or a cross on failure) and its duration, followed by a one-line summary with the timers; failures name what happened and the next commands to run. Tables are plain aligned columns with the state word in its color; `--plain` and `--json` follow cli-skeleton.
+
+The chosen designs are recorded in `docs/internals/ui-layout.md`.
 - **Terminal and player** use the monospace font from Logpond §12.2 and follow the theme's light and dark palettes.
 
 ## 13. API specification
@@ -1425,48 +1429,52 @@ On phones the links collapse into a menu and "+ New server" stays visible.
 ### 14.2 Activity feed (`GET /`)
 
 ```
-┌───────────────────────────────────────────────┬──────────────────────────┐
-│ Activity                       [Mine ▾] [All] │ My servers               │
-│                                               │ ┌──────────────────────┐ │
-│ 10:42  brave-otter  running      go-dev       │ │ brave-otter  ● running│ │
-│ 10:41  brave-otter  setup: dotfiles ✓         │ │ go-dev · nyc3         │ │
-│ 10:39  brave-otter  claimed from pool         │ │ idle 52m · life 21h   │ │
-│ 10:31  calm-heron   ssh session ended (1h2m)  │ │ [Connect ▾] [Pause]   │ │
-│ 10:15  calm-heron   paused until 18:00 by ana │ └──────────────────────┘ │
-│ 09:58  quick-lynx   stopped (idle 1h)         │ ┌──────────────────────┐ │
-│ 09:57  quick-lynx   warning: stopping in 1m   │ │ calm-heron  ⏸ paused │ │
-│ 09:02  job 4f1c     make test ✓ (6m)          │ │ until 18:00           │ │
-│                                   [Load more] │ └──────────────────────┘ │
-└───────────────────────────────────────────────┴──────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│ My servers   3 of 3 used · 120 of 200G storage        [Show all servers] │
+│ ┌──────────────────────┐ ┌──────────────────────┐ ┌──────────────────────┐│
+│ │ brave-otter ● running│ │ calm-heron  ● paused │ │ quick-lynx ● stopped ││
+│ │ go-dev · nyc3        │ │ go-dev · nyc3        │ │ py-gpu · sfo3        ││
+│ │ [idle 52m][life 21h] │ │ [paused until 18:00] │ │ [stopped 44m ago]    ││
+│ │ [Connect] [Pause]    │ │ [Connect] [Resume]   │ │ [Start]              ││
+│ └──────────────────────┘ └──────────────────────┘ └──────────────────────┘│
+│ [+ New server from a template]                                           │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Activity                                    [Mine ▾] [All events ▾]      │
+│ 10:42  brave-otter  running  go-dev v7                                   │
+│ 10:41  brave-otter  setup: dotfiles done                                 │
+│ 10:39  brave-otter  claimed from pool                                    │
+│ 10:31  calm-heron   ssh session ended  1h2m                              │
+│ 10:15  calm-heron   paused until 18:00  by ana                           │
+│ 09:57  quick-lynx   warning: stopping in 1m                              │
+│ 09:02  job 4f1c     make test  passed in 6m                              │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Entries arrive live. On phones the cards move above the feed as a horizontal strip.
+Your servers come first as cards, with quota use and a tile to start a new server; the feed sits below, filtered by whose activity and by kind (sessions, lifecycle, jobs). Entries arrive live. On phones the cards become a sideways strip above the feed.
 
 ### 14.3 Server detail (`GET /vms/{id}`)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ brave-otter   ● running   go-dev v7 · DigitalOcean nyc3 · amd64          │
-│ [Connect ▾] [Pause ▾] [Extend] [Stop] [Terminate]                        │
-│ Idle: 52m left  ▓▓▓▓▓▓▓▓░░   Lifetime: 21h left ▓▓▓▓▓▓▓▓▓░             │
-├──────────────────────────────────────────────────────────────────────────┤
-│ Progress | Sessions | Previews | Sharing | Storage | Settings            │
-│                                                                          │
-│ Sessions                                                                 │
-│  ● jose   ssh   gateway  10:43-now    [Watch] [Join]                     │
-│    ana    web   gateway  09:12-09:40  [Play]                             │
-│                                                                          │
-│ Previews                                                                 │
-│  3000  https://3000-brave-otter-jose.preview.example.com  private  [⋯]  │
-│  [+ Add preview]                                                         │
-│                                                                          │
-│ Storage                                                                  │
-│  home  block 20G  attached                                               │
-│  data  /workspace 50G  attached   [Snapshot] [Grow]                      │
-└──────────────────────────────────────────────────────────────────────────┘
+│ [Open web terminal] [Copy ssh command] [More connect options ▾]          │
+│                                                        [Stop] [Terminate]│
+├─────────────────────────────────────────────┬────────────────────────────┤
+│ Sessions                     All recordings │ Timers                     │
+│  ● jose  ssh  gateway  10:43-now [Watch][Join]│ Idle     [52m left] then stop│
+│    ana   web  gateway  09:12-09:40    [Play]│ Lifetime [21h left] then   │
+│ Previews                                    │          terminate         │
+│  3000  https://3000-brave-otter-jose...  [⋯]│ [Pause ▾] [Extend]         │
+│  [+ Add preview]                            │ Details                    │
+│ Storage                                     │  owner, template, provider,│
+│  home  block 20G  attached                  │  created, recording, cost  │
+│  data  /workspace 50G  [Snapshot] [Grow]    │ Shared with                │
+│ Progress                     ready in 57s   │  ana (connect) [Share]     │
+│  ✓ provision ✓ agent joined ✓ volumes ...   │                            │
+└─────────────────────────────────────────────┴────────────────────────────┘
 ```
 
-The Connect menu offers Web terminal, copyable `ssh` and `mosh` commands, and the ssh_config snippet. The Progress tab is the live progress log.
+One page rather than tabs: sessions, previews, storage and the live progress log stack in the main column, and timers, details and sharing sit in a side column. "More connect options" offers the copyable `mosh` command and the ssh_config snippet. On phones the side column moves under the header and the actions become a two-by-two grid.
 
 ### 14.4 Session player and live view (`GET /sessions/{id}`)
 
