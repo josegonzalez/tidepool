@@ -32,7 +32,9 @@ func CheckResult(mode Mode, resp Response) error {
 			return err
 		}
 		for i, in := range r.Instances {
-			if in.InstanceID == "" || !validState(in.State) {
+			// A pending instance may have no id yet: one whose creation
+			// was cut short before it reported one.
+			if (in.InstanceID == "" && in.State != StatePending) || !validState(in.State) {
 				return fmt.Errorf("the result's instances[%d] needs an instance_id and a state", i)
 			}
 		}

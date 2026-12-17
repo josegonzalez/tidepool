@@ -149,16 +149,17 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 	timer := r.opts.Clock.AfterFunc(r.decl.Script.Timeout.Std(), func() { cancel(errTimeout) })
 	defer timer.Stop()
 
-	res, err := r.run(callCtx, dir, req.Mode, in)
-	stderr := res.stderr
+	res, err := Exec(callCtx, Command{Path: r.decl.Script.Path, Args: []string{string(req.Mode)}, Dir: dir,
+		Env: r.env(dir, req.Mode), Stdin: in, KillDelay: r.opts.KillDelay, Clock: r.opts.Clock})
+	stderr := res.Stderr
 	if err != nil {
 		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, stderr, err)
 	}
 	// A script that finished what it was asked answers it, even if the
 	// call was cut short as it did: the work is done.
 	interrupted := callCtx.Err() != nil
-	if res.code == 0 && !res.stdoutOver {
-		resp, err := providers.ParseResponse(res.stdout)
+	if res.Code == 0 && !res.StdoutOver {
+		resp, err := providers.ParseResponse(res.Stdout)
 		if err == nil {
 			return resp, nil
 		}
@@ -168,17 +169,17 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 	}
 	switch {
 	case errors.Is(context.Cause(callCtx), errTimeout):
-		return providers.Response{}, r.fail(req.Mode, providers.KindTimeout, res.code, stderr, errTimeout)
+		return providers.Response{}, r.fail(req.Mode, providers.KindTimeout, res.Code, stderr, errTimeout)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		// The caller's own deadline is a timeout too.
-		return providers.Response{}, r.fail(req.Mode, providers.KindTimeout, res.code, stderr, errDeadline)
+		return providers.Response{}, r.fail(req.Mode, providers.KindTimeout, res.Code, stderr, errDeadline)
 	case interrupted:
-		return providers.Response{}, r.fail(req.Mode, providers.KindCancelled, res.code, stderr, ctx.Err())
-	case res.code == ExitUnsupported:
-		return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, res.code, stderr, providers.ErrUnsupported)
-	case res.code != 0:
-		return providers.Response{}, r.fail(req.Mode, providers.KindExit, res.code, stderr,
-			fmt.Errorf("exited with status %d", res.code))
+		return providers.Response{}, r.fail(req.Mode, providers.KindCancelled, res.Code, stderr, ctx.Err())
+	case res.Code == ExitUnsupported:
+		return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, res.Code, stderr, providers.ErrUnsupported)
+	case res.Code != 0:
+		return providers.Response{}, r.fail(req.Mode, providers.KindExit, res.Code, stderr,
+			fmt.Errorf("exited with status %d", res.Code))
 	}
 	return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr,
 		fmt.Errorf("the output is over %d bytes", providers.MaxResponse))
@@ -196,64 +197,115 @@ func (r *Runner) workDir() (string, error) {
 	return dir, nil
 }
 
-type result struct {
-	code       int
-	stdout     []byte
-	stdoutOver bool
-	stderr     string
+// Command is a process Exec runs.
+type Command struct {
+	// Path is the executable, run with Args and no shell.
+	Path string
+	Args []string
+	// Dir is its working directory, and Env its whole environment.
+	Dir string
+	Env []string
+	// Stdin is written to its standard input, which is then closed.
+	Stdin []byte
+	// MaxStdout is how much of its standard output is kept, from the
+	// start; providers.MaxResponse when zero. With TailStdout, the last
+	// MaxStdout bytes are kept instead, after TruncatedMarker.
+	MaxStdout  int
+	TailStdout bool
+	// KillDelay is how long it has after SIGTERM before SIGKILL.
+	KillDelay time.Duration
+	// Hurry, once closed, cuts the time left after SIGTERM to
+	// HurryDelay: a server shutting down can't wait out a long
+	// KillDelay. Both are optional.
+	Hurry      <-chan struct{}
+	HurryDelay time.Duration
+	Clock      clock.Clock
 }
 
-// run starts the script and waits for it, stopping its process group
-// when ctx ends. The error is one starting it; an exit status of -1
-// means it was killed.
-func (r *Runner) run(ctx context.Context, dir string, mode providers.Mode, in []byte) (result, error) {
+// Result is how a process Exec ran ended.
+type Result struct {
+	// Code is its exit status; -1 when it was killed.
+	Code int
+	// Stdout is what it wrote to standard output, as Command says;
+	// StdoutOver reports that a head-kept output was cut.
+	Stdout     []byte
+	StdoutOver bool
+	// Stderr is the last providers.MaxStderr bytes of its standard
+	// error, after TruncatedMarker when cut.
+	Stderr string
+}
+
+// Exec runs c in a process group of its own and waits for it, stopping
+// the group as Runner.Call describes when ctx ends: SIGTERM, and SIGKILL
+// c.KillDelay later, or c.HurryDelay after c.Hurry closes if that is
+// sooner; whatever it leaves in its group is killed when it exits. The error is one starting it. Other provider types that run a
+// program, such as OpenTofu, run it with Exec too.
+func Exec(ctx context.Context, c Command) (Result, error) {
+	if c.MaxStdout <= 0 {
+		c.MaxStdout = providers.MaxResponse
+	}
+	if c.KillDelay <= 0 {
+		c.KillDelay = DefaultKillDelay
+	}
+	if c.Clock == nil {
+		c.Clock = clock.New()
+	}
 	// The pipes are the runner's own, rather than exec's, so Wait returns
-	// when the script exits even if something it started still holds
+	// when the process exits even if something it started still holds
 	// them; that is killed with the group afterwards.
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
-		return result{}, err
+		return Result{}, err
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		closeAll(stdinR, stdinW)
-		return result{}, err
+		return Result{}, err
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		closeAll(stdinR, stdinW, stdoutR, stdoutW)
-		return result{}, err
+		return Result{}, err
 	}
-	// #nosec G204 -- the operator declares the script; the mode is one of
-	// providers.Modes, and no shell is involved.
-	cmd := exec.Command(r.decl.Script.Path, string(mode))
-	cmd.Dir, cmd.Env = dir, r.env(dir, mode)
+	// #nosec G204 -- the operator declares the program; its arguments
+	// are fixed words or paths Tidepool made, and no shell is involved.
+	cmd := exec.Command(c.Path, c.Args...)
+	cmd.Dir, cmd.Env = c.Dir, c.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, stdoutW, stderrW
 	cmd.SysProcAttr = sysProcAttr()
 	err = cmd.Start()
 	closeAll(stdinR, stdoutW, stderrW)
 	if err != nil {
 		closeAll(stdinW, stdoutR, stderrR)
-		return result{}, err
+		return Result{}, err
 	}
 	pgid := cmd.Process.Pid
 
-	out := &limitedBuffer{max: providers.MaxResponse}
+	var out interface {
+		ReadFrom(*os.File) (int64, error)
+	}
+	head := &limitedBuffer{max: c.MaxStdout}
+	tail := &tailBuffer{max: c.MaxStdout}
+	out = head
+	if c.TailStdout {
+		out = tail
+	}
 	errOut := &tailBuffer{max: providers.MaxStderr}
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		// A script that exits without reading its input is not an error.
-		_, _ = stdinW.Write(in)
+		// A process that exits without reading its input is not an error.
+		_, _ = stdinW.Write(c.Stdin)
 		_ = stdinW.Close()
 	})
 	wg.Go(func() { _, _ = out.ReadFrom(stdoutR) })
 	wg.Go(func() { _, _ = errOut.ReadFrom(stderrR) })
 
 	// exited is closed, and the kill timer armed, under killMu, so a
-	// script that exits as its context ends isn't signalled afterwards.
+	// process that exits as its context ends isn't signalled afterwards.
 	exited := make(chan struct{})
-	var kill clock.Timer
+	var kill, hurried clock.Timer
 	var killMu sync.Mutex
+	killGroup := func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -265,26 +317,54 @@ func (r *Runner) run(ctx context.Context, dir string, mode providers.Mode, in []
 			default:
 			}
 			_ = syscall.Kill(-pgid, syscall.SIGTERM)
-			kill = r.opts.Clock.AfterFunc(r.opts.KillDelay, func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+			kill = c.Clock.AfterFunc(c.KillDelay, killGroup)
+			if c.Hurry != nil {
+				go func() {
+					select {
+					case <-c.Hurry:
+						killMu.Lock()
+						defer killMu.Unlock()
+						select {
+						case <-exited:
+							return
+						default:
+						}
+						// The sooner of the two kills the group; both
+						// stop once it exits.
+						hurried = c.Clock.AfterFunc(c.HurryDelay, killGroup)
+					case <-exited:
+					}
+				}()
+			}
 		case <-exited:
 		}
 	}()
 	_ = cmd.Wait()
 	killMu.Lock()
 	close(exited)
-	if kill != nil {
-		kill.Stop()
+	for _, t := range []clock.Timer{kill, hurried} {
+		if t != nil {
+			t.Stop()
+		}
 	}
 	killMu.Unlock()
-	// Whatever the script left running goes with it, so the pipes close.
-	// Something that left the group could still hold them: they are
-	// closed on this side KillDelay later.
+	// Whatever the process left running goes with it, so the pipes
+	// close. Something that left the group could still hold them: they
+	// are closed on this side KillDelay later.
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	backstop := r.opts.Clock.AfterFunc(r.opts.KillDelay, func() { closeAll(stdinW, stdoutR, stderrR) })
+	backstopDelay := c.KillDelay
+	if c.Hurry != nil && c.HurryDelay > 0 {
+		backstopDelay = c.HurryDelay
+	}
+	backstop := c.Clock.AfterFunc(backstopDelay, func() { closeAll(stdinW, stdoutR, stderrR) })
 	wg.Wait()
 	backstop.Stop()
 	closeAll(stdoutR, stderrR)
-	return result{code: cmd.ProcessState.ExitCode(), stdout: out.buf.Bytes(), stdoutOver: out.over, stderr: errOut.String()}, nil
+	res := Result{Code: cmd.ProcessState.ExitCode(), Stdout: head.buf.Bytes(), StdoutOver: head.over, Stderr: errOut.String()}
+	if c.TailStdout {
+		res.Stdout = []byte(tail.String())
+	}
+	return res, nil
 }
 
 func closeAll(fs ...*os.File) {

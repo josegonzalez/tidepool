@@ -66,17 +66,26 @@ func RunWith(t *testing.T, newProvider Factory, o Options) {
 // Labels are the labels the suite puts on its instances.
 var Labels = map[string]string{"tidepool.installation": "conformance", "tidepool.vm": "vm-1"}
 
+// ProviderID is the provider id the suite's calls give, and Resource
+// the resource of its instance's calls, as the Service sets them.
+const (
+	ProviderID = "conformance-id"
+	Resource   = "vm:vm-1"
+)
+
 // caller threads one resource's state blob between calls, as the
-// Service does.
+// Service does. Its calls are about resource; "" for none.
 type caller struct {
-	t     tb
-	p     providers.Provider
-	state json.RawMessage
+	t        tb
+	p        providers.Provider
+	state    json.RawMessage
+	resource string
 }
 
 func (c *caller) call(req providers.Request) (providers.Response, error) {
 	c.t.Helper()
 	req.Version, req.Provider, req.State = providers.ContractVersion, "conformance", c.state
+	req.ProviderID, req.Resource = ProviderID, c.resource
 	resp, err := c.p.Call(context.Background(), req)
 	if err != nil {
 		return resp, err
@@ -113,7 +122,7 @@ func (c *caller) status(id, want string) {
 func lifecycle(t tb, p providers.Provider) { Options{}.withDefaults().lifecycle(t, p) }
 
 func (o Options) lifecycle(t tb, p providers.Provider) {
-	c := &caller{t: t, p: p}
+	c := &caller{t: t, p: p, resource: Resource}
 	var created providers.CreateResult
 	err := c.must(providers.Request{
 		Mode:     providers.ModeCreate,

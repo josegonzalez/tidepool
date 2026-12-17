@@ -16,8 +16,9 @@ import (
 
 // The providers pages (PRD §7.3, §7.25.1): every provider with its
 // health, and an editor for database providers. A database provider's
-// script is chosen from the executable files in the scripts folder,
-// which whoever runs the server fills; the pages never write one. Its
+// script is chosen from the executable files in the scripts folder, and
+// an OpenTofu provider's module from the folders in it (§7.3.2), which
+// whoever runs the server fills; the pages never write one. Its
 // variables are chosen from those the configuration file allows
 // (providers_allowed_env). The environment's values are secret: the
 // editor shows whether each is set and takes a new value to replace it,
@@ -29,15 +30,17 @@ const adminProvidersPage = "/admin/providers"
 type providersView struct {
 	adminFrame
 	Providers []providerRow
-	// Scripts are the scripts folder's executables and Folder the
-	// folder, for the create form's picker.
+	// Scripts are the scripts folder's executables, Modules its module
+	// folders and Folder the folder, for the create form's pickers.
 	Scripts []string
+	Modules []string
 	Folder  string
 	// The create form's values after an error.
-	Name, Script, Timeout string
+	Name, Type, Script, Module, Timeout string
 }
 
-// providerRow is a provider in the list.
+// providerRow is a provider in the list; Script is its script, or its
+// module's folder or source.
 type providerRow struct {
 	ID, Name, Type, Script string
 	Config, Hidden         bool
@@ -49,11 +52,14 @@ type providerRow struct {
 // only for one the configuration file declares or hides, and its health.
 type providerView struct {
 	adminFrame
-	ID, Name, Type  string
-	Config, Hidden  bool
-	ReadOnly        bool
-	Updated         dateText
+	ID, Name, Type string
+	Config, Hidden bool
+	ReadOnly       bool
+	Updated        dateText
+	// Script is the provider's script, or its module's folder or source;
+	// Module says it is a module, and Scripts are the picker's choices.
 	Script, Timeout string
+	Module          bool
 	Scripts         []scriptOption
 	Folder          string
 	Env             []providers.EnvInfo
@@ -67,8 +73,21 @@ type providerView struct {
 	LastError   string
 	Unsupported string
 	NewEnvName  string
-	// ScriptProblem says why the provider's script can't be run now.
+	// ScriptProblem says why the provider's script or module can't be
+	// run now.
 	ScriptProblem string
+}
+
+// providerPath is a provider's script, or its module's folder or the
+// source a declared one fetches, with its timeout.
+func providerPath(p providers.Info) (string, time.Duration) {
+	if p.Type != config.ProviderTypeOpenTofu {
+		return p.Script.Path, p.Script.Timeout.Std()
+	}
+	if p.Module.Path == "" {
+		return p.Module.ShownSource(), p.Module.Timeout.Std()
+	}
+	return p.Module.Path, p.Module.Timeout.Std()
 }
 
 // scriptOption is a choice of the script picker.
@@ -97,9 +116,15 @@ func (u *UI) loadProviders(r *http.Request) (*providersView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &providersView{adminFrame: u.newFrame(adminProvidersPage, "Providers"), Scripts: scripts, Folder: u.providers.ScriptDir()}
+	modules, err := u.providers.Modules()
+	if err != nil {
+		return nil, err
+	}
+	v := &providersView{adminFrame: u.newFrame(adminProvidersPage, "Providers"), Scripts: scripts, Modules: modules,
+		Folder: u.providers.ScriptDir(), Type: config.ProviderTypeScript}
 	for _, p := range list {
-		v.Providers = append(v.Providers, providerRow{ID: p.ID, Name: p.Name, Type: p.Type, Script: p.Script.Path,
+		path, _ := providerPath(p)
+		v.Providers = append(v.Providers, providerRow{ID: p.ID, Name: p.Name, Type: p.Type, Script: path,
 			Config: p.Source == providers.SourceConfig, Hidden: p.HiddenByConfig,
 			Degraded: p.Health == providers.HealthDegraded, LastError: p.LastError})
 	}
@@ -147,15 +172,29 @@ func (u *UI) createProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := r.PostForm
-	name, scriptName, timeout := strings.TrimSpace(f.Get("name")), f.Get("script"), f.Get("timeout")
-	keep := func(v *providersView) { v.Name, v.Script, v.Timeout = name, scriptName, timeout }
+	name, typ, timeout := strings.TrimSpace(f.Get("name")), f.Get("type"), f.Get("timeout")
+	if typ == "" {
+		typ = config.ProviderTypeScript
+	}
+	scriptName, module := f.Get("script"), f.Get("module")
+	keep := func(v *providersView) {
+		v.Name, v.Type, v.Script, v.Module, v.Timeout = name, typ, scriptName, module, timeout
+	}
 	d, err := parseTimeout(timeout)
+	in := providers.Input{Name: &name, Type: &typ, Timeout: d}
+	path := &scriptName
+	if typ == config.ProviderTypeOpenTofu {
+		path = &module
+		in.Module = path
+	} else {
+		in.Script = path
+	}
 	var p providers.Info
 	if err == nil {
-		if scriptName == "" {
+		if *path == "" {
 			err = errNoChoice
 		} else {
-			p, err = u.providers.Create(r.Context(), providers.Input{Name: &name, Script: &scriptName, Timeout: d})
+			p, err = u.providers.Create(r.Context(), in)
 		}
 	}
 	if err != nil {
@@ -168,9 +207,10 @@ func (u *UI) createProvider(w http.ResponseWriter, r *http.Request) {
 // providerNotices are the notices of the changes that redirect to a
 // provider's page.
 var providerNotices = map[string]string{
-	"created":    "The provider is made. Add the variables its script needs below; templates can name it now.",
+	"created":    "The provider is made. Add the variables it needs below; templates can name it now.",
 	"saved":      "The provider is saved.",
 	"rescripted": "The provider is saved. Its script changed, so its variables' values were cleared: give them again for the new script.",
+	"remoduled":  "The provider is saved. Its module changed, so its variables' values were cleared: give them again for the new module.",
 }
 
 // scriptOptions are the picker's choices: the folder's scripts, and the
@@ -191,9 +231,10 @@ func (u *UI) loadProvider(r *http.Request, id string) (*providerView, error) {
 	if err != nil {
 		return nil, err
 	}
+	path, timeout := providerPath(p)
 	v := &providerView{adminFrame: u.newFrame(adminProvidersPage, p.Name), ID: p.ID, Name: p.Name, Type: p.Type,
 		Config: p.Source == providers.SourceConfig, Hidden: p.HiddenByConfig, ReadOnly: p.ReadOnly(),
-		Script: p.Script.Path, Timeout: timeoutText(p.Script.Timeout.Std()), Folder: u.providers.ScriptDir(),
+		Script: path, Timeout: timeoutText(timeout), Module: p.Type == config.ProviderTypeOpenTofu, Folder: u.providers.ScriptDir(),
 		Env: p.Env, PassEnv: strings.Join(p.PassEnv, ", "), Degraded: p.Health == providers.HealthDegraded,
 		LastError: p.LastError}
 	v.Back = &link{Label: "Providers", Href: adminProvidersPage}
@@ -209,17 +250,21 @@ func (u *UI) loadProvider(r *http.Request, id string) (*providerView, error) {
 	}
 	v.Unsupported = strings.Join(modes, ", ")
 	if p.Source == providers.SourceDatabase {
-		scripts, err := u.providers.Scripts()
+		list, resolve := u.providers.Scripts, providers.ResolveScript
+		if v.Module {
+			list, resolve = u.providers.Modules, providers.ResolveModule
+		}
+		scripts, err := list()
 		if err != nil {
 			return nil, err
 		}
-		v.Scripts = scriptOptions(scripts, p.Script.Path)
+		v.Scripts = scriptOptions(scripts, path)
 		for _, name := range u.providers.AllowedEnv() {
 			if !slices.ContainsFunc(p.Env, func(e providers.EnvInfo) bool { return e.Name == name }) {
 				v.NewEnvNames = append(v.NewEnvNames, name)
 			}
 		}
-		if _, err := providers.ResolveScript(v.Folder, p.Script.Path); err != nil {
+		if _, err := resolve(v.Folder, path); err != nil {
 			se, _ := errors.AsType[*providers.ScriptError](err)
 			v.ScriptProblem = se.Msg
 		}
@@ -247,14 +292,18 @@ func (u *UI) providerPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // providerForm reads the editor into a change to a provider whose script
-// is current: the script, only when another is chosen, as a new one
-// clears the variables' values; the timeout; a new value for each
-// variable given one (env.NAME), the variables to remove (env_remove),
-// and a new variable.
-func providerForm(f url.Values, current string) (providers.Input, error) {
+// or module is current: the script or module, only when another is
+// chosen, as a new one clears the variables' values; the timeout; a new
+// value for each variable given one (env.NAME), the variables to remove
+// (env_remove), and a new variable.
+func providerForm(f url.Values, current string, module bool) (providers.Input, error) {
 	in := providers.Input{Env: map[string]*string{}}
 	if script := f.Get("script"); script != current {
-		in.Script = &script
+		if module {
+			in.Module = &script
+		} else {
+			in.Script = &script
+		}
 	}
 	d, err := parseTimeout(f.Get("timeout"))
 	if err != nil {
@@ -295,8 +344,10 @@ func (u *UI) saveProvider(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	p, err := u.providers.Get(r.Context(), id)
 	var in providers.Input
+	current, _ := providerPath(p)
+	module := p.Type == config.ProviderTypeOpenTofu
 	if err == nil {
-		in, err = providerForm(f, p.Script.Path)
+		in, err = providerForm(f, current, module)
 	}
 	var saved providers.Info
 	if err == nil {
@@ -307,9 +358,11 @@ func (u *UI) saveProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notice := "saved"
-	if in.Script != nil && slices.ContainsFunc(p.Env, func(e providers.EnvInfo) bool { return e.Set }) &&
-		saved.Script.Path != p.Script.Path {
+	if now, _ := providerPath(saved); now != current && slices.ContainsFunc(p.Env, func(e providers.EnvInfo) bool { return e.Set }) {
 		notice = "rescripted"
+		if module {
+			notice = "remoduled"
+		}
 	}
 	seeOther(w, adminProvidersPage+"/"+url.PathEscape(id)+"?saved="+notice)
 }
@@ -329,9 +382,12 @@ func providerError(err error) (int, string) {
 	}
 	if ie, ok := errors.AsType[*providers.InputError](err); ok {
 		msg := ie.Msg
-		if ie.Field == "script.path" {
+		switch ie.Field {
+		case "script.path":
 			msg = "The script " + msg + "."
-		} else {
+		case "module.path":
+			msg = "The module " + msg + "."
+		default:
 			msg = "The " + strings.ReplaceAll(ie.Field, "_", " ") + " " + msg + "."
 		}
 		return http.StatusBadRequest, msg

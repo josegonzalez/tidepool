@@ -505,3 +505,64 @@ func TestFactory(t *testing.T) {
 		t.Error("opentofu: no error")
 	}
 }
+
+// TestExecTail runs a process whose standard output is kept from its
+// end, as OpenTofu's log is.
+func TestExecTail(t *testing.T) {
+	t.Parallel()
+	env := []string{"FAKE_PROVIDER=big-stdout", "GORACE=atexit_sleep_ms=0"}
+	if d, ok := os.LookupEnv("GOCOVERDIR"); ok {
+		env = append(env, "GOCOVERDIR="+d)
+	}
+	res, err := Exec(context.Background(), Command{Path: self(t), Args: []string{"regions"}, Dir: t.TempDir(), Env: env,
+		TailStdout: true, MaxStdout: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(res.Stdout); got != TruncatedMarker+`xxxxxxxx"}` || res.Code != 0 {
+		t.Errorf("stdout = %q, code %d", got, res.Code)
+	}
+}
+
+// TestExecHurry gives a stopped process its long KillDelay, until Hurry
+// closes (a server shutting down), which cuts it to HurryDelay.
+func TestExecHurry(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Unix(0, 0))
+	p, ready := readiness(t)
+	env := []string{"FAKE_PROVIDER=ignore-term", "FAKE_READY=" + p, "GORACE=atexit_sleep_ms=0"}
+	if d, ok := os.LookupEnv("GOCOVERDIR"); ok {
+		env = append(env, "GOCOVERDIR="+d)
+	}
+	hurry := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan Result, 1)
+	go func() {
+		res, err := Exec(ctx, Command{Path: self(t), Args: []string{"create"}, Dir: t.TempDir(), Env: env,
+			KillDelay: 2 * time.Minute, Hurry: hurry, HurryDelay: DefaultKillDelay, Clock: clk})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- res
+	}()
+	ready()
+	cancel()
+	if err := clk.BlockUntil(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	// Well within the grace, it is still running.
+	clk.Advance(time.Minute)
+	select {
+	case res := <-done:
+		t.Fatalf("killed within the grace: %+v", res)
+	default:
+	}
+	close(hurry)
+	if err := clk.BlockUntil(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(DefaultKillDelay)
+	if res := <-done; res.Code != -1 {
+		t.Errorf("code = %d, want killed", res.Code)
+	}
+}

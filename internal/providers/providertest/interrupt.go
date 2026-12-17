@@ -17,6 +17,9 @@ type Hang struct {
 	Expire func()
 	// Release lets the call finish normally; nil when the provider can't.
 	Release func()
+	// Request is the call that holds; a regions call when nil. The
+	// suite fills in its version and provider.
+	Request *providers.Request
 }
 
 // Interruptible returns a provider whose next call holds, and that
@@ -31,14 +34,14 @@ func RunInterrupted(t *testing.T, newProvider Interruptible) {
 	t.Run("cancelled mid-call", func(t *testing.T) {
 		p, h := newProvider(t)
 		ctx, cancel := context.WithCancel(context.Background())
-		done := callAsync(ctx, p)
+		done := callAsync(ctx, p, h)
 		<-h.Started
 		cancel()
 		checkKind(t, <-done, providers.KindCancelled, false)
 	})
 	t.Run("timed out mid-call", func(t *testing.T) {
 		p, h := newProvider(t)
-		done := callAsync(context.Background(), p)
+		done := callAsync(context.Background(), p, h)
 		<-h.Started
 		h.Expire()
 		checkKind(t, <-done, providers.KindTimeout, true)
@@ -46,17 +49,22 @@ func RunInterrupted(t *testing.T, newProvider Interruptible) {
 	t.Run("caller's deadline mid-call", func(t *testing.T) {
 		p, h := newProvider(t)
 		ctx := newDeadlineContext()
-		done := callAsync(ctx, p)
+		done := callAsync(ctx, p, h)
 		<-h.Started
 		ctx.expire()
 		checkKind(t, <-done, providers.KindTimeout, true)
 	})
 }
 
-func callAsync(ctx context.Context, p providers.Provider) <-chan error {
+func callAsync(ctx context.Context, p providers.Provider, h Hang) <-chan error {
+	req := providers.Request{Mode: providers.ModeRegions}
+	if h.Request != nil {
+		req = *h.Request
+	}
+	req.Version, req.Provider = providers.ContractVersion, "conformance"
 	done := make(chan error, 1)
 	go func() {
-		_, err := p.Call(ctx, providers.Request{Version: providers.ContractVersion, Provider: "conformance", Mode: providers.ModeRegions})
+		_, err := p.Call(ctx, req)
 		done <- err
 	}()
 	return done

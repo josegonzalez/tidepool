@@ -78,6 +78,10 @@ jobs:
         run: |
           mkdir -m 0755 -p "$HOME/tmp"
           echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
+      # The OpenTofu provider's tests run the real binary, and fail rather
+      # than skip in CI when it is missing.
+      - name: Install OpenTofu
+        run: mise install opentofu
       - name: Unit tests with the race detector and the coverage gate
         env:
           COVERAGE_THRESHOLD: "95.0"

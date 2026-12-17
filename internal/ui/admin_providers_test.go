@@ -33,7 +33,7 @@ func TestProvidersPage(t *testing.T) {
 	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, "<title>Providers · Tidepool</title>",
 		`<a href="/admin/providers" class="active" aria-current="page">Providers</a>`,
 		`<a href="/admin/providers/config:docker">docker</a>`, `<span class="chip">config</span>`,
-		"No scripts to choose from", providers.ScriptDir(s.cfg.Storage.DataDir))
+		"No scripts or modules to choose from", providers.ScriptDir(s.cfg.Storage.DataDir))
 	dev := signedInDeveloper(t, s)
 	if w := dev.send(http.MethodGet, "/admin/providers", nil); w.Code != http.StatusForbidden {
 		t.Errorf("a developer's GET = %d", w.Code)
@@ -240,4 +240,67 @@ func TestProvidersPageFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusInternalServerError)
+}
+
+// addModule puts an OpenTofu module folder called name in the site's
+// scripts folder.
+func (s *site) addModule(name string) {
+	s.t.Helper()
+	dir := filepath.Join(providers.ScriptDir(s.cfg.Storage.DataDir), name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte("# module\n"), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func TestOpenTofuProviderPages(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	s.cfg.ProvidersAllowedEnv = []string{"DO_TOKEN"}
+	s.addModule("do")
+	s.addModule("do2")
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, `x-data="providerForm"`,
+		`<option value="do">do</option><option value="do2">do2</option>`, "There are no executable files in", `value="opentofu"`)
+
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"do"}, "type": {"opentofu"}}),
+		http.StatusBadRequest, "Choose one first.", `value="opentofu" checked`)
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"do"}, "type": {"opentofu"}, "module": {"../x"}}),
+		http.StatusBadRequest, "The module must be the name of a folder in the scripts folder, without a slash.")
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"do"}, "type": {"pulumi"}, "script": {"x"}}),
+		http.StatusBadRequest, "The type must be script or opentofu.")
+	w := admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"do"}, "type": {"opentofu"}, "module": {"do"},
+		"script": {"ignored.sh"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("create = %d: %s", w.Code, w.Body)
+	}
+	created := w.Header().Get("Location")
+	page, _, _ := strings.Cut(created, "?")
+	expectPage(t, admin.send(http.MethodGet, created, nil), http.StatusOK, "The provider is made.", ">OpenTofu</span>",
+		`<label class="caption" for="provider_script">Module</label>`, `<option value="do" selected>do</option>`,
+		"environment OpenTofu runs in", "Its stored OpenTofu states are deleted with it")
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, "<code>do</code>", "OpenTofu</td>")
+
+	// Another module clears the values, and says so.
+	expectRedirect(t, admin.send(http.MethodPost, page, url.Values{"script": {"do"}, "env_new_name": {"DO_TOKEN"},
+		"env_new_value": {"tok"}}), page+"?saved=saved")
+	expectRedirect(t, admin.send(http.MethodPost, page, url.Values{"script": {"do2"}}), page+"?saved=remoduled")
+	expectPage(t, admin.send(http.MethodGet, page+"?saved=remoduled", nil), http.StatusOK, "Its module changed",
+		`<option value="do2" selected>`)
+	expectPage(t, admin.send(http.MethodPost, page, url.Values{"script": {"x/y"}}), http.StatusBadRequest, "The module must be")
+
+	// A module gone from the folder is shown.
+	if err := os.RemoveAll(filepath.Join(providers.ScriptDir(s.cfg.Storage.DataDir), "do2")); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "data-script-problem", "Its module",
+		`<option value="do2" selected>do2 (not in the folder)</option>`)
+
+	// A declared one shows its source.
+	s.cfg.Providers = append(s.cfg.Providers, config.Provider{Name: "reg", Type: config.ProviderTypeOpenTofu,
+		Module: config.ProviderModule{Source: "git::https://u:s3cret@example.com/aws.git?ref=v1", Timeout: config.DefaultProviderTimeout}})
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers/config:reg", nil), http.StatusOK,
+		`<code id="provider_script">git::https://***@example.com/aws.git?ref=***</code>`)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -351,6 +352,19 @@ func TestProviderKillDelayFitsShutdown(t *testing.T) {
 	}
 }
 
+func TestProviderFactory(t *testing.T) {
+	t.Parallel()
+	made := ""
+	f := providerFactory(
+		func(config.Provider) (providers.Provider, error) { made = "script"; return nil, nil },
+		func(config.Provider) (providers.Provider, error) { made = "opentofu"; return nil, nil })
+	for _, typ := range []string{config.ProviderTypeOpenTofu, config.ProviderTypeScript} {
+		if _, _ = f(config.Provider{Type: typ}); made != typ {
+			t.Errorf("%s made %s", typ, made)
+		}
+	}
+}
+
 func TestServerStartupErrors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -403,6 +417,20 @@ func TestServerStartupErrors(t *testing.T) {
 			st.exec(`INSERT INTO providers (id, name, type, script_path, env, created_at, updated_at)
 				VALUES ('P1', 'aws', 'script', 'aws.sh', 'v1:sealed', 0, 0)`)
 		}, "provider-env.key is missing"},
+		{"tofu state key missing with encrypted states", func(st *serverTest) {
+			st.exec(`INSERT INTO provider_state (resource_key, kind, state, updated_at)
+				VALUES ('P1/vm:1', 'tofu', '{"encrypted_data":"x"}', 0)`)
+		}, "tofu-state.key is missing"},
+		{"tofu state key invalid", func(st *serverTest) {
+			st.cmd.lookupEnv = func(k string) (string, bool) { return "short", k == "TIDEPOOL_TOFU_STATE_KEY" }
+		}, "TIDEPOOL_TOFU_STATE_KEY must be 32 bytes"},
+		{"tofu states can't be read", func(st *serverTest) {
+			st.exec(`ALTER TABLE provider_state RENAME TO gone`)
+		}, "checking for encrypted OpenTofu states"},
+		{"tofu locks can't be released", func(st *serverTest) {
+			st.exec(`INSERT INTO provider_state (resource_key, kind, lock_id, updated_at) VALUES ('P1/vm:1', 'tofu', 'L', 0)`)
+			st.exec(`CREATE TRIGGER broken BEFORE UPDATE ON provider_state BEGIN SELECT RAISE(ABORT, 'broken'); END`)
+		}, "releasing OpenTofu state locks"},
 		{"providers can't be read", func(st *serverTest) {
 			st.exec(`ALTER TABLE providers RENAME TO gone`)
 		}, "providers: checking for stored variables"},

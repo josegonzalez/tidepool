@@ -55,9 +55,10 @@ func (c *ProvidersListCommand) Run(args []string) int {
 			if p.HiddenByConfig {
 				source += " (hidden by config)"
 			}
-			rows = append(rows, []string{p.Id, p.Name, string(p.Type), source, string(p.Health), printable(p.Script.Path)})
+			path, _ := providerPath(p)
+			rows = append(rows, []string{p.Id, p.Name, string(p.Type), source, string(p.Health), printable(path)})
 		}
-		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "Health", "Script"}, rows)
+		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "Health", "Script or module"}, rows)
 	})
 }
 
@@ -123,10 +124,29 @@ func (c *ProvidersShowCommand) Run(args []string) int {
 		if p.HiddenByConfig {
 			source += " (hidden by a declared provider of the same name)"
 		}
-		c.Ui.Output(printable(fmt.Sprintf("ID:           %s\nName:         %s\nType:         %s\nSource:       %s\nScript:       %s\nTimeout:      %s\nEnvironment:  %s\nPassed:       %s\nHealth:       %s\nLast error:   %s\nUnsupported:  %s",
-			p.Id, p.Name, p.Type, source, p.Script.Path, p.Script.Timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
+		label := "Script:      "
+		if p.Module != nil {
+			label = "Module:      "
+		}
+		path, timeout := providerPath(p)
+		c.Ui.Output(printable(fmt.Sprintf("ID:           %s\nName:         %s\nType:         %s\nSource:       %s\n%s %s\nTimeout:      %s\nEnvironment:  %s\nPassed:       %s\nHealth:       %s\nLast error:   %s\nUnsupported:  %s",
+			p.Id, p.Name, p.Type, source, label, path, timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
 		return nil
 	})
+}
+
+// providerPath returns a provider's script or module, and its timeout:
+// a module's folder, or the source a declared one fetches.
+func providerPath(p gen.Provider) (string, string) {
+	switch {
+	case p.Module != nil && p.Module.Path == "":
+		return p.Module.Source, p.Module.Timeout
+	case p.Module != nil:
+		return p.Module.Path, p.Module.Timeout
+	case p.Script != nil:
+		return p.Script.Path, p.Script.Timeout
+	}
+	return "", ""
 }
 
 // noneIfEmpty joins a list with commas, or answers "none".

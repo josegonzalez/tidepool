@@ -141,9 +141,12 @@ type Info struct {
 	ID   string
 	Name string
 	Type string
-	// Script is the script and its timeout: for a database provider, its
-	// file name in the scripts folder.
+	// Script is a script provider's script and its timeout: for a
+	// database provider, its file name in the scripts folder.
 	Script config.ProviderScript
+	// Module is an OpenTofu provider's module and its timeout: for a
+	// database provider, its folder's name in the scripts folder.
+	Module config.ProviderModule
 	// Env are the variables the provider sets, by name: their values are
 	// never shown.
 	Env []EnvInfo
@@ -194,6 +197,10 @@ func (s *Service) scriptDir() string { return s.ScriptDir() }
 // Scripts returns the names of the scripts in the scripts folder that a
 // database provider can use.
 func (s *Service) Scripts() ([]string, error) { return ListScripts(s.scriptDir()) }
+
+// Modules returns the names of the module folders in the scripts folder
+// that a database OpenTofu provider can use.
+func (s *Service) Modules() ([]string, error) { return ListModules(s.scriptDir()) }
 
 // AllowedEnv returns the variables database providers may set, as the
 // configuration file in effect lists them.
@@ -249,7 +256,7 @@ func (s *Service) Get(ctx context.Context, id string) (Info, error) {
 
 func (s *Service) configInfo(d config.Provider) Info {
 	in := Info{ID: ConfigID(d.Name), Name: d.Name, Type: d.Type, Source: SourceConfig, Script: d.Script,
-		Env: envInfo(d.Env), PassEnv: slices.Clone(d.PassEnv)}
+		Module: d.Module, Env: envInfo(d.Env), PassEnv: slices.Clone(d.PassEnv)}
 	s.withHealth(&in)
 	return in
 }
@@ -261,7 +268,7 @@ func (s *Service) dbInfo(r record) Info {
 	}
 	d := r.decl(env)
 	in := Info{ID: r.ID, Name: r.Name, Type: r.Type, Source: SourceDatabase, Script: d.Script,
-		Env: envInfo(d.Env), PassEnv: []string{}, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+		Module: d.Module, Env: envInfo(d.Env), PassEnv: []string{}, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	if _, hidden := s.cfg().Providers.Find(r.Name); hidden {
 		// Its name's health is the declared provider's.
 		in.HiddenByConfig, in.Health = true, HealthHealthy
@@ -342,11 +349,16 @@ func (s *Service) effective(ctx context.Context, name string) (config.Provider, 
 		}
 	}
 	d := r.decl(env)
-	path, err := ResolveScript(ScriptDir(c.Storage.DataDir), r.Script)
-	if err != nil {
+	dir := ScriptDir(c.Storage.DataDir)
+	if r.Type == config.ProviderTypeOpenTofu {
+		if d.Module.Path, err = ResolveModule(dir, r.Script); err != nil {
+			return fail(err)
+		}
+		return d, r.ID, nil
+	}
+	if d.Script.Path, err = ResolveScript(dir, r.Script); err != nil {
 		return fail(err)
 	}
-	d.Script.Path = path
 	return d, r.ID, nil
 }
 
@@ -396,6 +408,7 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 		return Response{}, err
 	}
 	req.Version, req.Provider, req.State = ContractVersion, d.Name, nil
+	req.ProviderID, req.Resource = id, resource
 	key := stateKey(id, resource)
 	if resource != "" {
 		// The resource's state is held from here to the save. A caller
@@ -502,6 +515,16 @@ func stateKey(id, resource string) string {
 	return id + "/" + resource
 }
 
+// StateKey is the provider_state key of the request's resource. A
+// provider type that keeps state of its own keys it by this, so it is
+// deleted with the provider (Service.Delete) and the resource
+// (Service.DeleteState).
+func (r Request) StateKey() string { return stateKey(r.ProviderID, r.Resource) }
+
+// StatePrefix is the start of the provider_state keys of every resource
+// of the provider with the id.
+func StatePrefix(id string) string { return stateKey(id, "") }
+
 // providerID returns the id of the provider a name calls.
 func (s *Service) providerID(ctx context.Context, name string) (string, error) {
 	if d, ok := s.cfg().Providers.Find(name); ok {
@@ -524,8 +547,8 @@ func (s *Service) State(ctx context.Context, name, resource string) (json.RawMes
 	return s.loadState(ctx, stateKey(id, resource))
 }
 
-// DeleteState deletes the stored state blob of the named provider's
-// resource, for when the resource is gone for good.
+// DeleteState deletes the stored state of the named provider's
+// resource, of every kind, for when the resource is gone for good.
 func (s *Service) DeleteState(ctx context.Context, name, resource string) error {
 	id, err := s.providerID(ctx, name)
 	if err != nil {
@@ -537,7 +560,7 @@ func (s *Service) DeleteState(ctx context.Context, name, resource string) error 
 		return err
 	}
 	defer unlock()
-	_, err = s.st.DB().ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ? AND kind = ?`, key, StateKindScript)
+	_, err = s.st.DB().ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ?`, key)
 	return err
 }
 

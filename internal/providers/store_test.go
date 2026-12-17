@@ -137,7 +137,7 @@ func TestCreateProvider(t *testing.T) {
 		{providers.Input{Name: ptr("x")}, "script.path is required"},
 		{providers.Input{Name: ptr("x"), Script: ptr("aws.sh"), Env: map[string]*string{"KEY": nil}}, "env values must be strings"},
 		{providers.Input{Name: ptr("-x"), Script: ptr("aws.sh")}, "name must be"},
-		{providers.Input{Name: ptr("x"), Type: ptr("opentofu"), Script: ptr("aws.sh")}, "type must be script"},
+		{providers.Input{Name: ptr("x"), Type: ptr("tofu"), Script: ptr("aws.sh")}, "type must be script or opentofu"},
 		{providers.Input{Name: ptr("x"), Script: ptr("none.sh")}, "script.path isn't in the scripts folder"},
 		{providers.Input{Name: ptr("x"), Script: ptr("aws.sh"), Timeout: ptr(-time.Second)}, "script.timeout must not be negative"},
 		{providers.Input{Name: ptr("x"), Script: ptr("aws.sh"), Env: map[string]*string{"TMPDIR": ptr("")}}, `env "TMPDIR" is set by Tidepool`},

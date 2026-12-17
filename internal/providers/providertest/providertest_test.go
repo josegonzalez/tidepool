@@ -22,7 +22,8 @@ func TestFakeHangReleased(t *testing.T) {
 	t.Parallel()
 	f := &Fake{}
 	h := f.HangNext()
-	done := callAsync(context.Background(), f)
+	h.Request = &providers.Request{Mode: providers.ModeSizes}
+	done := callAsync(context.Background(), f, h)
 	<-h.Started
 	h.Release()
 	if err := <-done; err != nil {

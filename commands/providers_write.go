@@ -64,31 +64,50 @@ func (c *apiCommand) resolveWritable(arg string) (gen.Provider, error) {
 // providerFlags are the flags create and edit share.
 type providerFlags struct {
 	script  string
+	module  string
 	timeout string
 	envFile string
 	flags   *flag.FlagSet
 }
 
 func (p *providerFlags) add(f *flag.FlagSet) {
-	f.StringVar(&p.script, "script", "", "the script's file name in the scripts folder (see `providers scripts`)")
+	f.StringVar(&p.script, "script", "", "a script provider's script, by its file name in the scripts folder (see `providers scripts`)")
+	f.StringVar(&p.module, "module", "", "an opentofu provider's module, by its folder's name in the scripts folder (see `providers modules`)")
 	f.StringVar(&p.timeout, "timeout", "", "how long one call may run, such as 10m (default 10m)")
 	f.StringVar(&p.envFile, "env-file", "", "a file of NAME=value lines for the script's environment, or - for stdin; "+
 		"the values are secret, and quoted ones can span lines (see `providers scripts` for the names allowed)")
 	p.flags = f
 }
 
-func (p *providerFlags) scriptInput() *gen.ProviderScriptInput {
-	s := &gen.ProviderScriptInput{Path: optional(p.flags, "script", p.script), Timeout: optional(p.flags, "timeout", p.timeout)}
-	if s.Path == nil && s.Timeout == nil {
-		return nil
+// inputs returns the script or module input of a provider of the type,
+// or a usage error when the flags give the other type's.
+func (p *providerFlags) inputs(typ gen.ProviderType) (*gen.ProviderScriptInput, *gen.ProviderModuleInput, error) {
+	timeout := optional(p.flags, "timeout", p.timeout)
+	if typ == gen.ProviderTypeOpentofu {
+		if p.flags.Changed("script") {
+			return nil, nil, command.NewUsageError("an opentofu provider has a module: pass --module, not --script")
+		}
+		m := &gen.ProviderModuleInput{Path: optional(p.flags, "module", p.module), Timeout: timeout}
+		if m.Path == nil && m.Timeout == nil {
+			return nil, nil, nil
+		}
+		return nil, m, nil
 	}
-	return s
+	if p.flags.Changed("module") {
+		return nil, nil, command.NewUsageError("a script provider has a script: pass --script, not --module")
+	}
+	s := &gen.ProviderScriptInput{Path: optional(p.flags, "script", p.script), Timeout: timeout}
+	if s.Path == nil && s.Timeout == nil {
+		return nil, nil, nil
+	}
+	return s, nil, nil
 }
 
 // ProvidersCreateCommand creates a database provider.
 type ProvidersCreateCommand struct {
 	apiCommand
 	providerFlags
+	typ string
 }
 
 // Name returns the command's name.
@@ -102,8 +121,12 @@ func (c *ProvidersCreateCommand) Help() string { return command.CommandHelp(c) }
 
 // Examples returns example invocations.
 func (c *ProvidersCreateCommand) Examples() []command.Example {
-	return []command.Example{{Description: "Create a provider from a script in the scripts folder, with its credentials",
-		Command: fmt.Sprintf("%s %s aws --script aws.sh --env-file aws.env", c.AppName(), c.Name())}}
+	return []command.Example{
+		{Description: "Create a provider from a script in the scripts folder, with its credentials",
+			Command: fmt.Sprintf("%s %s aws --script aws.sh --env-file aws.env", c.AppName(), c.Name())},
+		{Description: "Create an OpenTofu provider from a module folder in the scripts folder",
+			Command: fmt.Sprintf("%s %s do --type opentofu --module digitalocean --env-file do.env", c.AppName(), c.Name())},
+	}
 }
 
 // Arguments returns the command's positional arguments.
@@ -115,16 +138,27 @@ func (c *ProvidersCreateCommand) Arguments() []command.Argument {
 func (c *ProvidersCreateCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	c.add(f)
+	f.StringVar(&c.typ, "type", "script", "the provider's type: script or opentofu")
 	return f
 }
 
 // Run runs the command.
 func (c *ProvidersCreateCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		if c.script == "" {
+		typ := gen.ProviderCreateType(c.typ)
+		switch {
+		case typ != gen.ProviderCreateTypeScript && typ != gen.ProviderCreateTypeOpentofu:
+			return command.NewUsageError("--type must be script or opentofu")
+		case typ == gen.ProviderCreateTypeScript && c.script == "":
 			return command.NewUsageError("pass --script")
+		case typ == gen.ProviderCreateTypeOpentofu && c.module == "":
+			return command.NewUsageError("pass --module")
 		}
-		body := gen.ProviderCreate{Name: arguments["name"].StringValue(), Script: *c.scriptInput()}
+		script, module, err := c.inputs(gen.ProviderType(typ))
+		if err != nil {
+			return err
+		}
+		body := gen.ProviderCreate{Name: arguments["name"].StringValue(), Type: &typ, Script: script, Module: module}
 		if c.envFile != "" {
 			env, err := readEnvFile(c.envFile)
 			if err != nil {
@@ -166,6 +200,7 @@ func (c *ProvidersEditCommand) Examples() []command.Example {
 	return []command.Example{
 		{Description: "Replace a credential, read from stdin", Command: fmt.Sprintf("echo AWS_SECRET_ACCESS_KEY=... | %s %s aws --env-file -", app, c.Name())},
 		{Description: "Remove a variable and change the timeout", Command: fmt.Sprintf("%s %s aws --unset-env OLD_KEY --timeout 20m", app, c.Name())},
+		{Description: "Choose another module for an OpenTofu provider", Command: fmt.Sprintf("%s %s do --module digitalocean-v2", app, c.Name())},
 	}
 }
 
@@ -185,7 +220,7 @@ func (c *ProvidersEditCommand) FlagSet() *flag.FlagSet {
 // Run runs the command.
 func (c *ProvidersEditCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		body := gen.ProviderUpdate{Script: c.scriptInput()}
+		var body gen.ProviderUpdate
 		env := map[string]*string{}
 		if c.envFile != "" {
 			values, err := readEnvFile(c.envFile)
@@ -202,11 +237,18 @@ func (c *ProvidersEditCommand) Run(args []string) int {
 		if len(env) > 0 {
 			body.Env = &env
 		}
-		if body.Script == nil && body.Env == nil {
-			return command.NewUsageError("pass --script, --timeout, --env-file or --unset-env")
+		changed := false
+		for _, name := range []string{"script", "module", "timeout"} {
+			changed = changed || c.flags.Changed(name)
+		}
+		if !changed && body.Env == nil {
+			return command.NewUsageError("pass --script, --module, --timeout, --env-file or --unset-env")
 		}
 		p, err := c.resolveWritable(arguments["provider"].StringValue())
 		if err != nil {
+			return err
+		}
+		if body.Script, body.Module, err = c.inputs(p.Type); err != nil {
 			return err
 		}
 		var out gen.Provider
@@ -261,6 +303,53 @@ func (c *ProvidersDeleteCommand) Run(args []string) int {
 			return err
 		}
 		c.Success("Deleted provider " + p.Name)
+		return nil
+	})
+}
+
+// ProvidersModulesCommand lists the modules an OpenTofu provider can use.
+type ProvidersModulesCommand struct {
+	apiCommand
+}
+
+// Name returns the command's name.
+func (c *ProvidersModulesCommand) Name() string { return "providers modules" }
+
+// Synopsis returns a one-line description of the command.
+func (c *ProvidersModulesCommand) Synopsis() string {
+	return "List the module folders in the scripts folder an OpenTofu provider can use (admins)"
+}
+
+// Help returns the command's help text.
+func (c *ProvidersModulesCommand) Help() string { return command.CommandHelp(c) }
+
+// Examples returns example invocations.
+func (c *ProvidersModulesCommand) Examples() []command.Example {
+	return []command.Example{{Description: "List the modules", Command: fmt.Sprintf("%s %s", c.AppName(), c.Name())}}
+}
+
+// Arguments returns the command's positional arguments: none.
+func (c *ProvidersModulesCommand) Arguments() []command.Argument { return []command.Argument{} }
+
+// FlagSet returns the command's flags.
+func (c *ProvidersModulesCommand) FlagSet() *flag.FlagSet { return c.flagSet(c.Name(), false) }
+
+// Run runs the command.
+func (c *ProvidersModulesCommand) Run(args []string) int {
+	return command.Execute(c, args, func(map[string]command.Argument) error {
+		var out gen.ProviderModuleList
+		if err := c.call(http.MethodGet, "/api/admin/providers/modules", nil, &out); err != nil {
+			return err
+		}
+		if c.IsJSON() {
+			return c.OutputJSON(out)
+		}
+		if len(out.Items) == 0 {
+			c.Ui.Output(printable("No modules in " + out.Folder + "; whoever runs the server puts them there."))
+		} else {
+			c.Ui.Output(printable(strings.Join(out.Items, "\n") + "\n"))
+		}
+		c.Ui.Output(printable("Variables providers in the database may set: " + noneIfEmpty(out.AllowedEnv)))
 		return nil
 	})
 }

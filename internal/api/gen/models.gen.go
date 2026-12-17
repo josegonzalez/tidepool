@@ -285,12 +285,15 @@ func (e ProviderSource) Valid() bool {
 
 // Defines values for ProviderType.
 const (
-	ProviderTypeScript ProviderType = "script"
+	ProviderTypeOpentofu ProviderType = "opentofu"
+	ProviderTypeScript   ProviderType = "script"
 )
 
 // Valid indicates whether the value is a known member of the ProviderType enum.
 func (e ProviderType) Valid() bool {
 	switch e {
+	case ProviderTypeOpentofu:
+		return true
 	case ProviderTypeScript:
 		return true
 	default:
@@ -300,12 +303,15 @@ func (e ProviderType) Valid() bool {
 
 // Defines values for ProviderCreateType.
 const (
-	ProviderCreateTypeScript ProviderCreateType = "script"
+	ProviderCreateTypeOpentofu ProviderCreateType = "opentofu"
+	ProviderCreateTypeScript   ProviderCreateType = "script"
 )
 
 // Valid indicates whether the value is a known member of the ProviderCreateType enum.
 func (e ProviderCreateType) Valid() bool {
 	switch e {
+	case ProviderCreateTypeOpentofu:
+		return true
 	case ProviderCreateTypeScript:
 		return true
 	default:
@@ -1726,12 +1732,15 @@ type Provider struct {
 
 	// LastError The last failure that counted against the provider's health.
 	LastError *string `json:"last_error,omitempty"`
-	Name      string  `json:"name"`
+
+	// Module An OpenTofu provider's module (PRD §7.3.2); a script provider has none.
+	Module *ProviderModule `json:"module,omitempty"`
+	Name   string          `json:"name"`
 
 	// PassEnv The control server's own variables the script gets too. Only
 	// a declared provider has them; a database provider's is empty.
-	PassEnv []string       `json:"pass_env"`
-	Script  ProviderScript `json:"script"`
+	PassEnv []string        `json:"pass_env"`
+	Script  *ProviderScript `json:"script,omitempty"`
 
 	// Source Where the provider is declared; `config` is the configuration file.
 	Source ProviderSource `json:"source"`
@@ -1761,15 +1770,16 @@ type ProviderCreate struct {
 	// values are secret. Only the names providers_allowed_env lists
 	// can be set, and never one that makes an interpreter or the
 	// loader run other code.
-	Env    *map[string]string  `json:"env,omitempty"`
-	Name   string              `json:"name"`
-	Script ProviderScriptInput `json:"script"`
+	Env    *map[string]string   `json:"env,omitempty"`
+	Module *ProviderModuleInput `json:"module,omitempty"`
+	Name   string               `json:"name"`
+	Script *ProviderScriptInput `json:"script,omitempty"`
 
-	// Type The default.
+	// Type `script`, the default, or `opentofu`.
 	Type *ProviderCreateType `json:"type,omitempty"`
 }
 
-// ProviderCreateType The default.
+// ProviderCreateType `script`, the default, or `opentofu`.
 type ProviderCreateType string
 
 // ProviderEnvVar defines model for ProviderEnvVar.
@@ -1783,6 +1793,39 @@ type ProviderEnvVar struct {
 // ProviderList defines model for ProviderList.
 type ProviderList struct {
 	Items []Provider `json:"items"`
+}
+
+// ProviderModule An OpenTofu provider's module (PRD §7.3.2); a script provider has none.
+type ProviderModule struct {
+	// Path A database provider's module, by its folder's name in the
+	// scripts folder; a declared provider's folder, as a path, or
+	// empty when it has a source.
+	Path string `json:"path"`
+
+	// Source A declared provider's module source address, which OpenTofu fetches; otherwise empty.
+	Source string `json:"source"`
+
+	// Timeout How long one call may run, such as `10m`.
+	Timeout string `json:"timeout"`
+}
+
+// ProviderModuleInput defines model for ProviderModuleInput.
+type ProviderModuleInput struct {
+	// Path The name of a folder in the scripts folder, without a slash.
+	Path *string `json:"path,omitempty"`
+
+	// Timeout How long one call may run, such as `10m`; `off` is the default, 10 minutes.
+	Timeout *string `json:"timeout,omitempty"`
+}
+
+// ProviderModuleList defines model for ProviderModuleList.
+type ProviderModuleList struct {
+	// AllowedEnv The variables database providers may set (providers_allowed_env).
+	AllowedEnv []string `json:"allowed_env"`
+
+	// Folder The scripts folder.
+	Folder string   `json:"folder"`
+	Items  []string `json:"items"`
 }
 
 // ProviderScript defines model for ProviderScript.
@@ -1818,9 +1861,10 @@ type ProviderScriptList struct {
 type ProviderUpdate struct {
 	// Env Each variable named is set to its value, replacing the old
 	// one, or removed for `null`; the others stay. A new script
-	// path clears every value first, so they must be given again
+	// or module path clears every value first, so they must be given again
 	// for it.
 	Env    *map[string]*string  `json:"env,omitempty"`
+	Module *ProviderModuleInput `json:"module,omitempty"`
 	Script *ProviderScriptInput `json:"script,omitempty"`
 }
 

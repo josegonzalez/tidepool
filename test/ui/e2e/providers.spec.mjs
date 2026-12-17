@@ -92,3 +92,46 @@ for (const theme of ["light", "dark"]) {
     });
   }
 }
+
+// module puts an OpenTofu module folder called name in the scripts
+// folder (#32).
+function module(name) {
+  fs.mkdirSync(scripts, { recursive: true, mode: 0o755 });
+  fs.chmodSync(scripts, 0o755);
+  const dir = path.join(scripts, name);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  fs.chmodSync(dir, 0o755);
+  fs.writeFileSync(path.join(dir, "main.tf"), "# an OpenTofu module\n", { mode: 0o644 });
+}
+
+test("adding an OpenTofu provider from a module folder", async ({ page }) => {
+  module("e2e-tofu");
+  await page.goto("/admin/providers");
+  // The type chosen shows its picker only.
+  await expect(page.getByLabel("Script", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Module", { exact: true })).toBeHidden();
+  await page.getByLabel("Applies an OpenTofu module").check();
+  await expect(page.getByLabel("Script", { exact: true })).toBeHidden();
+  const modules = page.getByLabel("Module", { exact: true });
+  await expect(modules.locator("option", { hasText: "e2e-tofu" })).toHaveCount(1);
+  await page.getByLabel("Name", { exact: true }).fill("e2e-tofu");
+  await modules.selectOption("e2e-tofu");
+  await page.getByRole("button", { name: "Add provider" }).click();
+  await expect(page).toHaveURL(/\/admin\/providers\/[A-Z0-9]+\?saved=created$/);
+  await expect(page.getByLabel("Module", { exact: true })).toHaveValue("e2e-tofu");
+  await expect(page.getByText("OpenTofu", { exact: true })).toBeVisible();
+  await page.screenshot({ path: "test-results/screenshots/provider-opentofu.png", fullPage: true });
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete provider" }).click();
+  await expect(page).toHaveURL(/\/admin\/providers\?deleted=1$/);
+});
+
+test("screenshot: adding an OpenTofu provider", async ({ page }) => {
+  module("e2e-tofu-shot");
+  await page.goto("/admin/providers");
+  await page.getByLabel("Applies an OpenTofu module").check();
+  await page.getByLabel("Name", { exact: true }).fill("digitalocean");
+  await page.getByLabel("Module", { exact: true }).selectOption("e2e-tofu-shot");
+  await page.screenshot({ path: "test-results/screenshots/providers-add-opentofu.png", fullPage: true });
+});

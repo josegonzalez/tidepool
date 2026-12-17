@@ -211,8 +211,9 @@ func (a Archive) validate(ch *checker) {
 
 func (o OpenTofu) validate(ch *checker) {
 	ch.required("opentofu.binary", o.Binary)
-	if o.StateEncryption && o.StateKey == "" {
-		ch.required("opentofu.state_key_file", o.StateKeyFile)
+	ch.positive("opentofu.cancel_grace", o.CancelGrace)
+	if o.StateKeyFile != "" && !path.IsAbs(o.StateKeyFile) {
+		ch.add("opentofu.state_key_file", "must be an absolute path; got %q", o.StateKeyFile)
 	}
 }
 

@@ -170,6 +170,7 @@ var DefaultRules = map[string]Rule{
 	"GET /api/admin/providers":          ruleAdmin,
 	"POST /api/admin/providers":         ruleAdmin,
 	"GET /api/admin/providers/scripts":  ruleAdmin,
+	"GET /api/admin/providers/modules":  ruleAdmin,
 	"GET /api/admin/providers/{id}":     ruleAdmin,
 	"PATCH /api/admin/providers/{id}":   ruleAdmin,
 	"DELETE /api/admin/providers/{id}":  ruleAdmin,

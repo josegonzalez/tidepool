@@ -1,6 +1,7 @@
 // Package providersapi serves providers to admins (PRD §7.3, §13.8)
 // under /api/admin/providers: every provider with its health (§7.3.4),
-// the scripts a database provider can use, and creating, changing and
+// the scripts and OpenTofu modules a database provider can use, and
+// creating, changing and
 // deleting database providers. A provider's environment values, where
 // its credentials are, are never shown. Request bodies are JSON (415
 // otherwise) and capped in size; every write is recorded in the audit
@@ -43,6 +44,7 @@ func Mount(o Options) func(chi.Router) {
 			r.Get("/api/admin/providers", a.list)
 			r.Post("/api/admin/providers", a.create)
 			r.Get("/api/admin/providers/scripts", a.scripts)
+			r.Get("/api/admin/providers/modules", a.modules)
 			r.Get("/api/admin/providers/{id}", a.get)
 			r.Patch("/api/admin/providers/{id}", a.update)
 			r.Delete("/api/admin/providers/{id}", a.delete)
@@ -117,18 +119,39 @@ func (a *api) scripts(w http.ResponseWriter, _ *http.Request) {
 	server.WriteJSON(w, http.StatusOK, gen.ProviderScriptList{Folder: a.svc.ScriptDir(), Items: names, AllowedEnv: a.svc.AllowedEnv()})
 }
 
-// script reads a script input into in.
-func script(s *gen.ProviderScriptInput, in *providers.Input) error {
+func (a *api) modules(w http.ResponseWriter, _ *http.Request) {
+	names, err := a.svc.Modules()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, gen.ProviderModuleList{Folder: a.svc.ScriptDir(), Items: names, AllowedEnv: a.svc.AllowedEnv()})
+}
+
+// timeout reads a timeout input of the field into in.
+func timeout(field string, s *string, in *providers.Input) error {
 	if s == nil {
 		return nil
 	}
-	in.Script = s.Path
-	if s.Timeout != nil {
-		d, err := config.ParseDuration(*s.Timeout)
-		if err != nil {
-			return &providers.InputError{Field: "script.timeout", Msg: "must be a duration such as 10m, or off: " + err.Error()}
+	d, err := config.ParseDuration(*s)
+	if err != nil {
+		return &providers.InputError{Field: field, Msg: "must be a duration such as 10m, or off: " + err.Error()}
+	}
+	in.Timeout = &d
+	return nil
+}
+
+// paths reads the script and module inputs into in.
+func paths(s *gen.ProviderScriptInput, m *gen.ProviderModuleInput, in *providers.Input) error {
+	if s != nil {
+		in.Script = s.Path
+		if err := timeout("script.timeout", s.Timeout, in); err != nil {
+			return err
 		}
-		in.Timeout = &d
+	}
+	if m != nil {
+		in.Module = m.Path
+		return timeout("module.timeout", m.Timeout, in)
 	}
 	return nil
 }
@@ -143,7 +166,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		t := string(*body.Type)
 		in.Type = &t
 	}
-	if err := script(&body.Script, &in); err != nil {
+	if err := paths(body.Script, body.Module, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -167,7 +190,7 @@ func (a *api) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in providers.Input
-	if err := script(body.Script, &in); err != nil {
+	if err := paths(body.Script, body.Module, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -206,13 +229,18 @@ func ToAPI(in providers.Info) gen.Provider {
 		Source:           gen.ProviderSource(in.Source),
 		HiddenByConfig:   in.HiddenByConfig,
 		Health:           gen.ProviderHealth(in.Health),
-		Script:           gen.ProviderScript{Path: in.Script.Path, Timeout: config.FormatDuration(in.Script.Timeout.Std())},
 		Env:              make([]gen.ProviderEnvVar, len(in.Env)),
 		PassEnv:          append([]string{}, in.PassEnv...),
 		UnsupportedModes: make([]string, len(in.Unsupported)),
 		HealthSince:      optionalTime(in.HealthSince),
 		CreatedAt:        optionalTime(in.CreatedAt),
 		UpdatedAt:        optionalTime(in.UpdatedAt),
+	}
+	if in.Type == config.ProviderTypeOpenTofu {
+		out.Module = &gen.ProviderModule{Path: in.Module.Path, Source: in.Module.ShownSource(),
+			Timeout: config.FormatDuration(in.Module.Timeout.Std())}
+	} else {
+		out.Script = &gen.ProviderScript{Path: in.Script.Path, Timeout: config.FormatDuration(in.Script.Timeout.Std())}
 	}
 	for i, e := range in.Env {
 		out.Env[i] = gen.ProviderEnvVar{Name: e.Name, Set: e.Set}

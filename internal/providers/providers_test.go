@@ -91,6 +91,8 @@ func TestCheckResult(t *testing.T) {
 		{providers.ModeStatus, `[]`, false},
 		{providers.ModeList, `{"instances":[{"instance_id":"i","state":"stopped","labels":{"a":"b"}}]}`, true},
 		{providers.ModeList, `{"instances":[{"instance_id":"i"}]}`, false},
+		{providers.ModeList, `{"instances":[{"instance_id":"","state":"pending","labels":{}}]}`, true},
+		{providers.ModeList, `{"instances":[{"instance_id":"","state":"running","labels":{}}]}`, false},
 		{providers.ModeList, `{"instances":{}}`, false},
 		{providers.ModeVolumeCreate, `{"volume_id":"v"}`, true},
 		{providers.ModeVolumeFromSnapshot, `{}`, false},
