@@ -19,7 +19,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M2 - design review
 
-- [ ] M2.1 design decisions
+- [x] M2.1 design decisions
 
 ## M3 - UI shell
 
