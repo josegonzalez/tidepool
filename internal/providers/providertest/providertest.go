@@ -117,6 +117,7 @@ func (o Options) lifecycle(t tb, p providers.Provider) {
 	var created providers.CreateResult
 	err := c.must(providers.Request{
 		Mode:     providers.ModeCreate,
+		VM:       &providers.VM{ID: "vm-1", Name: "conformance", Owner: "alice"},
 		Template: o.Template,
 		Region:   o.Region,
 		Labels:   Labels,
