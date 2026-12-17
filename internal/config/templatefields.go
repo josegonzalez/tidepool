@@ -14,10 +14,12 @@ const (
 	FieldBool = "bool"
 	FieldInt  = "int"
 	FieldList = "list"
+	// FieldMap is provider_options: one name=value per line.
+	FieldMap = "map"
 )
 
 // TemplateFieldKinds maps the dotted key of every template field to its
-// kind: text (durations and sizes included), bool, int or list.
+// kind: text (durations and sizes included), bool, int, list or map.
 func TemplateFieldKinds() map[string]string {
 	out := map[string]string{}
 	fieldKinds("", reflect.TypeFor[TemplateSettings](), out)
@@ -36,6 +38,8 @@ func fieldKinds(prefix string, t reflect.Type, out map[string]string) {
 			out[prefix+key] = FieldBool
 		case ft.Kind() == reflect.Int:
 			out[prefix+key] = FieldInt
+		case ft.Kind() == reflect.Map:
+			out[prefix+key] = FieldMap
 		default:
 			out[prefix+key] = FieldList
 		}
@@ -43,7 +47,8 @@ func fieldKinds(prefix string, t reflect.Type, out map[string]string) {
 }
 
 // SpecFromValues returns the spec setting each dotted key in values to
-// its value as a form gives it: a list is comma-separated, a bool is
+// its value as a form gives it: a list is comma-separated, a map is one
+// name=value per line (a line without = is a name with no value), a bool is
 // "true" or anything else for false, and a number that doesn't parse is
 // kept as text, so ResolveTemplate reports it against its key, as it does
 // a key that isn't a template field.
@@ -67,6 +72,8 @@ func SpecFromValues(values map[string]string) TemplateSpec {
 				}
 			}
 			v = list
+		case FieldMap:
+			v = parseOptionLines(text)
 		}
 		setPath(m, strings.Split(key, "."), v)
 	}
@@ -86,4 +93,27 @@ func setPath(m map[string]any, path []string, v any) {
 		m = sub
 	}
 	m[path[len(path)-1]] = v
+}
+
+// parseOptionLines reads name=value lines, skipping blank ones; names and
+// values are trimmed.
+func parseOptionLines(text string) map[string]any {
+	out := map[string]any{}
+	for line := range strings.Lines(text) {
+		name, value, _ := strings.Cut(line, "=")
+		if name = strings.TrimSpace(name); name != "" || strings.TrimSpace(value) != "" {
+			out[name] = strings.TrimSpace(value)
+		}
+	}
+	return out
+}
+
+// NormalizeOptionLines writes name=value lines as FlatValues does: sorted
+// by name, trimmed, without blank lines.
+func NormalizeOptionLines(text string) string {
+	opts := ProviderOptions{}
+	for k, v := range parseOptionLines(text) {
+		opts[k], _ = v.(string)
+	}
+	return opts.Lines()
 }

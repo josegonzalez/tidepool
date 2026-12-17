@@ -3576,6 +3576,15 @@ components:
           description: Allowed regions; the first is the default.
           items:
             type: string
+        provider_options:
+          type: object
+          description: >-
+            Choices the provider defines and checks itself, such as the Docker example's runtime; sent to the
+            provider as `template.provider_options`. At most 32, each named like an environment variable, with a
+            value of 1-256 characters without control characters.
+          maxProperties: 32
+          additionalProperties:
+            type: string
         agent_install:
           type: string
           enum: [prebaked, cloud_init]
@@ -3766,7 +3775,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
-          required: [description, provider, image, size, arch, regions, agent_install, setup_script, home_seed,
+          required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_seed,
             devcontainers, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]

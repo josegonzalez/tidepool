@@ -295,6 +295,37 @@ func TestTemplatePageErrors(t *testing.T) {
 	}
 }
 
+func TestEditorProviderOptions(t *testing.T) {
+	t.Parallel()
+	s := newEditorSite(t)
+	tpl, err := s.svc.Create(t.Context(), "U1", "go", config.TemplateSpec(`{"provider":"docker","provider_options":{"runtime":"runsc"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := "/admin/templates/" + tpl.ID
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `name="f.provider_options"`, ">runtime=runsc</textarea>")
+
+	// The same options in another order and spacing change nothing.
+	form := editorForm(tpl.Settings.FlatValues())
+	form.Set("name", "go")
+	form.Set("f.provider_options", "\r\n runtime = runsc \r\n")
+	expectRedirect(t, s.send(http.MethodPost, page, form), page+"?saved=1")
+
+	// A bad entry is shown on the field, naming the entry.
+	form.Set("f.provider_options", "runtime=runsc\nbad-name=x")
+	expectPage(t, s.send(http.MethodPost, page, form), http.StatusBadRequest, "bad-name: the name must be")
+
+	form.Set("f.provider_options", "storage=bind\nruntime=runc")
+	expectRedirect(t, s.send(http.MethodPost, page, form), page+"?published=2")
+	got, err := s.svc.Get(t.Context(), tpl.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.ProviderOptions["storage"] != "bind" || got.Settings.ProviderOptions["runtime"] != "runc" {
+		t.Errorf("options = %v", got.Settings.ProviderOptions)
+	}
+}
+
 func TestEditorFieldHelpers(t *testing.T) {
 	t.Parallel()
 	f := editorField{fieldDef: fieldDef{Input: inputChecks}, Value: "sessions, input"}

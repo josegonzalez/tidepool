@@ -2076,8 +2076,11 @@ type TemplateSettings struct {
 	} `json:"previews"`
 
 	// Provider The provider that creates the template's servers; required once defaults are applied.
-	Provider  string                    `json:"provider"`
-	Recording TemplateSettingsRecording `json:"recording"`
+	Provider string `json:"provider"`
+
+	// ProviderOptions Choices the provider defines and checks itself, such as the Docker example's runtime; sent to the provider as `template.provider_options`. At most 32, each named like an environment variable, with a value of 1-256 characters without control characters.
+	ProviderOptions map[string]string         `json:"provider_options"`
+	Recording       TemplateSettingsRecording `json:"recording"`
 
 	// Regions Allowed regions; the first is the default.
 	Regions []string `json:"regions"`
@@ -2238,8 +2241,11 @@ type TemplateSpec struct {
 	} `json:"previews,omitempty"`
 
 	// Provider The provider that creates the template's servers; required once defaults are applied.
-	Provider  *string                `json:"provider,omitempty"`
-	Recording *TemplateSpecRecording `json:"recording,omitempty"`
+	Provider *string `json:"provider,omitempty"`
+
+	// ProviderOptions Choices the provider defines and checks itself, such as the Docker example's runtime; sent to the provider as `template.provider_options`. At most 32, each named like an environment variable, with a value of 1-256 characters without control characters.
+	ProviderOptions *map[string]string     `json:"provider_options,omitempty"`
+	Recording       *TemplateSpecRecording `json:"recording,omitempty"`
 
 	// Regions Allowed regions; the first is the default.
 	Regions *[]string `json:"regions,omitempty"`

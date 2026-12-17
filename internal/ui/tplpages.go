@@ -82,6 +82,8 @@ var editorRows = []rowDef{
 		choice("arch", "Arch", "amd64", "arm64"), text("regions", "Regions", widthMid),
 		choice("agent_install", "Agent", "cloud_init", "prebaked"), check("devcontainers", "devcontainers"),
 	}},
+	{Label: "Provider options", Fields: []fieldDef{{Key: "provider_options", Label: "One name=value per line, as the provider documents",
+		Input: inputTextarea}}},
 	{Label: "Lifecycle", Fields: []fieldDef{
 		text("idle_timeout", "Idle", widthShort), choice("idle_action", "then", "stop", "terminate"),
 		text("max_lifetime", "Lifetime", widthShort), choice("lifetime_action", "then", "stop", "terminate"),
@@ -265,6 +267,8 @@ func normalize(key, kind, v string) string {
 		return strings.Join(list, ", ")
 	case config.FieldInt:
 		return strings.TrimSpace(v)
+	case config.FieldMap:
+		return config.NormalizeOptionLines(v)
 	}
 	return v
 }
@@ -274,9 +278,15 @@ func normalize(key, kind, v string) string {
 // inherits).
 func editorRowsFor(shown, published fieldState, base map[string]string, problems []string) []editorRow {
 	errs := map[string]string{}
+	kinds := config.TemplateFieldKinds()
 	for _, p := range problems {
 		key, msg, _ := strings.Cut(p, ": ")
 		key, _, _ = strings.Cut(key, "[")
+		// A problem with one of a map's entries is shown on the map,
+		// naming the entry.
+		if top, entry, ok := strings.Cut(key, "."); ok && kinds[top] == config.FieldMap {
+			key, msg = top, entry+": "+msg
+		}
 		if _, ok := errs[key]; !ok {
 			errs[key] = msg
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -41,6 +42,10 @@ type TemplateSettings struct {
 	// Regions are the regions a server may use; the first is the
 	// default.
 	Regions []string `yaml:"regions"`
+	// ProviderOptions are choices the provider defines and checks
+	// itself, such as a Docker runtime (§7.3.5); they reach it as
+	// template.provider_options in the request (§7.3.1).
+	ProviderOptions ProviderOptions `yaml:"provider_options"`
 	// AgentInstall is prebaked or cloud_init (§7.4.3).
 	AgentInstall string `yaml:"agent_install"`
 	// SetupScript runs as root on every new server (§7.20.2).
@@ -50,6 +55,20 @@ type TemplateSettings struct {
 	Connect       TemplateConnect `yaml:"connect"`
 
 	TemplateDefaults `yaml:",inline"`
+}
+
+// ProviderOptions maps an option's name to its value. Names follow the
+// rule of environment variable names, and values are plain text.
+type ProviderOptions map[string]string
+
+// Lines writes the options one name=value per line, sorted by name, as
+// the template editor shows them.
+func (o ProviderOptions) Lines() string {
+	lines := make([]string, 0, len(o))
+	for _, k := range slices.Sorted(maps.Keys(o)) {
+		lines = append(lines, k+"="+o[k])
+	}
+	return strings.Join(lines, "\n")
 }
 
 // HomeSeed is how a new home gets its contents (§7.9.2.1).
@@ -89,6 +108,7 @@ const (
 	MaxTemplateDescription = 256
 	MaxTemplateRegions     = 100
 	MaxSetupScript         = 64 << 10
+	MaxProviderOptions     = 32
 	maxTemplateText        = 256
 )
 
@@ -173,21 +193,29 @@ func (s TemplateSpec) Map() map[string]any {
 }
 
 // Keys returns the dotted keys of the fields the spec sets, sorted; a
-// list is one key.
+// list, and a map such as provider_options, is one key.
 func (s TemplateSpec) Keys() []string {
 	var out []string
-	leafKeys("", s.Map(), &out)
+	leafKeys(reflect.TypeFor[TemplateSettings](), "", s.Map(), &out)
 	sort.Strings(out)
 	return out
 }
 
-func leafKeys(prefix string, m map[string]any, out *[]string) {
+// leafKeys adds the keys of m, the fields of the struct type t, to out.
+// A key t doesn't have is followed down as if it were a struct.
+func leafKeys(t reflect.Type, prefix string, m map[string]any, out *[]string) {
+	fields := specFields(t)
 	for k, v := range m {
-		if sub, ok := v.(map[string]any); ok {
-			leafKeys(prefix+k+".", sub, out)
-			continue
+		sub, isObject := v.(map[string]any)
+		f, known := fields[k]
+		switch {
+		case isObject && !known:
+			leafKeys(reflect.TypeFor[struct{}](), prefix+k+".", sub, out)
+		case isObject && f.Type.Kind() == reflect.Struct:
+			leafKeys(f.Type, prefix+k+".", sub, out)
+		default:
+			*out = append(*out, prefix+k)
 		}
-		*out = append(*out, prefix+k)
 	}
 }
 
@@ -205,6 +233,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 	return TemplateSettings{
 		Arch:             "amd64",
 		Regions:          []string{},
+		ProviderOptions:  ProviderOptions{},
 		AgentInstall:     "cloud_init",
 		HomeSeed:         HomeSeed{Mode: "files"},
 		Connect:          TemplateConnect{OnStopped: c.Connect.OnStopped},
@@ -314,6 +343,22 @@ func setSpecValue(fv reflect.Value, val any, key string, ch *checker) {
 			return
 		}
 		fv.SetInt(i)
+	case t.Kind() == reflect.Map:
+		m, ok := val.(map[string]any)
+		if !ok {
+			ch.add(key, "must be an object of names and text values")
+			return
+		}
+		out := reflect.MakeMapWithSize(t, len(m))
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			s, ok := m[k].(string)
+			if !ok {
+				ch.add(key+"."+k, "must be text")
+				continue
+			}
+			out.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(s))
+		}
+		fv.Set(out)
 	case t.Kind() == reflect.Slice:
 		list, ok := val.([]any)
 		if !ok {
@@ -372,6 +417,7 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 			ch.add(key, "%q is listed twice", r)
 		}
 	}
+	s.ProviderOptions.validate(ch, p+"provider_options")
 	ch.oneOf(p+"agent_install", s.AgentInstall, "prebaked", "cloud_init")
 	if len(s.SetupScript) > MaxSetupScript || !scriptText(s.SetupScript) {
 		ch.add(p+"setup_script", "must be UTF-8 text of at most 64 KiB, without control characters other than tab and line endings")
@@ -399,6 +445,26 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 	s.TemplateDefaults.validate(ch, p)
 }
 
+// validate checks the options' names and values. What they mean is the
+// provider's to check.
+func (o ProviderOptions) validate(ch *checker, key string) {
+	if len(o) > MaxProviderOptions {
+		ch.add(key, "must have at most %d options", MaxProviderOptions)
+	}
+	for _, k := range slices.Sorted(maps.Keys(o)) {
+		switch {
+		case !envNameRE.MatchString(k):
+			ch.add(key+"."+k, "the name must be 1-128 letters, digits and _, not starting with a digit")
+		case o[k] == "" || !plainText(o[k], maxTemplateText):
+			ch.add(key+"."+k, "must be 1-%d characters without control characters", maxTemplateText)
+		case strings.TrimSpace(o[k]) != o[k]:
+			// The editor trims each line, so a value it saves must not
+			// change when it is saved again.
+			ch.add(key+"."+k, "must not start or end with a space")
+		}
+	}
+}
+
 // Values returns the settings as plain maps, lists and scalars keyed by
 // YAML name, with durations and sizes written as in the configuration
 // file, for JSON.
@@ -424,6 +490,9 @@ func settingsMap(v reflect.Value) map[string]any {
 				continue
 			}
 			val := yamlKeyed(fv)
+			if fv.Kind() == reflect.Map && fv.IsNil() {
+				val = reflect.MakeMap(fv.Type()).Interface()
+			}
 			if fv.Kind() == reflect.Slice && fv.Len() == 0 {
 				val = []any{}
 			}
@@ -434,7 +503,8 @@ func settingsMap(v reflect.Value) map[string]any {
 }
 
 // FlatValues returns the settings as dotted keys and their values as
-// text, lists joined with ", ", for comparing versions and for forms.
+// text, lists joined with ", " and provider options one name=value per
+// line, for comparing versions and for forms.
 func (s TemplateSettings) FlatValues() map[string]string {
 	out := map[string]string{}
 	flattenValues("", s.Values(), out)
@@ -446,6 +516,8 @@ func flattenValues(prefix string, m map[string]any, out map[string]string) {
 		switch e := v.(type) {
 		case map[string]any:
 			flattenValues(prefix+k+".", e, out)
+		case ProviderOptions:
+			out[prefix+k] = e.Lines()
 		case []any:
 			parts := make([]string, len(e))
 			for i, p := range e {

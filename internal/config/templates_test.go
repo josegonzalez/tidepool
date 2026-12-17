@@ -166,6 +166,8 @@ func sampleValue(t reflect.Type) any {
 		return m
 	case t.Kind() == reflect.Slice:
 		return []any{sampleValue(t.Elem())}
+	case t.Kind() == reflect.Map:
+		return map[string]any{"NAME": sampleValue(t.Elem())}
 	case t.Kind() == reflect.String:
 		return "x"
 	case t.Kind() == reflect.Bool:
