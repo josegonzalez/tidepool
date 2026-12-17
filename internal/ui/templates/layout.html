@@ -10,6 +10,8 @@
        the page instead of restoring a snapshot. */ -}}
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
   <title>{{.Title}} · Tidepool</title>
+  {{/* Browsers ask for /favicon.ico unless a page names its icon. */ -}}
+  <link rel="icon" href="{{asset "img/favicon.svg"}}" type="image/svg+xml">
   <link rel="stylesheet" href="{{asset "css/app.css"}}">
   <script src="{{asset "vendor/htmx.min.js"}}" defer></script>
   {{block "head" .}}{{end -}}

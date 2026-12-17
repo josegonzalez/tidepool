@@ -96,6 +96,9 @@ func (u *UI) mountAdmin(r chi.Router) {
 	r.Post(adminUsersPage+"/{id}/permission-sets/{set_id}/remove", u.unassignUserSet)
 	r.Post(adminUsersPage+"/{id}/tokens", u.createUserToken)
 	r.Post(adminUsersPage+"/{id}/tokens/{token_id}/revoke", u.revokeUserToken)
+	r.Post(adminUsersPage+"/{id}/link-invite", u.createUserLinkInvite)
+	r.Post(adminUsersPage+"/{id}/proxy-link/remove", u.unlinkUserProxy)
+	r.Post(adminUsersPage+"/{id}/keys/{key_id}/remove", u.removeUserKey)
 
 	r.Get(adminInvitesPage, u.invitesPage)
 	r.Post(adminInvitesPage, u.createInvite)
@@ -134,14 +137,16 @@ func (u *UI) mountAdminStreams(r chi.Router) {
 
 // Errors of the admin forms that aren't the service's.
 var (
-	errNoSuchUser    = errors.New("ui: no user has that username")
-	errNoSuchGroup   = errors.New("ui: no such group")
-	errNoChoice      = errors.New("ui: nothing was chosen")
-	errInviteDays    = &auth.InputError{Field: "expiry", Msg: "must be a whole number of days from 1 to 30"}
-	errInviteSent    = errors.New("ui: the invite form was already sent")
-	errInviteAdmin   = errors.New("ui: only a stored admin can invite admins")
-	errPurgeConfirm  = errors.New("ui: the purge wasn't confirmed")
-	errPurgeExpected = errors.New("ui: the purge has no count")
+	errNoSuchUser     = errors.New("ui: no user has that username")
+	errNoSuchGroup    = errors.New("ui: no such group")
+	errNoChoice       = errors.New("ui: nothing was chosen")
+	errInviteDays     = &auth.InputError{Field: "expiry", Msg: "must be a whole number of days from 1 to 30"}
+	errInviteSent     = errors.New("ui: the invite form was already sent")
+	errInviteAdmin    = errors.New("ui: only a stored admin can invite admins")
+	errLinkAdmin      = errors.New("ui: only a stored admin can make link invites")
+	errLinkMustChange = errors.New("ui: the account has a temporary password")
+	errPurgeConfirm   = errors.New("ui: the purge wasn't confirmed")
+	errPurgeExpected  = errors.New("ui: the purge has no count")
 )
 
 // adminError turns an error of an admin form into its status and
@@ -176,6 +181,16 @@ func adminError(err error) (int, string) {
 		return http.StatusBadRequest, "Choose one first."
 	case errors.Is(err, errInviteAdmin):
 		return http.StatusForbidden, "Only an admin by stored role can invite admins: an admin invite from one through the proxy's admin group would never work."
+	case errors.Is(err, errLinkAdmin):
+		return http.StatusForbidden, "Only an admin by stored role can make link invites: a link invite from one through the proxy's admin group would never work."
+	case errors.Is(err, auth.ErrAlreadyLinked):
+		return http.StatusConflict, "This account is already linked to a proxy identity. Unlink it first to link another."
+	case errors.Is(err, errLinkMustChange):
+		return http.StatusConflict, "This account has a temporary password. Its owner must change it before it can be linked."
+	case errors.Is(err, auth.ErrProxyNameTaken):
+		return http.StatusConflict, "That proxy name already signs into another account: it is linked to one, or another account's username."
+	case errors.Is(err, auth.ErrNotLinked):
+		return http.StatusConflict, "This account isn't linked to a proxy identity. Reload the page."
 	case errors.Is(err, errInviteSent):
 		return http.StatusConflict, "This form was already sent, and its invite was made then. A link is shown only once: if you didn't copy it, revoke the invite and make another."
 	case errors.Is(err, errPurgeConfirm):

@@ -75,6 +75,12 @@ var (
 	ErrForbidden = errors.New("auth: forbidden")
 )
 
+// How a token was made (Token.CreatedVia).
+const (
+	TokenViaSession = "session"
+	TokenViaProxy   = "proxy"
+)
+
 var serverIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // Token is an API token, without its value.
@@ -87,8 +93,11 @@ type Token struct {
 	Prefix string
 	Scope  string
 	// Servers limits the token to these servers; empty means no limit.
-	Servers    []string
-	CreatedBy  string
+	Servers   []string
+	CreatedBy string
+	// CreatedVia is how the token was made: TokenViaSession from a
+	// password session, TokenViaProxy signed in through the auth proxy.
+	CreatedVia string
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	LastUsedAt time.Time
@@ -226,9 +235,13 @@ func (s *Service) CreateToken(ctx context.Context, by *Principal, ownerID string
 		value, hash, t.Prefix = newTokenValue()
 		t.ID, t.UserID, t.Name, t.Scope, t.Servers = newID(), owner.ID, in.Name, in.Scope, in.Servers
 		t.CreatedBy, t.CreatedAt, t.ExpiresAt = by.User.ID, now, in.ExpiresAt.UTC()
+		t.CreatedVia = TokenViaSession
+		if by.Method == MethodProxy {
+			t.CreatedVia = TokenViaProxy
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scope, servers,
-			created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.ID, t.UserID, t.Name, hash,
-			t.Prefix, t.Scope, encodeServers(t.Servers), t.CreatedBy, t.CreatedAt, t.ExpiresAt); err != nil {
+			created_by, created_via, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.ID, t.UserID, t.Name,
+			hash, t.Prefix, t.Scope, encodeServers(t.Servers), t.CreatedBy, t.CreatedVia, t.CreatedAt, t.ExpiresAt); err != nil {
 			return err
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "token.create", Target: tokenTarget(t), After: tokenView(t, owner)})
@@ -248,13 +261,13 @@ func encodeServers(ids []string) sql.NullString {
 }
 
 // issuedColumns are the api_tokens columns scanToken reads.
-const issuedColumns = `id, user_id, name, prefix, scope, servers, created_by, created_at, expires_at, last_used_at`
+const issuedColumns = `id, user_id, name, prefix, scope, servers, created_by, created_via, created_at, expires_at, last_used_at`
 
 func scanToken(sc scanner) (Token, error) {
 	var t Token
 	var servers sql.NullString
 	var used sql.NullTime
-	err := sc.Scan(&t.ID, &t.UserID, &t.Name, &t.Prefix, &t.Scope, &servers, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt, &used)
+	err := sc.Scan(&t.ID, &t.UserID, &t.Name, &t.Prefix, &t.Scope, &servers, &t.CreatedBy, &t.CreatedVia, &t.CreatedAt, &t.ExpiresAt, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrNotFound
 	}
@@ -387,27 +400,47 @@ func lookupToken(ctx context.Context, q querier, hash string) (Token, User, erro
 }
 
 // tokenLive reports whether the token id still signs its user in: it
-// exists, hasn't expired, its user is enabled, and a proxy user has
-// signed in through the proxy within window (0 for no limit).
+// exists, hasn't expired, its user is enabled, and it isn't proxyStale.
 func tokenLive(ctx context.Context, q querier, id string, now time.Time, window time.Duration) (bool, error) {
-	var userDisabled, proxied sql.NullTime
-	var source string
-	err := q.QueryRowContext(ctx, `SELECT u.disabled_at, u.source, u.last_proxy_sign_in_at FROM api_tokens t
-		JOIN users u ON u.id = t.user_id WHERE t.id = ? AND t.expires_at > ?`, id, now.UTC()).Scan(&userDisabled, &source, &proxied)
-	if errors.Is(err, sql.ErrNoRows) {
+	t, err := scanToken(q.QueryRowContext(ctx, `SELECT `+issuedColumns+` FROM api_tokens WHERE id = ? AND expires_at > ?`,
+		id, now.UTC()))
+	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return !userDisabled.Valid && !proxyStale(source, proxied.Time, now, window), nil
+	owner, err := getUser(ctx, q, t.UserID)
+	if err != nil {
+		return false, err
+	}
+	stale, err := proxyStale(ctx, q, t, owner, now, window)
+	return err == nil && !owner.Disabled() && !stale, err
 }
 
-// proxyStale reports whether a user of source, last signed in through
-// the proxy at last, has gone longer than window without signing in, so
-// their API tokens don't work (§7.26.3). A window of 0 never expires.
-func proxyStale(source string, last, now time.Time, window time.Duration) bool {
-	return source == SourceProxy && window > 0 && now.Sub(last) >= window
+// proxyStale reports whether token t, owned by owner, doesn't work
+// because someone has gone longer than window without signing in
+// through the proxy (§7.26.3): a proxy user, for their tokens; and
+// whoever made a token signed in through the proxy, for that token. A
+// window of 0 never expires.
+func proxyStale(ctx context.Context, q querier, t Token, owner User, now time.Time, window time.Duration) (bool, error) {
+	if window <= 0 {
+		return false, nil
+	}
+	if owner.Source == SourceProxy && now.Sub(owner.LastProxySignInAt) >= window {
+		return true, nil
+	}
+	if t.CreatedVia != TokenViaProxy {
+		return false, nil
+	}
+	maker := owner
+	if t.CreatedBy != owner.ID {
+		var err error
+		if maker, err = getUser(ctx, q, t.CreatedBy); err != nil {
+			return false, err
+		}
+	}
+	return now.Sub(maker.LastProxySignInAt) >= window, nil
 }
 
 // tokenAuthenticator signs requests in by an API token in the
@@ -430,6 +463,10 @@ func (a tokenAuthenticator) Authenticate(_ http.ResponseWriter, r *http.Request)
 	}
 	now := s.clock.Now()
 	t, u, err := lookupToken(r.Context(), s.st.ReadDB(), hashToken(tok))
+	stale := false
+	if err == nil {
+		stale, err = proxyStale(r.Context(), s.st.ReadDB(), t, u, now, s.cfg().Auth.Proxy.TokenSignInWindow.Std())
+	}
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return deny(http.StatusUnauthorized, "unauthorized", "The API token is not valid.", "unknown_token")
@@ -439,7 +476,7 @@ func (a tokenAuthenticator) Authenticate(_ http.ResponseWriter, r *http.Request)
 		return deny(http.StatusUnauthorized, "unauthorized", "The API token has expired.", "expired")
 	case u.Disabled():
 		return deny(http.StatusForbidden, "forbidden", "The account is disabled.", "disabled")
-	case proxyStale(u.Source, u.LastProxySignInAt, now, s.cfg().Auth.Proxy.TokenSignInWindow.Std()):
+	case stale:
 		return deny(http.StatusUnauthorized, "unauthorized",
 			"The account hasn't signed in through the auth proxy recently; sign in through it again for its API tokens to work.",
 			"proxy_sign_in_stale")

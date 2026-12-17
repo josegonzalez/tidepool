@@ -17,7 +17,9 @@ type streamEntry struct {
 	userID      string
 	sessionHash string
 	tokenID     string
-	cancel      context.CancelFunc
+	// proxy is set for a stream signed in through the auth proxy.
+	proxy  bool
+	cancel context.CancelFunc
 }
 
 // streams tracks open streams, so ending a session or changing an
@@ -71,6 +73,12 @@ func (s *Service) StreamCount() int { return s.streams.size() }
 // endUserStreams closes every stream of the user.
 func (s *Service) endUserStreams(userID string) {
 	s.streams.cancel(func(e streamEntry) bool { return e.userID == userID })
+}
+
+// endProxyStreams closes the streams the user opened signed in through
+// the auth proxy.
+func (s *Service) endProxyStreams(userID string) {
+	s.streams.cancel(func(e streamEntry) bool { return e.proxy && e.userID == userID })
 }
 
 // endSessionStreams closes the streams of the sessions hashed hashes.
@@ -128,7 +136,8 @@ func (s *Service) trackStream(ctx context.Context, p *Principal) (context.Contex
 			return tokenLive(ctx, s.st.ReadDB(), p.TokenID, now, s.cfg().Auth.Proxy.TokenSignInWindow.Std())
 		}
 	}
-	return s.track(ctx, streamEntry{userID: p.User.ID, sessionHash: p.sessionHash, tokenID: p.TokenID}, p.absolute, live)
+	return s.track(ctx, streamEntry{userID: p.User.ID, sessionHash: p.sessionHash, tokenID: p.TokenID,
+		proxy: p.Method == MethodProxy}, p.absolute, live)
 }
 
 // track registers a stream. With live set, the stream also ends at

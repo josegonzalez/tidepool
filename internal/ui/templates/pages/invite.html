@@ -1,16 +1,38 @@
-{{/* Accepting an invite (#23): choose a username and password, or,
-     signed in through the auth proxy, take the invite's role. */}}
+{{/* Accepting an invite (#23, #99): choose a username and password, or,
+     through the auth proxy, take the invite's role; a link invite,
+     opened through the proxy, links a built-in account to the proxy
+     name. */}}
 {{define "content" -}}
 <section class="card auth-card" aria-labelledby="auth-heading">
-  <h1 id="auth-heading">Join Tidepool</h1>
+  <h1 id="auth-heading">{{if .Form.LinkUser}}Link your account{{else}}Join Tidepool{{end}}</h1>
   {{- with .Form.Error}}
   <p class="form-error" role="alert">{{.}}</p>
   {{- end}}
   {{- if .Form.Token}}
+  {{- if .Form.LinkUser}}
+  {{- if .Form.Problem}}
+  <p>This invite links the Tidepool account <span class="mono">{{.Form.LinkUser}}</span> to a proxy identity.</p>
+  <p class="notice notice-warn" data-link-blocked>{{.Form.Problem}}{{if .Form.ProxyName}} Ask an admin.{{else if .Form.Proxy}} Ask an admin.{{end}}</p>
+  {{- else}}
+  <form class="auth-form" method="post" action="/invite">
+    <input type="hidden" name="token" value="{{.Form.Token}}">
+    <p>This invite links the Tidepool account <strong class="mono">{{.Form.LinkUser}}</strong> to your proxy identity <strong class="mono">{{.Form.ProxyName}}</strong>. From then on, signing in through the proxy as {{.Form.ProxyName}} signs you into {{.Form.LinkUser}}.</p>
+    <label>Password of {{.Form.LinkUser}}
+      <input type="password" name="password" autocomplete="current-password" required autofocus>
+    </label>
+    <p class="muted small">The account's current password, to show it is yours.</p>
+    <button class="btn btn-primary" type="submit">Link account</button>
+  </form>
+  {{- end}}
+  {{- else if .Form.Problem}}
+  <p class="notice notice-warn" data-invite-blocked>{{.Form.Problem}} Ask an admin for a link invite.</p>
+  {{- else}}
   <form class="auth-form" method="post" action="/invite">
     <input type="hidden" name="token" value="{{.Form.Token}}">
     {{- if .Form.Proxy}}
     <p>You are signed in as {{.Account.Name}}. Accept the invite to take its role.</p>
+    {{- else if .Form.ProxyName}}
+    <p>You join as <strong class="mono">{{.Form.ProxyName}}</strong>, signed in through your organization's auth proxy.</p>
     {{- else}}
     <label>Username
       <input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Form.Username}}">
@@ -25,6 +47,7 @@
     {{- end}}
     <button class="btn btn-primary" type="submit">Accept invite</button>
   </form>
+  {{- end}}
   {{- end}}
 </section>
 {{- end}}

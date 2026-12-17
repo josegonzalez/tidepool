@@ -20,6 +20,13 @@ const PasswordPage = "/account/password"
 // LoginPage is the UI's sign-in page.
 const LoginPage = "/login"
 
+// staticRoute is the route of the UI's static files, and loginRoute the
+// sign-in page's.
+const (
+	staticRoute = "GET /static/*"
+	loginRoute  = "GET " + LoginPage
+)
+
 // Middleware is the gate for every request to the main router (for
 // server.Options.Middleware, after the audit log's): it finds the
 // request's principal and puts it in the context and as the audit actor;
@@ -42,7 +49,16 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			}
 		}
 		s.warnForwarded(r)
-		p, err := s.authenticate(w, r)
+		route := s.route(r)
+		rule, ruled := s.rules[route]
+		// The invite pages, static files, the sign-in page and paths no
+		// route matches never create a proxy account or refuse a proxy
+		// name: the invite page's static files, or the browser's own
+		// requests such as /favicon.ico, would otherwise create the
+		// account before an invite could link the name. The account is
+		// created on the name's first other request.
+		linking := rule.ProxyLink || route == "" || route == staticRoute || route == loginRoute
+		p, pending, err := s.authenticate(w, r, linking)
 		if d, ok := errors.AsType[*Denial](err); ok {
 			typ := d.TargetType
 			if typ == "" {
@@ -63,10 +79,16 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			ctx = audit.WithActor(WithPrincipal(ctx, p), p.Actor())
 			r = r.WithContext(ctx)
 		}
-		route := s.route(r)
-		rule, ruled := s.rules[route]
+		if pending.name != "" && rule.ProxyLink {
+			r = r.WithContext(withProxyIdentity(ctx, pending))
+		}
 		switch {
 		case rule.Public:
+		case p == nil && route == "" && pending.name != "":
+			// No redirect to the sign-in page, which would follow up
+			// a stray request for a proxy name that has no account.
+			server.WriteError(w, http.StatusNotFound, "not_found", "Not found.")
+			return
 		case p == nil:
 			s.unauthorized(w, r)
 			return
@@ -133,17 +155,20 @@ func (s *Service) route(r *http.Request) string {
 }
 
 // authenticate tries the extra authenticators, then the proxy header,
-// then the session cookie.
-func (s *Service) authenticate(w http.ResponseWriter, r *http.Request) (*Principal, error) {
+// then the session cookie. On a public route (linking), a trusted proxy
+// user name that signs into no account is returned as proxyName, without
+// a principal; Middleware keeps it for ProxyLink routes.
+func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, linking bool) (p *Principal, pending pendingProxy, err error) {
 	for _, a := range s.extra {
 		if p, err := a.Authenticate(w, r); p != nil || err != nil {
-			return p, err
+			return p, pendingProxy{}, err
 		}
 	}
-	if p, err := s.resolveProxy(r); p != nil || err != nil {
-		return p, err
+	if p, pp, err := s.resolveProxy(r, linking); p != nil || pp.name != "" || err != nil {
+		return p, pp, err
 	}
-	return s.resolveSession(r)
+	p, err = s.resolveSession(r)
+	return p, pendingProxy{}, err
 }
 
 func isAPI(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/") }

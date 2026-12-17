@@ -15,7 +15,7 @@
         <div><dt>Username</dt><dd class="mono">{{.Username}}</dd></div>
         <div><dt>Name</dt><dd>{{if .DisplayName}}{{.DisplayName}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
         <div><dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
-        <div><dt>Sign-in</dt><dd>{{if .Proxy}}Through the auth proxy{{else}}Password{{end}}</dd></div>
+        <div><dt>Sign-in</dt><dd>{{if .Proxy}}Through the auth proxy{{else if .ProxyName}}Password, and the auth proxy as <span class="mono">{{.ProxyName}}</span>{{else}}Password{{end}}</dd></div>
         <div><dt>UID and GID</dt><dd class="mono">{{.UID}} / {{.GID}}</dd></div>
         <div><dt>Joined</dt><dd><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></dd></div>
         <div><dt>Last seen</dt><dd>{{.LastSeen}}</dd></div>
@@ -53,6 +53,63 @@
       </div>
       {{- end}}
     </section>
+
+    {{- if not .Proxy}}
+    <section class="card" aria-labelledby="proxy-heading">
+      <div class="card-head"><h2 id="proxy-heading">Proxy sign-in</h2><span class="grow"></span>{{if .ProxyName}}<span class="chip">linked</span>{{end}}</div>
+      {{- with .NewLink}}
+      <div class="card-body token-reveal" x-data="copyValue">
+        <p>Copy the link now: it is shown only this once. It works once, until it expires, and only when opened through the auth proxy as the proxy name it is for, with the account's password.</p>
+        <div class="reveal-value">
+          <code id="new-link-invite" x-ref="value">{{.}}</code>
+          <button class="btn" type="button" @click="copy" x-text="label">Copy</button>
+        </div>
+      </div>
+      {{- end}}
+      {{- if .ProxyName}}
+      <dl class="facts">
+        <div><dt>Proxy name</dt><dd class="mono" data-proxy-name>{{.ProxyName}}</dd></div>
+        <div><dt>Linked</dt><dd><time datetime="{{.ProxyLinked.ISO}}">{{.ProxyLinked.Text}}</time></dd></div>
+        {{- if .ProxyLinkedBy}}<div><dt>Invited by</dt><dd data-proxy-linked-by>{{.ProxyLinkedBy}}</dd></div>{{end}}
+      </dl>
+      <div class="card-foot">
+        <span class="muted small">Unlinking revokes the API tokens made through the proxy, takes the account out of the groups the proxy put it in, and ends its event streams opened through the proxy. Its password, sessions and other API tokens stay.</span><span class="grow"></span>
+        <form method="post" action="/admin/users/{{.ID}}/proxy-link/remove" hx-post="/admin/users/{{.ID}}/proxy-link/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+              hx-confirm="Unlink {{.Username}} from the proxy name {{.ProxyName}}? That name no longer signs into this account.">
+          <button class="btn btn-danger" type="submit">Unlink</button>
+        </form>
+      </div>
+      {{- else}}
+      <div class="card-body"><p class="muted">Not linked. The auth proxy never signs into a password account until it is linked: a link invite for a proxy name, opened through the proxy as that name with the account's password, links this account to it.</p>
+        {{- if .UnlinkedProxyName}}
+        <p data-unlinked>Unlinked from the proxy name <span class="mono">{{.UnlinkedProxyName}}</span> on <time datetime="{{.ProxyUnlinked.ISO}}">{{.ProxyUnlinked.Text}}</time>; it was linked on <time datetime="{{.UnlinkedLinked.ISO}}">{{.UnlinkedLinked.Text}}</time>.{{if .KeysSinceLink}} <a href="#keys-heading">{{.KeysSinceLink}} SSH {{if eq .KeysSinceLink 1}}key was{{else}}keys were{{end}} added since then</a>: review them below.{{end}}</p>
+        {{- end}}
+      </div>
+      {{- if .LinkBlock}}
+      <div class="card-body"><p class="muted">{{.LinkBlock}}</p></div>
+      {{- else}}
+      <form method="post" action="/admin/users/{{.ID}}/link-invite" hx-post="/admin/users/{{.ID}}/link-invite" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="form_id" value="{{.FormID}}">
+        <div class="form-row">
+          <label class="caption" for="link_proxy_name">Proxy user</label>
+          <div class="field">
+            <input id="link_proxy_name" type="text" name="proxy_name" value="{{.LinkProxyName}}" maxlength="128" required spellcheck="false" autocapitalize="none" placeholder="proxy user name">
+            <span class="muted small">The user name the auth proxy sends for {{.Username}}. Only a request through the proxy as this name can accept the invite.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="link_days">Valid for</label>
+          <div class="field">
+            <span class="inline-field"><input id="link_days" type="number" name="expires_in_days" value="{{.LinkDays}}" min="1" max="30" step="1" inputmode="numeric" required> days</span>
+            <span class="muted small">From 1 to 30 days.</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Create link invite</button></div>
+      </form>
+      {{- end}}
+      {{- end}}
+    </section>
+    {{- end}}
 
     <section class="card" aria-labelledby="sets-heading">
       <div class="card-head"><h2 id="sets-heading">Groups and permission sets</h2></div>
@@ -182,17 +239,26 @@
     </section>
 
     <section class="card" aria-labelledby="keys-heading">
-      <div class="card-head"><h2 id="keys-heading">SSH keys</h2><span class="grow"></span><span class="muted small">Only {{.Username}} can add or delete them</span></div>
+      <div class="card-head"><h2 id="keys-heading">SSH keys</h2><span class="grow"></span><span class="muted small">Only {{.Username}} can add them</span></div>
+      {{- if .KeysSinceLink}}
+      <div class="card-body"><p class="notice-warn" data-keys-since-link>{{if eq .KeysSinceLink 1}}One key was{{else}}{{.KeysSinceLink}} keys were{{end}} added since the account was linked to the proxy name <span class="mono">{{.UnlinkedProxyName}}</span>, which is now unlinked. Whoever held that proxy identity may have added {{if eq .KeysSinceLink 1}}it{{else}}them{{end}}: remove any {{.Username}} doesn't recognise.</p></div>
+      {{- end}}
       {{- if .Keys}}
       <table class="rows-table" role="table">
-        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Type</th><th scope="col" role="columnheader">Fingerprint</th><th scope="col" role="columnheader">Added</th></tr></thead>
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Type</th><th scope="col" role="columnheader">Fingerprint</th><th scope="col" role="columnheader">Added</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
         <tbody role="rowgroup">
           {{- range .Keys}}
-          <tr role="row">
-            <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
+          <tr role="row"{{if .SinceLink}} data-since-link{{end}}>
+            <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}{{if .SinceLink}} <span class="chip chip-warn">added while linked</span>{{end}}</td>
             <td role="cell" data-label="Type">{{.Type}}</td>
             <td role="cell" data-label="Fingerprint" class="mono wrap">{{.Fingerprint}}</td>
             <td role="cell" data-label="Added"><time datetime="{{.Added.ISO}}">{{.Added.Text}}</time></td>
+            <td role="cell" class="row-actions">
+              <form method="post" action="/admin/users/{{$.Page.ID}}/keys/{{.ID}}/remove" hx-post="/admin/users/{{$.Page.ID}}/keys/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+                    hx-confirm="Remove this SSH key? It can no longer sign in to servers.">
+                <button class="btn btn-danger" type="submit" aria-label="Remove the key {{if .Name}}{{.Name}}{{else}}{{.Fingerprint}}{{end}}">Remove</button>
+              </form>
+            </td>
           </tr>
           {{- end}}
         </tbody>

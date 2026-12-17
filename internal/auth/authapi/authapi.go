@@ -69,6 +69,8 @@ func Mount(o Options) func(chi.Router) {
 				r.Patch("/api/users/{id}", a.updateUser)
 				r.Post("/api/users/{id}/disable", a.disableUser)
 				r.Post("/api/users/{id}/enable", a.enableUser)
+				r.Delete("/api/users/{id}/proxy-link", a.unlinkProxy)
+				r.Delete("/api/users/{id}/keys/{key_id}", a.deleteUserKey)
 				r.Post("/api/invites", a.createInvite)
 				r.Delete("/api/invites/{id}", a.revokeInvite)
 			})
@@ -117,6 +119,13 @@ func writeErr(w http.ResponseWriter, err error) {
 		{auth.ErrNameTaken, http.StatusConflict, "name_taken", "That name is taken."},
 		{auth.ErrProxyGroupTaken, http.StatusConflict, "proxy_group_taken", "Another group is linked to that proxy group."},
 		{auth.ErrConfigManaged, http.StatusConflict, "config_managed", "This permission set is managed in the configuration file; change it there."},
+		{auth.ErrProxyRequired, http.StatusForbidden, "proxy_required", "Open this invite link signed in through the auth proxy: it links your account to your proxy identity."},
+		{auth.ErrProxyBuiltin, http.StatusForbidden, "forbidden", "This proxy name belongs to an account that signs in with a password."},
+		{auth.ErrProxyNameTaken, http.StatusConflict, "proxy_name_taken", "The proxy name already signs into a Tidepool account: it is linked to one, a proxy account's, or another account's username."},
+		{auth.ErrAlreadyLinked, http.StatusConflict, "proxy_linked", "The account is already linked to a proxy identity; unlink it first."},
+		{auth.ErrNotLinked, http.StatusConflict, "not_linked", "The account isn't linked to a proxy identity."},
+		{auth.ErrProxyNameMismatch, http.StatusForbidden, "proxy_name_mismatch", "This invite is for another proxy user name than the one you are signed in to the proxy with."},
+		{auth.ErrWrongPassword, http.StatusBadRequest, "wrong_password", "The account's password is not right."},
 	} {
 		if errors.Is(err, e.err) {
 			server.WriteError(w, e.status, e.code, e.message)
@@ -147,6 +156,7 @@ func userJSON(u auth.User) gen.User {
 		DisplayName: optional(u.DisplayName), Email: optional(u.Email), Uid: u.UID, Gid: u.GID,
 		Disabled: u.Disabled(), DisabledAt: optionalTime(u.DisabledAt), VolumesDeleteAfter: optionalTime(u.VolumesDeleteAfter),
 		MustChangePassword: u.MustChangePassword, LastSeenAt: optionalTime(u.LastSeenAt), CreatedAt: u.CreatedAt,
+		ProxyName: optional(u.ProxyName), ProxyLinkedAt: optionalTime(u.ProxyLinkedAt), ProxyLinkedBy: optional(u.ProxyLinkedBy),
 	}
 }
 
@@ -236,10 +246,36 @@ func (a *api) listInvites(w http.ResponseWriter, r *http.Request) {
 	}
 	out := gen.InviteList{Items: make([]gen.Invite, len(invites))}
 	for i, inv := range invites {
-		out.Items[i] = gen.Invite{Id: inv.ID, Role: gen.Role(inv.Role), CreatedBy: inv.CreatedBy, CreatedByName: inv.CreatedByName,
-			CreatedAt: inv.CreatedAt, ExpiresAt: inv.ExpiresAt, Usable: inv.Usable}
+		kind, role, userID, username := inviteKind(inv.Invite)
+		var problem *gen.InviteProblem
+		if inv.Problem != "" {
+			p := gen.InviteProblem(inv.Problem)
+			problem = &p
+		}
+		out.Items[i] = gen.Invite{Id: inv.ID, Kind: kind, Role: role, UserId: userID, Username: username,
+			ProxyName: optional(inv.ProxyName), CreatedBy: inv.CreatedBy, CreatedByName: inv.CreatedByName, CreatedAt: inv.CreatedAt,
+			ExpiresAt: inv.ExpiresAt, Usable: inv.Usable, Problem: problem}
 	}
 	server.WriteJSON(w, http.StatusOK, out)
+}
+
+// inviteKind is an invite's kind and its role, or its account for a
+// link invite, as the API shows them.
+func inviteKind(inv auth.Invite) (gen.InviteKind, *gen.Role, *string, *string) {
+	if inv.Link() {
+		return gen.InviteKindLink, nil, &inv.UserID, &inv.Username
+	}
+	role := gen.Role(inv.Role)
+	return gen.InviteKindRole, &role, nil, nil
+}
+
+func (a *api) unlinkProxy(w http.ResponseWriter, r *http.Request) {
+	u, err := a.svc.UnlinkProxy(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, userJSON(u))
 }
 
 func (a *api) writeKeys(w http.ResponseWriter, r *http.Request, userID string) {
@@ -274,6 +310,14 @@ func (a *api) addKey(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) deleteKey(w http.ResponseWriter, r *http.Request) {
 	if err := a.svc.DeleteKey(r.Context(), auth.FromContext(r.Context()).User.ID, chi.URLParam(r, "id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) deleteUserKey(w http.ResponseWriter, r *http.Request) {
+	if err := a.svc.DeleteKey(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "key_id")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -411,13 +455,36 @@ func (a *api) createInvite(w http.ResponseWriter, r *http.Request) {
 			ttl = -1 // refused as out of range
 		}
 	}
-	token, inv, err := a.svc.CreateInvite(r, string(body.Role), ttl)
+	var (
+		token string
+		inv   auth.Invite
+		err   error
+	)
+	switch {
+	case body.UserId != nil && body.Role != nil:
+		err = &auth.InputError{Field: "role", Msg: "must be left out of a link invite"}
+	case body.ProxyName != nil && body.UserId == nil:
+		err = &auth.InputError{Field: "proxy_name", Msg: "is only for a link invite, with user_id"}
+	case body.UserId != nil:
+		name := ""
+		if body.ProxyName != nil {
+			name = *body.ProxyName
+		}
+		token, inv, err = a.svc.CreateLinkInvite(r, *body.UserId, name, ttl)
+	default:
+		role := ""
+		if body.Role != nil {
+			role = string(*body.Role)
+		}
+		token, inv, err = a.svc.CreateInvite(r, role, ttl)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusCreated, gen.InviteCreated{Id: inv.ID, Role: gen.Role(inv.Role), Token: token,
-		Url: a.inviteURL(r, token), ExpiresAt: inv.ExpiresAt, CreatedAt: inv.CreatedAt})
+	kind, role, userID, username := inviteKind(inv)
+	server.WriteJSON(w, http.StatusCreated, gen.InviteCreated{Id: inv.ID, Kind: kind, Role: role, UserId: userID, Username: username,
+		ProxyName: optional(inv.ProxyName), Token: token, Url: a.inviteURL(r, token), ExpiresAt: inv.ExpiresAt, CreatedAt: inv.CreatedAt})
 }
 
 func (a *api) acceptInvite(w http.ResponseWriter, r *http.Request) {

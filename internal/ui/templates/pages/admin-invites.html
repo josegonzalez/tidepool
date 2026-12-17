@@ -1,5 +1,5 @@
-{{/* Admin: invite someone by link, and the pending invites (PRD
-     §7.26.2). */}}
+{{/* Admin: invite someone by link, link a built-in account to the auth
+     proxy, and the pending invites (PRD §7.26.2). */}}
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">
@@ -11,7 +11,7 @@
     <section class="card token-reveal" aria-labelledby="new-invite-heading" x-data="copyValue">
       <div class="card-head"><h2 id="new-invite-heading">The invite link</h2></div>
       <div class="card-body">
-        <p>Copy it now: it is shown only this once. It works once, until it expires.</p>
+        <p>Copy it now: it is shown only this once. It works once, until it expires.{{if $.Page.NewUsername}} It links {{$.Page.NewUsername}} only when opened through the auth proxy as the proxy name it is for, with the account's password.{{end}}</p>
         <div class="reveal-value">
           <code id="new-invite-link" x-ref="value">{{.}}</code>
           <button class="btn" type="button" @click="copy" x-text="label">Copy</button>
@@ -41,22 +41,55 @@
         <div class="form-actions"><button class="btn btn-primary" type="submit">Create invite</button></div>
       </form>
     </section>
+    <section class="card" aria-labelledby="link-heading">
+      <div class="card-head"><h2 id="link-heading">Link an account to the proxy</h2></div>
+      {{- if .NoAdmin}}
+      <div class="card-body"><p class="muted">Only an admin by stored role can make link invites, not one through the proxy's admin group.</p></div>
+      {{- else}}
+      <form method="post" action="/admin/invites" hx-post="/admin/invites" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <input type="hidden" name="form_id" value="{{.FormID}}">
+        <input type="hidden" name="kind" value="link">
+        <div class="form-row">
+          <label class="caption" for="link_username">Account</label>
+          <div class="field">
+            <input id="link_username" type="text" name="username" value="{{.LinkUsername}}" maxlength="128" required spellcheck="false" autocapitalize="none" placeholder="username">
+            <span class="muted small">A built-in (password) account without a temporary password. It never creates an account or changes a role.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="link_proxy_name">Proxy user</label>
+          <div class="field">
+            <input id="link_proxy_name" type="text" name="proxy_name" value="{{.LinkProxyName}}" maxlength="128" required spellcheck="false" autocapitalize="none" placeholder="proxy user name">
+            <span class="muted small">The user name the auth proxy sends for the account's owner. They open the link signed in through the proxy as this name, enter the account's password, and from then on the proxy signs them into the account.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="link_days">Valid for</label>
+          <div class="field">
+            <span class="inline-field"><input id="link_days" type="number" name="expires_in_days" value="{{.LinkDays}}" min="1" max="30" step="1" inputmode="numeric" required> days</span>
+            <span class="muted small">From 1 to 30 days.</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Create link invite</button></div>
+      </form>
+      {{- end}}
+    </section>
     <section class="card" aria-labelledby="invites-heading">
       <div class="card-head"><h2 id="invites-heading">Pending invites</h2><span class="grow"></span><span class="muted small">Used and revoked invites are in the audit log</span></div>
       {{- if .Invites}}
       <table class="rows-table" role="table">
-        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Role</th><th scope="col" role="columnheader">Invited by</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Expires</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Invite</th><th scope="col" role="columnheader">Invited by</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Expires</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
         <tbody role="rowgroup">
           {{- range .Invites}}
           <tr role="row">
-            <td role="cell" data-label="Role">{{if eq .Role "admin"}}Admin{{else}}Developer{{end}}{{if not .Usable}} <span class="chip chip-warn" title="The inviter is disabled or no longer an admin">not usable</span>{{end}}</td>
+            <td role="cell" data-label="Invite">{{if .UserID}}Link <a href="/admin/users/{{.UserID}}">{{.Username}}</a> to <span class="mono">{{.ProxyName}}</span>{{else if eq .Role "admin"}}Admin{{else}}Developer{{end}}{{if not .Usable}} <span class="chip chip-warn">not usable</span><br><span class="muted small" data-invite-problem>{{.Problem}}</span>{{end}}</td>
             <td role="cell" data-label="Invited by">{{.By}}</td>
             <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
             <td role="cell" data-label="Expires"><time datetime="{{.Expires.ISO}}">{{.Expires.Text}}</time></td>
             <td role="cell" class="row-actions">
               <form method="post" action="/admin/invites/{{.ID}}/revoke" hx-post="/admin/invites/{{.ID}}/revoke" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
                     hx-confirm="Revoke this invite? Its link stops working.">
-                <button class="btn btn-danger" type="submit" aria-label="Revoke the {{.Role}} invite made {{.Created.Text}} by {{.By}}">Revoke</button>
+                <button class="btn btn-danger" type="submit" aria-label="Revoke the {{if .UserID}}link invite for {{.Username}}{{else}}{{.Role}} invite{{end}} made {{.Created.Text}} by {{.By}}">Revoke</button>
               </form>
             </td>
           </tr>

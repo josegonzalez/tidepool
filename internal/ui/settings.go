@@ -43,6 +43,11 @@ type accountView struct {
 	// one the proxy's admin group makes an admin.
 	Proxy      bool
 	GroupAdmin bool
+	// LinkedProxyName is the proxy identity the built-in account is
+	// linked to, since LinkedAt, by an invite from LinkedBy.
+	LinkedProxyName string
+	LinkedAt        dateText
+	LinkedBy        string
 
 	// SSH keys, and the add form's values after an error.
 	Keys    []keyRow
@@ -71,6 +76,9 @@ type accountView struct {
 type keyRow struct {
 	ID, Name, Type, Fingerprint string
 	Added                       dateText
+	// SinceLink is a key added since the account's last removed link
+	// to a proxy identity was made (admin user page).
+	SinceLink bool
 }
 
 // tokenRow is one API token in the list.
@@ -196,10 +204,17 @@ func principal(r *http.Request) *auth.Principal { return auth.FromContext(r.Cont
 
 func (u *UI) profileView(r *http.Request) *accountView {
 	p := principal(r)
-	return &accountView{
+	v := &accountView{
 		Tabs: accountTabs(p, accountPage), Username: p.User.Username, DisplayName: p.User.DisplayName,
 		Email: p.User.Email, Role: p.Role, Proxy: p.Method == auth.MethodProxy, GroupAdmin: p.GroupAdmin,
 	}
+	if p.User.Linked() {
+		v.LinkedProxyName, v.LinkedAt = p.User.ProxyName, dateOf(p.User.ProxyLinkedAt)
+		if by, err := u.auth.GetUser(r.Context(), p.User.ProxyLinkedBy); err == nil {
+			v.LinkedBy = by.Username
+		}
+	}
+	return v
 }
 
 func (u *UI) profilePage(w http.ResponseWriter, r *http.Request) {

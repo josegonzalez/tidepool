@@ -114,6 +114,42 @@ func FromContext(ctx context.Context) *Principal {
 	return p
 }
 
+type proxyIdentityKey struct{}
+
+// pendingProxy is a trusted proxy user name that signs into no account:
+// no account has it, or (builtin) it is an unlinked built-in account's
+// username.
+type pendingProxy struct {
+	name    string
+	builtin bool
+}
+
+// withProxyIdentity returns ctx carrying a pending proxy name, on a
+// route whose Rule has ProxyLink.
+func withProxyIdentity(ctx context.Context, pp pendingProxy) context.Context {
+	return context.WithValue(ctx, proxyIdentityKey{}, pp)
+}
+
+// ProxyIdentity returns the trusted auth proxy's user name when the
+// request came through the proxy to a ProxyLink route (the invite pages)
+// and the name signs into no account: it is unknown, or a built-in
+// account's username (ProxyIdentityBuiltin). It is "" otherwise,
+// including when the name signs in (FromContext then has the
+// principal).
+func ProxyIdentity(ctx context.Context) string {
+	pp, _ := ctx.Value(proxyIdentityKey{}).(pendingProxy)
+	return pp.name
+}
+
+// ProxyIdentityBuiltin reports whether ProxyIdentity is an unlinked
+// built-in account's username, which the proxy never signs into: a role
+// invite can't create an account for it, though a link invite can link
+// it to another account.
+func ProxyIdentityBuiltin(ctx context.Context) bool {
+	pp, _ := ctx.Value(proxyIdentityKey{}).(pendingProxy)
+	return pp.builtin
+}
+
 // Denial is an Authenticator's refusal: the response's status, code and
 // message, and the audit entry's action, reason and target name.
 type Denial struct {

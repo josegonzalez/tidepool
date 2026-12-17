@@ -80,6 +80,20 @@ func formError(err error) (int, string) {
 		return http.StatusNotFound, "This invite link is not valid: it was used, revoked or has expired. Ask an admin for a new one."
 	case errors.Is(err, auth.ErrNoPassword):
 		return http.StatusForbidden, "You sign in through your organization's proxy, so there is no Tidepool password to change."
+	case errors.Is(err, auth.ErrProxyRequired):
+		return http.StatusForbidden, "Open this link signed in through your organization's auth proxy: it links the account to your proxy identity."
+	case errors.Is(err, auth.ErrProxyNameTaken):
+		return http.StatusConflict, "Your proxy name already signs into a Tidepool account, so it can't be linked to another. Ask an admin."
+	case errors.Is(err, auth.ErrAlreadyLinked):
+		return http.StatusConflict, "This account is already linked to a proxy identity. Ask an admin."
+	case errors.Is(err, auth.ErrProxyNameMismatch):
+		return http.StatusForbidden, "This invite is for another proxy name than the one you are signed in to the proxy with. Ask an admin."
+	case errors.Is(err, auth.ErrWrongPassword):
+		return http.StatusBadRequest, "That password is not the account's password."
+	case errors.Is(err, auth.ErrMustChangePassword):
+		return http.StatusConflict, "The account has a temporary password. Sign in with it and change it, then open this link again."
+	case errors.Is(err, auth.ErrProxyBuiltin):
+		return http.StatusForbidden, "Your proxy name belongs to an account that signs in with a password. Ask an admin for a link invite."
 	}
 	return 0, ""
 }
@@ -204,13 +218,28 @@ func (u *UI) changePassword(w http.ResponseWriter, r *http.Request) {
 	u.renderPassword(w, r, http.StatusOK, form, "Your password is changed. Your other sessions have ended.")
 }
 
-func inviteForm(r *http.Request, token string) formData {
-	p := auth.FromContext(r.Context())
-	return formData{Token: token, Proxy: p != nil && p.Method == auth.MethodProxy}
+// inviteForm is the invite page's form for token: through the auth
+// proxy, the account or proxy name it applies to; for a link invite, the
+// account it links and the proxy name it is for; and why the visitor
+// can't accept it, when they can't. An invalid token shows the plain
+// form, and accepting it says why.
+func (u *UI) inviteForm(r *http.Request, token string) formData {
+	ctx := r.Context()
+	p := auth.FromContext(ctx)
+	form := formData{Token: token, Proxy: p != nil && p.Method == auth.MethodProxy, ProxyName: auth.ProxyIdentity(ctx)}
+	if token != "" {
+		if inv, err := u.auth.InviteInfo(ctx, token); err == nil {
+			form.Problem = auth.InviteProblemText(inv.Problem)
+			if inv.Link() {
+				form.LinkUser = inv.Username
+			}
+		}
+	}
+	return form
 }
 
 func (u *UI) invitePage(w http.ResponseWriter, r *http.Request) {
-	form := inviteForm(r, r.URL.Query().Get("token"))
+	form := u.inviteForm(r, r.URL.Query().Get("token"))
 	status := http.StatusOK
 	if form.Token == "" {
 		status, form.Error = http.StatusNotFound, "This invite link is incomplete. Open the whole link an admin sent you."
@@ -222,10 +251,10 @@ func (u *UI) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	if !readForm(w, r) {
 		return
 	}
-	form := inviteForm(r, r.PostForm.Get("token"))
+	form := u.inviteForm(r, r.PostForm.Get("token"))
 	form.Username = r.PostForm.Get("username")
 	password := r.PostForm.Get("password")
-	if !form.Proxy && password != r.PostForm.Get("confirm_password") {
+	if !form.Proxy && form.ProxyName == "" && form.LinkUser == "" && password != r.PostForm.Get("confirm_password") {
 		form.Error = "The two passwords don't match."
 		u.renderStatus(w, r, http.StatusBadRequest, "invite", pageData{Title: "Join", Bare: true, Form: form})
 		return
