@@ -207,13 +207,22 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Providers (§7.3) run their calls in working directories under
 	// <data_dir>/providers/runs, which a crash can leave behind; they are
 	// cleared at startup. A declared template naming a provider that
-	// isn't declared is logged, and can't be used until it is.
+	// doesn't exist is logged, and can't be used until it does; a
+	// provider templates name can't be deleted. A change of a provider's
+	// health is an entry in the activity feed, which admins see.
 	runDir := filepath.Join(dataDir, config.ProvidersDir, "runs")
 	if err := os.RemoveAll(runDir); err != nil {
 		return fmt.Errorf("clearing the provider run directory: %w", err)
 	}
-	provSvc := providers.New(providers.Options{Store: st, Config: mgr.Current, Clock: c.clock, Logger: logger,
-		New: script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock})})
+	var feed *activity.Feed
+	provSvc := providers.New(providers.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
+		New:   script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock}),
+		InUse: tplSvc.UsingProvider,
+		HealthChanged: func(name string, h providers.Health, err error) {
+			if _, ferr := feed.Record(context.WithoutCancel(ctx), providerHealthEntry(name, h, err)); ferr != nil {
+				logger.Error("activity: recording a provider's health", slog.String("provider", name), slog.String("error", ferr.Error()))
+			}
+		}})
 	for _, w := range declaredTemplateWarnings(ctx, tplSvc) {
 		logger.Warn("templates: " + w)
 	}
@@ -224,7 +233,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// The events hub carries the activity feed to the event streams
 	// (§13.11); closing it at shutdown ends every stream.
 	hub := events.New(events.Options{Clock: c.clock})
-	feed := activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
+	feed = activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
 		Retention: func() time.Duration { return mgr.Current().Retention.Activity.Std() }})
 
 	// The web UI's templates and static files are embedded; they are
@@ -236,7 +245,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
-		Templates: tplSvc, Audit: rec, Config: mgr.Current})
+		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current})
 	if err != nil {
 		return err
 	}
@@ -423,4 +432,19 @@ func templateRefs(tpl *templates.Service) func(ctx context.Context) ([]auth.Temp
 		}
 		return out, err
 	}
+}
+
+// providerHealthEntry is the activity feed's entry for a change of a
+// provider's health (§7.3.4): the system's, on no one's server, so
+// admins see it.
+func providerHealthEntry(name string, h providers.Health, err error) activity.Entry {
+	e := activity.Entry{Kind: activity.KindLifecycle, Action: "provider.healthy", TargetType: "provider",
+		TargetID: name, TargetName: name, Summary: "healthy again"}
+	if h == providers.HealthDegraded {
+		e.Action, e.Summary = "provider.degraded", "degraded"
+		if err != nil {
+			e.Summary += ": " + err.Error()
+		}
+	}
+	return e
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -50,6 +51,8 @@ const StateKindScript = "script"
 // Options configures a Service.
 type Options struct {
 	Store *store.Store
+	// Recorder records the writes in the audit log. Required for them.
+	Recorder *audit.Recorder
 	// Config returns the configuration in effect. Required.
 	Config func() *config.Config
 	// New makes a Provider for a declaration. Required.
@@ -59,15 +62,20 @@ type Options struct {
 	// HealthChanged, when set, is called after a provider's health
 	// changes, outside the Service's lock.
 	HealthChanged func(name string, h Health, err error)
-	Clock         clock.Clock
-	Logger        *slog.Logger
+	// InUse, when set, returns the names of the templates that name a
+	// provider, which then can't be deleted.
+	InUse  func(ctx context.Context, provider string) ([]string, error)
+	Clock  clock.Clock
+	Logger *slog.Logger
 }
 
 // Service calls providers by name, keeping their state blobs and their
 // health.
 type Service struct {
 	st           *store.Store
+	rec          *audit.Recorder
 	cfg          func() *config.Config
+	inUseFn      func(ctx context.Context, provider string) ([]string, error)
 	newProvider  Factory
 	degradeAfter int
 	changed      func(name string, h Health, err error)
@@ -88,8 +96,9 @@ type healthEntry struct {
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, cfg: o.Config, newProvider: o.New, degradeAfter: o.DegradeAfter,
-		changed: o.HealthChanged, clock: o.Clock, logger: o.Logger, health: map[string]*healthEntry{}}
+	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, inUseFn: o.InUse, newProvider: o.New,
+		degradeAfter: o.DegradeAfter, changed: o.HealthChanged, clock: o.Clock, logger: o.Logger,
+		health: map[string]*healthEntry{}}
 	if s.degradeAfter <= 0 {
 		s.degradeAfter = DefaultDegradeAfter
 	}
@@ -105,15 +114,29 @@ func New(o Options) *Service {
 	return s
 }
 
-// Info is what is known about a provider.
+// Info is a provider and what is known about its health.
 type Info struct {
+	// ID is ConfigID(Name) for a provider the configuration file
+	// declares.
+	ID   string
 	Name string
 	Type string
-	// Script is the script and its timeout.
+	// Script is the script and its timeout: for a database provider, its
+	// file name in the scripts folder.
 	Script config.ProviderScript
-	// Source is where the provider is declared; "config" for now.
+	// Env are the variables the provider sets, by name: their values are
+	// never shown.
+	Env     []EnvInfo
+	PassEnv []string
+	// Source is SourceConfig or SourceDatabase.
 	Source string
-	Health Health
+	// HiddenByConfig marks a database provider whose name the
+	// configuration file declares: the declared one is used, and this
+	// one can only be deleted.
+	HiddenByConfig bool
+	// CreatedAt and UpdatedAt are a database provider's.
+	CreatedAt, UpdatedAt time.Time
+	Health               Health
 	// HealthSince is when the health last changed; zero before then.
 	HealthSince time.Time
 	// LastError is the last failure that counted against the provider's
@@ -124,44 +147,109 @@ type Info struct {
 	Unsupported []Mode
 }
 
-// SourceConfig is the source of a provider declared in the configuration
-// file.
-const SourceConfig = "config"
-
-// Exists reports whether a provider has the name, without regard to
-// case.
-func (s *Service) Exists(name string) bool {
-	_, ok := s.cfg().Providers.Find(name)
-	return ok
+// EnvInfo is a variable a provider sets: its name, and whether its value
+// isn't empty.
+type EnvInfo struct {
+	Name string
+	Set  bool
 }
 
-// List returns every provider, ordered by name.
-func (s *Service) List() []Info {
-	decl := slices.Clone(s.cfg().Providers)
-	sort.Slice(decl, func(i, j int) bool { return strings.ToLower(decl[i].Name) < strings.ToLower(decl[j].Name) })
-	out := make([]Info, len(decl))
-	for i, d := range decl {
-		out[i] = s.info(d)
+// ReadOnly reports whether the API may not change the provider.
+func (in Info) ReadOnly() bool { return in.Source == SourceConfig || in.HiddenByConfig }
+
+func envInfo(e config.EnvVars) []EnvInfo {
+	out := make([]EnvInfo, len(e))
+	for i, v := range e {
+		out[i] = EnvInfo{Name: v.Name, Set: v.Value != ""}
 	}
 	return out
 }
 
-// Get returns the provider with the name.
-func (s *Service) Get(name string) (Info, error) {
-	d, ok := s.cfg().Providers.Find(name)
-	if !ok {
-		return Info{}, ErrUnknownProvider
+// ScriptDir returns the scripts folder of the data directory in effect.
+func (s *Service) ScriptDir() string { return ScriptDir(s.cfg().Storage.DataDir) }
+
+func (s *Service) scriptDir() string { return s.ScriptDir() }
+
+// Scripts returns the names of the scripts in the scripts folder that a
+// database provider can use.
+func (s *Service) Scripts() ([]string, error) { return ListScripts(s.scriptDir()) }
+
+// Exists reports whether a provider has the name, without regard to
+// case, in the configuration file or the database.
+func (s *Service) Exists(ctx context.Context, name string) (bool, error) {
+	if _, ok := s.cfg().Providers.Find(name); ok {
+		return true, nil
 	}
-	return s.info(d), nil
+	_, err := findRecord(ctx, s.st.ReadDB(), name)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
-func (s *Service) info(d config.Provider) Info {
+// List returns the providers the configuration file declares and then
+// the database's, each ordered by name.
+func (s *Service) List(ctx context.Context) ([]Info, error) {
+	decl := slices.Clone(s.cfg().Providers)
+	sort.Slice(decl, func(i, j int) bool { return strings.ToLower(decl[i].Name) < strings.ToLower(decl[j].Name) })
+	out := make([]Info, 0, len(decl))
+	for _, d := range decl {
+		out = append(out, s.configInfo(d))
+	}
+	recs, err := listRecords(ctx, s.st.ReadDB())
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range recs {
+		out = append(out, s.dbInfo(r))
+	}
+	return out, nil
+}
+
+// Get returns the provider with the id.
+func (s *Service) Get(ctx context.Context, id string) (Info, error) {
+	if name, ok := strings.CutPrefix(id, ConfigIDPrefix); ok {
+		d, found := s.cfg().Providers.Find(name)
+		if !found || ConfigID(d.Name) != id {
+			return Info{}, ErrNotFound
+		}
+		return s.configInfo(d), nil
+	}
+	r, err := getRecord(ctx, s.st.ReadDB(), id)
+	if err != nil {
+		return Info{}, err
+	}
+	return s.dbInfo(r), nil
+}
+
+func (s *Service) configInfo(d config.Provider) Info {
+	in := Info{ID: ConfigID(d.Name), Name: d.Name, Type: d.Type, Source: SourceConfig, Script: d.Script,
+		Env: envInfo(d.Env), PassEnv: slices.Clone(d.PassEnv)}
+	s.withHealth(&in)
+	return in
+}
+
+func (s *Service) dbInfo(r record) Info {
+	d := r.decl()
+	in := Info{ID: r.ID, Name: r.Name, Type: r.Type, Source: SourceDatabase, Script: d.Script,
+		Env: envInfo(d.Env), PassEnv: d.PassEnv, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	if _, hidden := s.cfg().Providers.Find(r.Name); hidden {
+		// Its name's health is the declared provider's.
+		in.HiddenByConfig, in.Health = true, HealthHealthy
+		return in
+	}
+	s.withHealth(&in)
+	return in
+}
+
+// withHealth fills in the health of the provider called in.Name.
+func (s *Service) withHealth(in *Info) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	in := Info{Name: d.Name, Type: d.Type, Source: SourceConfig, Health: HealthHealthy, Script: d.Script}
-	e := s.health[strings.ToLower(d.Name)]
+	in.Health = HealthHealthy
+	e := s.health[strings.ToLower(in.Name)]
 	if e == nil {
-		return in
+		return
 	}
 	if e.degraded {
 		in.Health = HealthDegraded
@@ -172,7 +260,46 @@ func (s *Service) info(d config.Provider) Info {
 			in.Unsupported = append(in.Unsupported, m)
 		}
 	}
-	return in
+}
+
+// forget drops what is known about the named provider's health.
+func (s *Service) forget(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.health, strings.ToLower(name))
+}
+
+// inUse returns the templates that name the provider.
+func (s *Service) inUse(ctx context.Context, name string) ([]string, error) {
+	if s.inUseFn == nil {
+		return nil, nil
+	}
+	return s.inUseFn(ctx, name)
+}
+
+// effective returns the declaration a call to the named provider runs
+// with: the configuration file's, or else the database's, with its
+// script checked again and resolved in the scripts folder. A script that
+// can't be used is an *Error of KindStart.
+func (s *Service) effective(ctx context.Context, name string) (config.Provider, error) {
+	c := s.cfg()
+	if d, ok := c.Providers.Find(name); ok {
+		return d, nil
+	}
+	r, err := findRecord(ctx, s.st.ReadDB(), name)
+	if errors.Is(err, ErrNotFound) {
+		return config.Provider{}, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+	}
+	if err != nil {
+		return config.Provider{}, fmt.Errorf("providers: reading %s: %w", name, err)
+	}
+	d := r.decl()
+	path, err := ResolveScript(ScriptDir(c.Storage.DataDir), r.Script)
+	if err != nil {
+		return d, &Error{Provider: r.Name, Kind: KindStart, Err: err}
+	}
+	d.Script.Path = path
+	return d, nil
 }
 
 // Health returns the named provider's health; an unknown provider is
@@ -194,12 +321,18 @@ func (s *Service) Health(name string) Health {
 // KindResponse. Every outcome but a cancelled call updates the
 // provider's health.
 func (s *Service) Call(ctx context.Context, name, resource string, req Request) (Response, error) {
-	d, ok := s.cfg().Providers.Find(name)
-	if !ok {
-		return Response{}, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
-	}
 	if !req.Mode.Valid() {
 		return Response{}, fmt.Errorf("%w: %q", ErrInvalidMode, req.Mode)
+	}
+	d, err := s.effective(ctx, name)
+	if perr, ok := errors.AsType[*Error](err); ok {
+		// A script that can't be run counts against the provider.
+		perr.Mode = req.Mode
+		s.record(d.Name, req.Mode, perr)
+		return Response{}, perr
+	}
+	if err != nil {
+		return Response{}, err
 	}
 	req.Version, req.Provider, req.State = ContractVersion, d.Name, nil
 	key := stateKey(d.Name, resource)

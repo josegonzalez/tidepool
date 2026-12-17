@@ -1,0 +1,74 @@
+{{/* Admin: the providers (PRD §7.3), the configuration file's first and
+     read only, with their health, and making one from a script in the
+     scripts folder. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="providers-heading">
+      <div class="card-head"><h2 id="providers-heading">Providers</h2><span class="grow"></span><span class="muted small">What templates make servers with</span></div>
+      {{- if .Providers}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Script</th><th scope="col" role="columnheader">Health</th><th scope="col" role="columnheader">Source</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Providers}}
+          <tr role="row">
+            <td role="cell" data-label="Name"><a href="/admin/providers/{{.ID}}">{{.Name}}</a></td>
+            <td role="cell" data-label="Script"><code>{{.Script}}</code></td>
+            <td role="cell" data-label="Health">{{if .Hidden}}<span class="muted">-</span>{{else if .Degraded}}<span class="chip chip-danger" title="{{.LastError}}">degraded</span>{{else}}<span class="muted">healthy</span>{{end}}</td>
+            <td role="cell" data-label="Source">{{if .Config}}<span class="chip">config</span>{{else if .Hidden}}<span class="chip chip-warn" title="A provider of the same name in the configuration file is used instead">hidden by config</span>{{else}}<span class="muted">database</span>{{end}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="providers">
+        <p class="empty-title">No providers</p>
+        <p class="muted">Without one, no template can be used.</p>
+      </div>
+      {{- end}}
+    </section>
+    <section class="card" aria-labelledby="new-provider-heading">
+      <div class="card-head"><h2 id="new-provider-heading">Add a provider</h2></div>
+      {{- if .Scripts}}
+      <form method="post" action="/admin/providers">
+        <div class="form-row">
+          <label class="caption" for="provider_name">Name</label>
+          <div class="field">
+            <input id="provider_name" type="text" name="name" value="{{.Name}}" maxlength="64" required spellcheck="false" placeholder="docker">
+            <span class="muted small">Letters, digits and . _ -, up to 64 characters. Templates name it as their provider. It can't change later.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="provider_script">Script</label>
+          <div class="field">
+            <select id="provider_script" name="script" required>
+              <option value="">Choose a script</option>
+              {{- range .Scripts}}<option value="{{.}}"{{if eq . $.Page.Script}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+            <span class="muted small">The executable files in <code>{{.Folder}}</code>, which whoever runs the server puts there.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="provider_timeout">Timeout</label>
+          <div class="field">
+            <input id="provider_timeout" type="text" name="timeout" value="{{.Timeout}}" spellcheck="false" placeholder="10m">
+            <span class="muted small">How long one call may run before it is stopped; 10 minutes when empty.</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Add provider</button></div>
+      </form>
+      {{- else}}
+      <div class="empty-state" data-empty="scripts">
+        <p class="empty-title">No scripts to choose from</p>
+        <p class="muted">A provider runs an executable file from <code>{{.Folder}}</code>. Ask whoever runs the server to put one there, then reload this page.</p>
+      </div>
+      {{- end}}
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

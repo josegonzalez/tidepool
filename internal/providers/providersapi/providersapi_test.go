@@ -3,9 +3,12 @@ package providersapi
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,31 +18,47 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
 
 var start = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
-func TestProviders(t *testing.T) {
-	t.Parallel()
-	cfg := config.Default()
-	cfg.Providers = config.Providers{
+type harness struct {
+	t     *testing.T
+	cfg   *config.Config
+	svc   *providers.Service
+	fake  *providertest.Fake
+	st    *store.Store
+	rec   *audit.Recorder
+	h     http.Handler
+	v     *apitest.Validator
+	inUse []string
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	h := &harness{t: t, cfg: config.Default(), fake: &providertest.Fake{Name: "docker"}, st: storetest.New(t), v: apitest.New(t)}
+	h.cfg.Storage.DataDir = t.TempDir()
+	h.cfg.Providers = config.Providers{
 		{Name: "docker", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/data/providers/docker.sh", Timeout: config.DefaultProviderTimeout},
 			Env: config.EnvVars{{Name: "TOKEN", Value: "very-secret"}}},
 		{Name: "aws", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/aws.sh", Timeout: config.Duration(time.Hour)}},
 	}
-	cfgFn := func() *config.Config { return cfg }
-	fake := &providertest.Fake{Name: "docker"}
+	cfgFn := func() *config.Config { return h.cfg }
 	clk := clock.NewFake(start)
-	svc := providers.New(providers.Options{Store: storetest.New(t), Config: cfgFn, Clock: clk, DegradeAfter: 1,
+	h.rec = audit.New(audit.Options{Store: h.st, Clock: clk, Logger: slog.New(slog.DiscardHandler)})
+	h.svc = providers.New(providers.Options{Store: h.st, Recorder: h.rec, Config: cfgFn, Clock: clk, DegradeAfter: 1,
 		Logger: slog.New(slog.DiscardHandler),
-		New:    func(config.Provider) (providers.Provider, error) { return fake, nil }})
+		New:    func(config.Provider) (providers.Provider, error) { return h.fake, nil },
+		InUse:  func(context.Context, string) ([]string, error) { return h.inUse, nil }})
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := &auth.Principal{User: auth.User{ID: "U2", Username: "dev"}, Role: auth.RoleDeveloper}
@@ -50,45 +69,187 @@ func TestProviders(t *testing.T) {
 		})
 	}
 	srv := server.New(server.Options{Config: cfgFn, Logger: slog.New(slog.DiscardHandler), Clock: clk, Registry: prometheus.NewRegistry(),
-		Middleware: []func(http.Handler) http.Handler{signIn}, Mount: Mount(Options{Service: svc})})
-	v := apitest.New(t)
-	get := func(user, target string, status int) apitest.Response {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, target, http.NoBody)
-		req.Header.Set("X-Test-User", user)
-		resp := v.Serve(t, srv.Handler(), req)
-		if resp.StatusCode != status {
-			t.Fatalf("GET %s = %d, want %d: %s", target, resp.StatusCode, status, resp.Body)
-		}
-		return resp
-	}
+		Middleware: []func(http.Handler) http.Handler{signIn}, Mount: Mount(Options{Service: h.svc})})
+	h.h = srv.Handler()
+	return h
+}
 
+// send sends a request as user and checks its status.
+func (h *harness) send(user, method, target, body string, status int) apitest.Response {
+	h.t.Helper()
+	var r io.Reader = http.NoBody
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, r)
+	req.Header.Set("X-Test-User", user)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp := h.v.Serve(h.t, h.h, req)
+	if resp.StatusCode != status {
+		h.t.Fatalf("%s %s = %d, want %d: %s", method, target, resp.StatusCode, status, resp.Body)
+	}
+	return resp
+}
+
+func (h *harness) script(name string) {
+	h.t.Helper()
+	dir := providers.ScriptDir(h.cfg.Storage.DataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestProviders(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
 	// The docker provider fails once (degraded at one failure here) and
 	// answers a volume mode unsupported.
 	ctx := context.Background()
-	fake.FailNext(providers.ModeRegions, errors.New("boom"))
-	_, _ = svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeRegions})
-	_, _ = svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeVolumeCreate})
+	h.fake.FailNext(providers.ModeRegions, errors.New("boom"))
+	_, _ = h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeRegions})
+	_, _ = h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeVolumeCreate})
 
 	var list gen.ProviderList
-	get("ada", "/api/admin/providers", http.StatusOK).JSON(t, &list)
+	h.send("ada", http.MethodGet, "/api/admin/providers", "", http.StatusOK).JSON(t, &list)
 	if len(list.Items) != 2 || list.Items[0].Name != "aws" || list.Items[0].Health != gen.Healthy || list.Items[0].HealthSince != nil ||
-		list.Items[0].Script.Timeout != "1h" || len(list.Items[0].UnsupportedModes) != 0 {
+		list.Items[0].Script.Timeout != "1h" || len(list.Items[0].UnsupportedModes) != 0 || list.Items[0].Id != "config:aws" {
 		t.Errorf("list = %+v", list)
 	}
 	var docker gen.Provider
-	resp := get("ada", "/api/admin/providers/DOCKER", http.StatusOK)
+	resp := h.send("ada", http.MethodGet, "/api/admin/providers/config:docker", "", http.StatusOK)
 	resp.JSON(t, &docker)
 	if docker.Name != "docker" || docker.Health != gen.Degraded || docker.HealthSince == nil || !docker.HealthSince.Equal(start) ||
 		docker.LastError == nil || !strings.HasPrefix(*docker.LastError, "provider docker: regions: ") || docker.Script.Path != "/data/providers/docker.sh" ||
-		docker.Script.Timeout != "10m" || docker.Source != gen.Config || docker.Type != gen.Script ||
-		!slices.Equal(docker.UnsupportedModes, []string{"volume-create"}) {
+		docker.Script.Timeout != "10m" || docker.Source != gen.Config || docker.Type != gen.ProviderTypeScript ||
+		!slices.Equal(docker.UnsupportedModes, []string{"volume-create"}) || len(docker.Env) != 1 || docker.Env[0] != (gen.ProviderEnvVar{Name: "TOKEN", Set: true}) {
 		t.Errorf("docker = %+v", docker)
 	}
-	if strings.Contains(string(resp.Body), "very-secret") || strings.Contains(string(resp.Body), "TOKEN") {
-		t.Errorf("the environment shows: %s", resp.Body)
+	if strings.Contains(string(resp.Body), "very-secret") {
+		t.Errorf("an environment value shows: %s", resp.Body)
 	}
-	get("ada", "/api/admin/providers/gcp", http.StatusNotFound)
-	get("dev", "/api/admin/providers", http.StatusForbidden)
-	get("dev", "/api/admin/providers/docker", http.StatusForbidden)
+	h.send("ada", http.MethodGet, "/api/admin/providers/gcp", "", http.StatusNotFound)
+	h.send("dev", http.MethodGet, "/api/admin/providers", "", http.StatusForbidden)
+	h.send("dev", http.MethodGet, "/api/admin/providers/config:docker", "", http.StatusForbidden)
+	h.send("dev", http.MethodPost, "/api/admin/providers", `{}`, http.StatusForbidden)
+}
+
+func TestScripts(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var out gen.ProviderScriptList
+	h.send("ada", http.MethodGet, "/api/admin/providers/scripts", "", http.StatusOK).JSON(t, &out)
+	if out.Folder != providers.ScriptDir(h.cfg.Storage.DataDir) || len(out.Items) != 0 {
+		t.Errorf("scripts = %+v", out)
+	}
+	h.script("b.sh")
+	h.script("a.sh")
+	h.send("ada", http.MethodGet, "/api/admin/providers/scripts", "", http.StatusOK).JSON(t, &out)
+	if !slices.Equal(out.Items, []string{"a.sh", "b.sh"}) {
+		t.Errorf("scripts = %v", out.Items)
+	}
+	// A folder that can't be read fails.
+	if err := os.RemoveAll(providers.ScriptDir(h.cfg.Storage.DataDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(providers.ScriptDir(h.cfg.Storage.DataDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.send("ada", http.MethodGet, "/api/admin/providers/scripts", "", http.StatusInternalServerError)
+}
+
+func TestWrites(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.script("gcp.sh")
+	h.script("gcp2.sh")
+
+	// Making one.
+	var p gen.Provider
+	h.send("ada", http.MethodPost, "/api/admin/providers",
+		`{"name":"gcp","type":"script","script":{"path":"gcp.sh","timeout":"20m"},"env":{"KEY":"s3cret","EMPTY":""},"pass_env":["HTTPS_PROXY"]}`,
+		http.StatusCreated).JSON(t, &p)
+	if p.Name != "gcp" || p.Source != gen.Database || p.Script.Path != "gcp.sh" || p.Script.Timeout != "20m" || p.HiddenByConfig ||
+		len(p.Env) != 2 || p.Env[0] != (gen.ProviderEnvVar{Name: "EMPTY"}) || p.Env[1] != (gen.ProviderEnvVar{Name: "KEY", Set: true}) ||
+		!slices.Equal(p.PassEnv, []string{"HTTPS_PROXY"}) || p.CreatedAt == nil || p.UpdatedAt == nil {
+		t.Errorf("created %+v", p)
+	}
+	target := "/api/admin/providers/" + p.Id
+	for _, c := range []struct {
+		body, code string
+		status     int
+	}{
+		{`{"name":"Docker","script":{"path":"gcp.sh"}}`, "name_taken", http.StatusConflict},
+		{`{"name":"GCP","script":{"path":"gcp.sh"}}`, "name_taken", http.StatusConflict},
+		{`{"name":"x","script":{"path":"../gcp.sh"}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"none.sh"}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh","timeout":"soon"}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh"},"env":{"TIDEPOOL_X":"1"}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh"},"pass_env":["HOME"]}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh"},"extra":1}`, "bad_request", http.StatusBadRequest},
+	} {
+		resp := h.send("ada", http.MethodPost, "/api/admin/providers", c.body, c.status)
+		if !strings.Contains(string(resp.Body), `"code":"`+c.code+`"`) {
+			t.Errorf("%s: %s", c.body, resp.Body)
+		}
+	}
+
+	// Changing one: replace a value, remove one, keep the rest.
+	h.send("ada", http.MethodPatch, target, `{"script":{"path":"gcp2.sh","timeout":"off"},"env":{"KEY":"n3w","EMPTY":null,"ADDED":"a"}}`,
+		http.StatusOK).JSON(t, &p)
+	if p.Script.Path != "gcp2.sh" || p.Script.Timeout != "10m" || len(p.Env) != 2 || p.Env[0].Name != "ADDED" || p.Env[1].Name != "KEY" ||
+		!slices.Equal(p.PassEnv, []string{"HTTPS_PROXY"}) {
+		t.Errorf("updated %+v", p)
+	}
+	h.send("ada", http.MethodPatch, target, `{"pass_env":["B","A","B"]}`, http.StatusOK).JSON(t, &p)
+	if !slices.Equal(p.PassEnv, []string{"A", "B"}) {
+		t.Errorf("pass_env %v", p.PassEnv)
+	}
+	h.send("ada", http.MethodPatch, target, `{"script":{"timeout":"x"}}`, http.StatusBadRequest)
+	h.send("ada", http.MethodPatch, target, `{"script":{"path":"a/b"}}`, http.StatusBadRequest)
+	h.send("ada", http.MethodPatch, "/api/admin/providers/config:docker", `{}`, http.StatusConflict)
+	h.send("ada", http.MethodPatch, "/api/admin/providers/nope", `{}`, http.StatusNotFound)
+
+	// The audit log has every write, without a value.
+	ctx := context.Background()
+	h.rec.Flush()
+	res, err := h.rec.Search(ctx, audit.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	for _, e := range res.Events {
+		if e.Target.Type != "provider" {
+			continue
+		}
+		actions = append(actions, e.Action)
+		if strings.Contains(e.Details, "s3cret") || strings.Contains(e.Details, "n3w") {
+			t.Errorf("an audit entry has a value: %s", e.Details)
+		}
+	}
+	if !slices.Equal(actions, []string{"provider.update", "provider.update", "provider.create"}) {
+		t.Errorf("audit actions = %v", actions)
+	}
+
+	// Deleting: refused while templates use it.
+	h.inUse = []string{"go-dev"}
+	resp := h.send("ada", http.MethodDelete, target, "", http.StatusConflict)
+	if !strings.Contains(string(resp.Body), `"provider_in_use"`) || !strings.Contains(string(resp.Body), `"go-dev"`) {
+		t.Errorf("in use: %s", resp.Body)
+	}
+	h.inUse = nil
+	h.send("ada", http.MethodDelete, target, "", http.StatusNoContent)
+	h.send("ada", http.MethodGet, target, "", http.StatusNotFound)
+	h.send("ada", http.MethodDelete, "/api/admin/providers/config:aws", "", http.StatusConflict)
+
+	// A store that fails answers 500.
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.send("ada", http.MethodGet, "/api/admin/providers", "", http.StatusInternalServerError)
 }

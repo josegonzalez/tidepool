@@ -2080,9 +2080,11 @@ paths:
       tags: [Admin]
       summary: List providers
       description: |
-        Every provider (PRD §7.3), ordered by name, with its health
-        (§7.3.4). Providers are declared in the configuration file
-        (`providers`, `source: config`) and read-only. Admins only.
+        Every provider (PRD §7.3) with its health (§7.3.4): those the
+        configuration file declares (`source: config`, read-only) and
+        then the database's, each ordered by name. A database provider
+        whose name the file declares is listed with `hidden_by_config`.
+        Admins only.
       responses:
         "200":
           description: The providers.
@@ -2099,14 +2101,81 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
-  /api/admin/providers/{name}:
+    post:
+      operationId: createProvider
+      tags: [Admin]
+      summary: Create a provider
+      description: |
+        Creates a database provider (PRD §7.3, §7.25.1). Its script is
+        the name of a file in the scripts folder, `<data_dir>/providers`,
+        which must be an executable regular file there (a link must
+        resolve inside the folder); the folder is filled by whoever runs
+        the server, never through the API. A name another provider has,
+        in the database or the configuration file, answers `409
+        name_taken`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderCreate"
+      responses:
+        "201":
+          description: The provider.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/providers/scripts:
+    get:
+      operationId: listProviderScripts
+      tags: [Admin]
+      summary: List the scripts a provider can use
+      description: |
+        The executable regular files directly in the scripts folder,
+        `<data_dir>/providers`, and the links to one inside it, by name.
+        A database provider's script is one of them. Admins only.
+      responses:
+        "200":
+          description: The scripts.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderScriptList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/providers/{id}:
     parameters:
-      - $ref: "#/components/parameters/ProviderNamePath"
+      - $ref: "#/components/parameters/IDPath"
     get:
       operationId: getProvider
       tags: [Admin]
       summary: Read a provider
-      description: One provider, named without regard to case. Admins only.
+      description: One provider; a declared provider's id is `config:` and its name in lower case. Admins only.
       responses:
         "200":
           description: The provider.
@@ -2123,6 +2192,74 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateProvider
+      tags: [Admin]
+      summary: Change a provider
+      description: |
+        Changes a database provider's script, timeout, environment or
+        passed variables; fields left out stay. Each `env` key sets that
+        variable, replacing its value, and `null` removes it; variables
+        left out keep their values, which are never shown. The name and
+        type can't change. A provider the configuration file declares or
+        hides answers `409 config_managed`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderUpdate"
+      responses:
+        "200":
+          description: The provider.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteProvider
+      tags: [Admin]
+      summary: Delete a provider
+      description: |
+        Deletes a database provider. One a template names answers `409
+        provider_in_use`, with the templates in `details.templates`; a
+        provider the configuration file hides can be deleted, and one it
+        declares answers `409 config_managed`. Admins only.
+      responses:
+        "204":
+          description: The provider was deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -2154,13 +2291,6 @@ components:
         pattern: "^[A-Za-z0-9._:/-]{1,128}$"
 
   parameters:
-    ProviderNamePath:
-      name: name
-      in: path
-      required: true
-      description: The provider's name.
-      schema:
-        type: string
     IDPath:
       name: id
       in: path
@@ -3709,10 +3839,14 @@ components:
       type: object
       description: |
         A provider (PRD §7.3): a configured way to create and destroy
-        servers. Its script's environment is not shown.
-      required: [name, type, source, health, script, unsupported_modes]
+        servers. Its environment's values are never shown, only their
+        names and whether each is set.
+      required: [id, name, type, source, hidden_by_config, health, script, env, pass_env, unsupported_modes]
       additionalProperties: false
       properties:
+        id:
+          type: string
+          description: A declared provider's id is `config:` and its name in lower case.
         name:
           type: string
         type:
@@ -3720,8 +3854,14 @@ components:
           enum: [script]
         source:
           type: string
-          enum: [config]
+          enum: [config, database]
           description: Where the provider is declared; `config` is the configuration file.
+        hidden_by_config:
+          type: boolean
+          description: |
+            A database provider whose name the configuration file
+            declares: the declared one is used, and this one can only be
+            deleted.
         health:
           type: string
           enum: [healthy, degraded]
@@ -3738,11 +3878,39 @@ components:
           description: The last failure that counted against the provider's health.
         script:
           $ref: "#/components/schemas/ProviderScript"
+        env:
+          type: array
+          description: The variables the provider sets in its script's environment, by name.
+          items:
+            $ref: "#/components/schemas/ProviderEnvVar"
+        pass_env:
+          type: array
+          description: The control server's own variables the script gets too.
+          items:
+            type: string
         unsupported_modes:
           type: array
           description: The modes the provider has answered it doesn't support (exit 64) since the server started.
           items:
             type: string
+        created_at:
+          type: string
+          format: date-time
+          description: A database provider's.
+        updated_at:
+          type: string
+          format: date-time
+          description: A database provider's.
+    ProviderEnvVar:
+      type: object
+      required: [name, set]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        set:
+          type: boolean
+          description: Whether its value isn't empty. The value is never shown.
     ProviderScript:
       type: object
       required: [path, timeout]
@@ -3750,10 +3918,63 @@ components:
       properties:
         path:
           type: string
-          description: The script, an absolute path.
+          description: |
+            A database provider's script, by its file name in the
+            scripts folder; a declared provider's, as a path.
         timeout:
           type: string
           description: How long one call may run, such as `10m`.
+    ProviderScriptInput:
+      type: object
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          maxLength: 255
+          description: The file name of an executable in the scripts folder, without a slash.
+        timeout:
+          type: string
+          description: How long one call may run, such as `10m`; `off` is the default, 10 minutes.
+    ProviderCreate:
+      type: object
+      required: [name, script]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        type:
+          type: string
+          enum: [script]
+          description: The default.
+        script:
+          $ref: "#/components/schemas/ProviderScriptInput"
+        env:
+          type: object
+          description: The variables the script's environment gets, by name. The values are secret.
+          additionalProperties:
+            type: string
+        pass_env:
+          type: array
+          items:
+            type: string
+    ProviderUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        script:
+          $ref: "#/components/schemas/ProviderScriptInput"
+        env:
+          type: object
+          description: Each variable named is set to its value, replacing the old one, or removed for `null`; the others stay.
+          additionalProperties:
+            type: string
+            nullable: true
+        pass_env:
+          type: array
+          description: Replaces the list.
+          items:
+            type: string
     ProviderList:
       type: object
       required: [items]
@@ -3763,6 +3984,18 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Provider"
+    ProviderScriptList:
+      type: object
+      required: [folder, items]
+      additionalProperties: false
+      properties:
+        folder:
+          type: string
+          description: The scripts folder.
+        items:
+          type: array
+          items:
+            type: string
     TemplateSummary:
       type: object
       description: |

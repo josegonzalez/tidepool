@@ -277,7 +277,7 @@ templates:
 
 	veraFile, _ := veraSession.token("/api/me/tokens", "read")
 	testTemplatesCLI(t, veraFile, vera.Id)
-	testProvidersCLI(t, veraFile)
+	testProvidersCLI(t, filepath.Join(st.dir, "data"), veraFile)
 
 	ok(t, "groups", "remove-member", "infra", "vera")
 	fail(t, "groups", "remove-member", "infra", "vera")

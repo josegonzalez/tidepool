@@ -187,7 +187,7 @@ func TestHealth(t *testing.T) {
 	if got := h.svc.Health("Docker"); got != providers.HealthDegraded {
 		t.Fatalf("after three failures: %s", got)
 	}
-	info, err := h.svc.Get("docker")
+	info, err := h.svc.Get(ctx, "config:docker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,15 +241,24 @@ func (badProvider) Call(context.Context, providers.Request) (providers.Response,
 func TestList(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	list := h.svc.List()
-	if len(list) != 2 || list[0].Name != "aws" || list[1].Name != "Docker" || list[0].Health != providers.HealthHealthy {
+	ctx := context.Background()
+	list, err := h.svc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].Name != "aws" || list[1].Name != "Docker" || list[0].Health != providers.HealthHealthy ||
+		list[1].ID != "config:docker" {
 		t.Errorf("list = %+v", list)
 	}
-	if !h.svc.Exists("DOCKER") || h.svc.Exists("gcp") {
-		t.Error("Exists is wrong")
+	for name, want := range map[string]bool{"DOCKER": true, "gcp": false} {
+		if got, err := h.svc.Exists(ctx, name); err != nil || got != want {
+			t.Errorf("Exists(%s) = %v, %v", name, got, err)
+		}
 	}
-	if _, err := h.svc.Get("gcp"); !errors.Is(err, providers.ErrUnknownProvider) {
-		t.Errorf("Get(gcp) = %v", err)
+	for _, id := range []string{"config:gcp", "config:Docker", "gcp"} {
+		if _, err := h.svc.Get(ctx, id); !errors.Is(err, providers.ErrNotFound) {
+			t.Errorf("Get(%s) = %v", id, err)
+		}
 	}
 	if h.svc.Health("gcp") != providers.HealthHealthy {
 		t.Error("an unknown provider isn't healthy")

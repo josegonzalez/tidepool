@@ -162,13 +162,38 @@ func reservedEnv(name string) bool {
 	return name == "HOME" || name == "TMPDIR" || strings.HasPrefix(strings.ToUpper(name), EnvPrefix)
 }
 
-func checkEnvName(ch *checker, key, name string) {
+// ProviderEnvProblem returns what is wrong with a variable name a
+// provider sets or passes, or "" when it may.
+func ProviderEnvProblem(name string) string {
 	switch {
 	case !envNameRE.MatchString(name):
-		ch.add(key, "%q must be 1-128 letters, digits and _, not starting with a digit", name)
+		return fmt.Sprintf("%q must be 1-128 letters, digits and _, not starting with a digit", name)
 	case reservedEnv(name):
-		ch.add(key, "%q is set by Tidepool and can't be given", name)
+		return fmt.Sprintf("%q is set by Tidepool and can't be given", name)
 	}
+	return ""
+}
+
+func checkEnvName(ch *checker, key, name string) {
+	if p := ProviderEnvProblem(name); p != "" {
+		ch.add(key, "%s", p)
+	}
+}
+
+// Map returns the variables as a mapping of names to values.
+func (e EnvVars) Map() map[string]string {
+	m := make(map[string]string, len(e))
+	for _, v := range e {
+		m[v.Name] = string(v.Value)
+	}
+	return m
+}
+
+// EnvFromMap returns the variables of a mapping of names to values.
+func EnvFromMap(m map[string]string) EnvVars {
+	var e EnvVars
+	e.fromMap(m)
+	return e
 }
 
 func (p Providers) validate(ch *checker) {

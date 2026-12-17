@@ -3,7 +3,6 @@ package commands
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -52,9 +51,13 @@ func (c *ProvidersListCommand) Run(args []string) int {
 		}
 		rows := make([][]string, 0, len(list.Items))
 		for _, p := range list.Items {
-			rows = append(rows, []string{p.Name, string(p.Type), string(p.Source), string(p.Health), printable(p.Script.Path)})
+			source := string(p.Source)
+			if p.HiddenByConfig {
+				source += " (hidden by config)"
+			}
+			rows = append(rows, []string{p.Id, p.Name, string(p.Type), source, string(p.Health), printable(p.Script.Path)})
 		}
-		return c.OutputTable([]string{"Name", "Type", "Source", "Health", "Script"}, rows)
+		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "Health", "Script"}, rows)
 	})
 }
 
@@ -81,7 +84,7 @@ func (c *ProvidersShowCommand) Examples() []command.Example {
 
 // Arguments returns the command's positional arguments.
 func (c *ProvidersShowCommand) Arguments() []command.Argument {
-	return []command.Argument{{Name: "provider", Description: "the provider's name", Type: command.ArgumentString}}
+	return []command.Argument{providerArgument}
 }
 
 // FlagSet returns the command's flags.
@@ -90,8 +93,8 @@ func (c *ProvidersShowCommand) FlagSet() *flag.FlagSet { return c.flagSet(c.Name
 // Run runs the command.
 func (c *ProvidersShowCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		var p gen.Provider
-		if err := c.call(http.MethodGet, "/api/admin/providers/"+url.PathEscape(arguments["provider"].StringValue()), nil, &p); err != nil {
+		p, err := c.resolveProvider(arguments["provider"].StringValue())
+		if err != nil {
 			return err
 		}
 		if c.IsJSON() {
@@ -109,8 +112,27 @@ func (c *ProvidersShowCommand) Run(args []string) int {
 		if len(p.UnsupportedModes) > 0 {
 			unsupported = strings.Join(p.UnsupportedModes, ", ")
 		}
-		c.Ui.Output(printable(fmt.Sprintf("Name:         %s\nType:         %s\nSource:       %s\nScript:       %s\nTimeout:      %s\nHealth:       %s\nLast error:   %s\nUnsupported:  %s",
-			p.Name, p.Type, p.Source, p.Script.Path, p.Script.Timeout, health, lastError, unsupported)))
+		env := make([]string, len(p.Env))
+		for i, e := range p.Env {
+			env[i] = e.Name + " (not set)"
+			if e.Set {
+				env[i] = e.Name + " (set)"
+			}
+		}
+		source := string(p.Source)
+		if p.HiddenByConfig {
+			source += " (hidden by a declared provider of the same name)"
+		}
+		c.Ui.Output(printable(fmt.Sprintf("ID:           %s\nName:         %s\nType:         %s\nSource:       %s\nScript:       %s\nTimeout:      %s\nEnvironment:  %s\nPassed:       %s\nHealth:       %s\nLast error:   %s\nUnsupported:  %s",
+			p.Id, p.Name, p.Type, source, p.Script.Path, p.Script.Timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
 		return nil
 	})
+}
+
+// noneIfEmpty joins a list with commas, or answers "none".
+func noneIfEmpty(list []string) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	return strings.Join(list, ", ")
 }

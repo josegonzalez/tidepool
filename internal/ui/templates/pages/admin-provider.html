@@ -1,0 +1,118 @@
+{{/* Admin: one provider (PRD §7.3): its editor, or its settings read
+     only for a provider the configuration file declares or hides, and
+     its health. Environment values are secret: the page shows whether
+     each is set and takes a new one, never the old. */}}
+{{define "content" -}}
+{{with .Page -}}{{$p := .}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    {{- if .Config}}
+    <p class="note">Declared in the configuration file, so it is read-only here. Change it in the file and reload the server.</p>
+    {{- else if .Hidden}}
+    <p class="note">A provider of the same name in the configuration file is used instead. This one can only be deleted.</p>
+    {{- end}}
+    {{- with .ScriptProblem}}
+    <p class="note" data-script-problem>Its script {{.}}, so calls to it fail until the script is back or another is chosen.</p>
+    {{- end}}
+
+    <section class="card" aria-labelledby="health-heading">
+      <div class="card-head"><h2 id="health-heading">Health</h2><span class="grow"></span>{{with .HealthSince.Text}}<span class="muted small">Since {{.}}</span>{{end}}</div>
+      <dl class="facts">
+        <dt>Health</dt><dd data-health>{{if .Hidden}}<span class="muted">not used</span>{{else if .Degraded}}<span class="chip chip-danger">degraded</span>{{else}}healthy{{end}}</dd>
+        {{- with .LastError}}<dt>Last failure</dt><dd><code>{{.}}</code></dd>{{end}}
+        {{- with .Unsupported}}<dt>Unsupported modes</dt><dd>{{.}}</dd>{{end}}
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="editor-heading">
+      <div class="card-head"><h2 id="editor-heading">Settings</h2><span class="grow"></span>{{with .Updated.Text}}<span class="muted small">Changed {{.}}</span>{{end}}</div>
+      <form method="post" action="/admin/providers/{{.ID}}" hx-post="/admin/providers/{{.ID}}" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors autocomplete="off">
+        <fieldset class="plain"{{if .ReadOnly}} disabled{{end}}>
+          <legend class="visually-hidden">The provider {{.Name}}</legend>
+          <div class="form-row">
+            <span class="caption">Type</span>
+            <div class="field"><span>{{.Type}}</span></div>
+          </div>
+          <div class="form-row">
+            <label class="caption" for="provider_script">Script</label>
+            <div class="field">
+              {{- if .Config}}
+              <code id="provider_script">{{.Script}}</code>
+              {{- else}}
+              <select id="provider_script" name="script" required>
+                {{- range .Scripts}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}{{if .Missing}} (not in the folder){{end}}</option>{{end}}
+              </select>
+              <span class="muted small">The executable files in <code>{{.Folder}}</code>.</span>
+              {{- end}}
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="caption" for="provider_timeout">Timeout</label>
+            <div class="field">
+              <input id="provider_timeout" type="text" name="timeout" value="{{.Timeout}}" spellcheck="false" placeholder="10m">
+              <span class="muted small">How long one call may run before it is stopped; 10 minutes when empty.</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="caption" id="env-label">Environment</span>
+            <div class="field" role="group" aria-labelledby="env-label" aria-describedby="env-help">
+              {{- if .Env}}
+              <table class="rows-table" role="table">
+                <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Variable</th><th scope="col" role="columnheader">Value</th>{{if not .ReadOnly}}<th scope="col" role="columnheader">New value</th><th scope="col" role="columnheader">Remove</th>{{end}}</tr></thead>
+                <tbody role="rowgroup">
+                  {{- range .Env}}
+                  <tr role="row">
+                    <td role="cell" data-label="Variable"><code>{{.Name}}</code></td>
+                    <td role="cell" data-label="Value" data-env-state>{{if .Set}}<span aria-hidden="true">***</span> set{{else}}<span class="muted">not set</span>{{end}}</td>
+                    {{- if not $p.ReadOnly}}
+                    <td role="cell" data-label="New value"><input type="password" name="env.{{.Name}}" autocomplete="new-password" aria-label="New value for {{.Name}}" placeholder="unchanged"></td>
+                    <td role="cell" data-label="Remove"><label class="choice"><input type="checkbox" name="env_remove" value="{{.Name}}"><span class="visually-hidden">Remove {{.Name}}</span></label></td>
+                    {{- end}}
+                  </tr>
+                  {{- end}}
+                </tbody>
+              </table>
+              {{- else}}
+              <p class="muted">No variables.</p>
+              {{- end}}
+              {{- if not .ReadOnly}}
+              <div class="inline-row">
+                <input type="text" name="env_new_name" value="{{.NewEnvName}}" spellcheck="false" placeholder="NEW_VARIABLE" aria-label="New variable name">
+                <input type="password" name="env_new_value" autocomplete="new-password" placeholder="value" aria-label="New variable value">
+              </div>
+              {{- end}}
+              <span class="muted small" id="env-help">Set in the script's environment. Values are secret: they are never shown again, only replaced.</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="caption" for="provider_pass_env">Passed variables</label>
+            <div class="field">
+              <input id="provider_pass_env" type="text" name="pass_env" value="{{.PassEnv}}" spellcheck="false" placeholder="AWS_PROFILE">
+              <span class="muted small">Variables of the server's own environment the script gets too, separated by commas. Nothing else is passed on.</span>
+            </div>
+          </div>
+        </fieldset>
+        {{- if not .ReadOnly}}
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Save provider</button></div>
+        {{- end}}
+      </form>
+    </section>
+
+    {{- if not .Config}}
+    <section class="card card-danger" aria-labelledby="delete-provider-heading">
+      <div class="card-head"><h2 id="delete-provider-heading">Delete the provider</h2></div>
+      <div class="card-foot">
+        <span class="muted small">A provider templates name can't be deleted. Its script stays in the folder.</span><span class="grow"></span>
+        <form method="post" action="/admin/providers/{{.ID}}/delete" data-confirm="Delete the provider {{.Name}}?">
+          <button class="btn btn-danger" type="submit">Delete provider</button>
+        </form>
+      </div>
+    </section>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
+{{- end}}

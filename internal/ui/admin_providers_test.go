@@ -1,0 +1,207 @@
+package ui
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/providers"
+)
+
+// addScript puts an executable script called name in the site's scripts
+// folder.
+func (s *site) addScript(name string) {
+	s.t.Helper()
+	dir := providers.ScriptDir(s.cfg.Storage.DataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func TestProvidersPage(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, "<title>Providers · Tidepool</title>",
+		`<a href="/admin/providers" class="active" aria-current="page">Providers</a>`,
+		`<a href="/admin/providers/config:docker">docker</a>`, `<span class="chip">config</span>`,
+		"No scripts to choose from", providers.ScriptDir(s.cfg.Storage.DataDir))
+	dev := signedInDeveloper(t, s)
+	if w := dev.send(http.MethodGet, "/admin/providers", nil); w.Code != http.StatusForbidden {
+		t.Errorf("a developer's GET = %d", w.Code)
+	}
+
+	s.addScript("aws.sh")
+	s.addScript("gcp.sh")
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK,
+		`<option value="aws.sh">aws.sh</option><option value="gcp.sh">gcp.sh</option>`, "Add provider")
+
+	// Mistakes keep the form.
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"Docker"}, "script": {"aws.sh"}}),
+		http.StatusConflict, "That name is taken", `value="Docker"`, `<option value="aws.sh" selected>`)
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"aws"}, "script": {"aws.sh"}, "timeout": {"soon"}}),
+		http.StatusBadRequest, "The timeout must be a duration such as 10m or 1h.", `value="soon"`)
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"aws"}}), http.StatusBadRequest, "Choose one first.")
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"aws"}, "script": {"../x"}}),
+		http.StatusBadRequest, "The script must be the name of a file in the scripts folder, without a slash.")
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"-aws"}, "script": {"aws.sh"}}),
+		http.StatusBadRequest, "The name must be 1-64 letters")
+
+	w := admin.send(http.MethodPost, "/admin/providers", url.Values{"name": {"aws"}, "script": {"aws.sh"}, "timeout": {"30m"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("create = %d: %s", w.Code, w.Body)
+	}
+	page := w.Header().Get("Location")
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "The provider is made.", `value="30m"`,
+		`<option value="aws.sh" selected>aws.sh</option>`, "No variables.", "Save provider", "Delete provider", "healthy")
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, ">aws</a>", "<code>aws.sh</code>",
+		`<span class="muted">database</span>`)
+}
+
+func TestProviderEditor(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	s.addScript("aws.sh")
+	s.addScript("aws2.sh")
+	ctx := context.Background()
+	key := "secret-value-1"
+	p, err := s.prov.Create(ctx, providers.Input{Name: new("aws"), Script: new("aws.sh"),
+		Env: map[string]*string{"AWS_KEY": &key, "EMPTY": new("")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := "/admin/providers/" + p.ID
+	w := admin.send(http.MethodGet, page, nil)
+	expectPage(t, w, http.StatusOK, "<code>AWS_KEY</code>", "***</span> set", "not set", `name="env.AWS_KEY"`, `value="EMPTY"`)
+	if strings.Contains(w.Body.String(), key) {
+		t.Fatal("the page shows a secret value")
+	}
+
+	// Replace one, remove another, add one, change the script and the
+	// passed variables; the blank value keeps its variable.
+	form := url.Values{"script": {"aws2.sh"}, "timeout": {""}, "pass_env": {"AWS_PROFILE, HTTPS_PROXY"},
+		"env.AWS_KEY": {"secret-value-2"}, "env_remove": {"EMPTY"}, "env_new_name": {"REGION"}, "env_new_value": {"eu"}}
+	expectRedirect(t, admin.send(http.MethodPost, page, form), page+"?saved=saved")
+	expectPage(t, admin.send(http.MethodGet, page+"?saved=saved", nil), http.StatusOK, "The provider is saved.",
+		"<code>REGION</code>", `value="AWS_PROFILE, HTTPS_PROXY"`, `<option value="aws2.sh" selected>`)
+	got, err := s.prov.Get(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Env) != 2 || got.Env[0].Name != "AWS_KEY" || got.Env[1].Name != "REGION" || got.Script.Path != "aws2.sh" ||
+		strings.Join(got.PassEnv, ",") != "AWS_PROFILE,HTTPS_PROXY" {
+		t.Errorf("saved %+v", got)
+	}
+
+	// A mistake keeps what was typed, but no secret.
+	w = admin.send(http.MethodPost, page, url.Values{"script": {"aws.sh"}, "env_new_name": {"HOME"}, "env_new_value": {"typed-secret"}})
+	expectPage(t, w, http.StatusBadRequest, "The env &#34;HOME&#34; is set by Tidepool", `value="HOME"`, `<option value="aws.sh" selected>`)
+	if strings.Contains(w.Body.String(), "typed-secret") {
+		t.Error("the page shows a typed secret")
+	}
+	expectPage(t, admin.send(http.MethodPost, page, url.Values{"script": {"aws.sh"}, "timeout": {"later"}}), http.StatusBadRequest,
+		"The timeout must be a duration")
+
+	// A script gone from the folder is shown, and calls fail until it is
+	// back.
+	if err := os.Remove(filepath.Join(providers.ScriptDir(s.cfg.Storage.DataDir), "aws2.sh")); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "data-script-problem", "isn&#39;t in the scripts folder",
+		`<option value="aws2.sh" selected>aws2.sh (not in the folder)</option>`)
+
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers/nope", nil), http.StatusNotFound, "That provider no longer exists.")
+}
+
+func TestProviderPagesReadOnly(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	s.cfg.Providers[0].Env = config.EnvVars{{Name: "TOKEN", Value: "declared-secret"}}
+	s.cfg.Providers[0].Script.Timeout = config.DefaultProviderTimeout
+	w := admin.send(http.MethodGet, "/admin/providers/config:docker", nil)
+	expectPage(t, w, http.StatusOK, "Declared in the configuration file", `<code id="provider_script">/docker.sh</code>`, "<code>TOKEN</code>", " disabled>")
+	for _, unwanted := range []string{"declared-secret", "Save provider", "Delete provider", `name="env.TOKEN"`} {
+		if strings.Contains(w.Body.String(), unwanted) {
+			t.Errorf("a declared provider's page has %q", unwanted)
+		}
+	}
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers/config:docker", url.Values{"script": {"x"}}), http.StatusConflict,
+		"managed in the configuration file")
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers/config:docker/delete", nil), http.StatusConflict,
+		"managed in the configuration file")
+
+	// A database provider the file comes to declare is hidden, and can
+	// only be deleted.
+	s.addScript("extra.sh")
+	p, err := s.prov.Create(context.Background(), providers.Input{Name: new("extra"), Script: new("extra.sh")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Providers = append(s.cfg.Providers, config.Provider{Name: "Extra", Type: config.ProviderTypeScript})
+	page := "/admin/providers/" + p.ID
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, "hidden by config")
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "is used instead", "not used", "Delete provider")
+	expectPage(t, admin.send(http.MethodPost, page, url.Values{"script": {"extra.sh"}}), http.StatusConflict, "managed in the configuration file")
+	expectRedirect(t, admin.send(http.MethodPost, page+"/delete", nil), "/admin/providers?deleted=1")
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers?deleted=1", nil), http.StatusOK, "The provider is deleted.")
+}
+
+func TestProviderInUse(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	s.addScript("aws.sh")
+	ctx := context.Background()
+	p, err := s.prov.Create(ctx, providers.Input{Name: new("aws"), Script: new("aws.sh")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := s.user("admin")
+	if _, err := s.tpl.Create(ctx, me.ID, "go-dev", config.TemplateSpec(`{"provider":"AWS"}`)); err != nil {
+		t.Fatal(err)
+	}
+	page := "/admin/providers/" + p.ID
+	expectPage(t, admin.send(http.MethodPost, page+"/delete", nil), http.StatusConflict, "Templates use this provider: go-dev.")
+}
+
+func TestProvidersPageFails(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	// A scripts folder that can't be read fails the pages.
+	dir := providers.ScriptDir(s.cfg.Storage.DataDir)
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusInternalServerError, "Something went wrong")
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.addScript("aws.sh")
+	p, err := s.prov.Create(context.Background(), providers.Input{Name: new("aws"), Script: new("aws.sh")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers/"+p.ID, nil), http.StatusInternalServerError, "Something went wrong")
+	// The store going away fails the list.
+	if err := s.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusInternalServerError)
+}

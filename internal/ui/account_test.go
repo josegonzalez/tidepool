@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -32,12 +34,14 @@ type site struct {
 	st    *store.Store
 	rec   *audit.Recorder
 	tpl   *templates.Service
+	prov  *providers.Service
 	u     *UI
 }
 
 func newSite(t *testing.T) *site {
 	t.Helper()
 	s := &site{t: t, cfg: testConfig()}
+	s.cfg.Storage.DataDir = t.TempDir()
 	s.cfg.Auth.BootstrapAdmin = config.BootstrapAdmin{Name: "admin", Password: config.Secret(adminPassword)}
 	st := storetest.New(t)
 	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
@@ -60,8 +64,12 @@ func newSite(t *testing.T) *site {
 	if err := svc.Bootstrap(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	s.svc, s.clock, s.st, s.rec, s.tpl = svc, fake, st, rec, tpl
-	u, err := New(Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Clock: fake, Config: func() *config.Config { return s.cfg }})
+	prov := providers.New(providers.Options{Store: st, Recorder: rec, Clock: fake, Logger: logger,
+		Config: func() *config.Config { return s.cfg }, InUse: tpl.UsingProvider,
+		New: func(config.Provider) (providers.Provider, error) { return nil, errors.New("not called") }})
+	s.svc, s.clock, s.st, s.rec, s.tpl, s.prov = svc, fake, st, rec, tpl, prov
+	u, err := New(Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Providers: prov, Clock: fake,
+		Config: func() *config.Config { return s.cfg }})
 	if err != nil {
 		t.Fatal(err)
 	}
