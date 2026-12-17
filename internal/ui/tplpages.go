@@ -1,0 +1,549 @@
+package ui
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/templates"
+)
+
+// The template editor (PRD §7.2, §7.28, ui-layout.md): admins list
+// templates, create them, rename them, publish new versions and delete
+// them. Every field shows the value in effect; one the current version
+// doesn't set inherits from the defaults block and is marked ↺. Editing
+// a field sets it, and resetting it inherits again. Drafts live only in
+// the page, which warns before leaving it with unpublished changes.
+
+// templatesPage lists the templates.
+const templatesPage = "/admin/templates"
+
+// maxTemplateForm caps the editor's form, which holds a setup script of
+// up to 64 KiB.
+const maxTemplateForm = 512 << 10
+
+// Field widths and kinds of the editor's inputs.
+const (
+	widthShort = "short"
+	widthMid   = "mid"
+	widthLong  = "long"
+
+	inputText     = "text"
+	inputNumber   = "number"
+	inputCheck    = "check"
+	inputSelect   = "select"
+	inputChecks   = "checks"
+	inputTextarea = "textarea"
+)
+
+// fieldDef is one field of the editor.
+type fieldDef struct {
+	Key     string
+	Label   string
+	Input   string
+	Width   string
+	Options []string
+}
+
+// rowDef is one row of the editor, a group of fields.
+type rowDef struct {
+	Label  string
+	Fields []fieldDef
+	// Note is shown after the fields, such as the recording warning.
+	Note string
+}
+
+func text(key, label, width string) fieldDef {
+	return fieldDef{Key: key, Label: label, Input: inputText, Width: width}
+}
+func number(key, label string) fieldDef {
+	return fieldDef{Key: key, Label: label, Input: inputNumber, Width: widthShort}
+}
+func check(key, label string) fieldDef { return fieldDef{Key: key, Label: label, Input: inputCheck} }
+func choice(key, label string, options ...string) fieldDef {
+	return fieldDef{Key: key, Label: label, Input: inputSelect, Options: options}
+}
+
+// editorRows are the editor's rows, in the order of the chosen design;
+// they hold every template field (tplpages_test.go checks).
+var editorRows = []rowDef{
+	{Label: "About", Fields: []fieldDef{text("description", "Description", widthLong)}},
+	{Label: "Infra", Fields: []fieldDef{
+		text("provider", "Provider", widthMid), text("image", "Image", widthMid), text("size", "Size", widthMid),
+		choice("arch", "Arch", "amd64", "arm64"), text("regions", "Regions", widthMid),
+		choice("agent_install", "Agent", "cloud_init", "prebaked"), check("devcontainers", "devcontainers"),
+	}},
+	{Label: "Lifecycle", Fields: []fieldDef{
+		text("idle_timeout", "Idle", widthShort), choice("idle_action", "then", "stop", "terminate"),
+		text("max_lifetime", "Lifetime", widthShort), choice("lifetime_action", "then", "stop", "terminate"),
+		text("warnings", "Warnings", widthMid),
+		{Key: "activity_signals", Label: "Signals", Input: inputChecks, Options: config.ActivitySignals},
+	}},
+	{Label: "Agent load", Fields: []fieldDef{
+		number("agent_load.cpu_percent", "CPU %"), text("agent_load.window", "over", widthShort),
+		text("agent_load.processes", "Processes", widthMid),
+	}},
+	{Label: "Pause", Fields: []fieldDef{
+		check("pause.allowed", "allowed"), text("pause.max", "longest", widthShort), check("pause.holds_lifetime", "holds lifetime"),
+	}},
+	{Label: "Sessions", Fields: []fieldDef{
+		number("sessions.max_per_user", "Per user"), text("sessions.max_duration", "longest", widthShort),
+		text("sessions.idle_disconnect", "idle disconnect", widthShort),
+	}},
+	{Label: "Storage", Fields: []fieldDef{
+		choice("home.mode", "Home", "block", "sync", "network"), text("home.size", "size", widthShort),
+		choice("home.second_server", "second server", "refuse", "fresh", "snapshot_copy", "require_network"),
+		text("home.excludes", "sync excludes", widthMid), text("data.size", "Data", widthShort),
+		text("data.mount_path", "at", widthMid), text("data.expiry", "kept for", widthShort),
+		text("snapshots.schedule", "Snapshots", widthMid), text("sync.push_interval", "sync every", widthShort),
+	}},
+	{Label: "Home seed", Fields: []fieldDef{
+		choice("home_seed.mode", "Seed", "files", "volume"), text("home_seed.snapshot", "snapshot", widthMid),
+		check("home_seed.user_snapshots", "users may seed from snapshots"),
+	}},
+	{Label: "Network", Fields: []fieldDef{
+		choice("network.mode", "Mode", "private", "public"), check("network.direct_access", "direct access"),
+		choice("network.reachability", "reachability", "tunnel", "private_network"),
+	}},
+	{Label: "Recording", Fields: []fieldDef{choice("recording", "Record", "output", "output_input", "off")},
+		Note: "output_input also captures typed secrets"},
+	{Label: "Previews", Fields: []fieldDef{
+		choice("previews.access", "Access", "owner_choice", "private", "public"),
+		number("previews.rate_limit.rps", "rate /s"), number("previews.rate_limit.burst", "burst"),
+	}},
+	{Label: "Agent offline", Fields: []fieldDef{
+		text("agent.offline_grace", "After", widthShort), choice("agent.offline_action", "then", "stop", "none"),
+	}},
+	{Label: "Connect", Fields: []fieldDef{choice("connect.on_stopped", "When stopped", "create", "prompt", "refuse")}},
+	{Label: "Pool", Fields: []fieldDef{
+		choice("pool.mode", "Mode", "off", "fixed", "schedule"), text("pool.max_age", "max age", widthShort),
+	}},
+	{Label: "Jobs", Fields: []fieldDef{
+		text("jobs.max_runtime", "Longest", widthShort), check("jobs.use_pool", "use the pool"),
+		check("jobs.attach_volumes", "attach volumes"), number("retries.attempts", "Attempts"),
+		text("retries.initial_backoff", "backoff", widthShort),
+	}},
+	{Label: "Setup script", Fields: []fieldDef{{Key: "setup_script", Label: "Runs as root on every new server", Input: inputTextarea}}},
+}
+
+// editorField is a field as the editor shows it.
+type editorField struct {
+	fieldDef
+	// Value is the value shown, and Default what the field inherits,
+	// both as text; lists are comma-separated.
+	Value   string
+	Default string
+	// Set is a field the form sets; the others inherit.
+	Set bool
+	// Published and PublishedSet are the field as the current version
+	// has it (the defaults, on a new template), which the page counts
+	// unpublished changes from: after a failed save, Value and Set are
+	// what was submitted.
+	Published    string
+	PublishedSet bool
+	// Error is the problem with the field, after a failed save.
+	Error string
+}
+
+// fieldState is the editor's fields: their values and which are set.
+type fieldState struct {
+	values map[string]string
+	set    map[string]bool
+}
+
+// Checked reports whether a checkbox, or the option of a checkbox group,
+// is on.
+func (f editorField) Checked(option string) bool {
+	if f.Input == inputCheck {
+		return f.Value == "true"
+	}
+	return slices.Contains(splitList(f.Value), option)
+}
+
+type editorRow struct {
+	Label  string
+	Fields []editorField
+	Note   string
+}
+
+// versionView is one published version in the editor's history.
+type versionView struct {
+	Version     int
+	By          string
+	At          string
+	ApplyPolicy bool
+	Current     bool
+}
+
+// templateEditor is the editor page's data.
+type templateEditor struct {
+	// New is the page that creates a template.
+	New  bool
+	ID   string
+	Name string
+	// PublishedName is the name as stored, which the page compares the
+	// name field with.
+	PublishedName string
+	Source        string
+	Version       int
+	// BaseVersion is the version the form was made from, which a publish
+	// checks is still current.
+	BaseVersion int
+	// Conflict is a publish refused because someone published since the
+	// page was loaded.
+	Conflict bool
+	ReadOnly bool
+	Hidden   bool
+	Rows     []editorRow
+	Versions []versionView
+	// Error explains a failed save, and Problems lists what makes the
+	// template invalid.
+	Error    string
+	Problems []string
+	// Notice confirms what the last save did.
+	Notice string
+}
+
+// Action is where the editor's form posts.
+func (e *templateEditor) Action() string {
+	if e.New {
+		return templatesPage
+	}
+	return templatesPage + "/" + url.PathEscape(e.ID)
+}
+
+// NextVersion is the version publishing makes.
+func (e *templateEditor) NextVersion() int { return e.Version + 1 }
+
+// templateRow is one template in the list.
+type templateRow struct {
+	ID, Name, Source, Provider, Updated string
+	Version                             int
+	Usable, Hidden                      bool
+	Problems                            int
+}
+
+// templateList is the list page's data.
+type templateList struct {
+	Rows   []templateRow
+	Notice string
+}
+
+func splitList(s string) []string {
+	var out []string
+	for part := range strings.SplitSeq(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// normalize writes a field's value as FlatValues does, so a value can be
+// compared with what a field inherits; a list whose order means nothing
+// is sorted.
+func normalize(key, kind, v string) string {
+	switch kind {
+	case config.FieldList:
+		list := splitList(v)
+		if slices.Contains(config.SetKeys, key) {
+			slices.Sort(list)
+		}
+		return strings.Join(list, ", ")
+	case config.FieldInt:
+		return strings.TrimSpace(v)
+	}
+	return v
+}
+
+// editorRowsFor fills in the rows from shown (the fields the form
+// shows), published (the current version's) and base (what the template
+// inherits).
+func editorRowsFor(shown, published fieldState, base map[string]string, problems []string) []editorRow {
+	errs := map[string]string{}
+	for _, p := range problems {
+		key, msg, _ := strings.Cut(p, ": ")
+		key, _, _ = strings.Cut(key, "[")
+		if _, ok := errs[key]; !ok {
+			errs[key] = msg
+		}
+	}
+	rows := make([]editorRow, len(editorRows))
+	for i, r := range editorRows {
+		rows[i] = editorRow{Label: r.Label, Note: r.Note, Fields: make([]editorField, len(r.Fields))}
+		for j, f := range r.Fields {
+			rows[i].Fields[j] = editorField{fieldDef: f, Value: shown.values[f.Key], Default: base[f.Key], Set: shown.set[f.Key],
+				Published: published.values[f.Key], PublishedSet: published.set[f.Key], Error: errs[f.Key]}
+		}
+	}
+	return rows
+}
+
+func keySet(keys []string) map[string]bool {
+	out := map[string]bool{}
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
+}
+
+// published is t's fields as its current version has them.
+func published(t templates.Template) fieldState {
+	return fieldState{values: t.Settings.FlatValues(), set: keySet(t.Spec.Keys())}
+}
+
+// editorFor is the editor showing t at its current version.
+func (u *UI) editorFor(t templates.Template, vs []templates.Version) *templateEditor {
+	e := &templateEditor{ID: t.ID, Name: t.Name, PublishedName: t.Name, Source: t.Source, Version: t.Version, BaseVersion: t.Version,
+		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems}
+	e.Rows = editorRowsFor(published(t), published(t), u.templates.Base().FlatValues(), t.Problems)
+	for _, v := range vs {
+		by := v.PublishedByName
+		if by == "" {
+			by = v.PublishedBy
+		}
+		e.Versions = append(e.Versions, versionView{Version: v.Version, By: by, At: v.PublishedAt.UTC().Format("2006-01-02 15:04 UTC"),
+			ApplyPolicy: v.ApplyPolicy, Current: v.Version == t.Version})
+	}
+	return e
+}
+
+// submitted reads the editor's posted fields: the spec they make and
+// the fields shown. A field is set when the version set it or its value
+// differs from what it inherits, unless the form resets it; lists whose
+// order means nothing, such as a group of checkboxes, are compared as
+// sets, so a page sent without JavaScript doesn't set untouched fields.
+func submitted(r *http.Request, base map[string]string, current map[string]bool) (config.TemplateSpec, fieldState) {
+	kinds := config.TemplateFieldKinds()
+	inherit := keySet(strings.Fields(r.PostForm.Get("inherit")))
+	shown := map[string]string{}
+	set := map[string]bool{}
+	spec := map[string]string{}
+	for _, row := range editorRows {
+		for _, f := range row.Fields {
+			var v string
+			switch f.Input {
+			case inputCheck:
+				v = strconv.FormatBool(r.PostForm.Get("f."+f.Key) == "true")
+			case inputChecks:
+				v = strings.Join(r.PostForm["f."+f.Key], ", ")
+			default:
+				v = r.PostForm.Get("f." + f.Key)
+			}
+			if f.Input == inputTextarea {
+				// Browsers send a textarea's lines with CRLF.
+				v = strings.ReplaceAll(v, "\r\n", "\n")
+			}
+			kind := kinds[f.Key]
+			if inherit[f.Key] || (!current[f.Key] && normalize(f.Key, kind, v) == normalize(f.Key, kind, base[f.Key])) {
+				shown[f.Key] = base[f.Key]
+				continue
+			}
+			shown[f.Key] = v
+			set[f.Key] = true
+			spec[f.Key] = v
+		}
+	}
+	return config.SpecFromValues(spec), fieldState{values: shown, set: set}
+}
+
+func (u *UI) templatesList(w http.ResponseWriter, r *http.Request) {
+	ts, err := u.templates.List(r.Context())
+	if err != nil {
+		u.failTemplates(w, r, err)
+		return
+	}
+	data := &templateList{}
+	for _, t := range ts {
+		data.Rows = append(data.Rows, templateRow{ID: t.ID, Name: t.Name, Source: t.Source, Provider: t.Settings.Provider,
+			Version: t.Version, Usable: t.Usable(), Hidden: t.HiddenByConfig, Problems: len(t.Problems),
+			Updated: t.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC")})
+	}
+	if r.URL.Query().Get("deleted") != "" {
+		// Fixed text: the query string is anyone's to write.
+		data.Notice = "Deleted the template."
+	}
+	u.renderPage(w, r, "templates", pageData{Title: "Templates", Nav: nav("Admin"), Page: data})
+}
+
+func (u *UI) newTemplatePage(w http.ResponseWriter, r *http.Request) {
+	base := u.templates.Base().FlatValues()
+	defaults := fieldState{values: base}
+	e := &templateEditor{New: true, Rows: editorRowsFor(defaults, defaults, base, nil)}
+	u.renderPage(w, r, "template", pageData{Title: "New template", Nav: nav("Admin"), Page: e})
+}
+
+func (u *UI) templatePage(w http.ResponseWriter, r *http.Request) {
+	t, err := u.templates.Get(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		u.failTemplates(w, r, err)
+		return
+	}
+	vs, err := u.templates.Versions(r.Context(), t.ID)
+	if err != nil {
+		u.failTemplates(w, r, err)
+		return
+	}
+	e := u.editorFor(t, vs)
+	// The notices are fixed text, with only a version number checked
+	// against the template: the query string is anyone's to write.
+	q := r.URL.Query()
+	n, err := strconv.Atoi(q.Get("published"))
+	switch {
+	case err == nil && n >= 1 && n <= t.Version:
+		e.Notice = "Published version " + strconv.Itoa(n) + "."
+	case q.Get("renamed") != "":
+		e.Notice = "Renamed the template."
+	case q.Get("saved") != "":
+		e.Notice = "Nothing changed, so no version was published."
+	case q.Get("created") != "":
+		e.Notice = "Created the template."
+	}
+	u.renderPage(w, r, "template", pageData{Title: "Template " + t.Name, Nav: nav("Admin"), Page: e})
+}
+
+func readTemplateForm(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		http.Error(w, "The form must be sent as application/x-www-form-urlencoded.", http.StatusUnsupportedMediaType)
+		return false
+	}
+	server.LimitBody(w, r, maxTemplateForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "The form could not be read.", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (u *UI) createTemplate(w http.ResponseWriter, r *http.Request) {
+	if !readTemplateForm(w, r) {
+		return
+	}
+	base := u.templates.Base().FlatValues()
+	spec, shown := submitted(r, base, nil)
+	name := r.PostForm.Get("name")
+	t, err := u.templates.Create(r.Context(), auth.FromContext(r.Context()).User.ID, name, spec)
+	if err != nil {
+		e := &templateEditor{New: true, Name: name}
+		u.failEditor(w, r, e, shown, fieldState{values: base}, base, spec, err)
+		return
+	}
+	seeOther(w, templatesPage+"/"+url.PathEscape(t.ID)+"?created=1")
+}
+
+func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
+	if !readTemplateForm(w, r) {
+		return
+	}
+	t, err := u.templates.Get(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		u.failTemplates(w, r, err)
+		return
+	}
+	base := u.templates.Base().FlatValues()
+	spec, shown := submitted(r, base, keySet(t.Spec.Keys()))
+	change := templates.Change{ApplyPolicy: r.PostForm.Get("apply_policy") == "true"}
+	if name := r.PostForm.Get("name"); name != "" && name != t.Name {
+		change.Name = &name
+	}
+	baseVersion := t.Version
+	if n, err := strconv.Atoi(r.PostForm.Get("base_version")); err == nil {
+		baseVersion = n
+	}
+	if !t.ReadOnly() {
+		change.Spec = &spec
+		change.BaseVersion = &baseVersion
+	}
+	out, err := u.templates.Update(r.Context(), auth.FromContext(r.Context()).User.ID, t.ID, change)
+	if err != nil {
+		vs, _ := u.templates.Versions(r.Context(), t.ID)
+		e := u.editorFor(t, vs)
+		e.BaseVersion = baseVersion
+		if change.Name != nil {
+			e.Name = *change.Name
+		}
+		u.failEditor(w, r, e, shown, published(t), base, spec, err)
+		return
+	}
+	target := templatesPage + "/" + url.PathEscape(t.ID)
+	switch {
+	case out.NewVersion:
+		target += "?published=" + strconv.Itoa(out.Template.Version)
+	case change.Name != nil:
+		target += "?renamed=1"
+	default:
+		target += "?saved=1"
+	}
+	seeOther(w, target)
+}
+
+func (u *UI) deleteTemplate(w http.ResponseWriter, r *http.Request) {
+	t, err := u.templates.Get(r.Context(), chi.URLParam(r, "id"))
+	if err == nil {
+		err = u.templates.Delete(r.Context(), t.ID)
+	}
+	if err != nil {
+		u.failTemplates(w, r, err)
+		return
+	}
+	seeOther(w, templatesPage+"?deleted=1")
+}
+
+// failEditor shows the editor again with what was submitted (shown) and
+// why it couldn't be saved; the page counts its changes from published.
+func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEditor, shown, published fieldState, base map[string]string,
+	spec config.TemplateSpec, err error) {
+	status := http.StatusBadRequest
+	var problems []string
+	ie, invalid := errors.AsType[*templates.InvalidError](err)
+	switch {
+	case invalid:
+		problems = ie.Problems
+		e.Error = "The template can't be saved: fix the fields below."
+	case errors.Is(err, templates.ErrNameTaken):
+		status, e.Error = http.StatusConflict, "Another template has that name. Choose another."
+	case errors.Is(err, templates.ErrConfigManaged):
+		status, e.Error = http.StatusConflict, "This template is managed in the configuration file; change it there."
+	case errors.Is(err, templates.ErrVersionConflict):
+		status, e.Conflict = http.StatusConflict, true
+		e.Error = "Someone published a new version since you opened this page, so yours wasn't published. Your changes are kept below."
+	default:
+		u.failTemplates(w, r, err)
+		return
+	}
+	if !invalid {
+		_, problems = u.templates.Resolve(spec)
+	}
+	e.Problems = problems
+	e.Rows = editorRowsFor(shown, published, base, problems)
+	title := "New template"
+	if !e.New {
+		title = "Template " + e.Name
+	}
+	u.renderStatus(w, r, status, "template", pageData{Title: title, Nav: nav("Admin"), Page: e})
+}
+
+// failTemplates answers an error the templates pages can't show in
+// their forms.
+func (u *UI) failTemplates(w http.ResponseWriter, r *http.Request, err error) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	switch {
+	case errors.Is(err, templates.ErrNotFound):
+		http.Error(w, "There is no such template.", http.StatusNotFound)
+	case errors.Is(err, templates.ErrConfigManaged):
+		http.Error(w, "This template is managed in the configuration file; change it there.", http.StatusConflict)
+	default:
+		u.logger.Error("ui: the templates pages failed", slog.String("error", err.Error()),
+			slog.String("request_id", server.RequestID(r.Context())))
+		http.Error(w, "Something went wrong. Try again; the request ID names the problem in the server log.", http.StatusInternalServerError)
+	}
+}

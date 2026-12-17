@@ -42,6 +42,9 @@ type Config struct {
 	// PermissionSets are permission sets declared in the file (§7.26.4),
 	// which win over a database set of the same name.
 	PermissionSets PermissionSets `yaml:"permission_sets" secret:"false"`
+	// Templates are templates declared in the file (§7.2, §7.25.1),
+	// which win over a database template of the same name.
+	Templates Templates `yaml:"templates" secret:"false"`
 	// The notifications block (email and webhooks, §7.32) comes with
 	// M12.1; until then the key is refused like any unknown key.
 }
@@ -529,6 +532,9 @@ func (c *Config) finish() {
 	// No sets and an empty list are the same.
 	if c.PermissionSets == nil {
 		c.PermissionSets = PermissionSets{}
+	}
+	if c.Templates == nil {
+		c.Templates = Templates{}
 	}
 	if c.Auth.Proxy.TrustedProxies == nil {
 		c.Auth.Proxy.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)

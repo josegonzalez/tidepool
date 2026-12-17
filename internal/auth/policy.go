@@ -132,6 +132,27 @@ var DefaultRules = map[string]Rule{
 	"GET /account/tokens":              ruleRead,
 	"POST /account/tokens":             ruleBrowser,
 	"POST /account/tokens/{id}/revoke": ruleBrowser,
+
+	// Templates (PRD §7.2, §7.28): developers read the ones their
+	// permission sets allow; admins manage them, in the API and the
+	// editor pages.
+	"GET /api/templates":                               ruleRead,
+	"GET /api/templates/{id}":                          ruleRead,
+	"GET /api/admin/templates":                         ruleAdmin,
+	"POST /api/admin/templates":                        ruleAdmin,
+	"GET /api/admin/templates/{id}":                    ruleAdmin,
+	"PATCH /api/admin/templates/{id}":                  ruleAdmin,
+	"DELETE /api/admin/templates/{id}":                 ruleAdmin,
+	"GET /api/admin/templates/{id}/versions":           ruleAdmin,
+	"POST /api/admin/templates/{id}/versions":          ruleAdmin,
+	"GET /api/admin/templates/{id}/versions/{version}": ruleAdmin,
+	"GET /admin":                        ruleAdmin,
+	"GET /admin/templates":              ruleAdmin,
+	"GET /admin/templates/new":          ruleAdmin,
+	"POST /admin/templates":             ruleAdminBrowser,
+	"GET /admin/templates/{id}":         ruleAdmin,
+	"POST /admin/templates/{id}":        ruleAdminBrowser,
+	"POST /admin/templates/{id}/delete": ruleAdminBrowser,
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

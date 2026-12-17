@@ -178,6 +178,7 @@ The browser tests publish entries through `POST /test/activity` and `POST /test/
 | `internal/server/` | The HTTP router, middleware, `/healthz`, metrics and the serve and shutdown lifecycle. |
 | `internal/auth/` | Users, sessions, sign-in, invites, SSH keys, API tokens, groups, permission sets and the route rules, with their API in `authapi/` (see [signing in](#signing-in-and-authenticating-api-calls)). |
 | `internal/permissions/` | The permission set document, its validation, and the union and checks over it. |
+| `internal/templates/` | Templates and their versions, merged with the defaults block when read (`config.ResolveTemplate`), the declared templates' sync, and the API in `templatesapi/`. |
 | `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
 | `internal/events/` | The in-process publish/subscribe hub and its Server-Sent Events streams. |
 | `internal/activity/` | The activity feed: recording, listing, filters and retention, with `GET /api/events` in `activityapi/`. |

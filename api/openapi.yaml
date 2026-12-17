@@ -60,6 +60,8 @@ tags:
     description: The signed-in user's profile, password, SSH keys, API tokens and access (PRD §7.26.2 to §7.26.4).
   - name: Users
     description: Users, invites, their tokens and permission sets, for admins (PRD §7.26.2 to §7.26.4), and accepting an invite.
+  - name: Templates
+    description: The templates a user may make servers from (PRD §7.2, §7.26.4).
 
 paths:
   /healthz:
@@ -1593,6 +1595,342 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/templates:
+    get:
+      operationId: listTemplates
+      tags: [Templates]
+      summary: List the templates the caller may use
+      description: |
+        A summary of each template servers can be made from that the
+        caller's permission sets allow (PRD §7.26.4, §7.28): what it runs
+        on and its timers, without its setup script, publisher or
+        problems. Admins see every usable template, also as summaries;
+        the full view is under `/api/admin/templates`. Templates the
+        configuration file declares come first, then the database's, each
+        ordered by name. A developer with no permission set allowing
+        templates gets an empty list.
+      responses:
+        "200":
+          description: The templates.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateSummaryList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/templates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getTemplate
+      tags: [Templates]
+      summary: Read a template the caller may use
+      description: |
+        A summary of one template, by id, at its current version. A
+        template the caller's permission sets don't allow, that a
+        declared template hides, or that can't be used, answers `404`,
+        as one that doesn't exist does.
+      responses:
+        "200":
+          description: The template's summary.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/templates:
+    get:
+      operationId: listAdminTemplates
+      tags: [Admin]
+      summary: List templates
+      description: |
+        Every template at its current version (PRD §7.2, §7.28): those the
+        configuration file declares (`source: config`, read-only) first,
+        then the database's, each ordered by name. A database template
+        whose name a declared one takes is marked `hidden_by_config`.
+        Admins only.
+      responses:
+        "200":
+          description: The templates.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createTemplate
+      tags: [Admin]
+      summary: Create a template
+      description: |
+        Creates a database template whose version 1 sets the fields in
+        `spec`; every other field inherits from the defaults block. A
+        spec that doesn't validate answers `400` with every problem in
+        `details.problems`. A name another template has, in the database
+        or the configuration file, answers `409 name_taken`. Admins only.
+        The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemplateCreate"
+      responses:
+        "201":
+          description: The template.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/templates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getAdminTemplate
+      tags: [Admin]
+      summary: Read a template
+      description: One template at its current version; a declared template's id is `config:` and its name in lower case. Admins only.
+      responses:
+        "200":
+          description: The template.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: renameTemplate
+      tags: [Admin]
+      summary: Rename a template
+      description: |
+        Renames a database template. Permission sets name templates by
+        id, so a rename doesn't change who may use it. A declared template
+        answers `409 config_managed`; a database template a declared one
+        hides can be renamed out of the clash. Admins only. The body is
+        JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemplateRename"
+      responses:
+        "200":
+          description: The template.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteTemplate
+      tags: [Admin]
+      summary: Delete a template
+      description: |
+        Deletes a database template and its versions. A declared template
+        answers `409 config_managed`. Admins only.
+      responses:
+        "204":
+          description: The template was deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/templates/{id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listTemplateVersions
+      tags: [Admin]
+      summary: List a template's versions
+      description: Every version of the template, newest first. Versions never change once published. Admins only.
+      responses:
+        "200":
+          description: The versions.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateVersionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: publishTemplate
+      tags: [Admin]
+      summary: Publish a new version
+      description: |
+        Publishes `spec` as the template's next version (PRD §7.28) and
+        answers `201` with the fields it changes. A spec equal to the
+        current one, once durations, sizes, unordered lists and line
+        endings are written the one way a spec stores them, publishes
+        nothing and answers `200` with empty lists. With `base_version`,
+        a template whose current version is another answers `409
+        version_conflict`, so a stale page can't undo someone else's
+        publish. `apply_policy_to_running` asks for the new version's
+        policy fields to apply to running servers; infra and storage
+        fields always wait for a recreate. A template the configuration
+        file declares or hides answers `409 config_managed`. Admins only.
+        The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemplatePublish"
+      responses:
+        "200":
+          description: Nothing changed; no version was published.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplatePublished"
+        "201":
+          description: The template at its new version and what changed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplatePublished"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/templates/{id}/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/VersionPath"
+    get:
+      operationId: getTemplateVersion
+      tags: [Admin]
+      summary: Read one version of a template
+      description: One version, with its settings worked out against the defaults in effect. Admins only.
+      responses:
+        "200":
+          description: The version.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateVersion"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -1649,6 +1987,14 @@ components:
       description: The user's id.
       schema:
         type: string
+    VersionPath:
+      name: version
+      in: path
+      required: true
+      description: The template version, from 1.
+      schema:
+        type: integer
+        minimum: 1
     Cursor:
       name: cursor
       in: query
@@ -2430,7 +2776,13 @@ components:
       properties:
         templates:
           type: array
-          description: Templates the user may use.
+          description: |
+            Templates the user may use. A set stored in the database holds
+            template ids, so a rename doesn't change it; requests may give
+            names or ids, which are resolved to ids when the set is written
+            (`400` for one no template has). A set declared in the
+            configuration file holds names. The set's `templates` shows
+            both.
           items:
             type: string
         grantable:
@@ -2533,6 +2885,11 @@ components:
         hidden_by_config:
           type: boolean
           description: A database set whose name a configuration set takes; that set's permissions apply to its assignments.
+        templates:
+          type: array
+          description: The templates `permissions.templates` names, each with its id and current name.
+          items:
+            $ref: "#/components/schemas/TemplateRef"
         created_at:
           type: string
           format: date-time
@@ -2706,3 +3063,505 @@ components:
                 type: string
         permissions:
           $ref: "#/components/schemas/Permissions"
+        templates:
+          type: array
+          description: The templates the effective permissions allow, by id with their names.
+          items:
+            $ref: "#/components/schemas/TemplateRef"
+    TemplateRef:
+      type: object
+      additionalProperties: false
+      description: |
+        A template a permission set names. A database set names templates
+        by id, shown with the template's current name, which is absent
+        when the template was deleted; a declared set names them by name,
+        shown with the id it resolves to, which is absent when no template
+        has the name. `*` is any template.
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    Duration:
+      type: string
+      description: A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+    Size:
+      type: string
+      description: A binary size such as `20G` (20 GiB) or `512M`.
+    TemplateSpec:
+      type: object
+      additionalProperties: false
+      description: |
+        The fields a template version sets (PRD §7.2): the template-only
+        fields and any key of the defaults block (§7.25.1), each optional.
+        A field left out, or null, inherits from the defaults block, field
+        by field; a list replaces the default list.
+      properties:
+        description:
+          type: string
+          maxLength: 256
+        provider:
+          type: string
+          description: The provider that creates the template's servers; required once defaults are applied.
+        image:
+          type: string
+        size:
+          type: string
+          description: The provider's instance size.
+        arch:
+          type: string
+          enum: [amd64, arm64]
+        regions:
+          type: array
+          description: Allowed regions; the first is the default.
+          items:
+            type: string
+        agent_install:
+          type: string
+          enum: [prebaked, cloud_init]
+        setup_script:
+          type: string
+        home_seed:
+          $ref: "#/components/schemas/TemplateHomeSeed"
+        devcontainers:
+          type: boolean
+        connect:
+          type: object
+          additionalProperties: false
+          properties:
+            on_stopped:
+              type: string
+              enum: [create, prompt, refuse]
+        idle_timeout:
+          $ref: "#/components/schemas/Duration"
+        max_lifetime:
+          $ref: "#/components/schemas/Duration"
+        idle_action:
+          type: string
+          enum: [stop, terminate]
+        lifetime_action:
+          type: string
+          enum: [stop, terminate]
+        warnings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Duration"
+        activity_signals:
+          type: array
+          items:
+            type: string
+            enum: [sessions, input, agent_load, previews]
+        agent_load:
+          type: object
+          additionalProperties: false
+          properties:
+            cpu_percent:
+              type: integer
+            window:
+              $ref: "#/components/schemas/Duration"
+            processes:
+              type: array
+              items:
+                type: string
+        pause:
+          type: object
+          additionalProperties: false
+          properties:
+            allowed:
+              type: boolean
+            holds_lifetime:
+              type: boolean
+            max:
+              $ref: "#/components/schemas/Duration"
+        recording:
+          type: string
+          enum: ["off", output, output_input]
+        sessions:
+          type: object
+          additionalProperties: false
+          properties:
+            max_per_user:
+              type: integer
+            max_duration:
+              $ref: "#/components/schemas/Duration"
+            idle_disconnect:
+              $ref: "#/components/schemas/Duration"
+        home:
+          type: object
+          additionalProperties: false
+          properties:
+            mode:
+              type: string
+              enum: [block, sync, network]
+            size:
+              $ref: "#/components/schemas/Size"
+            second_server:
+              type: string
+              enum: [refuse, fresh, snapshot_copy, require_network]
+            excludes:
+              type: array
+              items:
+                type: string
+        data:
+          type: object
+          additionalProperties: false
+          properties:
+            size:
+              $ref: "#/components/schemas/Size"
+            mount_path:
+              type: string
+            expiry:
+              $ref: "#/components/schemas/Duration"
+        snapshots:
+          type: object
+          additionalProperties: false
+          properties:
+            schedule:
+              type: string
+        sync:
+          type: object
+          additionalProperties: false
+          properties:
+            push_interval:
+              $ref: "#/components/schemas/Duration"
+        network:
+          type: object
+          additionalProperties: false
+          properties:
+            mode:
+              type: string
+              enum: [private, public]
+            direct_access:
+              type: boolean
+            reachability:
+              type: string
+              enum: [tunnel, private_network]
+        previews:
+          type: object
+          additionalProperties: false
+          properties:
+            access:
+              type: string
+              enum: [owner_choice, private, public]
+            rate_limit:
+              type: object
+              additionalProperties: false
+              properties:
+                rps:
+                  type: integer
+                burst:
+                  type: integer
+        agent:
+          type: object
+          additionalProperties: false
+          properties:
+            offline_grace:
+              $ref: "#/components/schemas/Duration"
+            offline_action:
+              type: string
+              enum: [stop, none]
+        pool:
+          type: object
+          additionalProperties: false
+          properties:
+            mode:
+              type: string
+              enum: ["off", fixed, schedule]
+            max_age:
+              $ref: "#/components/schemas/Duration"
+        retries:
+          type: object
+          additionalProperties: false
+          properties:
+            attempts:
+              type: integer
+            initial_backoff:
+              $ref: "#/components/schemas/Duration"
+        jobs:
+          type: object
+          additionalProperties: false
+          properties:
+            max_runtime:
+              $ref: "#/components/schemas/Duration"
+            use_pool:
+              type: boolean
+            attach_volumes:
+              type: boolean
+    TemplateHomeSeed:
+      type: object
+      additionalProperties: false
+      description: How a new home gets its contents (PRD §7.9.2.1).
+      properties:
+        mode:
+          type: string
+          enum: [files, volume]
+        snapshot:
+          type: string
+          description: The admin's seed snapshot, for `volume`.
+        user_snapshots:
+          type: boolean
+          description: Users may seed from their own home snapshots, for `volume`.
+    TemplateSettings:
+      description: "The template in effect, every field set: the defaults block with the version's spec applied."
+      allOf:
+        - $ref: "#/components/schemas/TemplateSpec"
+        - type: object
+          required: [description, provider, image, size, arch, regions, agent_install, setup_script, home_seed,
+            devcontainers, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            activity_signals, agent_load, pause, recording, sessions, home, data, snapshots, sync, network,
+            previews, agent, pool, retries, jobs]
+    Template:
+      type: object
+      required: [id, name, source, read_only, usable, version, spec, settings, overridden, problems, published_by,
+        published_at, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: The template's id; `config:` and the name in lower case for a declared template.
+        name:
+          type: string
+        source:
+          type: string
+          enum: [database, config]
+          x-enum-varnames: [TemplateSourceDatabase, TemplateSourceConfig]
+          description: "`config` templates are declared in the configuration file and win over a database template of the same name."
+        read_only:
+          type: boolean
+          description: New versions can't be published through the API (a declared template, or one a declared template hides).
+        hidden_by_config:
+          type: boolean
+          description: A database template whose name a declared template takes; it can only be renamed or deleted.
+        usable:
+          type: boolean
+          description: Servers can be made from it; it isn't hidden and has no problems.
+        version:
+          type: integer
+          description: The current version, from 1.
+        spec:
+          $ref: "#/components/schemas/TemplateSpec"
+        settings:
+          $ref: "#/components/schemas/TemplateSettings"
+        overridden:
+          type: array
+          description: The dotted keys the current version sets; every other field inherits from the defaults block.
+          items:
+            type: string
+        problems:
+          type: array
+          description: What makes the settings invalid against the defaults in effect, each starting with its key; a template with problems can't be used.
+          items:
+            type: string
+        published_by:
+          type: string
+          description: The id of the user who published the current version, or `config`.
+        published_by_name:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TemplateList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Template"
+    TemplateSummary:
+      type: object
+      description: |
+        What a developer sees of a template (PRD §7.28): what its servers
+        run on and the timers that end them, with the settings that move
+        those timers. It leaves out the setup script, the publisher and
+        the problems.
+      required: [id, name, version, description, provider, image, size, arch, regions, idle_timeout, idle_action,
+        max_lifetime, lifetime_action, warnings, activity_signals, agent_load, pause, sessions, agent]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        version:
+          type: integer
+        description:
+          type: string
+        provider:
+          type: string
+        image:
+          type: string
+        size:
+          type: string
+        arch:
+          type: string
+          enum: [amd64, arm64]
+        regions:
+          type: array
+          description: Allowed regions; the first is the default.
+          items:
+            type: string
+        idle_timeout:
+          $ref: "#/components/schemas/Duration"
+        idle_action:
+          type: string
+          enum: [stop, terminate]
+        max_lifetime:
+          $ref: "#/components/schemas/Duration"
+        lifetime_action:
+          type: string
+          enum: [stop, terminate]
+        warnings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Duration"
+        activity_signals:
+          type: array
+          description: What counts as activity for the idle timer.
+          items:
+            type: string
+            enum: [sessions, input, agent_load, previews]
+        agent_load:
+          type: object
+          required: [cpu_percent, window, processes]
+          additionalProperties: false
+          properties:
+            cpu_percent:
+              type: integer
+            window:
+              $ref: "#/components/schemas/Duration"
+            processes:
+              type: array
+              items:
+                type: string
+        pause:
+          type: object
+          required: [allowed, holds_lifetime, max]
+          additionalProperties: false
+          properties:
+            allowed:
+              type: boolean
+            holds_lifetime:
+              type: boolean
+            max:
+              $ref: "#/components/schemas/Duration"
+        sessions:
+          type: object
+          required: [max_duration, idle_disconnect]
+          additionalProperties: false
+          properties:
+            max_duration:
+              $ref: "#/components/schemas/Duration"
+            idle_disconnect:
+              $ref: "#/components/schemas/Duration"
+        agent:
+          type: object
+          required: [offline_grace, offline_action]
+          additionalProperties: false
+          properties:
+            offline_grace:
+              $ref: "#/components/schemas/Duration"
+            offline_action:
+              type: string
+              enum: [stop, none]
+    TemplateSummaryList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateSummary"
+    TemplateCreate:
+      type: object
+      required: [name, spec]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          description: 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
+        spec:
+          $ref: "#/components/schemas/TemplateSpec"
+    TemplateRename:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+    TemplatePublish:
+      type: object
+      required: [spec]
+      additionalProperties: false
+      properties:
+        spec:
+          $ref: "#/components/schemas/TemplateSpec"
+        apply_policy_to_running:
+          type: boolean
+          description: Apply the new version's policy fields (lifecycle, pause, sessions, recording, previews, agent offline, connect) to running servers.
+        base_version:
+          type: integer
+          minimum: 1
+          description: The version the spec was made from; publishing answers `409 version_conflict` when the current version is another.
+    TemplatePublished:
+      type: object
+      required: [template, changed, policy_changed]
+      additionalProperties: false
+      properties:
+        template:
+          $ref: "#/components/schemas/Template"
+        changed:
+          type: array
+          description: The dotted keys the new version changes, in value or in being set or inherited; never empty for a new version, and empty when nothing was published.
+          items:
+            type: string
+        policy_changed:
+          type: array
+          description: Those of `changed` that are policy fields.
+          items:
+            type: string
+    TemplateVersion:
+      type: object
+      required: [template_id, version, spec, settings, problems, published_by, published_at, apply_policy_to_running]
+      additionalProperties: false
+      properties:
+        template_id:
+          type: string
+        version:
+          type: integer
+        spec:
+          $ref: "#/components/schemas/TemplateSpec"
+        settings:
+          $ref: "#/components/schemas/TemplateSettings"
+        problems:
+          type: array
+          items:
+            type: string
+        published_by:
+          type: string
+        published_by_name:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        apply_policy_to_running:
+          type: boolean
+    TemplateVersionList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateVersion"

@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -186,6 +187,13 @@ func apiError(status int, data []byte) error {
 		return command.NewUserError(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)), "Check --server names a Tidepool server.")
 	}
 	msg := e.Error.Message
+	if e.Error.Details != nil {
+		if problems, ok := (*e.Error.Details)["problems"].([]any); ok && len(problems) > 1 {
+			for _, p := range problems {
+				msg += fmt.Sprintf("\n  %v", p)
+			}
+		}
+	}
 	hint := ""
 	switch {
 	case status == http.StatusUnauthorized:
@@ -197,7 +205,24 @@ func apiError(status int, data []byte) error {
 	case e.Error.Code == "config_managed":
 		hint = "Change it in the configuration file instead."
 	}
-	return command.NewUserError(msg, hint)
+	ue := command.NewUserError(msg, hint)
+	ue.Err = &apiStatus{Status: status, Code: e.Error.Code}
+	return ue
+}
+
+// apiStatus is the status and code of an error response, under the
+// UserError apiError returns.
+type apiStatus struct {
+	Status int
+	Code   string
+}
+
+func (e *apiStatus) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Code) }
+
+// isStatus reports whether err is an error response with the status.
+func isStatus(err error, status int) bool {
+	s, ok := errors.AsType[*apiStatus](err)
+	return ok && s.Status == status
 }
 
 // resolveGroup returns the id of the group named by arg, an id or a name.

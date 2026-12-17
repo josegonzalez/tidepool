@@ -170,23 +170,28 @@ type Options struct {
 	Public []string
 	// LimiterCapacity bounds each rate limiter table; zero means 10,000.
 	LimiterCapacity int
+	// Templates lists the templates, for the template names permission
+	// sets give (§7.26.4). Without it there are no templates.
+	Templates func(ctx context.Context) ([]TemplateRef, error)
 }
 
 // Service is sign-in.
 type Service struct {
-	st      *store.Store
-	rec     *audit.Recorder
-	cfg     func() *config.Config
-	clock   clock.Clock
-	logger  *slog.Logger
-	hasher  *hasher
-	limiter *limiter
-	extra   []Authenticator
-	rules   map[string]Rule
-	cop     *http.CrossOriginProtection
-	secret  []byte
-	warn    warnTimer
-	streams streams
+	st        *store.Store
+	rec       *audit.Recorder
+	cfg       func() *config.Config
+	clock     clock.Clock
+	logger    *slog.Logger
+	hasher    *hasher
+	limiter   *limiter
+	extra     []Authenticator
+	rules     map[string]Rule
+	cop       *http.CrossOriginProtection
+	secret    []byte
+	warn      warnTimer
+	streams   streams
+	templates func(ctx context.Context) ([]TemplateRef, error)
+	matches   declaredMatches
 }
 
 // sessionSecretName is the auth_secrets row holding the generated
@@ -200,7 +205,10 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		return nil, errors.New("auth: Store, Recorder and Config are required")
 	}
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, logger: o.Logger,
-		cop: http.NewCrossOriginProtection()}
+		cop: http.NewCrossOriginProtection(), templates: o.Templates}
+	if s.templates == nil {
+		s.templates = func(context.Context) ([]TemplateRef, error) { return nil, nil }
+	}
 	// API tokens come first: a request that sends one acts as its token
 	// even with a session cookie.
 	s.extra = append([]Authenticator{tokenAuthenticator{s}}, o.Authenticators...)

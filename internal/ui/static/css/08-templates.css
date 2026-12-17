@@ -1,0 +1,121 @@
+/* The templates list and editor (#30, the chosen Template design): a
+ * header with the version chip and the unpublished changes, one card of
+ * labelled rows, and the publish dialog. A field the version doesn't
+ * set shows ↺; one it sets shows a button that inherits again. */
+.tpl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.tpl-head h1 { margin: 0; font-size: var(--text-lg); }
+.tpl-changes { font-size: var(--text-sm); }
+
+.notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  font-size: var(--text-sm);
+}
+.notice-warn { color: var(--text-warn); border-color: var(--status-warn); background: var(--warn-bg); }
+.mono { font-family: var(--font-mono); }
+
+.tpl-editor { display: flex; flex-direction: column; gap: var(--space-5); }
+.tpl-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.tpl-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 14px;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  align-items: start;
+}
+.tpl-row-label { padding-top: var(--space-2); }
+.tpl-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+.tpl-foot { margin: 0; padding: var(--space-3) var(--space-4); font-size: var(--text-sm); }
+
+.tf { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tf label { display: inline-flex; align-items: center; gap: 6px; }
+.tf-wide { flex-basis: 100%; }
+.tf-area { flex-direction: column; align-items: stretch; flex: 1; }
+.tf-area textarea { font-family: var(--font-mono); padding: var(--space-2); min-height: 120px; width: 100%; resize: vertical; }
+.tf-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.tf-check input { min-height: 0; }
+.tf-name input { width: 220px; }
+.w-short { width: 72px; }
+.w-mid { width: 150px; }
+.w-long { width: min(480px, 100%); }
+
+.tf-inherit { cursor: help; }
+.tf-reset {
+  font: inherit;
+  font-size: var(--text-xs);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  cursor: pointer;
+  display: none;
+}
+.tf-reset:hover { background: var(--bg-panel); color: var(--text-body); }
+.tf-set .tf-inherit { display: none; }
+.tf-set .tf-reset { display: inline-flex; }
+.tpl-fieldset:disabled .tf-reset { display: none; }
+.tf-error input, .tf-error select, .tf-error textarea { border-color: var(--status-danger); }
+.tf-message, .tpl-problems li { color: var(--text-danger); font-size: var(--text-xs); }
+.tf-note { color: var(--text-warn); }
+
+.tpl-problems { padding: var(--space-3) var(--space-4); }
+.tpl-problems h2, .tpl-versions h2 { margin: 0 0 var(--space-2); }
+.tpl-problems ul { margin: 0; padding-left: var(--space-5); }
+
+.tpl-list table, .tpl-versions table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
+.tpl-list th, .tpl-versions th {
+  text-align: left;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-weight: 600;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.tpl-list td, .tpl-versions td { padding: 10px var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+.tpl-list .empty { margin: 0; padding: var(--space-5); color: var(--text-muted); }
+.tpl-versions { padding: var(--space-3) var(--space-4); overflow-x: auto; }
+.tpl-list { overflow-x: auto; }
+
+.tpl-dialog {
+  max-width: 520px;
+  width: calc(100% - 2 * var(--space-4));
+  padding: var(--space-4);
+  color: var(--text-body);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--shadow-pop);
+}
+.tpl-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+.tpl-dialog::backdrop { background: var(--scrim); }
+.tpl-dialog h2 { margin: 0; font-size: var(--text-md); }
+.tpl-dialog p { margin: 0; font-size: var(--text-sm); }
+.tpl-dialog-actions { display: flex; gap: var(--space-2); justify-content: flex-end; }
+
+.tpl-delete { padding: var(--space-3) var(--space-4); }
+.tpl-delete summary { cursor: pointer; color: var(--text-danger); font-size: var(--text-sm); }
+.tpl-delete form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-2); }
+.tpl-delete p { margin: 0; }
+
+@media (max-width: 640px) {
+  .tpl-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .tpl-row-label { padding-top: 0; }
+  .tf-name input, .w-mid { width: 100%; }
+}

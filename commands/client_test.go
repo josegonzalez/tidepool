@@ -157,6 +157,9 @@ permission_sets:
   - name: ops
     permissions:
       break_glass: true
+templates:
+  - name: go
+    provider: docker
 `)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -267,6 +270,9 @@ permission_sets:
 	fail(t, "permission-sets", "grant", "gophers", "--group", "nobody")
 	fail(t, "permission-sets", "show", "nothing")
 	ok(t, "permission-sets", "delete", "gophers")
+
+	veraFile, _ := veraSession.token("/api/me/tokens", "read")
+	testTemplatesCLI(t, veraFile, vera.Id)
 
 	ok(t, "groups", "remove-member", "infra", "vera")
 	fail(t, "groups", "remove-member", "infra", "vera")

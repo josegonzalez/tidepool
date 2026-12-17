@@ -31,6 +31,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/metrics"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/templates"
+	"github.com/josegonzalez/tidepool/internal/templates/templatesapi"
 	"github.com/josegonzalez/tidepool/internal/ui"
 )
 
@@ -176,18 +178,27 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// names their actors; the audit log's admin routes are for admins.
 	rec := audit.New(audit.Options{Store: st, Clock: c.clock, Logger: logger,
 		Retention: func() time.Duration { return mgr.Current().Retention.Audit.Std() }})
+	// Templates (§7.2) come before sign-in, whose permission sets name
+	// them; a template created, renamed or deleted checks the names the
+	// declared permission sets give again.
+	var authSvc *auth.Service
+	tplSvc := templates.New(templates.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
+		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) }})
 	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
-		Logger: logger, HashParams: c.hashParams}
+		Logger: logger, HashParams: c.hashParams, Templates: templateRefs(tplSvc)}
 	if uiTest != nil {
 		authOpts.Rules = uiTest.rules
 	}
-	authSvc, err := auth.New(ctx, authOpts)
-	if err != nil {
+	if authSvc, err = auth.New(ctx, authOpts); err != nil {
 		return err
 	}
 	if err := authSvc.Bootstrap(ctx); err != nil {
 		return err
 	}
+	if _, err := tplSvc.SyncConfig(ctx); err != nil {
+		return fmt.Errorf("storing the templates the configuration declares: %w", err)
+	}
+	authSvc.LogTemplateWarnings(ctx)
 	auditOpts := auditapi.Options{Recorder: rec, Clock: c.clock,
 		Authorize: auth.AdminCheck(auditapi.ErrUnauthenticated, auditapi.ErrForbidden)}
 
@@ -205,7 +216,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		viewer = uiTest.viewer(viewer)
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
-	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc})
+	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
+		Templates: tplSvc})
 	if err != nil {
 		return err
 	}
@@ -235,6 +247,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Mount: func(r chi.Router) {
 			webUI.Mount(r)
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
+			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			auditapi.Mount(auditOpts)(r)
 			if uiTest != nil {
 				uiTest.routes(feed, c.clock)(r)
@@ -260,8 +273,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// and the job queue.
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go server.ReloadOnSignal(runCtx, hup, reloadNotifier{mgr: mgr, after: func(old, next *config.Config) {
+	go server.ReloadOnSignal(runCtx, hup, reloadNotifier{mgr: mgr, after: func(old, next *config.Config) []string {
 		authSvc.ConfigReloaded(runCtx, old, next)
+		return afterReload(runCtx, tplSvc, authSvc)
 	}}, logger)
 
 	// The job queue (§9) runs beside the HTTP server. When runCtx ends it
@@ -331,15 +345,44 @@ func feedViewer(r *http.Request) (activity.Viewer, error) {
 // reload succeeds, tells after what changed, so access that depends on
 // the configuration is checked again.
 type reloadNotifier struct {
-	mgr   *config.Manager
-	after func(old, next *config.Config)
+	mgr *config.Manager
+	// after returns warnings for the reload's result.
+	after func(old, next *config.Config) []string
 }
 
 func (r reloadNotifier) Reload() (config.ReloadResult, error) {
 	old := r.mgr.Current()
 	res, err := r.mgr.Reload()
 	if err == nil {
-		r.after(old, r.mgr.Current())
+		res.Warnings = append(res.Warnings, r.after(old, r.mgr.Current())...)
 	}
 	return res, err
+}
+
+// afterReload stores the templates the reloaded configuration declares
+// and returns the warnings of the reload: template names the declared
+// permission sets give that no template has, and a failure to store the
+// templates, which leaves the previous versions in effect.
+func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Service) []string {
+	var warnings []string
+	if _, err := tpl.SyncConfig(ctx); err != nil {
+		warnings = append(warnings, "storing the templates the configuration declares failed: "+err.Error())
+	}
+	refs, err := authSvc.CheckTemplateRefs(ctx)
+	if err != nil {
+		return append(warnings, "checking the permission sets' templates failed: "+err.Error())
+	}
+	return append(warnings, refs...)
+}
+
+// templateRefs lists the templates for sign-in's permission sets.
+func templateRefs(tpl *templates.Service) func(ctx context.Context) ([]auth.TemplateRef, error) {
+	return func(ctx context.Context) ([]auth.TemplateRef, error) {
+		refs, err := tpl.Refs(ctx)
+		out := make([]auth.TemplateRef, len(refs))
+		for i, r := range refs {
+			out[i] = auth.TemplateRef{ID: r.ID, Name: r.Name, Hidden: r.Hidden}
+		}
+		return out, err
+	}
 }

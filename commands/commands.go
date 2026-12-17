@@ -70,5 +70,26 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"permission-sets revoke": func() (cli.Command, error) {
 			return &PermissionSetsRevokeCommand{apiCommand: api()}, nil
 		},
+		"templates list": func() (cli.Command, error) {
+			return &TemplatesListCommand{apiCommand: api()}, nil
+		},
+		"templates show": func() (cli.Command, error) {
+			return &TemplatesShowCommand{apiCommand: api()}, nil
+		},
+		"templates create": func() (cli.Command, error) {
+			return &TemplatesCreateCommand{apiCommand: api()}, nil
+		},
+		"templates publish": func() (cli.Command, error) {
+			return &TemplatesPublishCommand{apiCommand: api()}, nil
+		},
+		"templates edit": func() (cli.Command, error) {
+			return &TemplatesEditCommand{apiCommand: api()}, nil
+		},
+		"templates versions": func() (cli.Command, error) {
+			return &TemplatesVersionsCommand{apiCommand: api()}, nil
+		},
+		"templates delete": func() (cli.Command, error) {
+			return &TemplatesDeleteCommand{apiCommand: api()}, nil
+		},
 	}
 }

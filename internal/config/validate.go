@@ -99,7 +99,8 @@ func (c *Config) Validate() error {
 	ch.oneOf("connect.on_missing", c.Connect.OnMissing, "create", "prompt", "refuse")
 	ch.oneOf("connect.on_stopped", c.Connect.OnStopped, "create", "prompt", "refuse")
 	c.Auth.validate(ch)
-	c.Defaults.validate(ch)
+	c.Defaults.validate(ch, "defaults.")
+	c.validateTemplates(ch)
 	c.Quotas.validate(ch)
 	c.HostDefaults.validate(ch)
 	c.Retention.validate(ch)
@@ -274,65 +275,67 @@ func validTrusted(s string) bool {
 // ActivitySignals are the signals a template can enable (§7.7.1).
 var ActivitySignals = []string{"sessions", "input", "agent_load", "previews"}
 
-func (d TemplateDefaults) validate(ch *checker) {
-	ch.positive("defaults.idle_timeout", d.IdleTimeout)
-	ch.positive("defaults.max_lifetime", d.MaxLifetime)
-	ch.oneOf("defaults.idle_action", d.IdleAction, "stop", "terminate")
-	ch.oneOf("defaults.lifetime_action", d.LifetimeAction, "stop", "terminate")
+func (d TemplateDefaults) validate(ch *checker, p string) {
+	ch.positive(p+"idle_timeout", d.IdleTimeout)
+	ch.positive(p+"max_lifetime", d.MaxLifetime)
+	ch.oneOf(p+"idle_action", d.IdleAction, "stop", "terminate")
+	ch.oneOf(p+"lifetime_action", d.LifetimeAction, "stop", "terminate")
 	// Warnings come before either action (§7.7.2), so each must be shorter
 	// than both timers.
 	for i, w := range d.Warnings {
-		key := fmt.Sprintf("defaults.warnings[%d]", i)
+		key := fmt.Sprintf(p+"warnings[%d]", i)
 		ch.positive(key, w)
 		for _, timer := range []struct {
 			key string
 			d   Duration
-		}{{"defaults.idle_timeout", d.IdleTimeout}, {"defaults.max_lifetime", d.MaxLifetime}} {
+		}{{p + "idle_timeout", d.IdleTimeout}, {p + "max_lifetime", d.MaxLifetime}} {
 			if timer.d > 0 && w >= timer.d {
 				ch.add(key, "must be shorter than %s (%s); got %s", timer.key, FormatDuration(timer.d.Std()), FormatDuration(w.Std()))
 			}
 		}
 	}
-	ch.subset("defaults.activity_signals", d.ActivitySignals, ActivitySignals...)
-	if p := d.AgentLoad.CPUPercent; p < 1 || p > 100 {
-		ch.add("defaults.agent_load.cpu_percent", "must be from 1 to 100; got %d", p)
+	ch.subset(p+"activity_signals", d.ActivitySignals, ActivitySignals...)
+	if pct := d.AgentLoad.CPUPercent; pct < 1 || pct > 100 {
+		ch.add(p+"agent_load.cpu_percent", "must be from 1 to 100; got %d", pct)
 	}
-	ch.positive("defaults.agent_load.window", d.AgentLoad.Window)
+	ch.positive(p+"agent_load.window", d.AgentLoad.Window)
+	ch.textList(p+"agent_load.processes", d.AgentLoad.Processes)
 	if d.Pause.Allowed {
-		ch.positive("defaults.pause.max", d.Pause.Max)
+		ch.positive(p+"pause.max", d.Pause.Max)
 	}
-	validRecording(ch, "defaults.recording", d.Recording)
-	ch.atLeast("defaults.sessions.max_per_user", d.Sessions.MaxPerUser, 1)
-	ch.positive("defaults.sessions.max_duration", d.Sessions.MaxDuration)
-	ch.oneOf("defaults.home.mode", d.Home.Mode, "block", "sync", "network")
+	validRecording(ch, p+"recording", d.Recording)
+	ch.atLeast(p+"sessions.max_per_user", d.Sessions.MaxPerUser, 1)
+	ch.positive(p+"sessions.max_duration", d.Sessions.MaxDuration)
+	ch.oneOf(p+"home.mode", d.Home.Mode, "block", "sync", "network")
 	if d.Home.Size <= 0 {
-		ch.add("defaults.home.size", "must be a size above 0")
+		ch.add(p+"home.size", "must be a size above 0")
 	}
-	ch.oneOf("defaults.home.second_server", d.Home.SecondServer, "refuse", "fresh", "snapshot_copy", "require_network")
+	ch.oneOf(p+"home.second_server", d.Home.SecondServer, "refuse", "fresh", "snapshot_copy", "require_network")
+	ch.textList(p+"home.excludes", d.Home.Excludes)
 	if d.Home.SecondServer == "require_network" && d.Home.Mode == "block" {
-		ch.add("defaults.home.second_server", "require_network needs defaults.home.mode network, not block")
+		ch.add(p+"home.second_server", "require_network needs %shome.mode network, not block", p)
 	}
 	if d.Data.Size <= 0 {
-		ch.add("defaults.data.size", "must be a size above 0")
+		ch.add(p+"data.size", "must be a size above 0")
 	}
-	if !path.IsAbs(d.Data.MountPath) {
-		ch.add("defaults.data.mount_path", "must be an absolute path; got %q", d.Data.MountPath)
+	ch.mountPath(p+"data.mount_path", d.Data.MountPath)
+	ch.positive(p+"data.expiry", d.Data.Expiry)
+	if err := ParseSchedule(d.Snapshots.Schedule); err != nil {
+		ch.add(p+"snapshots.schedule", "%s", err.Error())
 	}
-	ch.positive("defaults.data.expiry", d.Data.Expiry)
-	ch.required("defaults.snapshots.schedule", d.Snapshots.Schedule)
-	ch.positive("defaults.sync.push_interval", d.Sync.PushInterval)
-	ch.oneOf("defaults.network.mode", d.Network.Mode, "private", "public")
-	ch.oneOf("defaults.network.reachability", d.Network.Reachability, "tunnel", "private_network")
-	ch.oneOf("defaults.previews.access", d.Previews.Access, "owner_choice", "private", "public")
-	ch.atLeast("defaults.previews.rate_limit.rps", d.Previews.RateLimit.RPS, 1)
-	ch.atLeast("defaults.previews.rate_limit.burst", d.Previews.RateLimit.Burst, 1)
-	ch.positive("defaults.agent.offline_grace", d.Agent.OfflineGrace)
-	ch.oneOf("defaults.agent.offline_action", d.Agent.OfflineAction, "stop", "none")
-	ch.oneOf("defaults.pool.mode", d.Pool.Mode, "off", "fixed", "schedule")
-	ch.positive("defaults.pool.max_age", d.Pool.MaxAge)
-	ch.atLeast("defaults.retries.attempts", d.Retries.Attempts, 1)
-	ch.positive("defaults.retries.initial_backoff", d.Retries.InitialBackoff)
-	ch.positive("defaults.jobs.max_runtime", d.Jobs.MaxRuntime)
+	ch.positive(p+"sync.push_interval", d.Sync.PushInterval)
+	ch.oneOf(p+"network.mode", d.Network.Mode, "private", "public")
+	ch.oneOf(p+"network.reachability", d.Network.Reachability, "tunnel", "private_network")
+	ch.oneOf(p+"previews.access", d.Previews.Access, "owner_choice", "private", "public")
+	ch.atLeast(p+"previews.rate_limit.rps", d.Previews.RateLimit.RPS, 1)
+	ch.atLeast(p+"previews.rate_limit.burst", d.Previews.RateLimit.Burst, 1)
+	ch.positive(p+"agent.offline_grace", d.Agent.OfflineGrace)
+	ch.oneOf(p+"agent.offline_action", d.Agent.OfflineAction, "stop", "none")
+	ch.oneOf(p+"pool.mode", d.Pool.Mode, "off", "fixed", "schedule")
+	ch.positive(p+"pool.max_age", d.Pool.MaxAge)
+	ch.atLeast(p+"retries.attempts", d.Retries.Attempts, 1)
+	ch.positive(p+"retries.initial_backoff", d.Retries.InitialBackoff)
+	ch.positive(p+"jobs.max_runtime", d.Jobs.MaxRuntime)
 }
 
 func validRecording(ch *checker, key, v string) {
