@@ -104,6 +104,10 @@ type Template struct {
 	Image   string `json:"image,omitempty"`
 	Size    string `json:"size,omitempty"`
 	Arch    string `json:"arch,omitempty"`
+	// ProviderOptions are the template's provider_options (§7.2): choices
+	// the provider defines and checks itself, such as a container
+	// runtime.
+	ProviderOptions map[string]string `json:"provider_options,omitempty"`
 }
 
 // Volume is a volume spec (§7.9).

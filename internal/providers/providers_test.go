@@ -12,6 +12,23 @@ import (
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
 
+func TestRequestTemplateJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tpl  providers.Template
+		want string
+	}{
+		{providers.Template{Image: "img"}, `{"image":"img"}`},
+		{providers.Template{Image: "img", ProviderOptions: map[string]string{"runtime": "runsc", "agent": "mounted"}},
+			`{"image":"img","provider_options":{"agent":"mounted","runtime":"runsc"}}`},
+	} {
+		got, err := json.Marshal(tc.tpl)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("template = %s, %v; want %s", got, err, tc.want)
+		}
+	}
+}
+
 func TestParseResponse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
