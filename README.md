@@ -17,7 +17,7 @@ A self-hosted manager for ephemeral development servers. Developers spin up a se
 
 ## Quick start
 
-Run the control server:
+Run the control server (the image runs the server from milestone 1, #21, on):
 
 ```bash
 docker run -d --name tidepool \
@@ -26,7 +26,7 @@ docker run -d --name tidepool \
   -e TIDEPOOL_PUBLIC_URL=https://tidepool.example.com \
   -e TIDEPOOL_PREVIEW_DOMAIN=preview.example.com \
   -e TIDEPOOL_BOOTSTRAP_ADMIN=admin \
-  ghcr.io/<org>/tidepool:latest
+  ghcr.io/josegonzalez/tidepool:latest
 ```
 
 Sign in, configure a provider and a template, add an SSH key, then create a server and connect:

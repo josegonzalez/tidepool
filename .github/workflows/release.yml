@@ -1,0 +1,225 @@
+name: release
+
+# Started by hand from the Actions tab (or `gh workflow run release.yml -f
+# bump_type=minor`): works out the next version after the latest tag, tests
+# the commit, tags it only once the tests pass, then publishes the GitHub
+# release, the binaries and the image with GoReleaser and signs them with
+# cosign's keyless mode. Tags pushed by this workflow don't start other
+# workflows, so every release step runs here. When the goreleaser job fails
+# after the tag is pushed, use "Re-run failed jobs" on the same run: a new
+# run refuses a commit that is already tagged.
+"on":
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: "Version bump type"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+# Only the jobs that push the tag and publish the release can write.
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  # Only install the downloads and checksums recorded in mise.lock, so the
+  # release toolchain is the one reviewed in the repository.
+  MISE_LOCKED: "1"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      new_version: ${{ steps.new_version.outputs.new_version }}
+    steps:
+      - name: Only release from main
+        if: github.ref != 'refs/heads/main'
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::Releases are made from main, not $REF"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The highest vMAJOR.MINOR.PATCH tag; other tags, such as
+      # v1.2.3-rc.1, are ignored. A commit that already has a version tag
+      # isn't released again: re-run the failed jobs of its run instead.
+      - name: Get latest tag
+        id: get_tag
+        run: |
+          EXISTING=$(git tag --list 'v*' --points-at "$GITHUB_SHA")
+          if [ -n "$EXISTING" ]; then
+            echo "::error::$GITHUB_SHA is already tagged $EXISTING; re-run the failed jobs of that release instead"
+            exit 1
+          fi
+          TAGS=$(git tag --list 'v*' --sort=-v:refname)
+          LATEST_TAG=$(grep -E -m 1 '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' <<<"$TAGS" || true)
+          LATEST_TAG=${LATEST_TAG:-v0.0.0}
+          echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          echo "Latest tag: $LATEST_TAG"
+
+      # The tag name is checked before any of it reaches shell arithmetic,
+      # which would evaluate expressions such as `x[$(cmd)]` inside it.
+      - name: Calculate new version
+        id: new_version
+        env:
+          LATEST_TAG: ${{ steps.get_tag.outputs.latest_tag }}
+          BUMP_TYPE: ${{ inputs.bump_type }}
+        run: |
+          if [[ ! "$LATEST_TAG" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]; then
+            echo "::error::The latest tag is not a vMAJOR.MINOR.PATCH version"
+            exit 1
+          fi
+          MAJOR=${BASH_REMATCH[1]}
+          MINOR=${BASH_REMATCH[2]}
+          PATCH=${BASH_REMATCH[3]}
+          case "$BUMP_TYPE" in
+            major)
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+              ;;
+            minor)
+              MINOR=$((MINOR + 1))
+              PATCH=0
+              ;;
+            patch)
+              PATCH=$((PATCH + 1))
+              ;;
+            *)
+              echo "::error::Unknown bump type"
+              exit 1
+              ;;
+          esac
+          NEW_VERSION="v${MAJOR}.${MINOR}.${PATCH}"
+          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "New version: $NEW_VERSION"
+
+  # Tests the commit the workflow started on, before anything is tagged.
+  test:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # mise itself is pinned, and the action checks the downloaded binary
+      # against sha256 (the linux-x64 binary from the release's
+      # mise-v<version>-linux-x64 archive). Bump both together, and with
+      # ci.yml.
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.12.2
+          sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
+          install_args: go
+      - name: Restore Go modules and build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-ci-test-
+      - name: Unit tests
+        run: mise run test
+      - name: Integration tests
+        run: mise run integration
+
+  tag:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The token is passed to the one push through git's environment
+      # configuration, so it is never written to .git/config or put on the
+      # command line.
+      - name: Create and push tag
+        env:
+          NEW_VERSION: ${{ needs.version.outputs.new_version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag "$NEW_VERSION"
+          AUTH=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH" \
+            git push origin "refs/tags/$NEW_VERSION"
+
+  # Builds the tested commit, not whatever the tag name resolves to, and
+  # stops if the tag no longer points at it.
+  goreleaser:
+    needs: [version, tag]
+    runs-on: ubuntu-latest
+    permissions:
+      # The GitHub release and its files.
+      contents: write
+      # The image at ghcr.io/josegonzalez/tidepool and its signature.
+      packages: write
+      # Keyless cosign signing of checksums.txt and the image.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the tag points at the tested commit
+        env:
+          NEW_VERSION: ${{ needs.version.outputs.new_version }}
+        run: |
+          TAGGED=$(git rev-parse "refs/tags/$NEW_VERSION^{commit}")
+          if [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "::error::$NEW_VERSION points at $TAGGED, not the tested commit $GITHUB_SHA"
+            exit 1
+          fi
+      # Release builds start from clean tool and Go caches: the Go build
+      # cache isn't checked against go.sum, and other workflows write caches.
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.12.2
+          sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
+          install_args: go goreleaser cosign
+          cache: false
+      # The image's arm64 half runs its package installs under emulation,
+      # and pushing one manifest for both platforms needs a buildx builder
+      # rather than the runner's Docker. The binfmt and BuildKit images are
+      # pinned by digest (see docs/development.md to bump them).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          cache-image: false
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the release
+        run: goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

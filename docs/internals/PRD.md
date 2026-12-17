@@ -1613,10 +1613,12 @@ docker run -d --name tidepool \
   -e TIDEPOOL_PUBLIC_URL=https://tidepool.example.com \
   -e TIDEPOOL_PREVIEW_DOMAIN=preview.example.com \
   -e TIDEPOOL_BOOTSTRAP_ADMIN=admin \
-  ghcr.io/<org>/tidepool:latest
+  ghcr.io/josegonzalez/tidepool:latest
 ```
 
-Provider credentials are passed as environment variables or files under `/data/providers`, as each provider example documents. The image includes `tofu`, `mosh-server` and the agent binaries for both architectures.
+Provider credentials are passed as environment variables or files under `/data/providers`, as each provider example documents. The image includes `tofu` and `mosh-server`, and the agent binaries for both architectures once the agent exists (M5).
+
+The container starts as root only to prepare: when `/data` doesn't belong to the unprivileged user `tidepool` (uid and gid 65532), as with a fresh bind mount, it is given to that user, and the server then runs as `tidepool`. While the container keeps the `NET_BIND_SERVICE` capability, as it does by default, the server gets that one capability, so the gateway can listen on port 22 without root. To run with every capability dropped, start the container as the user too (`--cap-drop ALL --user 65532:65532`), with `/data` already owned by uid 65532 and the gateway on a port of 1024 or above (`TIDEPOOL_SSH_LISTEN=:2222`); without `--user`, such a container stops with a message saying so. CLI commands run inside the container take `--user tidepool` (`docker exec --user tidepool tidepool tidepool ...`), since `docker exec` otherwise runs as root. Using the control server's own Docker socket (§7.3.5) also needs the socket's group added to the container (`--group-add "$(stat -c %g /var/run/docker.sock)"`), which the server keeps. Images are published for every release as `ghcr.io/josegonzalez/tidepool:<version>`, with `<major>.<minor>` and `latest` moved by releases that are not prereleases, and are signed with cosign's keyless mode.
 
 ### 15.3 SSH port and the host's sshd
 

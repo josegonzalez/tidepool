@@ -1,0 +1,3 @@
+# The image is built by GoReleaser from its own context of compiled binaries
+# (see the Dockerfile), never from the repository, so nothing here is sent.
+*

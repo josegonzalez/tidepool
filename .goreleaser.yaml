@@ -1,0 +1,118 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Builds the tidepool binary for Linux and macOS on amd64 and arm64, and the
+# control server image for linux/amd64 and linux/arm64. release.yml publishes
+# both and signs them with cosign's keyless mode; build.yml runs a snapshot
+# build that builds the image without pushing it. Try it locally with
+# `mise run release:snapshot`.
+version: 2
+
+project_name: tidepool
+
+# Two builds of the same binary, so a snapshot can leave macOS out: build.yml
+# sets SNAPSHOT_LINUX_ONLY to build only what the image needs.
+builds:
+  - id: tidepool-linux
+    main: ./cmd/tidepool
+    binary: tidepool
+    env: &env
+      - CGO_ENABLED=0
+    flags: &flags
+      - -trimpath
+    # The version is the tag without its leading v (1.2.3), or the snapshot
+    # version (1.2.4-SNAPSHOT-<commit>). `tidepool version` prints it.
+    ldflags: &ldflags
+      - -s -w -X main.Version={{ .Version }}
+    goos: [linux]
+    goarch: &goarch [amd64, arm64]
+  - id: tidepool-darwin
+    main: ./cmd/tidepool
+    binary: tidepool
+    env: *env
+    flags: *flags
+    ldflags: *ldflags
+    goos: [darwin]
+    goarch: *goarch
+    skip: '{{ and .IsSnapshot (isEnvSet "SNAPSHOT_LINUX_ONLY") }}'
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-SNAPSHOT-{{ .ShortCommit }}"
+
+# The image copies the linux binaries from the build context, where
+# GoReleaser puts them under <os>/<arch>/ (see the Dockerfile). A release
+# pushes one multi-arch manifest per tag; a snapshot loads one image per
+# platform into the local Docker, tagged with a -amd64 or -arm64 suffix, and
+# pushes nothing.
+dockers_v2:
+  - id: tidepool
+    ids: [tidepool-linux]
+    extra_files:
+      - scripts/docker-entrypoint.sh
+    images:
+      - ghcr.io/josegonzalez/tidepool
+    tags:
+      - "{{ .Version }}"
+      # A release that isn't a prerelease also moves MAJOR.MINOR and latest.
+      - "{{ if and (not .Prerelease) (not .IsSnapshot) }}{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if and (not .Prerelease) (not .IsSnapshot) }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.source: https://github.com/josegonzalez/tidepool
+      org.opencontainers.image.licenses: MIT
+    annotations:
+      "index,manifest:org.opencontainers.image.description": Manage ephemeral development servers and audited SSH access.
+      "index,manifest:org.opencontainers.image.source": https://github.com/josegonzalez/tidepool
+      "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
+      "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "index,manifest:org.opencontainers.image.licenses": MIT
+
+# Both signatures use cosign's keyless mode with the release workflow's
+# GitHub OIDC identity, so there is no key to keep. checksums.txt gets a
+# Sigstore bundle, checksums.txt.sigstore.json, published with the release;
+# the image's signature is pushed to the registry next to it.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    output: true
+
+docker_signs:
+  - cmd: cosign
+    args:
+      - sign
+      - "${artifact}@${digest}"
+      - "--yes"
+    output: true
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  draft: false
+  prerelease: auto

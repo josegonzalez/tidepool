@@ -4,7 +4,7 @@ This page is for people working on Tidepool itself. The specification is the [pr
 
 ## Setup
 
-The project uses [mise](https://mise.jdx.dev/) to pin its tools (Go, golangci-lint, shellcheck and bats) and to run tasks. `mise.lock` records each tool's download URL and checksum for Linux and macOS on x64 and arm64, and `mise install` checks downloads against it. It needs mise 2026.11.0 or later.
+The project uses [mise](https://mise.jdx.dev/) to pin its tools (Go, golangci-lint, shellcheck, bats, GoReleaser and cosign) and to run tasks. `mise.lock` records each tool's download URL and checksum for Linux and macOS on x64 and arm64, and `mise install` checks downloads against it. It needs mise 2026.11.0 or later.
 
 ```shell
 git clone https://github.com/josegonzalez/tidepool.git
@@ -22,12 +22,16 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run test` | Runs every unit test with the race detector. |
 | `mise run test:quick [packages...]` | Runs the unit tests of the packages given (default `./...`), for example `mise run test:quick ./internal/clock/...`. |
 | `mise run coverage` | Runs every unit test with the race detector and a coverage profile, and fails below 95% in total (see [the coverage gate](#the-coverage-gate)). |
-| `mise run lint` | Runs golangci-lint (`lint:go`) and shellcheck (`lint:shell`). |
+| `mise run lint` | Runs golangci-lint (`lint:go`) and shellcheck (`lint:shell`) on `scripts/`, `test/bats/` and `test/image/`. |
 | `mise run generate` | Regenerates generated code (`go generate ./...`). Run it after changing a generator's input, and commit the result. |
 | `mise run test:bats` | Runs the shell script tests in `test/bats/`. |
 | `mise run integration` | Runs the integration tests in `test/integration/` (build tag `integration`). |
 | `mise run test:ui` | Runs the browser tests. A placeholder until #26 adds the suite. |
 | `mise run docs` | Builds the documentation site. A placeholder until #84 adds it. |
+| `mise run vulncheck` | Checks the Go version and modules against the Go vulnerability database with govulncheck, pinned by the `tool` directive in `go.mod`. |
+| `mise run release:check` | Validates `.goreleaser.yaml`. |
+| `mise run test:image` | Checks the images the last `release:snapshot` loaded into Docker. |
+| `mise run release:snapshot` | Builds every release binary and archive into `dist/` and the image for both platforms into the local Docker, without publishing or signing (see [releasing](#releasing)). |
 
 ## Test tiers
 
@@ -55,6 +59,7 @@ New code comes with tests that keep its package, and the total, at or above the 
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |
 | `test/integration/` | Integration tests that build and run the binary. |
 | `test/bats/` | bats tests for `scripts/`. |
+| `test/image/` | Checks of the images a snapshot build loads into Docker (`mise run test:image`). |
 | `docs/` | Documentation, with design and process docs in `docs/internals/`. |
 
 The version is set at build time with `-ldflags "-X main.Version=<version>"`. Without it, `internal/buildinfo` reports the module version Go recorded in the binary (from `go install` or a build in a git checkout), or `dev`.
@@ -64,3 +69,39 @@ The version is set at build time with `-ldflags "-X main.Version=<version>"`. Wi
 The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`.
 
 Workflow actions are pinned to full commit SHAs, with the version they were released as in a comment. Workflow checkouts don't keep their git credentials (`persist-credentials: false`), and the workflow can only read the repository. The mise version used by `jdx/mise-action` is pinned with the SHA-256 of its linux-x64 binary; bump both together. Workflows set `MISE_LOCKED`, so they only install the downloads and checksums in `mise.lock`. The Go build and golangci-lint caches are saved by runs on `main` under a key with their commit and job, and every run restores its job's newest one.
+
+The `build` workflow runs `mise run release:check`, `mise run release:snapshot` (linux binaries only) and `mise run test:image` on pushes to `main` and pull requests that change anything but documentation, tests and other workflows. The `vulncheck` workflow runs `mise run vulncheck` when Go code, `go.mod`, `go.sum` or `mise.toml` change, and every Monday. Dependabot opens one pull request a week per ecosystem with the minor and patch updates of the Go modules, the workflow actions and the `Dockerfile`'s base images, and one per major update.
+
+## Releasing
+
+Releases are made by hand from the `release` workflow on `main`, from the Actions tab or with `gh workflow run release.yml -f bump_type=patch` (or `minor` or `major`). The workflow takes the latest `vMAJOR.MINOR.PATCH` tag (`v0.0.0` when there is none), bumps it, runs the unit and integration tests on the commit, tags it, and runs GoReleaser, which:
+
+- builds `tidepool` for Linux and macOS on amd64 and arm64, and publishes the archives and `checksums.txt` as a GitHub release;
+- builds the image for `linux/amd64` and `linux/arm64` and pushes it to `ghcr.io/josegonzalez/tidepool` as `<version>`, and as `<major>.<minor>` and `latest` unless the version is a prerelease;
+- signs `checksums.txt` (as `checksums.txt.sigstore.json`) and the image with cosign's keyless mode, using the workflow's GitHub OIDC identity, so there is no signing key to keep.
+
+If the goreleaser job fails after the tag is pushed, fix the cause and use "Re-run failed jobs" on the same run; a new run refuses a commit that already has a version tag. Tags that aren't plain `vMAJOR.MINOR.PATCH`, such as `v1.2.3-rc.1`, are ignored when working out the next version.
+
+After the first release, make the new `tidepool` package on GHCR public once (the package's settings on GitHub, under "Change visibility"), since GHCR creates it private.
+
+No release is made before the `server` command exists (M1.4, #21): the image's default command is `server`, so the image is usable from then on.
+
+The version reaches the binary through `-ldflags "-X main.Version={{ .Version }}"` in `.goreleaser.yaml`: the tag without its `v`, or `<next patch>-SNAPSHOT-<commit>` for a snapshot. The image copies those same binaries, so `docker run --rm ghcr.io/josegonzalez/tidepool:<version> version` prints it.
+
+To check a release's files and image:
+
+```shell
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/josegonzalez/tidepool/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --ignore-missing -c checksums.txt
+cosign verify ghcr.io/josegonzalez/tidepool:<version> \
+  --certificate-identity-regexp '^https://github.com/josegonzalez/tidepool/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`mise run release:snapshot` does the same build locally without publishing or signing, and loads one image per platform into Docker as `ghcr.io/josegonzalez/tidepool:<version>-amd64` and `-arm64`; building the arm64 image on an amd64 machine needs QEMU (Docker Desktop has it). `mise run test:image` then checks those images (`test/image/check.sh`): the binary, `tofu` and `mosh-server`, binding port 22 as `tidepool` and not without `NET_BIND_SERVICE`, secure mode being off, running under `--cap-drop ALL --user tidepool`, and a root-owned bind mount being given to `tidepool`. The `build` workflow sets `SNAPSHOT_LINUX_ONLY` to leave the macOS binaries out of its snapshot. The `Dockerfile` doesn't compile anything, since it copies the binaries GoReleaser built, so `docker build .` doesn't work on its own.
+
+The image is Debian slim with `mosh` (for `mosh-server`), `tini` as PID 1, and OpenTofu, pinned in the `Dockerfile` by version and SHA-256 per architecture. Dependabot moves the base image digests; OpenTofu and the tools in `mise.toml` are bumped by hand. To bump OpenTofu, download the release's `tofu_<version>_SHA256SUMS` with its `.sig` and `.pem`, verify it with `cosign verify-blob --certificate-identity-regexp '^https://github.com/opentofu/opentofu/\.github/workflows/release\.yml@refs/heads/v<major>\.<minor>$' --certificate-oidc-issuer https://token.actions.githubusercontent.com --signature <file>.sig --certificate <file>.pem tofu_<version>_SHA256SUMS`, and copy the two `linux_amd64` and `linux_arm64` `.tar.gz` checksums into the `Dockerfile`. The workflows pin the images they run by digest too: `tonistiigi/binfmt` (QEMU, in `build.yml` and `release.yml`) and `moby/buildkit` (the buildx builder, in `release.yml`). To bump them, pick the new `qemu-vX.Y.Z` or `vX.Y.Z` tag, get its digest with `docker buildx imagetools inspect <image>:<tag>`, and update the `image:` and `driver-opts` lines.
+
+The container starts as root, and `scripts/docker-entrypoint.sh` gives `/data` to the `tidepool` user (uid 65532) when needed and runs the server as that user with `NET_BIND_SERVICE` as an ambient capability (see PRD §15.2). Run CLI commands in a running container with `docker exec --user tidepool tidepool tidepool ...`.
