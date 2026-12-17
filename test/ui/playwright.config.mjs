@@ -100,6 +100,7 @@ export default defineConfig({
       TIDEPOOL_AUTH_PROXY_USER_HEADER: "X-Forwarded-User",
       TIDEPOOL_AUTH_PROXY_TRUSTED_PROXIES: "127.0.0.1",
       // Templates must name a declared provider; the tests never call it.
+      TIDEPOOL_PROVIDERS_ALLOWED_ENV: "AWS_SECRET_ACCESS_KEY,API_TOKEN",
       TIDEPOOL_PROVIDERS: JSON.stringify([{ name: "docker", type: "script", script: { path: "docker.sh" } }]),
     },
     reuseExistingServer: false,

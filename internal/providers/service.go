@@ -2,11 +2,13 @@ package providers
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -64,7 +66,11 @@ type Options struct {
 	HealthChanged func(name string, h Health, err error)
 	// InUse, when set, returns the names of the templates that name a
 	// provider, which then can't be deleted.
-	InUse  func(ctx context.Context, provider string) ([]string, error)
+	InUse func(ctx context.Context, provider string) ([]string, error)
+	// EnvKey seals the environments of database providers (LoadEnvKey).
+	// When empty, a key is made for the Service's life, which suits only
+	// tests: tidepool server always loads the key file.
+	EnvKey []byte
 	Clock  clock.Clock
 	Logger *slog.Logger
 }
@@ -81,9 +87,15 @@ type Service struct {
 	changed      func(name string, h Health, err error)
 	clock        clock.Clock
 	logger       *slog.Logger
+	envKey       []byte
 
 	mu     sync.Mutex
 	health map[string]*healthEntry
+	// notifyMu keeps health callbacks in the order of the changes.
+	notifyMu sync.Mutex
+	// locks hold a resource's state from the call that loads it to the
+	// save, so concurrent calls don't overwrite each other's.
+	locks keyLocks
 }
 
 type healthEntry struct {
@@ -97,8 +109,16 @@ type healthEntry struct {
 // New returns a Service.
 func New(o Options) *Service {
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, inUseFn: o.InUse, newProvider: o.New,
-		degradeAfter: o.DegradeAfter, changed: o.HealthChanged, clock: o.Clock, logger: o.Logger,
-		health: map[string]*healthEntry{}}
+		degradeAfter: o.DegradeAfter, changed: o.HealthChanged, clock: o.Clock, logger: o.Logger, envKey: o.EnvKey,
+		health: map[string]*healthEntry{}, locks: keyLocks{m: map[string]*keyLock{}}}
+	switch len(s.envKey) {
+	case 0:
+		s.envKey = make([]byte, EnvKeySize)
+		_, _ = rand.Read(s.envKey)
+	case EnvKeySize:
+	default:
+		panic(fmt.Sprintf("providers: the environment key must be %d bytes", EnvKeySize))
+	}
 	if s.degradeAfter <= 0 {
 		s.degradeAfter = DefaultDegradeAfter
 	}
@@ -126,7 +146,8 @@ type Info struct {
 	Script config.ProviderScript
 	// Env are the variables the provider sets, by name: their values are
 	// never shown.
-	Env     []EnvInfo
+	Env []EnvInfo
+	// PassEnv is a declared provider's; database providers have none.
 	PassEnv []string
 	// Source is SourceConfig or SourceDatabase.
 	Source string
@@ -173,6 +194,10 @@ func (s *Service) scriptDir() string { return s.ScriptDir() }
 // Scripts returns the names of the scripts in the scripts folder that a
 // database provider can use.
 func (s *Service) Scripts() ([]string, error) { return ListScripts(s.scriptDir()) }
+
+// AllowedEnv returns the variables database providers may set, as the
+// configuration file in effect lists them.
+func (s *Service) AllowedEnv() []string { return append([]string{}, s.cfg().ProvidersAllowedEnv...) }
 
 // Exists reports whether a provider has the name, without regard to
 // case, in the configuration file or the database.
@@ -230,9 +255,13 @@ func (s *Service) configInfo(d config.Provider) Info {
 }
 
 func (s *Service) dbInfo(r record) Info {
-	d := r.decl()
+	env, err := s.openEnv(r)
+	if err != nil {
+		s.logger.Error("providers: "+err.Error(), slog.String("provider", r.Name))
+	}
+	d := r.decl(env)
 	in := Info{ID: r.ID, Name: r.Name, Type: r.Type, Source: SourceDatabase, Script: d.Script,
-		Env: envInfo(d.Env), PassEnv: d.PassEnv, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+		Env: envInfo(d.Env), PassEnv: []string{}, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	if _, hidden := s.cfg().Providers.Find(r.Name); hidden {
 		// Its name's health is the declared provider's.
 		in.HiddenByConfig, in.Health = true, HealthHealthy
@@ -277,29 +306,61 @@ func (s *Service) inUse(ctx context.Context, name string) ([]string, error) {
 	return s.inUseFn(ctx, name)
 }
 
+// openEnv opens a database provider's sealed environment.
+func (s *Service) openEnv(r record) (map[string]string, error) {
+	return openEnv(s.envKey, r.ID, r.sealed)
+}
+
 // effective returns the declaration a call to the named provider runs
-// with: the configuration file's, or else the database's, with its
-// script checked again and resolved in the scripts folder. A script that
-// can't be used is an *Error of KindStart.
-func (s *Service) effective(ctx context.Context, name string) (config.Provider, error) {
+// with, and the provider's id: the configuration file's, or else the
+// database's, with its script and its variables checked again under the
+// configuration in effect, and the script resolved in the scripts
+// folder. A database provider that can't be run is an *Error of
+// KindStart.
+func (s *Service) effective(ctx context.Context, name string) (config.Provider, string, error) {
 	c := s.cfg()
 	if d, ok := c.Providers.Find(name); ok {
-		return d, nil
+		return d, ConfigID(d.Name), nil
 	}
 	r, err := findRecord(ctx, s.st.ReadDB(), name)
 	if errors.Is(err, ErrNotFound) {
-		return config.Provider{}, fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+		return config.Provider{}, "", fmt.Errorf("%w: %q", ErrUnknownProvider, name)
 	}
 	if err != nil {
-		return config.Provider{}, fmt.Errorf("providers: reading %s: %w", name, err)
+		return config.Provider{}, "", fmt.Errorf("providers: reading %s: %w", name, err)
 	}
-	d := r.decl()
+	fail := func(err error) (config.Provider, string, error) {
+		return config.Provider{Name: r.Name}, r.ID, &Error{Provider: r.Name, Kind: KindStart, Err: err}
+	}
+	env, err := s.openEnv(r)
+	if err != nil {
+		return fail(err)
+	}
+	for _, n := range slices.Sorted(maps.Keys(env)) {
+		if p := EnvProblem(c, n); p != "" {
+			return fail(fmt.Errorf("env %s", p))
+		}
+	}
+	d := r.decl(env)
 	path, err := ResolveScript(ScriptDir(c.Storage.DataDir), r.Script)
 	if err != nil {
-		return d, &Error{Provider: r.Name, Kind: KindStart, Err: err}
+		return fail(err)
 	}
 	d.Script.Path = path
-	return d, nil
+	return d, r.ID, nil
+}
+
+// ConfigReloaded forgets the health of the providers whose names a reload
+// added to or removed from the configuration file: a name's health
+// belonged to the provider it no longer names.
+func (s *Service) ConfigReloaded(old, next *config.Config) {
+	for _, pair := range [][2]config.Providers{{old.Providers, next.Providers}, {next.Providers, old.Providers}} {
+		for _, d := range pair[0] {
+			if _, ok := pair[1].Find(d.Name); !ok {
+				s.forget(d.Name)
+			}
+		}
+	}
 }
 
 // Health returns the named provider's health; an unknown provider is
@@ -324,7 +385,7 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 	if !req.Mode.Valid() {
 		return Response{}, fmt.Errorf("%w: %q", ErrInvalidMode, req.Mode)
 	}
-	d, err := s.effective(ctx, name)
+	d, id, err := s.effective(ctx, name)
 	if perr, ok := errors.AsType[*Error](err); ok {
 		// A script that can't be run counts against the provider.
 		perr.Mode = req.Mode
@@ -335,8 +396,20 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 		return Response{}, err
 	}
 	req.Version, req.Provider, req.State = ContractVersion, d.Name, nil
-	key := stateKey(d.Name, resource)
+	key := stateKey(id, resource)
 	if resource != "" {
+		// The resource's state is held from here to the save. A caller
+		// that gives up while another call holds it is cancelled, or
+		// timed out, without the provider being called or blamed.
+		unlock, err := s.locks.lock(ctx, key)
+		if err != nil {
+			kind := KindCancelled
+			if errors.Is(err, context.DeadlineExceeded) {
+				kind = KindTimeout
+			}
+			return Response{}, &Error{Provider: d.Name, Mode: req.Mode, Kind: kind, Err: err}
+		}
+		defer unlock()
 		state, err := s.loadState(ctx, key)
 		if err != nil {
 			return Response{}, err
@@ -361,7 +434,9 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 		if resource == "" {
 			s.logger.Warn("provider: a state was returned for a call without a resource and was dropped",
 				slog.String("provider", d.Name), slog.String("mode", string(req.Mode)))
-		} else if err := s.saveState(ctx, key, resp.State); err != nil {
+		} else if err := s.saveState(context.WithoutCancel(ctx), key, resp.State); err != nil {
+			// What the call did is saved even when its caller has gone,
+			// or the next call would be handed a stale state.
 			return Response{}, err
 		}
 	}
@@ -375,6 +450,9 @@ func (s *Service) record(name string, mode Mode, err error) {
 		// Not the provider's doing, such as a factory error.
 		return
 	}
+	// Changes are told in the order they happen.
+	s.notifyMu.Lock()
+	defer s.notifyMu.Unlock()
 	s.mu.Lock()
 	k := strings.ToLower(name)
 	e := s.health[k]
@@ -416,23 +494,50 @@ func (s *Service) record(name string, mode Mode, err error) {
 	s.changed(name, h, err)
 }
 
-// stateKey is the provider_state key of a resource: the provider's name
-// in lower case, a slash and the resource.
-func stateKey(provider, resource string) string {
-	return strings.ToLower(provider) + "/" + resource
+// stateKey is the provider_state key of a resource: the provider's id,
+// a slash and the resource. Keying by id, rather than name, keeps a
+// provider made again with a deleted one's name from inheriting its
+// state.
+func stateKey(id, resource string) string {
+	return id + "/" + resource
+}
+
+// providerID returns the id of the provider a name calls.
+func (s *Service) providerID(ctx context.Context, name string) (string, error) {
+	if d, ok := s.cfg().Providers.Find(name); ok {
+		return ConfigID(d.Name), nil
+	}
+	r, err := findRecord(ctx, s.st.ReadDB(), name)
+	if errors.Is(err, ErrNotFound) {
+		return "", fmt.Errorf("%w: %q", ErrUnknownProvider, name)
+	}
+	return r.ID, err
 }
 
 // State returns the stored state blob of the named provider's resource,
 // or nil when there is none.
 func (s *Service) State(ctx context.Context, name, resource string) (json.RawMessage, error) {
-	return s.loadState(ctx, stateKey(name, resource))
+	id, err := s.providerID(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return s.loadState(ctx, stateKey(id, resource))
 }
 
 // DeleteState deletes the stored state blob of the named provider's
 // resource, for when the resource is gone for good.
 func (s *Service) DeleteState(ctx context.Context, name, resource string) error {
-	_, err := s.st.DB().ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ? AND kind = ?`,
-		stateKey(name, resource), StateKindScript)
+	id, err := s.providerID(ctx, name)
+	if err != nil {
+		return err
+	}
+	key := stateKey(id, resource)
+	unlock, err := s.locks.lock(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.st.DB().ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ? AND kind = ?`, key, StateKindScript)
 	return err
 }
 
@@ -455,11 +560,64 @@ func (s *Service) saveState(ctx context.Context, key string, c StateChange) erro
 		_, err = s.st.DB().ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ? AND kind = ?`, key, StateKindScript)
 	} else {
 		_, err = s.st.DB().ExecContext(ctx, `INSERT INTO provider_state (resource_key, kind, state, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (resource_key) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
+			ON CONFLICT (resource_key, kind) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
 			key, StateKindScript, []byte(c.Value), s.clock.Now().UTC())
 	}
 	if err != nil {
 		return fmt.Errorf("providers: storing the state of %s: %w", key, err)
 	}
 	return nil
+}
+
+// keyLocks are mutexes by key, kept only while held or waited for.
+type keyLocks struct {
+	mu sync.Mutex
+	m  map[string]*keyLock
+}
+
+type keyLock struct {
+	// held has a value while the lock is held.
+	held chan struct{}
+	// n counts the holder and the waiters.
+	n int
+}
+
+// lock locks key and returns its unlock, or ctx's error when ctx ends
+// first.
+func (k *keyLocks) lock(ctx context.Context, key string) (func(), error) {
+	k.mu.Lock()
+	l := k.m[key]
+	if l == nil {
+		l = &keyLock{held: make(chan struct{}, 1)}
+		k.m[key] = l
+	}
+	l.n++
+	k.mu.Unlock()
+	release := func() {
+		k.mu.Lock()
+		if l.n--; l.n == 0 {
+			delete(k.m, key)
+		}
+		k.mu.Unlock()
+	}
+	select {
+	case l.held <- struct{}{}:
+		return func() {
+			<-l.held
+			release()
+		}, nil
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	}
+}
+
+// waiting returns how many calls hold or wait for key.
+func (k *keyLocks) waiting(key string) int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if l := k.m[key]; l != nil {
+		return l.n
+	}
+	return 0
 }

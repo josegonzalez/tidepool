@@ -8,13 +8,21 @@
 // The script gets only the environment it is given: a fixed PATH,
 // LANG, HOME and TMPDIR set to a working directory of its own that is
 // removed after the call, TIDEPOOL_PROVIDER and TIDEPOOL_PROVIDER_MODE,
-// and the provider's env and pass_env. Nothing of the control server's
-// own environment, where its secrets are, is inherited otherwise.
+// and the provider's env and pass_env. Nothing else of the control
+// server's own environment, where its secrets are, is passed on. The
+// script still runs as the server's user, so it can read what that user
+// can.
 //
 // The script runs in a process group of its own. When the call runs
 // past its timeout, or its context ends, the group gets SIGTERM and,
 // KillDelay later, SIGKILL; once the script exits, whatever it left
-// running in the group is killed too.
+// running in the group is killed too. On Linux the script also gets
+// SIGKILL if the server dies first. A script can still leave the group
+// (setsid) and outlive the call, and nothing limits its resources yet.
+//
+// A script that exits 0 with a valid response has done what it was
+// asked, so its response is returned even when the call ran out of time
+// or was cancelled as it finished.
 package script
 
 import (
@@ -44,13 +52,15 @@ const ExitUnsupported = 64
 const DefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // DefaultKillDelay is how long a script has to exit after SIGTERM before
-// it gets SIGKILL.
-const DefaultKillDelay = 10 * time.Second
+// it gets SIGKILL. It is shorter than the time the server gives calls to
+// end when it stops (the job queue's shutdown timeout, 4 seconds), so a
+// script is gone before the server is.
+const DefaultKillDelay = 3 * time.Second
 
 // Options configures a Runner beyond its declaration.
 type Options struct {
 	// RunDir is the directory the calls' working directories are made
-	// in (storage.data_dir/providers/runs). Required.
+	// in (storage.data_dir/provider-runs). Required.
 	RunDir string
 	// KillDelay is DefaultKillDelay when zero.
 	KillDelay time.Duration
@@ -114,7 +124,10 @@ func (r *Runner) fail(mode providers.Mode, kind providers.Kind, code int, stderr
 	return &providers.Error{Provider: r.decl.Name, Mode: mode, Kind: kind, ExitCode: code, Stderr: stderr, Err: err}
 }
 
-var errTimeout = errors.New("timed out")
+var (
+	errTimeout  = errors.New("timed out")
+	errDeadline = errors.New("timed out: the caller's deadline passed")
+)
 
 // Call runs the script for req.
 func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
@@ -138,27 +151,37 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 
 	res, err := r.run(callCtx, dir, req.Mode, in)
 	stderr := res.stderr
-	switch {
-	case err != nil:
+	if err != nil {
 		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, stderr, err)
+	}
+	// A script that finished what it was asked answers it, even if the
+	// call was cut short as it did: the work is done.
+	interrupted := callCtx.Err() != nil
+	if res.code == 0 && !res.stdoutOver {
+		resp, err := providers.ParseResponse(res.stdout)
+		if err == nil {
+			return resp, nil
+		}
+		if !interrupted {
+			return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr, err)
+		}
+	}
+	switch {
 	case errors.Is(context.Cause(callCtx), errTimeout):
 		return providers.Response{}, r.fail(req.Mode, providers.KindTimeout, res.code, stderr, errTimeout)
-	case ctx.Err() != nil:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// The caller's own deadline is a timeout too.
+		return providers.Response{}, r.fail(req.Mode, providers.KindTimeout, res.code, stderr, errDeadline)
+	case interrupted:
 		return providers.Response{}, r.fail(req.Mode, providers.KindCancelled, res.code, stderr, ctx.Err())
 	case res.code == ExitUnsupported:
 		return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, res.code, stderr, providers.ErrUnsupported)
 	case res.code != 0:
 		return providers.Response{}, r.fail(req.Mode, providers.KindExit, res.code, stderr,
 			fmt.Errorf("exited with status %d", res.code))
-	case res.stdoutOver:
-		return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr,
-			fmt.Errorf("the output is over %d bytes", providers.MaxResponse))
 	}
-	resp, err := providers.ParseResponse(res.stdout)
-	if err != nil {
-		return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr, err)
-	}
-	return resp, nil
+	return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr,
+		fmt.Errorf("the output is over %d bytes", providers.MaxResponse))
 }
 
 // workDir makes the call's own working directory.
@@ -206,7 +229,7 @@ func (r *Runner) run(ctx context.Context, dir string, mode providers.Mode, in []
 	cmd := exec.Command(r.decl.Script.Path, string(mode))
 	cmd.Dir, cmd.Env = dir, r.env(dir, mode)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, stdoutW, stderrW
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = sysProcAttr()
 	err = cmd.Start()
 	closeAll(stdinR, stdoutW, stderrW)
 	if err != nil {
@@ -226,22 +249,29 @@ func (r *Runner) run(ctx context.Context, dir string, mode providers.Mode, in []
 	wg.Go(func() { _, _ = out.ReadFrom(stdoutR) })
 	wg.Go(func() { _, _ = errOut.ReadFrom(stderrR) })
 
+	// exited is closed, and the kill timer armed, under killMu, so a
+	// script that exits as its context ends isn't signalled afterwards.
 	exited := make(chan struct{})
 	var kill clock.Timer
 	var killMu sync.Mutex
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = syscall.Kill(-pgid, syscall.SIGTERM)
 			killMu.Lock()
+			defer killMu.Unlock()
+			select {
+			case <-exited:
+				return
+			default:
+			}
+			_ = syscall.Kill(-pgid, syscall.SIGTERM)
 			kill = r.opts.Clock.AfterFunc(r.opts.KillDelay, func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
-			killMu.Unlock()
 		case <-exited:
 		}
 	}()
 	_ = cmd.Wait()
-	close(exited)
 	killMu.Lock()
+	close(exited)
 	if kill != nil {
 		kill.Stop()
 	}

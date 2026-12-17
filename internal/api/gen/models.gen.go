@@ -1728,7 +1728,8 @@ type Provider struct {
 	LastError *string `json:"last_error,omitempty"`
 	Name      string  `json:"name"`
 
-	// PassEnv The control server's own variables the script gets too.
+	// PassEnv The control server's own variables the script gets too. Only
+	// a declared provider has them; a database provider's is empty.
 	PassEnv []string       `json:"pass_env"`
 	Script  ProviderScript `json:"script"`
 
@@ -1756,11 +1757,13 @@ type ProviderType string
 
 // ProviderCreate defines model for ProviderCreate.
 type ProviderCreate struct {
-	// Env The variables the script's environment gets, by name. The values are secret.
-	Env     *map[string]string  `json:"env,omitempty"`
-	Name    string              `json:"name"`
-	PassEnv *[]string           `json:"pass_env,omitempty"`
-	Script  ProviderScriptInput `json:"script"`
+	// Env The variables the script's environment gets, by name. The
+	// values are secret. Only the names providers_allowed_env lists
+	// can be set, and never one that makes an interpreter or the
+	// loader run other code.
+	Env    *map[string]string  `json:"env,omitempty"`
+	Name   string              `json:"name"`
+	Script ProviderScriptInput `json:"script"`
 
 	// Type The default.
 	Type *ProviderCreateType `json:"type,omitempty"`
@@ -1803,6 +1806,9 @@ type ProviderScriptInput struct {
 
 // ProviderScriptList defines model for ProviderScriptList.
 type ProviderScriptList struct {
+	// AllowedEnv The variables database providers may set (providers_allowed_env).
+	AllowedEnv []string `json:"allowed_env"`
+
 	// Folder The scripts folder.
 	Folder string   `json:"folder"`
 	Items  []string `json:"items"`
@@ -1810,12 +1816,12 @@ type ProviderScriptList struct {
 
 // ProviderUpdate defines model for ProviderUpdate.
 type ProviderUpdate struct {
-	// Env Each variable named is set to its value, replacing the old one, or removed for `null`; the others stay.
-	Env *map[string]*string `json:"env,omitempty"`
-
-	// PassEnv Replaces the list.
-	PassEnv *[]string            `json:"pass_env,omitempty"`
-	Script  *ProviderScriptInput `json:"script,omitempty"`
+	// Env Each variable named is set to its value, replacing the old
+	// one, or removed for `null`; the others stay. A new script
+	// path clears every value first, so they must be given again
+	// for it.
+	Env    *map[string]*string  `json:"env,omitempty"`
+	Script *ProviderScriptInput `json:"script,omitempty"`
 }
 
 // RecordingAccess `shared` (on servers shared with the user) or `all`.

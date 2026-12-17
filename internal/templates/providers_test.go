@@ -52,8 +52,8 @@ func TestProviderMustExist(t *testing.T) {
 // internal/providers does.
 func (e *env) addProvider(name string) {
 	e.t.Helper()
-	if _, err := e.st.DB().Exec(`INSERT INTO providers (id, name, type, script_path, created_at, updated_at)
-		VALUES (?, ?, 'script', 'x.sh', ?, ?)`, "P-"+name, name, start, start); err != nil {
+	if _, err := e.st.DB().Exec(`INSERT INTO providers (id, name, type, script_path, env, created_at, updated_at)
+		VALUES (?, ?, 'script', 'x.sh', '', ?, ?)`, "P-"+name, name, start, start); err != nil {
 		e.t.Fatal(err)
 	}
 }

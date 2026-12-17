@@ -106,6 +106,7 @@ func (c *Config) Validate() error {
 	c.Retention.validate(ch)
 	c.PermissionSets.validate(ch)
 	c.Providers.validate(ch)
+	validateAllowedEnv(ch, c.ProvidersAllowedEnv)
 	if len(ch.problems) > 0 {
 		return &ValidationError{Problems: ch.problems}
 	}

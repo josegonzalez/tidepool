@@ -11,7 +11,9 @@ const scripts = path.join(process.env.TIDEPOOL_UI_DATA, "data", "providers");
 
 // script puts an executable script called name in the scripts folder.
 function script(name) {
-  fs.mkdirSync(scripts, { recursive: true });
+  // Group or others able to write the folder or script would refuse it.
+  fs.mkdirSync(scripts, { recursive: true, mode: 0o755 });
+  fs.chmodSync(scripts, 0o755);
   fs.writeFileSync(path.join(scripts, name), "#!/bin/sh\nexit 64\n", { mode: 0o755 });
 }
 
@@ -26,52 +28,41 @@ async function create(page, name, file) {
   await expect(page).toHaveURL(/\/admin\/providers\/[A-Z0-9]+\?saved=created$/);
 }
 
-test.describe("a provider's life", () => {
-  // The refused variable answers 400, which the browser logs.
-  test.use({ expectedErrors: [/^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/] });
+test("adding, editing and deleting a provider", async ({ page }) => {
+  await create(page, "e2e-aws", "e2e-aws.sh");
+  await expect(page.getByRole("status")).toContainText("The provider is made.");
 
-  test("adding, editing and deleting a provider", async ({ page }) => {
-    await create(page, "e2e-aws", "e2e-aws.sh");
-    await expect(page.getByRole("status")).toContainText("The provider is made.");
+  // The new variable's name is one of those providers_allowed_env
+  // lists, never one that would make the script run other code. Values
+  // are write-only: a set variable shows *** and "set", never its value.
+  const names = page.getByLabel("New variable name");
+  await expect(names.locator("option", { hasText: "BASH_ENV" })).toHaveCount(0);
+  await names.selectOption("AWS_SECRET_ACCESS_KEY");
+  await page.getByLabel("New variable value").fill("s3cret-value");
+  await page.getByRole("button", { name: "Save provider" }).click();
+  await expect(page.getByRole("status")).toHaveText("The provider is saved.");
+  const row = page.getByRole("row", { name: /AWS_SECRET_ACCESS_KEY/ });
+  await expect(row.locator("[data-env-state]")).toHaveText("*** set");
+  await expect(page.locator("body")).not.toContainText("s3cret-value");
+  await expect(page.getByLabel("New value for AWS_SECRET_ACCESS_KEY")).toHaveValue("");
 
-    // Values are write-only: a set variable shows *** and "set", never
-    // its value.
-    await page.getByLabel("New variable name").fill("AWS_SECRET_ACCESS_KEY");
-    await page.getByLabel("New variable value").fill("s3cret-value");
-    await page.getByLabel("Passed variables").fill("AWS_PROFILE");
-    await page.getByRole("button", { name: "Save provider" }).click();
-    await expect(page.getByRole("status")).toHaveText("The provider is saved.");
-    const row = page.getByRole("row", { name: /AWS_SECRET_ACCESS_KEY/ });
-    await expect(row.locator("[data-env-state]")).toHaveText("*** set");
-    await expect(page.locator("body")).not.toContainText("s3cret-value");
-    await expect(page.getByLabel("New value for AWS_SECRET_ACCESS_KEY")).toHaveValue("");
+  // Replacing a value, and removing the variable.
+  await page.getByLabel("New value for AWS_SECRET_ACCESS_KEY").fill("another");
+  await page.getByRole("button", { name: "Save provider" }).click();
+  await expect(page.getByRole("status")).toHaveText("The provider is saved.");
+  await page.getByLabel("Remove AWS_SECRET_ACCESS_KEY").check();
+  await page.getByRole("button", { name: "Save provider" }).click();
+  await expect(page.getByRole("row", { name: /AWS_SECRET_ACCESS_KEY/ })).toHaveCount(0);
 
-    // Replacing a value, and removing the variable.
-    await page.getByLabel("New value for AWS_SECRET_ACCESS_KEY").fill("another");
-    await page.getByRole("button", { name: "Save provider" }).click();
-    await expect(page.getByRole("status")).toHaveText("The provider is saved.");
-    await page.getByLabel("Remove AWS_SECRET_ACCESS_KEY").check();
-    await page.getByRole("button", { name: "Save provider" }).click();
-    await expect(page.getByRole("row", { name: /AWS_SECRET_ACCESS_KEY/ })).toHaveCount(0);
-
-    // A variable Tidepool sets is refused, and the typed name kept.
-    await page.getByLabel("New variable name").fill("TIDEPOOL_MODE");
-    await page.getByLabel("New variable value").fill("x");
-    await page.getByRole("button", { name: "Save provider" }).click();
-    await expect(page.getByRole("alert")).toContainText("TIDEPOOL_MODE");
-    await expect(page.getByLabel("New variable name")).toHaveValue("TIDEPOOL_MODE");
-    await expect(page.getByLabel("New variable value")).toHaveValue("");
-
-    // It's listed, and goes once deleted.
-    await page.goto("/admin/providers");
-    await expect(page.getByRole("link", { name: "e2e-aws", exact: true })).toBeVisible();
-    await page.getByRole("link", { name: "e2e-aws", exact: true }).click();
-    page.once("dialog", (dialog) => dialog.accept());
-    await page.getByRole("button", { name: "Delete provider" }).click();
-    await expect(page).toHaveURL(/\/admin\/providers\?deleted=1$/);
-    await expect(page.getByRole("status")).toHaveText("The provider is deleted.");
-    await expect(page.getByRole("link", { name: "e2e-aws", exact: true })).toHaveCount(0);
-  });
+  // It's listed, and goes once deleted.
+  await page.goto("/admin/providers");
+  await expect(page.getByRole("link", { name: "e2e-aws", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "e2e-aws", exact: true }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete provider" }).click();
+  await expect(page).toHaveURL(/\/admin\/providers\?deleted=1$/);
+  await expect(page.getByRole("status")).toHaveText("The provider is deleted.");
+  await expect(page.getByRole("link", { name: "e2e-aws", exact: true })).toHaveCount(0);
 });
 
 test("the script picker only offers the folder's scripts", async ({ page }) => {
@@ -91,7 +82,7 @@ for (const theme of ["light", "dark"]) {
       await page.setViewportSize(viewport);
       const name = `shot-${theme}-${size}`;
       await create(page, name, `${name}.sh`);
-      await page.getByLabel("New variable name").fill("API_TOKEN");
+      await page.getByLabel("New variable name").selectOption("API_TOKEN");
       await page.getByLabel("New variable value").fill("secret");
       await page.getByRole("button", { name: "Save provider" }).click();
       await expect(page.getByRole("status")).toHaveText("The provider is saved.");

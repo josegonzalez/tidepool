@@ -205,19 +205,32 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.LogTemplateWarnings(ctx)
 
 	// Providers (§7.3) run their calls in working directories under
-	// <data_dir>/providers/runs, which a crash can leave behind; they are
-	// cleared at startup. A declared template naming a provider that
-	// doesn't exist is logged, and can't be used until it does; a
-	// provider templates name can't be deleted. A change of a provider's
-	// health is an entry in the activity feed, which admins see.
-	runDir := filepath.Join(dataDir, config.ProvidersDir, "runs")
+	// <data_dir>/provider-runs, apart from the scripts, which a crash can
+	// leave behind; they are cleared at startup. The environments of
+	// database providers are sealed with the key in
+	// <data_dir>/keys/provider-env.key, made on first start; the server
+	// won't start without it once values are sealed with it. A declared
+	// template naming a provider that doesn't exist is logged, and can't
+	// be used until it does; a provider templates name can't be deleted.
+	// A change of a provider's health is an entry in the activity feed,
+	// which admins see.
+	runDir := filepath.Join(dataDir, config.ProviderRunsDir)
 	if err := os.RemoveAll(runDir); err != nil {
 		return fmt.Errorf("clearing the provider run directory: %w", err)
 	}
+	sealed, err := providers.HasSealedEnv(ctx, st)
+	if err != nil {
+		return fmt.Errorf("providers: checking for stored variables: %w", err)
+	}
+	envKey, err := providers.LoadEnvKey(providers.EnvKeyPath(dataDir), sealed)
+	if err != nil {
+		return err
+	}
 	var feed *activity.Feed
 	provSvc := providers.New(providers.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
-		New:   script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock}),
-		InUse: tplSvc.UsingProvider,
+		New:    script.Factory(script.Options{RunDir: runDir, LookupEnv: c.lookupEnv, Clock: c.clock}),
+		InUse:  tplSvc.UsingProvider,
+		EnvKey: envKey,
 		HealthChanged: func(name string, h providers.Health, err error) {
 			if _, ferr := feed.Record(context.WithoutCancel(ctx), providerHealthEntry(name, h, err)); ferr != nil {
 				logger.Error("activity: recording a provider's health", slog.String("provider", name), slog.String("error", ferr.Error()))
@@ -304,6 +317,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	defer stop()
 	go server.ReloadOnSignal(runCtx, hup, reloadNotifier{mgr: mgr, after: func(old, next *config.Config) []string {
 		authSvc.ConfigReloaded(runCtx, old, next)
+		provSvc.ConfigReloaded(old, next)
 		return afterReload(runCtx, tplSvc, authSvc)
 	}}, logger)
 

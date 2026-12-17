@@ -14,6 +14,9 @@ package script
 //	big-stderr   writes more than MaxStderr bytes ending in "THE END"
 //	hang         connects to FAKE_READY, then waits to be killed
 //	ignore-term  ignores SIGTERM, connects to FAKE_READY, then waits
+//	finish-on-term  connects to FAKE_READY, waits for SIGTERM, then
+//	             answers with the state {"done": true} (or, with
+//	             FAKE_BAD_OUTPUT, output that isn't a response) and exits 0
 //	orphan       starts a child holding stdout (in its own session with
 //	             FAKE_SETSID), writes its pid to FAKE_DIR/child, then
 //	             answers and exits
@@ -92,6 +95,16 @@ func fakeScript(behavior string) int {
 		signal.Ignore(syscall.SIGTERM)
 		signalReady()
 		waitForKill()
+	case "finish-on-term":
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		signalReady()
+		<-term
+		if os.Getenv("FAKE_BAD_OUTPUT") != "" {
+			_, _ = os.Stdout.WriteString("not a response")
+			return 0
+		}
+		return answer(providers.RegionsResult{Regions: []string{"late"}}, map[string]bool{"done": true})
 	case "orphan":
 		self, _ := os.Executable()
 		child := exec.Command(self)

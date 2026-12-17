@@ -12,6 +12,22 @@ import (
 func TestFakeConforms(t *testing.T) {
 	t.Parallel()
 	Run(t, func(*testing.T) providers.Provider { return &Fake{} })
+	RunInterrupted(t, func(*testing.T) (providers.Provider, Hang) {
+		f := &Fake{}
+		return f, f.HangNext()
+	})
+}
+
+func TestFakeHangReleased(t *testing.T) {
+	t.Parallel()
+	f := &Fake{}
+	h := f.HangNext()
+	done := callAsync(context.Background(), f)
+	<-h.Started
+	h.Release()
+	if err := <-done; err != nil {
+		t.Errorf("released: %v", err)
+	}
 }
 
 func TestFakeFailNext(t *testing.T) {

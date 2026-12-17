@@ -71,6 +71,94 @@ func TestScriptConforms(t *testing.T) {
 	})
 }
 
+func TestScriptInterrupted(t *testing.T) {
+	t.Parallel()
+	providertest.RunInterrupted(t, func(t *testing.T) (providers.Provider, providertest.Hang) {
+		clk := clock.NewFake(time.Unix(0, 0))
+		p, ready := readiness(t)
+		started := make(chan struct{})
+		go func() {
+			ready()
+			close(started)
+		}()
+		return fake(t, clk, "hang", map[string]string{"FAKE_READY": p}),
+			providertest.Hang{Started: started, Expire: func() { clk.Advance(time.Minute) }}
+	})
+}
+
+// deadlineCtx is a context whose deadline passes when the test says.
+type deadlineCtx struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c deadlineCtx) Done() <-chan struct{} { return c.done }
+
+func (c deadlineCtx) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// TestFinishedWhenInterrupted runs a script that answers, with a state,
+// once it gets SIGTERM: its response is returned whatever ended the call.
+func TestFinishedWhenInterrupted(t *testing.T) {
+	t.Parallel()
+	for name, interrupt := range map[string]func(cancel context.CancelFunc, clk *clock.Fake, dl deadlineCtx){
+		"cancelled": func(cancel context.CancelFunc, _ *clock.Fake, _ deadlineCtx) { cancel() },
+		"timed out": func(_ context.CancelFunc, clk *clock.Fake, _ deadlineCtx) { clk.Advance(time.Minute) },
+		"deadline":  func(_ context.CancelFunc, _ *clock.Fake, dl deadlineCtx) { close(dl.done) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clk := clock.NewFake(time.Unix(0, 0))
+			p, ready := readiness(t)
+			r := fake(t, clk, "finish-on-term", map[string]string{"FAKE_READY": p})
+			dl := deadlineCtx{Context: context.Background(), done: make(chan struct{})}
+			ctx, cancel := context.WithCancel(dl)
+			defer cancel()
+			type res struct {
+				resp providers.Response
+				err  error
+			}
+			done := make(chan res, 1)
+			go func() {
+				resp, err := r.Call(ctx, providers.Request{Mode: providers.ModeRegions})
+				done <- res{resp, err}
+			}()
+			ready()
+			interrupt(cancel, clk, dl)
+			got := <-done
+			if got.err != nil {
+				t.Fatalf("err = %v", got.err)
+			}
+			if !got.resp.State.Set || string(got.resp.State.Value) != `{"done":true}` {
+				t.Errorf("state = %+v", got.resp.State)
+			}
+		})
+	}
+}
+
+// TestInterruptedBadOutput checks a script that exits 0 with output that
+// isn't a response, once interrupted, is reported as interrupted.
+func TestInterruptedBadOutput(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Unix(0, 0))
+	p, ready := readiness(t)
+	r := fake(t, clk, "finish-on-term", map[string]string{"FAKE_READY": p, "FAKE_BAD_OUTPUT": "1"})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(t, ctx, r)
+	ready()
+	cancel()
+	got := <-done
+	if got.pe == nil || got.pe.Kind != providers.KindCancelled {
+		t.Errorf("err = %+v", got.pe)
+	}
+}
+
 func TestRequestEnvironmentAndArguments(t *testing.T) {
 	t.Setenv("TIDEPOOL_AUTH_SESSION_SECRET", "server-secret")
 	t.Setenv("PASSED_ON", "passed")

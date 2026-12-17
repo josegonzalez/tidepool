@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,8 +30,13 @@ const (
 const DefaultProviderTimeout = Duration(10 * time.Minute)
 
 // ProvidersDir is the directory under storage.data_dir that relative
-// provider paths are read from (§9).
+// provider paths are read from, and that the scripts of providers managed
+// in the database are chosen from (§9).
 const ProvidersDir = "providers"
+
+// ProviderRunsDir is the directory under storage.data_dir that provider
+// calls get their working directories in, apart from the scripts.
+const ProviderRunsDir = "provider-runs"
 
 // Provider is a provider declared in the configuration file.
 type Provider struct {
@@ -172,6 +178,71 @@ func ProviderEnvProblem(name string) string {
 		return fmt.Sprintf("%q is set by Tidepool and can't be given", name)
 	}
 	return ""
+}
+
+// dangerousEnvNames, dangerousEnvPrefixes and dangerousEnvSuffixes are
+// variables whose value a shell, an interpreter, the dynamic loader or a
+// tool a script runs reads as code, as a program to run, as flags, or as
+// a file or folder to load settings or code from. The list is best
+// effort: providers_allowed_env is meant for credential and endpoint
+// names only.
+var (
+	dangerousEnvNames = []string{"ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE", "PROMPT_COMMAND",
+		"CLASSPATH", "PHPRC", "CC", "CXX", "PAGER", "MANPAGER", "EDITOR", "VISUAL", "BROWSER", "SHELL", "LESSOPEN",
+		"LESSCLOSE", "ZDOTDIR", "KUBECONFIG", "NODE_TLS_REJECT_UNAUTHORIZED", "GLIBC_TUNABLES", "MALLOC_CONF",
+		"JAVA_TOOL_OPTIONS", "NLSPATH", "LOCPATH", "GCONV_PATH"}
+	dangerousEnvPrefixes = []string{"BASH_", "LD_", "DYLD_", "OPENSSL_", "TF_CLI_", "CGO_", "GO", "ERL_", "DOTNET_",
+		"CORECLR_", "NPM_CONFIG_", "PYTHON", "PERL", "RUBY", "GEM_", "GIT_", "LUA_", "PHP_INI_"}
+	dangerousEnvSuffixes = []string{"_OPTS", "_OPTIONS", "_RSH", "_COMMAND", "ASKPASS", "FLAGS", "_CONFIG",
+		"_CONFIG_FILE", "CONFIG_HOME", "PATH", "_HOME", "DIR"}
+	// safeEnvPrefixes are credentials that a dangerous prefix would
+	// otherwise catch: GOOGLE_* starts with GO.
+	safeEnvPrefixes = []string{"GOOGLE_"}
+)
+
+// DangerousEnv reports whether a variable can make the script, or a tool
+// it runs, run code or load settings of the setter's choosing (§7.25.1):
+// PATH and any *PATH, LD_* and DYLD_*, BASH_*, ENV, SHELLOPTS, the *_OPTS,
+// *_OPTIONS and *_FLAGS of runtimes and compilers, *_RSH, *_COMMAND and
+// *ASKPASS, *_CONFIG, *_HOME and *DIR locations, PAGER, EDITOR, SHELL, CC,
+// GO*, DOTNET_*, TF_CLI_*, OPENSSL_*, the PYTHON*, PERL*, RUBY*, GIT_*
+// and similar families, and a few others. Providers managed in the
+// database can't set them, even when providers_allowed_env lists them.
+// Names are compared in upper case. The list is best effort.
+func DangerousEnv(name string) bool {
+	u := strings.ToUpper(name)
+	if slices.Contains(dangerousEnvNames, u) {
+		return true
+	}
+	for _, p := range safeEnvPrefixes {
+		if strings.HasPrefix(u, p) {
+			return false
+		}
+	}
+	for _, p := range dangerousEnvPrefixes {
+		if strings.HasPrefix(u, p) {
+			return true
+		}
+	}
+	for _, x := range dangerousEnvSuffixes {
+		if strings.HasSuffix(u, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateAllowedEnv checks providers_allowed_env.
+func validateAllowedEnv(ch *checker, names []string) {
+	for i, n := range names {
+		key := fmt.Sprintf("providers_allowed_env[%d]", i)
+		switch {
+		case ProviderEnvProblem(n) != "":
+			ch.add(key, "%s", ProviderEnvProblem(n))
+		case DangerousEnv(n):
+			ch.add(key, "%q can make a script run other code, so providers in the database can't set it", n)
+		}
+	}
 }
 
 func checkEnvName(ch *checker, key, name string) {

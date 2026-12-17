@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bufio"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,49 +19,46 @@ var providerArgument = command.Argument{Name: "provider", Description: "the prov
 // name finds the provider in use, so a declared one before a database
 // one it hides.
 func (c *apiCommand) resolveProvider(arg string) (gen.Provider, error) {
+	p, _, err := c.findProvider(arg)
+	return p, err
+}
+
+func (c *apiCommand) findProvider(arg string) (gen.Provider, []gen.Provider, error) {
 	var list gen.ProviderList
 	if err := c.call(http.MethodGet, "/api/admin/providers", nil, &list); err != nil {
-		return gen.Provider{}, err
+		return gen.Provider{}, nil, err
 	}
 	for _, p := range list.Items {
 		if p.Id == arg {
-			return p, nil
+			return p, list.Items, nil
 		}
 	}
 	for _, p := range list.Items {
 		if strings.EqualFold(p.Name, arg) && !p.HiddenByConfig {
-			return p, nil
+			return p, list.Items, nil
 		}
 	}
-	return gen.Provider{}, command.NewUserError(fmt.Sprintf("no provider %q", arg), "List providers with `tidepool providers list`.")
+	return gen.Provider{}, nil, command.NewUserError(fmt.Sprintf("no provider %q", arg), "List providers with `tidepool providers list`.")
 }
 
-// readEnvFile reads NAME=value lines from a file, or stdin for `-`,
-// skipping blank lines and # comments. Values are read from a file so
-// they stay out of the shell's history and the process list.
-func readEnvFile(path string) (map[string]string, error) {
-	r, err := command.OpenInput(path)
-	if err != nil {
-		return nil, command.NewUserError("can't read the environment: "+err.Error(), "")
+// resolveWritable is resolveProvider for a change. A declared provider
+// can't be changed here; when a database provider of its name is hidden
+// behind it, the error names that one's id, the only way to reach it.
+func (c *apiCommand) resolveWritable(arg string) (gen.Provider, error) {
+	p, all, err := c.findProvider(arg)
+	if err != nil || p.Source != gen.Config {
+		return p, err
 	}
-	defer func() { _ = r.Close() }()
-	out := map[string]string{}
-	sc := bufio.NewScanner(r)
-	for n := 1; sc.Scan(); n++ {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+	for _, h := range all {
+		if h.HiddenByConfig && strings.EqualFold(h.Name, p.Name) {
+			return gen.Provider{}, command.NewUserError(
+				fmt.Sprintf("%s is declared in the configuration file, so it can't be changed here", p.Name),
+				fmt.Sprintf("The database provider it hides has the id %s; name that id to change or delete it.", h.Id))
 		}
-		name, value, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(name) == "" {
-			return nil, command.NewUserError(fmt.Sprintf("line %d of the environment isn't NAME=value", n), "")
-		}
-		out[strings.TrimSpace(name)] = value
 	}
-	if err := sc.Err(); err != nil {
-		return nil, command.NewUserError("can't read the environment: "+err.Error(), "")
-	}
-	return out, nil
+	return gen.Provider{}, command.NewUserError(
+		fmt.Sprintf("%s is declared in the configuration file, so it can't be changed here", p.Name),
+		"Change it in the configuration file and reload the server.")
 }
 
 // providerFlags are the flags create and edit share.
@@ -70,15 +66,14 @@ type providerFlags struct {
 	script  string
 	timeout string
 	envFile string
-	passEnv []string
 	flags   *flag.FlagSet
 }
 
 func (p *providerFlags) add(f *flag.FlagSet) {
 	f.StringVar(&p.script, "script", "", "the script's file name in the scripts folder (see `providers scripts`)")
 	f.StringVar(&p.timeout, "timeout", "", "how long one call may run, such as 10m (default 10m)")
-	f.StringVar(&p.envFile, "env-file", "", "a file of NAME=value lines for the script's environment, or - for stdin; the values are secret")
-	f.StringSliceVar(&p.passEnv, "pass-env", nil, "variables of the server's own environment the script gets too")
+	f.StringVar(&p.envFile, "env-file", "", "a file of NAME=value lines for the script's environment, or - for stdin; "+
+		"the values are secret, and quoted ones can span lines (see `providers scripts` for the names allowed)")
 	p.flags = f
 }
 
@@ -88,14 +83,6 @@ func (p *providerFlags) scriptInput() *gen.ProviderScriptInput {
 		return nil
 	}
 	return s
-}
-
-func (p *providerFlags) passEnvList() *[]string {
-	if !p.flags.Changed("pass-env") {
-		return nil
-	}
-	list := append([]string{}, p.passEnv...)
-	return &list
 }
 
 // ProvidersCreateCommand creates a database provider.
@@ -137,7 +124,7 @@ func (c *ProvidersCreateCommand) Run(args []string) int {
 		if c.script == "" {
 			return command.NewUsageError("pass --script")
 		}
-		body := gen.ProviderCreate{Name: arguments["name"].StringValue(), Script: *c.scriptInput(), PassEnv: c.passEnvList()}
+		body := gen.ProviderCreate{Name: arguments["name"].StringValue(), Script: *c.scriptInput()}
 		if c.envFile != "" {
 			env, err := readEnvFile(c.envFile)
 			if err != nil {
@@ -198,7 +185,7 @@ func (c *ProvidersEditCommand) FlagSet() *flag.FlagSet {
 // Run runs the command.
 func (c *ProvidersEditCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		body := gen.ProviderUpdate{Script: c.scriptInput(), PassEnv: c.passEnvList()}
+		body := gen.ProviderUpdate{Script: c.scriptInput()}
 		env := map[string]*string{}
 		if c.envFile != "" {
 			values, err := readEnvFile(c.envFile)
@@ -215,10 +202,10 @@ func (c *ProvidersEditCommand) Run(args []string) int {
 		if len(env) > 0 {
 			body.Env = &env
 		}
-		if body.Script == nil && body.PassEnv == nil && body.Env == nil {
-			return command.NewUsageError("pass --script, --timeout, --env-file, --unset-env or --pass-env")
+		if body.Script == nil && body.Env == nil {
+			return command.NewUsageError("pass --script, --timeout, --env-file or --unset-env")
 		}
-		p, err := c.resolveProvider(arguments["provider"].StringValue())
+		p, err := c.resolveWritable(arguments["provider"].StringValue())
 		if err != nil {
 			return err
 		}
@@ -266,7 +253,7 @@ func (c *ProvidersDeleteCommand) FlagSet() *flag.FlagSet { return c.flagSet(c.Na
 // Run runs the command.
 func (c *ProvidersDeleteCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		p, err := c.resolveProvider(arguments["provider"].StringValue())
+		p, err := c.resolveWritable(arguments["provider"].StringValue())
 		if err != nil {
 			return err
 		}
@@ -317,9 +304,11 @@ func (c *ProvidersScriptsCommand) Run(args []string) int {
 		}
 		if len(out.Items) == 0 {
 			c.Ui.Output(printable("No scripts in " + out.Folder + "; whoever runs the server puts them there."))
+			c.Ui.Output(printable("Variables providers in the database may set: " + noneIfEmpty(out.AllowedEnv)))
 			return nil
 		}
 		c.Ui.Output(printable(strings.Join(out.Items, "\n")))
+		c.Ui.Output(printable("\nVariables providers in the database may set: " + noneIfEmpty(out.AllowedEnv)))
 		return nil
 	})
 }

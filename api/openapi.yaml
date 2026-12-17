@@ -3885,7 +3885,9 @@ components:
             $ref: "#/components/schemas/ProviderEnvVar"
         pass_env:
           type: array
-          description: The control server's own variables the script gets too.
+          description: |
+            The control server's own variables the script gets too. Only
+            a declared provider has them; a database provider's is empty.
           items:
             type: string
         unsupported_modes:
@@ -3951,12 +3953,12 @@ components:
           $ref: "#/components/schemas/ProviderScriptInput"
         env:
           type: object
-          description: The variables the script's environment gets, by name. The values are secret.
+          description: |
+            The variables the script's environment gets, by name. The
+            values are secret. Only the names providers_allowed_env lists
+            can be set, and never one that makes an interpreter or the
+            loader run other code.
           additionalProperties:
-            type: string
-        pass_env:
-          type: array
-          items:
             type: string
     ProviderUpdate:
       type: object
@@ -3966,15 +3968,14 @@ components:
           $ref: "#/components/schemas/ProviderScriptInput"
         env:
           type: object
-          description: Each variable named is set to its value, replacing the old one, or removed for `null`; the others stay.
+          description: |
+            Each variable named is set to its value, replacing the old
+            one, or removed for `null`; the others stay. A new script
+            path clears every value first, so they must be given again
+            for it.
           additionalProperties:
             type: string
             nullable: true
-        pass_env:
-          type: array
-          description: Replaces the list.
-          items:
-            type: string
     ProviderList:
       type: object
       required: [items]
@@ -3986,7 +3987,7 @@ components:
             $ref: "#/components/schemas/Provider"
     ProviderScriptList:
       type: object
-      required: [folder, items]
+      required: [folder, items, allowed_env]
       additionalProperties: false
       properties:
         folder:
@@ -3994,6 +3995,11 @@ components:
           description: The scripts folder.
         items:
           type: array
+          items:
+            type: string
+        allowed_env:
+          type: array
+          description: The variables database providers may set (providers_allowed_env).
           items:
             type: string
     TemplateSummary:

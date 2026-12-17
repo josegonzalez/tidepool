@@ -46,48 +46,69 @@ func testProvidersCLI(t *testing.T, dataDir, veraFile string) {
 	if err := os.WriteFile(filepath.Join(dir, "aws.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if out := ok(t, "providers", "scripts"); strings.TrimSpace(out) != "aws.sh" {
+	if out := ok(t, "providers", "scripts"); !strings.HasPrefix(out, "aws.sh\n\n") {
 		t.Errorf("providers scripts = %q", out)
 	}
 	if out := ok(t, "providers", "scripts", "--json"); !strings.Contains(out, `"aws.sh"`) {
 		t.Errorf("providers scripts --json = %q", out)
 	}
+	if out := ok(t, "providers", "scripts"); !strings.Contains(out, "Variables providers in the database may set: KEY, OTHER, PEM") {
+		t.Errorf("providers scripts lacks the allowed variables: %q", out)
+	}
 	fail(t, "providers", "create", "aws")
 	fail(t, "providers", "create", "aws", "--script", "none.sh")
 	fail(t, "providers", "create", "aws", "--script", "aws.sh", "--env-file", filepath.Join(dir, "missing.env"))
-	r := runCLIInput(t, "KEY=s3cret\n\n# a comment\nOTHER=x\n", "providers", "create", "aws", "--script", "aws.sh", "--timeout", "20m",
-		"--pass-env", "AWS_PROFILE", "--env-file", "-")
+	// Variables that make a script run other code are refused.
+	for _, env := range []string{"BASH_ENV=/tmp/x\n", "SHELLOPTS=xtrace\n", "AWS_REGION=r\n"} {
+		name, _, _ := strings.Cut(env, "=")
+		if r := runCLIInput(t, env, "providers", "create", "aws", "--script", "aws.sh", "--env-file", "-"); r.code == 0 ||
+			!strings.Contains(r.stdout+r.stderr, `"`+name+`"`) {
+			t.Errorf("%s: %d %q %q", name, r.code, r.stdout, r.stderr)
+		}
+	}
+	pem := "-----BEGIN KEY-----\nline one\nline two\n-----END KEY-----"
+	r := runCLIInput(t, "KEY = s3cret\n\n# a comment\nexport OTHER='x'\nPEM=\""+pem+"\"\n", "providers", "create", "aws",
+		"--script", "aws.sh", "--timeout", "20m", "--env-file", "-")
 	if r.code != 0 || !strings.Contains(r.stdout, "Created provider aws") {
 		t.Fatalf("providers create = %d %q %q", r.code, r.stdout, r.stderr)
 	}
+	if r := runCLIInput(t, "", "providers", "create", "x", "--script", "aws.sh", "--pass-env", "AWS_PROFILE"); r.code == 0 {
+		t.Error("--pass-env was taken")
+	}
 	out := ok(t, "providers", "show", "aws")
-	for _, want := range []string{"Environment:  KEY (set), OTHER (set)", "Passed:       AWS_PROFILE", "Timeout:      20m", "Source:       database"} {
+	for _, want := range []string{"Environment:  KEY (set), OTHER (set), PEM (set)", "Passed:       none", "Timeout:      20m", "Source:       database"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("providers show aws lacks %q: %q", want, out)
 		}
 	}
-	if strings.Contains(out, "s3cret") {
+	if strings.Contains(out, "s3cret") || strings.Contains(out, "line one") {
 		t.Errorf("providers show aws shows a value: %q", out)
 	}
 	if r := runCLIInput(t, "not a pair\n", "providers", "edit", "aws", "--env-file", "-"); r.code == 0 || !strings.Contains(r.stderr, "line 1") {
 		t.Errorf("a bad env file = %d %q", r.code, r.stderr)
+	}
+	if r := runCLIInput(t, "SHELLOPTS=xtrace\n", "providers", "edit", "aws", "--env-file", "-"); r.code == 0 ||
+		!strings.Contains(r.stdout+r.stderr, "run other code") {
+		t.Errorf("edit SHELLOPTS: %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	fail(t, "providers", "edit", "aws")
 	fail(t, "providers", "edit", "nothing", "--timeout", "1m")
 	if out := ok(t, "providers", "edit", "aws", "--unset-env", "OTHER", "--timeout", "30m", "--script", "aws.sh"); !strings.Contains(out, "Saved provider aws") {
 		t.Errorf("providers edit = %q", out)
 	}
-	if r := runCLIInput(t, "KEY=new\n", "providers", "edit", "aws", "--env-file", "-", "--pass-env", "", "--json"); r.code != 0 ||
+	if r := runCLIInput(t, "KEY=new\n", "providers", "edit", "aws", "--env-file", "-", "--json"); r.code != 0 ||
 		!strings.Contains(r.stdout, `"pass_env": []`) {
 		t.Errorf("providers edit --json = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	if out := ok(t, "providers", "show", "aws"); !strings.Contains(out, "Environment:  KEY (set)\n") || !strings.Contains(out, "Timeout:      30m") {
+	if out := ok(t, "providers", "show", "aws"); !strings.Contains(out, "Environment:  KEY (set), PEM (set)\n") || !strings.Contains(out, "Timeout:      30m") {
 		t.Errorf("after edit: %q", out)
 	}
 	if out := ok(t, "providers", "create", "gcp", "--script", "aws.sh", "--json"); !strings.Contains(out, `"name": "gcp"`) {
 		t.Errorf("providers create --json = %q", out)
 	}
-	fail(t, "providers", "delete", "docker")
+	if out := fail(t, "providers", "delete", "docker"); !strings.Contains(out, "Change it in the configuration file") {
+		t.Errorf("delete docker = %q", out)
+	}
 	fail(t, "providers", "delete", "nothing")
 	if out := ok(t, "providers", "delete", "gcp"); !strings.Contains(out, "Deleted provider gcp") {
 		t.Errorf("providers delete = %q", out)
@@ -169,4 +190,11 @@ func TestProvidersShowDegraded(t *testing.T) {
 	}
 	fail(t, "providers", "scripts")
 	fail(t, "providers", "delete", "P1")
+	// A declared name can't be changed; the error names the id of the
+	// database provider it hides.
+	for _, args := range [][]string{{"providers", "delete", "aws"}, {"providers", "edit", "AWS", "--timeout", "1m"}} {
+		if out := fail(t, args...); !strings.Contains(out, "aws is declared in the configuration file") || !strings.Contains(out, "has the id P1") {
+			t.Errorf("%v = %q", args, out)
+		}
+	}
 }

@@ -57,6 +57,11 @@ func writeErr(w http.ResponseWriter, err error) {
 			Message: "The " + ie.Field + " " + ie.Msg + ".", Details: &map[string]any{"field": ie.Field}}})
 		return
 	}
+	if he, ok := errors.AsType[*providers.HiddenError](err); ok {
+		server.WriteError(w, http.StatusConflict, "config_managed",
+			"The configuration file declares a provider named "+he.Name+", which is used instead of this one; this one can only be deleted.")
+		return
+	}
 	if ue, ok := errors.AsType[*providers.InUseError](err); ok {
 		server.WriteJSON(w, http.StatusConflict, gen.Error{Error: gen.ErrorBody{Code: "provider_in_use",
 			Message: "Templates use this provider; change them to use another first.",
@@ -109,7 +114,7 @@ func (a *api) scripts(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusOK, gen.ProviderScriptList{Folder: a.svc.ScriptDir(), Items: names})
+	server.WriteJSON(w, http.StatusOK, gen.ProviderScriptList{Folder: a.svc.ScriptDir(), Items: names, AllowedEnv: a.svc.AllowedEnv()})
 }
 
 // script reads a script input into in.
@@ -133,7 +138,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, MaxBody, &body) {
 		return
 	}
-	in := providers.Input{Name: &body.Name, PassEnv: body.PassEnv}
+	in := providers.Input{Name: &body.Name}
 	if body.Type != nil {
 		t := string(*body.Type)
 		in.Type = &t
@@ -161,7 +166,7 @@ func (a *api) update(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, MaxBody, &body) {
 		return
 	}
-	in := providers.Input{PassEnv: body.PassEnv}
+	var in providers.Input
 	if err := script(body.Script, &in); err != nil {
 		writeErr(w, err)
 		return

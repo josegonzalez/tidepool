@@ -161,6 +161,7 @@ providers:
   - name: docker
     type: script
     script: { path: docker.sh }
+providers_allowed_env: [KEY, OTHER, PEM]
 templates:
   - name: go
     provider: docker

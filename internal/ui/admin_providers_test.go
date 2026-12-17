@@ -70,6 +70,7 @@ func TestProviderEditor(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	admin := signedInAdmin(t, s)
+	s.cfg.ProvidersAllowedEnv = []string{"AWS_KEY", "EMPTY", "REGION", "SPARE"}
 	s.addScript("aws.sh")
 	s.addScript("aws2.sh")
 	ctx := context.Background()
@@ -81,45 +82,78 @@ func TestProviderEditor(t *testing.T) {
 	}
 	page := "/admin/providers/" + p.ID
 	w := admin.send(http.MethodGet, page, nil)
-	expectPage(t, w, http.StatusOK, "<code>AWS_KEY</code>", "***</span> set", "not set", `name="env.AWS_KEY"`, `value="EMPTY"`)
-	if strings.Contains(w.Body.String(), key) {
-		t.Fatal("the page shows a secret value")
+	// The new variable is picked from the allowed ones it doesn't set.
+	expectPage(t, w, http.StatusOK, "<code>AWS_KEY</code>", "***</span> set", "not set", `name="env.AWS_KEY"`,
+		`<option value="REGION">REGION</option><option value="SPARE">SPARE</option>`, "providers_allowed_env")
+	for _, unwanted := range []string{key, `<option value="AWS_KEY">`, `name="pass_env"`, "Passed variables"} {
+		if strings.Contains(w.Body.String(), unwanted) {
+			t.Errorf("the page has %q", unwanted)
+		}
 	}
 
-	// Replace one, remove another, add one, change the script and the
-	// passed variables; the blank value keeps its variable.
-	form := url.Values{"script": {"aws2.sh"}, "timeout": {""}, "pass_env": {"AWS_PROFILE, HTTPS_PROXY"},
+	// Replace one, remove another and add one, keeping the script; the
+	// blank value keeps its variable.
+	form := url.Values{"script": {"aws.sh"}, "timeout": {""},
 		"env.AWS_KEY": {"secret-value-2"}, "env_remove": {"EMPTY"}, "env_new_name": {"REGION"}, "env_new_value": {"eu"}}
 	expectRedirect(t, admin.send(http.MethodPost, page, form), page+"?saved=saved")
 	expectPage(t, admin.send(http.MethodGet, page+"?saved=saved", nil), http.StatusOK, "The provider is saved.",
-		"<code>REGION</code>", `value="AWS_PROFILE, HTTPS_PROXY"`, `<option value="aws2.sh" selected>`)
+		"<code>REGION</code>", `<option value="aws.sh" selected>`)
 	got, err := s.prov.Get(ctx, p.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Env) != 2 || got.Env[0].Name != "AWS_KEY" || got.Env[1].Name != "REGION" || got.Script.Path != "aws2.sh" ||
-		strings.Join(got.PassEnv, ",") != "AWS_PROFILE,HTTPS_PROXY" {
+	if len(got.Env) != 2 || got.Env[0] != (providers.EnvInfo{Name: "AWS_KEY", Set: true}) || got.Env[1] != (providers.EnvInfo{Name: "REGION", Set: true}) ||
+		got.Script.Path != "aws.sh" {
 		t.Errorf("saved %+v", got)
 	}
 
-	// A mistake keeps what was typed, but no secret.
-	w = admin.send(http.MethodPost, page, url.Values{"script": {"aws.sh"}, "env_new_name": {"HOME"}, "env_new_value": {"typed-secret"}})
-	expectPage(t, w, http.StatusBadRequest, "The env &#34;HOME&#34; is set by Tidepool", `value="HOME"`, `<option value="aws.sh" selected>`)
-	if strings.Contains(w.Body.String(), "typed-secret") {
-		t.Error("the page shows a typed secret")
+	// Another script clears the values, and says so.
+	expectRedirect(t, admin.send(http.MethodPost, page, url.Values{"script": {"aws2.sh"}}), page+"?saved=rescripted")
+	expectPage(t, admin.send(http.MethodGet, page+"?saved=rescripted", nil), http.StatusOK, "Its script changed",
+		`<option value="aws2.sh" selected>`)
+	if got, _ := s.prov.Get(ctx, p.ID); got.Env[0].Set || got.Env[1].Set {
+		t.Errorf("after another script %+v", got)
+	}
+	// With no values left to clear, it is only saved.
+	expectRedirect(t, admin.send(http.MethodPost, page, url.Values{"script": {"aws.sh"}}), page+"?saved=saved")
+
+	// A mistake keeps what was typed, but no secret. Variables that make
+	// a script run other code are refused, whatever the form sends.
+	for name, msg := range map[string]string{
+		"HOME":       "The env &#34;HOME&#34; is set by Tidepool",
+		"BASH_ENV":   "The env &#34;BASH_ENV&#34; can make the script run other code",
+		"SHELLOPTS":  "The env &#34;SHELLOPTS&#34; can make the script run other code",
+		"AWS_REGION": "The env &#34;AWS_REGION&#34; isn&#39;t one the configuration file lets",
+	} {
+		w = admin.send(http.MethodPost, page, url.Values{"script": {"aws2.sh"}, "timeout": {"5m"}, "env_new_name": {name},
+			"env_new_value": {"typed-secret"}})
+		expectPage(t, w, http.StatusBadRequest, msg, `<option value="aws2.sh" selected>`, `value="5m"`)
+		if strings.Contains(w.Body.String(), "typed-secret") {
+			t.Errorf("%s: the page shows a typed secret", name)
+		}
 	}
 	expectPage(t, admin.send(http.MethodPost, page, url.Values{"script": {"aws.sh"}, "timeout": {"later"}}), http.StatusBadRequest,
 		"The timeout must be a duration")
 
+	// With every allowed variable set, there are none to add.
+	s.cfg.ProvidersAllowedEnv = []string{"AWS_KEY", "REGION"}
+	w = admin.send(http.MethodGet, page, nil)
+	expectPage(t, w, http.StatusOK, "there are no more to add")
+	if strings.Contains(w.Body.String(), `name="env_new_name"`) {
+		t.Error("a new variable can be picked with none allowed")
+	}
+
 	// A script gone from the folder is shown, and calls fail until it is
 	// back.
-	if err := os.Remove(filepath.Join(providers.ScriptDir(s.cfg.Storage.DataDir), "aws2.sh")); err != nil {
+	if err := os.Remove(filepath.Join(providers.ScriptDir(s.cfg.Storage.DataDir), "aws.sh")); err != nil {
 		t.Fatal(err)
 	}
 	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "data-script-problem", "isn&#39;t in the scripts folder",
-		`<option value="aws2.sh" selected>aws2.sh (not in the folder)</option>`)
+		`<option value="aws.sh" selected>aws.sh (not in the folder)</option>`)
 
 	expectPage(t, admin.send(http.MethodGet, "/admin/providers/nope", nil), http.StatusNotFound, "That provider no longer exists.")
+	expectPage(t, admin.send(http.MethodPost, "/admin/providers/nope", url.Values{"script": {"aws.sh"}}), http.StatusNotFound,
+		"That provider no longer exists.")
 }
 
 func TestProviderPagesReadOnly(t *testing.T) {
@@ -128,8 +162,10 @@ func TestProviderPagesReadOnly(t *testing.T) {
 	admin := signedInAdmin(t, s)
 	s.cfg.Providers[0].Env = config.EnvVars{{Name: "TOKEN", Value: "declared-secret"}}
 	s.cfg.Providers[0].Script.Timeout = config.DefaultProviderTimeout
+	s.cfg.Providers[0].PassEnv = []string{"AWS_PROFILE"}
 	w := admin.send(http.MethodGet, "/admin/providers/config:docker", nil)
-	expectPage(t, w, http.StatusOK, "Declared in the configuration file", `<code id="provider_script">/docker.sh</code>`, "<code>TOKEN</code>", " disabled>")
+	expectPage(t, w, http.StatusOK, "Declared in the configuration file", `<code id="provider_script">/docker.sh</code>`, "<code>TOKEN</code>", " disabled>",
+		"Passed variables", "<code>AWS_PROFILE</code>")
 	for _, unwanted := range []string{"declared-secret", "Save provider", "Delete provider", `name="env.TOKEN"`} {
 		if strings.Contains(w.Body.String(), unwanted) {
 			t.Errorf("a declared provider's page has %q", unwanted)
@@ -151,7 +187,7 @@ func TestProviderPagesReadOnly(t *testing.T) {
 	page := "/admin/providers/" + p.ID
 	expectPage(t, admin.send(http.MethodGet, "/admin/providers", nil), http.StatusOK, "hidden by config")
 	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "is used instead", "not used", "Delete provider")
-	expectPage(t, admin.send(http.MethodPost, page, url.Values{"script": {"extra.sh"}}), http.StatusConflict, "managed in the configuration file")
+	expectPage(t, admin.send(http.MethodPost, page, url.Values{"script": {"extra.sh"}}), http.StatusConflict, "so this one can only be deleted")
 	expectRedirect(t, admin.send(http.MethodPost, page+"/delete", nil), "/admin/providers?deleted=1")
 	expectPage(t, admin.send(http.MethodGet, "/admin/providers?deleted=1", nil), http.StatusOK, "The provider is deleted.")
 }

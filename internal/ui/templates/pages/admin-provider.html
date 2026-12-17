@@ -79,21 +79,30 @@
               <p class="muted">No variables.</p>
               {{- end}}
               {{- if not .ReadOnly}}
+              {{- if .NewEnvNames}}
               <div class="inline-row">
-                <input type="text" name="env_new_name" value="{{.NewEnvName}}" spellcheck="false" placeholder="NEW_VARIABLE" aria-label="New variable name">
+                <select name="env_new_name" aria-label="New variable name">
+                  <option value="">Add a variable</option>
+                  {{- range .NewEnvNames}}<option value="{{.}}"{{if eq . $p.NewEnvName}} selected{{end}}>{{.}}</option>{{end}}
+                </select>
                 <input type="password" name="env_new_value" autocomplete="new-password" placeholder="value" aria-label="New variable value">
               </div>
               {{- end}}
-              <span class="muted small" id="env-help">Set in the script's environment. Values are secret: they are never shown again, only replaced.</span>
+              <span class="muted small" id="env-help">Set in the script's environment. Values are secret: they are never shown again, only replaced. The variables are the ones the configuration file allows (<code>providers_allowed_env</code>){{if not .NewEnvNames}}, and there are no more to add{{end}}. Choosing another script clears the values.</span>
+              {{- else}}
+              <span class="muted small" id="env-help">Set in the script's environment. Values are secret and never shown.</span>
+              {{- end}}
             </div>
           </div>
+          {{- if .Config}}
           <div class="form-row">
-            <label class="caption" for="provider_pass_env">Passed variables</label>
+            <span class="caption">Passed variables</span>
             <div class="field">
-              <input id="provider_pass_env" type="text" name="pass_env" value="{{.PassEnv}}" spellcheck="false" placeholder="AWS_PROFILE">
-              <span class="muted small">Variables of the server's own environment the script gets too, separated by commas. Nothing else is passed on.</span>
+              <span>{{if .PassEnv}}<code>{{.PassEnv}}</code>{{else}}<span class="muted">None</span>{{end}}</span>
+              <span class="muted small">Variables of the server's own environment the script gets too. Only providers in the configuration file can pass them.</span>
             </div>
           </div>
+          {{- end}}
         </fieldset>
         {{- if not .ReadOnly}}
         <div class="form-actions"><button class="btn btn-primary" type="submit">Save provider</button></div>

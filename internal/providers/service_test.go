@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +63,126 @@ func TestServiceConforms(t *testing.T) {
 	// The Service in front of a provider still meets the contract, with
 	// the state it keeps itself.
 	providertest.Run(t, func(t *testing.T) providers.Provider { return serviceProvider{newHarness(t).svc} })
+}
+
+func TestServiceInterrupted(t *testing.T) {
+	t.Parallel()
+	providertest.RunInterrupted(t, func(t *testing.T) (providers.Provider, providertest.Hang) {
+		h := newHarness(t)
+		return serviceProvider{h.svc}, h.fake.HangNext()
+	})
+}
+
+// TestCallsOnOneResourceInTurn checks a call waits for the one before it
+// on the same resource, so it is handed the state that one saved.
+func TestCallsOnOneResourceInTurn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	hang := h.fake.HangNext()
+	created := make(chan error, 1)
+	go func() {
+		_, err := h.svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate})
+		created <- err
+	}()
+	<-hang.Started
+	status := make(chan error, 1)
+	var st providers.StatusResult
+	go func() {
+		resp, err := h.svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeStatus, InstanceID: "i-1"})
+		if err == nil {
+			err = resp.Decode(&st)
+		}
+		status <- err
+	}()
+	// The status call waits for the create's lock; other resources don't.
+	for providers.Waiting(h.svc, "config:docker", "vm:1") < 2 {
+		runtime.Gosched()
+	}
+	if _, err := h.svc.Call(ctx, "docker", "vm:2", providers.Request{Mode: providers.ModeStatus, InstanceID: "i-9"}); err != nil {
+		t.Fatal(err)
+	}
+	// A caller that gives up while waiting stops waiting, without
+	// counting against the provider.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := h.svc.Call(gone, "docker", "vm:1", providers.Request{Mode: providers.ModeStatus, InstanceID: "i-1"})
+	if pe, ok := errors.AsType[*providers.Error](err); !ok || pe.Kind != providers.KindCancelled {
+		t.Errorf("cancelled while waiting: %v", err)
+	}
+	late, stop := context.WithDeadline(ctx, time.Unix(0, 0))
+	defer stop()
+	_, err = h.svc.Call(late, "docker", "vm:1", providers.Request{Mode: providers.ModeStatus, InstanceID: "i-1"})
+	if pe, ok := errors.AsType[*providers.Error](err); !ok || pe.Kind != providers.KindTimeout {
+		t.Errorf("timed out while waiting: %v", err)
+	}
+	if err := h.svc.DeleteState(gone, "docker", "vm:1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("delete state while waiting: %v", err)
+	}
+	if h.svc.Health("docker") != providers.HealthHealthy {
+		t.Error("giving up counted against the provider")
+	}
+	hang.Release()
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-status; err != nil || st.State != providers.StateRunning {
+		t.Errorf("status = %+v, %v", st, err)
+	}
+	if n := providers.Waiting(h.svc, "config:docker", "vm:1"); n != 0 {
+		t.Errorf("waiting after = %d", n)
+	}
+}
+
+// finishing is a provider whose call ends its caller's context and still
+// succeeds, as a script that finished as it was cancelled does.
+type finishing struct{ cancel context.CancelFunc }
+
+func (f finishing) Call(context.Context, providers.Request) (providers.Response, error) {
+	f.cancel()
+	return providers.Response{Result: json.RawMessage(`{"instance_id":"i-1"}`),
+		State: providers.StateChange{Set: true, Value: json.RawMessage(`{"done":true}`)}}, nil
+}
+
+// TestStateSavedAfterCancel checks the state of a call that succeeded is
+// saved even though its caller has gone.
+func TestStateSavedAfterCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := config.Default()
+	cfg.Providers = config.Providers{{Name: "docker", Type: config.ProviderTypeScript}}
+	svc := providers.New(providers.Options{Store: storetest.New(t), Config: func() *config.Config { return cfg },
+		New: func(config.Provider) (providers.Provider, error) { return finishing{cancel}, nil }})
+	if _, err := svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := svc.State(context.Background(), "docker", "vm:1"); err != nil || string(st) != `{"done":true}` {
+		t.Errorf("state = %s, %v", st, err)
+	}
+}
+
+func TestHealthForgottenOnReload(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	for range 3 {
+		h.fake.FailNext(providers.ModeRegions, errors.New("boom"))
+		_, _ = h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeRegions})
+	}
+	if h.svc.Health("docker") != providers.HealthDegraded {
+		t.Fatal("not degraded")
+	}
+	old := &config.Config{Providers: config.Providers{{Name: "Docker"}, {Name: "aws"}}}
+	// A reload that keeps the name keeps its health.
+	h.svc.ConfigReloaded(old, &config.Config{Providers: config.Providers{{Name: "docker"}, {Name: "aws"}}})
+	if h.svc.Health("docker") != providers.HealthDegraded {
+		t.Error("a kept provider's health was forgotten")
+	}
+	h.svc.ConfigReloaded(old, &config.Config{Providers: config.Providers{{Name: "aws"}}})
+	if h.svc.Health("docker") != providers.HealthHealthy {
+		t.Error("a removed provider's health stayed")
+	}
 }
 
 // serviceProvider calls the Service's docker provider with one resource.

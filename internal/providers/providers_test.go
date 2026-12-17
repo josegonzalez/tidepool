@@ -32,6 +32,9 @@ func TestParseResponse(t *testing.T) {
 		{name: "array", out: `[]`, err: "one JSON object"},
 		{name: "null", out: `null`, err: "one JSON object"},
 		{name: "two", out: `{} {}`, err: "one JSON object"},
+		{name: "trailing brace", out: `{"result":{}} }`, err: "one JSON object"},
+		{name: "trailing bracket", out: `{}]`, err: "one JSON object"},
+		{name: "trailing text", out: `{} ok`, err: "one JSON object"},
 		{name: "text", out: `ok`, err: "one JSON object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

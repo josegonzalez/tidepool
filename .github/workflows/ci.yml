@@ -71,6 +71,13 @@ jobs:
           fi
       - name: Lint (golangci-lint and shellcheck)
         run: mise run lint
+      # Provider scripts are refused when a folder above them, such as
+      # /tmp, can be written by other users, so the tests' temporary
+      # folders go under the runner's home instead.
+      - name: Use a temporary folder only the runner can write
+        run: |
+          mkdir -m 0755 -p "$HOME/tmp"
+          echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
       - name: Unit tests with the race detector and the coverage gate
         env:
           COVERAGE_THRESHOLD: "95.0"
@@ -178,6 +185,13 @@ jobs:
 
       - name: Check the vendored UI files match their pins
         run: mise run ui:vendor:check
+      # Provider scripts are refused when a folder above them, such as
+      # /tmp, can be written by other users, so the tests' temporary
+      # folders go under the runner's home instead.
+      - name: Use a temporary folder only the runner can write
+        run: |
+          mkdir -m 0755 -p "$HOME/tmp"
+          echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
       - name: Browser tests
         env:
           CI: "true"

@@ -29,6 +29,37 @@ type Fake struct {
 	instances map[string]*fakeInstance
 	calls     []providers.Request
 	fail      map[providers.Mode][]error
+	hang      *fakeHang
+}
+
+type fakeHang struct {
+	started, expire, release chan struct{}
+}
+
+// HangNext makes the next call hold until its context ends, its Hang's
+// Expire runs out its timeout, or its Release lets it go on as usual.
+func (f *Fake) HangNext() Hang {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := &fakeHang{started: make(chan struct{}), expire: make(chan struct{}), release: make(chan struct{})}
+	f.hang = h
+	return Hang{Started: h.started, Expire: func() { close(h.expire) }, Release: func() { close(h.release) }}
+}
+
+// hold holds a call for h, returning nil once it is released.
+func (f *Fake) hold(ctx context.Context, mode providers.Mode, h *fakeHang) error {
+	close(h.started)
+	select {
+	case <-h.release:
+		return nil
+	case <-h.expire:
+		return f.err(mode, providers.KindTimeout, errors.New("timed out"))
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return f.err(mode, providers.KindTimeout, ctx.Err())
+		}
+		return f.err(mode, providers.KindCancelled, ctx.Err())
+	}
 }
 
 type fakeInstance struct {
@@ -92,8 +123,16 @@ func result(v any, state *string) providers.Response {
 // Call runs req.
 func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
+	if h := f.hang; h != nil {
+		f.hang = nil
+		f.mu.Unlock()
+		if err := f.hold(ctx, req.Mode, h); err != nil {
+			return providers.Response{}, err
+		}
+		f.mu.Lock()
+	}
+	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return providers.Response{}, f.err(req.Mode, providers.KindCancelled, err)
 	}

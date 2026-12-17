@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,62 @@ providers:
 	for _, ok := range []string{`"OK"`, `"FINE"`} {
 		if strings.Contains(got, ok) {
 			t.Errorf("%s refused:\n%s", ok, got)
+		}
+	}
+}
+
+func TestProvidersAllowedEnv(t *testing.T) {
+	t.Parallel()
+	p := writeConfig(t, "providers_allowed_env: [DOCKER_HOST, AWS_ACCESS_KEY_ID, BASH_ENV, shellopts, LD_PRELOAD, NODE_OPTIONS, HOME, 1X]\n")
+	_, err := LoadWith(p, noEnv)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("err = %v", err)
+	}
+	got := strings.Join(ve.Problems, "\n")
+	for _, want := range []string{
+		`providers_allowed_env[2]: "BASH_ENV" can make a script run other code`, `providers_allowed_env[3]: "shellopts"`,
+		`providers_allowed_env[4]: "LD_PRELOAD"`, `providers_allowed_env[5]: "NODE_OPTIONS"`,
+		`providers_allowed_env[6]: "HOME" is set by Tidepool`, `providers_allowed_env[7]: "1X" must be`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "[0]") || strings.Contains(got, "[1]") {
+		t.Errorf("an allowed name was refused:\n%s", got)
+	}
+	c, err := LoadWith(emptyConfig(t), envMap(map[string]string{"TIDEPOOL_PROVIDERS_ALLOWED_ENV": "DOCKER_HOST, AWS_REGION"}))
+	if err != nil || !slices.Equal(c.ProvidersAllowedEnv, []string{"DOCKER_HOST", "AWS_REGION"}) {
+		t.Errorf("from the environment = %v, %v", c.ProvidersAllowedEnv, err)
+	}
+}
+
+func TestDangerousEnv(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"PATH", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "LD_PRELOAD", "LD_LIBRARY_PATH",
+		"DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP",
+		"PERL5OPT", "PERL5LIB", "RUBYOPT", "GIT_SSH_COMMAND", "BASH_FUNC_x%%", "ifs", "Path",
+		// Values that run code, name a program or load settings.
+		"JAVA_OPTS", "MAVEN_OPTS", "RSYNC_RSH", "CVS_RSH", "SSH_ASKPASS", "SUDO_ASKPASS", "GIT_ASKPASS", "PAGER", "MANPAGER",
+		"EDITOR", "VISUAL", "BROWSER", "SHELL", "CC", "CXX", "CFLAGS", "LDFLAGS", "GOFLAGS", "GOPROXY", "CGO_LDFLAGS",
+		"DOTNET_STARTUP_HOOKS", "CORECLR_PROFILER", "TF_CLI_ARGS", "TF_CLI_ARGS_apply", "TF_CLI_CONFIG_FILE",
+		"OPENSSL_CONF", "OPENSSL_ENGINES", "KUBECONFIG", "DOCKER_CONFIG", "AWS_CONFIG_FILE", "XDG_CONFIG_HOME",
+		"JAVA_HOME", "ZDOTDIR", "TMPDIR", "GLIBC_TUNABLES", "LESSOPEN", "LESSCLOSE", "NODE_TLS_REJECT_UNAUTHORIZED",
+		"ERL_FLAGS", "NPM_CONFIG_PREFIX", "PROMPT_COMMAND", "NODE_PATH", "CLASSPATH", "malloc_conf"} {
+		if !DangerousEnv(name) {
+			t.Errorf("%s isn't dangerous", name)
+		}
+	}
+	// The credentials and endpoints providers take still pass.
+	for _, name := range []string{"DOCKER_HOST", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION",
+		"AWS_DEFAULT_REGION", "AWS_PROFILE", "DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN", "HCLOUD_TOKEN", "LINODE_TOKEN",
+		"VULTR_API_KEY", "SCW_ACCESS_KEY", "SCW_SECRET_KEY", "ARM_CLIENT_ID", "ARM_CLIENT_SECRET", "ARM_TENANT_ID",
+		"ARM_SUBSCRIPTION_ID", "AZURE_CLIENT_SECRET", "GOOGLE_CREDENTIALS", "GOOGLE_PROJECT", "CLOUDSDK_CORE_PROJECT",
+		"OS_PASSWORD", "OS_AUTH_URL", "OS_USERNAME", "PROXMOX_URL", "PROXMOX_TOKEN", "INCUS_REMOTE", "API_TOKEN",
+		"OPTIONS_FILE", "TF_VAR_region", "VSPHERE_SERVER", "VSPHERE_PASSWORD", "ORB_MACHINE"} {
+		if DangerousEnv(name) {
+			t.Errorf("%s is dangerous", name)
 		}
 	}
 }

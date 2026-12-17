@@ -17,9 +17,11 @@ import (
 // The providers pages (PRD §7.3, §7.25.1): every provider with its
 // health, and an editor for database providers. A database provider's
 // script is chosen from the executable files in the scripts folder,
-// which whoever runs the server fills; the pages never write one. The
-// environment's values are secret: the editor shows whether each is set
-// and takes a new value to replace it, never showing the old one.
+// which whoever runs the server fills; the pages never write one. Its
+// variables are chosen from those the configuration file allows
+// (providers_allowed_env). The environment's values are secret: the
+// editor shows whether each is set and takes a new value to replace it,
+// never showing the old one.
 const adminProvidersPage = "/admin/providers"
 
 // providersView is the providers page: every provider, the
@@ -55,12 +57,16 @@ type providerView struct {
 	Scripts         []scriptOption
 	Folder          string
 	Env             []providers.EnvInfo
-	PassEnv         string
-	Degraded        bool
-	HealthSince     dateText
-	LastError       string
-	Unsupported     string
-	NewEnvName      string
+	// PassEnv is a declared provider's passed variables.
+	PassEnv string
+	// NewEnvNames are the allowed variables the provider doesn't set yet,
+	// for the new variable's picker.
+	NewEnvNames []string
+	Degraded    bool
+	HealthSince dateText
+	LastError   string
+	Unsupported string
+	NewEnvName  string
 	// ScriptProblem says why the provider's script can't be run now.
 	ScriptProblem string
 }
@@ -162,8 +168,9 @@ func (u *UI) createProvider(w http.ResponseWriter, r *http.Request) {
 // providerNotices are the notices of the changes that redirect to a
 // provider's page.
 var providerNotices = map[string]string{
-	"created": "The provider is made. Add the variables its script needs below; templates can name it now.",
-	"saved":   "The provider is saved.",
+	"created":    "The provider is made. Add the variables its script needs below; templates can name it now.",
+	"saved":      "The provider is saved.",
+	"rescripted": "The provider is saved. Its script changed, so its variables' values were cleared: give them again for the new script.",
 }
 
 // scriptOptions are the picker's choices: the folder's scripts, and the
@@ -207,6 +214,11 @@ func (u *UI) loadProvider(r *http.Request, id string) (*providerView, error) {
 			return nil, err
 		}
 		v.Scripts = scriptOptions(scripts, p.Script.Path)
+		for _, name := range u.providers.AllowedEnv() {
+			if !slices.ContainsFunc(p.Env, func(e providers.EnvInfo) bool { return e.Name == name }) {
+				v.NewEnvNames = append(v.NewEnvNames, name)
+			}
+		}
 		if _, err := providers.ResolveScript(v.Folder, p.Script.Path); err != nil {
 			se, _ := errors.AsType[*providers.ScriptError](err)
 			v.ScriptProblem = se.Msg
@@ -234,13 +246,16 @@ func (u *UI) providerPage(w http.ResponseWriter, r *http.Request) {
 	u.showProvider(w, r, providerNotices[r.URL.Query().Get("saved")], nil, nil)
 }
 
-// providerForm reads the editor into a change: the script, timeout and
-// passed variables; a new value for each variable given one (env.NAME),
-// the variables to remove (env_remove), and a new variable.
-func providerForm(f url.Values) (providers.Input, error) {
-	script := f.Get("script")
-	pass := splitNames(f.Get("pass_env"))
-	in := providers.Input{Script: &script, PassEnv: &pass, Env: map[string]*string{}}
+// providerForm reads the editor into a change to a provider whose script
+// is current: the script, only when another is chosen, as a new one
+// clears the variables' values; the timeout; a new value for each
+// variable given one (env.NAME), the variables to remove (env_remove),
+// and a new variable.
+func providerForm(f url.Values, current string) (providers.Input, error) {
+	in := providers.Input{Env: map[string]*string{}}
+	if script := f.Get("script"); script != current {
+		in.Script = &script
+	}
 	d, err := parseTimeout(f.Get("timeout"))
 	if err != nil {
 		return in, err
@@ -272,20 +287,31 @@ func (u *UI) saveProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// What was typed stays, but never a secret value.
-		v.Script, v.Timeout, v.PassEnv, v.NewEnvName = f.Get("script"), f.Get("timeout"), f.Get("pass_env"), f.Get("env_new_name")
+		v.Script, v.Timeout, v.NewEnvName = f.Get("script"), f.Get("timeout"), f.Get("env_new_name")
 		for i := range v.Scripts {
 			v.Scripts[i].Selected = v.Scripts[i].Name == v.Script
 		}
 	}
-	in, err := providerForm(f)
+	id := chi.URLParam(r, "id")
+	p, err := u.providers.Get(r.Context(), id)
+	var in providers.Input
 	if err == nil {
-		_, err = u.providers.Update(r.Context(), chi.URLParam(r, "id"), in)
+		in, err = providerForm(f, p.Script.Path)
+	}
+	var saved providers.Info
+	if err == nil {
+		saved, err = u.providers.Update(r.Context(), id, in)
 	}
 	if err != nil {
 		u.showProvider(w, r, "", err, keep)
 		return
 	}
-	seeOther(w, adminProvidersPage+"/"+url.PathEscape(chi.URLParam(r, "id"))+"?saved=saved")
+	notice := "saved"
+	if in.Script != nil && slices.ContainsFunc(p.Env, func(e providers.EnvInfo) bool { return e.Set }) &&
+		saved.Script.Path != p.Script.Path {
+		notice = "rescripted"
+	}
+	seeOther(w, adminProvidersPage+"/"+url.PathEscape(id)+"?saved="+notice)
 }
 
 func (u *UI) deleteProvider(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +339,8 @@ func providerError(err error) (int, string) {
 	switch {
 	case errors.Is(err, providers.ErrNameTaken):
 		return http.StatusConflict, "That name is taken. Names are unique without regard to case, and include the providers in the configuration file."
+	case errors.As(err, new(*providers.HiddenError)):
+		return http.StatusConflict, "A provider of the same name in the configuration file is used instead of this one, so this one can only be deleted."
 	case errors.Is(err, providers.ErrConfigManaged):
 		return http.StatusConflict, "This provider is managed in the configuration file; change it there. A provider the file hides can only be deleted."
 	case errors.Is(err, providers.ErrNotFound):

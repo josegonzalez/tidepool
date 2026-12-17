@@ -1,0 +1,163 @@
+package providers
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// The environment values of providers managed in the database are
+// secret, and the database is replicated and snapshotted to object
+// storage (§7.33.2). They are stored sealed with AES-256-GCM under a key
+// kept in a file beside the database rather than in it, with the
+// provider's id as associated data so a sealed value can't be moved to
+// another provider. The key file must be backed up apart from the
+// database (§15.7).
+
+// EnvKeyFile is the key file's name in <data_dir>/keys.
+const EnvKeyFile = "provider-env.key"
+
+// EnvKeySize is the key's size in bytes.
+const EnvKeySize = 32
+
+// EnvKeyPath returns the key file of a data directory.
+func EnvKeyPath(dataDir string) string { return filepath.Join(dataDir, "keys", EnvKeyFile) }
+
+// LoadEnvKey reads the key in path, written as base64 on one line. When
+// there is no file, it makes a new key and writes it, readable only by
+// the server's user, in a directory only that user can open; but when
+// sealed is true, values sealed with the missing key are stored, so it
+// refuses rather than leave them unreadable. A key file others can read
+// or write is refused.
+func LoadEnvKey(path string, sealed bool) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Clean(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		if sealed {
+			return nil, fmt.Errorf("providers: the environment key %s is missing, and providers in the database have "+
+				"variables sealed with it. Restore the file from a backup of /data/keys. If it is lost, make a new key "+
+				"with `openssl rand -base64 32`, saved in that file with mode 0600, and enter each provider's variables again", path)
+		}
+		return createEnvKey(path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("providers: reading the environment key: %w", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("providers: reading the environment key: %w", err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("providers: the environment key %s can be read or written by others (mode %#o); make it 0600", path, fi.Mode().Perm())
+	}
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(key) != EnvKeySize {
+		return nil, fmt.Errorf("providers: the environment key %s must be %d bytes in base64", path, EnvKeySize)
+	}
+	return key, nil
+}
+
+func createEnvKey(path string) ([]byte, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("providers: making the keys directory: %w", err)
+	}
+	key := make([]byte, EnvKeySize)
+	_, _ = rand.Read(key)
+	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		// Made by another process since it was read.
+		return LoadEnvKey(path, false)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("providers: writing the environment key: %w", err)
+	}
+	// The key is synced, and so is its directory's entry, so a crash
+	// can't lose a key values were already sealed with.
+	_, err = f.WriteString(base64.StdEncoding.EncodeToString(key) + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = syncDir(filepath.Dir(path))
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return nil, fmt.Errorf("providers: writing the environment key: %w", err)
+	}
+	return key, nil
+}
+
+// syncDir flushes a directory's entries to disk.
+func syncDir(dir string) error {
+	d, err := os.Open(filepath.Clean(dir))
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// sealPrefix starts a sealed environment: the format's version.
+const sealPrefix = "v1:"
+
+// errEnvKey means a provider's environment doesn't open with the key in
+// effect: it was sealed with another key, or changed.
+var errEnvKey = errors.New("its environment can't be opened with the environment key; was the key file replaced?")
+
+// newGCM returns AES-256-GCM with key, whose size New checks.
+func newGCM(key []byte) cipher.AEAD {
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	return gcm
+}
+
+// sealEnv seals a provider's environment for the providers table. An
+// empty one is stored empty, so a database whose providers set no
+// variables doesn't need the key.
+func sealEnv(key []byte, id string, env map[string]string) string {
+	if len(env) == 0 {
+		return ""
+	}
+	plain, _ := json.Marshal(env)
+	gcm := newGCM(key)
+	nonce := make([]byte, gcm.NonceSize())
+	_, _ = rand.Read(nonce)
+	return sealPrefix + base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, plain, []byte(id)))
+}
+
+// openEnv opens what sealEnv sealed for the provider with the id.
+func openEnv(key []byte, id, sealed string) (map[string]string, error) {
+	if sealed == "" {
+		return map[string]string{}, nil
+	}
+	rest, ok := strings.CutPrefix(sealed, sealPrefix)
+	if !ok {
+		return nil, errEnvKey
+	}
+	b, err := base64.StdEncoding.DecodeString(rest)
+	gcm := newGCM(key)
+	if err != nil || len(b) < gcm.NonceSize() {
+		return nil, errEnvKey
+	}
+	plain, err := gcm.Open(nil, b[:gcm.NonceSize()], b[gcm.NonceSize():], []byte(id))
+	if err != nil {
+		return nil, errEnvKey
+	}
+	// What opens was sealed by sealEnv, so it is a JSON object.
+	env := map[string]string{}
+	_ = json.Unmarshal(plain, &env)
+	return env, nil
+}

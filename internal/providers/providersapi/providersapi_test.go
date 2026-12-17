@@ -47,6 +47,8 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{t: t, cfg: config.Default(), fake: &providertest.Fake{Name: "docker"}, st: storetest.New(t), v: apitest.New(t)}
 	h.cfg.Storage.DataDir = t.TempDir()
+	// BASH_ENV and SHELLOPTS are listed to show they are refused even so.
+	h.cfg.ProvidersAllowedEnv = []string{"KEY", "EMPTY", "ADDED", "BASH_ENV", "SHELLOPTS"}
 	h.cfg.Providers = config.Providers{
 		{Name: "docker", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/data/providers/docker.sh", Timeout: config.DefaultProviderTimeout},
 			Env: config.EnvVars{{Name: "TOKEN", Value: "very-secret"}}},
@@ -143,7 +145,7 @@ func TestScripts(t *testing.T) {
 	h := newHarness(t)
 	var out gen.ProviderScriptList
 	h.send("ada", http.MethodGet, "/api/admin/providers/scripts", "", http.StatusOK).JSON(t, &out)
-	if out.Folder != providers.ScriptDir(h.cfg.Storage.DataDir) || len(out.Items) != 0 {
+	if out.Folder != providers.ScriptDir(h.cfg.Storage.DataDir) || len(out.Items) != 0 || !slices.Equal(out.AllowedEnv, h.cfg.ProvidersAllowedEnv) {
 		t.Errorf("scripts = %+v", out)
 	}
 	h.script("b.sh")
@@ -171,11 +173,11 @@ func TestWrites(t *testing.T) {
 	// Making one.
 	var p gen.Provider
 	h.send("ada", http.MethodPost, "/api/admin/providers",
-		`{"name":"gcp","type":"script","script":{"path":"gcp.sh","timeout":"20m"},"env":{"KEY":"s3cret","EMPTY":""},"pass_env":["HTTPS_PROXY"]}`,
+		`{"name":"gcp","type":"script","script":{"path":"gcp.sh","timeout":"20m"},"env":{"KEY":"s3cret","EMPTY":""}}`,
 		http.StatusCreated).JSON(t, &p)
 	if p.Name != "gcp" || p.Source != gen.Database || p.Script.Path != "gcp.sh" || p.Script.Timeout != "20m" || p.HiddenByConfig ||
 		len(p.Env) != 2 || p.Env[0] != (gen.ProviderEnvVar{Name: "EMPTY"}) || p.Env[1] != (gen.ProviderEnvVar{Name: "KEY", Set: true}) ||
-		!slices.Equal(p.PassEnv, []string{"HTTPS_PROXY"}) || p.CreatedAt == nil || p.UpdatedAt == nil {
+		p.PassEnv == nil || len(p.PassEnv) != 0 || p.CreatedAt == nil || p.UpdatedAt == nil {
 		t.Errorf("created %+v", p)
 	}
 	target := "/api/admin/providers/" + p.Id
@@ -191,6 +193,9 @@ func TestWrites(t *testing.T) {
 		{`{"name":"x","script":{}}`, "bad_request", http.StatusBadRequest},
 		{`{"name":"x","script":{"path":"gcp.sh"},"env":{"TIDEPOOL_X":"1"}}`, "bad_request", http.StatusBadRequest},
 		{`{"name":"x","script":{"path":"gcp.sh"},"pass_env":["HOME"]}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh"},"env":{"BASH_ENV":"/tmp/x"}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh"},"env":{"SHELLOPTS":"xtrace"}}`, "bad_request", http.StatusBadRequest},
+		{`{"name":"x","script":{"path":"gcp.sh"},"env":{"AWS_REGION":"r"}}`, "bad_request", http.StatusBadRequest},
 		{`{"name":"x","script":{"path":"gcp.sh"},"extra":1}`, "bad_request", http.StatusBadRequest},
 	} {
 		resp := h.send("ada", http.MethodPost, "/api/admin/providers", c.body, c.status)
@@ -200,15 +205,22 @@ func TestWrites(t *testing.T) {
 	}
 
 	// Changing one: replace a value, remove one, keep the rest.
-	h.send("ada", http.MethodPatch, target, `{"script":{"path":"gcp2.sh","timeout":"off"},"env":{"KEY":"n3w","EMPTY":null,"ADDED":"a"}}`,
+	h.send("ada", http.MethodPatch, target, `{"script":{"timeout":"off"},"env":{"KEY":"n3w","EMPTY":null,"ADDED":"a"}}`,
 		http.StatusOK).JSON(t, &p)
-	if p.Script.Path != "gcp2.sh" || p.Script.Timeout != "10m" || len(p.Env) != 2 || p.Env[0].Name != "ADDED" || p.Env[1].Name != "KEY" ||
-		!slices.Equal(p.PassEnv, []string{"HTTPS_PROXY"}) {
+	if p.Script.Path != "gcp.sh" || p.Script.Timeout != "10m" || len(p.Env) != 2 || p.Env[0] != (gen.ProviderEnvVar{Name: "ADDED", Set: true}) ||
+		p.Env[1] != (gen.ProviderEnvVar{Name: "KEY", Set: true}) {
 		t.Errorf("updated %+v", p)
 	}
-	h.send("ada", http.MethodPatch, target, `{"pass_env":["B","A","B"]}`, http.StatusOK).JSON(t, &p)
-	if !slices.Equal(p.PassEnv, []string{"A", "B"}) {
-		t.Errorf("pass_env %v", p.PassEnv)
+	// Another script clears the values.
+	h.send("ada", http.MethodPatch, target, `{"script":{"path":"gcp2.sh"}}`, http.StatusOK).JSON(t, &p)
+	if p.Script.Path != "gcp2.sh" || p.Env[0].Set || p.Env[1].Set {
+		t.Errorf("after another script %+v", p)
+	}
+	for _, body := range []string{`{"pass_env":["A"]}`, `{"env":{"BASH_ENV":"/tmp/x"}}`, `{"env":{"SHELLOPTS":"xtrace"}}`} {
+		resp := h.send("ada", http.MethodPatch, target, body, http.StatusBadRequest)
+		if !strings.Contains(string(resp.Body), `"bad_request"`) {
+			t.Errorf("%s: %s", body, resp.Body)
+		}
 	}
 	h.send("ada", http.MethodPatch, target, `{"script":{"timeout":"x"}}`, http.StatusBadRequest)
 	h.send("ada", http.MethodPatch, target, `{"script":{"path":"a/b"}}`, http.StatusBadRequest)
@@ -235,10 +247,21 @@ func TestWrites(t *testing.T) {
 	if !slices.Equal(actions, []string{"provider.update", "provider.update", "provider.create"}) {
 		t.Errorf("audit actions = %v", actions)
 	}
+	if !strings.Contains(res.Events[0].Details, `"env_cleared":["ADDED","KEY"]`) {
+		t.Errorf("audit details = %s", res.Events[0].Details)
+	}
+
+	// A provider the file hides is named in the refusal.
+	h.cfg.Providers = append(h.cfg.Providers, config.Provider{Name: "GCP", Type: config.ProviderTypeScript})
+	resp := h.send("ada", http.MethodPatch, target, `{}`, http.StatusConflict)
+	if !strings.Contains(string(resp.Body), `"config_managed"`) || !strings.Contains(string(resp.Body), "declares a provider named GCP") {
+		t.Errorf("hidden: %s", resp.Body)
+	}
+	h.cfg.Providers = h.cfg.Providers[:2]
 
 	// Deleting: refused while templates use it.
 	h.inUse = []string{"go-dev"}
-	resp := h.send("ada", http.MethodDelete, target, "", http.StatusConflict)
+	resp = h.send("ada", http.MethodDelete, target, "", http.StatusConflict)
 	if !strings.Contains(string(resp.Body), `"provider_in_use"`) || !strings.Contains(string(resp.Body), `"go-dev"`) {
 		t.Errorf("in use: %s", resp.Body)
 	}

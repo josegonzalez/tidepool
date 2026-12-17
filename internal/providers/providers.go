@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 )
 
@@ -163,9 +164,15 @@ func (r Response) Decode(v any) error {
 // largest state blob.
 const MaxResponse = 1 << 20
 
+// atEOF reports whether nothing but white space follows what dec read.
+func atEOF(dec *json.Decoder) bool {
+	_, err := dec.Token()
+	return err == io.EOF
+}
+
 // ParseResponse reads a provider's response: a JSON object with an
-// optional result, state and cost_estimate. Empty output is an empty
-// response.
+// optional result, state and cost_estimate, and nothing after it. Empty
+// output is an empty response.
 func ParseResponse(out []byte) (Response, error) {
 	if len(bytes.TrimSpace(out)) == 0 {
 		return Response{}, nil
@@ -174,7 +181,7 @@ func ParseResponse(out []byte) (Response, error) {
 	// an absent one.
 	var keys map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(out))
-	if err := dec.Decode(&keys); err != nil || keys == nil || dec.More() {
+	if err := dec.Decode(&keys); err != nil || keys == nil || !atEOF(dec) {
 		return Response{}, errors.New("the output must be one JSON object")
 	}
 	var resp Response
