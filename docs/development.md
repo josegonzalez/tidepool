@@ -4,7 +4,7 @@ This page is for people working on Tidepool itself. The specification is the [pr
 
 ## Setup
 
-The project uses [mise](https://mise.jdx.dev/) to pin its tools (Go, golangci-lint, shellcheck, bats, GoReleaser and cosign) and to run tasks. `mise.lock` records each tool's download URL and checksum for Linux and macOS on x64 and arm64, and `mise install` checks downloads against it. It needs mise 2026.11.0 or later.
+The project uses [mise](https://mise.jdx.dev/) to pin its tools (Go, golangci-lint, shellcheck, bats, Node.js for the browser tests, GoReleaser and cosign) and to run tasks. `mise.lock` records each tool's download URL and checksum for Linux and macOS on x64 and arm64, and `mise install` checks downloads against it. It needs mise 2026.11.0 or later.
 
 ```shell
 git clone https://github.com/josegonzalez/tidepool.git
@@ -26,7 +26,9 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run generate` | Regenerates generated code (`go generate ./...`), such as the API models (see [the HTTP API](#the-http-api)). Run it after changing a generator's input, and commit the result. |
 | `mise run test:bats` | Runs the shell script tests in `test/bats/`. |
 | `mise run integration` | Runs the integration tests in `test/integration/` (build tag `integration`). |
-| `mise run test:ui` | Runs the browser tests. A placeholder until #26 adds the suite. |
+| `mise run test:ui` | Runs the browser tests in `test/ui/` with Playwright and Chromium against a freshly built server (see [the web UI](#the-web-ui)). |
+| `mise run ui:vendor` | Vendors the UI's frontend files at the versions pinned in `internal/ui/package-lock.json` (`scripts/uideps.sh`). |
+| `mise run ui:vendor:check` | Fails unless the vendored UI files match those pins. |
 | `mise run docs` | Builds the documentation site. A placeholder until #84 adds it. |
 | `mise run vulncheck` | Checks the Go version and modules against the Go vulnerability database with govulncheck, pinned by the `tool` directive in `go.mod`. |
 | `mise run release:check` | Validates `.goreleaser.yaml`. |
@@ -37,7 +39,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 
 - **Quick**, while working: `mise run test:quick` with the packages you touched.
 - **Full**, before opening a pull request and after a rebase that touched shared code: `mise run lint`, `mise run test` and `mise run coverage`, plus `mise run test:bats` when shell scripts changed.
-- **Integration and UI**, when a change touches what they cover: `mise run integration` and `mise run test:ui`.
+- **Integration and UI**, when a change touches what they cover: `mise run integration`, and `mise run test:ui` for anything in `internal/ui/`, `test/ui/` or what the pages show.
 
 Tests use the standard library's `testing` package only, with no assertion or mocking libraries; prefer real in-memory or temp-dir implementations to mocks. A test starts with `t.Parallel()` unless it changes something the whole process shares, such as a package variable or an environment variable with `t.Setenv`.
 
@@ -98,6 +100,25 @@ It also runs the job queue (`internal/jobs`) on the same database; register job 
 
 API tests send their requests through `internal/api/apitest`: `apitest.New(t)` returns a validator whose `Serve` (an `http.Handler`) and `Send` (a running server) fail the test unless the spec documents the path, method and status and the response's headers and body match it. `CheckSchema` checks a body against a named schema, for responses to paths the spec can't list, such as the 404 for a path that doesn't exist.
 
+## The web UI
+
+`internal/ui` serves the web UI (PRD §7.24, §11, §12): server-rendered `html/template` pages with HTMX and Alpine.js, in the Tide look, embedded in the binary. `tidepool server` mounts it with `server.Options.Mount`, beside the API and `/healthz`. The chosen designs are in [`docs/internals/ui-layout.md`](internals/ui-layout.md).
+
+- **Templates.** `templates/layout.html` is the page shell: the top bar (PRD §14.1), the slide-in menu that replaces its links at 900px and narrower (`width <= 900px`), and the theme switch. Each file in `templates/pages/` is a page that defines `content`, and `head` when it needs extra scripts (the terminal and player pages load xterm.js and asciinema-player there). Pages render with `pageData`; `UI.renderPage` fills in the theme and the account menu. Every page is rendered once at startup, so a broken template stops the server instead of a request.
+- **Styles and scripts.** `static/css/*.css` and `static/js/*.js` are joined in name order into one minified bundle each (`css/app.css`, `js/app.js`); add a file per feature rather than growing a shared one. Colors, fonts, spacing and radii come from the tokens in `static/css/00-base.css`, written `light-dark(<light>, <dark>)`; feature files never use raw colors or font stacks. The server refuses to start when a stylesheet or template reads a custom property nothing defines (comments don't count; `var(--name, <fallback>)` opts out), and `contrast_test.go` checks the text and background tokens against WCAG AA in both themes.
+- **Static URLs.** Every file under `static/` is served at `/static/<path>` and at a hashed URL with the first 12 hex digits of its SHA-256 before the extension (`/static/vendor/htmx.min.3f2a1b9c0d4e.js`). Templates link files with `{{asset "vendor/htmx.min.js"}}`, which returns the hashed URL; hashed URLs are cached for a year (`immutable`), plain ones revalidate with their ETag. Font URLs in the stylesheet are rewritten to their hashed URLs. Text files (the bundles, vendored scripts and stylesheets) are gzipped once at startup and served gzipped, with their own ETag and `Vary: Accept-Encoding`, to browsers that accept it.
+- **Theme.** Auto, Light and Dark are kept in the `tidepool_theme` cookie, which the server reads to render `<html data-theme>`; Auto leaves the attribute off and follows the system.
+- **Security headers.** Every UI route is behind `ui.SecurityHeaders`: a Content-Security-Policy that allows scripts, styles, fonts and connections from the server only, with no `'unsafe-inline'` or `'unsafe-eval'` and `frame-ancestors 'none'`, plus `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`. So templates have no `style` attributes, inline `<script>` or `<style>`, or `on*` handlers (a test checks), and Alpine is its CSP build: expressions in templates stay to property reads, method calls, comparisons and simple assignments, and anything else goes in an `Alpine.data` component in `static/js/`. HTMX runs with `allowEval` off, so no `hx-on` or trigger filters. A handler that needs a different policy sets the header itself before writing; the terminal and player pages will, and the replay page needs `'wasm-unsafe-eval'` for asciinema-player.
+- **Budget.** The home page and what it links stay under 60KB as served to a browser that accepts gzip (`TestHomePageBudget`); the terminal and player files load only on their pages.
+
+### Vendored files
+
+`internal/ui/static/vendor/` holds HTMX and its SSE and WebSocket extensions, Alpine.js's CSP build, xterm.js and its fit add-on, asciinema-player and the IBM Plex Mono fonts, with their licenses, and is committed. Their versions are pinned exactly in `internal/ui/package.json` and `internal/ui/package-lock.json`, which exist only as the record of those versions; nothing is installed from npm. `scripts/uideps.sh` (`mise run ui:vendor`) downloads each package's tarball from the lockfile's URL, checks its sha512 integrity, extracts the files the UI serves, and writes `VERSIONS` and `SHA256SUMS`. Verified tarballs are cached in `.vendor-cache/`. To bump a dependency, change its pin in `package.json`, run `npm install --package-lock-only --ignore-scripts --prefix internal/ui` and `mise run ui:vendor`, and commit the three. `mise run ui:vendor:check` (in CI's `ui` job) fails when the committed files don't match the pins, and a unit test checks the embedded files against `SHA256SUMS`. To add a package, add its pin and a file mapping in `scripts/uideps.sh`.
+
+### Browser tests
+
+`test/ui/` is a Playwright suite in JavaScript, run by `mise run test:ui`. It builds `tmp/ui-test/tidepool`, starts `tidepool server` with an empty configuration and a temporary data directory on a free port in 8200-8299, and runs `e2e/*.spec.mjs` in Chromium's headless shell. Every test fails on a console error or page error, which is also how Content-Security-Policy violations show. `e2e/screenshots.spec.mjs` writes the home page in both themes at desktop and phone sizes, and the open menu, to `test/ui/test-results/screenshots/`. Run one spec with `cd test/ui && npx playwright test e2e/shell.spec.mjs`, or see failures with `npx playwright show-report`.
+
 ## Layout
 
 | Path | What it holds |
@@ -109,8 +130,10 @@ API tests send their requests through `internal/api/apitest`: `apitest.New(t)` r
 | `internal/api/gen/` | Models generated from `api/openapi.yaml`. |
 | `internal/server/` | The HTTP router, middleware, `/healthz`, metrics and the serve and shutdown lifecycle. |
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
+| `internal/ui/` | The web UI: templates, styles, scripts and vendored files (see [the web UI](#the-web-ui)). |
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |
 | `test/integration/` | Integration tests that build and run the binary. |
+| `test/ui/` | Browser tests (Playwright) that build and run the binary. |
 | `test/bats/` | bats tests for `scripts/`. |
 | `test/image/` | Checks of the images a snapshot build loads into Docker (`mise run test:image`). |
 | `docs/` | Documentation, with design and process docs in `docs/internals/`. |
@@ -119,11 +142,11 @@ The version is set at build time with `-ldflags "-X main.Version=<version>"`. Wi
 
 ## Continuous integration
 
-The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`.
+The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`. Its `ui` job runs `mise run ui:vendor:check` and `mise run test:ui`, with the vendored tarballs, the npm cache and Playwright's Chromium cached by the lockfiles that pin them, and uploads the test results and screenshots when it fails.
 
 Workflow actions are pinned to full commit SHAs, with the version they were released as in a comment. Workflow checkouts don't keep their git credentials (`persist-credentials: false`), and the workflow can only read the repository. The mise version used by `jdx/mise-action` is pinned with the SHA-256 of its linux-x64 binary; bump both together. Workflows set `MISE_LOCKED`, so they only install the downloads and checksums in `mise.lock`. The Go build and golangci-lint caches are saved by runs on `main` under a key with their commit and job, and every run restores its job's newest one.
 
-The `build` workflow runs `mise run release:check`, `mise run release:snapshot` (linux binaries only) and `mise run test:image` on pushes to `main` and pull requests that change anything but documentation, tests and other workflows. The `vulncheck` workflow runs `mise run vulncheck` when Go code, `go.mod`, `go.sum` or `mise.toml` change, and every Monday. Dependabot opens one pull request a week per ecosystem with the minor and patch updates of the Go modules, the workflow actions and the `Dockerfile`'s base images, and one per major update.
+The `build` workflow runs `mise run release:check`, `mise run release:snapshot` (linux binaries only) and `mise run test:image` on pushes to `main` and pull requests that change anything but documentation, tests and other workflows. The `vulncheck` workflow runs `mise run vulncheck` when Go code, `go.mod`, `go.sum` or `mise.toml` change, and every Monday. Dependabot opens one pull request a week per ecosystem with the minor and patch updates of the Go modules, the workflow actions, the `Dockerfile`'s base images, the UI's vendored files and Playwright, and one per major update. A bump of the vendored files only changes their pins: run `mise run ui:vendor` on its branch and commit the result.
 
 ## Releasing
 

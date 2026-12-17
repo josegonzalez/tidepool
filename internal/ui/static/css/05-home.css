@@ -1,0 +1,68 @@
+/* The activity page (PRD §14.2, activity layout B): the user's server
+ * cards first, in a grid with quota use and a new-server tile, then the
+ * activity feed. On phones the cards become a sideways strip. */
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.server-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+  margin-top: var(--space-4);
+}
+.server-card { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.new-server-tile {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: transparent;
+  min-height: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: var(--text-base);
+}
+.new-server-tile:hover { color: var(--text-body); background: var(--bg-row-hover); text-decoration: none; }
+
+.empty-card { padding: var(--space-5); display: flex; flex-direction: column; justify-content: center; gap: var(--space-1); }
+.empty-title { margin: 0; font-weight: 600; }
+.empty-card p, .empty-state p { margin: 0; }
+
+.activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 14px var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.empty-state {
+  padding: var(--space-6) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .section-head { align-items: baseline; gap: var(--space-2); }
+  .section-head h1 { font-size: 18px; }
+  .section-head .quota { font-size: var(--text-xs); }
+  .section-head .show-all { display: none; }
+  .server-grid {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    margin: var(--space-3) -14px 0;
+    padding: 0 14px 2px;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 14px;
+  }
+  .server-grid > * { flex: none; width: 250px; scroll-snap-align: start; }
+  .new-server-tile { min-height: 120px; }
+  .activity-head { padding: 10px 14px; }
+  .activity-head h2 { font-size: 15px; }
+}

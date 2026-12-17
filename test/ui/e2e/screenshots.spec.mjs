@@ -1,0 +1,37 @@
+// Screenshots of the home page in both themes at desktop and phone sizes,
+// and of the slide-in menu, written to test-results/screenshots/ for
+// reviewing a change (CI keeps them when a run fails).
+import { test } from "../fixtures.mjs";
+
+const sizes = {
+  desktop: { width: 1280, height: 900 },
+  phone: { width: 390, height: 844 },
+};
+
+for (const theme of ["light", "dark"]) {
+  for (const [size, viewport] of Object.entries(sizes)) {
+    test(`screenshot: home, ${theme}, ${size}`, async ({ page, context, baseURL }) => {
+      await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      await page.waitForFunction(() => window.Alpine !== undefined);
+      await page.screenshot({ path: `test-results/screenshots/home-${theme}-${size}.png`, fullPage: true });
+      if (size === "phone") {
+        await page.getByRole("button", { name: "Menu", exact: true }).click();
+        await page.locator("#mobile-menu").waitFor();
+        // Let the slide-in transition finish: Alpine removes its classes at
+        // the end, and the menu is fully opaque and in place.
+        await page.waitForFunction(() => {
+          const drawer = document.querySelector(".drawer");
+          const panel = document.querySelector(".drawer-panel");
+          return (
+            !drawer.classList.contains("drawer-enter") &&
+            getComputedStyle(drawer).opacity === "1" &&
+            getComputedStyle(panel).transform === "none"
+          );
+        });
+        await page.screenshot({ path: `test-results/screenshots/menu-${theme}-${size}.png` });
+      }
+    });
+  }
+}

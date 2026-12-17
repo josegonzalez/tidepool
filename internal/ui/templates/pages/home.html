@@ -1,0 +1,41 @@
+{{/* The activity page (PRD §14.2, activity layout B in
+     docs/internals/ui-layout.md): the user's servers first, then the
+     activity feed. Until the feed (M3.4) and servers (M5.4) exist, both
+     show their empty states. */}}
+{{define "content" -}}
+<section class="servers" aria-labelledby="servers-heading">
+  <div class="section-head">
+    <h1 id="servers-heading">My servers</h1>
+    <span class="muted quota">No servers yet</span>
+    <span class="grow"></span>
+    <a class="btn show-all" href="/vms">Show all servers</a>
+  </div>
+  <div class="server-grid">
+    <div class="card empty-card" data-empty="servers">
+      <p class="empty-title">You have no servers</p>
+      <p class="muted">Start one from a template. Your servers show up here with their state, timers and a Connect button.</p>
+    </div>
+    <a class="new-server-tile" href="/vms/new">+ New server from a template</a>
+  </div>
+</section>
+<section class="card activity" aria-labelledby="activity-heading">
+  <div class="activity-head">
+    <h2 id="activity-heading">Activity</h2>
+    <span class="grow"></span>
+    <select aria-label="Whose activity" disabled>
+      <option>Mine</option>
+      <option>All</option>
+    </select>
+    <select aria-label="Kind" disabled>
+      <option>All events</option>
+      <option>Sessions</option>
+      <option>Lifecycle</option>
+      <option>Jobs</option>
+    </select>
+  </div>
+  <div class="empty-state" data-empty="activity">
+    <p class="empty-title">No activity yet</p>
+    <p class="muted">Server lifecycle events, sessions and jobs appear here as they happen.</p>
+  </div>
+</section>
+{{- end}}

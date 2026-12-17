@@ -1,0 +1,113 @@
+/* The top bar (PRD §14.1): Tide's dark masthead in both themes. Controls
+ * on it use the masthead tokens; menus that open from it are ordinary
+ * page surfaces. At 900px and narrower the links move into the slide-in menu
+ * (03-menu.css) and "+ New server" stays. */
+.topbar {
+  background: var(--masthead);
+  color: var(--masthead-ink);
+  box-shadow: var(--shadow-card);
+}
+.topbar-inner {
+  max-width: var(--page-width);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: 10px var(--space-6);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--masthead-ink-strong);
+}
+.brand:hover { text-decoration: none; }
+.brand-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--brand-mark);
+  flex: none;
+}
+.topbar .nav { display: flex; gap: var(--space-5); }
+.topbar .nav a {
+  color: var(--masthead-ink);
+  font-size: var(--text-sm);
+  font-weight: 550;
+  padding: 4px 0;
+}
+.topbar .nav a:hover { color: var(--masthead-ink-strong); text-decoration: none; }
+/* The active link's accent underline. */
+.topbar .nav a.active {
+  color: var(--masthead-ink-strong);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.topbar .nav a.active:focus-visible { box-shadow: inset 0 -2px 0 var(--accent), var(--focus-ring); }
+.topbar-actions { display: flex; align-items: center; gap: var(--space-3); }
+.topbar .icon-btn { color: var(--masthead-ink-strong); border-color: var(--masthead-line); width: 34px; height: 34px; }
+.topbar .icon-btn:hover { background: var(--masthead-on); border-color: var(--masthead-line); }
+
+/* The account menu. */
+.account { position: relative; }
+.account-btn {
+  font: inherit;
+  font-size: var(--text-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 var(--space-2) 0 var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--masthead-ink-strong);
+  cursor: pointer;
+}
+.account-btn:hover { background: var(--masthead-on); }
+.avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--masthead-on);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-xs);
+}
+.account-btn svg { width: 12px; height: 12px; }
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 180px;
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-pop);
+  z-index: 20;
+}
+.menu a {
+  color: var(--text-body);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+}
+.menu a:hover { background: var(--bg-panel); text-decoration: none; }
+
+.menu-btn { display: none; }
+
+@media (width <= 900px) {
+  .topbar-inner { gap: 10px; padding: 8px 12px; height: var(--topbar-height); }
+  .topbar .nav, .topbar .theme-toggle, .topbar .account { display: none; }
+  .topbar .new-server { min-height: var(--touch-target); padding: 0 12px; }
+  .topbar .menu-btn {
+    display: inline-flex;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-color: transparent;
+  }
+  .topbar .menu-btn svg { width: 22px; height: 22px; }
+}

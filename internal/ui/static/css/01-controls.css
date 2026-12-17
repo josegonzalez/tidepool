@@ -1,0 +1,95 @@
+/* Buttons and form controls. .btn is the quiet secondary button;
+ * .btn-primary is the one filled accent button per screen, with Tide's
+ * grain finish; .btn-danger is for destructive actions. */
+.btn {
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  color: var(--text-body);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+  transition: box-shadow 0.16s ease, transform 0.08s ease, background-color 0.16s ease;
+}
+.btn:hover { background-color: var(--bg-panel); box-shadow: var(--glow); text-decoration: none; }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { border-color: var(--accent-fill); box-shadow: var(--focus-ring); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; transform: none; }
+
+.btn-primary {
+  background-color: var(--accent-fill);
+  /* Grain: a 135deg tint and fine noise, blended into the fill. */
+  background-image: linear-gradient(135deg, var(--grain-light), var(--grain-dark)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: auto, 110px 110px;
+  background-blend-mode: overlay, soft-light;
+  color: var(--accent-on);
+  border-color: var(--accent-fill);
+  box-shadow: var(--shadow-button);
+}
+.btn-primary:hover { background-color: var(--accent-fill); box-shadow: var(--glow); filter: brightness(1.04); }
+.btn-primary:active { transform: scale(0.96); }
+
+.btn-danger { color: var(--text-danger); border-color: var(--status-danger); }
+
+.icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-body);
+  cursor: pointer;
+  padding: var(--space-1);
+  border-radius: var(--radius-control);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon-btn:hover { background: var(--bg-panel); border-color: var(--border-subtle); }
+.icon-btn svg { width: 18px; height: 18px; }
+
+/* A row of buttons that act as one control (Auto | Light | Dark). */
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+.segmented button {
+  font: inherit;
+  font-size: var(--text-sm);
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  background: var(--bg-surface);
+  color: var(--text-body);
+  cursor: pointer;
+}
+.segmented button + button { border-left: 1px solid var(--border-subtle); }
+.segmented button[aria-pressed="true"] { background: var(--bg-panel); font-weight: 600; }
+
+input[type="text"], input[type="search"], input[type="email"], input[type="password"], input[type="number"], select, textarea {
+  font: inherit;
+  font-size: var(--text-sm);
+  background: var(--bg-field);
+  color: var(--text-body);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  padding: 0 var(--space-2);
+  min-height: 32px;
+}
+input::placeholder, textarea::placeholder { color: var(--text-muted); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: var(--accent-fill); }
+select:disabled, input:disabled { opacity: 0.6; cursor: not-allowed; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent-fill); }
+
+@media (max-width: 640px) {
+  .btn { min-height: var(--touch-target); font-size: var(--text-base); }
+  select, input[type="text"], input[type="search"] { min-height: 36px; }
+}

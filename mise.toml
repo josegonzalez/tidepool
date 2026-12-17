@@ -12,6 +12,8 @@ golangci-lint = "2.16.0"
 # Lint and test the shell scripts under scripts/.
 shellcheck = "0.12.0"
 bats = "1.14.0"
+# The browser tests in test/ui (Playwright).
+node = "26.15.0"
 # Release tooling. mise checks each download against its upstream checksums
 # and signature or GitHub attestation.
 goreleaser = "2.20.6"
@@ -59,8 +61,21 @@ description = "Run integration tests against a built binary"
 run = "go test -count=1 -tags integration -timeout 30m ./test/integration/..."
 
 [tasks."test:ui"]
-description = "Run the browser tests"
-run = "echo 'The browser test suite comes with #26.'"
+description = "Run the browser tests in test/ui against a freshly built server"
+dir = "test/ui"
+run = [
+  "npm ci --prefer-offline --no-audit --no-fund",
+  "npx playwright install chromium --only-shell",
+  "npx playwright test",
+]
+
+[tasks."ui:vendor"]
+description = "Vendor the UI's frontend files at the versions pinned in internal/ui/package-lock.json"
+run = "./scripts/uideps.sh"
+
+[tasks."ui:vendor:check"]
+description = "Fail unless the vendored UI files match the pinned versions"
+run = "./scripts/uideps.sh --check"
 
 [tasks.docs]
 description = "Build the documentation site"

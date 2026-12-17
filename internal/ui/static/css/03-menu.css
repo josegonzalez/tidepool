@@ -1,0 +1,54 @@
+/* The slide-in menu (ui-layout.md, mobile): on narrow screens the top
+ * bar's links, Account and the theme switch open from the right, below
+ * the top bar, over a scrim. Rows are at least 44px tall. */
+.drawer { position: fixed; inset: var(--topbar-height) 0 0 0; z-index: 50; }
+.drawer-scrim { position: absolute; inset: 0; background: var(--scrim); }
+.drawer-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(334px, calc(100% - 56px));
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2) 0;
+  overflow-y: auto;
+}
+.drawer-panel nav { display: flex; flex-direction: column; }
+.drawer-panel a {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 var(--space-5);
+  font-size: var(--text-md);
+  color: var(--text-body);
+}
+.drawer-panel a:hover { background: var(--bg-row-hover); text-decoration: none; }
+.drawer-panel a.active { background: var(--bg-panel); font-weight: 600; }
+.drawer-divider { border: 0; border-top: 1px solid var(--border-subtle); margin: var(--space-2) 0; }
+.drawer-theme {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 52px;
+  padding: 0 var(--space-5);
+}
+.drawer-theme .segmented button { min-height: var(--touch-target); min-width: var(--touch-target); }
+
+/* Slide in from the right, unless the user asked for less motion. */
+.drawer-enter { transition: opacity 0.18s ease; }
+.drawer-enter .drawer-panel { transition: transform 0.18s ease; }
+.drawer-enter-start { opacity: 0; }
+.drawer-enter-start .drawer-panel { transform: translateX(100%); }
+.drawer-enter-end { opacity: 1; }
+.drawer-enter-end .drawer-panel { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .drawer-enter, .drawer-enter .drawer-panel { transition: none; }
+}
+
+/* The menu only exists on narrow screens; widening the window closes it. */
+@media (width > 900px) {
+  .drawer { display: none !important; }
+}

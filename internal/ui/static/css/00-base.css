@@ -1,0 +1,226 @@
+/* Tidepool's base stylesheet: the Tide look shared by the Dokku projects,
+ * adapted from Logpond (PRD §12, docs/internals/ui-layout.md). This file
+ * holds every design token; feature files use the role tokens below,
+ * never raw colours or font stacks, so they follow the light and dark
+ * themes.
+ *
+ * Each colour token is light-dark(<light>, <dark>). The root's
+ * color-scheme picks the side: "light dark" follows the system (Auto),
+ * and the theme switch's data-theme pins one. contrast_test.go checks
+ * the text and background pairs against WCAG AA in both themes. */
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/static/vendor/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/static/vendor/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/static/vendor/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Type. */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+
+  /* Spacing, on a 4px base. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Radii: Tide's soft 6/8/10px. */
+  --radius-control: 6px; /* buttons, inputs, chips, menu items */
+  --radius-card: 8px;    /* cards, popovers, panels, menus */
+  --radius-modal: 10px;  /* dialogs */
+
+  /* The smallest touch target on phones (WCAG 2.5.5). */
+  --touch-target: 44px;
+  /* The top bar on narrow screens: 8px above and below the 44px menu
+     button. The slide-in menu opens below it. */
+  --topbar-height: 60px;
+  /* The widest the page content gets. */
+  --page-width: 1280px;
+
+  /* Surfaces. */
+  --bg-page: light-dark(#f7f5f2, #0f1114);      /* Tide bg: warm paper / night */
+  --bg-surface: light-dark(#ffffff, #16181d);   /* cards, popovers, dialogs */
+  --bg-panel: light-dark(#f0ede8, #1c1f25);     /* hover, code, the terminal and player */
+  --bg-field: light-dark(#f7f5f2, #0f1114);     /* inputs and selects */
+  --bg-row-hover: light-dark(#faf8f5, #1c1f25);
+  --border-subtle: light-dark(#e7e2da, #262a31);
+  --border-strong: light-dark(#d8d2c7, #343943);
+  --text-body: light-dark(#1e1b17, #e9ebee);
+  --text-muted: light-dark(#6b6459, #9aa1ad);
+
+  /* Accent: coral by day, blue by night. --accent is for decorative
+     marks only (the active tab underline, the top glow); text, fills
+     and the focus ring's edge use the deeper --link and --accent-fill,
+     which pass AA. */
+  --accent: light-dark(#ec6350, #6ca4f8);
+  --accent-soft: light-dark(#fceae7, #16233a);
+  --accent-fill: light-dark(#c8432f, #6ca4f8);
+  --accent-on: light-dark(#ffffff, #0f1114);
+  --link: light-dark(#b23b28, #8fbcff);
+
+  /* The masthead (the top bar) stays dark in both themes. */
+  --masthead: light-dark(#22303e, #1f2124);
+  --masthead-ink: rgba(255, 255, 255, 0.78);
+  --masthead-ink-strong: #ffffff;
+  --masthead-line: rgba(255, 255, 255, 0.22);
+  --masthead-on: rgba(255, 255, 255, 0.16);
+  --brand-mark: #ec6350;
+
+  /* Status: Tide's ok/warn/danger for dots, borders and bars; the -text
+     variants for words. */
+  --status-ok: light-dark(#188554, #3fb37f);
+  --status-info: light-dark(#2f6db5, #6ca4f8);
+  --status-warn: light-dark(#996a13, #d6a54a);
+  --status-danger: light-dark(#c4403a, #e8756e);
+  --status-idle: light-dark(#6b6459, #9aa1ad);
+  --text-ok: light-dark(#146c45, #3fb37f);
+  --text-info: light-dark(#245a9e, #8fbcff);
+  --text-warn: light-dark(#7a540f, #e2b860);
+  --text-danger: light-dark(#a3332d, #f0938d);
+  --warn-bg: light-dark(rgba(153, 106, 19, 0.10), rgba(214, 165, 74, 0.16));
+  --danger-bg: light-dark(rgba(196, 64, 58, 0.08), rgba(232, 117, 110, 0.16));
+
+  /* Server states (PRD §12): a coloured dot and the state's name. */
+  --state-running: var(--status-ok);
+  --state-transitional: var(--status-info);
+  --state-stopped: var(--status-idle);
+  --state-failed: var(--status-danger);
+  --state-paused: var(--status-warn);
+
+  /* Shadows and the focus ring. */
+  --shadow-card: 0 1px 2px light-dark(rgba(40, 30, 20, 0.06), rgba(0, 0, 0, 0.4)), 0 0 0 1px light-dark(rgba(40, 30, 20, 0.03), rgba(255, 255, 255, 0.04));
+  --shadow-pop: 0 12px 32px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.5));
+  --scrim: rgba(15, 17, 20, 0.45);
+  /* The primary button: its grain tint and its lift. */
+  --grain-light: rgba(255, 255, 255, 0.12);
+  --grain-dark: rgba(0, 0, 0, 0.12);
+  --shadow-button: 0 1px 1px rgba(0, 0, 0, 0.12), 0 8px 18px -8px rgba(0, 0, 0, 0.4);
+  --focus-ring: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent-fill);
+  --glow: 0 0 0 3px var(--accent-soft);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+
+body {
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  /* Tide's "swell": a soft accent glow from the top of the page. */
+  background-image: radial-gradient(150% 40% at 50% 0%, var(--accent-soft) 0%, transparent 56%);
+  background-attachment: fixed;
+  color: var(--text-body);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.4;
+  letter-spacing: -0.003em;
+  accent-color: var(--accent-fill);
+}
+
+h1, h2, h3, h4 { letter-spacing: -0.015em; margin: 0; }
+h1 { font-size: var(--text-lg); }
+h2 { font-size: var(--text-md); }
+
+code, kbd, pre, samp, time, .mono {
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+}
+
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* One focus ring for every control. */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.muted { color: var(--text-muted); }
+.small { font-size: var(--text-xs); }
+.grow { flex: 1; }
+
+/* Small uppercase caption, for labels, legends and table headers. */
+.caption {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* A Tide card: white surface, soft corners and a faint shadow. */
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+.skip {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: var(--accent-fill);
+  color: var(--accent-on);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-control);
+  z-index: 100;
+}
+.skip:focus { left: var(--space-4); top: var(--space-2); }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[x-cloak] { display: none !important; }
+
+/* The page's main column. */
+.page {
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+@media (max-width: 640px) {
+  .page { padding: 14px; gap: var(--space-3); }
+}

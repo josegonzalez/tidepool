@@ -1,0 +1,42 @@
+/* Server states and timers (PRD §12, ui-layout.md). A state is a
+ * coloured dot followed by the state's name; a timer is an outlined
+ * monospace chip that turns amber in the warning window and red in the
+ * final minute, and paused is an amber chip. */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.state::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.state-running { color: var(--text-ok); }
+.state-running::before { background: var(--state-running); }
+.state-pending, .state-provisioning, .state-bootstrapping, .state-stopping, .state-terminating { color: var(--text-info); }
+.state-pending::before, .state-provisioning::before, .state-bootstrapping::before, .state-stopping::before, .state-terminating::before { background: var(--state-transitional); }
+.state-stopped, .state-terminated { color: var(--text-muted); }
+.state-stopped::before, .state-terminated::before { background: var(--state-stopped); }
+.state-failed { color: var(--text-danger); }
+.state-failed::before { background: var(--state-failed); }
+.state-paused { color: var(--text-warn); }
+.state-paused::before { background: var(--state-paused); }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  white-space: nowrap;
+}
+.chip-warn { color: var(--text-warn); border-color: var(--status-warn); background: var(--warn-bg); }
+.chip-danger { color: var(--text-danger); border-color: var(--status-danger); background: var(--danger-bg); }
