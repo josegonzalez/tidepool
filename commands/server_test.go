@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,10 +18,13 @@ import (
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/mitchellh/cli"
 
+	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
+	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/store"
 )
 
 // serverTest runs a ServerCommand against a temporary data directory,
@@ -56,6 +60,8 @@ func newServerTest(t *testing.T, yaml string) *serverTest {
 		stdout:     st.logs,
 		lookupEnv:  func(string) (string, bool) { return "", false },
 		clock:      clock.NewFake(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)),
+		// Cheap password hashing keeps sign-in fast in tests.
+		hashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1},
 		listen: func(network, addr string) (net.Listener, error) {
 			ln, err := net.Listen(network, "127.0.0.1:0")
 			if err != nil {
@@ -75,6 +81,37 @@ func newServerTest(t *testing.T, yaml string) *serverTest {
 		},
 	}
 	return st
+}
+
+// breakTable creates the database and makes inserts into table fail, for
+// the startup steps that write to it.
+func (st *serverTest) breakTable(table string) {
+	st.t.Helper()
+	if err := os.MkdirAll(filepath.Join(st.dir, "data"), 0o700); err != nil {
+		st.t.Fatal(err)
+	}
+	db, err := store.Open(context.Background(), filepath.Join(st.dir, "data", databaseFile))
+	if err != nil {
+		st.t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`CREATE TRIGGER broken BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'broken ` + table + `'); END`); err != nil {
+		st.t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		st.t.Fatal(err)
+	}
+}
+
+func TestFeedViewer(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	if v, err := feedViewer(r); !errors.Is(err, activity.ErrUnauthenticated) || v.SignedIn() {
+		t.Errorf("viewer without a principal = %+v, %v", v, err)
+	}
+	p := &auth.Principal{User: auth.User{ID: "u1"}, Role: auth.RoleAdmin}
+	if v, err := feedViewer(r.WithContext(auth.WithPrincipal(r.Context(), p))); err != nil || v.ID != "u1" || !v.Admin {
+		t.Errorf("viewer = %+v, %v", v, err)
+	}
 }
 
 // writeConfig writes the configuration file, with data_dir in the test's
@@ -138,7 +175,7 @@ func TestServerRunsReloadsAndStops(t *testing.T) {
 	if home.StatusCode != http.StatusOK || !strings.HasPrefix(home.Header.Get("Content-Type"), "text/html") || !strings.Contains(home.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Errorf("GET / = %d, Content-Type %q, CSP %q", home.StatusCode, home.Header.Get("Content-Type"), home.Header.Get("Content-Security-Policy"))
 	}
-	// The audit log is mounted, and closed until sign-in arrives.
+	// The audit log is mounted, and closed without a signed-in admin.
 	for _, path := range []string{"/api/admin/audit", "/api/admin/audit/export"} {
 		if resp := st.get("http://" + st.addr(":8181") + path); resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("GET %s = %d %s, want 401", path, resp.StatusCode, resp.Body)
@@ -290,6 +327,13 @@ func TestServerStartupErrors(t *testing.T) {
 				st.t.Fatal(err)
 			}
 		}, "store: opening database"},
+		{"session secret can't be stored", func(st *serverTest) {
+			st.breakTable("auth_secrets")
+		}, "auth: loading the session secret"},
+		{"bootstrap admin can't be created", func(st *serverTest) {
+			st.writeConfig("auth:\n  bootstrap_admin: admin\n")
+			st.breakTable("users")
+		}, "users"},
 		{"http listen fails", func(st *serverTest) {
 			st.cmd.listen = func(string, string) (net.Listener, error) { return nil, errors.New("address in use") }
 		}, "listening on server.http_listen: address in use"},

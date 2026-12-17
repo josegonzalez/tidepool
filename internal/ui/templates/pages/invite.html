@@ -1,0 +1,30 @@
+{{/* Accepting an invite (#23): choose a username and password, or,
+     signed in through the auth proxy, take the invite's role. */}}
+{{define "content" -}}
+<section class="card auth-card" aria-labelledby="auth-heading">
+  <h1 id="auth-heading">Join Tidepool</h1>
+  {{- with .Form.Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Form.Token}}
+  <form class="auth-form" method="post" action="/invite">
+    <input type="hidden" name="token" value="{{.Form.Token}}">
+    {{- if .Form.Proxy}}
+    <p>You are signed in as {{.Account.Name}}. Accept the invite to take its role.</p>
+    {{- else}}
+    <label>Username
+      <input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Form.Username}}">
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="new-password" minlength="12" required>
+    </label>
+    <label>Password again
+      <input type="password" name="confirm_password" autocomplete="new-password" minlength="12" required>
+    </label>
+    <p class="muted small">At least 12 characters.</p>
+    {{- end}}
+    <button class="btn btn-primary" type="submit">Accept invite</button>
+  </form>
+  {{- end}}
+</section>
+{{- end}}

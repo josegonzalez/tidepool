@@ -123,3 +123,16 @@ document.addEventListener("alpine:init", () => {
     },
   }));
 });
+
+// Signing out ends the session's event streams on the server. Close the
+// page's own first, so the browser doesn't see them drop and the SSE
+// extension doesn't log an error as the page leaves. The extension closes
+// an element's stream when htmx cleans the element up.
+document.addEventListener("submit", (event) => {
+  if (!event.target.matches('form[action="/logout"]') || typeof htmx === "undefined") {
+    return;
+  }
+  for (const el of document.querySelectorAll("[sse-connect]")) {
+    htmx.trigger(el, "htmx:beforeCleanupElement");
+  }
+});

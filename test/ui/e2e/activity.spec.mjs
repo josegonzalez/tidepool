@@ -19,27 +19,38 @@ async function streamsOpened(page, n) {
   await page.waitForFunction((want) => window.sseOpened >= want, n);
 }
 
-async function publish(request, target, summary, kind = "lifecycle") {
-  const res = await request.post("/test/activity", { form: { target, summary, kind } });
+async function publish(request, owner, target, summary, kind = "lifecycle") {
+  const res = await request.post("/test/activity", { form: { target, summary, kind, owner } });
   expect(res.status()).toBe(204);
 }
 
-test("a published entry appears in the feed without a reload", async ({ page, request }) => {
+// readAsNewOwner reads the feed as an owner only this test's entries
+// have, through the uitest build's test viewer, so the signed-in admin's
+// "Mine" holds nothing else.
+async function readAsNewOwner(context, baseURL) {
+  const owner = "u-" + Math.random().toString(36).slice(2);
+  await context.addCookies([{ name: "tidepool_test_viewer", value: owner, url: baseURL }]);
+  return owner;
+}
+
+test("a published entry appears in the feed without a reload", async ({ page, request, context, baseURL }) => {
+  const owner = await readAsNewOwner(context, baseURL);
   await page.goto("/");
   await streamsOpened(page, 1);
 
   const summary = "live " + Math.random().toString(36).slice(2);
-  await publish(request, "live-otter", summary);
+  await publish(request, owner, "live-otter", summary);
   const entry = page.locator("#activity-list .feed-entry", { hasText: summary });
   await expect(entry).toHaveCount(1);
   await expect(entry.locator(".feed-target")).toHaveText("live-otter");
   await expect(page.locator('[data-empty="activity"]')).toBeHidden();
 });
 
-test("the kind filter replaces the feed and keeps it live", async ({ page, request }) => {
+test("the kind filter replaces the feed and keeps it live", async ({ page, request, context, baseURL }) => {
+  const owner = await readAsNewOwner(context, baseURL);
   const tag = Math.random().toString(36).slice(2);
-  await publish(request, "job " + tag, "job " + tag + " passed", "job");
-  await publish(request, "srv-" + tag, "lifecycle " + tag);
+  await publish(request, owner, "job " + tag, "job " + tag + " passed", "job");
+  await publish(request, owner, "srv-" + tag, "lifecycle " + tag);
   await page.goto("/");
   await expect(page.locator(".feed-entry", { hasText: "lifecycle " + tag })).toHaveCount(1);
   await streamsOpened(page, 1);
@@ -51,23 +62,24 @@ test("the kind filter replaces the feed and keeps it live", async ({ page, reque
   await streamsOpened(page, 2);
 
   // The new stream carries jobs only.
-  await publish(request, "srv-" + tag, "later lifecycle " + tag);
-  await publish(request, "job " + tag, "later job " + tag, "job");
+  await publish(request, owner, "srv-" + tag, "later lifecycle " + tag);
+  await publish(request, owner, "job " + tag, "later job " + tag, "job");
   await expect(page.locator(".feed-entry", { hasText: "later job " + tag })).toHaveCount(1);
   await expect(page.locator(".feed-entry", { hasText: "later lifecycle " + tag })).toHaveCount(0);
 });
 
-test("whose activity offers only All before sign-in", async ({ page }) => {
+test("whose activity is Mine by default once signed in", async ({ page }) => {
   await page.goto("/");
   const who = page.getByLabel("Whose activity");
-  await expect(who).toHaveValue("all");
-  await expect(who.locator('option[value="mine"]')).toBeDisabled();
+  await expect(who).toHaveValue("mine");
+  await expect(who.locator('option[value="mine"]')).toBeEnabled();
 });
 
-test("Load more adds the next page", async ({ page, request }) => {
+test("Load more adds the next page", async ({ page, request, context, baseURL }) => {
+  const owner = await readAsNewOwner(context, baseURL);
   const tag = Math.random().toString(36).slice(2);
   for (let i = 0; i < 60; i++) {
-    await publish(request, "bulk-" + tag, "bulk " + tag + " " + i);
+    await publish(request, owner, "bulk-" + tag, "bulk " + tag + " " + i);
   }
   await page.goto("/");
   const entries = page.locator("#activity-list .feed-entry");

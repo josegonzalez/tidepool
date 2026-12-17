@@ -27,6 +27,11 @@ import (
 
 var start = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
+// adminViewer reads as an admin, who sees every entry.
+func adminViewer(*http.Request) (activity.Viewer, error) {
+	return activity.Viewer{ID: "u-admin", Admin: true}, nil
+}
+
 type harness struct {
 	t    *testing.T
 	hub  *events.Hub
@@ -109,7 +114,7 @@ func (h *harness) stream(target, last string, n int) (types []string, datas []st
 
 func TestStreamsEntriesAsJSON(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, activity.PreSignIn)
+	h := newHarness(t, adminViewer)
 	cursor := h.hub.Cursor()
 	e := h.record(activity.Entry{Kind: activity.KindLifecycle, Action: "vm.running", OwnerID: "u1",
 		ActorID: "u2", ActorName: "ana", TargetType: "vm", TargetID: "v1", TargetName: "brave-otter", Summary: "running"})
@@ -130,7 +135,7 @@ func TestStreamsEntriesAsJSON(t *testing.T) {
 
 func TestStreamResets(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, activity.PreSignIn)
+	h := newHarness(t, adminViewer)
 	types, datas := h.stream("/api/events", "OLD00000-5", 1)
 	if types[0] != events.ResetEvent || datas[0] != "{}" {
 		t.Errorf("first event = %s %s", types[0], datas[0])
@@ -160,8 +165,8 @@ func TestStreamRefuses(t *testing.T) {
 		{"unauthenticated", func(*http.Request) (activity.Viewer, error) { return activity.Viewer{}, activity.ErrUnauthenticated }, "/api/events", http.StatusUnauthorized},
 		{"viewer failed", func(*http.Request) (activity.Viewer, error) { return activity.Viewer{}, errors.New("db") }, "/api/events", http.StatusInternalServerError},
 		{"no viewer hook", nil, "/api/events", http.StatusUnauthorized},
-		{"bad who", activity.PreSignIn, "/api/events?who=them", http.StatusBadRequest},
-		{"bad kind", activity.PreSignIn, "/api/events?kind=other", http.StatusBadRequest},
+		{"bad who", adminViewer, "/api/events?who=them", http.StatusBadRequest},
+		{"bad kind", adminViewer, "/api/events?kind=other", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -176,7 +181,7 @@ func TestStreamRefuses(t *testing.T) {
 
 func TestStreamWhileShuttingDown(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, activity.PreSignIn)
+	h := newHarness(t, adminViewer)
 	h.hub.Close()
 	r := h.v.Serve(t, h.h, httptest.NewRequest(http.MethodGet, "/api/events", nil))
 	var e gen.Error
@@ -196,7 +201,7 @@ func TestModelWithoutTarget(t *testing.T) {
 
 func TestStreamCapPerClient(t *testing.T) {
 	t.Parallel()
-	h := newHarnessWith(t, activity.PreSignIn, events.Options{MaxStreamsPerKey: 1})
+	h := newHarnessWith(t, adminViewer, events.Options{MaxStreamsPerKey: 1})
 	srv := httptest.NewServer(h.h)
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -210,7 +215,7 @@ func TestStreamCapPerClient(t *testing.T) {
 	if first.StatusCode != http.StatusOK {
 		t.Fatalf("first stream = %d", first.StatusCode)
 	}
-	// The same address (the TCP peer, without a ClientIP hook) gets no
+	// The same viewer gets no
 	// second stream.
 	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/api/events", nil)
 	second := h.v.Send(t, srv.Client(), req2)
@@ -236,7 +241,7 @@ func TestPeerIP(t *testing.T) {
 
 func TestHead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, activity.PreSignIn)
+	h := newHarness(t, adminViewer)
 	rec := httptest.NewRecorder()
 	h.h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/api/events", nil))
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 || h.hub.Subscribers() != 0 {

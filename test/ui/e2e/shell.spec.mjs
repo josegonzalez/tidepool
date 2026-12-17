@@ -40,16 +40,18 @@ test("the home page loads with the top bar, the server empty state and the feed"
   await expect(page.getByRole("link", { name: "+ New server from a template" })).toBeVisible();
 
   // The account menu opens, and Escape closes it.
-  const account = page.getByRole("button", { name: "Account" });
+  // It shows the signed-in user and a way to sign out.
+  const account = page.getByRole("button", { name: "admin" });
   await account.click();
   await expect(account).toHaveAttribute("aria-expanded", "true");
-  await expect(page.locator("#account-menu").getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(page.locator("#account-menu").getByRole("link", { name: "Account" })).toBeVisible();
+  await expect(page.locator("#account-menu").getByRole("button", { name: "Sign out" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator("#account-menu")).toBeHidden();
 
   // Escape from inside the account menu puts focus back on its button.
   await account.click();
-  await page.locator("#account-menu").getByRole("link", { name: "Sign in" }).focus();
+  await page.locator("#account-menu").getByRole("link", { name: "Account" }).focus();
   await page.keyboard.press("Escape");
   await expect(page.locator("#account-menu")).toBeHidden();
   await expect(account).toBeFocused();

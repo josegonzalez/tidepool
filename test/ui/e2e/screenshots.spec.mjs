@@ -1,5 +1,5 @@
 // Screenshots of the home page in both themes at desktop and phone sizes,
-// and of the slide-in menu, written to test-results/screenshots/ for
+// of the slide-in menu and of the sign-in page, written to test-results/screenshots/ for
 // reviewing a change (CI keeps them when a run fails).
 import { test } from "../fixtures.mjs";
 
@@ -44,3 +44,15 @@ for (const theme of ["light", "dark"]) {
     });
   }
 }
+
+test.describe("signed out", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+  for (const theme of ["light", "dark"]) {
+    test(`screenshot: sign in, ${theme}, desktop`, async ({ page, context, baseURL }) => {
+      await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
+      await page.goto("/login");
+      await page.waitForFunction(() => window.Alpine !== undefined);
+      await page.screenshot({ path: `test-results/screenshots/signin-${theme}-desktop.png` });
+    });
+  }
+});

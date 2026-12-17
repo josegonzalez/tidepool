@@ -25,8 +25,7 @@
 // List pages through entries newest first, filtered by Filter: whose
 // activity (Mine or All, as the Viewer may see it) and kind. Matches
 // applies the same filter to entries as they are published. A zero Viewer
-// (nobody signed in) sees nothing; PreSignInViewer, which the server uses
-// only until sign-in exists, sees everything.
+// (nobody signed in) sees nothing.
 package activity
 
 import (
@@ -134,28 +133,14 @@ type Viewer struct {
 	ID string
 	// Admin sees every entry.
 	Admin bool
-	// preSignIn is PreSignInViewer.
-	preSignIn bool
 }
-
-// PreSignInViewer is the reader of a server without sign-in yet (#23):
-// it sees every entry, with no "Mine". Only the server's wiring passes it,
-// through PreSignIn, until sign-in supplies real viewers.
-var PreSignInViewer = Viewer{preSignIn: true}
 
 // SignedIn reports whether the viewer is a signed-in user.
 func (v Viewer) SignedIn() bool { return v.ID != "" }
 
-// PreSignIn reports whether v is PreSignInViewer.
-func (v Viewer) PreSignIn() bool { return v.preSignIn && v.ID == "" }
-
 // ViewerFunc returns who is making a request, or an error to refuse it:
 // ErrUnauthenticated for a request with no valid session or token.
 type ViewerFunc func(r *http.Request) (Viewer, error)
-
-// PreSignIn is the ViewerFunc until sign-in exists: every request reads
-// as PreSignInViewer.
-func PreSignIn(*http.Request) (Viewer, error) { return PreSignInViewer, nil }
 
 // Nobody is the ViewerFunc a feed route uses when it was given none: it
 // refuses every request.
@@ -172,8 +157,7 @@ func StreamKey(v Viewer, clientIP string) string {
 
 // Filter selects entries.
 type Filter struct {
-	// Viewer is who is reading. The zero Viewer sees nothing;
-	// PreSignInViewer sees everything, and Who is ignored for it.
+	// Viewer is who is reading. The zero Viewer sees nothing.
 	Viewer Viewer
 	// Who is WhoMine or WhoAll; "" means WhoAll.
 	Who string
@@ -204,9 +188,9 @@ func (f Filter) mine() bool {
 }
 
 // none reports whether the filter's viewer may see nothing: nobody signed
-// in, outside the pre-sign-in mode.
+// in.
 func (f Filter) none() bool {
-	return !f.Viewer.SignedIn() && !f.Viewer.PreSignIn()
+	return !f.Viewer.SignedIn()
 }
 
 // Matches reports whether e passes the filter, as List would select it.

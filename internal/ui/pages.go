@@ -1,11 +1,15 @@
 package ui
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/auth"
 )
 
 // home serves the activity page (PRD §14.2): the server cards' empty
@@ -50,17 +54,46 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 }
 
 // renderPage fills in what every page shares (the theme and the account
-// menu) and writes the page, or a plain 500 when it can't be rendered.
+// menu) and writes the page with status 200, or a plain 500 when it can't
+// be rendered.
 func (u *UI) renderPage(w http.ResponseWriter, r *http.Request, name string, data pageData) {
+	u.renderStatus(w, r, http.StatusOK, name, data)
+}
+
+// accountFor is the account menu for the request's principal.
+func accountFor(r *http.Request) account {
+	p := auth.FromContext(r.Context())
+	if p == nil {
+		return signedOut
+	}
+	name := p.User.DisplayName
+	if name == "" {
+		name = p.User.Username
+	}
+	initial, _ := utf8.DecodeRuneInString(name)
+	return account{
+		Name: name, Initial: strings.ToUpper(string(initial)),
+		Links: []link{{Label: "Account", Href: "/account"}},
+		// Proxy users sign out at the proxy.
+		SignOut: p.Method == auth.MethodSession,
+	}
+}
+
+// renderStatus is renderPage with another status.
+func (u *UI) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data pageData) {
 	data.Theme = themeFrom(r)
-	data.Account = signedOut
+	data.Account = accountFor(r)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	// Pages will show per-user data; never keep them in a shared cache.
+	// Pages show per-user data; never keep them in a shared cache.
 	h.Set("Cache-Control", "no-store")
-	if err := u.pages.render(w, name, data); err != nil {
+	var buf bytes.Buffer
+	if err := u.pages.render(&buf, name, data); err != nil {
 		u.logger.Error("rendering a page", slog.String("page", name), slog.String("error", err.Error()))
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
+		return
 	}
+	w.WriteHeader(status)
+	_, _ = buf.WriteTo(w)
 }

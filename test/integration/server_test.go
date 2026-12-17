@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,15 +42,70 @@ func httpGet(t *testing.T, url string) (int, string, string) {
 	return resp.StatusCode, resp.Header.Get("Content-Type"), string(body)
 }
 
+// signIn signs in as the bootstrap admin, changes the temporary password
+// and calls an endpoint that needs a session.
+func signIn(t *testing.T, base string) {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{Jar: jar}
+	send := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if status, _ := send(http.MethodGet, "/api/me", ""); status != http.StatusUnauthorized {
+		t.Errorf("GET /api/me signed out = %d", status)
+	}
+	if status, body := send(http.MethodPost, "/api/session", `{"username":"admin","password":"a temporary password"}`); status != http.StatusOK ||
+		!strings.Contains(body, `"must_change_password":true`) {
+		t.Fatalf("sign in = %d %s", status, body)
+	}
+	if status, body := send(http.MethodGet, "/api/admin/audit", ""); status != http.StatusForbidden || !strings.Contains(body, "password_change_required") {
+		t.Errorf("audit log before the password change = %d %s", status, body)
+	}
+	if status, body := send(http.MethodPost, "/api/me/password", `{"new_password":"the admin's own password"}`); status != http.StatusNoContent {
+		t.Fatalf("password change = %d %s", status, body)
+	}
+	if status, body := send(http.MethodGet, "/api/admin/audit", ""); status != http.StatusOK || !strings.Contains(body, `"action":"auth.sign_in"`) {
+		t.Errorf("GET /api/admin/audit = %d %s", status, body)
+	}
+	// http_listen has no /metrics, even for a signed-in admin.
+	if status, _ := send(http.MethodGet, "/metrics", ""); status != http.StatusNotFound {
+		t.Errorf("http_listen serves /metrics with %d, want 404", status)
+	}
+	if status, _ := send(http.MethodDelete, "/api/session", ""); status != http.StatusNoContent {
+		t.Errorf("sign out = %d", status)
+	}
+	if status, _ := send(http.MethodGet, "/api/me", ""); status != http.StatusUnauthorized {
+		t.Errorf("GET /api/me after signing out = %d", status)
+	}
+}
+
 // TestServer starts `tidepool server` with a temporary data directory,
-// checks /healthz and /metrics, and stops it with SIGTERM.
+// checks /healthz and /metrics, signs in as the bootstrap admin, and stops
+// it with SIGTERM.
 func TestServer(t *testing.T) {
 	t.Parallel()
 	bin := buildTidepool(t)
 	dir := t.TempDir()
 	httpAddr, metricsAddr := freePort(t), freePort(t)
 	config := filepath.Join(dir, "tidepool.yml")
-	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  ssh_listen: \":2222\"\nstorage:\n  data_dir: %q\n", httpAddr, metricsAddr, filepath.Join(dir, "data"))
+	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  ssh_listen: \":2222\"\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", httpAddr, metricsAddr, filepath.Join(dir, "data"))
 	if err := os.WriteFile(config, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -116,9 +172,8 @@ func TestServer(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, `tidepool_build_info{goversion=`) || !strings.Contains(body, `version="`+testVersion+`"`) {
 		t.Errorf("GET /metrics = %d\n%s", status, body)
 	}
-	if status, _, _ := httpGet(t, "http://"+httpAddr+"/metrics"); status != http.StatusNotFound {
-		t.Errorf("http_listen serves /metrics with %d, want 404", status)
-	}
+
+	signIn(t, "http://"+httpAddr)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,263 @@
+package ui
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+)
+
+const adminPassword = "correct horse battery"
+
+type site struct {
+	t   *testing.T
+	cfg *config.Config
+	svc *auth.Service
+	h   http.Handler
+}
+
+func newSite(t *testing.T) *site {
+	t.Helper()
+	s := &site{t: t, cfg: config.Default()}
+	s.cfg.Auth.BootstrapAdmin = config.BootstrapAdmin{Name: "admin", Password: config.Secret(adminPassword)}
+	st := storetest.New(t)
+	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	logger := slog.New(slog.DiscardHandler)
+	rec := audit.New(audit.Options{Store: st, Clock: fake, Logger: logger})
+	svc, err := auth.New(context.Background(), auth.Options{Store: st, Recorder: rec, Clock: fake, Logger: logger,
+		Config: func() *config.Config { return s.cfg }, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.svc = svc
+	u, err := New(Options{Logger: logger, Auth: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	r.Use(svc.Middleware)
+	u.Mount(r)
+	s.h = r
+	return s
+}
+
+type visitor struct {
+	s       *site
+	cookies map[string]*http.Cookie
+	header  http.Header
+}
+
+func (s *site) visitor() *visitor {
+	return &visitor{s: s, cookies: map[string]*http.Cookie{}, header: http.Header{}}
+}
+
+func (v *visitor) send(method, target string, form url.Values) *httptest.ResponseRecorder {
+	v.s.t.Helper()
+	var req *http.Request
+	if form != nil {
+		req = httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		req = httptest.NewRequest(method, target, nil)
+	}
+	for k, vals := range v.header {
+		req.Header[k] = vals
+	}
+	for _, c := range v.cookies {
+		req.AddCookie(c)
+	}
+	w := httptest.NewRecorder()
+	v.s.h.ServeHTTP(w, req)
+	for _, c := range w.Result().Cookies() {
+		if c.MaxAge < 0 {
+			delete(v.cookies, c.Name)
+		} else {
+			v.cookies[c.Name] = c
+		}
+	}
+	return w
+}
+
+func expectRedirect(t *testing.T, w *httptest.ResponseRecorder, to string) {
+	t.Helper()
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != to {
+		t.Fatalf("got %d to %q, want 303 to %q: %s", w.Code, w.Header().Get("Location"), to, w.Body)
+	}
+}
+
+func expectPage(t *testing.T, w *httptest.ResponseRecorder, status int, wants ...string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("status %d, want %d: %s", w.Code, status, w.Body)
+	}
+	for _, want := range wants {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+}
+
+func TestSignInAndOutPages(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	v := s.visitor()
+	expectRedirect(t, v.send(http.MethodGet, "/", nil), "/login")
+	w := v.send(http.MethodGet, "/login?next=/vms", nil)
+	expectPage(t, w, http.StatusOK, "<title>Sign in · Tidepool</title>", `name="next" value="/vms"`, `action="/login"`)
+	if strings.Contains(w.Body.String(), `aria-label="Main"`) || strings.Contains(w.Body.String(), `id="account-menu"`) {
+		t.Error("the sign-in page shows the navigation")
+	}
+	expectPage(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {"wrong password"}, "next": {"/vms"}}),
+		http.StatusUnauthorized, "That username and password don&#39;t match.", `value="admin"`)
+	// A temporary password leads to the password page first.
+	expectRedirect(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {adminPassword}, "next": {"/vms"}}), auth.PasswordPage)
+	expectRedirect(t, v.send(http.MethodGet, "/", nil), auth.PasswordPage)
+	expectPage(t, v.send(http.MethodGet, auth.PasswordPage, nil), http.StatusOK, "Choose a new password", `name="new_password"`)
+	expectPage(t, v.send(http.MethodPost, auth.PasswordPage, url.Values{"new_password": {"one new password"}, "confirm_password": {"another"}}),
+		http.StatusBadRequest, "The two new passwords don&#39;t match.")
+	expectPage(t, v.send(http.MethodPost, auth.PasswordPage, url.Values{"new_password": {"short"}, "confirm_password": {"short"}}),
+		http.StatusBadRequest, "The new password must be at least 12 characters.")
+	expectRedirect(t, v.send(http.MethodPost, auth.PasswordPage, url.Values{"new_password": {"one new password"}, "confirm_password": {"one new password"}}), "/")
+
+	w = v.send(http.MethodGet, "/", nil)
+	expectPage(t, w, http.StatusOK, `<span class="avatar" aria-hidden="true">A</span>admin`, `action="/logout"`, ">Sign out</button>")
+	expectRedirect(t, v.send(http.MethodGet, "/login?next=/vms", nil), "/vms")
+	// A voluntary change needs the current password.
+	expectPage(t, v.send(http.MethodGet, auth.PasswordPage, nil), http.StatusOK, "Change your password", `name="current_password"`)
+	expectPage(t, v.send(http.MethodPost, auth.PasswordPage, url.Values{"current_password": {"wrong"}, "new_password": {"two new password"},
+		"confirm_password": {"two new password"}}), http.StatusBadRequest, "The current password is not right.")
+
+	expectRedirect(t, v.send(http.MethodPost, "/logout", url.Values{}), "/login")
+	expectRedirect(t, v.send(http.MethodGet, "/", nil), "/login")
+	// Signing in again goes to next.
+	expectRedirect(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {"one new password"}, "next": {"//evil"}}), "/")
+}
+
+func TestFormRules(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	v := s.visitor()
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"admin"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, req)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("JSON sign-in form: %d", w.Code)
+	}
+	big := url.Values{"username": {strings.Repeat("a", maxFormBody)}}
+	if w := v.send(http.MethodPost, "/login", big); w.Code != http.StatusBadRequest {
+		t.Errorf("huge form: %d", w.Code)
+	}
+	for range 5 {
+		v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {"wrong password"}})
+	}
+	expectPage(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {adminPassword}}),
+		http.StatusTooManyRequests, "Too many failed attempts. Try again in 1 minute(s).")
+	// Forms from other sites are refused.
+	v.header.Set("Sec-Fetch-Site", "cross-site")
+	if w := v.send(http.MethodPost, "/login", url.Values{}); w.Code != http.StatusForbidden {
+		t.Errorf("cross-site form: %d", w.Code)
+	}
+}
+
+func TestInvitePages(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := s.svc
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	users, _ := admin.ListUsers(context.Background(), "", 1)
+	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{User: users[0], Role: auth.RoleAdmin}))
+	token, _, err := admin.CreateInvite(r, auth.RoleDeveloper, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := s.visitor()
+	expectPage(t, v.send(http.MethodGet, "/invite", nil), http.StatusNotFound, "This invite link is incomplete.")
+	expectPage(t, v.send(http.MethodGet, "/invite?token="+token, nil), http.StatusOK, "Join Tidepool", `name="token" value="`+token+`"`)
+	expectPage(t, v.send(http.MethodPost, "/invite", url.Values{"token": {token}, "username": {"vera"}, "password": {adminPassword},
+		"confirm_password": {"different"}}), http.StatusBadRequest, "The two passwords don&#39;t match.")
+	expectPage(t, v.send(http.MethodPost, "/invite", url.Values{"token": {token}, "username": {"admin"}, "password": {adminPassword},
+		"confirm_password": {adminPassword}}), http.StatusConflict, "That username is taken.")
+	expectPage(t, v.send(http.MethodPost, "/invite", url.Values{"token": {"tpi_nope"}, "username": {"vera"}, "password": {adminPassword},
+		"confirm_password": {adminPassword}}), http.StatusNotFound, "This invite link is not valid")
+	expectRedirect(t, v.send(http.MethodPost, "/invite", url.Values{"token": {token}, "username": {"vera"}, "password": {adminPassword},
+		"confirm_password": {adminPassword}}), "/")
+	expectPage(t, v.send(http.MethodGet, "/", nil), http.StatusOK, `<span class="avatar" aria-hidden="true">V</span>vera`)
+	if w := v.send(http.MethodPost, "/invite", nil); w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("invite without a form: %d", w.Code)
+	}
+	if w := v.send(http.MethodPost, auth.PasswordPage, nil); w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("password without a form: %d", w.Code)
+	}
+}
+
+func TestProxyUserPages(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.cfg.Auth.Proxy = config.AuthProxy{UserHeader: "X-User", TrustedProxies: []string{"192.0.2.0/24"}, TrustedProxiesExplicit: true}
+	v := s.visitor()
+	v.header.Set("X-User", "carol")
+	if _, err := s.svc.UpdateProfile(context.Background(), mustUser(t, s, v), auth.Profile{DisplayName: ptr("Carol C")}); err != nil {
+		t.Fatal(err)
+	}
+	w := v.send(http.MethodGet, "/", nil)
+	expectPage(t, w, http.StatusOK, `<span class="avatar" aria-hidden="true">C</span>Carol C`)
+	if strings.Contains(w.Body.String(), "Sign out") {
+		t.Error("a proxy user is offered sign out")
+	}
+	expectPage(t, v.send(http.MethodGet, auth.PasswordPage, nil), http.StatusOK, "no Tidepool password")
+	expectPage(t, v.send(http.MethodPost, auth.PasswordPage, url.Values{"new_password": {adminPassword}, "confirm_password": {adminPassword}}),
+		http.StatusForbidden, "no Tidepool password")
+	expectPage(t, v.send(http.MethodGet, "/invite?token=tpi_x", nil), http.StatusOK, "You are signed in as Carol C.")
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// mustUser returns the id of the visitor's proxy user, creating it.
+func mustUser(t *testing.T, s *site, v *visitor) string {
+	t.Helper()
+	v.send(http.MethodGet, "/", nil)
+	users, err := s.svc.ListUsers(context.Background(), "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range users {
+		if u.Username == "carol" {
+			return u.ID
+		}
+	}
+	t.Fatal("no proxy user")
+	return ""
+}
+
+func TestFormErrorFallback(t *testing.T) {
+	t.Parallel()
+	if status, _ := formError(context.Canceled); status != 0 {
+		t.Errorf("unknown error status = %d", status)
+	}
+	if friendlyField("username") != "username" {
+		t.Error("friendlyField")
+	}
+	s := newSite(t)
+	u, _ := New(Options{Auth: s.svc, Logger: slog.New(slog.DiscardHandler)})
+	w := httptest.NewRecorder()
+	u.failForm(w, httptest.NewRequest(http.MethodGet, "/", nil), "login", "Sign in", formData{}, context.Canceled)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Something went wrong") {
+		t.Errorf("failForm = %d %s", w.Code, w.Body)
+	}
+}

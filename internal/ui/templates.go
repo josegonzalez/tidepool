@@ -20,11 +20,26 @@ type link struct {
 }
 
 // account is what the account menu shows: the signed-in user's name and
-// initial, or a placeholder until sign-in exists (M3.2).
+// initial, their links and the sign-out button, or a placeholder for a
+// page without a signed-in user.
 type account struct {
 	Name    string
 	Initial string
 	Links   []link
+	// SignOut shows the sign-out button, a form that posts to /logout.
+	SignOut bool
+}
+
+// formData is what the sign-in, password and invite pages show.
+type formData struct {
+	Error    string
+	Next     string
+	Username string
+	Token    string
+	// Forced is a temporary password being replaced.
+	Forced bool
+	// Proxy is a user signed in through the auth proxy.
+	Proxy bool
 }
 
 // pageData is what every page template gets.
@@ -35,6 +50,11 @@ type pageData struct {
 	Theme   string
 	Nav     []link
 	Account account
+	// Bare leaves the navigation and the account menu out, for pages
+	// shown before sign-in.
+	Bare bool
+	// Form is the sign-in, password and invite pages' data.
+	Form formData
 	// Page is the page's own data.
 	Page any
 }
@@ -61,7 +81,7 @@ func nav(active string) []link {
 	return out
 }
 
-// signedOut is the account menu before sign-in exists.
+// signedOut is the account menu without a signed-in user.
 var signedOut = account{
 	Name:  "Account",
 	Links: []link{{Label: "Account", Href: "/account"}, {Label: "Sign in", Href: "/login"}},

@@ -1,6 +1,7 @@
 // Package auditapi serves the audit log's admin API (PRD §13.8
 // /api/admin/audit): search, CSV export and purge, behind an authorization hook
-// that denies every request until sign-in and roles supply an admin check.
+// that denies every request unless the server supplies an admin check
+// (auth.AdminCheck).
 // It also builds the middleware that records write requests.
 package auditapi
 
@@ -37,9 +38,8 @@ var (
 // couldn't decide.
 type Authorizer func(r *http.Request) error
 
-// DenyAll refuses every request as unauthenticated. It is the Authorizer
-// until sign-in (#23) and roles (#24) provide an admin check, so the audit
-// log is never readable without one.
+// DenyAll refuses every request as unauthenticated. It is the default
+// Authorizer, so the audit log is never readable without an admin check.
 func DenyAll(*http.Request) error { return ErrUnauthenticated }
 
 // Options configures the routes.
@@ -327,7 +327,8 @@ func (a *api) purge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body gen.AuditPurgeRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPurgeBody))
+	server.LimitBody(w, r, maxPurgeBody)
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
 		badInput(w, &audit.FilterError{Msg: "the body must be a JSON object with confirm, reason, q, from, to, dry_run and expected_count"})

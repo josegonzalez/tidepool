@@ -22,6 +22,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity/activityapi"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/audit/auditapi"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/auth/authapi"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
@@ -76,6 +78,8 @@ type ServerCommand struct {
 	clock     clock.Clock
 	// queueHook sees the job queue before it runs, to register kinds.
 	queueHook func(q *jobs.Queue)
+	// hashParams are the password hashing costs; zero means the default.
+	hashParams auth.HashParams
 }
 
 // Name returns the command's name.
@@ -163,6 +167,21 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		}
 	}()
 
+	// The audit log (§7.27) records write requests, and sign-in (§7.26)
+	// names their actors; the audit log's admin routes are for admins.
+	rec := audit.New(audit.Options{Store: st, Clock: c.clock, Logger: logger,
+		Retention: func() time.Duration { return mgr.Current().Retention.Audit.Std() }})
+	authSvc, err := auth.New(ctx, auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
+		Logger: logger, HashParams: c.hashParams})
+	if err != nil {
+		return err
+	}
+	if err := authSvc.Bootstrap(ctx); err != nil {
+		return err
+	}
+	auditOpts := auditapi.Options{Recorder: rec, Clock: c.clock,
+		Authorize: auth.AdminCheck(auditapi.ErrUnauthenticated, auditapi.ErrForbidden)}
+
 	// The events hub carries the activity feed to the event streams
 	// (§13.11); closing it at shutdown ends every stream.
 	hub := events.New(events.Options{Clock: c.clock})
@@ -170,16 +189,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Retention: func() time.Duration { return mgr.Current().Retention.Activity.Std() }})
 
 	// The web UI's templates and static files are embedded; they are
-	// checked here, before the server listens. Until sign-in exists, the
-	// feed has no viewer and shows every entry.
-	// Until sign-in (#23) supplies real viewers, the feed's routes use
-	// the explicit pre-sign-in mode, which shows every entry.
-	viewer := activity.ViewerFunc(activity.PreSignIn)
+	// checked here, before the server listens. The feed's routes read as
+	// the signed-in user (feedViewer).
+	viewer := activity.ViewerFunc(feedViewer)
 	if uiTest != nil {
 		viewer = uiTest.viewer(viewer)
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
-	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP})
+	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc})
 	if err != nil {
 		return err
 	}
@@ -195,11 +212,6 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		}
 	}
 
-	// The audit log (§7.27) records write requests; its admin routes deny
-	// every request until sign-in and roles provide an Authorizer.
-	rec := audit.New(audit.Options{Store: st, Clock: c.clock, Logger: logger,
-		Retention: func() time.Duration { return mgr.Current().Retention.Audit.Std() }})
-
 	srv := server.New(server.Options{
 		Config:   mgr.Current,
 		Logger:   logger,
@@ -208,10 +220,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Checks: map[string]server.Check{
 			"database": server.StoreCheck(st),
 		},
-		Middleware: []func(http.Handler) http.Handler{auditapi.RecordWrites(rec, mgr.Current)},
+		// Write requests are recorded first, so the entry of one that
+		// sign-in refuses names it too.
+		Middleware: []func(http.Handler) http.Handler{auditapi.RecordWrites(rec, mgr.Current), authSvc.Middleware},
 		Mount: func(r chi.Router) {
 			webUI.Mount(r)
-			auditapi.Mount(auditapi.Options{Recorder: rec, Clock: c.clock})(r)
+			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
+			auditapi.Mount(auditOpts)(r)
 			if uiTest != nil {
 				uiTest.routes(feed, c.clock)(r)
 			}
@@ -219,7 +234,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		// The audit export and purge can outlast the request timeout, and
 		// the event streams last until the client leaves.
 		MountStreams: func(r chi.Router) {
-			auditapi.MountStreams(auditapi.Options{Recorder: rec, Clock: c.clock})(r)
+			// Signing out, disabling the user, changing their role or
+			// password, or evicting the session ends its streams.
+			r.Use(authSvc.TrackStreams)
+			auditapi.MountStreams(auditOpts)(r)
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
 			webUI.MountStreams(r)
 		},
@@ -244,6 +262,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { rec.Run(runCtx); close(auditDone) }()
 	feedDone := make(chan struct{})
 	go func() { feed.Run(runCtx); close(feedDone) }()
+	authDone := make(chan struct{})
+	go func() { authSvc.Run(runCtx); close(authDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close() }()
@@ -257,6 +277,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	logger.Info("job queue stopped")
 	<-auditDone
 	<-feedDone
+	<-authDone
 	return err
 }
 
@@ -277,4 +298,16 @@ func (c *ServerCommand) defaults() {
 	if c.clock == nil {
 		c.clock = clock.New()
 	}
+}
+
+// feedViewer names the signed-in user to the activity feed, or refuses
+// with activity.ErrUnauthenticated when nobody is signed in, so the feed's
+// routes show no entries (sign-in's middleware refuses such requests
+// first).
+func feedViewer(r *http.Request) (activity.Viewer, error) {
+	p := auth.FromContext(r.Context())
+	if p == nil {
+		return activity.Viewer{}, activity.ErrUnauthenticated
+	}
+	return activity.Viewer{ID: p.User.ID, Admin: p.IsAdmin()}, nil
 }

@@ -68,6 +68,11 @@ func (h *feedHarness) record(e activity.Entry) activity.Entry {
 	return e
 }
 
+// adminViewer reads as an admin, who sees every entry under All.
+func adminViewer(*http.Request) (activity.Viewer, error) {
+	return activity.Viewer{ID: "u-admin", Admin: true}, nil
+}
+
 func signedIn(id string) activity.ViewerFunc {
 	return func(*http.Request) (activity.Viewer, error) { return activity.Viewer{ID: id}, nil }
 }
@@ -81,10 +86,10 @@ func htmxFor(target string) func(*http.Request) {
 
 func TestHomeShowsTheFeed(t *testing.T) {
 	t.Parallel()
-	h := newFeedHarness(t, nil, activity.PreSignIn)
+	h := newFeedHarness(t, nil, adminViewer)
 	h.record(activity.Entry{TargetName: "calm-heron", Summary: "paused until 18:00", OwnerID: "u1", ActorID: "u2", ActorName: "ana"})
 	h.record(activity.Entry{TargetName: "brave-otter", Summary: "running  go-dev v7", At: feedNow.Add(-24 * time.Hour)})
-	rec := get(t, h.h, "/")
+	rec := get(t, h.h, "/?who=all")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET / = %d", rec.Code)
 	}
@@ -97,7 +102,7 @@ func TestHomeShowsTheFeed(t *testing.T) {
 		`hx-ext="sse" sse-connect="/ui/activity/stream?after=` + h.hub.Cursor() + `&amp;who=all"`,
 		`sse-swap="activity" hx-swap="afterbegin"`,
 		`hx-get="/?who=all" hx-trigger="sse:reset"`,
-		`<option value="mine" disabled>Mine</option>`,
+		`<option value="mine">Mine</option>`,
 		`<option value="all" selected>All</option>`,
 		`<option value="" selected>All events</option>`,
 		`<option value="job">Jobs</option>`,
@@ -138,11 +143,11 @@ func TestHomeSignedIn(t *testing.T) {
 
 func TestHomeFilters(t *testing.T) {
 	t.Parallel()
-	h := newFeedHarness(t, nil, activity.PreSignIn)
+	h := newFeedHarness(t, nil, adminViewer)
 	h.record(activity.Entry{Kind: activity.KindJob, TargetName: "job 1", Summary: "passed"})
 	h.record(activity.Entry{Kind: activity.KindSession, TargetName: "srv", Summary: "ssh session ended"})
 
-	rec := get(t, h.h, "/?kind=job", htmxFor(feedTarget))
+	rec := get(t, h.h, "/?kind=job&who=all", htmxFor(feedTarget))
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || strings.Contains(body, "<html") || !strings.HasPrefix(body, `<section id="activity"`) {
 		t.Fatalf("the htmx request got %d %q", rec.Code, body)
@@ -159,17 +164,18 @@ func TestHomeFilters(t *testing.T) {
 		t.Error("an htmx request for another target didn't get the page")
 	}
 
-	// A filter that isn't one falls back to the defaults.
+	// A filter that isn't one falls back to the defaults: Mine and every
+	// kind.
 	body = get(t, h.h, "/?kind=nope&who=them").Body.String()
-	if !strings.Contains(body, "job 1") || !strings.Contains(body, "ssh session ended") {
-		t.Error("an invalid filter didn't fall back to every entry")
+	if !strings.Contains(body, `<option value="mine" selected>Mine</option>`) || !strings.Contains(body, `<option value="" selected>All events</option>`) {
+		t.Error("an invalid filter didn't fall back to the defaults")
 	}
 }
 
 func TestHomeWithoutAFeed(t *testing.T) {
 	t.Parallel()
 	r := chi.NewRouter()
-	u, _ := New(Options{Viewer: activity.PreSignIn})
+	u, _ := New(Options{Viewer: adminViewer})
 	u.Mount(r)
 	u.MountStreams(r)
 	body := get(t, r, "/").Body.String()
@@ -178,7 +184,7 @@ func TestHomeWithoutAFeed(t *testing.T) {
 	}
 	for _, target := range []string{"/ui/activity?before=1", "/ui/activity/stream"} {
 		r := chi.NewRouter()
-		u, _ := New(Options{Viewer: activity.PreSignIn})
+		u, _ := New(Options{Viewer: adminViewer})
 		u.Mount(r)
 		u.MountStreams(r)
 		if rec := get(t, r, target); rec.Code != http.StatusNotFound {
@@ -193,7 +199,7 @@ func TestHomeFeedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newFeedHarness(t, st, activity.PreSignIn)
+	h := newFeedHarness(t, st, adminViewer)
 	_ = st.Close()
 	rec := get(t, h.h, "/")
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(h.logs.String(), "reading the activity feed") {
@@ -207,11 +213,11 @@ func TestHomeFeedError(t *testing.T) {
 
 func TestLoadMore(t *testing.T) {
 	t.Parallel()
-	h := newFeedHarness(t, nil, activity.PreSignIn)
+	h := newFeedHarness(t, nil, adminViewer)
 	for i := range activity.DefaultLimit + 3 {
 		h.record(activity.Entry{Kind: activity.KindJob, TargetName: fmt.Sprintf("job %d", i), Summary: "done"})
 	}
-	body := get(t, h.h, "/?kind=job").Body.String()
+	body := get(t, h.h, "/?kind=job&who=all").Body.String()
 	if n := strings.Count(body, `class="feed-entry"`); n != activity.DefaultLimit {
 		t.Errorf("the first page has %d entries", n)
 	}
@@ -243,10 +249,10 @@ func TestLoadMore(t *testing.T) {
 
 func TestActivityStream(t *testing.T) {
 	t.Parallel()
-	h := newFeedHarness(t, nil, activity.PreSignIn)
+	h := newFeedHarness(t, nil, adminViewer)
 	srv := httptest.NewServer(h.h)
 	defer srv.Close()
-	resp, err := srv.Client().Get(srv.URL + "/ui/activity/stream?kind=session&after=" + h.hub.Cursor())
+	resp, err := srv.Client().Get(srv.URL + "/ui/activity/stream?kind=session&who=all&after=" + h.hub.Cursor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +297,7 @@ func TestViewEntry(t *testing.T) {
 
 func TestRenderFragmentFailure(t *testing.T) {
 	t.Parallel()
-	h := newFeedHarness(t, nil, activity.PreSignIn)
+	h := newFeedHarness(t, nil, adminViewer)
 	rec := httptest.NewRecorder()
 	h.u.renderFragment(rec, "nope", nil)
 	if rec.Code != http.StatusInternalServerError {
@@ -341,7 +347,7 @@ func TestFeedWhenTheViewerFails(t *testing.T) {
 
 func TestActivityStreamHead(t *testing.T) {
 	t.Parallel()
-	h := newFeedHarness(t, nil, activity.PreSignIn)
+	h := newFeedHarness(t, nil, adminViewer)
 	rec := httptest.NewRecorder()
 	h.u.activityStream(rec, httptest.NewRequest(http.MethodHead, "/ui/activity/stream", nil))
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 || h.hub.Subscribers() != 0 {

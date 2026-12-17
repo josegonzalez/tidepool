@@ -695,7 +695,7 @@ The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale 
 
 The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11).
 
-**Activity feed.** The feed has its own table, `activity_events`, rather than reading the audit log: each entry is one line (kind, action, owner, actor, target and a short summary), recorded with the change it describes. Its kinds are `session`, `lifecycle` and `job`. "Mine" shows entries on the user's own servers and jobs, and entries the user caused. "All" shows every entry the user can see: everything for admins, and for developers their own servers and jobs plus the entries they caused, joined by shared servers once sharing (§7.17.1) and groups exist. A signed-in user starts on "Mine". The feed shows 50 entries at a time, newest first, with "Load more" for the next 50, and new entries arrive live at the top. Entries are kept for `retention.activity` (90 days by default) and deleted at startup and hourly in batches. A request nobody is signed in for sees no entries; until sign-in exists (M1.6), the server runs the feed in a pre-sign-in mode that shows every entry.
+**Activity feed.** The feed has its own table, `activity_events`, rather than reading the audit log: each entry is one line (kind, action, owner, actor, target and a short summary), recorded with the change it describes. Its kinds are `session`, `lifecycle` and `job`. "Mine" shows entries on the user's own servers and jobs, and entries the user caused. "All" shows every entry the user can see: everything for admins, and for developers their own servers and jobs plus the entries they caused, joined by shared servers once sharing (§7.17.1) and groups exist. A signed-in user starts on "Mine". The feed shows 50 entries at a time, newest first, with "Load more" for the next 50, and new entries arrive live at the top. Entries are kept for `retention.activity` (90 days by default) and deleted at startup and hourly in batches. A request nobody is signed in for sees no entries.
 
 ### 7.25 Configuration
 
@@ -828,14 +828,19 @@ Everything except the listen addresses (`server.http_listen`, `server.metrics_li
 
 #### 7.26.1 Web sign-in
 
-Built-in users with argon2id passwords, server-side sessions, login rate limiting and proxy-header sign-in all follow Logpond §7.14, with its values: a 7-day sliding idle timeout and a 30-day absolute lifetime for sessions, the same password length rules, and the same rate limits.
+Built-in users with argon2id passwords, server-side sessions, login rate limiting and proxy-header sign-in all follow Logpond §7.14, with its values: a 7-day sliding idle timeout and a 30-day absolute lifetime for sessions, the same password length rules (12 characters at least, 1024 bytes at most), and the same rate limits. A user has at most 50 sessions; signing in again first drops the user's expired sessions, then ends the oldest. Changing a password ends the user's other sessions. Open event streams end with the session that opened them: signing out, changing the password, being disabled, a role change, the session being ended for the cap, and the session's absolute expiry each close them (a check every 5 minutes also catches a session that idled out).
+
+- **Bootstrap admin.** When there is no enabled admin, `auth.bootstrap_admin` creates one at startup, or makes an existing user of that name an enabled admin again. A bare name gets a random temporary password, written once to the server log at startup (`auth: bootstrap admin ready with a temporary password`, field `temporary_password`); a `name:password` value uses that password. Either way the password must be changed at first sign-in, and until it is, the session can only read `/api/me` and change the password. With an enabled admin present, the setting is ignored and a line in the log says so.
+- **Proxy-header sign-in** is used only when `auth.proxy.trusted_proxies` is set explicitly. A name the proxy sends for the first time gets a developer account straight away, with its UID and GID (§7.9.2); membership of `auth.proxy.admin_group` makes the user an admin for that request. Proxy users have no Tidepool password and sign out at the proxy. The proxy signs in only to accounts it created: a name that belongs to a built-in (password) account, matched without regard to case as usernames are, is refused with `403 forbidden`, so a proxy can never sign in as the bootstrap admin or any other password user. A blank user header counts as absent. Behind a reverse proxy without `auth.proxy.trusted_proxies`, every client shares the proxy's address and so one sign-in rate limit; the server logs a warning, at most once an hour, when a request comes with `X-Forwarded-For` while `trusted_proxies` is unset.
+- **Requests.** Every route needs a signed-in user except the health check, static files, the sign-in and invite pages and their API calls. State-changing requests from another origin are refused (`403 cross_origin`). JSON request bodies must be `application/json` and are size-limited.
 
 #### 7.26.2 Users and keys
 
-- **Invites.** Admins invite users by link. Accepting an invite sets a password (or signs in through the proxy) and assigns the user's UID and GID (§7.9.2).
+- **Invites.** Admins invite users by link, for the developer or admin role. A link is valid once, for 7 days by default and 30 days at most. Accepting an invite chooses a username and a password, assigns the user's UID and GID (§7.9.2) and signs the user in. An invite opened while signed in through the proxy applies the invite's role to that account (an admin invite makes it an admin; a developer invite never takes admin away) and marks the invite used. An invite stops working when the admin who created it is disabled, and an admin invite also when its creator is no longer an admin. Admins can revoke an unused invite. Accepting invites is rate-limited per client like sign-in, and an unknown invite counts as a failed attempt.
+- **Created by an admin.** An admin can also create a user with a temporary password (`POST /api/users`), which the user must change at first sign-in.
 - **Profile.** Users can set a display name (shown in the UI and used as `{{user.name}}`, falling back to the username) and an email address. Both are optional; without an email, email notices are skipped and `{{user.email}}` renders empty.
-- **SSH keys.** Users upload SSH public keys in the Account page or with `tidepool keys add`. Keys are used by the gateway, and written to servers only where direct SSH is allowed.
-- **Offboarding.** Disabling a user stops their servers, revokes their API tokens and SSH certificates, ends their sessions, and keeps their volumes for 30 days (default) before deleting them. An admin can extend or shorten that per user.
+- **SSH keys.** Users upload SSH public keys in the Account page or with `tidepool keys add`. Keys are used by the gateway, and written to servers only where direct SSH is allowed. Tidepool accepts one key in `authorized_keys` format without options: Ed25519, ECDSA, their security-key variants, or RSA of 2048 bits or more. A key belongs to one user only, and a user has at most 100 keys. Keys are shown with their SHA256 fingerprint.
+- **Offboarding.** Disabling a user stops their servers, revokes their API tokens and SSH certificates, ends their sessions, and keeps their volumes for 30 days (default) before deleting them. An admin can extend or shorten that per user. Neither the last enabled admin nor the admin's own account can be disabled or demoted. Enabling a user again clears the deletion date.
 
 #### 7.26.3 API tokens
 
@@ -1196,14 +1201,17 @@ The main tables, with their key columns:
 CREATE TABLE users (
   id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
   role TEXT NOT NULL,                 -- developer | admin
+  source TEXT NOT NULL,               -- builtin | proxy
   display_name TEXT, email TEXT,
+  password_hash TEXT, must_change_password INTEGER NOT NULL,
   uid INTEGER UNIQUE NOT NULL, gid INTEGER UNIQUE NOT NULL,
   shell TEXT, dotfiles_repo TEXT, setup_script TEXT,
   default_template_id TEXT, default_region TEXT,
   disabled_at TIMESTAMP, volumes_delete_after TIMESTAMP,
-  created_at TIMESTAMP NOT NULL
+  last_seen_at TIMESTAMP, created_at TIMESTAMP NOT NULL
 );
-CREATE TABLE invites (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, role TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP);
+CREATE TABLE web_sessions (id_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMP NOT NULL, last_seen_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, absolute_expires_at TIMESTAMP NOT NULL);
+CREATE TABLE invites (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, role TEXT NOT NULL, created_by TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, used_by TEXT);
 CREATE TABLE ssh_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, fingerprint TEXT UNIQUE NOT NULL, name TEXT, created_at TIMESTAMP NOT NULL);
 CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token_hash TEXT NOT NULL, scope TEXT NOT NULL, vm_ids TEXT, expires_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP);
 CREATE TABLE presets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, options TEXT NOT NULL, UNIQUE (user_id, name));
@@ -1390,7 +1398,9 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 
 ### 13.7 Users, keys, tokens and presets
 
-`GET/PATCH /api/me`, `GET/POST/DELETE /api/me/keys`, `GET/POST/DELETE /api/me/tokens`, `GET/POST/PATCH/DELETE /api/me/presets`, `GET/PUT /api/me/notifications`, `GET/POST/PATCH/DELETE /api/me/home-files`, `GET/POST/DELETE /api/me/home-archives` (50MB each, 200MB per user). Admins: `GET/POST/PATCH /api/users`, `POST /api/users/{id}/disable`, `POST /api/invites`.
+Signing in: `POST /api/session` (`{"username", "password"}`, sets the session cookie), `DELETE /api/session` (signs out), `POST /api/invites/accept`. `POST /api/me/password` changes the password (`current_password` is left out when the password is temporary).
+
+`GET/PATCH /api/me`, `GET/POST/DELETE /api/me/keys`, `GET/POST/DELETE /api/me/tokens`, `GET/POST/PATCH/DELETE /api/me/presets`, `GET/PUT /api/me/notifications`, `GET/POST/PATCH/DELETE /api/me/home-files`, `GET/POST/DELETE /api/me/home-archives` (50MB each, 200MB per user). Admins: `GET/POST/PATCH /api/users`, `POST /api/users/{id}/disable`, `POST /api/users/{id}/enable`, `POST /api/invites` (answers the link once), `DELETE /api/invites/{id}` (revokes an unused invite).
 
 ### 13.8 Admin
 
@@ -1656,6 +1666,8 @@ docker run -d --name tidepool \
   ghcr.io/josegonzalez/tidepool:latest
 ```
 
+The admin's temporary password is in the log of the first start (`docker logs tidepool`, the line `auth: bootstrap admin ready with a temporary password`); sign in with it and choose your own.
+
 Provider credentials are passed as environment variables or files under `/data/providers`, as each provider example documents. The image includes `tofu` and `mosh-server`, and the agent binaries for both architectures once the agent exists (M5).
 
 The container starts as root only to prepare: when `/data` doesn't belong to the unprivileged user `tidepool` (uid and gid 65532), as with a fresh bind mount, it is given to that user, and the server then runs as `tidepool`. While the container keeps the `NET_BIND_SERVICE` capability, as it does by default, the server gets that one capability, so the gateway can listen on port 22 without root. To run with every capability dropped, start the container as the user too (`--cap-drop ALL --user 65532:65532`), with `/data` already owned by uid 65532 and the gateway on a port of 1024 or above (`TIDEPOOL_SERVER_SSH_LISTEN=:2222`); without `--user`, such a container stops with a message saying so. CLI commands run inside the container take `--user tidepool` (`docker exec --user tidepool tidepool tidepool ...`), since `docker exec` otherwise runs as root. Using the control server's own Docker socket (§7.3.5) also needs the socket's group added to the container (`--group-add "$(stat -c %g /var/run/docker.sock)"`), which the server keeps. Images are published for every release as `ghcr.io/josegonzalez/tidepool:<version>`, with `<major>.<minor>` and `latest` moved by releases that are not prereleases, and are signed with cosign's keyless mode.
@@ -1694,7 +1706,7 @@ Two ways to run all of Tidepool on one machine, for trying it out and for develo
 
 1. Install OrbStack and run the Tidepool container in OrbStack's Docker, with the gateway on port 2222.
 2. Configure the shipped OrbStack provider script in local mode (it calls `orb` on the same Mac) and the shipped `orbstack-dev` template: isolated machines, `sync` home mode against a local MinIO container, tunnel reachability.
-3. Sign in as the bootstrap admin, add an SSH key, and run `tidepool create --connect`.
+3. Sign in as the bootstrap admin with the temporary password from the container's log (§15.2), add an SSH key, and run `tidepool create --connect`.
 
 **Linux with Incus.**
 

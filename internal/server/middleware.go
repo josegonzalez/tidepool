@@ -213,6 +213,37 @@ func ClientIP(r *http.Request, p config.AuthProxy) string {
 	return client.String()
 }
 
+// PeerTrusted reports whether r's TCP peer is one of
+// auth.proxy.trusted_proxies and those were set explicitly
+// (config.AuthProxy.TrustsForwardedHeaders), so its forwarding headers
+// and the proxy user header are believed.
+func PeerTrusted(r *http.Request, p config.AuthProxy) bool {
+	if !p.TrustsForwardedHeaders() {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer, err := netip.ParseAddr(host)
+	return err == nil && trusted(peer.Unmap().WithZone(""), p.TrustedProxies)
+}
+
+// RequestHTTPS reports whether the client reached the server over HTTPS:
+// TLS on this connection, or X-Forwarded-Proto: https from a trusted peer
+// (PeerTrusted). With several values, the first, set by the proxy the
+// client reached, counts.
+func RequestHTTPS(r *http.Request, p config.AuthProxy) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if !PeerTrusted(r, p) {
+		return false
+	}
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
 // trusted reports whether addr is one of the IP addresses or CIDRs in
 // list. Configuration validation has checked every entry parses.
 func trusted(addr netip.Addr, list []string) bool {

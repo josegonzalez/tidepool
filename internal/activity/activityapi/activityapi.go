@@ -22,8 +22,8 @@ type Options struct {
 	Feed *activity.Feed
 	// Viewer names the caller, or refuses the request with
 	// activity.ErrUnauthenticated (401) or another error (500). Nil
-	// refuses every request (activity.Nobody); until sign-in exists the
-	// server passes activity.PreSignIn.
+	// refuses every request (activity.Nobody); the server passes the
+	// signed-in user.
 	Viewer activity.ViewerFunc
 	// ClientIP returns the client's address, which keys the open-stream
 	// cap of a request nobody is signed in for. Nil uses the TCP peer.

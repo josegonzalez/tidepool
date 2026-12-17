@@ -33,17 +33,22 @@
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>tidepool</a>
+    {{- if not .Bare}}
     <nav class="nav" aria-label="Main">
       {{- range .Nav}}
       <a href="{{.Href}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>
       {{- end}}
     </nav>
+    {{- end}}
     <span class="grow"></span>
     <div class="topbar-actions">
+      {{- if not .Bare}}
       <a class="btn btn-primary new-server" href="/vms/new">+ New server</a>
+      {{- end}}
       <button class="icon-btn theme-toggle" type="button" data-theme-toggle @click="cycleTheme" aria-label="Change theme" :aria-label="themeLabel" :title="themeLabel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg>
       </button>
+      {{- if not .Bare}}
       <div class="account" @click.outside="closeAccount">
         <button class="account-btn" type="button" x-ref="accountButton" @click="toggleAccount" aria-controls="account-menu" aria-expanded="false" :aria-expanded="accountOpen">
           {{with .Account.Initial}}<span class="avatar" aria-hidden="true">{{.}}</span>{{end}}{{.Account.Name}}
@@ -53,8 +58,12 @@
           {{- range .Account.Links}}
           <a href="{{.Href}}">{{.Label}}</a>
           {{- end}}
+          {{- if .Account.SignOut}}
+          <form class="menu-form" method="post" action="/logout"><button class="menu-item" type="submit">Sign out</button></form>
+          {{- end}}
         </div>
       </div>
+      {{- end}}
       <button class="icon-btn menu-btn" type="button" x-ref="menuButton" @click="toggleMenu" aria-label="Menu" aria-controls="mobile-menu" aria-expanded="false" :aria-expanded="menuOpen">
         <svg viewBox="0 0 24 24" aria-hidden="true" x-show="!menuOpen"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2"/></svg>
         <svg viewBox="0 0 24 24" aria-hidden="true" x-show="menuOpen" x-cloak><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2"/></svg>
@@ -69,6 +78,7 @@
      x-transition:enter="drawer-enter" x-transition:enter-start="drawer-enter-start" x-transition:enter-end="drawer-enter-end">
   <div class="drawer-scrim" @click="closeMenu"></div>
   <div id="mobile-menu" class="drawer-panel" x-ref="drawer" @focusout="closeIfFocusLeft">
+    {{- if not .Bare}}
     <nav aria-label="Main">
       {{- range .Nav}}
       <a href="{{.Href}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>
@@ -77,6 +87,10 @@
     <hr class="drawer-divider">
     {{- range .Account.Links}}
     <a href="{{.Href}}">{{.Label}}</a>
+    {{- end}}
+    {{- if .Account.SignOut}}
+    <form class="menu-form" method="post" action="/logout"><button class="menu-item" type="submit">Sign out</button></form>
+    {{- end}}
     {{- end}}
     <div class="drawer-theme">
       <span class="muted" id="drawer-theme-label">Theme</span>

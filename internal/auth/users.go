@@ -1,0 +1,267 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/mail"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
+)
+
+// Profile limits.
+const (
+	maxDisplayName = 128
+	maxEmail       = 254
+)
+
+var (
+	// ErrSelf means an admin tried to demote or disable themselves.
+	ErrSelf = errors.New("auth: you can't change your own role or disable yourself")
+	// ErrLastAdmin means the change would leave no enabled admin.
+	ErrLastAdmin = errors.New("auth: the last enabled admin can't be demoted or disabled")
+)
+
+// GetUser returns the user with the id.
+func (s *Service) GetUser(ctx context.Context, id string) (User, error) {
+	return getUser(ctx, s.st.ReadDB(), id)
+}
+
+// ListUsers returns up to limit users ordered by name, after the name
+// after.
+func (s *Service) ListUsers(ctx context.Context, after string, limit int) ([]User, error) {
+	return listUsers(ctx, s.st.ReadDB(), after, limit)
+}
+
+// checkDisplayName and checkEmail validate the optional profile fields;
+// "" clears them.
+func checkDisplayName(v string) error {
+	if utf8.RuneCountInString(v) > maxDisplayName || !utf8.ValidString(v) || strings.TrimSpace(v) != v ||
+		strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		return &InputError{Field: "display_name", Msg: "must be at most 128 characters, without control characters or surrounding spaces"}
+	}
+	return nil
+}
+
+func checkEmail(v string) error {
+	if v == "" {
+		return nil
+	}
+	a, err := mail.ParseAddress(v)
+	if err != nil || a.Address != v || a.Name != "" || len(v) > maxEmail {
+		return &InputError{Field: "email", Msg: "must be a plain email address such as vera@example.com"}
+	}
+	return nil
+}
+
+// Profile is a change to a user's profile; nil fields stay, and "" clears
+// a field.
+type Profile struct {
+	DisplayName *string
+	Email       *string
+}
+
+func (pr Profile) check() error {
+	if pr.DisplayName != nil {
+		if err := checkDisplayName(*pr.DisplayName); err != nil {
+			return err
+		}
+	}
+	if pr.Email != nil {
+		return checkEmail(*pr.Email)
+	}
+	return nil
+}
+
+func (pr Profile) apply(u *User) {
+	if pr.DisplayName != nil {
+		u.DisplayName = *pr.DisplayName
+	}
+	if pr.Email != nil {
+		u.Email = *pr.Email
+	}
+}
+
+// errUnchanged is what a change function returns when there is nothing
+// to do: nothing is written or recorded.
+var errUnchanged = errors.New("auth: unchanged")
+
+// change loads the user with the id in a write transaction, lets fn
+// change it, writes it and records action with the before and after.
+// fn returning an error rolls everything back; errUnchanged skips the
+// write and the entry.
+func (s *Service) change(ctx context.Context, id, action string, fn func(tx *sql.Tx, u *User) error) (User, error) {
+	var u User
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if u, err = getUser(ctx, tx, id); err != nil {
+			return err
+		}
+		before := userView(u)
+		if err := fn(tx, &u); err != nil {
+			return err
+		}
+		if err := updateUser(ctx, tx, u); err != nil {
+			return err
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: userTarget(u), Before: before, After: userView(u)})
+	})
+	if errors.Is(err, errUnchanged) {
+		audit.Skip(ctx)
+		return u, nil
+	}
+	return u, err
+}
+
+// UpdateProfile changes the signed-in user's display name and email.
+func (s *Service) UpdateProfile(ctx context.Context, id string, pr Profile) (User, error) {
+	if err := pr.check(); err != nil {
+		return User{}, err
+	}
+	return s.change(ctx, id, "user.update", func(_ *sql.Tx, u *User) error {
+		pr.apply(u)
+		return nil
+	})
+}
+
+// UserChange is an admin's change to a user; nil fields stay.
+type UserChange struct {
+	Role    *string
+	Profile Profile
+}
+
+// UpdateUser applies an admin's change. An admin can't change their own
+// role, and the last enabled admin can't be demoted.
+func (s *Service) UpdateUser(ctx context.Context, by *Principal, id string, c UserChange) (User, error) {
+	if c.Role != nil && !ValidRole(*c.Role) {
+		return User{}, &InputError{Field: "role", Msg: "must be developer or admin"}
+	}
+	if err := c.Profile.check(); err != nil {
+		return User{}, err
+	}
+	roleChanged := false
+	u, err := s.change(ctx, id, "user.update", func(tx *sql.Tx, u *User) error {
+		if c.Role != nil && *c.Role != u.Role {
+			if u.ID == by.User.ID {
+				return ErrSelf
+			}
+			if err := s.keepAnAdmin(ctx, tx, *u); err != nil {
+				return err
+			}
+			u.Role = *c.Role
+			roleChanged = true
+		}
+		c.Profile.apply(u)
+		return nil
+	})
+	if err == nil && roleChanged {
+		// Open streams were filtered for the old role.
+		s.endUserStreams(u.ID)
+	}
+	return u, err
+}
+
+// keepAnAdmin refuses a change that takes u out of the enabled admins
+// when u is the last one.
+func (s *Service) keepAnAdmin(ctx context.Context, tx *sql.Tx, u User) error {
+	if u.Role != RoleAdmin || u.Disabled() {
+		return nil
+	}
+	n, err := countEnabledAdmins(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if n <= 1 {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+// SetDisabled disables or enables a user. Disabling ends their sessions
+// and schedules their volumes for deletion after
+// retention.offboarded_volumes (PRD §7.26.2); enabling clears both. An
+// admin can't disable themselves, nor the last enabled admin.
+func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, disabled bool) (User, error) {
+	action := "user.enable"
+	if disabled {
+		action = "user.disable"
+	}
+	u, err := s.change(ctx, id, action, func(tx *sql.Tx, u *User) error {
+		if u.Disabled() == disabled {
+			return errUnchanged
+		}
+		if !disabled {
+			u.DisabledAt, u.VolumesDeleteAfter = time.Time{}, time.Time{}
+			return nil
+		}
+		if u.ID == by.User.ID {
+			return ErrSelf
+		}
+		if err := s.keepAnAdmin(ctx, tx, *u); err != nil {
+			return err
+		}
+		now := s.clock.Now().UTC()
+		u.DisabledAt = now
+		u.VolumesDeleteAfter = now.Add(s.cfg().Retention.OffboardedVolumes.Std())
+		_, err := deleteUserSessions(ctx, tx, u.ID, "")
+		return err
+	})
+	if err == nil && disabled {
+		s.endUserStreams(u.ID)
+	}
+	return u, err
+}
+
+// NewUser is an admin's new built-in user.
+type NewUser struct {
+	Username string
+	Role     string
+	// Password is temporary: the user must change it at the first
+	// sign-in.
+	Password string
+	Profile  Profile
+}
+
+func checkNewAccount(username, password string) error {
+	if !config.ValidUsername(username) {
+		return &InputError{Field: "username", Msg: "must be 1-128 letters, digits and . _ @ + -, starting with a letter or digit"}
+	}
+	if msg := PasswordProblem(password); msg != "" {
+		return &InputError{Field: "password", Msg: msg}
+	}
+	return nil
+}
+
+// CreateUser adds a built-in user with a temporary password and the next
+// UID.
+func (s *Service) CreateUser(ctx context.Context, in NewUser) (User, error) {
+	if err := checkNewAccount(in.Username, in.Password); err != nil {
+		return User{}, err
+	}
+	if !ValidRole(in.Role) {
+		return User{}, &InputError{Field: "role", Msg: "must be developer or admin"}
+	}
+	if err := in.Profile.check(); err != nil {
+		return User{}, err
+	}
+	hash, err := s.hasher.Hash(ctx, in.Password)
+	if err != nil {
+		return User{}, s.busy(err)
+	}
+	u := User{ID: newID(), Username: in.Username, Role: in.Role, Source: SourceBuiltin, PasswordHash: hash,
+		MustChangePassword: true, CreatedAt: s.clock.Now().UTC()}
+	in.Profile.apply(&u)
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := insertUser(ctx, tx, &u, s.cfg().Users.UIDBase); err != nil {
+			return err
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "user.create", Target: userTarget(u), After: userView(u),
+			Details: map[string]any{"uid": u.UID}})
+	})
+	return u, err
+}
