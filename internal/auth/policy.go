@@ -29,6 +29,12 @@ type Rule struct {
 	// MustChangeOK routes stay open to a session whose temporary
 	// password must be changed first.
 	MustChangeOK bool
+	// ProxyLink routes (the invite pages) are public routes whose
+	// handler reads, with ProxyIdentity, a trusted proxy user name that
+	// signs into no account. Public routes never create the proxy
+	// account or refuse the name, so an invite can link it to a
+	// built-in account or create the proxy account when accepted.
+	ProxyLink bool
 }
 
 // scope is the least token scope the rule takes for method.
@@ -52,6 +58,9 @@ var (
 	// ruleAdminBrowser is user management and creating tokens for others:
 	// a person at a browser, as in Logpond.
 	ruleAdminBrowser = Rule{Admin: true, Session: true}
+	// ruleInvite is the invite pages: open, and a proxy name without an
+	// account is kept for accepting the invite.
+	ruleInvite = Rule{Public: true, ProxyLink: true}
 )
 
 // DefaultRules are the rules of Tidepool's routes. Options.Rules adds
@@ -63,12 +72,12 @@ var DefaultRules = map[string]Rule{
 	"GET /static/*":            rulePublic,
 	"POST /api/session":        rulePublic,
 	"DELETE /api/session":      rulePublic,
-	"POST /api/invites/accept": rulePublic,
+	"POST /api/invites/accept": ruleInvite,
 	"GET " + LoginPage:         rulePublic,
 	"POST " + LoginPage:        rulePublic,
 	"POST /logout":             rulePublic,
-	"GET /invite":              rulePublic,
-	"POST /invite":             rulePublic,
+	"GET /invite":              ruleInvite,
+	"POST /invite":             ruleInvite,
 	"GET " + PasswordPage:      {MustChangeOK: true},
 	"POST " + PasswordPage:     {Session: true, MustChangeOK: true},
 	"GET /":                    ruleRead,
@@ -188,6 +197,15 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/permission-sets/{id}/assignments/{kind}/{subject_id}/remove": ruleAdminBrowser,
 	"GET /admin/audit":                                                        ruleAdmin,
 	"POST /admin/audit/purge":                                                 ruleAdminBrowser,
+
+	// Linking built-in accounts to proxy identities (#99): a link invite
+	// is made on the invites or the user's admin page, and admins unlink
+	// from a browser session.
+	"DELETE /api/users/{id}/proxy-link":           ruleAdminBrowser,
+	"DELETE /api/users/{id}/keys/{key_id}":        ruleAdminBrowser,
+	"POST /admin/users/{id}/keys/{key_id}/remove": ruleAdminBrowser,
+	"POST /admin/users/{id}/link-invite":          ruleAdminBrowser,
+	"POST /admin/users/{id}/proxy-link/remove":    ruleAdminBrowser,
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

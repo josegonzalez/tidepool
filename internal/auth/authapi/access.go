@@ -67,7 +67,8 @@ func tokenJSON(t auth.Token) gen.Token {
 		servers = []string{}
 	}
 	return gen.Token{Id: t.ID, UserId: t.UserID, Name: t.Name, Prefix: t.Prefix, Scope: gen.TokenScope(t.Scope),
-		Servers: servers, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+		Servers: servers, CreatedBy: t.CreatedBy, CreatedVia: gen.TokenCreatedVia(t.CreatedVia), CreatedAt: t.CreatedAt,
+		ExpiresAt:  t.ExpiresAt,
 		LastUsedAt: optionalTime(t.LastUsedAt)}
 }
 

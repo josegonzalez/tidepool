@@ -172,6 +172,10 @@ func (s *Service) UpdateUser(ctx context.Context, by *Principal, id string, c Us
 				}
 				revoked = append(revoked, ids...)
 			}
+			// A link invite was made for the old role.
+			if _, err := s.revokeLinkInvites(ctx, tx, u.ID, "role_changed"); err != nil {
+				return err
+			}
 			u.Role = *c.Role
 			roleChanged = true
 		}
@@ -204,7 +208,7 @@ func (s *Service) keepAnAdmin(ctx context.Context, tx *sql.Tx, u User) error {
 }
 
 // SetDisabled disables or enables a user. Disabling ends their sessions,
-// revokes their API tokens and schedules their volumes for deletion after
+// revokes their API tokens and pending link invites, and schedules their volumes for deletion after
 // retention.offboarded_volumes (PRD §7.26.2); enabling clears both. An
 // admin can't disable themselves, nor the last enabled admin.
 func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, disabled bool) (User, error) {
@@ -234,6 +238,9 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 			return err
 		}
 		if _, err := s.revokeUserTokens(ctx, tx, *u, "", "disabled"); err != nil {
+			return err
+		}
+		if _, err := s.revokeLinkInvites(ctx, tx, u.ID, "disabled"); err != nil {
 			return err
 		}
 		var err error

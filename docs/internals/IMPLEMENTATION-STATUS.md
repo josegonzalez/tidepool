@@ -16,6 +16,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M1.5 audit log
 - [x] M1.6 users, sessions and sign-in
 - [x] M1.7 API tokens, groups and permission sets
+- [x] M1.8 linking built-in accounts to proxy identities (#99)
 
 ## M2 - design review
 

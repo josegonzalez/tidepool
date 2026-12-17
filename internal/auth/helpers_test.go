@@ -61,7 +61,7 @@ func newEnv(t *testing.T, mutate func(*config.Config), opts ...envOption) *env {
 	logger := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock, Logger: logger})
 	o := Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return e.cfg }, Clock: e.clock,
-		Logger: logger, HashParams: testParams, Public: []string{"GET /open"}, Rules: testRules}
+		Logger: logger, HashParams: testParams, Public: []string{"GET /open", staticRoute, loginRoute}, Rules: testRules}
 	for _, fn := range opts {
 		fn(&o)
 	}
@@ -82,6 +82,8 @@ func (e *env) routes() http.Handler {
 	}), middleware.GetHead, e.svc.Middleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	r.Get("/open", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "open") })
+	r.Get("/static/*", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "static") })
+	r.Get(LoginPage, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "login") })
 	r.Get("/page", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "page") })
 	r.Get("/api/me", func(w http.ResponseWriter, r *http.Request) {
 		p := FromContext(r.Context())
@@ -126,6 +128,23 @@ func (e *env) routes() http.Handler {
 		}
 		_, _ = io.WriteString(w, token)
 	})
+	r.Get("/invite", func(w http.ResponseWriter, r *http.Request) {
+		name := ""
+		if p := FromContext(r.Context()); p != nil {
+			name = p.User.Username
+		}
+		problem := ""
+		if token := r.URL.Query().Get("token"); token != "" {
+			inv, err := e.svc.InviteInfo(r.Context(), token)
+			if err != nil {
+				writeTestErr(w, err)
+				return
+			}
+			problem = inv.Problem
+		}
+		server.WriteJSON(w, http.StatusOK, map[string]any{"principal": name, "proxy_identity": ProxyIdentity(r.Context()),
+			"builtin": ProxyIdentityBuiltin(r.Context()), "problem": problem})
+	})
 	r.Post("/api/invites/accept", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Token, Username, Password string }
 		if !server.DecodeJSON(w, r, 1<<14, &b) {
@@ -136,7 +155,8 @@ func (e *env) routes() http.Handler {
 			writeTestErr(w, err)
 			return
 		}
-		server.WriteJSON(w, http.StatusCreated, map[string]any{"role": u.Role, "uid": u.UID})
+		server.WriteJSON(w, http.StatusCreated, map[string]any{"role": u.Role, "uid": u.UID, "username": u.Username,
+			"proxy_name": u.ProxyName})
 	})
 	return r
 }
@@ -161,6 +181,20 @@ func writeTestErr(w http.ResponseWriter, err error) {
 		status, code = http.StatusNotFound, "invite_invalid"
 	case errors.Is(err, ErrUsernameTaken):
 		status, code = http.StatusConflict, "username_taken"
+	case errors.Is(err, ErrProxyRequired):
+		status, code = http.StatusForbidden, "proxy_required"
+	case errors.Is(err, ErrProxyBuiltin):
+		status, code = http.StatusForbidden, "forbidden"
+	case errors.Is(err, ErrProxyNameTaken):
+		status, code = http.StatusConflict, "proxy_name_taken"
+	case errors.Is(err, ErrAlreadyLinked):
+		status, code = http.StatusConflict, "proxy_linked"
+	case errors.Is(err, ErrProxyNameMismatch):
+		status, code = http.StatusForbidden, "proxy_name_mismatch"
+	case errors.Is(err, ErrWrongPassword):
+		status, code = http.StatusBadRequest, "wrong_password"
+	case errors.Is(err, ErrMustChangePassword):
+		status, code = http.StatusConflict, "must_change_password"
 	}
 	server.WriteError(w, status, code, err.Error())
 }

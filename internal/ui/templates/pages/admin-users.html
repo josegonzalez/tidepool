@@ -17,7 +17,7 @@
             <td role="cell" data-label="Username"><a href="/admin/users/{{.ID}}">{{.Username}}</a></td>
             <td role="cell" data-label="Name">{{if .DisplayName}}{{.DisplayName}}{{else}}<span class="muted">-</span>{{end}}</td>
             <td role="cell" data-label="Role">{{if eq .Role "admin"}}Admin{{else}}Developer{{end}}</td>
-            <td role="cell" data-label="Sign-in">{{if .Proxy}}Proxy{{else}}Password{{end}}</td>
+            <td role="cell" data-label="Sign-in">{{if .Proxy}}Proxy{{else if .Linked}}Password and proxy{{else}}Password{{end}}</td>
             <td role="cell" data-label="State">{{if .Disabled}}<span class="chip chip-danger">disabled</span>{{else if .MustChange}}<span class="chip chip-warn">temporary password</span>{{else}}<span class="muted">enabled</span>{{end}}</td>
             <td role="cell" data-label="Last seen">{{.LastSeen}}</td>
             <td role="cell" data-label="Joined"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>

@@ -85,10 +85,10 @@ func TestHomePage(t *testing.T) {
 	// Every asset is linked by its hashed URL, and app.js loads before
 	// Alpine.
 	links := regexp.MustCompile(`(?:href|src)="(/static/[^"]+)"`).FindAllStringSubmatch(body, -1)
-	if len(links) != 5 {
-		t.Fatalf("static links = %v, want 5", links)
+	if len(links) != 6 {
+		t.Fatalf("static links = %v, want 6", links)
 	}
-	hashed := regexp.MustCompile(`^/static/.+\.[0-9a-f]{12}\.(css|js)$`)
+	hashed := regexp.MustCompile(`^/static/.+\.[0-9a-f]{12}\.(css|js|svg)$`)
 	for _, l := range links {
 		if !hashed.MatchString(l[1]) {
 			t.Errorf("%s is not a hashed URL", l[1])

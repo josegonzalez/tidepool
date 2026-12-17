@@ -94,6 +94,11 @@ export default defineConfig({
       // The admin signs in with this password first and must change it;
       // see e2e/auth.setup.mjs.
       TIDEPOOL_AUTH_BOOTSTRAP_ADMIN: `admin:${temporaryPassword}`,
+      // Proxy-header sign-in from this machine, for the specs that stand
+      // in for an auth proxy by sending the header (e2e/proxylink.spec.mjs);
+      // requests without it sign in as before.
+      TIDEPOOL_AUTH_PROXY_USER_HEADER: "X-Forwarded-User",
+      TIDEPOOL_AUTH_PROXY_TRUSTED_PROXIES: "127.0.0.1",
     },
     reuseExistingServer: false,
     timeout: 180_000,

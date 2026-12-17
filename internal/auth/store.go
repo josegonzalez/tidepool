@@ -54,8 +54,34 @@ type User struct {
 	// the auth proxy, kept to the minute; a proxy user's API tokens stop
 	// working when it is older than auth.proxy.token_sign_in_window.
 	LastProxySignInAt time.Time
-	CreatedAt         time.Time
+	// ProxyName is the auth proxy user name a built-in account is
+	// linked to (§7.26.2), or "": proxy sign-in with that name signs
+	// into the account. Proxy-created accounts have none; their username
+	// is their proxy name.
+	ProxyName string
+	// ProxyLinkedAt is when the link was made.
+	ProxyLinkedAt time.Time
+	// ProxyLinkedBy is the id of the admin whose link invite made it.
+	ProxyLinkedBy string
+	// The last link removed, by unlinking or bootstrap recovery: its
+	// proxy name, when it was made and when it was removed. Cleared when
+	// the account is linked again.
+	UnlinkedProxyName     string
+	UnlinkedProxyLinkedAt time.Time
+	ProxyUnlinkedAt       time.Time
+	CreatedAt             time.Time
 }
+
+// unlink removes the account's link to its proxy identity, keeping what
+// the link was for admins to review.
+func (u *User) unlink(now time.Time) {
+	u.UnlinkedProxyName, u.UnlinkedProxyLinkedAt, u.ProxyUnlinkedAt = u.ProxyName, u.ProxyLinkedAt, now
+	u.ProxyName, u.ProxyLinkedAt, u.ProxyLinkedBy = "", time.Time{}, ""
+}
+
+// Linked reports whether the account is a built-in one linked to a proxy
+// identity.
+func (u User) Linked() bool { return u.ProxyName != "" }
 
 // Disabled reports whether the user is disabled.
 func (u User) Disabled() bool { return !u.DisabledAt.IsZero() }
@@ -68,16 +94,18 @@ type querier interface {
 }
 
 const userColumns = `id, username, role, source, display_name, email, password_hash, must_change_password,
-	uid, gid, disabled_at, volumes_delete_after, last_seen_at, last_proxy_sign_in_at, created_at`
+	uid, gid, disabled_at, volumes_delete_after, last_seen_at, last_proxy_sign_in_at, proxy_name, proxy_linked_at,
+	proxy_linked_by, unlinked_proxy_name, unlinked_proxy_linked_at, proxy_unlinked_at, created_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(s scanner) (User, error) {
 	var u User
-	var display, email, hash sql.NullString
-	var disabled, volumes, seen, proxied sql.NullTime
+	var display, email, hash, proxyName, linkedBy, oldName sql.NullString
+	var disabled, volumes, seen, proxied, linked, oldLinked, unlinked sql.NullTime
 	err := s.Scan(&u.ID, &u.Username, &u.Role, &u.Source, &display, &email, &hash, &u.MustChangePassword,
-		&u.UID, &u.GID, &disabled, &volumes, &seen, &proxied, &u.CreatedAt)
+		&u.UID, &u.GID, &disabled, &volumes, &seen, &proxied, &proxyName, &linked,
+		&linkedBy, &oldName, &oldLinked, &unlinked, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -86,6 +114,8 @@ func scanUser(s scanner) (User, error) {
 	}
 	u.DisplayName, u.Email, u.PasswordHash = display.String, email.String, hash.String
 	u.DisabledAt, u.VolumesDeleteAfter, u.LastSeenAt, u.LastProxySignInAt = disabled.Time, volumes.Time, seen.Time, proxied.Time
+	u.ProxyName, u.ProxyLinkedAt, u.ProxyLinkedBy = proxyName.String, linked.Time, linkedBy.String
+	u.UnlinkedProxyName, u.UnlinkedProxyLinkedAt, u.ProxyUnlinkedAt = oldName.String, oldLinked.Time, unlinked.Time
 	return u, nil
 }
 
@@ -95,6 +125,12 @@ func getUser(ctx context.Context, q querier, id string) (User, error) {
 
 func getUserByName(ctx context.Context, q querier, name string) (User, error) {
 	return scanUser(q.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = ?`, name))
+}
+
+// getUserByProxyName returns the built-in account linked to the proxy
+// user name, matched without regard to case, or ErrNotFound.
+func getUserByProxyName(ctx context.Context, q querier, name string) (User, error) {
+	return scanUser(q.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE proxy_name = ?`, name))
 }
 
 func nullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
@@ -127,9 +163,12 @@ func insertUser(ctx context.Context, tx *sql.Tx, u *User, uidBase int) error {
 // updateUser writes u's changeable fields.
 func updateUser(ctx context.Context, tx *sql.Tx, u User) error {
 	_, err := tx.ExecContext(ctx, `UPDATE users SET role = ?, source = ?, display_name = ?, email = ?, password_hash = ?,
-		must_change_password = ?, disabled_at = ?, volumes_delete_after = ? WHERE id = ?`,
+		must_change_password = ?, disabled_at = ?, volumes_delete_after = ?, proxy_name = ?, proxy_linked_at = ?,
+		proxy_linked_by = ?, unlinked_proxy_name = ?, unlinked_proxy_linked_at = ?, proxy_unlinked_at = ? WHERE id = ?`,
 		u.Role, u.Source, nullString(u.DisplayName), nullString(u.Email), nullString(u.PasswordHash),
-		u.MustChangePassword, nullTime(u.DisabledAt), nullTime(u.VolumesDeleteAfter), u.ID)
+		u.MustChangePassword, nullTime(u.DisabledAt), nullTime(u.VolumesDeleteAfter), nullString(u.ProxyName),
+		nullTime(u.ProxyLinkedAt), nullString(u.ProxyLinkedBy), nullString(u.UnlinkedProxyName),
+		nullTime(u.UnlinkedProxyLinkedAt), nullTime(u.ProxyUnlinkedAt), u.ID)
 	return err
 }
 

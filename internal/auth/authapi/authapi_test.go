@@ -317,7 +317,8 @@ func TestUsersAndInvites(t *testing.T) {
 	if code(t, h.client().expect(http.MethodPost, "/api/invites/accept", `{"token":"`+inv.Token+`","username":"again","password":"`+password+`"}`, http.StatusNotFound)) != "invite_invalid" {
 		t.Error("used invite code")
 	}
-	h.client().expect(http.MethodPost, "/api/invites/accept", `{}`, http.StatusBadRequest)
+	// The token is checked first: without one there is no invite.
+	h.client().expect(http.MethodPost, "/api/invites/accept", `{}`, http.StatusNotFound)
 	h.client().expect(http.MethodPost, "/api/invites/accept", `{"token":1}`, http.StatusBadRequest)
 
 	// Listing the pending invites: the used one is gone.

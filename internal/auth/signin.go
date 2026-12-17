@@ -68,7 +68,7 @@ func userView(u User) map[string]any {
 	return map[string]any{
 		"id": u.ID, "username": u.Username, "role": u.Role, "source": u.Source,
 		"display_name": u.DisplayName, "email": u.Email, "disabled": u.Disabled(),
-		"must_change_password": u.MustChangePassword,
+		"must_change_password": u.MustChangePassword, "proxy_name": u.ProxyName,
 	}
 }
 
@@ -246,8 +246,11 @@ func (s *Service) busy(err error) error {
 // exists (Logpond §7.14): auth.bootstrap_admin names the user, and its
 // password is the one given, or a generated one that is logged once. A
 // missing user is created; an existing one is enabled, made a built-in
-// admin, given the password and signed out everywhere. Either way the
-// password must be changed at the first sign-in.
+// admin, given the password, unlinked from any proxy identity and signed
+// out everywhere. Either way the
+// password must be changed at the first sign-in. Recovery also removes
+// the account from the groups the proxy put it in and revokes its
+// pending link invites.
 func (s *Service) Bootstrap(ctx context.Context) error {
 	cfg := s.cfg()
 	b := cfg.Auth.BootstrapAdmin
@@ -278,6 +281,7 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 	now := s.clock.Now().UTC()
 	created := false
 	var u User
+	groups := []string{}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		u, err = getUserByName(ctx, tx, b.Name)
@@ -296,19 +300,35 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 		default:
 			u.Role, u.Source, u.PasswordHash, u.MustChangePassword = RoleAdmin, SourceBuiltin, hash, true
 			u.DisabledAt, u.VolumesDeleteAfter = time.Time{}, time.Time{}
+			// A linked proxy identity loses the account too, with the
+			// groups it put the account in and any pending link invite.
+			if u.Linked() {
+				// What it made through the proxy for others goes too.
+				if _, err := s.revokeProxyGrants(audit.WithActor(ctx, audit.System), tx, u, "bootstrap recovery"); err != nil {
+					return err
+				}
+				u.unlink(now)
+			}
 			if err := updateUser(ctx, tx, u); err != nil {
+				return err
+			}
+			sys := audit.WithActor(ctx, audit.System)
+			if groups, err = removeProxyMemberships(ctx, tx, u.ID); err != nil {
+				return err
+			}
+			if _, err := s.revokeLinkInvites(sys, tx, u.ID, "bootstrap recovery"); err != nil {
 				return err
 			}
 			if _, err := deleteUserSessions(ctx, tx, u.ID, ""); err != nil {
 				return err
 			}
 			// Whoever held the account before keeps no way in.
-			if _, err := s.revokeUserTokens(audit.WithActor(ctx, audit.System), tx, u, "", "bootstrap recovery"); err != nil {
+			if _, err := s.revokeUserTokens(sys, tx, u, "", "bootstrap recovery"); err != nil {
 				return err
 			}
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &audit.System, Action: "auth.bootstrap", Target: userTarget(u),
-			Before: before, After: userView(u), Details: map[string]any{"created": created, "generated_password": generated}})
+			Before: before, After: userView(u), Details: map[string]any{"created": created, "generated_password": generated, "groups_removed": groups}})
 	})
 	if err != nil {
 		return fmt.Errorf("auth: bootstrap admin: %w", err)
@@ -335,13 +355,20 @@ const (
 
 // resolveProxy signs a request in by the trusted proxy's user header. It
 // returns nil when the header is absent (or only blank), unconfigured,
-// or not from a trusted peer. It signs in only to accounts the proxy
-// created: a name that belongs to a built-in (password) account is
+// or not from a trusted peer. The name signs into the built-in account
+// linked to it (§7.26.2), or else the account the proxy created with
+// that username, which is created the first time the name appears. A
+// name that belongs to an unlinked built-in (password) account is
 // refused.
-func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
+//
+// When linking (the invite pages, static files and unmatched paths), a
+// name that would be created or refused is returned instead, without a
+// principal or an account, so an invite can link it or create the
+// account when it is accepted.
+func (s *Service) resolveProxy(r *http.Request, linking bool) (*Principal, pendingProxy, error) {
 	pc := s.cfg().Auth.Proxy
 	if pc.UserHeader == "" {
-		return nil, nil
+		return nil, pendingProxy{}, nil
 	}
 	vals := r.Header.Values(pc.UserHeader)
 	blank := true
@@ -351,7 +378,7 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 		}
 	}
 	if blank {
-		return nil, nil
+		return nil, pendingProxy{}, nil
 	}
 	now := s.clock.Now()
 	if !server.PeerTrusted(r, pc) {
@@ -359,13 +386,13 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 			s.logger.Warn("auth: ignoring the proxy user header from a peer that is not in auth.proxy.trusted_proxies",
 				slog.String("peer", r.RemoteAddr))
 		}
-		return nil, nil
+		return nil, pendingProxy{}, nil
 	}
-	refuse := func(reason, name, msg string) (*Principal, error) {
+	refuse := func(reason, name, msg string) (*Principal, pendingProxy, error) {
 		if s.warn.allow("proxy_"+reason, time.Minute, now) {
 			s.logger.Warn("auth: refused a proxy sign-in", slog.String("reason", reason))
 		}
-		return nil, &Denial{Status: http.StatusForbidden, Code: "forbidden", Message: msg, Action: "auth.proxy", Reason: reason, Target: name}
+		return nil, pendingProxy{}, &Denial{Status: http.StatusForbidden, Code: "forbidden", Message: msg, Action: "auth.proxy", Reason: reason, Target: name}
 	}
 	if len(vals) > 1 {
 		return refuse("duplicate_header", "", "The proxy user header arrived more than once.")
@@ -394,12 +421,18 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 	if !config.ValidUsername(name) {
 		return refuse("invalid_name", cutName(name), "The proxy user header is not a valid username.")
 	}
-	u, err := s.ensureProxyUser(r, name)
-	if err != nil {
-		return nil, err
+	u, err := proxyAccount(r.Context(), s.st.ReadDB(), name)
+	switch {
+	case linking && (errors.Is(err, ErrNotFound) || errors.Is(err, ErrProxyBuiltin)):
+		return nil, pendingProxy{name: name, builtin: errors.Is(err, ErrProxyBuiltin)}, nil
+	case errors.Is(err, ErrNotFound):
+		u, err = s.ensureProxyUser(r, name)
 	}
-	if u.Source != SourceProxy {
+	if errors.Is(err, ErrProxyBuiltin) {
 		return refuse("builtin_account", name, "This name belongs to an account that signs in with a password.")
+	}
+	if err != nil {
+		return nil, pendingProxy{}, err
 	}
 	if u.Disabled() {
 		return refuse("disabled", name, "The account is disabled.")
@@ -408,7 +441,7 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 		// Without the header the proxy names no groups, so the user
 		// leaves every group the proxy put them in.
 		if err := s.syncProxyGroups(r, u, groups); err != nil {
-			return nil, err
+			return nil, pendingProxy{}, err
 		}
 	}
 	p := &Principal{User: u, Role: u.Role, Method: MethodProxy}
@@ -425,34 +458,59 @@ func (s *Service) resolveProxy(r *http.Request) (*Principal, error) {
 		_, _ = s.st.DB().ExecContext(context.WithoutCancel(r.Context()),
 			`UPDATE users SET last_seen_at = ?, last_proxy_sign_in_at = ? WHERE id = ?`, now.UTC(), now.UTC(), u.ID)
 	}
-	return p, nil
+	return p, pendingProxy{}, nil
 }
 
-// ensureProxyUser returns the user called name (matched without regard
-// to case, as usernames are), creating a developer signed in by the proxy
-// the first time the name appears (Logpond §7.14). resolveProxy refuses
-// a built-in user it returns.
-func (s *Service) ensureProxyUser(r *http.Request, name string) (User, error) {
-	ctx := r.Context()
-	u, err := getUserByName(ctx, s.st.ReadDB(), name)
+// ErrProxyBuiltin means a proxy user name belongs to a built-in
+// (password) account that isn't linked to it: the proxy never signs into
+// one.
+var ErrProxyBuiltin = errors.New("auth: this name belongs to an account that signs in with a password")
+
+// proxyAccount returns the account the proxy user name signs into: the
+// built-in account linked to it, or else the proxy-created account of
+// that username (both matched without regard to case). It returns
+// ErrProxyBuiltin when the username is an unlinked built-in account's,
+// and ErrNotFound when no account has the name.
+func proxyAccount(ctx context.Context, q querier, name string) (User, error) {
+	u, err := getUserByProxyName(ctx, q, name)
 	if !errors.Is(err, ErrNotFound) {
 		return u, err
 	}
+	u, err = getUserByName(ctx, q, name)
+	if err == nil && u.Source != SourceProxy {
+		return User{}, ErrProxyBuiltin
+	}
+	return u, err
+}
+
+// ensureProxyUser returns the account the proxy user name signs into
+// (proxyAccount), creating a developer signed in by the proxy the first
+// time the name appears (Logpond §7.14).
+func (s *Service) ensureProxyUser(r *http.Request, name string) (User, error) {
 	// The entry is the account's own, not the request's.
-	ctx = detached(ctx)
-	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-		u, err = getUserByName(ctx, tx, name)
-		if !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		u = User{ID: newID(), Username: name, Role: RoleDeveloper, Source: SourceProxy, CreatedAt: s.clock.Now().UTC()}
-		if err := insertUser(ctx, tx, &u, s.cfg().Users.UIDBase); err != nil {
-			return err
-		}
-		actor := audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username}
-		s.logger.Info("auth: created a proxy user", slog.String("user", name))
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &actor, Action: "user.proxy_create", Target: userTarget(u),
-			After: userView(u), Details: map[string]any{"uid": u.UID}})
+	ctx := detached(r.Context())
+	var u User
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		u, err = s.proxyAccountTx(ctx, tx, name)
+		return err
 	})
 	return u, err
+}
+
+// proxyAccountTx is proxyAccount in a write transaction, creating the
+// proxy account, with its audit entry, when no account has the name.
+func (s *Service) proxyAccountTx(ctx context.Context, tx *sql.Tx, name string) (User, error) {
+	u, err := proxyAccount(ctx, tx, name)
+	if !errors.Is(err, ErrNotFound) {
+		return u, err
+	}
+	u = User{ID: newID(), Username: name, Role: RoleDeveloper, Source: SourceProxy, CreatedAt: s.clock.Now().UTC()}
+	if err := insertUser(ctx, tx, &u, s.cfg().Users.UIDBase); err != nil {
+		return User{}, err
+	}
+	actor := audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username}
+	s.logger.Info("auth: created a proxy user", slog.String("user", name))
+	return u, s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &actor, Action: "user.proxy_create", Target: userTarget(u),
+		After: userView(u), Details: map[string]any{"uid": u.UID}})
 }

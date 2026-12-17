@@ -40,6 +40,13 @@ type formData struct {
 	Forced bool
 	// Proxy is a user signed in through the auth proxy.
 	Proxy bool
+	// ProxyName is the trusted auth proxy's user name on the invite
+	// page when it signs into no account yet (auth.ProxyIdentity).
+	ProxyName string
+	// LinkUser is the account a link invite links, on the invite page.
+	LinkUser string
+	// Problem says up front why the visitor can't accept the invite.
+	Problem string
 }
 
 // pageData is what every page template gets.

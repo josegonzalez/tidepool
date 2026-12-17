@@ -796,6 +796,44 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/users/{id}/proxy-link:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    delete:
+      operationId: unlinkUserProxy
+      tags: [Users]
+      summary: Unlink a user from their proxy identity
+      description: |
+        Removes the link between a built-in account and its auth proxy
+        identity (PRD §7.26.2), so proxy sign-in with that name no longer
+        reaches the account. It also revokes the API tokens made through
+        the proxy since the link was made (the account's, and those it
+        made for others), removes the account from the groups the proxy
+        put it in, revokes its pending link invite, and ends its event
+        streams opened through the proxy. The account's password sessions
+        and other API tokens stay. An account that isn't linked answers
+        `409 not_linked`. Admins only, from a browser session.
+      responses:
+        "200":
+          description: The unlinked user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/invites:
     get:
       operationId: listInvites
@@ -803,10 +841,13 @@ paths:
       summary: List pending invites
       description: |
         The invites that haven't been used, revoked or expired, newest
-        first, at most 500, without their tokens. `usable` is false when
-        the inviter is disabled or, for an admin invite, no longer an
-        admin, so the link doesn't work. Used, revoked and expired invites
-        are in the audit log. Admins only.
+        first, at most 500, without their tokens. `usable` is false, with
+        `problem` saying why, when the link doesn't work: the inviter is
+        disabled or, for an admin or link invite, no longer an admin by
+        stored role; or a link invite's account is disabled, linked or has
+        a temporary password, or its proxy name signs into another
+        account. Used, revoked and expired invites are in the audit log.
+        Admins only.
       responses:
         "200":
           description: The pending invites.
@@ -828,12 +869,21 @@ paths:
       tags: [Users]
       summary: Invite a user by link
       description: |
-        Creates an invite for a role, valid for `expires_in_hours` (168, 7
-        days, by default; at most 720). The response holds the token and
-        the link once; only a hash is kept. Opening the link lets the
-        person choose a username and password, or, signed in through the
-        auth proxy, take the invite's role. Admins only, from a browser
-        session. The body is JSON.
+        Creates an invite, valid for `expires_in_hours` (168, 7 days, by
+        default; at most 720). The response holds the token and the link
+        once; only a hash is kept. A role invite (`role`) lets the person
+        choose a username and password, or, through the auth proxy, gives
+        their proxy account the role. A link invite (`user_id` and
+        `proxy_name`, not with `role`) links that built-in account to the
+        auth proxy identity `proxy_name`, accepted through the proxy as
+        that name with the account's password (PRD §7.26.2); it never
+        creates an account or changes a role. Only admins by stored role
+        can make a link invite (`403`). The account must be enabled and
+        built-in (`400`), not linked (`409 proxy_linked`) and without a
+        temporary password (`409 must_change_password`), and `proxy_name`
+        must sign into no other account (`409 proxy_name_taken`). An
+        account has at most one pending link invite: a new one revokes the
+        one before. Admins only, from a browser session. The body is JSON.
       requestBody:
         required: true
         content:
@@ -856,6 +906,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "415":
@@ -892,13 +944,24 @@ paths:
       tags: [Users]
       summary: Accept an invite
       description: |
-        Uses an invite token (PRD §7.26.2). Without a principal it creates
-        a built-in user with the username and password, the invite's role
-        and the next UID and GID, and signs them in. Signed in through the
-        auth proxy, the caller's account takes the invite's role instead,
-        and `username` and `password` are ignored. An unknown, used,
-        revoked or expired token answers `404`; a taken username `409`.
-        The body is JSON.
+        Uses an invite token (PRD §7.26.2). For a role invite without a
+        principal it creates a built-in user with the username and
+        password, the invite's role and the next UID and GID, and signs
+        them in. Through the auth proxy, the proxy account (created for a
+        new name) takes the invite's role instead, and `username` and
+        `password` are ignored; a name that belongs to a built-in account
+        answers `403`. A link invite links its built-in account to the
+        trusted proxy's user name, so proxy sign-in with that name signs
+        into the account: it must come through the proxy (`403
+        proxy_required`) as the name the invite was made for (`403
+        proxy_name_mismatch`), with the account's current `password`
+        (`400 wrong_password`, rate-limited like signing in to the
+        account). A name that already signs into an account (linked, a
+        proxy account's, or another account's username) answers `409
+        proxy_name_taken`, an account linked since `409 proxy_linked`, one
+        given a temporary password since `409 must_change_password`. An
+        unknown, used, revoked or expired token answers `404`; a taken
+        username `409`. The body is JSON.
       security: []
       requestBody:
         required: true
@@ -908,7 +971,7 @@ paths:
               $ref: "#/components/schemas/InviteAccept"
       responses:
         "201":
-          description: The account; a new user's response sets the session cookie.
+          description: The account; a new user's response sets the session cookie. For a link invite, the linked account.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
@@ -1079,6 +1142,33 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/users/{id}/keys/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/KeyIDPath"
+    delete:
+      operationId: deleteUserKey
+      tags: [Users]
+      summary: Remove a user's SSH key
+      description: |
+        Removes one of the user's SSH keys, as after unlinking an account
+        from its proxy identity when whoever held that identity may have
+        added keys. Admins only, from a browser session.
+      responses:
+        "204":
+          description: The key was removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/users/{id}/keys:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -1086,7 +1176,7 @@ paths:
       operationId: listUserKeys
       tags: [Users]
       summary: List a user's SSH keys
-      description: The user's SSH public keys, oldest first. Only the user can add or delete them. Admins only.
+      description: The user's SSH public keys, oldest first. Only the user can add them; the user or an admin can delete them. Admins only.
       responses:
         "200":
           description: The keys.
@@ -2019,6 +2109,13 @@ components:
       description: The object's id.
       schema:
         type: string
+    KeyIDPath:
+      name: key_id
+      in: path
+      required: true
+      description: The SSH key's id.
+      schema:
+        type: string
     TokenIDPath:
       name: token_id
       in: path
@@ -2540,7 +2637,24 @@ components:
           description: When a disabled user's volumes are deleted.
         must_change_password:
           type: boolean
-          description: The password is temporary and must be changed before anything else.
+          description: |
+            The password is temporary and must be changed before anything
+            else in a password session. Signing in through the auth proxy
+            to a linked account doesn't use it, so isn't held back by it.
+        proxy_name:
+          type: string
+          description: |
+            The auth proxy user name a built-in account is linked to
+            (PRD §7.26.2): proxy sign-in with it signs into this account.
+            Absent when not linked, and for proxy-created accounts, whose
+            username is their proxy name.
+        proxy_linked_at:
+          type: string
+          format: date-time
+          description: When the account was linked to `proxy_name`.
+        proxy_linked_by:
+          type: string
+          description: The id of the admin whose link invite linked the account.
         last_seen_at:
           type: string
           format: date-time
@@ -2675,13 +2789,35 @@ components:
           type: string
           maxLength: 254
           description: An empty string clears it.
+    InviteKind:
+      type: string
+      description: |
+        `role` invites someone to an account with a role; `link` links an
+        existing built-in account to the auth proxy identity that accepts
+        it (PRD §7.26.2).
+      enum: [role, link]
+      x-enum-varnames: [InviteKindRole, InviteKindLink]
     InviteCreate:
       type: object
-      required: [role]
+      description: Either `role`, for a role invite, or `user_id` and `proxy_name`, for a link invite.
       additionalProperties: false
       properties:
         role:
           $ref: "#/components/schemas/Role"
+        user_id:
+          type: string
+          maxLength: 64
+          description: |
+            Makes a link invite for this enabled, built-in, unlinked
+            account without a temporary password. Only admins by stored
+            role can make one.
+        proxy_name:
+          type: string
+          maxLength: 128
+          description: |
+            The auth proxy user name a link invite links the account to:
+            only a request through the proxy as this name (without regard
+            to case) can accept it. Required with `user_id`.
         expires_in_hours:
           type: integer
           minimum: 1
@@ -2690,13 +2826,24 @@ components:
           description: How long the invite lasts.
     InviteCreated:
       type: object
-      required: [id, role, token, url, expires_at, created_at]
+      required: [id, kind, token, url, expires_at, created_at]
       additionalProperties: false
       properties:
         id:
           type: string
+        kind:
+          $ref: "#/components/schemas/InviteKind"
         role:
           $ref: "#/components/schemas/Role"
+        user_id:
+          type: string
+          description: The account a link invite links.
+        username:
+          type: string
+          description: The username of the account a link invite links.
+        proxy_name:
+          type: string
+          description: The proxy user name that may accept a link invite.
         token:
           type: string
           description: The invite token, shown only in this response.
@@ -2711,13 +2858,24 @@ components:
           format: date-time
     Invite:
       type: object
-      required: [id, role, created_by, created_by_name, created_at, expires_at, usable]
+      required: [id, kind, created_by, created_by_name, created_at, expires_at, usable]
       additionalProperties: false
       properties:
         id:
           type: string
+        kind:
+          $ref: "#/components/schemas/InviteKind"
         role:
           $ref: "#/components/schemas/Role"
+        user_id:
+          type: string
+          description: The account a link invite links; absent for a role invite.
+        username:
+          type: string
+          description: The username of the account a link invite links.
+        proxy_name:
+          type: string
+          description: The proxy user name that may accept a link invite.
         created_by:
           type: string
           description: The inviting admin's user id.
@@ -2732,7 +2890,20 @@ components:
           format: date-time
         usable:
           type: boolean
-          description: False when the inviter is disabled or, for an admin invite, no longer an admin.
+          description: False when the invite doesn't work now, as `problem` says.
+        problem:
+          $ref: "#/components/schemas/InviteProblem"
+    InviteProblem:
+      type: string
+      description: |
+        Why an invite doesn't work: the inviter is disabled
+        (`inviter_disabled`) or no longer an admin (`inviter_not_admin`);
+        or a link invite's account is disabled (`account_disabled`),
+        already linked (`account_linked`) or has a temporary password
+        (`account_must_change_password`), or its proxy name signs into
+        another account (`proxy_name_taken`).
+      enum: [inviter_disabled, inviter_not_admin, account_disabled, account_linked, account_must_change_password, proxy_name_taken]
+      x-enum-varnames: [InviteProblemInviterDisabled, InviteProblemInviterNotAdmin, InviteProblemAccountDisabled, InviteProblemAccountLinked, InviteProblemAccountMustChangePassword, InviteProblemProxyNameTaken]
     InviteList:
       type: object
       required: [items]
@@ -2757,7 +2928,10 @@ components:
         password:
           type: string
           format: password
-          description: Required unless signed in through the auth proxy; at least 12 characters.
+          description: |
+            For a role invite, the new account's password, at least 12
+            characters, unless signed in through the auth proxy. For a link
+            invite, the linked account's current password.
     TokenScope:
       type: string
       description: |
@@ -2768,7 +2942,7 @@ components:
       x-enum-varnames: [TokenScopeRead, TokenScopeVmControl, TokenScopeAdmin]
     Token:
       type: object
-      required: [id, user_id, name, prefix, scope, servers, created_by, created_at, expires_at]
+      required: [id, user_id, name, prefix, scope, servers, created_by, created_via, created_at, expires_at]
       additionalProperties: false
       properties:
         id:
@@ -2792,6 +2966,17 @@ components:
         created_by:
           type: string
           description: The user who made the token, the owner or an admin.
+        created_via:
+          type: string
+          description: |
+            How the token was made: from a password `session`, or signed in
+            through the auth `proxy`. A token a user made for themselves
+            through the proxy stops working when they go
+            `auth.proxy.token_sign_in_window` without signing in through
+            the proxy, and is revoked when the account is unlinked from its
+            proxy identity (PRD §7.26.3).
+          enum: [session, proxy]
+          x-enum-varnames: [TokenViaSession, TokenViaProxy]
         created_at:
           type: string
           format: date-time

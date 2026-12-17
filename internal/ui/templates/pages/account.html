@@ -36,6 +36,17 @@
       <div class="form-actions"><button class="btn btn-primary" type="submit">Save profile</button></div>
     </form>
   </section>
+  {{- if .LinkedProxyName}}
+  <section class="card" aria-labelledby="proxy-link-heading">
+    <div class="card-head"><h2 id="proxy-link-heading">Proxy sign-in</h2></div>
+    <dl class="facts">
+      <div><dt>Proxy name</dt><dd class="mono" data-linked-proxy-name>{{.LinkedProxyName}}</dd></div>
+      <div><dt>Linked</dt><dd><time datetime="{{.LinkedAt.ISO}}">{{.LinkedAt.Text}}</time></dd></div>
+      {{- if .LinkedBy}}<div><dt>Invited by</dt><dd>{{.LinkedBy}}</dd></div>{{end}}
+    </dl>
+    <div class="card-body"><p class="muted small">Signing in through your organization's auth proxy as {{.LinkedProxyName}} signs into this account. If that isn't you, ask an admin to unlink it.</p></div>
+  </section>
+  {{- end}}
 </div>
 {{- end}}
 {{- end}}

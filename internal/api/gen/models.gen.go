@@ -124,6 +124,54 @@ func (e CheckStatus) Valid() bool {
 	}
 }
 
+// Defines values for InviteKind.
+const (
+	InviteKindLink InviteKind = "link"
+	InviteKindRole InviteKind = "role"
+)
+
+// Valid indicates whether the value is a known member of the InviteKind enum.
+func (e InviteKind) Valid() bool {
+	switch e {
+	case InviteKindLink:
+		return true
+	case InviteKindRole:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InviteProblem.
+const (
+	InviteProblemAccountDisabled           InviteProblem = "account_disabled"
+	InviteProblemAccountLinked             InviteProblem = "account_linked"
+	InviteProblemAccountMustChangePassword InviteProblem = "account_must_change_password"
+	InviteProblemInviterDisabled           InviteProblem = "inviter_disabled"
+	InviteProblemInviterNotAdmin           InviteProblem = "inviter_not_admin"
+	InviteProblemProxyNameTaken            InviteProblem = "proxy_name_taken"
+)
+
+// Valid indicates whether the value is a known member of the InviteProblem enum.
+func (e InviteProblem) Valid() bool {
+	switch e {
+	case InviteProblemAccountDisabled:
+		return true
+	case InviteProblemAccountLinked:
+		return true
+	case InviteProblemAccountMustChangePassword:
+		return true
+	case InviteProblemInviterDisabled:
+		return true
+	case InviteProblemInviterNotAdmin:
+		return true
+	case InviteProblemProxyNameTaken:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemberSource.
 const (
 	MemberSourceLocal MemberSource = "local"
@@ -925,6 +973,24 @@ func (e TemplateSummaryLifetimeAction) Valid() bool {
 	}
 }
 
+// Defines values for TokenCreatedVia.
+const (
+	TokenViaProxy   TokenCreatedVia = "proxy"
+	TokenViaSession TokenCreatedVia = "session"
+)
+
+// Valid indicates whether the value is a known member of the TokenCreatedVia enum.
+func (e TokenCreatedVia) Valid() bool {
+	switch e {
+	case TokenViaProxy:
+		return true
+	case TokenViaSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TokenScope.
 const (
 	TokenScopeAdmin     TokenScope = "admin"
@@ -1299,16 +1365,40 @@ type Invite struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 	Id            string    `json:"id"`
 
-	// Role `developer` or `admin` (PRD §7.26.4).
-	Role Role `json:"role"`
+	// Kind `role` invites someone to an account with a role; `link` links an
+	// existing built-in account to the auth proxy identity that accepts
+	// it (PRD §7.26.2).
+	Kind InviteKind `json:"kind"`
 
-	// Usable False when the inviter is disabled or, for an admin invite, no longer an admin.
+	// Problem Why an invite doesn't work: the inviter is disabled
+	// (`inviter_disabled`) or no longer an admin (`inviter_not_admin`);
+	// or a link invite's account is disabled (`account_disabled`),
+	// already linked (`account_linked`) or has a temporary password
+	// (`account_must_change_password`), or its proxy name signs into
+	// another account (`proxy_name_taken`).
+	Problem *InviteProblem `json:"problem,omitempty"`
+
+	// ProxyName The proxy user name that may accept a link invite.
+	ProxyName *string `json:"proxy_name,omitempty"`
+
+	// Role `developer` or `admin` (PRD §7.26.4).
+	Role *Role `json:"role,omitempty"`
+
+	// Usable False when the invite doesn't work now, as `problem` says.
 	Usable bool `json:"usable"`
+
+	// UserId The account a link invite links; absent for a role invite.
+	UserId *string `json:"user_id,omitempty"`
+
+	// Username The username of the account a link invite links.
+	Username *string `json:"username,omitempty"`
 }
 
 // InviteAccept defines model for InviteAccept.
 type InviteAccept struct {
-	// Password Required unless signed in through the auth proxy; at least 12 characters.
+	// Password For a role invite, the new account's password, at least 12
+	// characters, unless signed in through the auth proxy. For a link
+	// invite, the linked account's current password.
 	Password *string `json:"password,omitempty"`
 	Token    string  `json:"token"`
 
@@ -1316,13 +1406,23 @@ type InviteAccept struct {
 	Username *string `json:"username,omitempty"`
 }
 
-// InviteCreate defines model for InviteCreate.
+// InviteCreate Either `role`, for a role invite, or `user_id` and `proxy_name`, for a link invite.
 type InviteCreate struct {
 	// ExpiresInHours How long the invite lasts.
 	ExpiresInHours *int `json:"expires_in_hours,omitempty"`
 
+	// ProxyName The auth proxy user name a link invite links the account to:
+	// only a request through the proxy as this name (without regard
+	// to case) can accept it. Required with `user_id`.
+	ProxyName *string `json:"proxy_name,omitempty"`
+
 	// Role `developer` or `admin` (PRD §7.26.4).
-	Role Role `json:"role"`
+	Role *Role `json:"role,omitempty"`
+
+	// UserId Makes a link invite for this enabled, built-in, unlinked
+	// account without a temporary password. Only admins by stored
+	// role can make one.
+	UserId *string `json:"user_id,omitempty"`
 }
 
 // InviteCreated defines model for InviteCreated.
@@ -1331,20 +1431,47 @@ type InviteCreated struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Id        string    `json:"id"`
 
+	// Kind `role` invites someone to an account with a role; `link` links an
+	// existing built-in account to the auth proxy identity that accepts
+	// it (PRD §7.26.2).
+	Kind InviteKind `json:"kind"`
+
+	// ProxyName The proxy user name that may accept a link invite.
+	ProxyName *string `json:"proxy_name,omitempty"`
+
 	// Role `developer` or `admin` (PRD §7.26.4).
-	Role Role `json:"role"`
+	Role *Role `json:"role,omitempty"`
 
 	// Token The invite token, shown only in this response.
 	Token string `json:"token"`
 
 	// Url The link to send, on `server.public_url` (or the request's host when that is unset).
 	Url string `json:"url"`
+
+	// UserId The account a link invite links.
+	UserId *string `json:"user_id,omitempty"`
+
+	// Username The username of the account a link invite links.
+	Username *string `json:"username,omitempty"`
 }
+
+// InviteKind `role` invites someone to an account with a role; `link` links an
+// existing built-in account to the auth proxy identity that accepts
+// it (PRD §7.26.2).
+type InviteKind string
 
 // InviteList defines model for InviteList.
 type InviteList struct {
 	Items []Invite `json:"items"`
 }
+
+// InviteProblem Why an invite doesn't work: the inviter is disabled
+// (`inviter_disabled`) or no longer an admin (`inviter_not_admin`);
+// or a link invite's account is disabled (`account_disabled`),
+// already linked (`account_linked`) or has a temporary password
+// (`account_must_change_password`), or its proxy name signs into
+// another account (`proxy_name_taken`).
+type InviteProblem string
 
 // JobAccepted defines model for JobAccepted.
 type JobAccepted struct {
@@ -2100,9 +2227,17 @@ type Token struct {
 	CreatedAt time.Time `json:"created_at"`
 
 	// CreatedBy The user who made the token, the owner or an admin.
-	CreatedBy string    `json:"created_by"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Id        string    `json:"id"`
+	CreatedBy string `json:"created_by"`
+
+	// CreatedVia How the token was made: from a password `session`, or signed in
+	// through the auth `proxy`. A token a user made for themselves
+	// through the proxy stops working when they go
+	// `auth.proxy.token_sign_in_window` without signing in through
+	// the proxy, and is revoked when the account is unlinked from its
+	// proxy identity (PRD §7.26.3).
+	CreatedVia TokenCreatedVia `json:"created_via"`
+	ExpiresAt  time.Time       `json:"expires_at"`
+	Id         string          `json:"id"`
 
 	// LastUsedAt When the token was last used, to the minute; absent when never.
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
@@ -2124,6 +2259,14 @@ type Token struct {
 	// UserId The user the token acts as.
 	UserId string `json:"user_id"`
 }
+
+// TokenCreatedVia How the token was made: from a password `session`, or signed in
+// through the auth `proxy`. A token a user made for themselves
+// through the proxy stops working when they go
+// `auth.proxy.token_sign_in_window` without signing in through
+// the proxy, and is revoked when the account is unlinked from its
+// proxy identity (PRD §7.26.3).
+type TokenCreatedVia string
 
 // TokenCreate defines model for TokenCreate.
 type TokenCreate struct {
@@ -2184,8 +2327,22 @@ type User struct {
 	Id         string     `json:"id"`
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 
-	// MustChangePassword The password is temporary and must be changed before anything else.
+	// MustChangePassword The password is temporary and must be changed before anything
+	// else in a password session. Signing in through the auth proxy
+	// to a linked account doesn't use it, so isn't held back by it.
 	MustChangePassword bool `json:"must_change_password"`
+
+	// ProxyLinkedAt When the account was linked to `proxy_name`.
+	ProxyLinkedAt *time.Time `json:"proxy_linked_at,omitempty"`
+
+	// ProxyLinkedBy The id of the admin whose link invite linked the account.
+	ProxyLinkedBy *string `json:"proxy_linked_by,omitempty"`
+
+	// ProxyName The auth proxy user name a built-in account is linked to
+	// (PRD §7.26.2): proxy sign-in with it signs into this account.
+	// Absent when not linked, and for proxy-created accounts, whose
+	// username is their proxy name.
+	ProxyName *string `json:"proxy_name,omitempty"`
 
 	// Role `developer` or `admin` (PRD §7.26.4).
 	Role Role `json:"role"`
@@ -2261,6 +2418,9 @@ type Cursor = string
 
 // IDPath defines model for IDPath.
 type IDPath = string
+
+// KeyIDPath defines model for KeyIDPath.
+type KeyIDPath = string
 
 // Limit defines model for Limit.
 type Limit = int

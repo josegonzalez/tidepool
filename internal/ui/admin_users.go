@@ -30,10 +30,12 @@ type usersView struct {
 // userRow is a user in the list.
 type userRow struct {
 	ID, Username, DisplayName, Role string
-	Proxy                           bool
-	Disabled, MustChange            bool
-	LastSeen                        string
-	Created                         dateText
+	// Proxy is a proxy-created account, Linked a built-in one linked to
+	// a proxy identity.
+	Proxy, Linked        bool
+	Disabled, MustChange bool
+	LastSeen             string
+	Created              dateText
 }
 
 // userView is a user's page.
@@ -49,6 +51,28 @@ type userView struct {
 	// Self is the admin's own account, whose role and state they can't
 	// change.
 	Self bool
+
+	// ProxyName is the proxy identity a built-in account is linked to,
+	// since ProxyLinked.
+	ProxyName   string
+	ProxyLinked dateText
+	// ProxyLinkedBy is the username of the admin whose invite made the
+	// link.
+	ProxyLinkedBy string
+	// The last link removed: its proxy name, when it was made and when
+	// it was removed, and how many SSH keys were added since it was
+	// made.
+	UnlinkedProxyName string
+	UnlinkedLinked    dateText
+	ProxyUnlinked     dateText
+	KeysSinceLink     int
+	// LinkBlock says why no link invite can be made for the account
+	// here, or is empty when one can; NewLink is the link of one just
+	// made, shown once.
+	LinkBlock     string
+	NewLink       string
+	LinkDays      string
+	LinkProxyName string
 
 	Groups []auth.Membership
 	// Direct are the sets assigned to the user, Inherited those that
@@ -161,7 +185,7 @@ func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		v.Users = append(v.Users, userRow{ID: us.ID, Username: us.Username, DisplayName: us.DisplayName, Role: us.Role,
-			Proxy: us.Source == auth.SourceProxy, Disabled: us.Disabled(), MustChange: us.MustChangePassword,
+			Proxy: us.Source == auth.SourceProxy, Linked: us.Linked(), Disabled: us.Disabled(), MustChange: us.MustChangePassword,
 			LastSeen: ago(us.LastSeenAt, now), Created: dateOf(us.CreatedAt)})
 	}
 	u.renderAdmin(w, r, http.StatusOK, "admin-users", "Users", v, nil)
@@ -176,6 +200,9 @@ var userNotices = map[string]string{
 	"assigned":   "The permission set is assigned.",
 	"unassigned": "The permission set is no longer assigned.",
 	"revoked":    "The token is revoked. Anything using it is refused from now on.",
+	"unlinked": "The account is unlinked: its proxy identity no longer signs into it. The API tokens made through the proxy " +
+		"are revoked, it left the groups the proxy put it in, and its proxy event streams ended. Review the SSH keys added while it was linked.",
+	"key_removed": "The SSH key is removed.",
 }
 
 // loadUser reads a user's page, or returns an error.
@@ -195,6 +222,24 @@ func (u *UI) loadUser(r *http.Request, id string) (*userView, error) {
 		Scope: auth.ScopeRead, FormID: rand.Text(),
 	}
 	v.Back = &link{Label: "Users", Href: adminUsersPage}
+	v.ProxyName, v.LinkDays = us.ProxyName, strconv.Itoa(int(auth.DefaultInviteTTL/(24*time.Hour)))
+	if us.Linked() {
+		v.ProxyLinked = dateOf(us.ProxyLinkedAt)
+		if by, err := u.auth.GetUser(ctx, us.ProxyLinkedBy); err == nil {
+			v.ProxyLinkedBy = by.Username
+		}
+	}
+	if !us.ProxyUnlinkedAt.IsZero() {
+		v.UnlinkedProxyName, v.UnlinkedLinked, v.ProxyUnlinked = us.UnlinkedProxyName, dateOf(us.UnlinkedProxyLinkedAt), dateOf(us.ProxyUnlinkedAt)
+	}
+	switch {
+	case p.User.Role != auth.RoleAdmin:
+		v.LinkBlock = "Only an admin by stored role can make link invites, not one through the proxy's admin group."
+	case us.Disabled():
+		v.LinkBlock = "A disabled account can't be linked."
+	case us.MustChangePassword:
+		v.LinkBlock = "This account has a temporary password. Its owner must change it before it can be linked."
+	}
 	if us.Disabled() {
 		v.VolumesDelete = dateOf(us.VolumesDeleteAfter)
 	}
@@ -228,8 +273,18 @@ func (u *UI) loadUser(r *http.Request, id string) (*userView, error) {
 	if err != nil {
 		return nil, err
 	}
+	since, err := u.auth.KeysAddedWhileLinked(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	flagged := map[string]bool{}
+	for _, k := range since {
+		flagged[k.ID] = true
+	}
+	v.KeysSinceLink = len(since)
 	for _, k := range keys {
-		v.Keys = append(v.Keys, keyRow{ID: k.ID, Name: k.Name, Type: keyTypeName(k.Type), Fingerprint: k.Fingerprint, Added: dateOf(k.CreatedAt)})
+		v.Keys = append(v.Keys, keyRow{ID: k.ID, Name: k.Name, Type: keyTypeName(k.Type), Fingerprint: k.Fingerprint,
+			Added: dateOf(k.CreatedAt), SinceLink: flagged[k.ID]})
 	}
 	tokens, err := u.auth.ListTokens(ctx, id)
 	if err != nil {
