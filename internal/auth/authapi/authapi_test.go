@@ -330,4 +330,12 @@ func TestWriteErrFallback(t *testing.T) {
 			t.Errorf("writeErr(%v) = %d, want %d", tt.err, w.Code, tt.status)
 		}
 	}
+	// A busy hashing slot keeps the rate_limited code but says the server
+	// is busy.
+	w := httptest.NewRecorder()
+	writeErr(w, &auth.RateLimitedError{Wait: auth.BusyWait, Busy: true})
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "5" ||
+		!strings.Contains(w.Body.String(), `"code":"rate_limited","message":"The server is busy; try again in a moment."`) {
+		t.Errorf("busy = %d %s", w.Code, w.Body)
+	}
 }

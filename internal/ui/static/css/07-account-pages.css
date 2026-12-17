@@ -1,0 +1,114 @@
+/* The account pages (ui-layout.md): the Account heading with its tabs,
+ * then cards with a header row, label-and-field form rows and tables,
+ * as in the Access screen. On phones the tabs scroll sideways, form rows
+ * stack and each table row becomes a card of its own. */
+.account-head { display: flex; flex-direction: column; gap: var(--space-3); }
+.tabs {
+  display: flex;
+  gap: var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs a {
+  padding: 10px 2px;
+  margin-bottom: -1px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+.tabs a:hover { color: var(--text-body); text-decoration: none; }
+.tabs a.active { color: var(--text-body); font-weight: 600; border-bottom-color: var(--accent); }
+
+.account-panel { display: flex; flex-direction: column; gap: var(--space-5); }
+.account-panel > p { margin: 0; }
+.notice {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-ok);
+  border-radius: var(--radius-control);
+  color: var(--text-ok);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.account-panel > .form-error { overflow-wrap: anywhere; }
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.card-body { padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.card-body p { margin: 0; }
+
+.form-row {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.form-row > .caption { padding-top: var(--space-2); }
+.field { display: flex; flex-direction: column; gap: var(--space-1); max-width: 560px; }
+.field > .mono, .field > span:first-child:not(.muted) { padding-top: 7px; }
+.field textarea { min-height: 72px; padding: var(--space-2); resize: vertical; word-break: break-all; }
+.inline-field { display: inline-flex; align-items: center; gap: var(--space-2); }
+.inline-field input { width: 6em; }
+.choices { gap: var(--space-2); }
+.choices .choice:first-child { padding-top: 7px; }
+.choice { display: flex; align-items: baseline; gap: var(--space-2); cursor: pointer; }
+.form-actions { display: flex; justify-content: flex-end; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+
+.token-reveal { border-color: var(--status-ok); }
+.reveal-value { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.reveal-value code {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-panel);
+  border-radius: var(--radius-control);
+  word-break: break-all;
+  user-select: all;
+}
+
+.rows-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.rows-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.rows-table td { padding: 10px var(--space-3); border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+.rows-table tbody tr:last-child td { border-bottom: 0; }
+.rows-table tbody tr:hover { background: var(--bg-row-hover); }
+.rows-table .wrap { word-break: break-all; }
+.row-actions { text-align: right; width: 1%; }
+.card > .empty-state { padding: var(--space-5) var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
+
+@media (max-width: 640px) {
+  .account-panel { gap: var(--space-3); }
+  .form-row { grid-template-columns: 1fr; gap: var(--space-1); }
+  .form-row > .caption { padding-top: 0; }
+  .field > .mono, .field > span:first-child:not(.muted), .choices .choice:first-child { padding-top: 0; }
+  .field input, .field textarea { min-height: var(--touch-target); font-size: var(--text-md); }
+  .choice { min-height: var(--touch-target); align-items: center; }
+  .form-actions .btn { flex: 1; }
+
+  .rows-table thead { display: none; }
+  .rows-table, .rows-table tbody, .rows-table tr, .rows-table td { display: block; }
+  .rows-table tr { padding: var(--space-2) 0; border-bottom: 1px solid var(--border-subtle); }
+  .rows-table tbody tr:last-child { border-bottom: 0; }
+  .rows-table td { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-1) var(--space-4); border: 0; }
+  .rows-table td::before { content: attr(data-label); flex: none; width: 96px; color: var(--text-muted); font-size: var(--text-xs); }
+  .rows-table td.row-actions { display: block; width: auto; text-align: left; padding-top: var(--space-2); }
+  .rows-table td.row-actions .btn { width: 100%; }
+}

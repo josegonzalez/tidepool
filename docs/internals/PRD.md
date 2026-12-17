@@ -689,7 +689,7 @@ The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale 
 - **Server detail.** State, timers, pause, progress log, sessions, previews, sharing and the Connect menu (§14.3).
 - **Terminal.** The web terminal (§7.14).
 - **Sessions.** Search and the session player, including live view (§14.4).
-- **Account.** Display name and email, SSH keys, API tokens, dotfiles and install command, home files and uploaded archives (§7.9.2.1), saved home snapshots, default template and region, presets, notification channels, password.
+- **Account.** Display name and email, SSH keys, API tokens, dotfiles and install command, home files and uploaded archives (§7.9.2.1), saved home snapshots, default template and region, presets, notification channels, password. The account pages are tabs, one page each (§14.10).
 - **Hosts.** Registered hosts with labels, profile, mode and health, connect buttons for hosts the user has grants on, and access requests and approvals (§14.7, §14.8).
 - **Admin.** Templates and the template editor (§14.5), host profiles (§14.9), host join tokens, providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log.
 
@@ -834,7 +834,7 @@ Everything except the listen addresses (`server.http_listen`, `server.metrics_li
 
 #### 7.26.1 Web sign-in
 
-Built-in users with argon2id passwords, server-side sessions, login rate limiting and proxy-header sign-in all follow Logpond §7.14, with its values: a 7-day sliding idle timeout and a 30-day absolute lifetime for sessions, the same password length rules (12 characters at least, 1024 bytes at most), and the same rate limits. A user has at most 50 sessions; signing in again first drops the user's expired sessions, then ends the oldest. Changing a password ends the user's other sessions. Open event streams end with the session that opened them: signing out, changing the password, being disabled, a role change, the session being ended for the cap, and the session's absolute expiry each close them (a check every 5 minutes also catches a session that idled out).
+Built-in users with argon2id passwords, server-side sessions, login rate limiting and proxy-header sign-in all follow Logpond §7.14, with its values: a 7-day sliding idle timeout and a 30-day absolute lifetime for sessions, the same password length rules (12 characters at least, 1024 bytes at most), and the same rate limits. Passwords are hashed one at a time; when the hashing slot is busy, sign-in, accepting an invite and changing a password answer `429 rate_limited` with `Retry-After: 5` and a message that the server is busy. A user has at most 50 sessions; signing in again first drops the user's expired sessions, then ends the oldest. Changing a password ends the user's other sessions. Open event streams end with the session that opened them: signing out, changing the password, being disabled, a role change, the session being ended for the cap, and the session's absolute expiry each close them (a check every 5 minutes also catches a session that idled out).
 
 - **Bootstrap admin.** When there is no enabled admin, `auth.bootstrap_admin` creates one at startup, or makes an existing user of that name an enabled admin again, ending its sessions and revoking its API tokens. A bare name gets a random temporary password, written once to the server log at startup (`auth: bootstrap admin ready with a temporary password`, field `temporary_password`); a `name:password` value uses that password. Either way the password must be changed at first sign-in, and until it is, the session can only read `/api/me` and change the password. With an enabled admin present, the setting is ignored and a line in the log says so.
 - **Proxy-header sign-in** is used only when `auth.proxy.trusted_proxies` is set explicitly. A name the proxy sends for the first time gets a developer account straight away, with its UID and GID (§7.9.2); membership of `auth.proxy.admin_group` makes the user an admin for that request. Proxy users have no Tidepool password and sign out at the proxy. The proxy signs in only to accounts it created: a name that belongs to a built-in (password) account, matched without regard to case as usernames are, is refused with `403 forbidden`, so a proxy can never sign in as the bootstrap admin or any other password user. A blank user header counts as absent. Behind a reverse proxy without `auth.proxy.trusted_proxies`, every client shares the proxy's address and so one sign-in rate limit; the server logs a warning, at most once an hour, when a request comes with `X-Forwarded-For` while `trusted_proxies` is unset.
@@ -1691,6 +1691,27 @@ Users with the break-glass permission on a profile that allows it see a "Break g
 │ Fields marked ↺ inherit from host defaults.                              │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
+
+### 14.10 Account (`GET /account`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Account                                                                  │
+│ Profile   SSH keys   API tokens   Password                               │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Create a token                                                           │
+│ Name        [laptop CLI                ]                                 │
+│ Scope       (•) read  ( ) vm_control  ( ) admin                          │
+│ Expires in  [30] days (1 to 365)                                         │
+│ Servers     [brave-otter calm-heron    ] (optional)       [Create token] │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Your tokens                                                     2 of 100 │
+│ deploy  tp_7ad0b388…  vm_control  brave-otter  Dec 22  never    [Revoke] │
+│ laptop  tp_229e704d…  read        all          Jan 16  5m ago   [Revoke] │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+Each tab is its own page: Profile (`/account`: display name, email, and the username and role), SSH keys (`/account/keys`: add a key, list keys with their type, SHA256 fingerprint and date, delete), API tokens (`/account/tokens`) and Password (`/account/password`, not shown to proxy users). A new token's value is shown once, above the form, with a Copy button, and is taken off the page as the page is left. The admin scope is offered only to a user whose stored role is admin, and the servers field is off while it is picked. Expiry is a number of days with no default. The other account settings of §7.24 (dotfiles, home files, snapshots, default template and region, presets and notification channels) get their own tabs with their features. A form's notice or error shows above the cards and keeps what was typed, and a form post without a session goes to the sign-in page and back. On phones the tabs scroll sideways, form rows stack and each table row becomes a card of its own.
 
 ## 15. Deployment
 

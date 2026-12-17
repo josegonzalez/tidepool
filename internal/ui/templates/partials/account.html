@@ -1,0 +1,18 @@
+{{/* The account pages' shared parts (ui-layout.md): the Account heading
+     with a tab per page, and the notice or error a form leaves. Each
+     page's cards sit in #account-panel, which htmx swaps after a form. */}}
+{{define "account-head" -}}
+<div class="account-head">
+  <h1>Account</h1>
+  <nav class="tabs" aria-label="Account">
+    {{- range .Tabs}}
+    <a href="{{.Href}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>
+    {{- end}}
+  </nav>
+</div>
+{{- end}}
+
+{{define "account-messages" -}}
+{{with .Notice}}<p class="notice" role="status" tabindex="-1">{{.}}</p>{{end}}
+{{- with .Error}}<p class="form-error" role="alert" tabindex="-1">{{.}}</p>{{end}}
+{{- end}}

@@ -121,6 +121,17 @@ var DefaultRules = map[string]Rule{
 	"GET /api/admin/audit":                                   ruleAdmin,
 	"GET /api/admin/audit/export":                            ruleAdmin,
 	"POST /api/admin/audit/purge":                            ruleAdmin,
+
+	// The account pages (#27): reading them is like reading the API's,
+	// and changing anything takes a browser session, as the API does.
+	"GET /account":                     ruleRead,
+	"POST /account":                    ruleBrowser,
+	"GET /account/keys":                ruleRead,
+	"POST /account/keys":               ruleBrowser,
+	"POST /account/keys/{id}/delete":   ruleBrowser,
+	"GET /account/tokens":              ruleRead,
+	"POST /account/tokens":             ruleBrowser,
+	"POST /account/tokens/{id}/revoke": ruleBrowser,
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

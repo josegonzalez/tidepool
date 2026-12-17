@@ -1,7 +1,8 @@
 // Screenshots of the home page in both themes at desktop and phone sizes,
-// of the slide-in menu and of the sign-in page, written to test-results/screenshots/ for
-// reviewing a change (CI keeps them when a run fails).
-import { test } from "../fixtures.mjs";
+// of the slide-in menu, the account pages and the sign-in page, written to
+// test-results/screenshots/ for reviewing a change (CI keeps them when a
+// run fails).
+import { test } from "../join.mjs";
 
 const sizes = {
   desktop: { width: 1280, height: 900 },
@@ -41,6 +42,32 @@ for (const theme of ["light", "dark"]) {
         });
         await page.screenshot({ path: `test-results/screenshots/menu-${theme}-${size}.png` });
       }
+    });
+  }
+}
+
+// The account pages: profile, keys and password as the admin, whose
+// profile and keys other specs leave alone, and tokens as a new member
+// with one token, just made, so the page is the same on every run.
+for (const theme of ["light", "dark"]) {
+  for (const [size, viewport] of Object.entries(sizes)) {
+    test(`screenshot: account, ${theme}, ${size}`, async ({ page, context, baseURL, join }) => {
+      await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
+      await page.setViewportSize(viewport);
+      for (const [name, path] of [["profile", "/account"], ["keys", "/account/keys"], ["password", "/account/password"]]) {
+        await page.goto(path);
+        await page.waitForFunction(() => window.Alpine !== undefined);
+        await page.screenshot({ path: `test-results/screenshots/account-${name}-${theme}-${size}.png`, fullPage: true });
+      }
+      const member = await join({ viewport, theme });
+      await member.page.goto("/account/tokens");
+      await member.page.getByLabel("Name").fill("laptop CLI");
+      await member.page.getByLabel(/^vm_control/).check();
+      await member.page.getByLabel("Expires in").fill("30");
+      await member.page.getByLabel("Servers").fill("brave-otter");
+      await member.page.getByRole("button", { name: "Create token" }).click();
+      await member.page.locator("#new-token-value").waitFor();
+      await member.page.screenshot({ path: `test-results/screenshots/account-tokens-${theme}-${size}.png`, fullPage: true });
     });
   }
 }

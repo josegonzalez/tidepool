@@ -144,14 +144,19 @@ func TestDatabaseErrors(t *testing.T) {
 		b, u := e.signedIn("vera", RoleDeveloper)
 		e.svc.hasher.waiting.Store(MaxHashWaiters)
 		e.svc.hasher.slot <- struct{}{}
-		if w := e.browser().signIn("vera", testPassword); w.Code != http.StatusTooManyRequests {
-			t.Errorf("sign in: %d", w.Code)
+		r0, _ := http.NewRequest(http.MethodPost, "/", nil)
+		if _, err := e.svc.SignIn(&recorder{}, r0, "vera", testPassword); err == nil {
+			t.Error("SignIn succeeded")
+		} else if rl, ok := errors.AsType[*RateLimitedError](err); !ok || !rl.Busy || rl.Seconds() != 5 {
+			t.Errorf("SignIn = %v, want a busy refusal", err)
 		}
 		if w := b.do(http.MethodPost, "/api/me/password", jsonBody(map[string]string{"current": testPassword, "new": "a brand new password"})); w.Code != http.StatusTooManyRequests {
 			t.Errorf("password change: %d", w.Code)
 		}
 		if _, err := e.svc.CreateUser(ctx, NewUser{Username: "x", Role: RoleDeveloper, Password: testPassword}); err == nil {
 			t.Error("CreateUser succeeded")
+		} else if rl, ok := errors.AsType[*RateLimitedError](err); !ok || !rl.Busy {
+			t.Errorf("CreateUser = %v, want a busy refusal", err)
 		}
 		r, _ := http.NewRequest(http.MethodPost, "/", nil)
 		if _, err := e.svc.AcceptInvite(&recorder{}, r, InvitePrefix+"x", "newbie", testPassword); err == nil {
