@@ -217,7 +217,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
-		Templates: tplSvc})
+		Templates: tplSvc, Audit: rec, Config: mgr.Current})
 	if err != nil {
 		return err
 	}

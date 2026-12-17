@@ -3,7 +3,7 @@
 {{define "content" -}}
 {{with .Page -}}
 {{template "account-head" .}}
-<div id="account-panel" class="account-panel">
+<div id="account-panel" class="account-panel" data-panel>
   {{template "account-messages" .}}
   <section class="card" aria-labelledby="add-key-heading">
     <div class="card-head"><h2 id="add-key-heading">Add an SSH key</h2></div>

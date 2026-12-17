@@ -1,0 +1,13 @@
+{{/* Admin: a page whose data couldn't be read, such as a user, group
+     or permission set that doesn't exist, with its error. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+  </div>
+</div>
+{{- end}}
+{{- end}}

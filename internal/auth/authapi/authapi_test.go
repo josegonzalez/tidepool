@@ -223,6 +223,15 @@ func TestProfileAndKeys(t *testing.T) {
 	if len(list.Items) != 1 {
 		t.Fatalf("keys = %+v", list)
 	}
+	// Admins read anyone's keys.
+	var me gen.User
+	a.expect(http.MethodGet, "/api/me", "", http.StatusOK).JSON(t, &me)
+	var theirs gen.SSHKeyList
+	a.expect(http.MethodGet, "/api/users/"+me.Id+"/keys", "", http.StatusOK).JSON(t, &theirs)
+	if len(theirs.Items) != 1 || theirs.Items[0].Id != key.Id {
+		t.Errorf("user keys = %+v", theirs)
+	}
+	a.expect(http.MethodGet, "/api/users/nope/keys", "", http.StatusNotFound)
 	a.expect(http.MethodDelete, "/api/me/keys/"+key.Id, "", http.StatusNoContent)
 	a.expect(http.MethodDelete, "/api/me/keys/"+key.Id, "", http.StatusNotFound)
 }
@@ -310,6 +319,14 @@ func TestUsersAndInvites(t *testing.T) {
 	}
 	h.client().expect(http.MethodPost, "/api/invites/accept", `{}`, http.StatusBadRequest)
 	h.client().expect(http.MethodPost, "/api/invites/accept", `{"token":1}`, http.StatusBadRequest)
+
+	// Listing the pending invites: the used one is gone.
+	var pending gen.InviteList
+	a.expect(http.MethodGet, "/api/invites", "", http.StatusOK).JSON(t, &pending)
+	if len(pending.Items) != 1 || pending.Items[0].Id != inv2.Id || pending.Items[0].CreatedByName != "admin" || !pending.Items[0].Usable {
+		t.Errorf("pending = %+v", pending)
+	}
+	d.expect(http.MethodGet, "/api/invites", "", http.StatusForbidden)
 
 	// Revoking an invite.
 	d.expect(http.MethodDelete, "/api/invites/"+inv2.Id, "", http.StatusForbidden)

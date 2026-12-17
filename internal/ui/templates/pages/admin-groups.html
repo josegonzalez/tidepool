@@ -1,0 +1,59 @@
+{{/* Admin: the groups, and making one (PRD §7.26.5). */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="groups-heading">
+      <div class="card-head"><h2 id="groups-heading">Groups</h2><span class="grow"></span><span class="muted small">{{len .Groups}} groups</span></div>
+      {{- if .Groups}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Proxy group</th><th scope="col" role="columnheader">Members</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Groups}}
+          <tr role="row">
+            <td role="cell" data-label="Name"><a href="/admin/groups/{{.ID}}">{{.Name}}</a></td>
+            <td role="cell" data-label="Description">{{if .Description}}{{.Description}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Proxy group">{{if .ProxyGroup}}<span class="mono">{{.ProxyGroup}}</span>{{else}}<span class="muted">not linked</span>{{end}}</td>
+            <td role="cell" data-label="Members">{{.MemberCount}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="groups">
+        <p class="empty-title">No groups yet</p>
+        <p class="muted">Groups collect users for permission sets, quotas and sharing.</p>
+      </div>
+      {{- end}}
+    </section>
+    <section class="card" aria-labelledby="new-group-heading">
+      <div class="card-head"><h2 id="new-group-heading">Make a group</h2></div>
+      <form method="post" action="/admin/groups">
+        <div class="form-row">
+          <label class="caption" for="group_name">Name</label>
+          <div class="field">
+            <input id="group_name" type="text" name="name" value="{{.Name}}" maxlength="64" required placeholder="platform">
+            <span class="muted small">Letters, digits, spaces and . _ -, up to 64 characters.</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="group_description">Description</label>
+          <div class="field"><input id="group_description" type="text" name="description" value="{{.Description}}" maxlength="256"></div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="group_proxy">Proxy group</label>
+          <div class="field">
+            <input id="group_proxy" type="text" name="proxy_group" value="{{.ProxyGroup}}" maxlength="256" spellcheck="false" autocapitalize="none">
+            <span class="muted small">Optional. A group name from the auth proxy's header: proxy sign-ins then keep the members in step.{{if not .ProxyHeader}} The proxy's groups header isn't set, so links keep nothing in step yet.{{end}}</span>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Make group</button></div>
+      </form>
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

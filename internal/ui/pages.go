@@ -79,10 +79,26 @@ func accountFor(r *http.Request) account {
 	}
 }
 
+// navFor leaves the Admin link out of the top bar's links for anyone
+// but an admin, who alone can open the admin pages.
+func navFor(r *http.Request, links []link) []link {
+	if p := auth.FromContext(r.Context()); p != nil && p.IsAdmin() {
+		return links
+	}
+	out := links[:0:0]
+	for _, l := range links {
+		if l.Label != "Admin" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // renderStatus is renderPage with another status.
 func (u *UI) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data pageData) {
 	data.Theme = themeFrom(r)
 	data.Account = accountFor(r)
+	data.Nav = navFor(r, data.Nav)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	// Pages show per-user data; never keep them in a shared cache.

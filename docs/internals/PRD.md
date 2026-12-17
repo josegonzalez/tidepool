@@ -697,7 +697,7 @@ The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale 
 - **Sessions.** Search and the session player, including live view (§14.4).
 - **Account.** Display name and email, SSH keys, API tokens, dotfiles and install command, home files and uploaded archives (§7.9.2.1), saved home snapshots, default template and region, presets, notification channels, password. The account pages are tabs, one page each (§14.10).
 - **Hosts.** Registered hosts with labels, profile, mode and health, connect buttons for hosts the user has grants on, and access requests and approvals (§14.7, §14.8).
-- **Admin.** Templates and the template editor (§14.5), host profiles (§14.9), host join tokens, providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log.
+- **Admin.** Templates and the template editor (§14.5), host profiles (§14.9), host join tokens, providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log. The admin pages share a sidebar with a link per page (§14.11), and the top bar's Admin link, shown only to admins, opens the users page.
 
 The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11).
 
@@ -856,10 +856,10 @@ Built-in users with argon2id passwords, server-side sessions, login rate limitin
 
 #### 7.26.2 Users and keys
 
-- **Invites.** Admins invite users by link, for the developer or admin role. A link is valid once, for 7 days by default and 30 days at most. Accepting an invite chooses a username and a password, assigns the user's UID and GID (§7.9.2) and signs the user in. An invite opened while signed in through the proxy applies the invite's role to that account (an admin invite makes it an admin; a developer invite never takes admin away) and marks the invite used. An invite stops working when the admin who created it is disabled, and an admin invite also when its creator is no longer an admin. Admins can revoke an unused invite. Accepting invites is rate-limited per client like sign-in, and an unknown invite counts as a failed attempt.
+- **Invites.** Admins invite users by link, for the developer or admin role. A link is valid once, for 7 days by default and 30 days at most. Accepting an invite chooses a username and a password, assigns the user's UID and GID (§7.9.2) and signs the user in. An invite opened while signed in through the proxy applies the invite's role to that account (an admin invite makes it an admin; a developer invite never takes admin away) and marks the invite used. An invite stops working when the admin who created it is disabled, and an admin invite also when its creator is no longer an admin. Admins can list the pending invites (unused, unrevoked and unexpired, newest first, at most 500, each marked when its inviter can no longer make it work) and revoke an unused invite. Accepting invites is rate-limited per client like sign-in, and an unknown invite counts as a failed attempt.
 - **Created by an admin.** An admin can also create a user with a temporary password (`POST /api/users`), which the user must change at first sign-in.
 - **Profile.** Users can set a display name (shown in the UI and used as `{{user.name}}`, falling back to the username) and an email address. Both are optional; without an email, email notices are skipped and `{{user.email}}` renders empty.
-- **SSH keys.** Users upload SSH public keys in the Account page or with `tidepool keys add`. Keys are used by the gateway, and written to servers only where direct SSH is allowed. Tidepool accepts one key in `authorized_keys` format without options: Ed25519, ECDSA, their security-key variants, or RSA of 2048 bits or more. A key belongs to one user only, and a user has at most 100 keys. Keys are shown with their SHA256 fingerprint.
+- **SSH keys.** Users upload SSH public keys in the Account page or with `tidepool keys add`; admins can read anyone's keys, but only the user adds or deletes them. Keys are used by the gateway, and written to servers only where direct SSH is allowed. Tidepool accepts one key in `authorized_keys` format without options: Ed25519, ECDSA, their security-key variants, or RSA of 2048 bits or more. A key belongs to one user only, and a user has at most 100 keys. Keys are shown with their SHA256 fingerprint.
 - **Offboarding.** Disabling a user stops their servers, revokes their API tokens and SSH certificates, ends their sessions, and keeps their volumes for 30 days (default) before deleting them. An admin can extend or shorten that per user. Neither the last enabled admin nor the admin's own account can be disabled or demoted. Enabling a user again clears the deletion date.
 
 #### 7.26.3 API tokens
@@ -1462,7 +1462,7 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 
 Signing in: `POST /api/session` (`{"username", "password"}`, sets the session cookie), `DELETE /api/session` (signs out), `POST /api/invites/accept`. `POST /api/me/password` changes the password (`current_password` is left out when the password is temporary).
 
-`GET/PATCH /api/me`, `GET/POST/DELETE /api/me/keys`, `GET/POST/DELETE /api/me/tokens`, `GET/POST/PATCH/DELETE /api/me/presets`, `GET/PUT /api/me/notifications`, `GET/POST/PATCH/DELETE /api/me/home-files`, `GET/POST/DELETE /api/me/home-archives` (50MB each, 200MB per user). Admins: `GET/POST/PATCH /api/users`, `POST /api/users/{id}/disable`, `POST /api/users/{id}/enable`, `POST /api/invites` (answers the link once), `DELETE /api/invites/{id}` (revokes an unused invite).
+`GET/PATCH /api/me`, `GET/POST/DELETE /api/me/keys`, `GET/POST/DELETE /api/me/tokens`, `GET/POST/PATCH/DELETE /api/me/presets`, `GET/PUT /api/me/notifications`, `GET/POST/PATCH/DELETE /api/me/home-files`, `GET/POST/DELETE /api/me/home-archives` (50MB each, 200MB per user). Admins: `GET/POST/PATCH /api/users`, `GET /api/users/{id}/keys`, `POST /api/users/{id}/disable`, `POST /api/users/{id}/enable`, `GET /api/invites` (the pending invites, without their tokens), `POST /api/invites` (answers the link once), `DELETE /api/invites/{id}` (revokes an unused invite).
 
 Tokens and access (§7.26.3 to §7.26.5): `POST /api/me/tokens` (`{"name", "scope", "servers", "expires_at" or "expires_in_days"}`, browser session only) answers `201` with the token and its `value`, once; `GET /api/me/tokens` and `DELETE /api/me/tokens/{id}`. `GET /api/me/access` answers the user's groups, permission sets and effective permissions. Admins: `GET/POST /api/users/{id}/tokens` (creating is browser session only, `read` or `vm_control` scope), `DELETE /api/users/{id}/tokens/{token_id}`, `GET /api/users/{id}/access`, and `PUT/DELETE /api/users/{id}/permission-sets/{set_id}` (assigning again changes nothing). Token lists aren't paginated, as a user has at most 100.
 
@@ -1737,6 +1737,27 @@ Users with the break-glass permission on a profile that allows it see a "Break g
 ```
 
 Each tab is its own page: Profile (`/account`: display name, email, and the username and role), SSH keys (`/account/keys`: add a key, list keys with their type, SHA256 fingerprint and date, delete), API tokens (`/account/tokens`) and Password (`/account/password`, not shown to proxy users). A new token's value is shown once, above the form, with a Copy button, and is taken off the page as the page is left. The admin scope is offered only to a user whose stored role is admin, and the servers field is off while it is picked. Expiry is a number of days with no default. The other account settings of §7.24 (dotfiles, home files, snapshots, default template and region, presets and notification channels) get their own tabs with their features. A form's notice or error shows above the cards and keeps what was typed, and a form post without a session goes to the sign-in page and back. On phones the tabs scroll sideways, form rows stack and each table row becomes a card of its own.
+
+### 14.11 Admin pages (`GET /admin/users`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ADMIN            │ Users / vera                                          │
+│ Users          ▌ ├───────────────────────────────────────────────────────┤
+│ Invites          │ Account            vera  Vera Ng  password  UID 10001 │
+│ Groups           │ Role   (•) developer  ( ) admin           [Save role] │
+│ Permission sets  │ Disabling ends sessions and revokes tokens [Disable]  │
+│ Audit log        ├───────────────────────────────────────────────────────┤
+│                  │ Groups and permission sets                            │
+│                  │ Groups    platform                                    │
+│                  │ Assigned  co-owner [Unassign]   [viewer ▾] [Assign]   │
+│                  ├───────────────────────────────────────────────────────┤
+│                  │ API tokens  (read or vm_control, for vera)  1 of 100  │
+│                  │ ci  tp_7ad0b388…  vm_control  Jan 16  never [Revoke]  │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+A sidebar lists Users, Invites, Groups, Permission sets, Templates (the template pages of §14.5, which share the sidebar) and Audit log, with the current page highlighted, and the page sits beside it; the fleet and the other admin pages of §7.24 join the sidebar with their features. Users (`/admin/users`) lists everyone by name, a page at a time, and each user's page shows their account, role and state (neither the admin's own account nor the last enabled admin can be demoted or disabled), groups, assigned and inherited permission sets with what they allow, API tokens (creating a `read` or `vm_control` token for them, shown once, and revoking), and their SSH keys, read-only. Invites (`/admin/invites`) makes an invite for a role (admin only for an admin by stored role), lasting 1 to 30 days (7 by default), shows its link once with a Copy button, and lists and revokes the pending ones. Groups (`/admin/groups`) lists and makes groups; a group's page edits its name, description and proxy link, adds members by username and removes them, assigns and unassigns permission sets, and deletes it. Permission sets (`/admin/permission-sets`) lists the sets, the configuration file's first, and makes one; a set's page is its editor (templates as a checkbox each, by name, plus any template, where a deleted template the set gives is shown unchecked, granting nothing, and a hidden one the set gives stays checked; grantable sets as names separated by commas; server actions and the other flags as checkboxes; recordings as choices; and host logins, access approvals and host enrollment as YAML or JSON), who it is assigned to with assign and unassign, and delete. A set the configuration file declares is shown read-only, and a database set it hides can only be deleted. The audit log (`/admin/audit`) searches with the query language and a UTC range, newest first, with each entry's details on demand and older entries a page at a time, exports the search as CSV, and purges it: a count of the matching entries first, then the reason, "purge" typed to confirm and that count, as the API's dry run and `expected_count`. Forms behave as on the account pages (§14.10). Below tablet width the sidebar becomes a menu button above the page that opens the links; on phones form rows stack and each table row becomes a card of its own.
 
 ## 15. Deployment
 

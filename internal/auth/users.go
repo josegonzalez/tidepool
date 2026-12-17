@@ -32,6 +32,12 @@ func (s *Service) GetUser(ctx context.Context, id string) (User, error) {
 	return getUser(ctx, s.st.ReadDB(), id)
 }
 
+// UserByName returns the user with the username, matched without regard
+// to case, or ErrNotFound.
+func (s *Service) UserByName(ctx context.Context, name string) (User, error) {
+	return getUserByName(ctx, s.st.ReadDB(), name)
+}
+
 // ListUsers returns up to limit users ordered by name, after the name
 // after.
 func (s *Service) ListUsers(ctx context.Context, after string, limit int) ([]User, error) {

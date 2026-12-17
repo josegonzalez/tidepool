@@ -1,0 +1,45 @@
+{{/* Admin: the users, by name, a page at a time (PRD §7.26.2). */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="users-heading">
+      <div class="card-head"><h2 id="users-heading">People</h2><span class="grow"></span><a class="btn" href="/admin/invites">Invite someone</a></div>
+      {{- if .Users}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Username</th><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Role</th><th scope="col" role="columnheader">Sign-in</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Last seen</th><th scope="col" role="columnheader">Joined</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Users}}
+          <tr role="row">
+            <td role="cell" data-label="Username"><a href="/admin/users/{{.ID}}">{{.Username}}</a></td>
+            <td role="cell" data-label="Name">{{if .DisplayName}}{{.DisplayName}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Role">{{if eq .Role "admin"}}Admin{{else}}Developer{{end}}</td>
+            <td role="cell" data-label="Sign-in">{{if .Proxy}}Proxy{{else}}Password{{end}}</td>
+            <td role="cell" data-label="State">{{if .Disabled}}<span class="chip chip-danger">disabled</span>{{else if .MustChange}}<span class="chip chip-warn">temporary password</span>{{else}}<span class="muted">enabled</span>{{end}}</td>
+            <td role="cell" data-label="Last seen">{{.LastSeen}}</td>
+            <td role="cell" data-label="Joined"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="users">
+        <p class="empty-title">No more users</p>
+        <p class="muted"><a href="/admin/users">Back to the first page</a></p>
+      </div>
+      {{- end}}
+      {{- if or .Next .First}}
+      <div class="card-foot">
+        {{- if .First}}<a href="/admin/users">First page</a>{{end}}
+        <span class="grow"></span>
+        {{- with .Next}}<a href="{{.}}">Next page</a>{{end}}
+      </div>
+      {{- end}}
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

@@ -61,14 +61,15 @@ type pageData struct {
 
 // navLinks are the top bar's links (PRD §14.1, with Hosts and Access as
 // drawn in the chosen main screens). Pages that don't exist yet answer
-// 404 until their milestones add them.
+// 404 until their milestones add them. Admin is shown to admins only
+// (navFor).
 var navLinks = []link{
 	{Label: "Activity", Href: "/"},
 	{Label: "Servers", Href: "/vms"},
 	{Label: "Sessions", Href: "/sessions"},
 	{Label: "Hosts", Href: "/hosts"},
 	{Label: "Access", Href: "/access"},
-	{Label: "Admin", Href: "/admin"},
+	{Label: "Admin", Href: adminUsersPage},
 }
 
 // nav returns the top bar's links with the one labelled active marked.

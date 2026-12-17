@@ -5,6 +5,9 @@
      unpublished changes and opens the publish dialog. */}}
 {{define "content" -}}
 {{- with .Page}}
+<div class="admin-layout">
+{{template "admin-sidebar" .}}
+<div class="admin-main">
 <form id="editor" class="tpl-editor" method="post" action="{{.Action}}" x-data="templateEditor" @input="changed" @change="changed" @submit="submitting">
   <section class="tpl-head">
     {{- if .New}}
@@ -138,5 +141,7 @@
   </form>
 </details>
 {{- end}}
+</div>
+</div>
 {{- end}}
 {{- end}}

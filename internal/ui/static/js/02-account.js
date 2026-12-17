@@ -1,4 +1,7 @@
-// The account pages (templates/pages/account*.html).
+// The account pages (templates/pages/account*.html), and the panel
+// handling the admin pages share with them: each page's cards sit in an
+// element marked data-panel (#account-panel or #admin-panel), which htmx
+// swaps after a form.
 
 document.addEventListener("alpine:init", () => {
   // A new API token's value and its Copy button.
@@ -63,7 +66,7 @@ document.addEventListener("alpine:init", () => {
   }));
 });
 
-// Answers to the account forms (data-swap-errors). Any HTML answer is
+// Answers to the account and admin forms (data-swap-errors). Any HTML answer is
 // the page, with its notice or error, so it is swapped in whatever its
 // status, where htmx would drop an error. A 401 means the session ended:
 // sign in again and come back. Anything else (the middleware's JSON, a
@@ -89,10 +92,10 @@ document.addEventListener("htmx:beforeSwap", (event) => {
   showFormFailure(xhr.status);
 });
 
-// showFormFailure puts a message at the top of the account panel for an
+// showFormFailure puts a message at the top of the page's panel for an
 // answer that isn't the page.
 function showFormFailure(status) {
-  const panel = document.getElementById("account-panel");
+  const panel = document.querySelector("[data-panel]");
   if (!panel) {
     return;
   }
@@ -125,10 +128,10 @@ document.addEventListener("htmx:sendError", (event) => {
 // After a form's answer is swapped in, move focus to its notice or error
 // so screen readers announce it and keyboard users start from it.
 document.addEventListener("htmx:afterSettle", (event) => {
-  if (event.detail.elt.id !== "account-panel" && event.target.id !== "account-panel") {
+  if (!event.detail.elt.matches("[data-panel]") && !event.target.matches("[data-panel]")) {
     return;
   }
-  const message = document.querySelector("#account-panel > .notice, #account-panel > .form-error");
+  const message = document.querySelector("[data-panel] > .notice, [data-panel] > .form-error");
   if (message) {
     message.focus();
   }

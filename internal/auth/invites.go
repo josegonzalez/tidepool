@@ -6,10 +6,13 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/server"
 )
 
 // Invite lifetimes: 7 days unless the admin chooses, at most 30.
@@ -20,6 +23,24 @@ const (
 
 // InvitePrefix starts every invite token.
 const InvitePrefix = "tpi_"
+
+// InvitePage is the UI page an invite link opens, with the token in the
+// query, which the request log never records.
+const InvitePage = "/invite"
+
+// InviteURL is the link for an invite token on server.public_url, or on
+// the request's own host when that is unset.
+func InviteURL(cfg *config.Config, r *http.Request, token string) string {
+	base := strings.TrimSuffix(cfg.Server.PublicURL, "/")
+	if base == "" {
+		scheme := "http"
+		if server.RequestHTTPS(r, cfg.Auth.Proxy) {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	return base + InvitePage + "?token=" + url.QueryEscape(token)
+}
 
 // ErrInviteInvalid means an invite token doesn't name a usable invite:
 // unknown, used, revoked or expired.
@@ -188,4 +209,48 @@ func (s *Service) RevokeInvite(ctx context.Context, id string) error {
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "invite.revoke", Target: audit.Target{Type: "invite", ID: id}})
 	})
+}
+
+// PendingInvite is an invite that hasn't been used or revoked and hasn't
+// expired, as admins list them.
+type PendingInvite struct {
+	Invite
+	// CreatedByName is the inviter's username.
+	CreatedByName string
+	// Usable is false when the inviter is disabled or, for an admin
+	// invite, no longer an admin: the link then doesn't work, though the
+	// invite can still be revoked.
+	Usable bool
+}
+
+// MaxPendingInvites caps the invites ListInvites returns, newest first.
+const MaxPendingInvites = 500
+
+// ListInvites returns the pending invites, newest first, at most
+// MaxPendingInvites. Used, revoked and expired invites are left out; the
+// audit log keeps their history.
+func (s *Service) ListInvites(ctx context.Context) ([]PendingInvite, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT i.id, i.role, i.created_by, i.created_at, i.expires_at,
+		u.username, u.role, u.disabled_at IS NOT NULL
+		FROM invites i JOIN users u ON u.id = i.created_by
+		WHERE i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?
+		ORDER BY i.created_at DESC, i.id LIMIT ?`, s.clock.Now().UTC(), MaxPendingInvites)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []PendingInvite{}
+	for rows.Next() {
+		var p PendingInvite
+		var inviterRole string
+		var inviterDisabled bool
+		if err := rows.Scan(&p.ID, &p.Role, &p.CreatedBy, &p.CreatedAt, &p.ExpiresAt, &p.CreatedByName,
+			&inviterRole, &inviterDisabled); err != nil {
+			return nil, err
+		}
+		p.CreatedAt, p.ExpiresAt = p.CreatedAt.UTC(), p.ExpiresAt.UTC()
+		p.Usable = !inviterDisabled && (p.Role != RoleAdmin || inviterRole == RoleAdmin)
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

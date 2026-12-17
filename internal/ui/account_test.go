@@ -16,7 +16,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
 const adminPassword = "correct horse battery"
@@ -27,6 +29,10 @@ type site struct {
 	svc   *auth.Service
 	clock *clock.Fake
 	h     http.Handler
+	st    *store.Store
+	rec   *audit.Recorder
+	tpl   *templates.Service
+	u     *UI
 }
 
 func newSite(t *testing.T) *site {
@@ -37,23 +43,33 @@ func newSite(t *testing.T) *site {
 	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	logger := slog.New(slog.DiscardHandler)
 	rec := audit.New(audit.Options{Store: st, Clock: fake, Logger: logger})
+	tpl := templates.New(templates.Options{Store: st, Recorder: rec, Clock: fake, Logger: logger, Config: func() *config.Config { return s.cfg }})
+	refs := func(ctx context.Context) ([]auth.TemplateRef, error) {
+		list, err := tpl.Refs(ctx)
+		out := make([]auth.TemplateRef, len(list))
+		for i, r := range list {
+			out[i] = auth.TemplateRef{ID: r.ID, Name: r.Name, Hidden: r.Hidden}
+		}
+		return out, err
+	}
 	svc, err := auth.New(context.Background(), auth.Options{Store: st, Recorder: rec, Clock: fake, Logger: logger,
-		Config: func() *config.Config { return s.cfg }, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
+		Config: func() *config.Config { return s.cfg }, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}, Templates: refs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.Bootstrap(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	s.svc, s.clock = svc, fake
-	u, err := New(Options{Logger: logger, Auth: svc})
+	s.svc, s.clock, s.st, s.rec, s.tpl = svc, fake, st, rec, tpl
+	u, err := New(Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Clock: fake, Config: func() *config.Config { return s.cfg }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := chi.NewRouter()
-	r.Use(svc.Middleware)
+	r.Use(rec.Middleware(audit.MiddlewareOptions{ClientIP: func(*http.Request) string { return "192.0.2.1" }}), svc.Middleware)
 	u.Mount(r)
-	s.h = r
+	u.MountStreams(r)
+	s.h, s.u = r, u
 	return s
 }
 

@@ -30,8 +30,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
@@ -57,12 +59,18 @@ type Options struct {
 	// Clock decides which feed entries are from today; the system clock
 	// by default.
 	Clock clock.Clock
-	// Auth signs people in. Without it the sign-in, sign-out, invite
-	// and account pages aren't mounted.
+	// Auth signs people in. Without it the sign-in, sign-out, invite,
+	// account and admin pages aren't mounted.
 	Auth *auth.Service
 	// Templates are the templates the editor pages manage. Without them
 	// the pages aren't mounted.
 	Templates *templates.Service
+	// Audit is the audit log the admin pages search and purge. Without
+	// it the audit page isn't mounted.
+	Audit *audit.Recorder
+	// Config returns the configuration in effect, for invite links on
+	// server.public_url. Nil uses the defaults.
+	Config func() *config.Config
 }
 
 // UI serves the web UI's pages and static files.
@@ -74,6 +82,8 @@ type UI struct {
 	clock     clock.Clock
 	auth      *auth.Service
 	templates *templates.Service
+	audit     *audit.Recorder
+	cfg       func() *config.Config
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -88,7 +98,8 @@ func New(o Options) (*UI, error) {
 // build returns the UI built from fsys, which holds templates/ and
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
-	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth, templates: o.Templates}
+	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
+		templates: o.Templates, audit: o.Audit, cfg: o.Config}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -100,6 +111,10 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 	}
 	if u.clock == nil {
 		u.clock = clock.New()
+	}
+	if u.cfg == nil {
+		defaults := config.Default()
+		u.cfg = func() *config.Config { return defaults }
 	}
 	static, err := fs.Sub(fsys, "static")
 	if err != nil {
@@ -142,11 +157,9 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(tokensPage, u.tokensPage)
 			r.Post(tokensPage, u.createToken)
 			r.Post(tokensPage+"/{id}/revoke", u.revokeToken)
+			u.mountAdmin(r)
 		}
 		if u.templates != nil {
-			// Until the admin area has its own page (#28), the top bar's
-			// Admin link leads to the templates.
-			r.Get("/admin", func(w http.ResponseWriter, _ *http.Request) { seeOther(w, templatesPage) })
 			r.Get(templatesPage, u.templatesList)
 			r.Get(templatesPage+"/new", u.newTemplatePage)
 			r.Post(templatesPage, u.createTemplate)
@@ -164,6 +177,7 @@ func (u *UI) MountStreams(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(SecurityHeaders)
 		r.Get("/ui/activity/stream", u.activityStream)
+		u.mountAdminStreams(r)
 	})
 }
 

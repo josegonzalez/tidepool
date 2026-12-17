@@ -1,5 +1,5 @@
 // Screenshots of the home page in both themes at desktop and phone sizes,
-// of the slide-in menu, the account pages and the sign-in page, written to
+// of the slide-in menu, the account and admin pages and the sign-in page, written to
 // test-results/screenshots/ for reviewing a change (CI keeps them when a
 // run fails).
 import { test } from "../join.mjs";
@@ -68,6 +68,37 @@ for (const theme of ["light", "dark"]) {
       await member.page.getByRole("button", { name: "Create token" }).click();
       await member.page.locator("#new-token-value").waitFor();
       await member.page.screenshot({ path: `test-results/screenshots/account-tokens-${theme}-${size}.png`, fullPage: true });
+    });
+  }
+}
+
+// The admin pages: the users list, the admin's own user page, the
+// permission sets, a set's editor and the audit log, and on phones the
+// sidebar's menu open.
+for (const theme of ["light", "dark"]) {
+  for (const [size, viewport] of Object.entries(sizes)) {
+    test(`screenshot: admin, ${theme}, ${size}`, async ({ page, context, baseURL, request }) => {
+      await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
+      await page.setViewportSize(viewport);
+      const me = await (await request.get("/api/me")).json();
+      const sets = (await (await request.get("/api/admin/permission-sets")).json()).items;
+      const coOwner = sets.find((s) => s.name === "co-owner");
+      for (const [name, path] of [
+        ["users", "/admin/users"],
+        ["user", "/admin/users/" + me.id],
+        ["sets", "/admin/permission-sets"],
+        ["set", "/admin/permission-sets/" + coOwner.id],
+        ["audit", "/admin/audit?q=action%3Agroup.*"],
+      ]) {
+        await page.goto(path);
+        await page.waitForFunction(() => window.Alpine !== undefined);
+        await page.screenshot({ path: `test-results/screenshots/admin-${name}-${theme}-${size}.png`, fullPage: true });
+      }
+      if (size === "phone") {
+        await page.getByRole("button", { name: /Admin\s*Audit log/ }).click();
+        await page.getByRole("navigation", { name: "Admin" }).waitFor();
+        await page.screenshot({ path: `test-results/screenshots/admin-menu-${theme}-${size}.png` });
+      }
     });
   }
 }
