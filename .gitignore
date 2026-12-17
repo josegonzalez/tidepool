@@ -1,0 +1,10 @@
+/bin/
+/dist/
+/tmp/
+/coverage.out
+/site/
+/.venv/
+/test/ui/node_modules/
+/test/ui/test-results/
+/test/ui/playwright-report/
+.DS_Store
