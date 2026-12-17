@@ -6,16 +6,20 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/posener/complete"
 	flag "github.com/spf13/pflag"
 
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/audit/auditapi"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
@@ -160,6 +164,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		}
 	}
 
+	// The audit log (§7.27) records write requests; its admin routes deny
+	// every request until sign-in and roles provide an Authorizer.
+	rec := audit.New(audit.Options{Store: st, Clock: c.clock, Logger: logger,
+		Retention: func() time.Duration { return mgr.Current().Retention.Audit.Std() }})
+
 	srv := server.New(server.Options{
 		Config:   mgr.Current,
 		Logger:   logger,
@@ -168,7 +177,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Checks: map[string]server.Check{
 			"database": server.StoreCheck(st),
 		},
-		Mount: webUI.Mount,
+		Middleware: []func(http.Handler) http.Handler{auditapi.RecordWrites(rec, mgr.Current)},
+		Mount: func(r chi.Router) {
+			webUI.Mount(r)
+			auditapi.Mount(auditapi.Options{Recorder: rec, Clock: c.clock})(r)
+		},
+		// The audit export and purge can outlast the request timeout.
+		MountStreams: auditapi.MountStreams(auditapi.Options{Recorder: rec, Clock: c.clock}),
 	})
 
 	// runCtx ends with ctx, or when Serve fails, and stops the reload loop
@@ -186,6 +201,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	queueDone := make(chan error, 1)
 	go func() { queueDone <- queue.Run(runCtx) }()
+	auditDone := make(chan struct{})
+	go func() { rec.Run(runCtx); close(auditDone) }()
 	logger.Info("job queue started")
 
 	err = srv.Serve(runCtx, ls, ShutdownTimeout)
@@ -194,6 +211,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		err = fmt.Errorf("job queue: %w", qerr)
 	}
 	logger.Info("job queue stopped")
+	<-auditDone
 	return err
 }
 

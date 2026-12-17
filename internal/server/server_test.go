@@ -140,6 +140,38 @@ func TestNotFoundAndMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestMiddlewareOption(t *testing.T) {
+	t.Parallel()
+	var seen []string
+	h := newHarness(t, func(o *Options) {
+		o.Middleware = []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, RequestID(r.Context()))
+				next.ServeHTTP(w, r)
+			})
+		}}
+		o.Mount = func(r chi.Router) {
+			r.Post("/things", func(w http.ResponseWriter, _ *http.Request) {
+				WriteError(w, http.StatusConflict, "conflict", "taken")
+			})
+			r.Get("/things", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, map[string]int{"n": 1}) })
+		}
+	})
+	rec := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/things", nil))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"conflict"`) {
+		t.Errorf("POST /things = %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/things", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "{\"n\":1}\n" {
+		t.Errorf("GET /things = %d %s", rec.Code, rec.Body)
+	}
+	if len(seen) != 2 || seen[0] == "" {
+		t.Errorf("the middleware saw %q, want two requests with IDs", seen)
+	}
+}
+
 func TestAllowHeader(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(o *Options) {

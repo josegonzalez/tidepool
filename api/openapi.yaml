@@ -50,6 +50,8 @@ security:
 tags:
   - name: Meta
     description: Health checks and metrics.
+  - name: Admin
+    description: Administration, for admins only.
 
 paths:
   /healthz:
@@ -125,6 +127,135 @@ paths:
               schema:
                 type: string
 
+  /api/admin/audit:
+    get:
+      operationId: listAuditEvents
+      tags: [Admin]
+      summary: Search the audit log
+      description: |
+        Audit entries (PRD §7.27), newest first, that match the query `q`
+        and the time range. A query that doesn't parse answers `400` with
+        the code `invalid_query` and its column in `details.column`.
+        Admins only.
+      parameters:
+        - $ref: "#/components/parameters/AuditQueryParam"
+        - $ref: "#/components/parameters/AuditFromParam"
+        - $ref: "#/components/parameters/AuditToParam"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of entries.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditEventPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/audit/export:
+    get:
+      operationId: exportAuditEvents
+      tags: [Admin]
+      summary: Export the audit log as CSV
+      description: |
+        The entries `q` and the time range select, newest first, as CSV with a header
+        row, streamed as an attachment: at most 100,000 rows, so narrow
+        the filters for more. When more entries match, the file ends with a
+        row whose first cell is `# export stopped at 100000 rows`. Cells a
+        spreadsheet would read as a formula start with `'`. Each export
+        records an `audit.export` entry with its filters. One export runs at
+        a time; another answers `409`. Admins only.
+      parameters:
+        - $ref: "#/components/parameters/AuditQueryParam"
+        - $ref: "#/components/parameters/AuditFromParam"
+        - $ref: "#/components/parameters/AuditToParam"
+      responses:
+        "200":
+          description: |
+            The entries as CSV. The columns are time, actor_kind,
+            actor_id, actor_name, token_id, client_ip, request_id,
+            request, action, outcome, status, error_code, target_type,
+            target_id, target_name, repeat_count, last_at and details.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Content-Disposition:
+              description: Names the file, such as `tidepool-audit-20261216T120000Z.csv`.
+              required: true
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/audit/purge:
+    post:
+      operationId: purgeAuditEvents
+      tags: [Admin]
+      summary: Delete audit entries early
+      description: |
+        Deletes the entries that match the query and time range before
+        retention would, in batches. The body is JSON (`Content-Type:
+        application/json`, otherwise `415`) and needs `confirm` set to
+        `purge`, a `reason`, and a query or a time bound, so the whole log
+        is never deleted at once. Send `dry_run: true` first to learn how
+        many entries match; a real purge needs that number as
+        `expected_count`, and answers `409` when a different number matches
+        now. The purge records an `audit.purge` entry naming who asked, the
+        query, the range, the reason and how many entries matched; purges
+        never delete successful `audit.purge` entries. A refused purge is
+        recorded as `audit.purge_denied`. When the purge fails part way, it
+        answers `500` with how many entries it deleted in `details.deleted`,
+        and records a failed `audit.purge` entry. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditPurgeRequest"
+      responses:
+        "200":
+          description: The entries were deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPurgeResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -167,6 +298,38 @@ components:
         minimum: 1
         maximum: 200
         default: 50
+    AuditQueryParam:
+      name: q
+      in: query
+      required: false
+      description: |
+        A search in the query language of PRD §7.27, such as
+        `action:user.* -result:failed who:vera`. The fields are `who` (or
+        `actor`), `actor_id`, `actor_kind`, `token`, `action`, `result`
+        (or `outcome`; `failed` means `failure`), `target`, `target_type`,
+        `target_id`, `ip`, `request_id`, `request`, `status` (a number)
+        and `code`; `@path` reads a key of the details, such as
+        `@after.role:admin`; other words match the action, who, target
+        and details.
+      schema:
+        type: string
+        maxLength: 2048
+    AuditFromParam:
+      name: from
+      in: query
+      required: false
+      description: Only entries at or after this time (RFC 3339).
+      schema:
+        type: string
+        format: date-time
+    AuditToParam:
+      name: to
+      in: query
+      required: false
+      description: Only entries before this time (RFC 3339).
+      schema:
+        type: string
+        format: date-time
 
   responses:
     BadRequest:
@@ -207,6 +370,15 @@ components:
             $ref: "#/components/schemas/Error"
     Conflict:
       description: The request conflicts with the resource's state.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UnsupportedMediaType:
+      description: The request body isn't in a type the endpoint takes.
       headers:
         X-Request-Id:
           $ref: "#/components/headers/XRequestId"
@@ -289,3 +461,158 @@ components:
       type: string
       enum: [ok, failing]
       x-enum-varnames: [CheckStatusOk, CheckStatusFailing]
+    AuditOutcome:
+      type: string
+      enum: [success, failure]
+      x-enum-varnames: [AuditOutcomeSuccess, AuditOutcomeFailure]
+    AuditActorKind:
+      type: string
+      description: |
+        `user` is a person signed in with a web session, `token` a person
+        using an API token, `system` Tidepool's own automatic work, `agent`
+        a server's or host's agent, and `anonymous` a request with no
+        principal.
+      enum: [user, token, system, agent, anonymous]
+      x-enum-varnames: [AuditActorKindUser, AuditActorKindToken, AuditActorKindSystem, AuditActorKindAgent, AuditActorKindAnonymous]
+    AuditActor:
+      type: object
+      required: [kind, name]
+      additionalProperties: false
+      properties:
+        kind:
+          $ref: "#/components/schemas/AuditActorKind"
+        id:
+          type: string
+          description: The user's id (also for `token`), or the server's or host's id for `agent`.
+        name:
+          type: string
+          description: The actor's name, such as the username.
+        token_id:
+          type: string
+          description: The API token used, for `token`.
+    AuditTarget:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          description: The kind of object, such as `user`.
+        id:
+          type: string
+        name:
+          type: string
+    AuditEvent:
+      type: object
+      required: [id, at, actor, action, outcome, repeat_count]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: The entry's id.
+        at:
+          type: string
+          format: date-time
+          description: When it happened; for merged failures, the first repeat.
+        actor:
+          $ref: "#/components/schemas/AuditActor"
+        client_ip:
+          type: string
+        request_id:
+          type: string
+          description: The `X-Request-Id` of the request, which server logs name.
+        request:
+          type: string
+          description: The method and route pattern of the request, such as `PATCH /api/users/{id}`.
+        action:
+          type: string
+          description: What was done, as `<object>.<verb>`, such as `user.update`.
+          example: user.update
+        outcome:
+          $ref: "#/components/schemas/AuditOutcome"
+        target:
+          $ref: "#/components/schemas/AuditTarget"
+        details:
+          type: object
+          description: |
+            Facts about the action, with `before` and `after` holding the
+            fields a change touched, plus `id` and `name`. Secrets are never
+            recorded.
+          additionalProperties: true
+        status:
+          type: integer
+          description: The HTTP status of the request.
+        error_code:
+          type: string
+          description: The error code of a failed request.
+        repeat_count:
+          type: integer
+          minimum: 1
+          description: How many identical failures within a minute this entry stands for.
+        last_at:
+          type: string
+          format: date-time
+          description: When the last of the merged failures happened.
+    AuditEventPage:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEvent"
+        next_cursor:
+          type: string
+          description: The cursor of the next page; absent on the last page.
+    AuditPurgeRequest:
+      type: object
+      required: [confirm, reason]
+      additionalProperties: false
+      properties:
+        confirm:
+          type: string
+          enum: [purge]
+          description: Must be `purge`.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Why the entries are deleted; recorded in the `audit.purge` entry.
+        q:
+          type: string
+          maxLength: 2048
+          description: The entries to delete, in the query language of `GET /api/admin/audit`.
+        from:
+          type: string
+          format: date-time
+          description: Only entries at or after this time.
+        to:
+          type: string
+          format: date-time
+          description: Only entries before this time.
+        dry_run:
+          type: boolean
+          description: Only count the matching entries; delete nothing.
+        expected_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The `matched` count of a dry run. Required unless `dry_run` is
+            set; the purge runs only when exactly this many entries match.
+    AuditPurgeResult:
+      type: object
+      required: [dry_run, matched, deleted]
+      additionalProperties: false
+      properties:
+        dry_run:
+          type: boolean
+          description: Whether this was a dry run.
+        matched:
+          type: integer
+          format: int64
+          description: How many entries matched.
+        deleted:
+          type: integer
+          format: int64
+          description: How many entries were deleted; 0 for a dry run.
