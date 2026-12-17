@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the images a snapshot build loaded into Docker (`mise run
 # release:snapshot`, then `mise run test:image`): the binary and the tools
-# the server runs, the server starting as the default command and stopping
+# the server and the Docker example provider run, the Docker CLI reaching
+# the host's Docker through its socket, the server starting as the default command and stopping
 # on SIGTERM, the drop from root to the tidepool user, the
 # NET_BIND_SERVICE capability for port 22, running with every capability
 # dropped, and the owner of a bind-mounted /data.
@@ -44,6 +45,16 @@ for arch in amd64 arm64; do
   "${run[@]}" "$image" version
   "${run[@]}" "${entry[@]}" tofu version
   "${run[@]}" "${entry[@]}" mosh-server --version | head -n 1
+  "${run[@]}" "${entry[@]}" docker --version
+  "${run[@]}" "${entry[@]}" jq --version
+  "${run[@]}" "${entry[@]}" ssh -V
+
+  # As the server's user, with the socket's group added (§15.2), the Docker
+  # CLI reaches the host's Docker. The socket's group is read in a
+  # container, as the host's stat may not be GNU's.
+  socket_gid=$("${run[@]}" -v /var/run/docker.sock:/var/run/docker.sock --entrypoint stat "$image" -c %g /var/run/docker.sock)
+  "${run[@]}" -v /var/run/docker.sock:/var/run/docker.sock --group-add "$socket_gid" "${entry[@]}" \
+    docker version --format 'docker server {{.Server.Version}}'
 
   # The default command runs the server: /healthz answers 200, and SIGTERM
   # (docker stop) stops it with exit code 0.
