@@ -8,7 +8,14 @@
 # Base images are pinned by digest; Dependabot opens a pull request when a
 # tag moves. OpenTofu is pinned by version and per-architecture SHA-256 below
 # and is bumped by hand: take the checksums from the release's
-# tofu_<version>_SHA256SUMS after verifying its cosign signature.
+# tofu_<version>_SHA256SUMS after verifying its cosign signature. The Docker
+# CLI, which the Docker example provider runs (§7.3.5), is pinned the same
+# way: Docker publishes no checksums for its static builds, so take them
+# from docker-<version>.tgz downloaded over HTTPS from download.docker.com.
+
+ARG DOCKER_VERSION=29.10.2
+ARG DOCKER_SHA256_AMD64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
+ARG DOCKER_SHA256_ARM64=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
 
 # Downloads OpenTofu and checks it against its checksum on the build
 # machine's own platform, so a cross-platform build doesn't emulate this.
@@ -29,15 +36,41 @@ RUN set -eu; \
     tar -xzf /tmp/tofu.tar.gz -C /out tofu; \
     chmod 0755 /out/tofu
 
+# The Docker CLI from Docker's static build for each architecture, checked
+# against its checksum; only the stage for the target platform is built.
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS docker-amd64
+ARG DOCKER_VERSION
+ARG DOCKER_SHA256_AMD64
+ADD https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz /tmp/docker.tgz
+RUN set -eu; \
+    echo "$DOCKER_SHA256_AMD64  /tmp/docker.tgz" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xzf /tmp/docker.tgz -C /out --strip-components=1 docker/docker; \
+    chmod 0755 /out/docker
+
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS docker-arm64
+ARG DOCKER_VERSION
+ARG DOCKER_SHA256_ARM64
+ADD https://download.docker.com/linux/static/stable/aarch64/docker-${DOCKER_VERSION}.tgz /tmp/docker.tgz
+RUN set -eu; \
+    echo "$DOCKER_SHA256_ARM64  /tmp/docker.tgz" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xzf /tmp/docker.tgz -C /out --strip-components=1 docker/docker; \
+    chmod 0755 /out/docker
+
+FROM docker-${TARGETARCH} AS docker
+
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # mosh provides mosh-server, which the gateway runs for mosh sessions
 # (§7.13.2). tini is PID 1: mosh-server detaches from the process that
 # started it, so something has to reap it when it exits. setpriv, which the
-# entrypoint uses to drop to the tidepool user, comes with util-linux.
+# entrypoint uses to drop to the tidepool user, comes with util-linux. jq and
+# openssh-client are for the Docker example provider: it reads requests with
+# jq, and reaches ssh:// Docker hosts through ssh.
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates mosh tini; \
+    apt-get install -y --no-install-recommends ca-certificates jq mosh openssh-client tini; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --system --gid 65532 tidepool; \
     useradd --system --uid 65532 --gid tidepool --home-dir /home/tidepool --create-home --shell /usr/sbin/nologin tidepool; \
@@ -46,6 +79,7 @@ RUN set -eu; \
     chmod 0700 /data
 
 COPY --from=tofu /out/tofu /usr/local/bin/tofu
+COPY --from=docker /out/docker /usr/local/bin/docker
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint
 ARG TARGETPLATFORM
 COPY --chmod=0755 ${TARGETPLATFORM}/tidepool /usr/local/bin/tidepool

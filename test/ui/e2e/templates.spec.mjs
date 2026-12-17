@@ -69,6 +69,63 @@ test("creating, editing and publishing a template", async ({ page }) => {
   await expect(page.getByRole("link", { name: "go-dev" })).toBeVisible();
 });
 
+test("setting provider options", async ({ page }) => {
+  await create(page, "docker-options");
+  const options = page.locator('textarea[name="f.provider_options"]');
+  const field = page.locator('.tf[data-key="provider_options"]');
+  await expect(options).toHaveValue("");
+  await expect(field).not.toHaveClass(/tf-set/);
+  await options.fill("storage=volume\nruntime=runsc");
+  await expect(page.locator(".tpl-changes")).toHaveText("1 unpublished change");
+  await expect(field).toHaveClass(/tf-set/);
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page).toHaveURL(/\?published=2$/);
+  // The options come back sorted by name.
+  await expect(options).toHaveValue("runtime=runsc\nstorage=volume");
+  await expect(field).toHaveClass(/tf-set/);
+  await page.screenshot({ path: "test-results/screenshots/template-provider-options-light-desktop.png", fullPage: true });
+
+  // Resetting the field inherits no options.
+  await field.getByRole("button", { name: "Inherit the global default for provider_options" }).click();
+  await expect(options).toHaveValue("");
+  await expect(page.locator(".tpl-changes")).toHaveText("1 unpublished change");
+});
+
+test("a privileged runtime warns that it is root on its host", async ({ page }) => {
+  await create(page, "privileged");
+  const options = page.locator('textarea[name="f.provider_options"]');
+  const warning = page.locator("[data-privileged-warning]");
+  await expect(warning).toBeHidden();
+  await options.fill("storage=volume\n runtime = privileged ");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("root on its Docker host");
+  await options.fill("runtime=runc");
+  await expect(warning).toBeHidden();
+  // A published privileged runtime shows the warning when the page opens.
+  await options.fill("runtime=privileged");
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page).toHaveURL(/\?published=2$/);
+  await expect(warning).toBeVisible();
+});
+
+test.describe("invalid provider options", () => {
+  test.use({ expectedErrors: [/^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/] });
+
+  test("are shown on the field, naming the option", async ({ page }) => {
+    await create(page, "bad-options");
+    await page.locator('textarea[name="f.provider_options"]').fill("runtime=runsc\nbad-name=x");
+    await page.getByRole("button", { name: "Publish v2" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Publish", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText("The template can't be saved: fix the fields below.");
+    const field = page.locator('.tf[data-key="provider_options"]');
+    await expect(field).toHaveClass(/tf-error/);
+    await expect(field.locator(".tf-message")).toContainText("bad-name: the name must be");
+    await expect(page.locator('textarea[name="f.provider_options"]')).toHaveValue("runtime=runsc\nbad-name=x");
+  });
+});
+
 test("leaving with unpublished changes asks first", async ({ page }) => {
   await create(page, "leave-me");
   await page.getByLabel("Size", { exact: true }).fill("s-4vcpu-8gb");

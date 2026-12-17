@@ -26,6 +26,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run generate` | Regenerates generated code (`go generate ./...`), such as the API models (see [the HTTP API](#the-http-api)). Run it after changing a generator's input, and commit the result. |
 | `mise run test:bats` | Runs the shell script tests in `test/bats/`. |
 | `mise run integration` | Runs the integration tests in `test/integration/` (build tag `integration`). |
+| `mise run test:docker` | Runs the Docker example provider (`examples/providers/docker`) against the local Docker: the conformance suite, both storage modes and snapshots (`test/dockerprovider/`, build tag `dockere2e`). |
 | `mise run test:ui` | Runs the browser tests in `test/ui/` with Playwright and Chromium against a freshly built server (see [the web UI](#the-web-ui)). |
 | `mise run ui:vendor` | Vendors the UI's frontend files at the versions pinned in `internal/ui/package-lock.json` (`scripts/uideps.sh`). |
 | `mise run ui:vendor:check` | Fails unless the vendored UI files match those pins. |
@@ -40,6 +41,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 - **Quick**, while working: `mise run test:quick` with the packages you touched.
 - **Full**, before opening a pull request and after a rebase that touched shared code: `mise run lint`, `mise run test` and `mise run coverage`, plus `mise run test:bats` when shell scripts changed.
 - **Integration and UI**, when a change touches what they cover: `mise run integration`, and `mise run test:ui` for anything in `internal/ui/`, `test/ui/` or what the pages show.
+- **Docker provider**, for changes to `examples/providers/docker/` or what it relies on: `mise run test:bats` and `mise run test:docker`.
 
 Tests use the standard library's `testing` package only, with no assertion or mocking libraries; prefer real in-memory or temp-dir implementations to mocks. A test starts with `t.Parallel()` unless it changes something the whole process shares, such as a package variable or an environment variable with `t.Setenv`.
 
@@ -170,7 +172,7 @@ The browser tests publish entries through `POST /test/activity` and `POST /test/
 
 `internal/providers` is the provider framework (PRD §7.3). `tidepool server` makes one `providers.Service` with the script runner's factory (`script.Factory`); call a provider through it with `svc.Call(ctx, name, resource, providers.Request{Mode: providers.ModeCreate, ...})`. `resource` names what the call is about, such as `vm:<id>`: the Service hands the provider that resource's stored state blob and stores the one the response returns, so pass the same resource on every call for it, and `""` for `list`, `regions` and `sizes`. Read the result with `resp.Decode(&providers.CreateResult{})`. A mode the provider doesn't support answers an error that is `providers.ErrUnsupported`; any other failure is a `*providers.Error`, whose `Kind` says why, whose `Stderr` holds the script's diagnostics for the progress log, and which counts against the provider's health unless the caller cancelled it. Put template values in the request's fields, never in a command line.
 
-A new provider type implements `providers.Provider` and passes `providertest.Run`, the conformance suite. Code that calls providers tests against `providertest.Fake`, an in-memory provider whose `FailNext` makes calls fail. The script runner's tests use the test binary itself as the script (`internal/providers/script/helper_test.go`).
+A new provider type implements `providers.Provider` and passes `providertest.Run`, the conformance suite; a provider that makes real instances passes `providertest.RunWith` with a template and region it can use, as `test/dockerprovider` does for the Docker example. Code that calls providers tests against `providertest.Fake`, an in-memory provider whose `FailNext` makes calls fail. The script runner's tests use the test binary itself as the script (`internal/providers/script/helper_test.go`).
 
 Providers come from the configuration file or the `providers` table. The Service resolves a name to the provider in effect on every call, so a database provider's script path is checked with `providers.ResolveScript` each time, and code never reads the table itself. Tests of database providers put an executable file in `providers.ScriptDir(dataDir)` of a temporary data directory, with a mode group and others can't write (every folder up to `/` too, so on Linux set `TMPDIR` to a folder in your home rather than `/tmp`, as CI does), and list the variables they set in `cfg.ProvidersAllowedEnv`; the UI browser tests write theirs into the test server's data directory (`test/ui/e2e/providers.spec.mjs`). A Service seals database providers' variables with `Options.EnvKey`, which `tidepool server` loads from `providers.EnvKeyPath(dataDir)`; tests leave it empty for a random key of their own. Calls on one resource take turns, and a call's state is saved even when its caller has gone, so a provider that finished its work isn't lost to a cancel. Scripts run in `<data_dir>/provider-runs`.
 
@@ -195,9 +197,11 @@ Providers come from the configuration file or the `providers` table. The Service
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
 | `internal/ui/` | The web UI: templates, styles, scripts and vendored files (see [the web UI](#the-web-ui)). |
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |
+| `examples/providers/` | The example providers (PRD §7.3.3), such as the Docker script in `docker/`, each with its README. |
 | `test/integration/` | Integration tests that build and run the binary. |
 | `test/ui/` | Browser tests (Playwright) that build and run the binary. |
-| `test/bats/` | bats tests for `scripts/`. |
+| `test/bats/` | bats tests for `scripts/` and the example provider scripts. |
+| `test/dockerprovider/` | The Docker example provider against a real Docker (build tag `dockere2e`, `mise run test:docker`). |
 | `test/image/` | Checks of the images a snapshot build loads into Docker (`mise run test:image`). |
 | `docs/` | Documentation, with design and process docs in `docs/internals/`. |
 

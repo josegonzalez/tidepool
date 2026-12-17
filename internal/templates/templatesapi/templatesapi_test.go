@@ -116,10 +116,11 @@ func TestAdminTemplates(t *testing.T) {
 
 	var created gen.Template
 	h.expect("ada", http.MethodPost, "/api/admin/templates",
-		`{"name":"go-dev","spec":{"provider":"docker","idle_timeout":"2h","regions":["nyc3"],"agent_load":{"cpu_percent":40}}}`,
+		`{"name":"go-dev","spec":{"provider":"docker","idle_timeout":"2h","regions":["nyc3"],"agent_load":{"cpu_percent":40},"provider_options":{"runtime":"runsc"}}}`,
 		http.StatusCreated).JSON(t, &created)
 	if created.Name != "go-dev" || created.Version != 1 || created.Source != gen.TemplateSourceDatabase || created.ReadOnly || !created.Usable ||
-		strings.Join(created.Overridden, ",") != "agent_load.cpu_percent,idle_timeout,provider,regions" || created.Settings.Provider != "docker" ||
+		strings.Join(created.Overridden, ",") != "agent_load.cpu_percent,idle_timeout,provider,provider_options,regions" || created.Settings.Provider != "docker" ||
+		created.Settings.ProviderOptions["runtime"] != "runsc" ||
 		created.PublishedBy != "U1" || *created.PublishedByName != "ada" {
 		t.Errorf("created = %+v", created)
 	}
@@ -127,6 +128,7 @@ func TestAdminTemplates(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"name":"x","spec":{"provider":"docker","idle_timeout":"soon","bogus":1}}`: "bad_request",
 		`{"name":" bad","spec":{"provider":"docker"}}`:                              "bad_request",
+		`{"name":"x","spec":{"provider":"docker","provider_options":{"a-b":"c"}}}`:  "bad_request",
 		`{"name":"x","spec":[1]}`:                                                   "bad_request",
 		`{"name":"x"}`:                                                              "bad_request",
 		`{"name":"GO-DEV","spec":{"provider":"docker"}}`:                            "name_taken",
@@ -158,7 +160,7 @@ func TestAdminTemplates(t *testing.T) {
 	h.expect("ada", http.MethodPost, "/api/admin/templates/"+id+"/versions",
 		`{"spec":{"provider":"docker","idle_timeout":"3h","image":"tidepool-go"},"apply_policy_to_running":true}`,
 		http.StatusCreated).JSON(t, &pub)
-	if pub.Template.Version != 2 || strings.Join(pub.Changed, ",") != "agent_load.cpu_percent,idle_timeout,image,regions" ||
+	if pub.Template.Version != 2 || strings.Join(pub.Changed, ",") != "agent_load.cpu_percent,idle_timeout,image,provider_options,regions" ||
 		strings.Join(pub.PolicyChanged, ",") != "agent_load.cpu_percent,idle_timeout" {
 		t.Errorf("published = %+v", pub)
 	}

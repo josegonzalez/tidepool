@@ -2,6 +2,7 @@
 
 - [Product requirements document](internals/PRD.md) - Tidepool's scope, requirements and design decisions.
 - [Development](development.md) - setting up, tasks, test tiers, the coverage gate and the code layout, for people working on Tidepool.
+- [Docker provider](../examples/providers/docker/README.md) - installing and configuring the Docker example provider: hosts, sizes and the options templates choose.
 
 ## Internals
 
