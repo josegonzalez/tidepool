@@ -1,0 +1,93 @@
+// Playwright config for the UI browser tests (`mise run test:ui`). It
+// builds the real binary and starts `tidepool server` with a temporary
+// data directory on a free port in 8200-8299, and runs the specs in e2e/
+// against it in Chromium. See docs/development.md.
+import { defineConfig, devices } from "@playwright/test";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+
+const CI = Boolean(process.env.CI);
+const root = path.resolve(import.meta.dirname, "../..");
+
+// Workers load this file again; the environment carries the first load's
+// ports and data directory to them, so every process agrees. The data
+// directory is removed by global-teardown.mjs.
+if (!process.env.TIDEPOOL_UI_PORT) {
+  process.env.TIDEPOOL_UI_PORT = String(await freePort());
+}
+if (!process.env.TIDEPOOL_UI_SSH_PORT) {
+  // ssh_listen can't be turned off; nothing listens on it yet, but it
+  // gets a free port of its own so it never clashes with anything.
+  process.env.TIDEPOOL_UI_SSH_PORT = String(await freePort([Number(process.env.TIDEPOOL_UI_PORT)]));
+}
+if (!process.env.TIDEPOOL_UI_DATA) {
+  process.env.TIDEPOOL_UI_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "tidepool-ui-"));
+  // An empty configuration file, so nothing outside the run is read.
+  fs.writeFileSync(path.join(process.env.TIDEPOOL_UI_DATA, "tidepool.yml"), "");
+}
+const port = process.env.TIDEPOOL_UI_PORT;
+const bin = path.join(root, "tmp", "ui-test", "tidepool");
+
+// freePort returns a port in 8200-8299 that nothing listens on and that
+// isn't in taken.
+async function freePort(taken = []) {
+  const start = 8200 + Math.floor(Math.random() * 100);
+  for (let i = 0; i < 100; i++) {
+    const p = 8200 + ((start - 8200 + i) % 100);
+    if (taken.includes(p)) {
+      continue;
+    }
+    const ok = await new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.once("error", () => resolve(false));
+      srv.listen(p, "127.0.0.1", () => srv.close(() => resolve(true)));
+    });
+    if (ok) {
+      return p;
+    }
+  }
+  throw new Error("no free port in 8200-8299");
+}
+
+export default defineConfig({
+  testDir: "./e2e",
+  globalTeardown: "./global-teardown.mjs",
+  outputDir: "test-results/artifacts",
+  fullyParallel: true,
+  forbidOnly: CI,
+  retries: CI ? 1 : 0,
+  workers: CI ? 2 : undefined,
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  timeout: 30_000,
+  expect: { timeout: 5_000 },
+  use: {
+    baseURL: `http://127.0.0.1:${port}`,
+    trace: "retain-on-failure",
+    locale: "en-US",
+    timezoneId: "UTC",
+  },
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 } },
+    },
+  ],
+  webServer: {
+    command: `go build -o "${bin}" ./cmd/tidepool && exec "${bin}" server`,
+    cwd: root,
+    url: `http://127.0.0.1:${port}/healthz`,
+    env: {
+      TIDEPOOL_CONFIG: path.join(process.env.TIDEPOOL_UI_DATA, "tidepool.yml"),
+      TIDEPOOL_STORAGE_DATA_DIR: path.join(process.env.TIDEPOOL_UI_DATA, "data"),
+      TIDEPOOL_SERVER_HTTP_LISTEN: `127.0.0.1:${port}`,
+      TIDEPOOL_SERVER_METRICS_LISTEN: "off",
+      TIDEPOOL_SERVER_SSH_LISTEN: `127.0.0.1:${process.env.TIDEPOOL_UI_SSH_PORT}`,
+    },
+    reuseExistingServer: false,
+    timeout: 180_000,
+    stdout: "ignore",
+    stderr: "pipe",
+  },
+});

@@ -23,7 +23,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M3 - UI shell
 
-- [ ] M3.1 layout, theme and asset pipeline
+- [x] M3.1 layout, theme and asset pipeline
 - [ ] M3.2 sign-in and account pages
 - [ ] M3.3 admin pages
 - [ ] M3.4 activity feed and live updates

@@ -1,0 +1,91 @@
+// Package ui is the web UI (PRD §7.24, §11, §12): server-rendered pages
+// from embedded html/template files in the Tide look, with HTMX and
+// Alpine.js (its CSP build) for interaction, and no build step or CDN.
+//
+// Templates live in templates/: layout.html holds the page shell (the top
+// bar of §14.1, the slide-in menu for narrow screens and the theme
+// switch), and each file in templates/pages/ is one page that defines
+// "content" and, when it needs extra scripts, "head".
+//
+// Static files live in static/ and are served under /static/. The files
+// in static/css/ and static/js/ are joined in name order into one
+// minified bundle each (css/app.css and js/app.js); static/vendor/ holds
+// the third-party files scripts/uideps.sh vendors at pinned versions.
+// Every file is also served at a URL with a hash of its content in the
+// name, which templates get from the asset function and which is cached
+// for a year; see static.go.
+//
+// Every response from the UI's routes carries the security headers in
+// headers.go.
+package ui
+
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+)
+
+//go:embed templates static
+var embedded embed.FS
+
+// Options configures the UI.
+type Options struct {
+	// Logger receives rendering errors. The default is slog.Default().
+	Logger *slog.Logger
+}
+
+// UI serves the web UI's pages and static files.
+type UI struct {
+	logger *slog.Logger
+	assets *assets
+	pages  *pages
+}
+
+// New returns the UI built from the embedded templates and static files.
+func New(o Options) (*UI, error) {
+	return build(embedded, o)
+}
+
+// build returns the UI built from fsys, which holds templates/ and
+// static/ like the embedded files.
+func build(fsys fs.FS, o Options) (*UI, error) {
+	u := &UI{logger: o.Logger}
+	if u.logger == nil {
+		u.logger = slog.Default()
+	}
+	static, err := fs.Sub(fsys, "static")
+	if err != nil {
+		return nil, err
+	}
+	templates, err := fs.Sub(fsys, "templates")
+	if err != nil {
+		return nil, err
+	}
+	if u.assets, err = loadAssets(static, templates); err != nil {
+		return nil, fmt.Errorf("ui: static files: %w", err)
+	}
+	if u.pages, err = loadPages(templates, u.assets.url); err != nil {
+		return nil, fmt.Errorf("ui: templates: %w", err)
+	}
+	return u, nil
+}
+
+// Mount adds the UI's routes to r, all behind SecurityHeaders. Use it as
+// server.Options.Mount, or call it from one.
+func (u *UI) Mount(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(SecurityHeaders)
+		r.Get("/", u.home)
+		r.Get("/static/*", u.serveStatic)
+	})
+}
+
+// serveStatic serves the file named by the rest of the path after
+// /static/.
+func (u *UI) serveStatic(w http.ResponseWriter, r *http.Request) {
+	u.assets.serve(w, r, chi.URLParam(r, "*"))
+}

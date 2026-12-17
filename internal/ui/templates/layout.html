@@ -1,0 +1,92 @@
+{{define "layout" -}}
+<!DOCTYPE html>
+<html lang="en"{{if ne .Theme "auto"}} data-theme="{{.Theme}}"{{end}}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  {{/* htmx's settings for the Content-Security-Policy (headers.go): no
+       eval, no scripts in swapped content, and its indicator styles come
+       from app.css instead of an inline style element. Back and forward reload
+       the page instead of restoring a snapshot. */ -}}
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
+  <title>{{.Title}} · Tidepool</title>
+  <link rel="stylesheet" href="{{asset "css/app.css"}}">
+  <script src="{{asset "vendor/htmx.min.js"}}" defer></script>
+  {{block "head" .}}{{end -}}
+  {{/* app.js must run before Alpine, which starts as soon as its script
+       runs, so the alpine:init listeners are attached first. */ -}}
+  <script src="{{asset "js/app.js"}}" defer></script>
+  <script src="{{asset "vendor/alpine-csp.min.js"}}" defer></script>
+</head>
+<body x-data="shell" @keydown.escape.window="closeAll">
+  <a class="skip" href="#main">Skip to content</a>
+  {{template "topbar" .}}
+  {{template "drawer" .}}
+  <main id="main" class="page" tabindex="-1">
+    {{block "content" .}}{{end}}
+  </main>
+</body>
+</html>
+{{- end}}
+
+{{define "topbar" -}}
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>tidepool</a>
+    <nav class="nav" aria-label="Main">
+      {{- range .Nav}}
+      <a href="{{.Href}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>
+      {{- end}}
+    </nav>
+    <span class="grow"></span>
+    <div class="topbar-actions">
+      <a class="btn btn-primary new-server" href="/vms/new">+ New server</a>
+      <button class="icon-btn theme-toggle" type="button" data-theme-toggle @click="cycleTheme" aria-label="Change theme" :aria-label="themeLabel" :title="themeLabel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg>
+      </button>
+      <div class="account" @click.outside="closeAccount">
+        <button class="account-btn" type="button" x-ref="accountButton" @click="toggleAccount" aria-controls="account-menu" aria-expanded="false" :aria-expanded="accountOpen">
+          {{with .Account.Initial}}<span class="avatar" aria-hidden="true">{{.}}</span>{{end}}{{.Account.Name}}
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        </button>
+        <div id="account-menu" class="menu card" x-ref="accountMenu" x-show="accountOpen" x-cloak>
+          {{- range .Account.Links}}
+          <a href="{{.Href}}">{{.Label}}</a>
+          {{- end}}
+        </div>
+      </div>
+      <button class="icon-btn menu-btn" type="button" x-ref="menuButton" @click="toggleMenu" aria-label="Menu" aria-controls="mobile-menu" aria-expanded="false" :aria-expanded="menuOpen">
+        <svg viewBox="0 0 24 24" aria-hidden="true" x-show="!menuOpen"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" x-show="menuOpen" x-cloak><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+{{- end}}
+
+{{define "drawer" -}}
+<div class="drawer" x-show="menuOpen" x-cloak
+     x-transition:enter="drawer-enter" x-transition:enter-start="drawer-enter-start" x-transition:enter-end="drawer-enter-end">
+  <div class="drawer-scrim" @click="closeMenu"></div>
+  <div id="mobile-menu" class="drawer-panel" x-ref="drawer" @focusout="closeIfFocusLeft">
+    <nav aria-label="Main">
+      {{- range .Nav}}
+      <a href="{{.Href}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>
+      {{- end}}
+    </nav>
+    <hr class="drawer-divider">
+    {{- range .Account.Links}}
+    <a href="{{.Href}}">{{.Label}}</a>
+    {{- end}}
+    <div class="drawer-theme">
+      <span class="muted" id="drawer-theme-label">Theme</span>
+      <span class="grow"></span>
+      <div class="segmented" role="group" aria-labelledby="drawer-theme-label">
+        <button type="button" @click="setTheme('auto')" aria-pressed="false" :aria-pressed="isTheme('auto')">Auto</button>
+        <button type="button" @click="setTheme('light')" aria-pressed="false" :aria-pressed="isTheme('light')">Light</button>
+        <button type="button" @click="setTheme('dark')" aria-pressed="false" :aria-pressed="isTheme('dark')">Dark</button>
+      </div>
+    </div>
+  </div>
+</div>
+{{- end}}

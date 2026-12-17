@@ -129,6 +129,15 @@ func TestServerRunsReloadsAndStops(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(resp.Body), `"database":"ok"`) {
 		t.Fatalf("GET /healthz = %d %s", resp.StatusCode, resp.Body)
 	}
+	// The web UI is mounted beside the API, with its security headers.
+	home, err := http.Get("http://" + st.addr(":8181") + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = home.Body.Close()
+	if home.StatusCode != http.StatusOK || !strings.HasPrefix(home.Header.Get("Content-Type"), "text/html") || !strings.Contains(home.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Errorf("GET / = %d, Content-Type %q, CSP %q", home.StatusCode, home.Header.Get("Content-Type"), home.Header.Get("Content-Security-Policy"))
+	}
 	resp = st.get("http://" + st.addr("127.0.0.1:9191") + "/metrics")
 	if !strings.Contains(string(resp.Body), `tidepool_build_info{goversion=`) || !strings.Contains(string(resp.Body), `version="1.2.3"`) {
 		t.Errorf("metrics lack build_info:\n%s", resp.Body)

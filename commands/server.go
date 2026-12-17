@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/metrics"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/ui"
 )
 
 // ShutdownTimeout is how long the server waits for requests in flight
@@ -141,6 +142,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		}
 	}()
 
+	// The web UI's templates and static files are embedded; they are
+	// checked here, before the server listens.
+	webUI, err := ui.New(ui.Options{Logger: logger})
+	if err != nil {
+		return err
+	}
+
 	var ls server.Listeners
 	if ls.HTTP, err = c.listen("tcp", cfg.Server.HTTPListen); err != nil {
 		return fmt.Errorf("listening on server.http_listen: %w", err)
@@ -160,6 +168,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Checks: map[string]server.Check{
 			"database": server.StoreCheck(st),
 		},
+		Mount: webUI.Mount,
 	})
 
 	// runCtx ends with ctx, or when Serve fails, and stops the reload loop

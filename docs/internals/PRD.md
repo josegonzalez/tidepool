@@ -1291,12 +1291,14 @@ The stack is Logpond's (Logpond §11): server-rendered HTML, HTMX for server int
 - **asciinema-player**, loaded only on the session player page.
 - **HTMX's SSE extension** for the activity feed, timers and progress logs, alongside the WebSocket extension Logpond already uses.
 - **Mobile layouts** for every page (§12).
+- **Alpine.js's CSP build**, so the Content-Security-Policy needs neither `'unsafe-eval'` nor `'unsafe-inline'`. Every UI response carries that policy (scripts, styles, fonts and connections from the server only; `frame-ancestors 'none'`), with `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`. Templates have no inline scripts, styles or style attributes, and HTMX runs with `allowEval` off. A page that needs more sets its own policy: the terminal and session player pages allow the inline styles xterm.js and asciinema-player add, and the session player (replay) page also needs `'wasm-unsafe-eval'` for asciinema-player's WebAssembly.
+- **Vendored files** are committed in `internal/ui/static/vendor/`, at versions pinned in `internal/ui/package-lock.json` and checked by CI, and every static file is served at a URL with a hash of its content, cached for a year, and gzipped when the browser accepts it.
 
 The main pages keep Logpond's approximately-60KB gzipped budget; the terminal and player pages are measured and reported separately.
 
 ## 12. Visual style
 
-Tidepool uses Tide, the theme shared by the Dokku projects, with Logpond's type, color, spacing, theme modes (Auto, Light, Dark) and density rules (Logpond §12). Tidepool adds:
+Tidepool uses Tide, the theme shared by the Dokku projects, with Logpond's type, color, spacing, theme modes (Auto, Light, Dark) and density rules (Logpond §12). The theme is kept in a `tidepool_theme` cookie per browser, which the server reads to render the page in that theme. Tidepool adds:
 
 - **State colors** for server states: running, stopped, transitional states (pending, provisioning, bootstrapping, stopping, terminating), failed, and paused as an overlay.
 - **Countdown chips** for idle and lifetime timers, which change color as warnings approach.
@@ -1305,7 +1307,7 @@ Tidepool uses Tide, the theme shared by the Dokku projects, with Logpond's type,
 - **CLI output**: progress is one line per step with a checkmark (or a cross on failure) and its duration, followed by a one-line summary with the timers; failures name what happened and the next commands to run. Tables are plain aligned columns with the state word in its color; `--plain` and `--json` follow cli-skeleton.
 
 The chosen designs are recorded in `docs/internals/ui-layout.md`.
-- **Terminal and player** use the monospace font from Logpond §12.2 and follow the theme's light and dark palettes.
+- **Terminal and player** use the monospace font from Logpond §12.2 and follow the theme's light and dark palettes. Their pages carry their own Content-Security-Policy (§11), the replay page with `'wasm-unsafe-eval'` for asciinema-player.
 
 ## 13. API specification
 
@@ -1442,11 +1444,11 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ ◉ tidepool   Activity  Servers  Sessions  Admin        [+ New server] ◐ jose ▾ │
+│ ◉ tidepool  Activity  Servers  Sessions  Hosts  Access  Admin  [+ New server] ◐ jose ▾ │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-On phones the links collapse into a menu and "+ New server" stays visible.
+◐ cycles the theme (Auto, Light, Dark). Below tablet width the links, Account and the theme switch move into a menu that slides in from the right below the bar, and "+ New server" stays visible.
 
 ### 14.2 Activity feed (`GET /`)
 

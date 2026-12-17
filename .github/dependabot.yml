@@ -1,6 +1,7 @@
 # Keeps the Go modules (including govulncheck, pinned by go.mod's tool
-# directive), the commit SHAs that workflow actions are pinned to, and the
-# digests the Dockerfile's images are pinned to up to date. Minor and patch
+# directive), the commit SHAs that workflow actions are pinned to, the
+# digests the Dockerfile's images are pinned to, and the UI's npm pins up
+# to date. Minor and patch
 # updates of each ecosystem come in one pull request a week; major updates
 # come one per pull request. The tools in mise.toml and OpenTofu in the
 # Dockerfile are bumped by hand.
@@ -26,4 +27,22 @@ updates:
       interval: weekly
     groups:
       docker:
+        update-types: [minor, patch]
+  # The UI's vendored frontend files. A bump only changes the pins: run
+  # `mise run ui:vendor` on its branch and commit the files, or the ui
+  # job's vendor check fails.
+  - package-ecosystem: npm
+    directories: [/internal/ui]
+    schedule:
+      interval: weekly
+    groups:
+      ui-vendor:
+        update-types: [minor, patch]
+  # Playwright, for the browser tests.
+  - package-ecosystem: npm
+    directories: [/test/ui]
+    schedule:
+      interval: weekly
+    groups:
+      ui-tests:
         update-types: [minor, patch]

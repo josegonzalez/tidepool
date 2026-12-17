@@ -1,0 +1,12 @@
+{
+  "name": "tidepool-ui-tests",
+  "private": true,
+  "description": "Browser tests for the web UI, run by `mise run test:ui`; see docs/development.md.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

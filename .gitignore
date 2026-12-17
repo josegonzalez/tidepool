@@ -8,3 +8,5 @@
 /test/ui/test-results/
 /test/ui/playwright-report/
 .DS_Store
+/.vendor-cache/
+/internal/ui/node_modules/
