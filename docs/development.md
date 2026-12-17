@@ -102,7 +102,7 @@ API tests send their requests through `internal/api/apitest`: `apitest.New(t)` r
 
 ## Signing in and authenticating API calls
 
-`internal/auth` holds users, sessions and sign-in (PRD §7.26). Every route needs a signed-in user unless it is in `auth.DefaultPublic` (the health check, static files, the sign-in and invite pages and `POST/DELETE /api/session` and `POST /api/invites/accept`), so a new route is protected by default. A request without a user gets `401` (JSON) or, for a page, a redirect to `/login`.
+`internal/auth` holds users, sessions, sign-in, API tokens, groups and permission sets (PRD §7.26). Every route has an access rule in `auth.DefaultRules`, keyed by method and route pattern (`"GET /api/me/tokens"`): open (`Public`), any signed-in user, `Admin`, `Session` (no API tokens), the token `Scope` it needs (by default `read` for `GET` and `HEAD`, `admin` otherwise), or a `Permission` flag from `internal/permissions`. A route without a rule is refused for everyone with `403`, and `TestEveryRouteHasARule` in `commands/` walks the real router so a new route can't ship without one, nor a rule outlive its route. A request without a user gets `401` (JSON) or, for a page, a redirect to `/login`.
 
 To try the API from a checkout, start the server with a bootstrap admin, sign in with curl and keep the cookie, then choose a new password, which the first session must do before anything else:
 
@@ -113,9 +113,15 @@ curl -b tmp/cookies -c tmp/cookies -H 'Content-Type: application/json' -d '{"new
 curl -b tmp/cookies http://localhost:8080/api/me
 ```
 
-With a bare name (`TIDEPOOL_AUTH_BOOTSTRAP_ADMIN=admin`) the temporary password is in the server's log, on the line `auth: bootstrap admin ready with a temporary password`. The session cookie is `tidepool_session` over plain HTTP and `__Host-tidepool_session` over HTTPS (`auth.session.secure_cookie`). JSON bodies must be sent as `application/json` (`415` otherwise) and are limited to 16 KiB. State-changing requests from another origin are refused with `403 cross_origin` (the browser's `Sec-Fetch-Site` and `Origin` headers); curl sends neither and is allowed. API tokens (`Authorization: Bearer`) come with #24, through the `auth.Authenticator` interface.
+With a bare name (`TIDEPOOL_AUTH_BOOTSTRAP_ADMIN=admin`) the temporary password is in the server's log, on the line `auth: bootstrap admin ready with a temporary password`. The session cookie is `tidepool_session` over plain HTTP and `__Host-tidepool_session` over HTTPS (`auth.session.secure_cookie`). JSON bodies must be sent as `application/json` (`415` otherwise) and are limited to 16 KiB. State-changing requests from another origin are refused with `403 cross_origin` (the browser's `Sec-Fetch-Site` and `Origin` headers); curl sends neither and is allowed. An admin session can then make an API token for the CLI (the value is shown once), and the API commands read it from a file:
 
-In code, `auth.FromContext(ctx)` returns the signed-in `*auth.Principal`; the middleware also sets the audit actor. Wrap admin routes in `auth.RequireAdmin`, and routes that only a browser session may use (changing the password, adding keys, managing users) in `auth.RequireSession`. Every route mounted with `server.Options.MountStreams` goes through `auth.Service.TrackStreams`, which ends the stream when its session or user loses access (sign-out, password change, disable, role change, eviction, the session's absolute expiry). Running behind a reverse proxy without `auth.proxy.trusted_proxies` makes every client share the proxy's address, and so one sign-in rate limit; the server logs a warning about it at most once an hour. Tests sign in for real: see `internal/auth/helpers_test.go` and `internal/auth/authapi/authapi_test.go`, which use small argon2 parameters (`auth.HashParams`) so hashing stays fast. The browser tests sign in once as the bootstrap admin in `test/ui/e2e/auth.setup.mjs` and reuse the session; a spec that needs to start signed out sets `test.use({ storageState: { cookies: [], origins: [] } })`.
+```shell
+curl -b tmp/cookies -H 'Content-Type: application/json' -d '{"name":"cli","scope":"admin","expires_in_days":30}' http://localhost:8080/api/me/tokens
+printf '%s' 'tp_...' > tmp/token && chmod 600 tmp/token
+TIDEPOOL_SERVER=http://localhost:8080 TIDEPOOL_TOKEN_FILE=tmp/token bin/tidepool groups list
+```
+
+In code, `auth.FromContext(ctx)` returns the signed-in `*auth.Principal`; the middleware also sets the audit actor. Give a new route its rule in `auth.DefaultRules`; `auth.RequireAdmin` and `auth.RequireSession` remain for handlers that check again. `Service.Permissions(ctx, userID)` returns a user's effective permissions (the union of the sets assigned to them and their groups), and `Principal.ScopeAllows` and `Principal.AllowsServer` say what an API token may do. Every route mounted with `server.Options.MountStreams` goes through `auth.Service.TrackStreams`, which ends the stream when its session, token or user loses access (sign-out, password change, disable, role change, eviction, the session's or token's expiry, a revoked token, a change to the user's groups or permission sets). Running behind a reverse proxy without `auth.proxy.trusted_proxies` makes every client share the proxy's address, and so one sign-in rate limit; the server logs a warning about it at most once an hour. Tests sign in for real: see `internal/auth/helpers_test.go` and `internal/auth/authapi/authapi_test.go`, which use small argon2 parameters (`auth.HashParams`) so hashing stays fast. The browser tests sign in once as the bootstrap admin in `test/ui/e2e/auth.setup.mjs` and reuse the session; a spec that needs to start signed out sets `test.use({ storageState: { cookies: [], origins: [] } })`.
 
 ## The web UI
 
@@ -170,7 +176,8 @@ The browser tests publish entries through `POST /test/activity` and `POST /test/
 | `api/` | The OpenAPI document and the oapi-codegen configuration. |
 | `internal/api/gen/` | Models generated from `api/openapi.yaml`. |
 | `internal/server/` | The HTTP router, middleware, `/healthz`, metrics and the serve and shutdown lifecycle. |
-| `internal/auth/` | Users, sessions, sign-in, invites and SSH keys, with their API in `authapi/` (see [signing in](#signing-in-and-authenticating-api-calls)). |
+| `internal/auth/` | Users, sessions, sign-in, invites, SSH keys, API tokens, groups, permission sets and the route rules, with their API in `authapi/` (see [signing in](#signing-in-and-authenticating-api-calls)). |
+| `internal/permissions/` | The permission set document, its validation, and the union and checks over it. |
 | `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
 | `internal/events/` | The in-process publish/subscribe hub and its Server-Sent Events streams. |
 | `internal/activity/` | The activity feed: recording, listing, filters and retention, with `GET /api/events` in `activityapi/`. |

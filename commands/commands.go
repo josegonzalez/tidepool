@@ -11,12 +11,64 @@ import (
 // Commands returns the factory for every tidepool command, keyed by its
 // space-separated name.
 func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactory {
+	api := func() apiCommand { return apiCommand{Meta: meta} }
 	return map[string]cli.CommandFactory{
 		"server": func() (cli.Command, error) {
 			return &ServerCommand{Meta: meta}, nil
 		},
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
+		},
+		"tokens list": func() (cli.Command, error) {
+			return &TokensListCommand{apiCommand: api()}, nil
+		},
+		"tokens revoke": func() (cli.Command, error) {
+			return &TokensRevokeCommand{apiCommand: api()}, nil
+		},
+		"groups list": func() (cli.Command, error) {
+			return &GroupsListCommand{apiCommand: api()}, nil
+		},
+		"groups show": func() (cli.Command, error) {
+			return &GroupsShowCommand{apiCommand: api()}, nil
+		},
+		"groups create": func() (cli.Command, error) {
+			return &GroupsCreateCommand{apiCommand: api()}, nil
+		},
+		"groups edit": func() (cli.Command, error) {
+			return &GroupsEditCommand{apiCommand: api()}, nil
+		},
+		"groups delete": func() (cli.Command, error) {
+			return &GroupsDeleteCommand{apiCommand: api()}, nil
+		},
+		"groups add-member": func() (cli.Command, error) {
+			return &GroupsAddMemberCommand{apiCommand: api()}, nil
+		},
+		"groups remove-member": func() (cli.Command, error) {
+			return &GroupsRemoveMemberCommand{apiCommand: api()}, nil
+		},
+		"groups link-proxy": func() (cli.Command, error) {
+			return &GroupsLinkProxyCommand{apiCommand: api()}, nil
+		},
+		"permission-sets list": func() (cli.Command, error) {
+			return &PermissionSetsListCommand{apiCommand: api()}, nil
+		},
+		"permission-sets show": func() (cli.Command, error) {
+			return &PermissionSetsShowCommand{apiCommand: api()}, nil
+		},
+		"permission-sets create": func() (cli.Command, error) {
+			return &PermissionSetsCreateCommand{apiCommand: api()}, nil
+		},
+		"permission-sets edit": func() (cli.Command, error) {
+			return &PermissionSetsEditCommand{apiCommand: api()}, nil
+		},
+		"permission-sets delete": func() (cli.Command, error) {
+			return &PermissionSetsDeleteCommand{apiCommand: api()}, nil
+		},
+		"permission-sets grant": func() (cli.Command, error) {
+			return &PermissionSetsGrantCommand{apiCommand: api()}, nil
+		},
+		"permission-sets revoke": func() (cli.Command, error) {
+			return &PermissionSetsRevokeCommand{apiCommand: api()}, nil
 		},
 	}
 }

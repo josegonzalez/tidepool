@@ -145,6 +145,7 @@ func (s *Service) UpdateUser(ctx context.Context, by *Principal, id string, c Us
 		return User{}, err
 	}
 	roleChanged := false
+	var revoked []string
 	u, err := s.change(ctx, id, "user.update", func(tx *sql.Tx, u *User) error {
 		if c.Role != nil && *c.Role != u.Role {
 			if u.ID == by.User.ID {
@@ -153,6 +154,18 @@ func (s *Service) UpdateUser(ctx context.Context, by *Principal, id string, c Us
 			if err := s.keepAnAdmin(ctx, tx, *u); err != nil {
 				return err
 			}
+			if u.Role == RoleAdmin {
+				// Admin-scope tokens are for admins only, and so are
+				// tokens made for other users.
+				ids, err := s.revokeUserTokens(ctx, tx, *u, ScopeAdmin, "demoted")
+				if err != nil {
+					return err
+				}
+				if revoked, err = s.revokeCreatedTokens(ctx, tx, *u, "creator demoted"); err != nil {
+					return err
+				}
+				revoked = append(revoked, ids...)
+			}
 			u.Role = *c.Role
 			roleChanged = true
 		}
@@ -160,8 +173,10 @@ func (s *Service) UpdateUser(ctx context.Context, by *Principal, id string, c Us
 		return nil
 	})
 	if err == nil && roleChanged {
-		// Open streams were filtered for the old role.
+		// Open streams were filtered for the old role; this also ends
+		// those of the revoked tokens.
 		s.endUserStreams(u.ID)
+		s.endTokenStreams(revoked...)
 	}
 	return u, err
 }
@@ -182,8 +197,8 @@ func (s *Service) keepAnAdmin(ctx context.Context, tx *sql.Tx, u User) error {
 	return nil
 }
 
-// SetDisabled disables or enables a user. Disabling ends their sessions
-// and schedules their volumes for deletion after
+// SetDisabled disables or enables a user. Disabling ends their sessions,
+// revokes their API tokens and schedules their volumes for deletion after
 // retention.offboarded_volumes (PRD §7.26.2); enabling clears both. An
 // admin can't disable themselves, nor the last enabled admin.
 func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, disabled bool) (User, error) {
@@ -191,6 +206,7 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 	if disabled {
 		action = "user.disable"
 	}
+	var revoked []string
 	u, err := s.change(ctx, id, action, func(tx *sql.Tx, u *User) error {
 		if u.Disabled() == disabled {
 			return errUnchanged
@@ -208,11 +224,19 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 		now := s.clock.Now().UTC()
 		u.DisabledAt = now
 		u.VolumesDeleteAfter = now.Add(s.cfg().Retention.OffboardedVolumes.Std())
-		_, err := deleteUserSessions(ctx, tx, u.ID, "")
+		if _, err := deleteUserSessions(ctx, tx, u.ID, ""); err != nil {
+			return err
+		}
+		if _, err := s.revokeUserTokens(ctx, tx, *u, "", "disabled"); err != nil {
+			return err
+		}
+		var err error
+		revoked, err = s.revokeCreatedTokens(ctx, tx, *u, "creator disabled")
 		return err
 	})
 	if err == nil && disabled {
 		s.endUserStreams(u.ID)
+		s.endTokenStreams(revoked...)
 	}
 	return u, err
 }

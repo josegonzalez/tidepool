@@ -45,6 +45,13 @@ type env struct {
 
 type envOption func(*Options)
 
+// testRules are the rules of the test router's own routes.
+var testRules = map[string]Rule{
+	"GET /page":       {},
+	"POST /api/thing": {},
+	"GET /stream":     {},
+}
+
 func newEnv(t *testing.T, mutate func(*config.Config), opts ...envOption) *env {
 	t.Helper()
 	e := &env{t: t, cfg: config.Default(), st: storetest.New(t), clock: clock.NewFake(start), logs: &logtest.Buffer{}}
@@ -54,7 +61,7 @@ func newEnv(t *testing.T, mutate func(*config.Config), opts ...envOption) *env {
 	logger := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock, Logger: logger})
 	o := Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return e.cfg }, Clock: e.clock,
-		Logger: logger, HashParams: testParams, Public: []string{"GET /open"}}
+		Logger: logger, HashParams: testParams, Public: []string{"GET /open"}, Rules: testRules}
 	for _, fn := range opts {
 		fn(&o)
 	}

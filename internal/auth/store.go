@@ -50,7 +50,11 @@ type User struct {
 	DisabledAt         time.Time
 	VolumesDeleteAfter time.Time
 	LastSeenAt         time.Time
-	CreatedAt          time.Time
+	// LastProxySignInAt is the user's last request signed in through
+	// the auth proxy, kept to the minute; a proxy user's API tokens stop
+	// working when it is older than auth.proxy.token_sign_in_window.
+	LastProxySignInAt time.Time
+	CreatedAt         time.Time
 }
 
 // Disabled reports whether the user is disabled.
@@ -64,16 +68,16 @@ type querier interface {
 }
 
 const userColumns = `id, username, role, source, display_name, email, password_hash, must_change_password,
-	uid, gid, disabled_at, volumes_delete_after, last_seen_at, created_at`
+	uid, gid, disabled_at, volumes_delete_after, last_seen_at, last_proxy_sign_in_at, created_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(s scanner) (User, error) {
 	var u User
 	var display, email, hash sql.NullString
-	var disabled, volumes, seen sql.NullTime
+	var disabled, volumes, seen, proxied sql.NullTime
 	err := s.Scan(&u.ID, &u.Username, &u.Role, &u.Source, &display, &email, &hash, &u.MustChangePassword,
-		&u.UID, &u.GID, &disabled, &volumes, &seen, &u.CreatedAt)
+		&u.UID, &u.GID, &disabled, &volumes, &seen, &proxied, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -81,7 +85,7 @@ func scanUser(s scanner) (User, error) {
 		return User{}, err
 	}
 	u.DisplayName, u.Email, u.PasswordHash = display.String, email.String, hash.String
-	u.DisabledAt, u.VolumesDeleteAfter, u.LastSeenAt = disabled.Time, volumes.Time, seen.Time
+	u.DisabledAt, u.VolumesDeleteAfter, u.LastSeenAt, u.LastProxySignInAt = disabled.Time, volumes.Time, seen.Time, proxied.Time
 	return u, nil
 }
 

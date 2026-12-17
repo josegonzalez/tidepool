@@ -1,0 +1,443 @@
+// Package permissions is the document a permission set holds (PRD
+// §7.26.4): what a developer may do beyond using their own servers. Admins
+// define permission sets in the API or in the configuration file, and
+// assign them to users and groups; owners grant them on servers. A
+// developer's permissions are the union of every set that reaches them.
+//
+// Each feature checks its own part when it lands: the templates a user
+// may use (§7.1.5), the server actions (§7.17.1), recordings (§7.30),
+// host logins, approvals and enrollment (§7.35), break-glass, forwarding
+// (§7.11.4) and host shells (§7.20.3). Nothing here grants an admin
+// capability: admins can do everything, and developers can never manage
+// users, groups, permission sets or the audit log.
+package permissions
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// Any matches every name or label value.
+const Any = "*"
+
+// Server actions, on servers shared with the user under the set, or on
+// every server when the set is assigned to the user or a group.
+const (
+	ServerConnect      = "connect"
+	ServerViewSessions = "view_sessions"
+	ServerJoinRead     = "join_read"
+	ServerJoinWrite    = "join_write"
+	ServerPause        = "pause"
+	ServerStop         = "stop"
+	ServerTerminate    = "terminate"
+	ServerShare        = "share"
+	ServerPreviews     = "previews"
+)
+
+// ServerActions are every server action, in the order the API lists them.
+var ServerActions = []string{ServerConnect, ServerViewSessions, ServerJoinRead, ServerJoinWrite, ServerPause,
+	ServerStop, ServerTerminate, ServerShare, ServerPreviews}
+
+// Recording access levels, beyond the user's own recordings, which they
+// can always watch, search and export.
+const (
+	RecordingsNone   = ""
+	RecordingsShared = "shared"
+	RecordingsAll    = "all"
+)
+
+// Flags a route can require, besides the scoped lists.
+const (
+	FlagBreakGlass      = "break_glass"
+	FlagPortForwarding  = "port_forwarding"
+	FlagAgentForwarding = "agent_forwarding"
+	FlagHostShell       = "host_shell"
+	FlagEnrollHosts     = "enroll_hosts"
+	FlagApproveAccess   = "approve_access"
+)
+
+// Flags are the names Has takes.
+var Flags = []string{FlagBreakGlass, FlagPortForwarding, FlagAgentForwarding, FlagHostShell, FlagEnrollHosts, FlagApproveAccess}
+
+// Limits on a document.
+const (
+	MaxEntries   = 100
+	MaxNameLen   = 64
+	maxLabelKey  = 63
+	maxLabelVal  = 63
+	maxLoginName = 32
+)
+
+// Labels match hosts: every key must be present with the value, or with
+// any value for Any. No labels match every host.
+type Labels map[string]string
+
+// Recordings is which other users' recordings the user can watch, search
+// and export: RecordingsNone, RecordingsShared (on servers shared with
+// them) or RecordingsAll.
+type Recordings struct {
+	Watch  string `json:"watch,omitempty" yaml:"watch"`
+	Search string `json:"search,omitempty" yaml:"search"`
+	Export string `json:"export,omitempty" yaml:"export"`
+}
+
+// HostLogin grants logins on registered hosts matching labels, with or
+// without sudo (§7.35.5).
+type HostLogin struct {
+	Labels Labels   `json:"labels,omitempty" yaml:"labels"`
+	Logins []string `json:"logins" yaml:"logins"`
+	Sudo   bool     `json:"sudo,omitempty" yaml:"sudo"`
+}
+
+// ApproveAccess lets the user approve access requests for hosts matching
+// labels (§7.35.6).
+type ApproveAccess struct {
+	Labels Labels `json:"labels,omitempty" yaml:"labels"`
+}
+
+// EnrollHosts lets the user enroll hosts with the profiles (Any for all),
+// carrying labels within Labels (§7.35.1).
+type EnrollHosts struct {
+	Profiles []string `json:"profiles" yaml:"profiles"`
+	Labels   Labels   `json:"labels,omitempty" yaml:"labels"`
+}
+
+// Permissions is a permission set's document, or the union of several.
+type Permissions struct {
+	// Templates are the template names the user may use, or Any.
+	Templates []string `json:"templates,omitempty" yaml:"templates"`
+	// Grantable are the permission sets an owner may grant when sharing
+	// a server (§7.17.1), by name, or Any.
+	Grantable []string `json:"grantable,omitempty" yaml:"grantable"`
+	// Server are server actions (ServerActions).
+	Server          []string        `json:"server,omitempty" yaml:"server"`
+	Recordings      Recordings      `json:"recordings,omitzero" yaml:"recordings"`
+	HostLogins      []HostLogin     `json:"host_logins,omitempty" yaml:"host_logins"`
+	ApproveAccess   []ApproveAccess `json:"approve_access,omitempty" yaml:"approve_access"`
+	EnrollHosts     []EnrollHosts   `json:"enroll_hosts,omitempty" yaml:"enroll_hosts"`
+	BreakGlass      bool            `json:"break_glass,omitempty" yaml:"break_glass"`
+	PortForwarding  bool            `json:"port_forwarding,omitempty" yaml:"port_forwarding"`
+	AgentForwarding bool            `json:"agent_forwarding,omitempty" yaml:"agent_forwarding"`
+	HostShell       bool            `json:"host_shell,omitempty" yaml:"host_shell"`
+}
+
+var (
+	nameRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	setNameRE  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?$`)
+	labelKeyRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9._/-]{0,62})$`)
+	labelValRE = regexp.MustCompile(`^[A-Za-z0-9._-]{0,63}$`)
+	loginRE    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+)
+
+// ValidSetName reports whether s can name a permission set or a group:
+// 1-64 letters, digits, spaces and . _ -, starting with a letter or
+// digit and not ending with a space.
+func ValidSetName(s string) bool { return setNameRE.MatchString(s) }
+
+// Error is a document field that breaks a rule.
+type Error struct {
+	Field string
+	Msg   string
+}
+
+func (e *Error) Error() string { return e.Field + " " + e.Msg }
+
+func bad(field, format string, args ...any) error {
+	return &Error{Field: field, Msg: fmt.Sprintf(format, args...)}
+}
+
+// names checks a list of names, each a name or Any, at most MaxEntries.
+func names(field string, list []string, re *regexp.Regexp) error {
+	if len(list) > MaxEntries {
+		return bad(field, "must have at most %d entries", MaxEntries)
+	}
+	for i, n := range list {
+		if n != Any && !re.MatchString(n) {
+			return bad(fmt.Sprintf("%s[%d]", field, i), "must be %s or a name of 1-64 letters, digits and . _ -", Any)
+		}
+	}
+	return nil
+}
+
+func (l Labels) check(field string) error {
+	if len(l) > MaxEntries {
+		return bad(field, "must have at most %d labels", MaxEntries)
+	}
+	for k, v := range l {
+		if !labelKeyRE.MatchString(k) {
+			return bad(field, "key %q must be 1-63 lowercase letters, digits and . _ / -, starting with a letter or digit", k)
+		}
+		if v != Any && !labelValRE.MatchString(v) {
+			return bad(field+"."+k, "must be %s or up to 63 letters, digits and . _ -", Any)
+		}
+	}
+	return nil
+}
+
+func recordingLevel(field, v string) error {
+	if v != RecordingsNone && v != RecordingsShared && v != RecordingsAll {
+		return bad(field, "must be shared or all, or left out")
+	}
+	return nil
+}
+
+// Validate checks the document.
+func (p Permissions) Validate() error {
+	if err := names("templates", p.Templates, nameRE); err != nil {
+		return err
+	}
+	if err := names("grantable", p.Grantable, setNameRE); err != nil {
+		return err
+	}
+	if len(p.Server) > MaxEntries {
+		return bad("server", "must have at most %d entries", MaxEntries)
+	}
+	for i, a := range p.Server {
+		if !slices.Contains(ServerActions, a) {
+			return bad(fmt.Sprintf("server[%d]", i), "must be one of %s", strings.Join(ServerActions, ", "))
+		}
+	}
+	for _, r := range []struct{ field, v string }{{"recordings.watch", p.Recordings.Watch},
+		{"recordings.search", p.Recordings.Search}, {"recordings.export", p.Recordings.Export}} {
+		if err := recordingLevel(r.field, r.v); err != nil {
+			return err
+		}
+	}
+	if len(p.HostLogins) > MaxEntries || len(p.ApproveAccess) > MaxEntries || len(p.EnrollHosts) > MaxEntries {
+		return bad("permissions", "lists must have at most %d entries", MaxEntries)
+	}
+	for i, h := range p.HostLogins {
+		f := fmt.Sprintf("host_logins[%d]", i)
+		if err := h.Labels.check(f + ".labels"); err != nil {
+			return err
+		}
+		if len(h.Logins) == 0 || len(h.Logins) > MaxEntries {
+			return bad(f+".logins", "must name 1 to %d logins", MaxEntries)
+		}
+		for j, l := range h.Logins {
+			if !loginRE.MatchString(l) {
+				return bad(fmt.Sprintf("%s.logins[%d]", f, j), "must be a login name such as deploy: up to 32 lowercase letters, digits, _ and -")
+			}
+		}
+	}
+	for i, a := range p.ApproveAccess {
+		if err := a.Labels.check(fmt.Sprintf("approve_access[%d].labels", i)); err != nil {
+			return err
+		}
+	}
+	for i, e := range p.EnrollHosts {
+		f := fmt.Sprintf("enroll_hosts[%d]", i)
+		if len(e.Profiles) == 0 {
+			return bad(f+".profiles", "must name at least one profile, or %s", Any)
+		}
+		if err := names(f+".profiles", e.Profiles, nameRE); err != nil {
+			return err
+		}
+		if err := e.Labels.check(f + ".labels"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Normalize sorts and deduplicates the name lists, so equal documents
+// compare and print the same.
+func (p Permissions) Normalize() Permissions {
+	p.Templates = sortedSet(p.Templates)
+	p.Grantable = sortedSet(p.Grantable)
+	var server []string
+	for _, a := range ServerActions {
+		if slices.Contains(p.Server, a) {
+			server = append(server, a)
+		}
+	}
+	p.Server = server
+	// p shares its slices with the caller's document, which may be the
+	// configuration in effect read by other goroutines: write to copies.
+	p.HostLogins = cloneLogins(p.HostLogins)
+	p.EnrollHosts = cloneEnroll(p.EnrollHosts)
+	for i := range p.HostLogins {
+		p.HostLogins[i].Logins = sortedSet(p.HostLogins[i].Logins)
+	}
+	for i := range p.EnrollHosts {
+		p.EnrollHosts[i].Profiles = sortedSet(p.EnrollHosts[i].Profiles)
+	}
+	return p
+}
+
+func sortedSet(list []string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	if slices.Contains(list, Any) {
+		return []string{Any}
+	}
+	out := slices.Clone(list)
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// recordingRank orders the recording levels.
+func recordingRank(v string) int {
+	switch v {
+	case RecordingsAll:
+		return 2
+	case RecordingsShared:
+		return 1
+	}
+	return 0
+}
+
+func widest(a, b string) string {
+	if recordingRank(b) > recordingRank(a) {
+		return b
+	}
+	return a
+}
+
+// Union returns what any of the documents allows.
+func Union(docs ...Permissions) Permissions {
+	var out Permissions
+	for _, d := range docs {
+		out.Templates = append(out.Templates, d.Templates...)
+		out.Grantable = append(out.Grantable, d.Grantable...)
+		out.Server = append(out.Server, d.Server...)
+		out.Recordings.Watch = widest(out.Recordings.Watch, d.Recordings.Watch)
+		out.Recordings.Search = widest(out.Recordings.Search, d.Recordings.Search)
+		out.Recordings.Export = widest(out.Recordings.Export, d.Recordings.Export)
+		out.HostLogins = append(out.HostLogins, cloneLogins(d.HostLogins)...)
+		out.ApproveAccess = append(out.ApproveAccess, d.ApproveAccess...)
+		out.EnrollHosts = append(out.EnrollHosts, cloneEnroll(d.EnrollHosts)...)
+		out.BreakGlass = out.BreakGlass || d.BreakGlass
+		out.PortForwarding = out.PortForwarding || d.PortForwarding
+		out.AgentForwarding = out.AgentForwarding || d.AgentForwarding
+		out.HostShell = out.HostShell || d.HostShell
+	}
+	return out.Normalize()
+}
+
+func cloneLogins(in []HostLogin) []HostLogin {
+	if in == nil {
+		return nil
+	}
+	out := make([]HostLogin, len(in))
+	for i, h := range in {
+		out[i] = HostLogin{Labels: maps.Clone(h.Labels), Logins: slices.Clone(h.Logins), Sudo: h.Sudo}
+	}
+	return out
+}
+
+func cloneEnroll(in []EnrollHosts) []EnrollHosts {
+	if in == nil {
+		return nil
+	}
+	out := make([]EnrollHosts, len(in))
+	for i, e := range in {
+		out[i] = EnrollHosts{Profiles: slices.Clone(e.Profiles), Labels: maps.Clone(e.Labels)}
+	}
+	return out
+}
+
+func allows(list []string, name string) bool {
+	return slices.Contains(list, Any) || slices.Contains(list, name)
+}
+
+// CanUseTemplate reports whether the template may be used.
+func (p Permissions) CanUseTemplate(name string) bool { return allows(p.Templates, name) }
+
+// CanGrant reports whether the permission set called name may be granted
+// when sharing a server. Names compare without regard to case.
+func (p Permissions) CanGrant(name string) bool {
+	return slices.ContainsFunc(p.Grantable, func(g string) bool { return g == Any || strings.EqualFold(g, name) })
+}
+
+// CanServer reports whether the server action is allowed.
+func (p Permissions) CanServer(action string) bool { return slices.Contains(p.Server, action) }
+
+// Matches reports whether a host with the labels matches l.
+func (l Labels) Matches(host map[string]string) bool {
+	for k, v := range l {
+		hv, ok := host[k]
+		if !ok || (v != Any && v != hv) {
+			return false
+		}
+	}
+	return true
+}
+
+// HostLogin reports whether login is granted on a host with the labels,
+// and whether with sudo.
+func (p Permissions) HostLogin(host map[string]string, login string) (ok, sudo bool) {
+	for _, h := range p.HostLogins {
+		if h.Labels.Matches(host) && slices.Contains(h.Logins, login) {
+			ok = true
+			sudo = sudo || h.Sudo
+		}
+	}
+	return ok, sudo
+}
+
+// CanApprove reports whether access requests for a host with the labels
+// may be approved.
+func (p Permissions) CanApprove(host map[string]string) bool {
+	return slices.ContainsFunc(p.ApproveAccess, func(a ApproveAccess) bool { return a.Labels.Matches(host) })
+}
+
+// CanEnroll reports whether a host may be enrolled with the profile and
+// labels: some entry allows the profile and holds every label.
+func (p Permissions) CanEnroll(profile string, labels map[string]string) bool {
+	return slices.ContainsFunc(p.EnrollHosts, func(e EnrollHosts) bool {
+		if !allows(e.Profiles, profile) {
+			return false
+		}
+		for k, v := range labels {
+			ev, ok := e.Labels[k]
+			if !ok || (ev != Any && ev != v) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// Has reports whether a flag (Flags) is set: a boolean permission, or
+// for FlagEnrollHosts and FlagApproveAccess, any entry.
+func (p Permissions) Has(flag string) bool {
+	switch flag {
+	case FlagBreakGlass:
+		return p.BreakGlass
+	case FlagPortForwarding:
+		return p.PortForwarding
+	case FlagAgentForwarding:
+		return p.AgentForwarding
+	case FlagHostShell:
+		return p.HostShell
+	case FlagEnrollHosts:
+		return len(p.EnrollHosts) > 0
+	case FlagApproveAccess:
+		return len(p.ApproveAccess) > 0
+	}
+	return false
+}
+
+// Parse decodes a stored document, refusing unknown fields.
+func Parse(data []byte) (Permissions, error) {
+	var p Permissions
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return Permissions{}, err
+	}
+	return p, nil
+}
+
+// Encode returns the stored form of the normalized document.
+func (p Permissions) Encode() string {
+	b, _ := json.Marshal(p.Normalize())
+	return string(b)
+}

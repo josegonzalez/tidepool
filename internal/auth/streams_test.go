@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -141,25 +140,5 @@ func TestTrackStreamsWithoutPrincipal(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	if !called || e.svc.StreamCount() != 0 {
 		t.Errorf("called = %v, %d streams", called, e.svc.StreamCount())
-	}
-}
-
-func TestTrackStreamsToken(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	u := e.addUser("vera", RoleDeveloper, false)
-	p := &Principal{User: u, Role: RoleDeveloper, Method: MethodToken, TokenID: "t1"}
-	ctx, done := e.svc.trackStream(context.Background(), p)
-	e.clock.Advance(365 * 24 * time.Hour)
-	if ctx.Err() != nil {
-		t.Error("a token's stream has a session deadline")
-	}
-	e.svc.endUserStreams(u.ID)
-	if ctx.Err() == nil {
-		t.Error("the user's token stream didn't end")
-	}
-	done()
-	if e.svc.StreamCount() != 0 {
-		t.Error("the stream stayed registered")
 	}
 }

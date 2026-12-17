@@ -453,7 +453,7 @@ func TestExtraAuthenticator(t *testing.T) {
 	tokens := AuthenticatorFunc(func(_ http.ResponseWriter, r *http.Request) (*Principal, error) {
 		switch r.Header.Get("Authorization") {
 		case "Bearer tp_good":
-			return &Principal{User: e.user("vera"), Role: RoleDeveloper, Method: MethodToken, TokenID: "t1"}, nil
+			return &Principal{User: e.user("vera"), Role: RoleDeveloper, Method: MethodToken, TokenID: "t1", Scope: ScopeRead}, nil
 		case "Bearer tp_bad":
 			return nil, &Denial{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "bad token", Action: "auth.token", Reason: "unknown"}
 		case "Bearer tp_broken":

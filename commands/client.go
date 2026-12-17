@@ -1,0 +1,283 @@
+package commands
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/posener/complete"
+	flag "github.com/spf13/pflag"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+)
+
+// maxResponseBody caps what the client reads of a response.
+const maxResponseBody = 16 << 20
+
+// apiCommand is the base of the commands that call the control server's
+// JSON API with an API token (PRD §7.26.3). The server's URL comes from
+// --server or TIDEPOOL_SERVER, and the token from a file named by
+// --token-file or TIDEPOOL_TOKEN_FILE, since a token on the command line
+// or in the environment leaks into process listings and shell history.
+type apiCommand struct {
+	command.Meta
+
+	server    string
+	tokenFile string
+	// token is the token read from tokenFile, once.
+	token string
+
+	// httpClient replaces the command's HTTP client in tests.
+	httpClient *http.Client
+}
+
+// flagSet returns the flags every API command takes, plus --json and,
+// for lists, --plain.
+func (c *apiCommand) flagSet(name string, list bool) *flag.FlagSet {
+	bits := command.FlagSetClient | command.FlagSetJSON
+	if list {
+		bits |= command.FlagSetPlain
+	}
+	f := c.FlagSet(name, bits)
+	f.StringVar(&c.server, "server", "", "the control server's URL, such as https://tidepool.example.com")
+	c.EnvFlag(f, "server")
+	f.StringVar(&c.tokenFile, "token-file", "", "file holding an API token, or - to read it from stdin")
+	c.EnvFlag(f, "token-file")
+	return f
+}
+
+// AutocompleteArgs completes no arguments.
+func (c *apiCommand) AutocompleteArgs() complete.Predictor { return complete.PredictNothing }
+
+// AutocompleteFlags completes the flags every API command takes.
+func (c *apiCommand) AutocompleteFlags() complete.Flags {
+	return command.MergeAutocompleteFlags(
+		c.Meta.AutocompleteFlags(command.FlagSetClient|command.FlagSetJSON|command.FlagSetPlain),
+		complete.Flags{"--server": complete.PredictAnything, "--token-file": complete.PredictFiles("*")},
+	)
+}
+
+// call sends a request to the API and decodes a JSON response into out,
+// when out is not nil. An error response becomes a UserError with the
+// server's message.
+func (c *apiCommand) call(method, path string, in, out any) error {
+	base, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+	token, err := c.readToken()
+	if err != nil {
+		return err
+	}
+
+	var body io.Reader
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return command.Internal(err)
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := c.NewRequest(method, base+path, body)
+	if err != nil {
+		return command.Internal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := c.httpClient
+	if client == nil {
+		client = c.HTTPClient()
+	}
+	// A redirect would carry the token elsewhere; report it instead.
+	noRedirects := *client
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirects.Do(req)
+	if err != nil {
+		return command.NewUserError("can't reach the server: "+err.Error(), "Check --server.")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
+		return command.NewUserError("can't read the server's response: "+err.Error(), "")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return command.NewUserError(fmt.Sprintf("the server answered %d %s, redirecting to %q, which the CLI doesn't follow",
+			resp.StatusCode, http.StatusText(resp.StatusCode), resp.Header.Get("Location")),
+			"Pass the URL the server should be reached at as --server.")
+	}
+	if resp.StatusCode >= 300 {
+		return apiError(resp.StatusCode, data)
+	}
+	if out == nil || len(data) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return command.NewUserError("the server's response isn't valid: "+err.Error(), "Check --server names a Tidepool server.")
+	}
+	return nil
+}
+
+// baseURL returns --server without a trailing slash.
+func (c *apiCommand) baseURL() (string, error) {
+	if c.server == "" {
+		return "", command.NewUserError("no server given", "Pass --server with the control server's URL, or set TIDEPOOL_SERVER.")
+	}
+	u, err := url.Parse(c.server)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", command.NewUserError(fmt.Sprintf("%q isn't a server URL", c.server), "Pass a URL such as https://tidepool.example.com.")
+	}
+	if u.Scheme == "http" && !loopback(u.Hostname()) {
+		return "", command.NewUserError(fmt.Sprintf("refusing to send an API token over plain HTTP to %s", u.Host),
+			"Use an https:// URL; http:// is only for this machine (localhost, 127.0.0.1 or ::1).")
+	}
+	return strings.TrimRight(c.server, "/"), nil
+}
+
+// loopback reports whether host names this machine.
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
+// readToken reads the API token from --token-file once per command, so
+// a command that makes several requests reads stdin (`-`) only once. It
+// warns when other users can read the file.
+func (c *apiCommand) readToken() (string, error) {
+	if c.token != "" {
+		return c.token, nil
+	}
+	if c.tokenFile == "" {
+		return "", command.NewUserError("no API token given", "Pass --token-file with a file holding a token, or set TIDEPOOL_TOKEN_FILE.")
+	}
+	if c.tokenFile != "-" {
+		if info, err := os.Stat(c.tokenFile); err == nil && info.Mode().Perm()&0o077 != 0 {
+			c.Ui.Warn(fmt.Sprintf("%s can be read by other users; restrict it with chmod 600", c.tokenFile))
+		}
+	}
+	token, err := command.ReadSecret(c.tokenFile)
+	if err != nil {
+		return "", command.NewUserError("can't read the API token: "+err.Error(), "")
+	}
+	if token = strings.TrimSpace(token); token == "" {
+		return "", command.NewUserError("the API token is empty", "Put the token in the file named by --token-file.")
+	}
+	c.token = token
+	return token, nil
+}
+
+// apiError turns an error response into a UserError.
+func apiError(status int, data []byte) error {
+	var e gen.Error
+	if err := json.Unmarshal(data, &e); err != nil || e.Error.Code == "" {
+		return command.NewUserError(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)), "Check --server names a Tidepool server.")
+	}
+	msg := e.Error.Message
+	hint := ""
+	switch {
+	case status == http.StatusUnauthorized:
+		hint = "Check the token in --token-file; it may have expired or been revoked."
+	case e.Error.Code == "insufficient_scope":
+		hint = "Use a token with a wider scope."
+	case e.Error.Code == "session_required":
+		hint = "Do this in the web UI."
+	case e.Error.Code == "config_managed":
+		hint = "Change it in the configuration file instead."
+	}
+	return command.NewUserError(msg, hint)
+}
+
+// resolveGroup returns the id of the group named by arg, an id or a name.
+func (c *apiCommand) resolveGroup(arg string) (string, error) {
+	var list gen.GroupList
+	if err := c.call(http.MethodGet, "/api/admin/groups", nil, &list); err != nil {
+		return "", err
+	}
+	for _, g := range list.Items {
+		if g.Id == arg || strings.EqualFold(g.Name, arg) {
+			return g.Id, nil
+		}
+	}
+	return "", command.NewUserError(fmt.Sprintf("no group %q", arg), "List groups with `tidepool groups list`.")
+}
+
+// resolveSet returns the permission set named by arg, an id or a name.
+func (c *apiCommand) resolveSet(arg string) (gen.PermissionSet, error) {
+	var list gen.PermissionSetList
+	if err := c.call(http.MethodGet, "/api/admin/permission-sets", nil, &list); err != nil {
+		return gen.PermissionSet{}, err
+	}
+	for _, s := range list.Items {
+		if s.Id == arg || (strings.EqualFold(s.Name, arg) && !boolValue(s.HiddenByConfig)) {
+			return s, nil
+		}
+	}
+	return gen.PermissionSet{}, command.NewUserError(fmt.Sprintf("no permission set %q", arg), "List sets with `tidepool permission-sets list`.")
+}
+
+// resolveUser returns the id of the user named by arg, an id or a
+// username.
+func (c *apiCommand) resolveUser(arg string) (string, error) {
+	cursor := ""
+	for {
+		path := "/api/users?limit=200"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var page gen.UserPage
+		if err := c.call(http.MethodGet, path, nil, &page); err != nil {
+			return "", err
+		}
+		for _, u := range page.Items {
+			if u.Id == arg || strings.EqualFold(u.Username, arg) {
+				return u.Id, nil
+			}
+		}
+		if page.NextCursor == nil {
+			return "", command.NewUserError(fmt.Sprintf("no user %q", arg), "")
+		}
+		cursor = *page.NextCursor
+	}
+}
+
+// optional returns a pointer to the flag's value when it was passed.
+func optional(f *flag.FlagSet, name string, v string) *string {
+	if f.Changed(name) {
+		return &v
+	}
+	return nil
+}
+
+// stringValue returns *s, or "" for nil.
+func stringValue(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// boolValue returns *b, or false for nil.
+func boolValue(b *bool) bool {
+	return b != nil && *b
+}
+
+// timeValue formats *t, or "-" for nil.
+func timeValue(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}

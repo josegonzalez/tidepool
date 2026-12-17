@@ -16,6 +16,7 @@ const StreamRecheck = 5 * time.Minute
 type streamEntry struct {
 	userID      string
 	sessionHash string
+	tokenID     string
 	cancel      context.CancelFunc
 }
 
@@ -78,12 +79,23 @@ func (s *Service) endSessionStreams(hashes ...string) {
 	s.streams.cancel(func(e streamEntry) bool { return e.sessionHash != "" && set[e.sessionHash] })
 }
 
+// endTokenStreams closes the streams of the API tokens.
+func (s *Service) endTokenStreams(ids ...string) {
+	set := map[string]bool{}
+	for _, id := range ids {
+		set[id] = true
+	}
+	s.streams.cancel(func(e streamEntry) bool { return e.tokenID != "" && set[e.tokenID] })
+}
+
 // TrackStreams is middleware for long-lived responses (event streams):
 // it registers each request under its user and session, so signing out,
 // changing the password, disabling the user, changing their role or
-// evicting the session ends it. A session's stream also ends at the
+// evicting the session, revoking the API token or changing the user's
+// groups or permission sets ends it. A session's stream also ends at the
 // session's absolute expiry, and when a check every StreamRecheck finds
-// the session gone or idle-expired.
+// the session gone or idle-expired; a token's at the token's expiry, and
+// when the check finds it gone.
 func (s *Service) TrackStreams(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := FromContext(r.Context())
@@ -99,12 +111,24 @@ func (s *Service) TrackStreams(next http.Handler) http.Handler {
 
 func (s *Service) trackStream(ctx context.Context, p *Principal) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	id := s.streams.add(streamEntry{userID: p.User.ID, sessionHash: p.sessionHash, cancel: cancel})
+	id := s.streams.add(streamEntry{userID: p.User.ID, sessionHash: p.sessionHash, tokenID: p.TokenID, cancel: cancel})
 	stop := make(chan struct{})
 	var deadline interface{ Stop() bool }
-	if p.Method == MethodSession {
+	switch p.Method {
+	case MethodSession:
 		deadline = s.clock.AfterFunc(s.clock.Until(p.absolute), cancel)
-		go s.recheckSession(ctx, stop, p.sessionHash, cancel)
+		go s.recheck(ctx, stop, cancel, func(ctx context.Context, now time.Time) (bool, error) {
+			sess, u, err := lookupSession(ctx, s.st.ReadDB(), p.sessionHash)
+			if errors.Is(err, ErrNotFound) {
+				return false, nil
+			}
+			return err == nil && now.Before(sess.ExpiresAt) && now.Before(sess.AbsoluteExpiresAt) && !u.Disabled(), err
+		})
+	case MethodToken:
+		deadline = s.clock.AfterFunc(s.clock.Until(p.absolute), cancel)
+		go s.recheck(ctx, stop, cancel, func(ctx context.Context, now time.Time) (bool, error) {
+			return tokenLive(ctx, s.st.ReadDB(), p.TokenID, now, s.cfg().Auth.Proxy.TokenSignInWindow.Std())
+		})
 	}
 	return ctx, func() {
 		close(stop)
@@ -116,8 +140,11 @@ func (s *Service) trackStream(ctx context.Context, p *Principal) (context.Contex
 	}
 }
 
-// recheckSession ends a stream when its session is no longer live.
-func (s *Service) recheckSession(ctx context.Context, stop <-chan struct{}, hash string, cancel context.CancelFunc) {
+// recheck ends a stream when live, called every StreamRecheck, reports
+// that its session or token is gone. A database error isn't a
+// revocation.
+func (s *Service) recheck(ctx context.Context, stop <-chan struct{}, cancel context.CancelFunc,
+	live func(context.Context, time.Time) (bool, error)) {
 	t := s.clock.NewTicker(StreamRecheck)
 	defer t.Stop()
 	for {
@@ -127,13 +154,9 @@ func (s *Service) recheckSession(ctx context.Context, stop <-chan struct{}, hash
 		case <-ctx.Done():
 			return
 		case <-t.C():
-			sess, u, err := lookupSession(context.WithoutCancel(ctx), s.st.ReadDB(), hash)
-			now := s.clock.Now()
-			if err == nil && now.Before(sess.ExpiresAt) && now.Before(sess.AbsoluteExpiresAt) && !u.Disabled() {
+			ok, err := live(context.WithoutCancel(ctx), s.clock.Now())
+			if ok || err != nil {
 				continue
-			}
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				continue // a database hiccup isn't a revocation
 			}
 			cancel()
 			return
