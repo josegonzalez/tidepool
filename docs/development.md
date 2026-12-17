@@ -67,6 +67,18 @@ The whole schema lives in one directory, `internal/store/migrations/`, embedded 
 
 `store.Open` applies the migrations the database doesn't have yet, in version order, and records each in `schema_migrations`, so restarting applies nothing new. It refuses to start, with an error that says what to do, when the database has a migration newer than any the binary knows (it was used by a newer release), or when the recorded migrations don't match the binary's. So once a migration is on `main`, never edit, rename or delete it: change the schema with a new one. When two pull requests pick the same number, the second one's tests fail after it rebases (two files with one version), and it renumbers its file.
 
+## Background jobs
+
+`internal/jobs` is the durable job queue: work such as provisioning, cleanup, archive and indexing lives in the `jobs` table, so it survives a restart. Its package doc describes the states, retries, leases and shutdown in full.
+
+To add a job kind:
+
+1. Pick a kind name, such as `vm.provision`, and a payload type that marshals to JSON. The payload holds ids, never secrets or the data they refer to: it is stored in the clear, and capped at 64 KiB. The handler looks up what it needs, secrets included, when it runs.
+2. Register a handler on the server's `*jobs.Queue` before `Run` starts: `q.Register("vm.provision", handler, opts...)`. The handler gets the job (decode its payload with `job.Decode(&p)`) and returns nil when done, an error to retry with backoff, or `jobs.Permanent(err)` to fail at once. It must return soon after its context is cancelled, and it can run more than once for one job (a retry, or a crash mid-attempt), so make it safe to repeat. `jobs.AttemptTimeout(d)` changes how long an attempt may run (30 minutes by default), and `jobs.Concurrency(n)` caps how many of the kind run at once.
+3. Enqueue with `q.Enqueue(ctx, kind, payload, opts...)`, or `q.EnqueueTx` inside the write transaction that creates the rows the job works on. Options set a later run time (`jobs.RunAt`), a dedupe key (`jobs.DedupeKey`), the server (`jobs.ForVM`) and the attempt limit (`jobs.MaxAttempts`, or `jobs.RetryForever` for cleanup). Build dedupe keys from server-side ids scoped to their owner, such as a recording id, never from user input alone; `Enqueue` reports whether it returned an existing job instead of adding one.
+4. Remember that the error a job stores is shown to users, in the UI, the API and notices, so it must not contain secrets. Only errors wrapped with `jobs.Safe(err)` are stored (cut to 4 KiB); any other error is stored as a generic message and logged in full, and a panic is stored as "handler panicked".
+5. Test the handler on its own, and the flow through a queue made with `jobs.New(storetest.New(t), jobs.Options{Clock: fake})`, moving time with the fake clock rather than sleeping.
+
 ## Layout
 
 | Path | What it holds |

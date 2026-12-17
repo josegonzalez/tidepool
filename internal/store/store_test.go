@@ -56,7 +56,7 @@ func pragma[T any](t *testing.T, db *sql.DB, name string) T {
 func TestOpenSettings(t *testing.T) {
 	t.Parallel()
 	path := tempPath(t)
-	s := mustOpen(t, path)
+	s := mustOpen(t, path, withMigrations(fstest.MapFS{"migrations": &fstest.MapFile{Mode: os.ModeDir}}))
 
 	if s.Path() != path {
 		t.Errorf("Path() = %q, want %q", s.Path(), path)
