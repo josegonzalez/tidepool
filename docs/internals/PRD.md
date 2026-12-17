@@ -906,6 +906,8 @@ A job creates a server, runs one command, streams its output, and terminates the
 
 All control state lives in one SQLite database at `/data/tidepool.db`.
 
+- **The database file.** It runs in WAL mode with foreign keys on and `synchronous=FULL`, so a commit survives a power loss. The control server writes through a single connection, so its own writers queue instead of failing on a locked database, and reads through a small read-only pool beside it. A new file is created with mode `0600`.
+- **Schema.** The schema is a series of numbered SQL migrations embedded in the binary. Startup applies the ones the database lacks, in order, each in a transaction, and refuses to start when the database has a migration newer than the binary knows (it was used by a newer release) or one that doesn't match the binary's, saying what to do.
 - **OpenTofu state.** Tidepool implements the OpenTofu `http` state backend (§13.12): `GET` reads a server's state, `POST` writes it, `DELETE` removes it, and `LOCK`/`UNLOCK` take and release its lock, answering `423` or `409` with the holder when it is already locked. State and locks are rows in the database. Each module run gets credentials for that server's state only, through the `TF_HTTP_*` environment variables.
 - **State encryption.** OpenTofu's client-side state encryption (`aes_gcm`) is on by default. Its key comes from `TIDEPOOL_TOFU_STATE_KEY`, or from `/data/keys/tofu-state.key`, generated at first start. The key is never stored in the database.
 - **Script state.** The state blobs of §7.3.1 are rows in the database.
