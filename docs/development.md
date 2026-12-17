@@ -119,6 +119,17 @@ API tests send their requests through `internal/api/apitest`: `apitest.New(t)` r
 
 `test/ui/` is a Playwright suite in JavaScript, run by `mise run test:ui`. It builds `tmp/ui-test/tidepool`, starts `tidepool server` with an empty configuration and a temporary data directory on a free port in 8200-8299, and runs `e2e/*.spec.mjs` in Chromium's headless shell. Every test fails on a console error or page error, which is also how Content-Security-Policy violations show. `e2e/screenshots.spec.mjs` writes the home page in both themes at desktop and phone sizes, and the open menu, to `test/ui/test-results/screenshots/`. Run one spec with `cd test/ui && npx playwright test e2e/shell.spec.mjs`, or see failures with `npx playwright show-report`.
 
+## Recording audit entries
+
+`internal/audit` is the audit log (PRD §7.27). The server records every write request automatically: `audit.Recorder.Middleware` (wired with `auditapi.RecordWrites`) records each non-`GET` request that matched a route, and each one that failed, as `anonymous` until sign-in sets the actor with `audit.WithActor`. A feature makes its entries useful this way:
+
+1. Record a change in the same transaction as the change, with `rec.RecordTx(ctx, tx, audit.Entry{Action: "user.update", Target: audit.Target{Type: "user", ID: id, Name: name}, Before: before, After: after})`, and return its error from the transaction, so a change never commits without its entry. Name actions `<object>.<verb>`. `Before` and `After` are maps or structs, compared as the JSON they marshal to with the API's field names; the entry keeps the keys that changed plus `id` and `name`, and drops secret keys (passwords, tokens, hashes, keys and the like, in any case or camelCase) at any depth, so never rename a secret field to slip past that. Once a handler has called `RecordTx` or `Record`, the middleware adds no second entry for a successful request.
+2. A handler that has no transaction names the request's entry with `audit.Annotate(ctx, action, target, details)` and `audit.SetChange`, marks a 2xx that didn't do its job with `audit.Fail`, and drops the entry of a write route that changed nothing with `audit.Skip`.
+3. Automatic work (idle stops, pool recycling, cleanups) records with `rec.Record(ctx, audit.Entry{Actor: &audit.System, ...})`. Never call `Record` inside a `store.Tx` callback: it opens its own transaction. Failures (`Outcome: audit.OutcomeFailure`) go through a writer that merges repeats.
+4. Test entries with a recorder on `storetest.New(t)` and a fake clock, reading them back with `rec.Search`, and call `rec.Flush()` before reading failures.
+
+Entries are searched with `internal/query`, a port of Logpond's search language that compiles to parameterized SQL for a `query.Schema`; a feature that needs search over its own table can describe its columns in a schema and reuse it. The admin routes are in `internal/audit/auditapi`, behind an `Authorizer` that refuses every request until sign-in and roles supply an admin check: search with `auditapi.Mount`, and export and purge, which can outlast the request timeout, with `auditapi.MountStreams`.
+
 ## Layout
 
 | Path | What it holds |
@@ -129,6 +140,8 @@ API tests send their requests through `internal/api/apitest`: `apitest.New(t)` r
 | `api/` | The OpenAPI document and the oapi-codegen configuration. |
 | `internal/api/gen/` | Models generated from `api/openapi.yaml`. |
 | `internal/server/` | The HTTP router, middleware, `/healthz`, metrics and the serve and shutdown lifecycle. |
+| `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
+| `internal/query/` | The search language's parser and its compiler to SQL. |
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
 | `internal/ui/` | The web UI: templates, styles, scripts and vendored files (see [the web UI](#the-web-ui)). |
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |

@@ -58,6 +58,10 @@ type Options struct {
 	// the /api routes of later subsystems. Their contexts end after
 	// RequestTimeout.
 	Mount func(r chi.Router)
+	// Middleware runs on every request to the main router, after the
+	// request ID, logging and panic recovery and before any route, such
+	// as the audit log's recording of write requests.
+	Middleware []func(http.Handler) http.Handler
 	// MountStreams, when set, adds long-lived routes to the main router:
 	// the event streams (§13.11) and WebSockets such as the web terminal.
 	// They have the other middleware but no request timeout, and last
@@ -95,7 +99,7 @@ func New(o Options) *Server {
 		s.timeout = DefaultRequestTimeout
 	}
 	s.metrics = newHTTPMetrics(o.Registry)
-	s.handler = s.routes(o.Mount, o.MountStreams)
+	s.handler = s.routes(o.Middleware, o.Mount, o.MountStreams)
 	return s
 }
 
@@ -119,9 +123,10 @@ func (s *Server) MetricsHandler() http.Handler {
 // routes builds the main router: /healthz and mount's routes behind the
 // request timeout, and streams' routes without it. HEAD is answered
 // wherever GET is.
-func (s *Server) routes(mount, streams func(chi.Router)) http.Handler {
+func (s *Server) routes(mws []func(http.Handler) http.Handler, mount, streams func(chi.Router)) http.Handler {
 	r := chi.NewRouter()
 	r.Use(requestID, s.observe, s.recoverPanics, middleware.GetHead)
+	r.Use(mws...)
 	r.NotFound(notFound)
 	r.MethodNotAllowed(methodNotAllowed)
 	r.Group(func(r chi.Router) {
@@ -135,6 +140,16 @@ func (s *Server) routes(mount, streams func(chi.Router)) http.Handler {
 		r.Group(streams)
 	}
 	return r
+}
+
+// WriteJSON writes v as a JSON response with the given status, for
+// handlers mounted with Options.Mount.
+func WriteJSON(w http.ResponseWriter, status int, v any) { writeJSON(w, status, v) }
+
+// WriteError writes the error envelope of PRD §13.1 with the given status,
+// code and message, for handlers mounted with Options.Mount.
+func WriteError(w http.ResponseWriter, status int, code, message string) {
+	writeError(w, status, code, message)
 }
 
 // writeJSON writes v as a JSON response with the given status.
