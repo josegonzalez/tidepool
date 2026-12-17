@@ -4,7 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -94,11 +97,16 @@ func TestStreamsEnd(t *testing.T) {
 			}
 			tc.end(e, b, u, &Principal{User: admin, Role: RoleAdmin})
 			<-done
+			if tc.name == "absolute expiry" {
+				// Both sessions share the lifetime, so the other stream
+				// ends too. Waiting for it keeps its recheck from reading
+				// the database after the test closes it.
+				<-untouched
+				return
+			}
 			select {
 			case <-untouched:
-				if tc.name != "absolute expiry" {
-					t.Error("another user's stream ended")
-				}
+				t.Error("another user's stream ended")
 			default:
 			}
 		})
@@ -109,16 +117,15 @@ func TestStreamRecheck(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	b, u := e.signedIn("vera", RoleDeveloper)
+	rechecks := e.watchRechecks()
 	done := e.openStream(b)
 	// The absolute-expiry timer and the recheck ticker.
 	if err := e.clock.BlockUntil(t.Context(), 2); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Advance(StreamRecheck)
-	select {
-	case <-done:
+	if r := <-rechecks; !r.kept {
 		t.Fatal("a live session's stream ended at the recheck")
-	default:
 	}
 	// The session goes away without the service knowing, as when it
 	// idles out; the next recheck ends the stream.
@@ -130,6 +137,112 @@ func TestStreamRecheck(t *testing.T) {
 	if n := e.svc.StreamCount(); n != 0 {
 		t.Errorf("StreamCount = %d after the stream ended", n)
 	}
+}
+
+// TestStreamEndWaitsForRecheck ends a stream while its recheck is still
+// running: ending returns only after the recheck has, as on shutdown,
+// when the database closes right after the last stream ends.
+func TestStreamEndWaitsForRecheck(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var finished atomic.Bool
+	_, end := e.svc.track(context.Background(), streamEntry{userID: "u"}, e.clock.Now().Add(time.Hour),
+		func(context.Context, time.Time) (bool, error) {
+			close(entered)
+			<-release
+			finished.Store(true)
+			return true, nil
+		})
+	// The deadline timer and the recheck ticker.
+	if err := e.clock.BlockUntil(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(StreamRecheck)
+	<-entered
+
+	ended := make(chan struct{})
+	go func() {
+		end()
+		close(ended)
+	}()
+	// Ending unregisters the stream only after the recheck returns, and
+	// the recheck is held until release, so the stream must stay
+	// registered while ending gets every chance to run ahead.
+	for range 10000 {
+		if e.svc.StreamCount() == 0 {
+			t.Fatal("the stream ended while its recheck was still running")
+		}
+		runtime.Gosched()
+	}
+	close(release)
+	<-ended
+	if !finished.Load() {
+		t.Error("the stream ended before its recheck returned")
+	}
+	if n := e.svc.StreamCount(); n != 0 {
+		t.Errorf("StreamCount = %d after the stream ended", n)
+	}
+}
+
+// TestStreamEndCancelsRecheck ends a stream while its recheck waits on
+// the database, as when every read connection is busy: ending cancels
+// the check instead of waiting it out, and the cancelled check doesn't
+// count as a revocation.
+func TestStreamEndCancelsRecheck(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	rechecks := e.watchRechecks()
+	entered := make(chan struct{})
+	_, end := e.svc.track(context.Background(), streamEntry{userID: "u"}, e.clock.Now().Add(time.Hour),
+		func(ctx context.Context, _ time.Time) (bool, error) {
+			close(entered)
+			<-ctx.Done()
+			return false, ctx.Err()
+		})
+	// The deadline timer and the recheck ticker.
+	if err := e.clock.BlockUntil(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(StreamRecheck)
+	<-entered
+
+	ended := make(chan struct{})
+	go func() {
+		end()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-wait(t).Done():
+		t.Fatal("ending the stream waited on a recheck it should have cancelled")
+	}
+	if r := <-rechecks; !r.kept {
+		t.Error("a cancelled recheck counted as a revocation")
+	}
+	if n := e.svc.StreamCount(); n != 0 {
+		t.Errorf("StreamCount = %d after the stream ended", n)
+	}
+}
+
+// recheck is one stream recheck's result.
+type recheck struct {
+	entry streamEntry
+	kept  bool
+}
+
+// watchRechecks reports each stream recheck's result from now on. Call
+// it before opening streams. Results past the buffer are dropped rather
+// than holding up a recheck.
+func (e *env) watchRechecks() <-chan recheck {
+	ch := make(chan recheck, 16)
+	e.svc.streams.rechecked = func(se streamEntry, kept bool) {
+		select {
+		case ch <- recheck{entry: se, kept: kept}:
+		default:
+		}
+	}
+	return ch
 }
 
 func TestTrackStreamsWithoutPrincipal(t *testing.T) {
