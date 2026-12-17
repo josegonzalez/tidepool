@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Runs the unit tests with the race detector and a coverage profile, prints
+# coverage per package and in total, and fails when the total is below
+# COVERAGE_THRESHOLD percent (default 95.0).
+#
+# Only cmd/tidepool/main.go and generated files (those with the standard
+# "// Code generated ... DO NOT EDIT." header) are left out of the total.
+#
+# Usage: scripts/coverage.sh [packages...]   (default ./...)
+#
+# Environment:
+#   COVERAGE_THRESHOLD  minimum total coverage in percent (default 95.0)
+#   COVERAGE_PROFILE    where to write the profile (default coverage.out)
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+threshold="${COVERAGE_THRESHOLD:-95.0}"
+profile="${COVERAGE_PROFILE:-coverage.out}"
+
+if ! [[ "$threshold" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "coverage: COVERAGE_THRESHOLD must be a number, got '$threshold'" >&2
+  exit 2
+fi
+
+if [[ $# -eq 0 ]]; then
+  set -- ./...
+fi
+
+raw="$(mktemp)"
+trap 'rm -f "$raw"' EXIT
+
+go test -race -count=1 -covermode=atomic -coverprofile="$raw" "$@"
+
+module="$(go list -m)"
+
+# Files left out of the total, as module import paths.
+excluded=("$module/cmd/tidepool/main.go")
+while IFS= read -r file; do
+  excluded+=("$module/${file#./}")
+done < <(grep -rlE --exclude-dir=.git --exclude-dir=tmp --exclude-dir=node_modules --include='*.go' '^// Code generated .* DO NOT EDIT\.$' . || true)
+
+awk -v threshold="$threshold" -v profile="$profile" -v excluded="${excluded[*]}" '
+  BEGIN {
+    n = split(excluded, list, " ")
+    for (i = 1; i <= n; i++) skip[list[i]] = 1
+  }
+  NR == 1 { print > profile; next }
+  {
+    file = $1
+    sub(/:.*/, "", file)
+    if (file in skip) next
+    print > profile
+    # A block can appear more than once; it counts as covered if any run
+    # covered it.
+    block = $1
+    statements[block] = $2
+    if ($3 > 0) covered[block] = 1
+    pkg = file
+    sub(/\/[^\/]*$/, "", pkg)
+    blockpkg[block] = pkg
+  }
+  END {
+    for (block in statements) {
+      pkg = blockpkg[block]
+      total[pkg] += statements[block]
+      all += statements[block]
+      if (block in covered) {
+        hit[pkg] += statements[block]
+        allhit += statements[block]
+      }
+    }
+    count = 0
+    for (pkg in total) names[++count] = pkg
+    # Insertion sort, since POSIX awk has no sort.
+    for (i = 2; i <= count; i++) {
+      v = names[i]
+      for (j = i - 1; j > 0 && names[j] > v; j--) names[j + 1] = names[j]
+      names[j + 1] = v
+    }
+    for (i = 1; i <= count; i++) {
+      pkg = names[i]
+      # A package can have blocks without statements, such as empty
+      # functions.
+      if (total[pkg] == 0) {
+        printf "%-60s %7s\n", pkg, "n/a"
+        continue
+      }
+      printf "%-60s %6.1f%%\n", pkg, 100 * hit[pkg] / total[pkg]
+    }
+    pct = all > 0 ? 100 * allhit / all : 100
+    printf "%-60s %6.1f%%\n", "total", pct
+    if (pct + 0.0 < threshold + 0.0) {
+      printf "coverage: total %.2f%% is below the %.1f%% threshold\n", pct, threshold > "/dev/stderr"
+      exit 1
+    }
+  }
+' "$raw"
