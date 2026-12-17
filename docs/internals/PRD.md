@@ -699,6 +699,8 @@ The activity feed, timers, progress logs and server states update live over Serv
 
 Configuration is a YAML file (`/data/tidepool.yml`) plus environment variables (`TIDEPOOL_*`), with environment variables winning, in the Logpond style. The full reference is in §7.25.1.
 
+`tidepool server` reads the file named by `--config` or `TIDEPOOL_CONFIG`, and `/data/tidepool.yml` when neither is set. It creates `storage.data_dir` (mode 0700) when it is missing, and keeps the database there as `tidepool.db`.
+
 Every key has an environment variable named after its path, upper-cased with dots as underscores (`defaults.idle_timeout` is `TIDEPOOL_DEFAULTS_IDLE_TIMEOUT`). Lists are comma-separated. There are no shorter aliases: the path name is the only name, so `server.public_url` is `TIDEPOOL_SERVER_PUBLIC_URL`. The one variable without a YAML key is `TIDEPOOL_TOFU_STATE_KEY` (§7.33.1). Durations take Go's units plus `d` and `y` (365 days), and `off` for 0; sizes are binary (`20G` is 20 GiB). The file holds one YAML document; unknown keys and invalid values stop startup with an error naming each key, and an error never repeats a secret or a URL. `/data/tidepool.yml` may be missing, but a file named explicitly must exist, and a reload fails if the file it started from is gone. Secret values (passwords, keys and tokens) print and log as `***` wherever they appear.
 
 #### 7.25.1 Configuration reference
@@ -707,6 +709,7 @@ Every key has an environment variable named after its path, upper-cased with dot
 server:
   public_url: https://tidepool.example.com
   http_listen: ":8080"
+  metrics_listen: "127.0.0.1:9464"  # GET /metrics only; "off" serves no metrics
   ssh_listen: ":22"
   mosh_udp_ports: "60000-61000"
   time_zone: UTC
@@ -816,7 +819,7 @@ Providers, templates, secret stores and permission sets are managed in the admin
 
 #### 7.25.2 Reloadable and non-reloadable
 
-Everything except the listen addresses, the data directory and the UDP port range reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
+Everything except the listen addresses (`server.http_listen`, `server.metrics_listen` and `server.ssh_listen`), the data directory and the UDP port range reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
 
 ### 7.26 Authentication and roles
 
@@ -909,7 +912,7 @@ A job creates a server, runs one command, streams its output, and terminates the
 - **Webhooks.** Signed (HMAC-SHA256 over the body, with a timestamp header) event deliveries for lifecycle, session, quota and pause events, and for host enrollment and deregistration, access requests, approvals, denials, grants, expiries and break-glass, with retries.
 - **Slack and Discord.** Built-in message formats for termination warnings, quota alerts and failures, sent to their incoming webhooks.
 - **Email.** SMTP for the same notices.
-- **Prometheus.** `GET /metrics` (§13.13) with servers by state and template, sessions by kind, provisioning step durations, pool levels, provider errors, recording bytes and cost estimates.
+- **Prometheus.** `GET /metrics` (§13.14, on `server.metrics_listen`) with servers by state and template, sessions by kind, provisioning step durations, pool levels, provider errors, recording bytes and cost estimates.
 
 ### 7.33 State storage and backups
 
@@ -942,7 +945,7 @@ Provider calls and bootstrap steps that fail for transient reasons are retried w
 
 Cleanup work (destroying a failed server's instance, detaching volumes, deleting expired volumes and snapshots) runs as durable jobs that retry until they succeed. A cleanup job that keeps failing raises an admin alert and appears on the "Needs attention" page.
 
-The job queue (§9) keeps these jobs in the database. A job that retries until it succeeds waits at most 15 minutes between attempts. An attempt that runs longer than its kind's timeout (30 minutes by default) is cancelled and counts as failed, and a kind can be capped to a number of jobs at once. A job whose worker stops mid-attempt (the control server crashed or was killed) is picked up again once its lease expires: the cut-short attempt counts, a job cut short on its last attempt is failed, and a job that retries until it succeeds waits its backoff first. The job counts such attempts in a row. On a graceful shutdown, running jobs get 30 seconds to finish, then are cancelled and get 30 seconds more before the server stops without them; a job interrupted this way runs again at the next start without using up an attempt. The error a job shows is the handler's message only when the handler marks it safe to show, cut to 4 KiB, and otherwise a generic message, with the details in the server log; job payloads hold ids, not secrets. Succeeded and cancelled jobs are deleted 30 days after they finish. Failed jobs are kept until an admin retries or dismisses them, and a dismissed job is deleted 30 days after it was dismissed. Jobs carry the id of the server they are for, without a foreign key: when the lifecycle removes a server it cancels the server's pending jobs, and its cleanup jobs still run.
+The job queue (§9) keeps these jobs in the database. A job that retries until it succeeds waits at most 15 minutes between attempts. An attempt that runs longer than its kind's timeout (30 minutes by default) is cancelled and counts as failed, and a kind can be capped to a number of jobs at once. A job whose worker stops mid-attempt (the control server crashed or was killed) is picked up again once its lease expires: the cut-short attempt counts, a job cut short on its last attempt is failed, and a job that retries until it succeeds waits its backoff first. The job counts such attempts in a row. On a graceful shutdown, running jobs get 4 seconds to finish, then are cancelled and get 4 seconds more before the server stops without them, so the queue drains within the server's 8-second shutdown (§15.6); a job interrupted this way runs again at the next start without using up an attempt. The error a job shows is the handler's message only when the handler marks it safe to show, cut to 4 KiB, and otherwise a generic message, with the details in the server log; job payloads hold ids, not secrets. Succeeded and cancelled jobs are deleted 30 days after they finish. Failed jobs are kept until an admin retries or dismisses them, and a dismissed job is deleted 30 days after it was dismissed. Jobs carry the id of the server they are for, without a foreign key: when the lifecycle removes a server it cancels the server's pending jobs, and its cleanup jobs still run.
 
 #### 7.34.3 Orphans
 
@@ -1076,7 +1079,7 @@ When the control server is down, servers keep running. Gateway, mosh and web ter
 ### 8.5 Operability
 
 - Structured JSON logs to stdout.
-- `GET /healthz` (§13.13) and `GET /metrics` (§7.32).
+- `GET /healthz` (§13.14) and `GET /metrics` (§7.32, §13.14), the latter on its own address.
 - No external service required to start, other than the providers and archive backend it is configured with.
 
 ### 8.6 Compatibility
@@ -1311,9 +1314,11 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 - JSON over HTTPS under `/api`. Fragment endpoints for the UI live under `/ui` and are not part of the contract, as in Logpond §11.2.
 - Authentication: a web session cookie or `Authorization: Bearer tp_...` API token (§7.26.3). Agent endpoints use the agent's mTLS certificate.
 - The API is unversioned, as in Logpond. The CLI and server ship together, and the CLI warns when its version differs from the server's.
-- Errors: `{"error": {"code": "...", "message": "...", "details": {}}}` with the HTTP status. Common codes: `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `quota_exceeded`, `provider_degraded`, `template_not_allowed`.
+- Errors: `{"error": {"code": "...", "message": "...", "details": {}}}` with the HTTP status. Common codes: `bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `quota_exceeded`, `provider_degraded`, `template_not_allowed`, `internal_error`.
 - Long operations return `202` with a job id; `GET /api/jobs/{id}` reports progress, and the server's event stream (§13.11) carries the progress log.
-- Lists are paginated with an opaque `cursor` and `limit`.
+- Lists are paginated with an opaque `cursor` and `limit` (default 50, at most 200). A page carries `next_cursor`, absent on the last page.
+- Every response carries an `X-Request-Id` header, which the server log names. A request may send its own (up to 128 letters, digits, `-`, `_`, `.`, `:` or `/`); otherwise the server makes one.
+- The contract is `api/openapi.yaml` (OpenAPI 3.0.3). Go models are generated from it, and tests check every response against it.
 
 ### 13.2 Servers
 
@@ -1427,7 +1432,9 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 
 ### 13.14 Health and metrics
 
-`GET /healthz` returns `200` when the database, gateway and HTTP server are up, and `503` otherwise. `GET /metrics` is Prometheus format (§7.32).
+`GET /healthz` returns `200` when the database, gateway and HTTP server are up, and `503` otherwise. It needs no authentication, so its body, `{"status": "ok", "checks": {"database": "ok"}}`, gives only `ok` or `failing` for each check; why a check fails is only in the server log. Each subsystem adds its check as it arrives (the gateway with M6).
+
+`GET /metrics` is Prometheus format (§7.32), with route patterns, never raw paths, as labels. It is served only on `server.metrics_listen` (default `127.0.0.1:9464`), never on `server.http_listen`, and needs no authentication: since the container runs with host networking, the default keeps it on the host's loopback, and an operator who wants Prometheus to scrape it from elsewhere sets an address and limits who can reach it. `off` serves no metrics.
 
 ## 14. Web UI sketches
 
@@ -1649,7 +1656,7 @@ TLS for the UI, the API and previews is the operator's: either give Tidepool a c
 
 ### 15.6 Upgrading
 
-Pull the new image and restart the container. Database migrations run at startup. Gateway, mosh and web terminal sessions drop during the restart; direct sessions continue. Agents see the new version and upgrade themselves (§7.6.4).
+Pull the new image and restart the container. On `docker stop` (SIGTERM) the server stops accepting connections and gives requests in flight and running jobs up to 8 seconds, so it exits before Docker's default 10-second stop timeout; streams and WebSockets are closed at that deadline. Database migrations run at startup. Gateway, mosh and web terminal sessions drop during the restart; direct sessions continue. Agents see the new version and upgrade themselves (§7.6.4).
 
 ### 15.7 Backup and restore
 

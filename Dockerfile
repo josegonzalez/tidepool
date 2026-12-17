@@ -62,11 +62,12 @@ WORKDIR /data
 # The gateway (ssh_listen), the UI and API (http_listen) and the mosh UDP
 # range (mosh_udp_ports), at their defaults. The container runs with host
 # networking (§15.1), so these document the ports rather than publish them.
+# Metrics (metrics_listen) stay on 127.0.0.1:9464 unless configured.
 EXPOSE 22/tcp 8080/tcp 60000-61000/udp
 
 # The container starts as root so the entrypoint can fix /data's owner, and
 # the entrypoint runs tidepool as the tidepool user (scripts/
 # docker-entrypoint.sh). `docker exec` runs as root: pass `--user tidepool`
-# to run CLI commands. The server command arrives with M1.4.
+# to run CLI commands.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint", "/usr/local/bin/tidepool"]
 CMD ["server"]

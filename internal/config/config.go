@@ -47,13 +47,25 @@ type Config struct {
 type Server struct {
 	// PublicURL is the URL users, agents and identity tokens reach the
 	// control server at.
-	PublicURL    string    `yaml:"public_url" secret:"url"`
-	HTTPListen   string    `yaml:"http_listen" restart:"true"`
-	SSHListen    string    `yaml:"ssh_listen" restart:"true"`
-	MoshUDPPorts PortRange `yaml:"mosh_udp_ports" restart:"true"`
+	PublicURL  string `yaml:"public_url" secret:"url"`
+	HTTPListen string `yaml:"http_listen" restart:"true"`
+	// MetricsListen is where GET /metrics is served, apart from the UI and
+	// API; "off" or empty serves no metrics (§13.14).
+	MetricsListen string    `yaml:"metrics_listen" restart:"true"`
+	SSHListen     string    `yaml:"ssh_listen" restart:"true"`
+	MoshUDPPorts  PortRange `yaml:"mosh_udp_ports" restart:"true"`
 	// TimeZone is the IANA name warm pool schedules use when they name
 	// none (§7.5).
 	TimeZone string `yaml:"time_zone"`
+}
+
+// MetricsOff is the server.metrics_listen value that serves no metrics.
+const MetricsOff = "off"
+
+// MetricsEnabled reports whether metrics_listen names an address, rather
+// than being "off" or empty.
+func (s Server) MetricsEnabled() bool {
+	return s.MetricsListen != "" && s.MetricsListen != MetricsOff
 }
 
 // Users holds account settings.
@@ -349,10 +361,11 @@ type RecordingRetention struct {
 func Default() *Config {
 	return &Config{
 		Server: Server{
-			HTTPListen:   ":8080",
-			SSHListen:    ":22",
-			MoshUDPPorts: PortRange{Low: 60000, High: 61000},
-			TimeZone:     "UTC",
+			HTTPListen:    ":8080",
+			MetricsListen: "127.0.0.1:9464",
+			SSHListen:     ":22",
+			MoshUDPPorts:  PortRange{Low: 60000, High: 61000},
+			TimeZone:      "UTC",
 		},
 		Users:   Users{UIDBase: 10000},
 		Storage: Storage{DataDir: "/data", ObjectStorage: ObjectStorage{Prefix: "tidepool"}},

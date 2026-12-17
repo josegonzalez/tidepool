@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the images a snapshot build loaded into Docker (`mise run
 # release:snapshot`, then `mise run test:image`): the binary and the tools
-# the server runs, the drop from root to the tidepool user, the
+# the server runs, the server starting as the default command and stopping
+# on SIGTERM, the drop from root to the tidepool user, the
 # NET_BIND_SERVICE capability for port 22, running with every capability
 # dropped, and the owner of a bind-mounted /data.
 set -euo pipefail
@@ -21,6 +22,18 @@ open my $s, "<", "/proc/self/status"; my %s = map { /^(\w+):\s+(.*)/ } <$s>;
 open my $a, "<:raw", "/proc/self/auxv"; local $/; my %a = unpack "(Q Q)*", <$a>;
 print "bound $ARGV[0] uid=$s{Uid} CapEff=$s{CapEff} CapAmb=$s{CapAmb} AT_SECURE=$a{23}\n";
 exit($a{23} ? 1 : 0);'
+# Asks 127.0.0.1:8080 for /healthz, retrying for up to 30 seconds while the
+# server starts (the arm64 image runs under emulation), and fails unless
+# the answer is 200.
+# shellcheck disable=SC2016
+healthz='use IO::Socket::INET;
+for (1 .. 150) {
+  my $s = IO::Socket::INET->new("127.0.0.1:8080");
+  if (!$s) { select(undef, undef, undef, 0.2); next }
+  print $s "GET /healthz HTTP/1.0\r\n\r\n"; local $/; my $r = <$s>;
+  print "$r\n"; exit($r =~ m{^HTTP/1\.[01] 200 } ? 0 : 1);
+}
+die "nothing answered on 127.0.0.1:8080\n";'
 
 for arch in amd64 arm64; do
   image="ghcr.io/josegonzalez/tidepool:${version}-${arch}"
@@ -31,6 +44,20 @@ for arch in amd64 arm64; do
   "${run[@]}" "$image" version
   "${run[@]}" "${entry[@]}" tofu version
   "${run[@]}" "${entry[@]}" mosh-server --version | head -n 1
+
+  # The default command runs the server: /healthz answers 200, and SIGTERM
+  # (docker stop) stops it with exit code 0.
+  cid=$(docker run -d --platform "linux/${arch}" "$image")
+  if ! docker exec --user tidepool "$cid" perl -e "$healthz"; then
+    docker logs "$cid"
+    docker rm -f "$cid" >/dev/null
+    exit 1
+  fi
+  docker stop -t 10 "$cid" >/dev/null
+  code=$(docker inspect -f '{{.State.ExitCode}}' "$cid")
+  docker logs "$cid" | tail -n 3
+  docker rm "$cid" >/dev/null
+  [ "$code" = 0 ]
 
   # A default run drops to tidepool and can bind port 22, outside secure
   # mode.

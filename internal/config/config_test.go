@@ -63,6 +63,7 @@ func TestDefaults(t *testing.T) {
 	want := map[string]string{
 		"server.public_url":                        "",
 		"server.http_listen":                       ":8080",
+		"server.metrics_listen":                    "127.0.0.1:9464",
 		"server.ssh_listen":                        ":22",
 		"server.mosh_udp_ports":                    "60000-61000",
 		"server.time_zone":                         "UTC",

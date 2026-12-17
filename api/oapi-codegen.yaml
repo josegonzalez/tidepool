@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/v2.9.0/configuration-schema.json
+# Models only: the server's handlers are written by hand. skip-prune keeps
+# the shared schemas (Error, Page, JobAccepted) that no path uses yet.
+package: gen
+output: models.gen.go
+generate:
+  models: true
+output-options:
+  skip-prune: true
