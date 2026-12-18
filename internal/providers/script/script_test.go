@@ -37,10 +37,6 @@ func fake(t *testing.T, clk clock.Clock, behavior string, env map[string]string)
 		Script: config.ProviderScript{Path: self(t), Timeout: config.Duration(time.Minute)}}
 	// A race build otherwise waits a second as it exits.
 	vars := map[string]string{"FAKE_PROVIDER": behavior, "GORACE": "atexit_sleep_ms=0"}
-	// A coverage build warns on stderr without somewhere to write.
-	if d, ok := os.LookupEnv("GOCOVERDIR"); ok {
-		vars["GOCOVERDIR"] = d
-	}
 	for k, v := range env {
 		vars[k] = v
 	}
@@ -248,7 +244,7 @@ func TestExitStatuses(t *testing.T) {
 			r := fake(t, nil, "exit", map[string]string{"FAKE_EXIT": tc.exit, "FAKE_STDOUT": tc.stdout, "FAKE_STDERR": "diagnostics\n"})
 			_, pe := call(t, r, providers.ModeStop)
 			if pe == nil || pe.Kind != tc.kind || pe.ExitCode != tc.code || pe.Stderr != "diagnostics\n" || pe.Provider != "fake" || pe.Mode != providers.ModeStop {
-				t.Fatalf("err = %+v", pe)
+				t.Fatalf("err = %+v (stderr %q)", pe, pe.Stderr)
 			}
 			if (tc.kind == providers.KindUnsupported) != errors.Is(pe, providers.ErrUnsupported) {
 				t.Errorf("errors.Is(ErrUnsupported) wrong for %v", pe)
@@ -510,11 +506,10 @@ func TestFactory(t *testing.T) {
 // end, as OpenTofu's log is.
 func TestExecTail(t *testing.T) {
 	t.Parallel()
-	env := []string{"FAKE_PROVIDER=big-stdout", "GORACE=atexit_sleep_ms=0"}
-	if d, ok := os.LookupEnv("GOCOVERDIR"); ok {
-		env = append(env, "GOCOVERDIR="+d)
-	}
-	res, err := Exec(context.Background(), Command{Path: self(t), Args: []string{"regions"}, Dir: t.TempDir(), Env: env,
+	dir := t.TempDir()
+	// The fake writes its coverage to TMPDIR.
+	env := []string{"FAKE_PROVIDER=big-stdout", "GORACE=atexit_sleep_ms=0", "TMPDIR=" + dir}
+	res, err := Exec(context.Background(), Command{Path: self(t), Args: []string{"regions"}, Dir: dir, Env: env,
 		TailStdout: true, MaxStdout: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -531,9 +526,6 @@ func TestExecHurry(t *testing.T) {
 	clk := clock.NewFake(time.Unix(0, 0))
 	p, ready := readiness(t)
 	env := []string{"FAKE_PROVIDER=ignore-term", "FAKE_READY=" + p, "GORACE=atexit_sleep_ms=0"}
-	if d, ok := os.LookupEnv("GOCOVERDIR"); ok {
-		env = append(env, "GOCOVERDIR="+d)
-	}
 	hurry := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan Result, 1)

@@ -44,9 +44,6 @@ func fake(t *testing.T, clk clock.Clock, behavior string, vars map[string]string
 	e.opts.Clock = clk
 	dir := t.TempDir()
 	env := map[string]string{"FAKE_TOFU": behavior, "FAKE_DIR": dir, "GORACE": "atexit_sleep_ms=0"}
-	if d, ok := os.LookupEnv("GOCOVERDIR"); ok {
-		env["GOCOVERDIR"] = d
-	}
 	maps.Copy(env, vars)
 	decl := config.Provider{Name: "fake", Type: config.ProviderTypeOpenTofu, Env: config.EnvFromMap(env),
 		Module: config.ProviderModule{Path: testModule(t), Timeout: config.Duration(time.Minute)}}

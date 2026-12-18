@@ -35,6 +35,11 @@ import (
 
 func TestMain(m *testing.M) {
 	if b := os.Getenv("FAKE_TOFU"); b != "" {
+		// Coverage goes to the call's TMPDIR, not the test's GOCOVERDIR,
+		// as the script package's fake does (#112): fakes exiting
+		// together there can collide on a temporary file and write the
+		// error to stderr.
+		_ = os.Setenv("GOCOVERDIR", os.TempDir())
 		os.Exit(fakeTofu(b))
 	}
 	os.Exit(m.Run())
