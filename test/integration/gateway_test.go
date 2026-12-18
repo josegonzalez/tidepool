@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -23,6 +24,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,10 +33,14 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -42,14 +48,78 @@ import (
 // gatewayVM is the test server's id, as its agent's tunnel names it.
 const gatewayVM = "dddddddddddddddddddddddddd"
 
-// servers is the one test server for gateway.ServerResolver.
-type servers struct{ vm vms.VM }
+// servers is the one test server, for gateway.Connector: a start makes
+// it running at once, with a progress line, as its agent would.
+type servers struct {
+	hub *events.Hub
+	mu  sync.Mutex
+	vm  vms.VM
+	log []vms.Event
+}
 
-func (s servers) List(_ context.Context, f vms.Filter) ([]vms.VM, error) {
-	if f.OwnerID == s.vm.OwnerID && f.Name == s.vm.Name {
-		return []vms.VM{s.vm}, nil
+func (s *servers) get() vms.VM {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vm
+}
+
+func (s *servers) set(state vms.State) vms.VM {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vm.State, s.vm.UpdatedAt = state, time.Now()
+	return s.vm
+}
+
+func (s *servers) List(_ context.Context, f vms.Filter) ([]vms.VM, error) {
+	if v := s.get(); f.OwnerID == v.OwnerID && (f.Name == "" || f.Name == v.Name) {
+		return []vms.VM{v}, nil
 	}
 	return nil, nil
+}
+
+func (s *servers) Get(_ context.Context, id string) (vms.VM, error) {
+	if v := s.get(); v.ID == id {
+		return v, nil
+	}
+	return vms.VM{}, vms.ErrNotFound
+}
+
+func (s *servers) Events(context.Context, string) ([]vms.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.log, nil
+}
+
+func (s *servers) Start(_ context.Context, id string) (vms.VM, jobs.Job, error) {
+	if s.get().State != vms.StateStopped {
+		return vms.VM{}, jobs.Job{}, vms.ErrState
+	}
+	v := s.set(vms.StateBootstrapping)
+	s.hub.Publish(vms.StreamState, v)
+	line := vms.Event{ID: 1, At: time.Now(), Kind: "step", Step: "sshd", Status: "ok"}
+	s.mu.Lock()
+	s.log = append(s.log, line)
+	s.mu.Unlock()
+	s.hub.Publish(vms.StreamProgress, vms.Line{VMID: id, Event: line})
+	s.hub.Publish(vms.StreamState, s.set(vms.StateRunning))
+	return v, jobs.Job{}, nil
+}
+
+func (s *servers) Create(context.Context, vms.Creator, vms.CreateRequest) (vms.VM, jobs.Job, error) {
+	return vms.VM{}, jobs.Job{}, errors.New("no creates here")
+}
+
+func (s *servers) Hub() *events.Hub { return s.hub }
+
+// noTemplates is a Templates with none.
+type noTemplates struct{}
+
+func (noTemplates) Usable(context.Context, permissions.Permissions) ([]templates.Template, error) {
+	return nil, nil
+}
+
+func (noTemplates) Get(context.Context, string) (templates.Template, error) {
+	return templates.Template{}, templates.ErrNotFound
 }
 
 // lookBin finds an OpenSSH binary, skipping the test outside CI when it
@@ -182,9 +252,13 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	// The gateway.
 	sshdPortNum := 0
 	_, _ = fmt.Sscan(port, &sshdPortNum)
+	fleet := &servers{hub: events.New(events.Options{}), vm: vms.VM{ID: gatewayVM, OwnerID: u.ID, Name: "brave-otter", State: vms.StateRunning}}
+	t.Cleanup(fleet.hub.Close)
+	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: fleet, Templates: noTemplates{},
+		Permissions: func(context.Context, string) (permissions.Permissions, error) { return permissions.Permissions{}, nil },
+		Config:      config.Default, Logger: log})
 	gw, err := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: gateway.ServerResolver(servers{vms.VM{ID: gatewayVM, OwnerID: u.ID, Name: "brave-otter", State: vms.StateRunning}}),
-		Dial:    gateway.TunnelDialer(hub, sshdPortNum), Recorder: rec, Logger: log})
+		Resolve: resolve, Dial: gateway.TunnelDialer(hub, sshdPortNum), Recorder: rec, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +353,26 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	out, err = command(t, sshBin, append(opts, "-p", gwPort, "nope@"+gwHost, "true")...).CombinedOutput()
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), `tidepool: you have no server named "nope"`) {
 		t.Errorf("refusal = %v %q", err, out)
+	}
+
+	// The menu, on a terminal: picking the server connects, and what was
+	// typed after the choice reaches the server's shell.
+	menu := command(t, sshBin, append(opts, "-tt", "-p", gwPort, gwHost)...)
+	menu.Stdin = strings.NewReader("1\recho picked-$USER; exit\r")
+	out, err = menu.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "tidepool: servers of "+me.Username) || !strings.Contains(string(out), "picked-"+me.Username) {
+		t.Errorf("menu = %v %q", err, out)
+	}
+
+	// A stopped server starts on connect (connect.on_stopped is create by
+	// default), its progress on stderr, and the command runs.
+	fleet.set(vms.StateStopped)
+	var stdout, stderr strings.Builder
+	started := command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "echo", "started")...)
+	started.Stdout, started.Stderr = &stdout, &stderr
+	if err := started.Run(); err != nil || strings.TrimSpace(stdout.String()) != "started" ||
+		!strings.Contains(stderr.String(), `tidepool: Starting server "brave-otter"`) || !strings.Contains(stderr.String(), "sshd ok") {
+		t.Errorf("start on connect = %v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
 	}
 
 	// sshd took the certificate for the principal, from the tunnel's

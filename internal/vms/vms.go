@@ -109,6 +109,10 @@ func ValidName(name string) bool {
 	return nameRE.MatchString(name) && !strings.HasSuffix(name, "-") && !idRE.MatchString(name)
 }
 
+// ValidID reports whether id is shaped like a server id: 26 of a-z and
+// 2-7.
+func ValidID(id string) bool { return idRE.MatchString(id) }
+
 var (
 	// ErrNotFound means there is no such server, or the caller can't see
 	// it.

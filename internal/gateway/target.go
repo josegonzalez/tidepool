@@ -9,7 +9,6 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
-	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // SSHPort is the port of a server's sshd on its loopback, which the
@@ -24,13 +23,37 @@ type Target struct {
 	Name string
 	// Login is the account the hop logs in to (Login).
 	Login string
+	// Action is what connecting did before the hop, audited in
+	// gateway.connect: "" for a server that was running, or one of
+	// ActionStart, ActionCreate, ActionWait and ActionMenu.
+	Action string
 }
 
-// Resolver finds the target the SSH user name of a connection asks for,
-// for the authenticated user. It returns a *Refusal when the user can't
-// reach it, with the target when it found one. #43 adds the forms of §7.11.2 beyond a bare server name, the
-// menu and connecting to stopped or missing servers.
-type Resolver func(ctx context.Context, u auth.User, requested string) (Target, error)
+// Connect actions.
+const (
+	ActionStart  = "start"
+	ActionCreate = "create"
+	ActionWait   = "wait"
+	ActionMenu   = "menu"
+)
+
+// Route is where a connection goes: a target to hop to at once, or a
+// flow to run on the client's first session (a menu, a confirmation, or
+// waiting for a server to start or be created) that returns the target.
+type Route struct {
+	// Target is the target, or the server the flow is about.
+	Target Target
+	// Connect, when set, runs on the client's first session once it
+	// asks for a shell, a command or a subsystem, and returns the target
+	// to hop to or a *Refusal. Its context ends when the connection
+	// closes.
+	Connect func(ctx context.Context, t *Term) (Target, error)
+}
+
+// Resolver finds the route the SSH user name of a connection asks for,
+// for the authenticated user (§7.11.2). It returns a *Refusal when the
+// user can't reach it, with the route's target when it found one.
+type Resolver func(ctx context.Context, u auth.User, requested string) (Route, error)
 
 // Dialer connects to a target's sshd.
 type Dialer func(ctx context.Context, t Target) (net.Conn, error)
@@ -62,6 +85,27 @@ const (
 	// authenticating and before its hop opened, such as by its client
 	// leaving; nothing is shown, as no one is left to see it.
 	CodeConnectionClosed = "connection_closed"
+	// CodeNoSession is a connection that needed a session for its
+	// menu, confirmation or progress and didn't open one in time.
+	CodeNoSession = "no_session"
+	// CodeNeedsTerminal is a connection that needed to ask the user
+	// something and has no PTY to ask on.
+	CodeNeedsTerminal = "needs_terminal"
+	// CodeCanceled is a user who quit the menu, said no or stopped
+	// waiting, and CodeIdle one who answered nothing in time.
+	CodeCanceled = "canceled"
+	CodeIdle     = "idle_timeout"
+	// CodeNoTemplate is a create on connect with no template the user
+	// may use.
+	CodeNoTemplate = "no_template"
+	// CodeCreateFailed and CodeStartFailed are a create or a start on
+	// connect that the server refused.
+	CodeCreateFailed = "create_failed"
+	CodeStartFailed  = "start_failed"
+	// CodeServerFailed is a server that failed, and CodeWaitTimeout one
+	// that wasn't running in time, while the connection waited for it.
+	CodeServerFailed = "server_failed"
+	CodeWaitTimeout  = "wait_timeout"
 )
 
 // maxShownName bounds a requested name repeated in a message.
@@ -73,41 +117,6 @@ func shown(name string) string {
 		name = name[:maxShownName] + "..."
 	}
 	return fmt.Sprintf("%q", name)
-}
-
-// Servers lists servers (vms.Service).
-type Servers interface {
-	List(ctx context.Context, f vms.Filter) ([]vms.VM, error)
-}
-
-// ServerResolver resolves a bare server name among the user's own
-// servers that aren't terminated, and reaches only running ones.
-func ServerResolver(svc Servers) Resolver {
-	return func(ctx context.Context, u auth.User, requested string) (Target, error) {
-		// ssh sends the local user name when none is given: name the
-		// form to use rather than a server that doesn't exist.
-		noServer := &Refusal{Code: CodeNoServerNamed, Message: "name a server to connect to, as in ssh <server>@<gateway>"}
-		if requested != "" && requested != u.Username && requested != vms.Login(u.Username, u.UID) {
-			noServer = &Refusal{Code: CodeNoServer, Message: "you have no server named " + shown(requested)}
-		}
-		if !vms.ValidName(requested) {
-			return Target{}, noServer
-		}
-		list, err := svc.List(ctx, vms.Filter{OwnerID: u.ID, Name: requested, Limit: 1})
-		if err != nil {
-			return Target{}, err
-		}
-		if len(list) == 0 {
-			return Target{}, noServer
-		}
-		v := list[0]
-		t := Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: vms.Login(u.Username, u.UID)}
-		if v.State != vms.StateRunning {
-			return t, &Refusal{Code: CodeNotRunning,
-				Message: fmt.Sprintf("server %q is %s; it must be running to connect", v.Name, v.State)}
-		}
-		return t, nil
-	}
 }
 
 // RequireProxySignIn refuses the accounts stale reports, accounts the

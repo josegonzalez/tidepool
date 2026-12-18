@@ -1,0 +1,25 @@
+# #43 Gateway addressing, menu and connect behavior
+
+## What the PRD said
+
+§7.11.2 listed the address forms (`brave-otter`, `jose+brave-otter`, ProxyJump with `tidepool ssh-config`, and `ssh gateway` for a menu offering Connect, Start and Create), resolving among the caller's own servers, then shared ones and registered hosts. §7.1.3 said connecting to a missing or stopped server creates (or starts) it and streams the progress log, prompts, or refuses with the command, by `connect.on_missing` and `connect.on_stopped`. It didn't say what the menu looks like or how it reads input, what happens without a PTY, which template and region a create on connect uses before user defaults, what happens to a server that is already starting, how long a wait lasts and what ends it, how an id or another user's name before the `+` is treated, or how this is audited.
+
+## What was done
+
+`gateway.Connector` replaces #42's `ServerResolver` behind the `Resolver` seam, which now returns a `Route`: a target to hop to at once, or a flow that runs on the client's first session. An address is a server's name or id, alone or after the caller's username or login and a `+`. Only the caller's own servers that aren't terminated are reached, admins included, until sharing (M10.6) and hosts (M11); another user's name before the `+` is refused as no server. The caller's username or login, or nothing, opens the menu unless the caller has a server of that name, since `ssh gateway` sends the local user name.
+
+A route that needs the user, or a wait, takes the client's first session channel once it asks for a shell, a command or a subsystem (within 10 seconds, else `no_session`). The PTY, environment and last window size it sent are replayed into the server's session after the hop opens, and the user's typed-ahead input follows. To do this, `proxySession` is split at the channel's `Accept` into `bridge`, which both paths use. #44 hooks its recording into `bridge`.
+
+The menu is a numbered list read one line at a time (printable ASCII up to 64 bytes, backspace, Ctrl-U, escape sequences ignored, Ctrl-C or Ctrl-D quits, 10 answers that aren't a choice close it, 5 minutes idle on `internal/clock` closes it). It lists the newest 100 servers with states in color on a terminal that isn't `dumb`. Picking a stopped server is the confirmation `prompt` asks for; `refuse` still refuses. `n` creates by `connect.on_missing`.
+
+A create on connect uses the only usable template in its first region. With several templates the user picks from a numbered list (and picks a region too in `prompt` mode). With none the create is refused. Without a PTY nothing is created, even with `create`, and the refusal names `tidepool create <name>`. A stopped server starts without a PTY when the mode is `create`, with progress on stderr. `prompt` without a PTY refuses with the command. Servers already `pending`, `provisioning` or `bootstrapping` are waited for in every mode. `failed`, `stopping` and `terminating` servers are refused with the hint to read the log.
+
+The wait subscribes to the hub's `progress` and `state` events (#139) before acting, reads the stored log, and shows only lines after the start or create. It drops state events older than what it read, and reads everything again when the hub drops it for falling behind. It lasts at most 15 minutes and ends when the server fails, stops or is terminated, on Ctrl-C on a PTY, or when the client leaves (#152, audited `connection_closed`). The start or create call itself runs on a context the client leaving doesn't cancel, and ending a wait never cancels the server's jobs.
+
+Starts and creates are the user's, through `vms.Service` with the user as audit actor and the client's address. There is no quota check, following #39's no interim cap until M7.4. `gateway.connect` records `connect` (`start`, `create`, `wait` or `menu`). New refusal codes are `no_session`, `needs_terminal`, `canceled`, `idle_timeout`, `no_template`, `create_failed`, `start_failed`, `server_failed` and `wait_timeout`. Progress lines and server errors have control characters replaced before they reach the terminal. ProxyJump and `tidepool ssh-config` are #170; until then `direct-tcpip` stays refused.
+
+PRD sections updated: §7.1.3, §7.11.2, §7.11.3 and §7.11.5.
+
+## Why
+
+The user chose, through the lead (2026-12-18), the lead's recommendations. ProxyJump and `ssh-config` moved to #170, since they need an SSH server nested in `direct-tcpip` channels and a CLI command. The template rule follows §7.1.2's interim rule for user defaults. Refusing creates without a PTY means a script's typo, or `ssh gateway` from a script, can't make servers, while starts, which make nothing new, still happen. SSH reaches only the caller's own servers, as §7.11.2 says "the caller's servers". The lead decided that servers already on their way are waited for, since waiting changes nothing. Running the flow on the first session rather than at connect lets the gateway see whether there is a PTY, and lets it show progress and ask questions where the user is looking.

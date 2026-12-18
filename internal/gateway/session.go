@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 )
 
@@ -25,6 +26,9 @@ type session struct {
 	user  auth.User
 	keyID string
 	fp    string
+	// first is the first session, when the route's connect flow ran on
+	// it.
+	first *first
 }
 
 // toServer are the session requests a user may make of the server. X11
@@ -48,7 +52,19 @@ const forwardingRefused = "port forwarding through the Tidepool gateway is not a
 // either side ends.
 func (ss *session) run(ctx context.Context) {
 	s := ss.srv
-	t, err := s.o.Resolve(ctx, ss.user, ss.sconn.User())
+	// A start or create on connect is the user's, from their address.
+	ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: ss.user.ID, Name: ss.user.Username})
+	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: ss.c.ip, Pattern: "ssh"})
+	r, err := s.o.Resolve(ctx, ss.user, ss.sconn.User())
+	t := r.Target
+	if err == nil && r.Connect != nil {
+		t, err = ss.connect(ctx, r)
+		if ss.first != nil {
+			// However the session ends, it stops counting against the
+			// user's sessions.
+			defer ss.first.done()
+		}
+	}
 	if err != nil {
 		ss.fail(ctx, t, err, "the gateway couldn't look up the server; try again in a moment")
 		return
@@ -62,9 +78,11 @@ func (ss *session) run(ctx context.Context) {
 	// once.
 	ss.c.onClose(func() { _ = client.Close() })
 	serial := strconv.FormatUint(cert.Serial, 10)
-	s.audit(ctx, ss.c, &ss.user, auditConnect, t, "", map[string]any{
-		"login": t.Login, "key_id": ss.keyID, "key_fingerprint": ss.fp, "cert_serial": serial,
-	})
+	details := map[string]any{"login": t.Login, "key_id": ss.keyID, "key_fingerprint": ss.fp, "cert_serial": serial}
+	if t.Action != "" {
+		details["connect"] = t.Action
+	}
+	s.audit(ctx, ss.c, &ss.user, auditConnect, t, "", details)
 	s.log.Info("gateway: connected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
 		slog.String("login", t.Login), slog.String("client_ip", ss.c.ip), slog.String("cert_serial", serial))
 	// The server's side ending, such as its tunnel closing or its
@@ -74,25 +92,19 @@ func (ss *session) run(ctx context.Context) {
 		ss.c.close()
 	}()
 	var wg sync.WaitGroup
+	if ss.first != nil {
+		wg.Go(func() { ss.first.proxy(client) })
+	}
 	for nc := range ss.chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.Prohibited, forwardingRefused)
 			continue
 		}
-		if int(ss.c.channels.Add(1)) > s.lim.MaxChannels {
-			ss.c.channels.Add(-1)
-			_ = nc.Reject(ssh.ResourceShortage, fmt.Sprintf("at most %d sessions are allowed on one connection", s.lim.MaxChannels))
-			continue
-		}
-		if !s.openChannel(ss.c) {
-			ss.c.channels.Add(-1)
-			_ = nc.Reject(ssh.ResourceShortage, fmt.Sprintf("at most %d sessions are allowed at once over all your connections",
-				s.lim.MaxChannelsPerUser))
+		if !ss.claimChannel(nc) {
 			continue
 		}
 		wg.Go(func() {
-			defer ss.c.channels.Add(-1)
-			defer s.closeChannel(ss.c)
+			defer ss.releaseChannel()
 			proxySession(client, nc)
 		})
 	}
@@ -150,9 +162,18 @@ func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
 		"key_fingerprint": ss.fp})
 	s.log.Info("gateway: refused", slog.String("user", ss.user.Username), slog.String("code", r.Code),
 		slog.String("client_ip", ss.c.ip))
+	if r.Code == CodeNoSession {
+		// It waited RefusalTimeout for a session already.
+		return
+	}
 	timer := s.clock.AfterFunc(s.lim.RefusalTimeout, ss.c.close)
 	defer timer.Stop()
 	told := false
+	if ss.first != nil {
+		// The first session is open already: the refusal goes there.
+		ss.first.refuse(r.Message)
+		told = true
+	}
 channels:
 	for nc := range ss.chans {
 		if told || nc.ChannelType() != "session" {
@@ -213,6 +234,12 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel) {
 		_ = up.Close()
 		return
 	}
+	bridge(up, upReqs, down, downReqs)
+}
+
+// bridge proxies the user's session channel down and its requests to
+// the server's session up, both open.
+func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request) {
 	var data sync.WaitGroup
 	data.Go(func() { _, _ = io.Copy(down, up) })
 	data.Go(func() { _, _ = io.Copy(down.Stderr(), up.Stderr()) })
