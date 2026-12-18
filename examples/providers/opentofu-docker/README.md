@@ -16,7 +16,7 @@ sudo install -o root -g root -m 0644 examples/providers/opentofu-docker/*.tf \
 
 Here `/var/lib/tidepool` is the folder mounted at `/data`. Keep `.terraform.lock.hcl`, so every call installs the provider from the plugin cache, checked against its checksums.
 
-OpenTofu runs each call in a folder under `<data_dir>/provider-runs`, which is also its `TMPDIR`, and the Docker provider makes its socket there. A Unix socket's path can be at most 108 bytes on Linux and 104 on macOS, so keep the data folder's path and the provider's name short (`/data` and a name like `docker-tofu` leave plenty of room).
+OpenTofu runs each call in a folder under `<data_dir>/provider-runs`, and the Docker provider makes its Unix socket in a private folder of the call's own in the server's temporary folder (`TMPDIR`, `/tmp` in the container), so the socket's path stays under the 108-byte (Linux) and 104-byte (macOS) limit whatever `storage.data_dir` is.
 
 ### Declared in the configuration file
 

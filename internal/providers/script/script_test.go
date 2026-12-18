@@ -195,6 +195,11 @@ func TestRequestEnvironmentAndArguments(t *testing.T) {
 	if filepath.Dir(home) != r.opts.RunDir || filepath.Base(got.Cwd) != filepath.Base(home) {
 		t.Errorf("cwd = %s and HOME = %s, not a directory of %s", got.Cwd, home, r.opts.RunDir)
 	}
+	// The directory is named without the provider's name, so it stays
+	// short.
+	if name := filepath.Base(home); len(name) != RunNameLen || strings.Contains(name, "fake") {
+		t.Errorf("run directory name = %q", name)
+	}
 	want := []string{
 		"FAKE_PROVIDER=echo", "HOME=" + home, "LANG=C.UTF-8", "PASSED_ON=passed", "PATH=/custom/bin",
 		"TIDEPOOL_PROVIDER=fake", "TIDEPOOL_PROVIDER_MODE=create", "TMPDIR=" + home, "TOKEN=s3cret",

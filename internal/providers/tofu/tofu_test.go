@@ -55,6 +55,22 @@ func newEnv(t *testing.T, bin string, key []byte, encrypt bool) *env {
 	}}
 }
 
+// shortDir is a temporary folder in /tmp, removed after the test, for
+// Unix sockets: t.TempDir is too long for them on macOS.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "tp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
+
 func testModule(t *testing.T) string {
 	t.Helper()
 	p, err := filepath.Abs("testdata/module")
@@ -188,12 +204,18 @@ func TestModuleSource(t *testing.T) {
 // provider is a stub that can't start, so apply fails after init.
 func providerModule(t *testing.T) string {
 	t.Helper()
+	return pluginModule(t, []byte("#!/bin/sh\nexit 1\n"))
+}
+
+// pluginModule is providerModule with stub as the provider.
+func pluginModule(t *testing.T, stub []byte) string {
+	t.Helper()
 	dir := t.TempDir()
 	plat := filepath.Join(dir, "terraform.d", "plugins", "example.com", "test", "stub", "1.0.0", runtime.GOOS+"_"+runtime.GOARCH)
 	if err := os.MkdirAll(plat, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(plat, "terraform-provider-stub_v1.0.0"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(plat, "terraform-provider-stub_v1.0.0"), stub, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	main := `terraform {
@@ -251,5 +273,46 @@ func TestPluginCache(t *testing.T) {
 	k2, err := loadLock(context.Background(), e.st, "p")
 	if err != nil || k2 == nil || k2.Module == k.Module {
 		t.Errorf("kept lock after the change = %+v, %v", k2, err)
+	}
+}
+
+// TestPluginSocket runs a module whose provider makes its Unix socket as
+// go-plugin does (helper_test.go), for a provider with a 64-character
+// name and a data directory in t.TempDir, which is long on macOS: the
+// socket's path fits, in the call's own socket folder.
+func TestPluginSocket(t *testing.T) {
+	t.Parallel()
+	bin := tofuBinary(t)
+	// The test binary is the plugin, run by a script since it is over
+	// the module's size limit.
+	stub := []byte("#!/bin/sh\nexec " + shellQuote(self(t)) + " \"$@\"\n")
+	e := newEnv(t, bin, nil, false)
+	record := filepath.Join(t.TempDir(), "plugin")
+	name := strings.Repeat("p", 64)
+	r := New(config.Provider{Name: name, Type: config.ProviderTypeOpenTofu,
+		Env:    config.EnvFromMap(map[string]string{"FAKE_PLUGIN": record}),
+		Module: config.ProviderModule{Path: pluginModule(t, stub), Timeout: config.Duration(time.Minute)}}, e.opts)
+	_, err := r.Call(context.Background(), providers.Request{Mode: providers.ModeCreate, ProviderID: "p", Resource: "vm:1",
+		VM: &providers.VM{ID: "7"}})
+	if _, ok := errors.AsType[*providers.Error](err); !ok {
+		t.Fatalf("the stub provider served: %v", err)
+	}
+	b, rerr := os.ReadFile(record)
+	if rerr != nil {
+		t.Fatalf("the stub provider didn't run: %v\n%s", rerr, describe(err))
+	}
+	socket, listenErr, _ := strings.Cut(string(b), "\n")
+	if listenErr != "" {
+		t.Fatalf("listening on %s (%d bytes): %s", socket, len(socket), listenErr)
+	}
+	socketDir := filepath.Dir(socket)
+	if filepath.Dir(socketDir) != filepath.Clean(os.TempDir()) || !strings.HasPrefix(filepath.Base(socketDir), "tp") {
+		t.Errorf("socket = %s, not in a call's folder of %s", socket, os.TempDir())
+	}
+	if _, err := os.Stat(socketDir); !os.IsNotExist(err) {
+		t.Errorf("the socket folder is left: %v", err)
+	}
+	if left, _ := os.ReadDir(e.opts.RunDir); len(left) != 0 {
+		t.Errorf("run folders left: %v", left)
 	}
 }

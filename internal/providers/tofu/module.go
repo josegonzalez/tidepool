@@ -103,7 +103,17 @@ func copyFile(src, dst string) (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(filepath.Clean(dst), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	fi, err := in.Stat()
+	if err != nil {
+		return 0, err
+	}
+	// A file its owner can run stays runnable, such as a provider plugin
+	// in the module's terraform.d/plugins; no copy is anyone else's.
+	mode := os.FileMode(0o600)
+	if fi.Mode().Perm()&0o100 != 0 {
+		mode = 0o700
+	}
+	out, err := os.OpenFile(filepath.Clean(dst), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return 0, err
 	}

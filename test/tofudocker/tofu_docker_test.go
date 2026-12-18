@@ -58,11 +58,6 @@ var (
 	// when set, to keep it between local runs, or else a folder removed
 	// when the tests end.
 	pluginCache string
-	// socketDir is where the Docker provider plugin makes its socket. A
-	// Unix socket's path is at most 104 bytes on macOS and 108 on Linux,
-	// and the call's TMPDIR, deep in the test's temporary folder, is too
-	// long for it.
-	socketDir string
 )
 
 func TestMain(m *testing.M) {
@@ -70,15 +65,9 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	dir, err := os.MkdirTemp("/tmp", "tp")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	socketDir = dir
 	pluginCache = os.Getenv("TIDEPOOL_TOFU_PLUGIN_CACHE")
 	if pluginCache == "" {
+		var err error
 		if pluginCache, err = os.MkdirTemp("", "tofu-plugins-"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -121,11 +110,10 @@ func newSetup(t *testing.T, env map[string]string) setup {
 		t.Fatal(err)
 	}
 	vars := map[string]string{
-		"PATH":                   os.Getenv("PATH"),
-		"DOCKER_HOST":            host,
-		"TF_VAR_sizes":           `[{name = "small", cpus = 0.5, memory = 128, hourly_cents = 0.25}, {name = "large", cpus = 1, memory = 256}]`,
-		"TF_VAR_stop_timeout":    "2",
-		"PLUGIN_UNIX_SOCKET_DIR": socketDir,
+		"PATH":                os.Getenv("PATH"),
+		"DOCKER_HOST":         host,
+		"TF_VAR_sizes":        `[{name = "small", cpus = 0.5, memory = 128, hourly_cents = 0.25}, {name = "large", cpus = 1, memory = 256}]`,
+		"TF_VAR_stop_timeout": "2",
 	}
 	for k, v := range env {
 		vars[k] = v
@@ -141,6 +129,8 @@ func newSetup(t *testing.T, env map[string]string) setup {
 	backend := tofu.NewBackend(tofu.BackendOptions{Store: st})
 	t.Cleanup(func() { _ = backend.Close() })
 	o := config.OpenTofu{Binary: bin, StateEncryption: true, CancelGrace: config.Duration(time.Minute)}
+	// The run folders are deep in the test's temporary folder, too long
+	// for a Unix socket on macOS; the plugin's socket isn't made there.
 	return setup{st: st, p: tofu.New(decl, tofu.Options{
 		RunDir:   filepath.Join(t.TempDir(), "runs"),
 		CacheDir: pluginCache,

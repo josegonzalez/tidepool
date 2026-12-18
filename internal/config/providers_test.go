@@ -119,7 +119,7 @@ providers:
     type: opentofu
     script: { path: /s }
     env: { TF_HTTP_ADDRESS: a, tf_encryption: b, TF_DATA_DIR: c, TF_VAR_ok: d, TF_CLI_ARGS_apply: e,
-      TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: f }
+      TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: f, plugin_unix_socket_dir: g }
   - name: tofu-both
     type: opentofu
     module: { path: a, source: b }
@@ -140,6 +140,7 @@ providers:
 		`providers[3].env: "TF_HTTP_ADDRESS" is set by Tidepool`, `providers[3].env: "tf_encryption" is set by Tidepool`,
 		`providers[3].env: "TF_DATA_DIR" is set by Tidepool`, `providers[3].env: "TF_CLI_ARGS_apply" adds flags`,
 		`providers[3].env: "TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE" lets OpenTofu skip`,
+		`providers[3].env: "plugin_unix_socket_dir" is set by Tidepool`,
 		"providers[4].module: must set one of path and source", "providers[5].module: is for opentofu providers",
 		`providers[1].env: "1X"`, `providers[1].env: "HOME" is set by Tidepool`, `providers[1].env: "TIDEPOOL_AUTH_SESSION_SECRET"`,
 		`providers[1].pass_env[0]: "tidepool_x"`, `providers[1].pass_env[1]: "TMPDIR"`, `providers[1].pass_env[2]: "A-B"`,
