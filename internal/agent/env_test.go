@@ -2,14 +2,20 @@ package agent
 
 import (
 	"context"
+	"crypto"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/agentbin"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -45,6 +51,10 @@ type env struct {
 
 	mu    sync.Mutex
 	token string
+	// version is the control server's version, named on each answer
+	// when set; binary serves GET /agent/binary.
+	version string
+	binary  http.Handler
 	// failRenew answers renewals 500, as a server that fails does.
 	failRenew bool
 }
@@ -60,6 +70,48 @@ func (e *env) failRenewals(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// versionHeader names e.version on each answer, as the control server
+// names its own.
+func (e *env) versionHeader(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		v := e.version
+		e.mu.Unlock()
+		if v != "" {
+			w.Header().Set(agentbin.HeaderVersion, v)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// serveBinaries has the server name version and serve, signed with
+// signer (the TLS CA's key when nil), each architecture's binary
+// holding data.
+func (e *env) serveBinaries(t *testing.T, version string, signer crypto.Signer, data map[string]string) *agentbin.Store {
+	t.Helper()
+	dir := t.TempDir()
+	for arch, d := range data {
+		p := filepath.Join(dir, "linux", arch, "tidepool")
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(d), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if signer == nil {
+		signer = e.pki.TLSCASigner()
+	}
+	st, err := agentbin.Load(agentbin.Options{Dir: dir, Version: version, Signer: signer, Logger: slog.New(slog.NewJSONHandler(e.logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	agentbin.MountAgent(agentbin.HandlerOptions{Store: st, Key: func(*http.Request) string { return "" }})(r)
+	e.mu.Lock()
+	e.version, e.binary = version, r
+	e.mu.Unlock()
+	return st
 }
 
 func (e *env) setFailRenew(v bool) {
@@ -93,14 +145,27 @@ func newEnv(t *testing.T, limits server.AgentLimits) *env {
 		Registry: metrics.NewRegistry("test"),
 		AgentMiddleware: []func(http.Handler) http.Handler{
 			e.failRenewals,
+			e.versionHeader,
 			e.rec.Middleware(audit.MiddlewareOptions{
 				ClientIP:  func(r *http.Request) string { return server.ClientIP(r, config.AuthProxy{}) },
 				RequestID: server.RequestID,
 			}),
 			authSvc.AgentGate(enrollapi.Authenticator(e.svc)),
 		},
-		MountAgent:        enrollapi.Mount(enrollapi.Options{Service: e.svc, Logger: logger, Clock: e.clock}),
-		MountAgentStreams: tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger}),
+		MountAgent: enrollapi.Mount(enrollapi.Options{Service: e.svc, Logger: logger, Clock: e.clock}),
+		MountAgentStreams: func(r chi.Router) {
+			tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger})(r)
+			r.Get("/agent/binary", func(w http.ResponseWriter, r *http.Request) {
+				e.mu.Lock()
+				h := e.binary
+				e.mu.Unlock()
+				if h == nil {
+					server.WriteError(w, http.StatusNotFound, "agent_unavailable", "none")
+					return
+				}
+				h.ServeHTTP(w, r)
+			})
+		},
 	})
 	agentTLS, err := e.pki.AgentTLSConfig("127.0.0.1")
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/josegonzalez/tidepool/internal/agentbin"
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -51,6 +52,8 @@ func TestMount(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	})
+	// As the agent listener names the server's version.
+	r.Use(agentbin.VersionHeader("1.2.3"))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {

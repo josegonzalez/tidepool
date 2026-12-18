@@ -25,7 +25,10 @@ type Options struct {
 	Hub     *tunnel.Hub
 	// Messages handles the agents' control messages by type.
 	Messages map[string]tunnel.MessageHandler
-	// Recorder audits tunnels from unexpected addresses.
+	// Version is the control server's version (§7.6.4).
+	Version string
+	// Recorder audits tunnels from unexpected addresses and failed
+	// upgrades.
 	Recorder *audit.Recorder
 	Logger   *slog.Logger
 }
@@ -46,6 +49,7 @@ func Mount(o Options) func(chi.Router) {
 		IssuedFrom: o.Service.IssuedTo,
 		Messages:   o.Messages,
 		Recorder:   o.Recorder,
+		Version:    o.Version,
 		Logger:     o.Logger,
 	})
 	return func(r chi.Router) { r.Method(http.MethodGet, "/agent/tunnel", h) }

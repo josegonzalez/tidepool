@@ -9,6 +9,9 @@
 // with the new one. A certificate that expired, as while the server was
 // stopped, or that the server refuses, is dropped, and the agent joins
 // again with the join token it reads then, without presenting it.
+//
+// When the control server runs another version, the agent upgrades
+// itself to it (§7.6.4, upgrade.go).
 package agent
 
 import (
@@ -22,6 +25,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -68,6 +72,21 @@ type Options struct {
 	// Dial makes the TCP connections to the agent listener; a
 	// net.Dialer's when nil.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// Executable is the agent's own binary, which an upgrade replaces
+	// (§7.6.4); upgrades are off when it is empty.
+	Executable string
+	// Arch is the agent's architecture, whose binary it downloads;
+	// runtime.GOARCH when empty.
+	Arch string
+	// Exec replaces the agent's process with the binary at path, and
+	// returns only when it failed; syscall.Exec when nil.
+	Exec func(path string, args, env []string) error
+	// Args are the agent's arguments for Exec; os.Args when nil.
+	Args []string
+	// RunVersion runs `path version` and returns what it printed, to
+	// check a new binary before it is installed; exec's when nil.
+	RunVersion func(ctx context.Context, path string) (string, error)
 }
 
 // Agent is a running agent.
@@ -92,6 +111,8 @@ type Agent struct {
 	// failed.
 	cur     *Identity
 	unsaved bool
+	// up upgrades the agent (§7.6.4).
+	up *upgrader
 }
 
 const (
@@ -137,6 +158,11 @@ func New(o Options) (*Agent, error) {
 	if a.dial == nil {
 		a.dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
+	if o.Arch == "" {
+		o.Arch = runtime.GOARCH
+	}
+	a.up = newUpgrader(o)
+	a.up.backoff = Backoff{Min: a.backoff.Min, Max: max(a.backoff.Max, maxDownloadWait), Rand: a.backoff.Rand}
 	if err := a.checkStateDir(); err != nil {
 		return nil, err
 	}
@@ -172,6 +198,8 @@ func (a *Agent) checkStateDir() error {
 // Run keeps the agent's identity and tunnel until ctx ends, and returns
 // nil then.
 func (a *Agent) Run(ctx context.Context) error {
+	a.resumeUpgrade()
+	defer a.stopUpgrade()
 	for ctx.Err() == nil {
 		id, err := a.identity(ctx)
 		if err == nil {
@@ -343,10 +371,14 @@ func (a *Agent) renewIfDue(ctx context.Context, id Identity) (Identity, error) {
 // sharing an identity, is retried ever more slowly.
 func (a *Agent) session(ctx context.Context, id Identity) error {
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	hello := a.hello()
 	t, err := tunnel.Dial(dctx, tunnel.DialOptions{URL: a.url, TLS: tlsConfig(a.roots, a.clock.Now, &id.Cert),
-		DialContext: a.dial, Version: a.version, Logger: a.log})
+		DialContext: a.dial, Hello: hello, Logger: a.log})
 	cancel()
 	if err != nil {
+		if a.trialFault(err) {
+			return err
+		}
 		var se *tunnel.StatusError
 		if errors.As(err, &se) && se.Status == 401 {
 			a.log.Warn("agent: the control server refused the certificate; joining again", slog.String("error", err.Error()))
@@ -365,8 +397,40 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 		<-served
 	}()
 	a.log.Info("agent: the tunnel is open", slog.String("serial", serial(id)))
+	a.helloSent(hello)
 	if a.onListen != nil {
 		a.onListen()
+	}
+	// The upgrade to the server's version runs now or when its wait
+	// ends, and once a trial ends. It replaces the process when it
+	// succeeds, closing the tunnel first. When it records a failure, the
+	// agent reconnects at once, so the new tunnel's hello reports it.
+	sv := t.ServerVersion()
+	upgradeAt := a.clock.NewTimer(stableAfter)
+	upgradeAt.Stop()
+	defer upgradeAt.Stop()
+	upgrade := func() bool {
+		for ctx.Err() == nil {
+			at, ok := a.upgradeAt(sv)
+			if !ok {
+				return false
+			}
+			if wait := a.clock.Until(at); wait > 0 {
+				upgradeAt.Reset(wait)
+				return false
+			}
+			if a.upgrade(ctx, id, sv, func() {
+				stop()
+				_ = t.Close()
+				<-served
+			}) {
+				return true
+			}
+		}
+		return false
+	}
+	if upgrade() {
+		return nil
 	}
 	stable := a.clock.NewTimer(stableAfter)
 	defer stable.Stop()
@@ -378,6 +442,15 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 			return nil
 		case <-stable.C():
 			a.backoff.Reset()
+			// A trial ends here; the server may have changed version
+			// during it.
+			if a.commitUpgrade() && upgrade() {
+				return nil
+			}
+		case <-upgradeAt.C():
+			if upgrade() {
+				return nil
+			}
 		case <-renew.C():
 			next, err := a.renewIfDue(ctx, id)
 			if err != nil {

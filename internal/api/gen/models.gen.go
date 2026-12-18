@@ -1183,6 +1183,60 @@ func (e ActivityWhoParam) Valid() bool {
 	}
 }
 
+// Defines values for AgentArch.
+const (
+	AgentArchAmd64 AgentArch = "amd64"
+	AgentArchArm64 AgentArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the AgentArch enum.
+func (e AgentArch) Valid() bool {
+	switch e {
+	case AgentArchAmd64:
+		return true
+	case AgentArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentBinaryParamsArch.
+const (
+	AgentBinaryParamsArchAmd64 AgentBinaryParamsArch = "amd64"
+	AgentBinaryParamsArchArm64 AgentBinaryParamsArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the AgentBinaryParamsArch enum.
+func (e AgentBinaryParamsArch) Valid() bool {
+	switch e {
+	case AgentBinaryParamsArchAmd64:
+		return true
+	case AgentBinaryParamsArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentDownloadParamsArch.
+const (
+	AgentDownloadParamsArchAmd64 AgentDownloadParamsArch = "amd64"
+	AgentDownloadParamsArchArm64 AgentDownloadParamsArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the AgentDownloadParamsArch enum.
+func (e AgentDownloadParamsArch) Valid() bool {
+	switch e {
+	case AgentDownloadParamsArchAmd64:
+		return true
+	case AgentDownloadParamsArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StreamEventsParamsWho.
 const (
 	StreamEventsParamsWhoAll  StreamEventsParamsWho = "all"
@@ -2807,6 +2861,9 @@ type ActivityKindParam = ActivityKind
 // ActivityWhoParam defines model for ActivityWhoParam.
 type ActivityWhoParam string
 
+// AgentArch defines model for AgentArch.
+type AgentArch string
+
 // AuditFromParam defines model for AuditFromParam.
 type AuditFromParam = time.Time
 
@@ -2872,6 +2929,24 @@ type Unavailable = Error
 
 // UnsupportedMediaType The body of every error response.
 type UnsupportedMediaType = Error
+
+// AgentBinaryParams defines parameters for AgentBinary.
+type AgentBinaryParams struct {
+	// Arch The architecture of the Linux binary.
+	Arch AgentBinaryParamsArch `form:"arch" json:"arch"`
+}
+
+// AgentBinaryParamsArch defines parameters for AgentBinary.
+type AgentBinaryParamsArch string
+
+// AgentDownloadParams defines parameters for AgentDownload.
+type AgentDownloadParams struct {
+	// Arch The architecture of the Linux binary.
+	Arch AgentDownloadParamsArch `form:"arch" json:"arch"`
+}
+
+// AgentDownloadParamsArch defines parameters for AgentDownload.
+type AgentDownloadParamsArch string
 
 // ListAuditEventsParams defines parameters for ListAuditEvents.
 type ListAuditEventsParams struct {

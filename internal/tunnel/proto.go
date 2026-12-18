@@ -109,9 +109,14 @@ type Message struct {
 // MessageHello is the agent's first message.
 const MessageHello = "hello"
 
-// Hello is MessageHello's body.
+// Hello is MessageHello's body: the agent's version and architecture,
+// and the last upgrade it couldn't make or rolled back, if any, with the
+// version it tried to upgrade to (PRD §7.6.4).
 type Hello struct {
-	Version string `json:"version"`
+	Version       string `json:"version"`
+	Arch          string `json:"arch,omitempty"`
+	UpgradeTarget string `json:"upgrade_target,omitempty"`
+	UpgradeError  string `json:"upgrade_error,omitempty"`
 }
 
 // Frame errors: the other side broke the protocol.

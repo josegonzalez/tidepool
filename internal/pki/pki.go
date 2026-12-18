@@ -299,3 +299,8 @@ func (p *PKI) CertPool() *x509.CertPool {
 
 // OIDCSigner returns the OIDC signing key.
 func (p *PKI) OIDCSigner() crypto.Signer { return p.oidc }
+
+// TLSCASigner returns the TLS CA's key, which also signs the agent
+// binaries the control server serves (§7.6.4): agents check them against
+// the CA certificate they already trust.
+func (p *PKI) TLSCASigner() crypto.Signer { return p.tlsKey }

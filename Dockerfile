@@ -67,7 +67,10 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # started it, so something has to reap it when it exits. setpriv, which the
 # entrypoint uses to drop to the tidepool user, comes with util-linux. jq and
 # openssh-client are for the Docker example provider: it reads requests with
-# jq, and reaches ssh:// Docker hosts through ssh.
+# jq, and reaches ssh:// Docker hosts through ssh. /usr/local/bin/tidepool
+# is a link to the agent binary of the image's own architecture, copied
+# below, so the binary is in the image once.
+ARG TARGETARCH
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates jq mosh openssh-client tini; \
@@ -76,13 +79,17 @@ RUN set -eu; \
     useradd --system --uid 65532 --gid tidepool --home-dir /home/tidepool --create-home --shell /usr/sbin/nologin tidepool; \
     mkdir -p /data; \
     chown tidepool:tidepool /data; \
-    chmod 0700 /data
+    chmod 0700 /data; \
+    ln -s "/usr/local/lib/tidepool/agent/linux/${TARGETARCH}/tidepool" /usr/local/bin/tidepool
 
 COPY --from=tofu /out/tofu /usr/local/bin/tofu
 COPY --from=docker /out/docker /usr/local/bin/docker
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint
-ARG TARGETPLATFORM
-COPY --chmod=0755 ${TARGETPLATFORM}/tidepool /usr/local/bin/tidepool
+# The agent binaries the server serves to servers (§7.6.4), as
+# linux/<arch>/tidepool. A release's context holds both architectures'; a
+# snapshot builds each platform's image from a context of its own
+# binary only.
+COPY --chmod=0755 linux /usr/local/lib/tidepool/agent/linux
 
 # mosh-server refuses to start without a UTF-8 locale.
 ENV LANG=C.UTF-8

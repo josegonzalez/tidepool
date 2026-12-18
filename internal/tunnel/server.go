@@ -130,7 +130,10 @@ type HandlerOptions struct {
 	// HelloTimeout bounds how long the agent takes to say hello once
 	// the tunnel is open; helloTimeout when zero.
 	HelloTimeout time.Duration
-	Logger       *slog.Logger
+	// Version is the control server's version: an agent whose hello
+	// names another is logged, as it is about to upgrade (§7.6.4).
+	Version string
+	Logger  *slog.Logger
 }
 
 // Handler serves GET /agent/tunnel, which auth.AgentGate lets through
@@ -178,7 +181,7 @@ func Handler(o HandlerOptions) http.Handler {
 		})
 		defer late.Stop()
 		unregister := func() {}
-		hello := func() bool {
+		hello := func(h Hello) bool {
 			if !late.Stop() {
 				return false
 			}
@@ -193,6 +196,7 @@ func Handler(o HandlerOptions) http.Handler {
 			}
 			o.auditAddress(r.Context(), t, old, replaced, log)
 			log.Info("tunnel: open")
+			o.helloSaid(r.Context(), agent, serial, h, log)
 			return true
 		}
 		serveAgentStreams(ctx, t, o.Messages, hello, log)
@@ -248,13 +252,38 @@ func (o HandlerOptions) auditAddress(ctx context.Context, t, old *Tunnel, replac
 	}
 }
 
+// helloSaid logs an agent whose version differs from the control
+// server's, and logs the failed upgrade its hello reports, auditing it
+// (agent.upgrade_failed) the first time the certificate with serial
+// reports it, its strings cut to maxLogged bytes.
+func (o HandlerOptions) helloSaid(ctx context.Context, agent pki.Identity, serial string, h Hello, log *slog.Logger) {
+	if o.Version != "" && h.Version != o.Version {
+		log.Info("tunnel: the agent runs another version than the control server", slog.String("version", clip(h.Version)),
+			slog.String("server_version", o.Version))
+	}
+	if h.UpgradeError == "" {
+		return
+	}
+	log.Warn("tunnel: the agent reports a failed upgrade", slog.String("version", clip(h.Version)),
+		slog.String("target", clip(h.UpgradeTarget)), slog.String("error", clip(h.UpgradeError)))
+	if o.Recorder == nil || (o.Hub != nil && !o.Hub.newFailure(serial, clip(h.UpgradeTarget), clip(h.UpgradeError))) {
+		return
+	}
+	// A failure's entry is written in the background, which logs a
+	// write that fails, so Record returns nil for it.
+	_ = o.Recorder.Record(ctx, audit.Entry{Action: "agent.upgrade_failed", Outcome: audit.OutcomeFailure,
+		Target: audit.Target{Type: agent.Kind, ID: agent.ID},
+		Details: map[string]any{"agent": agent.String(), "version": clip(h.Version), "target_version": clip(h.UpgradeTarget),
+			"arch": clip(h.Arch), "error": clip(h.UpgradeError)}})
+}
+
 // serveAgentStreams accepts the one stream the agent opens, its control
 // stream, and serves it until the tunnel ends, calling hello at the
 // agent's hello. Anything else the agent does on its side, such as a
 // second stream or a stream that isn't a control stream, breaks the
 // protocol and ends the whole tunnel: closing only the stream would
 // leave it in the session, buffering, for closeTimeout.
-func serveAgentStreams(ctx context.Context, t *Tunnel, handlers map[string]MessageHandler, hello func() bool, log *slog.Logger) {
+func serveAgentStreams(ctx context.Context, t *Tunnel, handlers map[string]MessageHandler, hello func(Hello) bool, log *slog.Logger) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for n := 0; ; n++ {
@@ -288,7 +317,7 @@ func serveAgentStreams(ctx context.Context, t *Tunnel, handlers map[string]Messa
 // ends or the agent breaks the protocol, and says how it did: the first
 // message must be the one hello, after which hello must accept the
 // tunnel, and every other one of a type handlers knows.
-func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers map[string]MessageHandler, hello func() bool, log *slog.Logger) string {
+func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers map[string]MessageHandler, hello func(Hello) bool, log *slog.Logger) string {
 	for n := 0; ; n++ {
 		var m Message
 		if err := readFrame(st, &m, MaxMessage); err != nil {
@@ -303,8 +332,8 @@ func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers
 		case n == 0:
 			var h Hello
 			_ = json.Unmarshal(m.Body, &h)
-			log.Info("tunnel: the agent said hello", slog.String("version", clip(h.Version)))
-			if !hello() {
+			log.Info("tunnel: the agent said hello", slog.String("version", clip(h.Version)), slog.String("arch", clip(h.Arch)))
+			if !hello(h) {
 				return ""
 			}
 			continue

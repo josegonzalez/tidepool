@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the images a snapshot build loaded into Docker (`mise run
-# release:snapshot`, then `mise run test:image`): the binary and the tools
+# release:snapshot`, then `mise run test:image`): the binary and its link
+# to the agent binary of its architecture, and the tools
 # the server and the Docker example provider run, the Docker CLI reaching
 # the host's Docker through its socket, the server starting as the default command and stopping
 # on SIGTERM, the drop from root to the tidepool user, the
@@ -43,6 +44,11 @@ for arch in amd64 arm64; do
   echo "== $image"
 
   "${run[@]}" "$image" version
+  # The server's binary is a link to the agent binary of its own
+  # architecture. A snapshot's image holds only that one; a release's
+  # holds both (§7.6.4).
+  "${run[@]}" --entrypoint /bin/sh "$image" -c \
+    "test -x /usr/local/lib/tidepool/agent/linux/${arch}/tidepool && test \"\$(readlink /usr/local/bin/tidepool)\" = /usr/local/lib/tidepool/agent/linux/${arch}/tidepool"
   "${run[@]}" "${entry[@]}" tofu version
   "${run[@]}" "${entry[@]}" mosh-server --version | head -n 1
   "${run[@]}" "${entry[@]}" docker --version
@@ -66,9 +72,20 @@ for arch in amd64 arm64; do
   fi
   docker stop -t 10 "$cid" >/dev/null
   code=$(docker inspect -f '{{.State.ExitCode}}' "$cid")
-  docker logs "$cid" | tail -n 3
+  # The server says it serves the bundled agent binary
+  # of its architecture.
+  mkdir -p "${RUNNER_TEMP:-$PWD/tmp}"
+  logs=$(mktemp "${RUNNER_TEMP:-$PWD/tmp}/logs.XXXXXX")
+  docker logs "$cid" >"$logs.out" 2>"$logs"
+  tail -n 3 "$logs"
   docker rm "$cid" >/dev/null
   [ "$code" = 0 ]
+  if ! cat "$logs.out" "$logs" | grep 'agent binaries: serving' | grep "/usr/local/lib/tidepool/agent/linux/${arch}/tidepool" >/dev/null; then
+    echo "the server doesn't serve the bundled ${arch} agent binary" >&2
+    cat "$logs"
+    exit 1
+  fi
+  rm -f "$logs" "$logs.out"
 
   # A default run drops to tidepool and can bind port 22, outside secure
   # mode.
