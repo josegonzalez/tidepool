@@ -180,6 +180,9 @@ type Options struct {
 	Allow func(ctx context.Context, u auth.User) error
 	// Recorder audits connections and refusals. Required.
 	Recorder *audit.Recorder
+	// Tap, when set, sees every proxied session, for session metadata
+	// and recording (§7.15).
+	Tap Tap
 	// Limiter counts failed keys and stalled connections per address and
 	// network; a new one when nil.
 	Limiter *auth.GatewayLimiter

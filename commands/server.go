@@ -48,6 +48,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers/tofu"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/reconcile/reconcileapi"
+	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -89,7 +91,7 @@ var uiTest *uiTestHooks
 // uiTestHooks are the browser tests' hooks into the server.
 type uiTestHooks struct {
 	// routes adds the test routes.
-	routes func(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(chi.Router)
+	routes func(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service) func(chi.Router)
 	// viewer wraps the feed's viewer.
 	viewer func(next activity.ViewerFunc) activity.ViewerFunc
 	// rules are the access rules of the test routes.
@@ -383,6 +385,23 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	reconciler := reconcile.New(reconcile.Options{Store: st, Recorder: rec, Queue: queue, Providers: provSvc, VMs: vmSvc,
 		Config: mgr.Current, Clock: c.clock, Logger: logger})
 
+	// Sessions and their recordings (§7.15): the gateway reports every
+	// session it proxies, recorded per its server's template under
+	// <data_dir>/recordings. Sessions a stopped server left open are
+	// closed before the gateway listens.
+	sessions, err := recording.New(recording.Options{Store: st, Recorder: rec, Feed: feed,
+		Lookup: recording.ServerLookup(vmSvc, tplSvc), DataDir: func() string { return dataDir },
+		Retention: func() recording.Retention {
+			r := mgr.Current().Retention.Recordings
+			return recording.Retention{ArchiveAfter: r.ArchiveAfter.Std(), Local: r.Local.Std(), Archive: r.Archive.Std()}
+		}, Clock: c.clock, Logger: logger})
+	if err != nil {
+		return err
+	}
+	if _, err := sessions.Recover(ctx); err != nil {
+		return fmt.Errorf("closing the sessions left open: %w", err)
+	}
+
 	// The SSH gateway (§7.11) takes users by their keys and hops to
 	// their servers through the agents' tunnels with certificates from
 	// the SSH CA. The SSH user name addresses a server, or opens the menu,
@@ -393,7 +412,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Config: mgr.Current, Clock: c.clock, Logger: logger})
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: resolve, Dial: gateway.TunnelDialer(tunnels, c.sshPort),
-		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Clock: c.clock, Logger: logger})
+		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
@@ -408,7 +427,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Keys: keyring})
+		Reconcile: reconciler, Keys: keyring, Sessions: sessions})
 	if err != nil {
 		return err
 	}
@@ -459,11 +478,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
+			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler})(r)
 			auditapi.Mount(auditOpts)(r)
 			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
-				uiTest.routes(feed, c.clock, vmSvc)(r)
+				uiTest.routes(feed, c.clock, vmSvc, sessions)(r)
 			}
 		},
 		// The audit export and purge can outlast the request timeout, and

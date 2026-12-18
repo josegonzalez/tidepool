@@ -8,10 +8,14 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -20,10 +24,11 @@ import (
 func init() {
 	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, rules: map[string]auth.Rule{
 		// Any signed-in browser test may publish entries.
-		"POST /test/activity":       {},
-		"POST /test/activity/seed":  {},
-		"POST /test/vms/{id}/agent": {},
-		"POST /test/vms/{id}/step":  {},
+		"POST /test/activity":         {},
+		"POST /test/activity/seed":    {},
+		"POST /test/vms/{id}/agent":   {},
+		"POST /test/vms/{id}/step":    {},
+		"POST /test/vms/{id}/session": {},
 	}}
 }
 
@@ -55,7 +60,12 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //   - POST /test/vms/{id}/step reports a bootstrap step of the server's
 //     run, from the form values step, status and detail, as its agent
 //     would: a progress line that changes no state.
-func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(chi.Router) {
+//   - POST /test/vms/{id}/session records a shell session of the signed-in
+//     user on the server through the gateway's recording hook, as an SSH
+//     session through the gateway would, without an instance: a
+//     terminal, a few lines of colored output and the keys typed, and an
+//     exit status of 0.
+func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service) func(chi.Router) {
 	var seed sync.Once
 	return func(r chi.Router) {
 		r.Post("/test/activity", func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +99,46 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(c
 			if err == nil {
 				err = svc.Bootstrapped(r.Context(), id, vms.Result{Run: p.Run, OK: true})
 			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/vms/{id}/session", func(w http.ResponseWriter, r *http.Request) {
+			v, err := svc.Get(r.Context(), chi.URLParam(r, "id"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			tap := sessions.Open(r.Context(), gateway.TapInfo{User: auth.FromContext(r.Context()).User, ClientIP: "127.0.0.1",
+				Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: "dev"}})
+			pty := ssh.Marshal(struct {
+				Term                         string
+				Columns, Rows, Width, Height uint32
+				Modes                        string
+			}{"xterm-256color", 80, 12, 0, 0, ""})
+			prompt := "\x1b[32mdev@" + v.Name + "\x1b[0m:~$ "
+			steps := []func() error{
+				func() error { return tap.Request(true, "pty-req", pty) },
+				func() error { return tap.Request(true, "shell", nil) },
+				func() error { return tap.Output([]byte(prompt)) },
+				func() error { return tap.Input([]byte("go test ./...\r")) },
+				func() error {
+					return tap.Output([]byte("go test ./...\r\n\x1b[32mok\x1b[0m  \texample.com/api\t1.2s\r\n" + prompt))
+				},
+				func() error { return tap.Input([]byte("exit\r")) },
+				func() error { return tap.Output([]byte("exit\r\nlogout\r\n")) },
+				func() error { return tap.Request(false, "exit-status", ssh.Marshal(struct{ Status uint32 }{0})) },
+			}
+			for _, step := range steps {
+				if err = step(); err != nil {
+					break
+				}
+				// A moment between steps, so the recording has a timeline.
+				time.Sleep(150 * time.Millisecond)
+			}
+			tap.Close(gateway.EndTarget)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return

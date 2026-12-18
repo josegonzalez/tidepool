@@ -19,6 +19,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/getkin/kin-openapi/routers/legacy"
 
 	"github.com/josegonzalez/tidepool/api"
@@ -29,6 +30,10 @@ import (
 type Validator struct {
 	doc    *openapi3.T
 	router routers.Router
+	// suffixed routes the paths whose last segment has text after its
+	// parameter, such as /api/recordings/{id}.cast, which the legacy
+	// router can't match.
+	suffixed routers.Router
 }
 
 // Response is a response that passed validation, with its body read.
@@ -45,10 +50,12 @@ func (r Response) JSON(tb testing.TB, v any) {
 	}
 }
 
-// The event streams (§13.11) are text/event-stream, which kin-openapi has
-// no decoder for; their schema is a string, so they decode as plain text.
+// The event streams (§13.11) are text/event-stream and recordings
+// (§7.15.2) application/x-asciicast, which kin-openapi has no decoder
+// for; their schema is a string, so they decode as plain text.
 func init() {
 	openapi3filter.RegisterBodyDecoder("text/event-stream", openapi3filter.PlainBodyDecoder)
+	openapi3filter.RegisterBodyDecoder("application/x-asciicast", openapi3filter.PlainBodyDecoder)
 }
 
 // load parses the embedded spec once for every test: parsing it is a large
@@ -69,7 +76,11 @@ func newValidator(spec []byte) (*Validator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("routing the OpenAPI document: %w", err)
 	}
-	return &Validator{doc: doc, router: router}, nil
+	suffixed, err := gorillamux.NewRouter(&routed)
+	if err != nil {
+		return nil, fmt.Errorf("routing the OpenAPI document: %w", err)
+	}
+	return &Validator{doc: doc, router: router, suffixed: suffixed}, nil
 }
 
 // New returns the Validator for the embedded OpenAPI document.
@@ -128,6 +139,9 @@ func (v *Validator) check(req *http.Request, status int, header http.Header, bod
 	vreq := req.Clone(context.Background())
 	vreq.Body = http.NoBody
 	route, params, err := v.router.FindRoute(vreq)
+	if err != nil {
+		route, params, err = v.suffixed.FindRoute(vreq)
+	}
 	if err != nil {
 		return fmt.Errorf("not in the OpenAPI document: %w", err)
 	}

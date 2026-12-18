@@ -64,6 +64,8 @@ tags:
     description: The templates a user may make servers from (PRD §7.2, §7.26.4).
   - name: Servers
     description: Servers and their lifecycle (PRD §7.1, §7.4, §13.2).
+  - name: Sessions
+    description: Sessions and their recordings (PRD §7.15, §13.4).
   - name: OIDC
     description: The OIDC issuer's discovery document and keys, for secret stores (PRD §7.19.3).
   - name: Agent
@@ -3397,6 +3399,120 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/sessions:
+    get:
+      operationId: listSessions
+      tags: [Sessions]
+      summary: List sessions
+      description: |
+        The sessions the caller can see, newest first (PRD §7.15, §13.4):
+        a developer's own sessions and the sessions on their servers, and
+        every session for an admin signed in through the browser or with
+        an `admin`-scope token; an admin's `read` or `vm_control` token
+        sees only what the admin would as a developer. An API token
+        limited to servers sees only the sessions on those. Search by
+        output and command text (`q`) comes with recording search (PRD
+        §7.30.1).
+      parameters:
+        - name: server
+          in: query
+          required: false
+          description: Only the sessions on this server, by id.
+          schema:
+            type: string
+        - name: user
+          in: query
+          required: false
+          description: Only this user's sessions, by user id.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of sessions.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/sessions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getSession
+      tags: [Sessions]
+      summary: Read a session
+      description: A session the caller can see, with its recording when it has one; any other answers `404`.
+      responses:
+        "200":
+          description: The session.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/recordings/{id}.cast:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: downloadRecording
+      tags: [Sessions]
+      summary: Download a recording
+      description: |
+        A recording as its asciicast v2 file (PRD §7.15.2, §10.2), to a
+        caller who can see its session. A recording still being recorded,
+        or no longer on the control server's disk, answers `409 conflict`
+        (rehydrating archived recordings comes with the archive, PRD
+        §7.16).
+      responses:
+        "200":
+          description: The recording.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Content-Disposition:
+              description: "`attachment` with the file name `<recording id>.cast`."
+              required: true
+              schema:
+                type: string
+          content:
+            application/x-asciicast:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -3787,6 +3903,104 @@ components:
         agent_version:
           type: string
           description: The version the agent's last tunnel named.
+    Session:
+      type: object
+      required: [id, target_kind, target_id, target, user_id, user, kind, path, pty, started_at, bytes_in, bytes_out]
+      description: A shell, command or subsystem a user ran on a server (PRD §7.15, §10.1).
+      properties:
+        id:
+          type: string
+        target_kind:
+          type: string
+          enum: [vm, host]
+        target_id:
+          type: string
+        target:
+          type: string
+          description: The target's name when the session started.
+        owner_id:
+          type: string
+          description: The server's owner, while the server's row exists.
+        user_id:
+          type: string
+        user:
+          type: string
+          description: The user's username.
+        login:
+          type: string
+          description: The account the session logged in to.
+        kind:
+          type: string
+          enum: [ssh, exec, sftp, mosh, web, direct_ssh, direct_mosh, job]
+        path:
+          type: string
+          enum: [gateway, direct]
+        command:
+          type: string
+          description: An exec session's command line, or a subsystem's name.
+        pty:
+          type: boolean
+          description: Whether the session had a terminal.
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+          description: When it ended; absent while it runs.
+        end_reason:
+          type: string
+          description: Why it ended.
+          enum: [exit, signal, client_closed, target_closed, recording_failed, server_restart]
+        exit_status:
+          type: integer
+        client_addr:
+          type: string
+        bytes_in:
+          type: integer
+          format: int64
+          description: Bytes the user sent.
+        bytes_out:
+          type: integer
+          format: int64
+          description: Bytes the user received.
+        recording:
+          $ref: "#/components/schemas/Recording"
+    Recording:
+      type: object
+      required: [id, policy, state, incomplete]
+      description: A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
+      properties:
+        id:
+          type: string
+        policy:
+          type: string
+          enum: [output, output_input]
+        state:
+          type: string
+          enum: [recording, local, archived, rehydrated, deleted]
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        incomplete:
+          type: boolean
+          description: The recording stopped early, when a write failed or the control server stopped while it ran.
+        url:
+          type: string
+          description: Where to download it, once it is `local`.
+    SessionPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+        next_cursor:
+          type: string
     VMPage:
       type: object
       required: [items]

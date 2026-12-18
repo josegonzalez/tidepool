@@ -36,6 +36,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
@@ -93,6 +94,10 @@ type Options struct {
 	// Keys is the key rotation the keys page shows (§8.7.4). Without it,
 	// the page isn't mounted.
 	Keys Keys
+	// Sessions are the sessions a server's page lists and the session
+	// player plays (§7.15, §14.4). Without them, or without VMs, the
+	// player isn't mounted and server pages list no sessions.
+	Sessions *recording.Service
 }
 
 // UI serves the web UI's pages and static files.
@@ -111,6 +116,7 @@ type UI struct {
 	perms     vmsapi.PermsFunc
 	reconcile *reconcile.Service
 	keys      Keys
+	sessions  *recording.Service
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -127,7 +133,7 @@ func New(o Options) (*UI, error) {
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile, keys: o.Keys}
+		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -142,6 +148,9 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 	}
 	if u.vms != nil && (u.feed == nil || u.templates == nil || u.providers == nil || u.perms == nil) {
 		u.vms = nil
+	}
+	if u.vms == nil {
+		u.sessions = nil
 	}
 	if u.reconcile != nil && (u.templates == nil || u.providers == nil) {
 		u.reconcile = nil
@@ -209,6 +218,9 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/start", u.serverAction("start", (*vms.Service).Start))
 			r.Post(serversPage+"/{id}/stop", u.serverAction("stop", (*vms.Service).Stop))
 			r.Post(serversPage+"/{id}/terminate", u.serverAction("terminate", (*vms.Service).Terminate))
+		}
+		if u.sessions != nil {
+			r.Get(sessionsPage+"/{id}", u.sessionPage)
 		}
 	})
 }

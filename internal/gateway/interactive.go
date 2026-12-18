@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -228,15 +229,34 @@ func (f *first) refuse(msg string) {
 }
 
 // proxy opens the session on the server with the requests the client
-// made so far, and proxies it as proxySession does.
-func (f *first) proxy(client *ssh.Client) {
+// made so far, and proxies it as proxySession does. tap sees those
+// requests before the server does, as forward would have shown them,
+// and one it refuses ends the session with its message.
+func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	f.pause()
 	up, upReqs, err := client.OpenChannel("session", f.extra)
 	if err != nil {
 		f.refuse("the server refused the session")
 		return
 	}
+	seen := func(typ string, payload []byte) bool {
+		err := tap.Request(true, typ, payload)
+		if err == nil {
+			return true
+		}
+		_ = up.Close()
+		msg := tapMessage
+		if r := (&Refusal{}); errors.As(err, &r) {
+			msg = r.Message
+		}
+		f.refuse(msg)
+		tap.Close(EndTarget)
+		return false
+	}
 	for _, r := range f.setup {
+		if !seen(r.Type, r.Payload) {
+			return
+		}
 		// The gateway answered these itself; a terminal the server
 		// refuses is told, as the session goes on without one.
 		ok, err := up.SendRequest(r.Type, r.Type == "pty-req" || r.WantReply, r.Payload)
@@ -245,11 +265,18 @@ func (f *first) proxy(client *ssh.Client) {
 		}
 	}
 	if f.winch != nil {
+		if !seen("window-change", f.winch) {
+			return
+		}
 		_, _ = up.SendRequest("window-change", false, f.winch)
+	}
+	if !seen(f.start.Type, f.start.Payload) {
+		return
 	}
 	if ok, err := up.SendRequest(f.start.Type, true, f.start.Payload); err != nil || !ok {
 		_ = up.Close()
 		f.refuse("the server refused the session")
+		tap.Close(EndTarget)
 		return
 	}
 	defer f.done()
@@ -257,7 +284,7 @@ func (f *first) proxy(client *ssh.Client) {
 	if f.in != nil {
 		down = inputChannel{Channel: f.ch, in: f.in}
 	}
-	bridge(up, upReqs, down, f.reqs)
+	bridge(up, upReqs, down, f.reqs, tap)
 }
 
 // inputChannel is a session channel whose input was read for the menu:

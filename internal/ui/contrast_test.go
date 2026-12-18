@@ -181,6 +181,9 @@ func TestThemeContrast(t *testing.T) {
 	}
 	// Body and muted text on every surface they appear on.
 	textOn([]string{"--text-body", "--text-muted"}, "--bg-page", "--bg-surface", "--bg-panel", "--bg-field", "--bg-row-hover", "--accent-soft")
+	// The terminal's and the player's colours on their panel.
+	textOn([]string{"--term-fg", "--term-red", "--term-green", "--term-yellow", "--term-blue", "--term-magenta", "--term-cyan",
+		"--term-white", "--term-bright-black"}, "--term-bg")
 	// Links and state and status words.
 	textOn([]string{"--link", "--text-ok", "--text-info", "--text-warn", "--text-danger"}, "--bg-page", "--bg-surface", "--bg-panel")
 	pairs = append(pairs,

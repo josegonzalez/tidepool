@@ -19,8 +19,10 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
@@ -37,6 +39,10 @@ type vmSite struct {
 	u *UI
 	// rc is the needs attention list the admin page shows.
 	rc *reconcile.Service
+	// sessions are the sessions the pages show, with their recordings
+	// under dataDir.
+	sessions *recording.Service
+	dataDir  string
 
 	mu       sync.Mutex
 	perms    permissions.Permissions
@@ -54,12 +60,22 @@ func newVMSite(t *testing.T) *vmSite {
 	}
 	s.rc = reconcile.New(reconcile.Options{Store: s.Store, Recorder: s.Recorder, Queue: s.Queue, Providers: s.Providers,
 		VMs: s.Service, Config: func() *config.Config { return s.Config }, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
+	s.dataDir = t.TempDir()
+	sessions, err := recording.New(recording.Options{Store: s.Store, Recorder: s.Recorder, Feed: s.Feed,
+		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+			return recording.TargetInfo{}, nil
+		},
+		DataDir: func() string { return s.dataDir }, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sessions = sessions
 	u, err := New(Options{Logger: slog.New(slog.DiscardHandler), Feed: s.Feed, Viewer: viewer, Clock: s.Clock, Templates: s.Templates,
 		Providers: s.Providers, VMs: s.Service, Permissions: func(context.Context, string) (permissions.Permissions, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc})
+		}, Reconcile: s.rc, Sessions: sessions})
 	if err != nil {
 		t.Fatal(err)
 	}

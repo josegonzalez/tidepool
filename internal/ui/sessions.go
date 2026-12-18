@@ -1,0 +1,187 @@
+package ui
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
+	"github.com/josegonzalez/tidepool/internal/server"
+)
+
+// Sessions in the UI (PRD §7.15, §14.3, §14.4, the session player in
+// docs/internals/ui-layout.md's main screens): a server's recent
+// sessions on its detail page, and the session player page, which plays
+// a recording with asciinema-player, loaded only there. Both read
+// through recording.Service with recordingapi's access rules, the API's
+// own, so a session the caller can't see is missing here as it is
+// there. Search in the session, export, legal hold and live view join
+// with their features (§7.16, §7.30).
+
+// sessionsPage is the session player's path prefix.
+const sessionsPage = "/sessions"
+
+// serverSessions is the most sessions a server's page lists.
+const serverSessions = 10
+
+// PlayerContentSecurityPolicy is the session player page's policy: the
+// UI's own, plus the WebAssembly asciinema-player runs and the inline
+// styles it sets on the terminal (PRD §11).
+const PlayerContentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self' 'wasm-unsafe-eval'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'none'; " +
+	"form-action 'self'; " +
+	"frame-ancestors 'none'"
+
+// kindNames say a session's kind as the pages do.
+var kindNames = map[string]string{recording.KindSSH: "ssh", recording.KindExec: "exec", recording.KindSFTP: "sftp"}
+
+// policyNames say a recording policy as the pages do.
+var policyNames = map[string]string{recording.PolicyOutput: "output", recording.PolicyOutputInput: "output+input"}
+
+// endNames say why a session ended.
+var endNames = map[string]string{
+	recording.EndExit:            "exited",
+	recording.EndSignal:          "killed by a signal",
+	"client_closed":              "the client disconnected",
+	"target_closed":              "the server closed it",
+	recording.EndRecordingFailed: "recording failed",
+	recording.EndServerRestart:   "Tidepool restarted",
+}
+
+// sessionView is a session as the pages show it.
+type sessionView struct {
+	ID, Href   string
+	User       string
+	Target     string
+	TargetHref string
+	// Kind is "ssh via gateway" and the like.
+	Kind    string
+	Command string
+	Started dateText
+	// Ended is empty while the session runs.
+	Ended    dateText
+	Duration string
+	Live     bool
+	End      string
+	// Recording is the policy as the page says it ("output+input"), or
+	// "not recorded".
+	Recording  string
+	CastURL    string
+	Size       string
+	Incomplete bool
+	// Waiting says why there is nothing to play yet, or at all.
+	Waiting string
+}
+
+func viewSession(s recording.Session, now time.Time) sessionView {
+	v := sessionView{ID: s.ID, Href: sessionsPage + "/" + s.ID, User: s.Username, Target: s.TargetName,
+		Kind: kindNames[s.Kind] + " via " + s.Path, Command: s.Command, Started: secondsOf(s.StartedAt), Live: s.Live(),
+		Recording: "not recorded"}
+	if v.User == "" {
+		v.User = "a deleted user"
+	}
+	if s.TargetKind == pki.KindVM && s.OwnerID != "" {
+		v.TargetHref = serversPage + "/" + s.TargetID
+	}
+	end := now
+	if !v.Live {
+		v.Ended, end = secondsOf(s.EndedAt), s.EndedAt
+		v.End = endNames[s.EndReason]
+		if s.EndReason == recording.EndExit && s.ExitStatus != nil && *s.ExitStatus != 0 {
+			v.End = "exited " + itoa(*s.ExitStatus)
+		}
+	}
+	v.Duration = recording.Short(end.Sub(s.StartedAt))
+	switch r := s.Recording; {
+	case r == nil:
+		v.Waiting = "This session wasn't recorded: its template records no sessions, or it was a file transfer, which is kept as metadata only."
+	case r.State == recording.StateRecording:
+		v.Recording = policyNames[r.Policy]
+		v.Waiting = "The session is still running; its recording plays once it ends."
+	case r.State == recording.StateLocal:
+		v.Recording, v.CastURL, v.Size, v.Incomplete = policyNames[r.Policy], recordingapi.CastURL(r.ID), size(r.Size), r.Incomplete
+	default:
+		v.Recording = policyNames[r.Policy]
+		v.Waiting = "The recording isn't on this server's disk any more."
+	}
+	return v
+}
+
+// secondsOf is t for a <time data-local="seconds">.
+func secondsOf(t time.Time) dateText {
+	t = t.UTC()
+	return dateText{Text: t.Format("Jan 2 15:04:05"), ISO: t.Format(time.RFC3339)}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// size says a byte count in the largest unit that keeps it at least 1.
+func size(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return itoa(int(n)) + " B"
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	f, i := float64(n)/unit, 0
+	for f >= unit && i < len(units)-1 {
+		f /= unit
+		i++
+	}
+	whole := int(f)
+	tenth := int((f - float64(whole)) * 10)
+	if whole >= 100 || tenth == 0 {
+		return itoa(whole) + " " + units[i]
+	}
+	return itoa(whole) + "." + itoa(tenth) + " " + units[i]
+}
+
+// recentSessions are a server's latest sessions the caller sees, or none
+// when sessions aren't served.
+func (u *UI) recentSessions(r *http.Request, serverID string) ([]sessionView, error) {
+	if u.sessions == nil {
+		return nil, nil
+	}
+	f := recording.Filter{TargetKind: pki.KindVM, TargetID: serverID, Limit: serverSessions}
+	recordingapi.Narrow(auth.FromContext(r.Context()), &f)
+	list, err := u.sessions.List(r.Context(), f)
+	if err != nil {
+		return nil, err
+	}
+	now := u.clock.Now()
+	out := make([]sessionView, 0, len(list))
+	for _, s := range list {
+		out = append(out, viewSession(s, now))
+	}
+	return out, nil
+}
+
+func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
+	s, err := recordingapi.Visible(r.Context(), u.sessions, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+	if errors.Is(err, recording.ErrNotFound) {
+		u.renderStatus(w, r, http.StatusNotFound, "session-missing", pageData{Title: "No such session", Nav: nav("Servers")})
+		return
+	}
+	if err != nil {
+		u.logger.Error("ui: the session page failed", slog.String("error", err.Error()),
+			slog.String("request_id", server.RequestID(r.Context())))
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
+		return
+	}
+	v := viewSession(s, u.clock.Now())
+	w.Header().Set("Content-Security-Policy", PlayerContentSecurityPolicy)
+	u.renderPage(w, r, "session", pageData{Title: v.User + " on " + v.Target, Nav: nav("Servers"), Page: v})
+}
