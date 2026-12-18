@@ -35,7 +35,18 @@ type Rule struct {
 	// account or refuse the name, so an invite can link it to a
 	// built-in account or create the proxy account when accepted.
 	ProxyLink bool
+	// JoinToken routes are the agent listener's routes an agent calls
+	// before it has a certificate: the handler checks a join token, and
+	// nothing else is checked here.
+	JoinToken bool
+	// Agent routes are the agent listener's routes for enrolled agents:
+	// the request must carry a client certificate the listener verified
+	// against the TLS CA, which AgentGate's authenticator then checks.
+	Agent bool
 }
+
+// agentRule reports whether the rule is for the agent listener.
+func (r Rule) agentRule() bool { return r.JoinToken || r.Agent }
 
 // scope is the least token scope the rule takes for method.
 func (r Rule) scope(method string) string {
@@ -222,6 +233,11 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/users/{id}/keys/{key_id}/remove": ruleAdminBrowser,
 	"POST /admin/users/{id}/link-invite":          ruleAdminBrowser,
 	"POST /admin/users/{id}/proxy-link/remove":    ruleAdminBrowser,
+
+	// The agent listener (§13.12, #36): joining takes a join token, and
+	// everything else the agent's certificate.
+	"POST /agent/join":  {JoinToken: true},
+	"POST /agent/renew": {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

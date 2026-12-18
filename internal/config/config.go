@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -80,6 +82,14 @@ type Server struct {
 	MetricsListen string    `yaml:"metrics_listen" restart:"true"`
 	SSHListen     string    `yaml:"ssh_listen" restart:"true"`
 	MoshUDPPorts  PortRange `yaml:"mosh_udp_ports" restart:"true"`
+	// AgentListen is where the agents' endpoints are served over TLS
+	// that Tidepool ends itself, with a certificate from its TLS CA, so
+	// agents can present their client certificates (§7.4.4, §13.12).
+	AgentListen string `yaml:"agent_listen" restart:"true"`
+	// AgentURL is the https URL agents reach AgentListen at; empty is
+	// public_url's host on AgentListen's port. Its host is the name the
+	// agent listener's certificate carries.
+	AgentURL string `yaml:"agent_url" secret:"url" restart:"true"`
 	// TimeZone is the IANA name warm pool schedules use when they name
 	// none (§7.5).
 	TimeZone string `yaml:"time_zone"`
@@ -92,6 +102,23 @@ const MetricsOff = "off"
 // than being "off" or empty.
 func (s Server) MetricsEnabled() bool {
 	return s.MetricsListen != "" && s.MetricsListen != MetricsOff
+}
+
+// AgentEndpoint returns the URL agents reach the agent listener at:
+// agent_url, or else https://<public_url's host>:<agent_listen's port>,
+// with localhost for a missing host. A valid configuration always has
+// one.
+func (s Server) AgentEndpoint() *url.URL {
+	if s.AgentURL != "" {
+		u, _ := url.Parse(s.AgentURL)
+		return u
+	}
+	host := "localhost"
+	if u, err := url.Parse(s.PublicURL); err == nil && s.PublicURL != "" && u.Hostname() != "" {
+		host = u.Hostname()
+	}
+	_, port, _ := net.SplitHostPort(s.AgentListen)
+	return &url.URL{Scheme: "https", Host: net.JoinHostPort(host, port)}
 }
 
 // Users holds account settings.
@@ -421,6 +448,7 @@ func Default() *Config {
 			HTTPListen:    ":8080",
 			MetricsListen: "127.0.0.1:9464",
 			SSHListen:     ":22",
+			AgentListen:   ":8443",
 			MoshUDPPorts:  PortRange{Low: 60000, High: 61000},
 			TimeZone:      "UTC",
 		},

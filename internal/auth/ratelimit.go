@@ -36,6 +36,10 @@ type limitEntry struct {
 type limitMap struct {
 	m   map[string]*limitEntry
 	cap int
+	// evictBlocked makes a map full of blocked entries drop the one
+	// closest to unblocking for a new key, rather than refuse the new
+	// key (fail closed).
+	evictBlocked bool
 }
 
 func (lm *limitMap) get(key string, now time.Time) (*limitEntry, bool) {
@@ -43,8 +47,11 @@ func (lm *limitMap) get(key string, now time.Time) (*limitEntry, bool) {
 		return e, true
 	}
 	if len(lm.m) >= lm.cap && !lm.evictOne(now) {
-		// Every entry is blocked: refuse the new key (fail closed).
-		return nil, false
+		if !lm.evictBlocked {
+			// Every entry is blocked: refuse the new key (fail closed).
+			return nil, false
+		}
+		lm.evictSoonest()
 	}
 	e := &limitEntry{lastSeen: now}
 	lm.m[key] = e
@@ -68,6 +75,18 @@ func (lm *limitMap) evictOne(now time.Time) bool {
 	}
 	delete(lm.m, oldestKey)
 	return true
+}
+
+// evictSoonest drops the entry whose block ends first.
+func (lm *limitMap) evictSoonest() {
+	var soonestKey string
+	var soonest time.Time
+	for k, e := range lm.m {
+		if soonestKey == "" || e.blockedUntil.Before(soonest) {
+			soonestKey, soonest = k, e.blockedUntil
+		}
+	}
+	delete(lm.m, soonestKey)
 }
 
 func (lm *limitMap) prune(now time.Time) {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -23,6 +24,11 @@ type Listeners struct {
 	HTTP net.Listener
 	// Metrics is server.metrics_listen, or nil when it is off.
 	Metrics net.Listener
+	// Agent is server.agent_listen, or nil, served with TLS ended here
+	// with AgentTLS, within AgentLimits (DefaultAgentLimits when zero).
+	Agent       net.Listener
+	AgentTLS    *tls.Config
+	AgentLimits AgentLimits
 }
 
 // Serve serves the router on ls.HTTP and the metrics on ls.Metrics until
@@ -40,6 +46,15 @@ func (s *Server) Serve(ctx context.Context, ls Listeners, shutdownTimeout time.D
 	all := []served{{name: "http", srv: s.httpServer(s.Handler()), ln: ls.HTTP}}
 	if ls.Metrics != nil {
 		all = append(all, served{name: "metrics", srv: s.httpServer(s.MetricsHandler()), ln: ls.Metrics})
+	}
+	if ls.Agent != nil {
+		// The TLS handshake is bounded by agentHandshakeTimeout too.
+		ln := tls.NewListener(newAgentListener(ls.Agent, ls.AgentLimits), ls.AgentTLS)
+		srv := s.httpServer(s.AgentHandler())
+		srv.ReadTimeout = agentReadTimeout
+		srv.ReadHeaderTimeout = agentHandshakeTimeout
+		srv.ConnContext = agentConnContext
+		all = append(all, served{name: "agent", srv: srv, ln: ln})
 	}
 	errc := make(chan error, len(all))
 	for _, sv := range all {

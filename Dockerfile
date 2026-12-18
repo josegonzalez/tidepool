@@ -97,7 +97,7 @@ WORKDIR /data
 # range (mosh_udp_ports), at their defaults. The container runs with host
 # networking (§15.1), so these document the ports rather than publish them.
 # Metrics (metrics_listen) stay on 127.0.0.1:9464 unless configured.
-EXPOSE 22/tcp 8080/tcp 60000-61000/udp
+EXPOSE 22/tcp 8080/tcp 8443/tcp 60000-61000/udp
 
 # The container starts as root so the entrypoint can fix /data's owner, and
 # the entrypoint runs tidepool as the tidepool user (scripts/

@@ -1,0 +1,654 @@
+// Package enroll issues join tokens and exchanges them for agents'
+// mTLS certificates (PRD §7.4.4, §7.35.1, §8.7.1).
+//
+// A join token is valid once, for TokenTTL. A vm token is bound to the
+// server it was made for; a host token carries the host profile and the
+// initial labels the host enrolls with (the host side, POST
+// /agent/enroll, comes with the registered hosts of M11.1). Only the
+// token's SHA-256 is stored.
+//
+// Join exchanges a vm token and a certificate request for a certificate
+// from the TLS CA naming the server, valid for pki.AgentCertLifetime.
+// The agent renews at half that with Renew, which only the agent's
+// newest certificate may do and which revokes the certificate it
+// replaces. Every certificate is a row of agent_certs, and Authenticate
+// checks it on every request of the agent listener, so revoking one
+// (RevokeAgent, when a server is terminated or a host deregistered)
+// takes effect at once; there is no CRL, since the control server is
+// the only party that checks the certificates.
+//
+// Creating, using and revoking tokens and issuing, renewing and revoking
+// certificates are audited, failures included.
+package enroll
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/store"
+)
+
+const (
+	// TokenTTL is how long a join token is valid (§7.4.4).
+	TokenTTL = 15 * time.Minute
+	// TokenPrefix starts every join token.
+	TokenPrefix = "tpj_"
+	// tokenHexLen is the length of a token's random part in hex.
+	tokenHexLen = 64
+	// MinRenewInterval is the least time between two certificates of an
+	// agent: a renewal sooner than this after the last one is refused.
+	MinRenewInterval = time.Minute
+	// Retention is how long expired tokens and certificates are kept,
+	// for the record, before Purge deletes them.
+	Retention = 30 * 24 * time.Hour
+	// purgeInterval is how often Run purges.
+	purgeInterval = time.Hour
+)
+
+// Revocation reasons.
+const (
+	ReasonRenewed      = "renewed"
+	ReasonRejoined     = "rejoined"
+	ReasonTerminated   = "terminated"
+	ReasonDeregistered = "deregistered"
+)
+
+// Errors, each a refusal the API answers with its own code.
+var (
+	// ErrTokenInvalid means a join token is unknown, used, revoked or
+	// expired. The caller isn't told which.
+	ErrTokenInvalid = errors.New("enroll: the join token is not valid")
+	// ErrTokenKind means a join token is for another kind of agent, such
+	// as a host token given to /agent/join.
+	ErrTokenKind = errors.New("enroll: the join token is for another kind of agent")
+	// ErrCertInvalid means a client certificate is unknown, revoked,
+	// expired or doesn't name its agent.
+	ErrCertInvalid = errors.New("enroll: the certificate is not valid")
+	// ErrNotNewest means a renewal came from a certificate that was
+	// already replaced.
+	ErrNotNewest = errors.New("enroll: only the agent's newest certificate can renew")
+	// ErrTooSoon means a renewal came within MinRenewInterval of the
+	// last certificate.
+	ErrTooSoon = errors.New("enroll: the certificate was issued too recently to renew")
+	// ErrNotFound means there is no join token with the id.
+	ErrNotFound = errors.New("enroll: no such join token")
+)
+
+// Options configures a Service.
+type Options struct {
+	Store    *store.Store
+	Recorder *audit.Recorder
+	PKI      *pki.PKI
+	Clock    clock.Clock
+	Logger   *slog.Logger
+}
+
+// Service issues join tokens and agent certificates.
+type Service struct {
+	st    *store.Store
+	rec   *audit.Recorder
+	pki   *pki.PKI
+	clock clock.Clock
+	log   *slog.Logger
+	// purged, when set, is called after each of Run's purges.
+	purged func()
+}
+
+// New returns a Service.
+func New(o Options) *Service {
+	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger}
+	if s.clock == nil {
+		s.clock = clock.New()
+	}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	return s
+}
+
+// NewToken is a join token to create.
+type NewToken struct {
+	// Kind is pki.KindVM or pki.KindHost.
+	Kind string
+	// TargetID is the server a vm token is for.
+	TargetID string
+	// ProfileID and Labels are what a host enrolls with.
+	ProfileID string
+	Labels    map[string]string
+}
+
+// Token is a stored join token, without its value.
+type Token struct {
+	ID        string
+	Kind      string
+	TargetID  string
+	ProfileID string
+	Labels    map[string]string
+	CreatedBy string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UsedAt    time.Time
+	UsedBy    string
+	RevokedAt time.Time
+}
+
+// hashToken is a token's stored hash.
+func hashToken(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:])
+}
+
+// tokenShaped reports whether s looks like a join token.
+func tokenShaped(s string) bool {
+	rest, ok := strings.CutPrefix(s, TokenPrefix)
+	if !ok || len(rest) != tokenHexLen {
+		return false
+	}
+	_, err := hex.DecodeString(rest)
+	return err == nil && strings.ToLower(rest) == rest
+}
+
+// CreateToken makes a join token, valid for TokenTTL, and returns its
+// value, which is shown only now, with the stored token. The actor in
+// ctx is its creator. It is audited as join_token.create.
+func (s *Service) CreateToken(ctx context.Context, n NewToken) (string, Token, error) {
+	if err := n.check(); err != nil {
+		return "", Token{}, err
+	}
+	b := make([]byte, tokenHexLen/2)
+	_, _ = rand.Read(b)
+	value := TokenPrefix + hex.EncodeToString(b)
+	now := s.clock.Now().UTC()
+	actor := audit.ActorFrom(ctx)
+	t := Token{ID: rand.Text(), Kind: n.Kind, TargetID: n.TargetID, ProfileID: n.ProfileID, Labels: n.Labels,
+		CreatedBy: actorRef(actor), CreatedAt: now, ExpiresAt: now.Add(TokenTTL)}
+	var labels sql.NullString
+	if n.Kind == pki.KindHost {
+		if t.Labels == nil {
+			t.Labels = map[string]string{}
+		}
+		lb, _ := json.Marshal(t.Labels)
+		labels = sql.NullString{String: string(lb), Valid: true}
+	}
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO join_tokens (id, token_hash, kind, target_id, profile_id, labels,
+			created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.ID, hashToken(value), t.Kind, nullStr(t.TargetID), nullStr(t.ProfileID), labels,
+			t.CreatedBy, t.CreatedAt, t.ExpiresAt); err != nil {
+			return err
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.create", Target: tokenTarget(t),
+			Details: tokenDetails(t)})
+	})
+	if err != nil {
+		return "", Token{}, fmt.Errorf("enroll: creating a join token: %w", err)
+	}
+	return value, t, nil
+}
+
+func (n NewToken) check() error {
+	switch n.Kind {
+	case pki.KindVM:
+		if !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid() || n.ProfileID != "" || n.Labels != nil {
+			return errors.New("enroll: a vm join token needs a server id, and no profile or labels")
+		}
+	case pki.KindHost:
+		if n.ProfileID == "" || n.TargetID != "" {
+			return errors.New("enroll: a host join token needs a profile, and no server id")
+		}
+	default:
+		return fmt.Errorf("enroll: %q is not a kind of join token", n.Kind)
+	}
+	return nil
+}
+
+// actorRef names an actor in created_by: a user's id, or system.
+func actorRef(a audit.Actor) string {
+	if a.ID != "" {
+		return a.ID
+	}
+	return a.Kind
+}
+
+func nullStr(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+
+func tokenTarget(t Token) audit.Target {
+	return audit.Target{Type: "join_token", ID: t.ID}
+}
+
+func tokenDetails(t Token) map[string]any {
+	d := map[string]any{"kind": t.Kind, "expires_at": t.ExpiresAt.Format(time.RFC3339)}
+	if t.TargetID != "" {
+		d["target_id"] = t.TargetID
+	}
+	if t.ProfileID != "" {
+		d["profile_id"] = t.ProfileID
+		d["labels"] = t.Labels
+	}
+	return d
+}
+
+// GetToken returns the join token with the id.
+func (s *Service) GetToken(ctx context.Context, id string) (Token, error) {
+	row := s.st.ReadDB().QueryRowContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE id = ?`, id)
+	t, err := scanToken(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Token{}, ErrNotFound
+	}
+	return t, err
+}
+
+const joinColumns = `id, kind, coalesce(target_id, ''), coalesce(profile_id, ''), labels, created_by, created_at,
+	expires_at, used_at, coalesce(used_by, ''), revoked_at`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanToken(r scanner) (Token, error) {
+	var t Token
+	var labels sql.NullString
+	var used, revoked sql.NullTime
+	if err := r.Scan(&t.ID, &t.Kind, &t.TargetID, &t.ProfileID, &labels, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt,
+		&used, &t.UsedBy, &revoked); err != nil {
+		return Token{}, err
+	}
+	if labels.Valid {
+		_ = json.Unmarshal([]byte(labels.String), &t.Labels)
+	}
+	t.UsedAt, t.RevokedAt = used.Time, revoked.Time
+	return t, nil
+}
+
+// RevokeToken revokes an unused join token, audited as
+// join_token.revoke. Revoking one already used, revoked or expired
+// changes nothing and is not an error.
+func (s *Service) RevokeToken(ctx context.Context, id string) error {
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		t, err := scanToken(tx.QueryRowContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !t.UsedAt.IsZero() || !t.RevokedAt.IsZero() || !s.clock.Now().Before(t.ExpiresAt) {
+			return nil
+		}
+		return s.revokeTokenTx(ctx, tx, t)
+	})
+}
+
+// revokeTokenTx revokes a usable token and audits it.
+func (s *Service) revokeTokenTx(ctx context.Context, tx *sql.Tx, t Token) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE join_tokens SET revoked_at = ? WHERE id = ?`, s.clock.Now().UTC(), t.ID); err != nil {
+		return err
+	}
+	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.revoke", Target: tokenTarget(t), Details: tokenDetails(t)})
+}
+
+// RevokeTokensFor revokes the unused join tokens of a server, each
+// audited as join_token.revoke, and returns how many it revoked.
+func (s *Service) RevokeTokensFor(ctx context.Context, kind, targetID string) (int, error) {
+	var n int
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		n, err = s.revokeTokensTx(ctx, tx, kind, targetID)
+		return err
+	})
+	return n, err
+}
+
+// revokeTokensTx revokes a target's tokens that are still usable inside
+// tx, so one used meanwhile is neither revoked nor counted.
+func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind, targetID string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE kind = ? AND target_id = ?
+		AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY id`, kind, targetID, s.clock.Now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	var tokens []Token
+	for rows.Next() {
+		// The columns are the table's, so Scan can't fail.
+		t, _ := scanToken(rows)
+		tokens = append(tokens, t)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	for _, t := range tokens {
+		if err := s.revokeTokenTx(ctx, tx, t); err != nil {
+			return 0, err
+		}
+	}
+	return len(tokens), nil
+}
+
+// RevokeServer revokes a server's unused join tokens and then its
+// certificates (reason terminated), in one transaction, as when the
+// server is terminated, and returns how many of each it revoked.
+func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs int, err error) {
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindVM, id); err != nil {
+			return err
+		}
+		certs, err = s.revokeAgentCount(ctx, tx, pki.Identity{Kind: pki.KindVM, ID: id}, ReasonTerminated)
+		return err
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return tokens, certs, nil
+}
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// queryStrings returns the one text column of a query's rows.
+func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var v string
+		// The column is TEXT NOT NULL, so Scan can't fail.
+		_ = rows.Scan(&v)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Enrollment is what an agent gets for its join token: its identity, its
+// certificate and the CA that issued it.
+type Enrollment struct {
+	Identity pki.Identity
+	Cert     pki.AgentCert
+	CAPEM    []byte
+}
+
+// Join exchanges a server's join token and the agent's certificate
+// request for the server's certificate. The token is used up, and any
+// certificate the server had is revoked (reason rejoined), so a server
+// that joins again, as after its certificate expired while it was
+// stopped (§7.4.5), keeps one identity. A refused token is audited as a
+// failed join_token.use, without saying why to the caller, and is
+// refused from the read database, without a write transaction; a token
+// that passes is checked again inside the transaction.
+func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateRequest) (Enrollment, error) {
+	if _, err := s.usable(ctx, s.st.ReadDB(), value); err != nil {
+		return Enrollment{}, err
+	}
+	var e Enrollment
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		t, err := s.usable(ctx, tx, value)
+		if err != nil {
+			return err
+		}
+		id := pki.Identity{Kind: t.Kind, ID: t.TargetID}
+		ctx := audit.WithActor(ctx, agentActor(id))
+		now := s.clock.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `UPDATE join_tokens SET used_at = ?, used_by = ? WHERE id = ?`, now, id.String(), t.ID); err != nil {
+			return err
+		}
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.use", Target: tokenTarget(t), Details: tokenDetails(t)}); err != nil {
+			return err
+		}
+		if _, err := s.revokeAgentCount(ctx, tx, id, ReasonRejoined); err != nil {
+			return err
+		}
+		cert, err := s.issueTx(ctx, tx, id, t.ID, csr, "agent_cert.issue", nil)
+		if err != nil {
+			return err
+		}
+		e = Enrollment{Identity: id, Cert: cert, CAPEM: s.pki.TLSCAPEM()}
+		return nil
+	})
+	if err != nil {
+		return Enrollment{}, err
+	}
+	return e, nil
+}
+
+// rowQuerier is a *sql.DB or a *sql.Tx.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// usable returns the usable vm token with the value, or audits why the
+// token is refused, naming it when it was found.
+func (s *Service) usable(ctx context.Context, q rowQuerier, value string) (Token, error) {
+	t, why, err := s.redeem(ctx, q, value)
+	if err == nil && t.Kind != pki.KindVM {
+		why, err = "kind "+t.Kind, ErrTokenKind
+	}
+	if why != "" {
+		s.recordFailure(ctx, "join_token.use", audit.Target{Type: "join_token", ID: t.ID}, why)
+	}
+	return t, err
+}
+
+// redeem finds a usable token by value. why says why one isn't, for the
+// audit entry, with the token when it was found.
+func (s *Service) redeem(ctx context.Context, q rowQuerier, value string) (Token, string, error) {
+	if !tokenShaped(value) {
+		return Token{}, "malformed", ErrTokenInvalid
+	}
+	// The lookup is by the SHA-256 of a 256-bit random value, so its
+	// timing tells nothing about a stored token.
+	t, err := scanToken(q.QueryRowContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE token_hash = ?`, hashToken(value)))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Token{}, "unknown", ErrTokenInvalid
+	case err != nil:
+		return Token{}, "", err
+	case !t.UsedAt.IsZero():
+		return t, "used", ErrTokenInvalid
+	case !t.RevokedAt.IsZero():
+		return t, "revoked", ErrTokenInvalid
+	case !s.clock.Now().Before(t.ExpiresAt):
+		return t, "expired", ErrTokenInvalid
+	}
+	return t, "", nil
+}
+
+// recordFailure audits a refusal. Inside a write request it names the
+// request's entry, which the audit middleware records once as failed;
+// outside one it records an entry of its own.
+func (s *Service) recordFailure(ctx context.Context, action string, target audit.Target, reason string) {
+	details := map[string]any{"reason": reason}
+	if audit.InWriteRequest(ctx) {
+		audit.Annotate(ctx, action, target, details)
+		return
+	}
+	// A failure entry goes to the recorder's queue, so Record returns
+	// no error for it.
+	_ = s.rec.Record(ctx, audit.Entry{Action: action, Outcome: audit.OutcomeFailure, Target: target, Details: details})
+}
+
+func agentActor(id pki.Identity) audit.Actor {
+	return audit.Actor{Kind: audit.KindAgent, ID: id.ID, Name: id.String()}
+}
+
+func certTarget(serial string) audit.Target { return audit.Target{Type: "agent_cert", ID: serial} }
+
+// issueTx signs a certificate for the agent, stores it and audits it.
+func (s *Service) issueTx(ctx context.Context, tx *sql.Tx, id pki.Identity, tokenID string, csr *x509.CertificateRequest,
+	action string, details map[string]any) (pki.AgentCert, error) {
+	cert, err := s.pki.IssueAgent(id, csr)
+	if err != nil {
+		return pki.AgentCert{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_certs (serial, agent_kind, agent_id, join_token_id, not_before,
+		not_after, issued_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, cert.Serial, id.Kind, id.ID, nullStr(tokenID),
+		cert.NotBefore, cert.NotAfter, s.clock.Now().UTC()); err != nil {
+		return pki.AgentCert{}, err
+	}
+	d := map[string]any{"agent": id.String(), "not_after": cert.NotAfter.Format(time.RFC3339)}
+	for k, v := range details {
+		d[k] = v
+	}
+	return cert, s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: certTarget(cert.Serial), Details: d})
+}
+
+// Agent is an authenticated agent: who it is and the certificate it
+// presented.
+type Agent struct {
+	Identity pki.Identity
+	Serial   string
+	NotAfter time.Time
+}
+
+// Authenticate checks a client certificate the agent listener verified
+// against the TLS CA: it must name an agent and be a stored certificate
+// of that agent, unrevoked and unexpired.
+func (s *Service) Authenticate(ctx context.Context, c *x509.Certificate) (Agent, error) {
+	id, err := pki.AgentIdentity(c)
+	if err != nil {
+		return Agent{}, ErrCertInvalid
+	}
+	serial := pki.SerialString(c.SerialNumber.Bytes())
+	var kind, agentID string
+	var notAfter time.Time
+	var revoked sql.NullTime
+	err = s.st.ReadDB().QueryRowContext(ctx, `SELECT agent_kind, agent_id, not_after, revoked_at FROM agent_certs WHERE serial = ?`,
+		serial).Scan(&kind, &agentID, &notAfter, &revoked)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Agent{}, ErrCertInvalid
+	case err != nil:
+		return Agent{}, err
+	case kind != id.Kind || agentID != id.ID || revoked.Valid || !s.clock.Now().Before(notAfter):
+		return Agent{}, ErrCertInvalid
+	}
+	return Agent{Identity: id, Serial: serial, NotAfter: notAfter}, nil
+}
+
+// Renew issues the agent a new certificate for csr in place of the one
+// it authenticated with, which must be its newest and at least
+// MinRenewInterval old, and revokes the old one (reason renewed).
+// Audited as agent_cert.renew, and a refusal as a failed one.
+func (s *Service) Renew(ctx context.Context, a Agent, csr *x509.CertificateRequest) (pki.AgentCert, error) {
+	ctx = audit.WithActor(ctx, agentActor(a.Identity))
+	var cert pki.AgentCert
+	var reason string
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var newest string
+		var issued time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT serial, issued_at FROM agent_certs WHERE agent_kind = ? AND agent_id = ?
+			AND revoked_at IS NULL ORDER BY issued_at DESC, rowid DESC LIMIT 1`, a.Identity.Kind, a.Identity.ID).Scan(&newest, &issued); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				reason = "revoked"
+				return ErrCertInvalid
+			}
+			return err
+		}
+		switch {
+		case newest != a.Serial:
+			reason = "not newest"
+			return ErrNotNewest
+		case s.clock.Since(issued) < MinRenewInterval:
+			reason = "too soon"
+			return ErrTooSoon
+		}
+		var err error
+		cert, err = s.issueTx(ctx, tx, a.Identity, "", csr, "agent_cert.renew", map[string]any{"replaces": a.Serial})
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE agent_certs SET revoked_at = ?, revoke_reason = ?, replaced_by = ? WHERE serial = ?`,
+			s.clock.Now().UTC(), ReasonRenewed, cert.Serial, a.Serial)
+		return err
+	})
+	if reason != "" {
+		s.recordFailure(ctx, "agent_cert.renew", certTarget(a.Serial), reason)
+	}
+	if err != nil {
+		return pki.AgentCert{}, err
+	}
+	return cert, nil
+}
+
+// RevokeAgent revokes every certificate of the agent that isn't revoked
+// yet, as when its host is deregistered (RevokeServer does a server's), each
+// audited as agent_cert.revoke, and returns how many.
+func (s *Service) RevokeAgent(ctx context.Context, id pki.Identity, reason string) (int, error) {
+	var n int
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		n, err = s.revokeAgentCount(ctx, tx, id, reason)
+		return err
+	})
+	return n, err
+}
+
+func (s *Service) revokeAgentCount(ctx context.Context, tx *sql.Tx, id pki.Identity, reason string) (int, error) {
+	serials, err := queryStrings(ctx, tx, `SELECT serial FROM agent_certs WHERE agent_kind = ? AND agent_id = ? AND revoked_at IS NULL`,
+		id.Kind, id.ID)
+	if err != nil {
+		return 0, err
+	}
+	now := s.clock.Now().UTC()
+	for _, serial := range serials {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_certs SET revoked_at = ?, revoke_reason = ? WHERE serial = ?`,
+			now, reason, serial); err != nil {
+			return 0, err
+		}
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "agent_cert.revoke", Target: certTarget(serial),
+			Details: map[string]any{"agent": id.String(), "reason": reason}}); err != nil {
+			return 0, err
+		}
+	}
+	return len(serials), nil
+}
+
+// Purge deletes join tokens and certificates that expired more than
+// Retention ago.
+func (s *Service) Purge(ctx context.Context) error {
+	before := s.clock.Now().Add(-Retention).UTC()
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM join_tokens WHERE expires_at < ?`, before); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM agent_certs WHERE not_after < ?`, before)
+		return err
+	})
+}
+
+// Run purges every hour until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	t := s.clock.NewTicker(purgeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C():
+			if err := s.Purge(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("enroll: purging expired tokens and certificates", slog.String("error", err.Error()))
+			}
+			if s.purged != nil {
+				s.purged()
+			}
+		}
+	}
+}
+
+// CAPEM returns the TLS CA's certificate, which agents trust.
+func (s *Service) CAPEM() []byte { return s.pki.TLSCAPEM() }

@@ -2,6 +2,7 @@ package tofu
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -250,7 +251,7 @@ func TestLimitListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &limitListener{Listener: inner, slots: make(chan struct{}, 1)}
+	l := newLimitListener(inner, 1)
 	defer func() { _ = l.Close() }()
 	dial := func() net.Conn {
 		t.Helper()
@@ -294,5 +295,36 @@ func TestLimitListener(t *testing.T) {
 	}
 	if len(l.slots) != 0 {
 		t.Errorf("slots held = %d", len(l.slots))
+	}
+}
+
+// TestLimitListenerCloseAtCap checks Close ends an Accept that waits for
+// a slot, so shutting down at the cap doesn't hang.
+func TestLimitListenerCloseAtCap(t *testing.T) {
+	t.Parallel()
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLimitListener(inner, 1)
+	c, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	held, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := l.Accept()
+		errc <- err
+	}()
+	_ = l.Close()
+	_ = l.Close() // a second Close is harmless
+	if err := <-errc; !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Accept at the cap after Close = %v", err)
 	}
 }

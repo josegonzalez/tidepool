@@ -27,9 +27,13 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth/authapi"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
@@ -89,9 +93,10 @@ type ServerCommand struct {
 	queueHook func(q *jobs.Queue)
 	// hashParams are the password hashing costs; zero means the default.
 	hashParams auth.HashParams
-	// routesHook sees the main router and the access rule lookup before
-	// the server listens, so a test can check every route has a rule.
-	routesHook func(h http.Handler, rule func(route string) (auth.Rule, bool))
+	// routesHook sees the main router and the agent listener's router
+	// and the access rule lookup before the server listens, so a test can
+	// check every route has a rule.
+	routesHook func(routers []http.Handler, rule func(route string) (auth.Rule, bool))
 }
 
 // Name returns the command's name.
@@ -270,6 +275,20 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		logger.Warn("templates: " + w)
 	}
 
+	// The SSH CA, the TLS CA and the OIDC signing key (§8.7.1) live in
+	// <data_dir>/keys, made on first start; the server won't start when
+	// one the database shows in use is missing or replaced. Join tokens
+	// and agent certificates (§7.4.4) are exchanged on the agent
+	// listener, whose TLS Tidepool ends itself.
+	keyring, err := pki.Load(ctx, pki.Options{Source: keys.DirIn(dataDir), Store: st, Clock: c.clock})
+	if err != nil {
+		return err
+	}
+	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger})
+	// A valid configuration's agent endpoint always has a host, which is
+	// all AgentTLSConfig needs.
+	agentTLS, _ := keyring.AgentTLSConfig(cfg.Server.AgentEndpoint().Hostname())
+
 	auditOpts := auditapi.Options{Recorder: rec, Clock: c.clock,
 		Authorize: auth.AdminCheck(auditapi.ErrUnauthenticated, auditapi.ErrForbidden)}
 
@@ -303,6 +322,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			return fmt.Errorf("listening on server.metrics_listen: %w", err)
 		}
 	}
+	if ls.Agent, err = c.listen("tcp", cfg.Server.AgentListen); err != nil {
+		_ = ls.HTTP.Close()
+		if ls.Metrics != nil {
+			_ = ls.Metrics.Close()
+		}
+		return fmt.Errorf("listening on server.agent_listen: %w", err)
+	}
+	ls.AgentTLS = agentTLS
 
 	srv := server.New(server.Options{
 		Config:   mgr.Current,
@@ -335,10 +362,20 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
 			webUI.MountStreams(r)
 		},
+		// The agent listener has no proxy in front, so the client
+		// address is the peer's.
+		AgentMiddleware: []func(http.Handler) http.Handler{
+			rec.Middleware(audit.MiddlewareOptions{
+				ClientIP:  func(r *http.Request) string { return server.ClientIP(r, config.AuthProxy{}) },
+				RequestID: server.RequestID,
+			}),
+			authSvc.AgentGate(enrollapi.Authenticator(enrollSvc)),
+		},
+		MountAgent: enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock}),
 	})
 
 	if c.routesHook != nil {
-		c.routesHook(srv.Handler(), authSvc.RuleFor)
+		c.routesHook([]http.Handler{srv.Handler(), srv.AgentHandler()}, authSvc.RuleFor)
 	}
 
 	// runCtx ends with ctx, or when Serve fails, and stops the reload loop
@@ -366,6 +403,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { feed.Run(runCtx); close(feedDone) }()
 	authDone := make(chan struct{})
 	go func() { authSvc.Run(runCtx); close(authDone) }()
+	enrollDone := make(chan struct{})
+	go func() { enrollSvc.Run(runCtx); close(enrollDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close() }()
@@ -380,6 +419,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-auditDone
 	<-feedDone
 	<-authDone
+	<-enrollDone
 	return err
 }
 

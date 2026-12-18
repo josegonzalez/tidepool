@@ -191,6 +191,11 @@ func pendingFrom(ctx context.Context) *pending {
 	return p
 }
 
+// InWriteRequest reports whether ctx belongs to a write request
+// Middleware is recording, so a refusal there is named with Annotate
+// and recorded once, by Middleware, rather than with Record.
+func InWriteRequest(ctx context.Context) bool { return pendingFrom(ctx) != nil }
+
 // Annotate names the current write request's entry and adds its target
 // and details. A later call merges: a non-empty action or target replaces
 // the earlier one, and details merge with later values winning. It does

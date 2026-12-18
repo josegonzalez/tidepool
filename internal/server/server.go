@@ -67,6 +67,12 @@ type Options struct {
 	// They have the other middleware but no request timeout, and last
 	// until the client leaves or the server shuts down.
 	MountStreams func(r chi.Router)
+	// MountAgent, when set, adds the agent listener's routes (§13.12),
+	// served on server.agent_listen apart from the main router, with
+	// AgentMiddleware after the request ID, logging and panic recovery.
+	// Their contexts end after RequestTimeout.
+	MountAgent      func(r chi.Router)
+	AgentMiddleware []func(http.Handler) http.Handler
 }
 
 // Server builds the control server's HTTP handlers.
@@ -79,6 +85,7 @@ type Server struct {
 	timeout  time.Duration
 	metrics  *httpMetrics
 	handler  http.Handler
+	agent    http.Handler
 }
 
 // New returns a Server. It registers the HTTP metrics on o.Registry, so
@@ -100,11 +107,34 @@ func New(o Options) *Server {
 	}
 	s.metrics = newHTTPMetrics(o.Registry)
 	s.handler = s.routes(o.Middleware, o.Mount, o.MountStreams)
+	s.agent = s.agentRoutes(o.AgentMiddleware, o.MountAgent)
 	return s
 }
 
 // Handler returns the router served on server.http_listen.
 func (s *Server) Handler() http.Handler { return s.handler }
+
+// AgentHandler returns the router served on server.agent_listen.
+func (s *Server) AgentHandler() http.Handler { return s.agent }
+
+// agentRoutes builds the agent listener's router: mount's routes behind
+// the request timeout, and nothing else, not even /healthz. Requests
+// without a verified client certificate, and refused ones, close their
+// connection.
+func (s *Server) agentRoutes(mws []func(http.Handler) http.Handler, mount func(chi.Router)) http.Handler {
+	r := chi.NewRouter()
+	r.Use(requestID, s.observe, s.recoverPanics, closeRefused)
+	r.Use(mws...)
+	r.NotFound(notFound)
+	r.MethodNotAllowed(methodNotAllowed)
+	r.Group(func(r chi.Router) {
+		r.Use(s.limitTime)
+		if mount != nil {
+			mount(r)
+		}
+	})
+	return r
+}
 
 // MetricsHandler returns the handler served on server.metrics_listen: GET
 // /metrics, and a JSON 404 for anything else.

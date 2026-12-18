@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/josegonzalez/tidepool/internal/keys"
 )
 
 // The environment values of providers managed in the database are
@@ -53,6 +55,11 @@ type KeyFile struct {
 	// Missing says, when the file is missing but needed, what was
 	// sealed with it and how to recover.
 	Missing string
+	// SharedDir is set for a file the operator placed outside
+	// <data_dir>/keys, such as a mounted secret: its directory may
+	// belong to another user, and a symbolic link to it is followed. The
+	// file it leads to is still checked.
+	SharedDir bool
 }
 
 // LoadKey reads the key file. When there is no file and create is set,
@@ -61,9 +68,20 @@ type KeyFile struct {
 // a key something was already sealed with; but when sealed is true,
 // something sealed with the missing key is stored, so it refuses rather
 // than leave that unreadable. Without the file and without create it
-// returns nil. A key file others can read or write is refused.
+// returns nil. The file is read with keys.ReadFile, and its directory
+// checked with keys.CheckDir, unless k.SharedDir: then a symbolic link
+// is followed (keys.ReadFileFollow) and the directory isn't checked.
 func LoadKey(k KeyFile, sealed, create bool) ([]byte, error) {
-	b, err := os.ReadFile(filepath.Clean(k.Path))
+	if !k.SharedDir {
+		if err := keys.CheckDir(filepath.Dir(k.Path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("providers: reading the %s: %w", k.Name, err)
+		}
+	}
+	read := keys.ReadFile
+	if k.SharedDir {
+		read = keys.ReadFileFollow
+	}
+	b, err := read(k.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		switch {
 		case sealed:
@@ -75,13 +93,6 @@ func LoadKey(k KeyFile, sealed, create bool) ([]byte, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("providers: reading the %s: %w", k.Name, err)
-	}
-	fi, err := os.Stat(k.Path)
-	if err != nil {
-		return nil, fmt.Errorf("providers: reading the %s: %w", k.Name, err)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("providers: the %s %s can be read or written by others (mode %#o); make it 0600", k.Name, k.Path, fi.Mode().Perm())
 	}
 	key, err := DecodeKey(string(b))
 	if err != nil {

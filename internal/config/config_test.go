@@ -65,6 +65,8 @@ func TestDefaults(t *testing.T) {
 		"server.http_listen":                       ":8080",
 		"server.metrics_listen":                    "127.0.0.1:9464",
 		"server.ssh_listen":                        ":22",
+		"server.agent_listen":                      ":8443",
+		"server.agent_url":                         "",
 		"server.mosh_udp_ports":                    "60000-61000",
 		"server.time_zone":                         "UTC",
 		"users.uid_base":                           "10000",

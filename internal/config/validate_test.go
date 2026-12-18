@@ -97,6 +97,14 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Server.MetricsListen = "9464" }, `server.metrics_listen: must be host:port or :port with a port from 1 to 65535; got "9464"`},
 		{func(c *Config) { c.Server.SSHListen = ":ssh" }, "server.ssh_listen"},
 		{func(c *Config) { c.Server.SSHListen = ":70000" }, "server.ssh_listen"},
+		{func(c *Config) { c.Server.AgentListen = "8443" }, "server.agent_listen: must be host:port"},
+		{func(c *Config) { c.Server.AgentListen = ":8080" }, `server.agent_listen: must not share a port with server.http_listen (":8080"); got ":8080"`},
+		{func(c *Config) { c.Server.AgentListen = "127.0.0.1:9464" }, "server.agent_listen: must not share a port with server.metrics_listen"},
+		{func(c *Config) { c.Server.AgentListen = ":22" }, "server.agent_listen: must not share a port with server.ssh_listen"},
+		{func(c *Config) { c.Server.AgentURL = "http://agents.example.com" }, "server.agent_url: must be an https URL"},
+		{func(c *Config) { c.Server.AgentURL = "https://agents.example.com/x" }, "server.agent_url"},
+		{func(c *Config) { c.Server.AgentURL = "https://u:p@agents.example.com" }, "server.agent_url"},
+		{func(c *Config) { c.Server.AgentURL = "https:///" }, "server.agent_url"},
 		{func(c *Config) { c.Server.MoshUDPPorts = PortRange{Low: 0, High: 99999} }, "server.mosh_udp_ports: must be low-high with ports from 1 to 65535; got 0-99999"},
 		{func(c *Config) { c.Server.MoshUDPPorts = PortRange{Low: 61000, High: 60000} }, "server.mosh_udp_ports"},
 		{func(c *Config) { c.Server.MoshUDPPorts = PortRange{Low: 1, High: 70000} }, "server.mosh_udp_ports"},
@@ -223,6 +231,23 @@ func TestValidationHidesSecrets(t *testing.T) {
 	for _, s := range []string{"hunter2", "sekrit", "AKIAX"} {
 		if err == nil || strings.Contains(err.Error(), s) {
 			t.Errorf("error %v repeats %q", err, s)
+		}
+	}
+}
+
+func TestAgentEndpoint(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		s    Server
+		want string
+	}{
+		{Server{AgentListen: ":8443"}, "https://localhost:8443"},
+		{Server{AgentListen: ":8443", PublicURL: "https://tidepool.example.com/x"}, "https://tidepool.example.com:8443"},
+		{Server{AgentListen: "0.0.0.0:9443", PublicURL: "http://[::1]:8080"}, "https://[::1]:9443"},
+		{Server{AgentListen: ":8443", PublicURL: "https://tidepool.example.com", AgentURL: "https://agents.example.com"}, "https://agents.example.com"},
+	} {
+		if got := c.s.AgentEndpoint().String(); got != c.want {
+			t.Errorf("AgentEndpoint(%+v) = %q, want %q", c.s, got, c.want)
 		}
 	}
 }
