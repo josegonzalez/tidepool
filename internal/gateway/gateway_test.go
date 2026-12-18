@@ -63,6 +63,13 @@ func TestConnectHopsWithACertificate(t *testing.T) {
 			if err := s.WindowChange(40, 100); err != nil {
 				t.Fatal(err)
 			}
+			// The gateway forwards requests and data apart, so the input
+			// ending could close the server's session before it reads
+			// the window-change.
+			eventually(t, "the window-change at sshd", func() bool {
+				_, requests, _ := e.sshd.recorded()
+				return slices.Contains(requests, "window-change")
+			})
 		}
 		_, _ = io.WriteString(in, "hello "+kind)
 		_ = in.Close()
