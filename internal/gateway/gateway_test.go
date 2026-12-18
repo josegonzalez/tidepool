@@ -208,7 +208,7 @@ func TestRefusalTimesOut(t *testing.T) {
 	e := newEnv(t)
 	vera := e.user("vera", auth.RoleDeveloper)
 	c := e.mustDial("nope", e.key(vera))
-	eventually(t, "the refusal's timer", func() bool { return e.clock.Waiters() > 0 })
+	e.waitTimerAfterAuth(vera.ID)
 	e.clock.Advance(DefaultRefusalTimeout)
 	waitClosed(t, c)
 	// A client that asks only for a pty and then ends the session.
@@ -352,6 +352,25 @@ func TestEndings(t *testing.T) {
 		_ = c.Close()
 		eventually(t, "the connection to end", func() bool { return e.gw.Conns() == 0 })
 	})
+}
+
+// waitTimerAfterAuth waits for the timer the user's only connection
+// starts once it has authenticated, the refusal's or the hop's, so an
+// Advance can fire it. The client sees its authentication succeed
+// before the gateway stops the handshake's timer, so waiting only for a
+// timer can find that one instead.
+func (e *env) waitTimerAfterAuth(userID string) {
+	e.t.Helper()
+	eventually(e.t, "the connection to authenticate", func() bool {
+		e.gw.mu.Lock()
+		defer e.gw.mu.Unlock()
+		return len(e.gw.byUser[userID]) == 1
+	})
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+	if err := e.clock.BlockUntil(ctx, 1); err != nil {
+		e.t.Fatalf("waiting for the timer after authentication: %v", err)
+	}
 }
 
 // waitClosed waits for the gateway to close c.

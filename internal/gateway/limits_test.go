@@ -183,9 +183,16 @@ func TestFailedAuthenticationsBlockTheAddress(t *testing.T) {
 		}
 	}
 	eventually(t, "the address to be blocked", func() bool {
-		_, err := e.dial("brave-otter", key)
+		c, err := e.dial("brave-otter", key)
+		if err == nil {
+			// Left open, it would count against MaxPerUser.
+			_ = c.Close()
+		}
 		return err != nil && !strings.Contains(err.Error(), "unable to authenticate")
 	})
+	// The gateway counts a closed connection against MaxPerUser until
+	// its hop ends; only c's is left.
+	eventually(t, "the polls' connections to end", func() bool { return e.gw.Conns() == 1 })
 	// The block ends with time.
 	e.clock.Advance(time.Hour)
 	if _, err := e.dial("brave-otter", key); err != nil {
@@ -235,10 +242,7 @@ func TestHopFailures(t *testing.T) {
 			e.server(vera, "brave-otter", vms.StateRunning)
 			cl := e.mustDial("brave-otter", e.key(vera))
 			if c.advance {
-				// The hop's timer is the only one running.
-				if err := e.clock.BlockUntil(e.ctx, 1); err != nil {
-					t.Fatal(err)
-				}
+				e.waitTimerAfterAuth(vera.ID)
 				e.clock.Advance(DefaultHopTimeout)
 			}
 			s, err := cl.NewSession()
