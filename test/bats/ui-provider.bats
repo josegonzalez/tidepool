@@ -27,8 +27,14 @@ setup() {
   [ "$output" = '{"result":{"instances":[]}}' ]
 }
 
-@test "start, stop and destroy succeed with an empty response" {
-  for mode in start stop destroy; do
+@test "start says it delivered the user-data" {
+  run --separate-stderr bash -c "printf '{}' | '$script' start"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"result":{"user_data_delivered":true}}' ]
+}
+
+@test "stop and destroy succeed with an empty response" {
+  for mode in stop destroy; do
     run --separate-stderr bash -c "printf '{}' | '$script' $mode"
     [ "$status" -eq 0 ]
     [ -z "$output" ]

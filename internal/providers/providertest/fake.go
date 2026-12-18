@@ -23,6 +23,9 @@ import (
 type Fake struct {
 	// Name is the provider's name in errors; "fake" when empty.
 	Name string
+	// NoStartUserData makes start leave the request's user-data
+	// undelivered, as a provider that can't deliver it does (§7.4.5).
+	NoStartUserData bool
 
 	mu        sync.Mutex
 	next      int
@@ -197,6 +200,9 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 	switch req.Mode {
 	case providers.ModeStart:
 		in.state = providers.StateRunning
+		if req.UserData != "" && !f.NoStartUserData {
+			return result(providers.StartResult{UserDataDelivered: true}, nil), nil
+		}
 	case providers.ModeStop:
 		in.state = providers.StateStopped
 	case providers.ModeDestroy:

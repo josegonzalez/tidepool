@@ -104,6 +104,10 @@ type Request struct {
 	// State is the state blob the last call for this resource returned,
 	// or null; the Service fills it in.
 	State json.RawMessage `json:"state"`
+	// Secret, when set, is a value the request carries, such as the join
+	// token in its user-data, that the Service keeps out of the error it
+	// records in the provider's health. It isn't sent.
+	Secret string `json:"-"`
 }
 
 // VM is the server a call is for: Tidepool's id for it, its name and
@@ -244,6 +248,15 @@ type Addresses struct {
 type CreateResult struct {
 	InstanceID string    `json:"instance_id"`
 	Addresses  Addresses `json:"addresses"`
+}
+
+// StartResult is start's result. UserDataDelivered says the provider put
+// the request's user-data, with its fresh join token, on the instance
+// before or as it booted (§7.4.5); a provider that leaves it out can't,
+// so a server whose agent certificate expired while it was stopped
+// can't rejoin.
+type StartResult struct {
+	UserDataDelivered bool `json:"user_data_delivered,omitempty"`
 }
 
 // Instance states a provider reports.

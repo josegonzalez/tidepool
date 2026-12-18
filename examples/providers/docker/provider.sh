@@ -642,15 +642,7 @@ mode_create() {
   CREATED=$name
   trap 'remove_partial' EXIT
 
-  local user_data dir
-  user_data=$(jq -r 'has("user_data") and .user_data != ""' <<<"$REQUEST")
-  if [[ $user_data == true ]]; then
-    dir="$(work_dir)/user-data/tidepool"
-    mkdir -p "$dir"
-    jq -j '.user_data' <<<"$REQUEST" >"$dir/user-data"
-    chmod 0600 "$dir/user-data"
-    dk cp "$dir" "$name:${USER_DATA_DIR%/*}/" >&2
-  fi
+  copy_user_data "$name"
   dk start -- "$name" >/dev/null
 
   local addresses
@@ -658,6 +650,35 @@ mode_create() {
   trap - EXIT
   id="$region:$name"
   answer "$(jq -cn --arg id "$id" --argjson private "$addresses" '{instance_id: $id, addresses: {private: $private}}')"
+}
+
+# copy_user_data NAME: copies the request's user-data into the container
+# as /etc/tidepool/user-data (root, mode 0600), where the agent reads it,
+# and sets DELIVERED to true, or leaves it false when the request has
+# none. docker cp keeps a copied file's owner, which is the server's user
+# (not root, in the Tidepool image) and which the agent refuses, so it is
+# copied as a tar archive whose entries root owns. The file and the
+# archive are in the call's own folder, removed with it.
+DELIVERED=false
+copy_user_data() {
+  local user_data base dir
+  user_data=$(jq -r 'has("user_data") and .user_data != ""' <<<"$REQUEST")
+  if [[ $user_data != true ]]; then
+    return
+  fi
+  base="$(work_dir)/user-data"
+  dir="$base/tidepool"
+  mkdir -p "$dir"
+  jq -j '.user_data' <<<"$REQUEST" >"$dir/user-data"
+  chmod 0600 "$dir/user-data"
+  # GNU tar (the Tidepool image's) and bsdtar name the owner apart.
+  if [[ $(tar --version 2>/dev/null) == *"GNU tar"* ]]; then
+    tar -C "$base" --owner=0 --group=0 --numeric-owner -cf "$base/user-data.tar" tidepool
+  else
+    tar -C "$base" --uid 0 --gid 0 --numeric-owner -cf "$base/user-data.tar" tidepool
+  fi
+  dk cp - "$1:${USER_DATA_DIR%/*}/" <"$base/user-data.tar" >&2
+  DELIVERED=true
 }
 
 CREATED=""
@@ -692,13 +713,22 @@ mode_start() {
   container_exists "$ID_NAME" || die "there is no instance $ID_REGION:$ID_NAME"
   local state
   state=$(dk container inspect -- "$ID_NAME" | jq -r '.[0].State.Status')
+  # The start's user-data carries a fresh join token, copied in before the
+  # agent starts (§7.4.5), so an agent whose certificate expired while the
+  # container was stopped joins again. A paused container's agent is
+  # already running, and reads the new token the next time it joins.
+  copy_user_data "$ID_NAME"
   # status reports a paused container as stopped, so start resumes it.
   if [[ $state == paused ]]; then
     dk unpause -- "$ID_NAME" >/dev/null
   else
     dk start -- "$ID_NAME" >/dev/null
   fi
-  answer '{}'
+  if [[ $DELIVERED == true ]]; then
+    answer '{"user_data_delivered":true}'
+  else
+    answer '{}'
+  fi
 }
 
 mode_stop() {

@@ -184,6 +184,11 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 	switch req.Mode {
 	case providers.ModeStart:
 		rec.Vars["tidepool_power"] = powerOn
+		// A start's user-data carries a fresh join token (§7.4.5), which
+		// replaces the create's in the inputs kept for later calls.
+		if req.UserData != "" {
+			rec.Vars["tidepool_user_data"] = req.UserData
+		}
 	case providers.ModeStop:
 		rec.Vars["tidepool_power"] = powerOff
 	}
@@ -630,6 +635,9 @@ type outputs struct {
 	CostEstimate *providers.CostEstimate
 	VolumeID     string
 	SnapshotID   string
+	// UserDataDelivered is the optional user_data_delivered output: the
+	// module puts a start's user-data on the instance (§7.4.5).
+	UserDataDelivered bool
 	// Regions and Sizes are nil when the catalog has no such output.
 	Regions, Sizes []string
 }
@@ -728,6 +736,9 @@ func parseOutputs(out []byte, over bool, folder string) (outputs, error) {
 				return o, fmt.Errorf("the module's addresses output must have public and private lists: %w", err)
 			}
 		}
+		if v, ok := present("user_data_delivered"); ok && json.Unmarshal(v, &o.UserDataDelivered) != nil {
+			return o, errors.New("the module's user_data_delivered output must be a bool")
+		}
 	}
 	if v, ok := raw["cost_estimate"]; ok && string(v.Value) != "null" {
 		dec := json.NewDecoder(bytes.NewReader(v.Value))
@@ -748,6 +759,10 @@ func (r *Runner) respond(mode providers.Mode, rec *record, o outputs, log string
 			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module has no instance_id output"))
 		}
 		resp = result(providers.CreateResult{InstanceID: o.InstanceID, Addresses: o.Addresses})
+	case providers.ModeStart:
+		if o.UserDataDelivered {
+			resp = result(providers.StartResult{UserDataDelivered: true})
+		}
 	case providers.ModeStatus:
 		st := providers.StatusResult{State: providers.StateGone}
 		if o.InstanceID != "" {

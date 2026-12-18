@@ -22,7 +22,9 @@
 // server. The agent's heartbeats record when it was last seen and active
 // (Heartbeat). Each create makes the server a join token (enroll.CreateToken) and
 // hands it to the instance in its user-data, with the TLS CA and the
-// agent URL (UserData). A terminate revokes the server's tokens and
+// agent URL (UserData); each start makes a fresh one and hands it over in
+// the start request, for an agent whose certificate expired while the
+// server was stopped (§7.4.5). A terminate revokes the server's tokens and
 // certificates (enroll.RevokeServer), and the enroll service refuses to
 // join a server that is terminating or terminated.
 package vms

@@ -4,6 +4,10 @@ package dockerprovider
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -11,13 +15,15 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
 // TestServerLifecycle runs a server through the servers service, its
 // job queue and the example against real containers: create, the agent
-// bootstrapping, stop, start and terminate. The busybox image runs no
+// bootstrapping, stop, start, a start past the agent certificate's life
+// with the agent joining again, and terminate. The busybox image runs no
 // agent, so the test reports the agent's bootstrap itself. The env's clock
 // is fake: each poll advances it a second, so the queue's retries and
 // timeouts run, ten times faster than real time.
@@ -73,9 +79,11 @@ func TestServerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg, err := vms.ParseUserData(strings.NewReader(string(data))); err != nil || cfg.JoinToken == "" {
+	cfg, err := vms.ParseUserData(strings.NewReader(string(data)))
+	if err != nil || cfg.JoinToken == "" {
 		t.Fatalf("user-data = %+v, %v", cfg, err)
 	}
+	rootOwned(t, name)
 
 	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
@@ -99,12 +107,65 @@ func TestServerLifecycle(t *testing.T) {
 	if state := containerState(t, name); state != "running" {
 		t.Errorf("started container is %s", state)
 	}
+	// Within its certificate's life the agent connects with it.
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	wait(vms.StateRunning)
+
+	// Stopped past the certificate's life, the start copies a fresh join
+	// token into the container before it starts, and the agent joins
+	// again with it (§7.4.5).
+	if _, _, err := e.Service.Stop(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	wait(vms.StateStopped)
+	e.Clock.Advance(pki.AgentCertLifetime + time.Hour)
+	if _, _, err := e.Service.Start(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, e, func() bool {
+		active, _ := e.Queue.ActiveForVM(t.Context(), v.ID)
+		return len(active) == 0
+	})
+	data, err = exec.Command("docker", "exec", name, "cat", "/etc/tidepool/user-data").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := vms.ParseUserData(strings.NewReader(string(data)))
+	if err != nil || fresh.JoinToken == cfg.JoinToken {
+		t.Fatalf("user-data after the start = %+v, %v; the create's token was %s", fresh, err, cfg.JoinToken)
+	}
+	rootOwned(t, name)
+	en, err := e.Enroll.Join(t.Context(), fresh.JoinToken, newCSR(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Service.Plan(t.Context(), v.ID, en.Cert.Serial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Service.Bootstrapped(t.Context(), v.ID, vms.Result{Run: p.Run, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	wait(vms.StateRunning)
+
 	if _, _, err := e.Service.Terminate(e.Ctx, v.ID); err != nil {
 		t.Fatal(err)
 	}
 	wait(vms.StateTerminated)
 	if out, _ := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "name=^"+name+"$").Output(); strings.TrimSpace(string(out)) != "" {
 		t.Errorf("container %s is still there", name)
+	}
+}
+
+// rootOwned checks the container's user-data is root's, mode 0600, as the
+// agent requires, whichever user ran the script.
+func rootOwned(t *testing.T, name string) {
+	t.Helper()
+	out, err := exec.Command("docker", "exec", name, "stat", "-c", "%u:%g %a", "/etc/tidepool/user-data").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "0:0 600" {
+		t.Errorf("user-data owner and mode = %q, %v; want 0:0 600", out, err)
 	}
 }
 
@@ -132,4 +193,22 @@ func waitFor(t *testing.T, e *vmstest.Env, cond func() bool) {
 func tick(e *vmstest.Env) {
 	time.Sleep(100 * time.Millisecond)
 	e.Clock.Advance(time.Second)
+}
+
+// newCSR is a certificate request for a new key, as an agent makes.
+func newCSR(t *testing.T) *x509.CertificateRequest {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return csr
 }

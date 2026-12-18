@@ -10,6 +10,7 @@ import (
 
 	"github.com/josegonzalez/cli-skeleton/command"
 
+	"github.com/josegonzalez/tidepool/internal/agent"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -55,8 +56,9 @@ func TestAgentUserData(t *testing.T) {
 	}
 
 	// Good user-data runs the agent until it is canceled.
-	cmd := AgentCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev"), userData: write("good", good, 0o600),
-		stateDir: dir, stdout: &logtest.Buffer{}, clock: clock.NewFake(time.Now())}
+	var opts agent.Options
+	cmd := AgentCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev"), userData: write("token", good, 0o600),
+		stateDir: dir, stdout: &logtest.Buffer{}, clock: clock.NewFake(time.Now()), options: func(o agent.Options) { opts = o }}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := cmd.run(ctx); err != nil || cmd.url != "https://127.0.0.1:1" {
@@ -64,6 +66,24 @@ func TestAgentUserData(t *testing.T) {
 	}
 	if _, err := readUserData(dir); err == nil {
 		t.Error("a directory read as user-data")
+	}
+
+	// The agent reads the join token again each time it joins, so a
+	// start's fresh token reaches an agent that is already running.
+	token := opts.JoinToken
+	if token == nil {
+		t.Fatal("the agent has no join token")
+	}
+	if got, err := token(); err != nil || got != "tpj_x" {
+		t.Errorf("token = %q, %v", got, err)
+	}
+	write("token", strings.Replace(good, "tpj_x", "tpj_y", 1), 0o600)
+	if got, err := token(); err != nil || got != "tpj_y" {
+		t.Errorf("token after a start = %q, %v", got, err)
+	}
+	write("token", good, 0o644)
+	if _, err := token(); err == nil {
+		t.Error("a user-data file anyone can read gave a token")
 	}
 
 	// A file owned by another user, unless that is root.

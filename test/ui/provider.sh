@@ -3,8 +3,9 @@
 # instances, and answers each mode as a provider that did would, so
 # servers created in the UI move through their states without a cloud.
 # create returns a random instance id and fixed addresses, status and
-# list report nothing left (so terminate finishes), and every other
-# mode the servers use succeeds with an empty response.
+# list report nothing left (so terminate finishes), start says it
+# delivered the user-data with the start's join token (§7.4.5), and
+# every other mode the servers use succeeds with an empty response.
 set -euo pipefail
 
 # The request on stdin is read and dropped, so Tidepool's write never
@@ -21,7 +22,10 @@ case "${1:-}" in
   list)
     printf '{"result":{"instances":[]}}\n'
     ;;
-  start | stop | destroy)
+  start)
+    printf '{"result":{"user_data_delivered":true}}\n'
+    ;;
+  stop | destroy)
     ;;
   *)
     exit 64

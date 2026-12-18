@@ -100,6 +100,7 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	if err != nil {
 		return providers.Response{}, err
 	}
+	req.Secret = secret
 	resp, err := s.provs.Call(ctx, name, res, req)
 	if err == nil {
 		return resp, nil
@@ -113,6 +114,10 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 		detail += "\n" + stderr
 	}
 	s.event(ctx, v.ID, "error", redact(detail, secret))
+	if secret != "" {
+		// The job stores a Safe error's text, which mustn't hold it.
+		err = &secretError{err: err, secret: secret}
+	}
 	if errors.Is(err, providers.ErrUnsupported) {
 		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
 	}
@@ -168,8 +173,12 @@ func (s *Service) fail(ctx context.Context, v VM, job jobs.Job, in State, err er
 		if se, ok := errors.AsType[*secretError](err); ok {
 			msg = redact(msg, se.secret)
 		}
-	} else if errors.Is(err, errTemplateGone) {
-		msg = errTemplateGone.Error()
+	} else {
+		for _, known := range []error{errTemplateGone, errStartToken, errStartCert} {
+			if errors.Is(err, known) {
+				msg = known.Error()
+			}
+		}
 	}
 	if _, ferr := s.setIf(context.WithoutCancel(ctx), v, in, StateFailed, msg); ferr != nil {
 		s.log.Error("vms: marking a server failed", "vm", v.ID, "error", ferr.Error())
@@ -265,13 +274,10 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	if err != nil {
 		return providers.CreateResult{}, "", err
 	}
-	c := s.cfg()
 	req := providers.Request{Mode: providers.ModeCreate, VM: &providers.VM{ID: v.ID, Name: v.Name, Owner: v.OwnerName},
 		Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
 			Arch: v.Arch, ProviderOptions: set.ProviderOptions},
-		Region: v.Region, Labels: s.labels(v),
-		UserData: UserData(UserDataInput{AgentURL: c.Server.AgentEndpoint().String(), CAPEM: s.enroll.CAPEM(),
-			JoinToken: token, Install: set.AgentInstall, PublicURL: c.Server.PublicURL, Arch: v.Arch})}
+		Region: v.Region, Labels: s.labels(v), UserData: s.userData(v, set, token)}
 	resp, err := s.call(ctx, v, req, token)
 	if err != nil {
 		return providers.CreateResult{}, "", &secretError{err: err, secret: token}
@@ -280,6 +286,13 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	// The Service checked the result's shape.
 	_ = resp.Decode(&res)
 	return res, tok.ID, nil
+}
+
+// userData is the server's user-data (§7.4.2) with the join token.
+func (s *Service) userData(v VM, set config.TemplateSettings, token string) string {
+	c := s.cfg()
+	return UserData(UserDataInput{AgentURL: c.Server.AgentEndpoint().String(), CAPEM: s.enroll.CAPEM(),
+		JoinToken: token, Install: set.AgentInstall, PublicURL: c.Server.PublicURL, Arch: v.Arch})
 }
 
 // secretError is an error whose text may hold secret, which the server's
@@ -407,17 +420,71 @@ func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateRes
 	return nil
 }
 
-// runStart powers the stopped server on.
+// runStart powers the stopped server on, with user-data holding a fresh
+// join token (§7.4.5): an agent whose certificate expired while the
+// server was stopped joins again with it. The server's earlier unused
+// tokens are revoked first, so only the newest one works; an agent whose
+// certificate is still valid keeps it, and the token goes unused until
+// the server is running again (Bootstrapped revokes it then).
 func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
 	if v.State != StateBootstrapping {
 		return nil
 	}
-	_, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStart, InstanceID: v.InstanceID, Region: v.Region}, "")
+	ver, err := s.tpls.Version(ctx, v.TemplateID, v.TemplateVersion)
 	if err != nil {
-		return s.fail(ctx, v, job, StateBootstrapping, err)
+		return s.fail(ctx, v, job, StateBootstrapping, jobs.Permanent(jobs.Safe(errTemplateGone)))
+	}
+	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
+		return s.fail(ctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartToken, err))
+	}
+	token, _, err := s.enroll.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: v.ID})
+	if err != nil {
+		return s.fail(ctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartToken, err))
+	}
+	req := providers.Request{Mode: providers.ModeStart, InstanceID: v.InstanceID, Region: v.Region,
+		UserData: s.userData(v, ver.Settings, token)}
+	resp, err := s.call(ctx, v, req, token)
+	if err != nil {
+		return s.fail(ctx, v, job, StateBootstrapping, &secretError{err: err, secret: token})
 	}
 	s.event(ctx, v.ID, "start", "instance started")
-	return s.stopAgain(context.WithoutCancel(ctx), v.ID)
+	var res providers.StartResult
+	// The Service checked the result's shape.
+	_ = resp.Decode(&res)
+	wctx := context.WithoutCancel(ctx)
+	if !res.UserDataDelivered {
+		if err := s.failUnjoinable(wctx, v); err != nil {
+			return s.fail(wctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartCert, err))
+		}
+	}
+	return s.stopAgain(wctx, v.ID)
+}
+
+// Errors of a start's own steps, which a last attempt's failure names in
+// the server's error.
+var (
+	errStartToken = errors.New("the start couldn't make the server's join token")
+	errStartCert  = errors.New("the start couldn't check the agent's certificate")
+)
+
+// errCantRejoin is the error of a started server whose agent can't
+// connect: it has no valid certificate (one that expired while the server
+// was stopped, was revoked, or was never issued), and the provider didn't
+// deliver the start's join token.
+const errCantRejoin = "the agent has no valid certificate and its provider can't deliver a new join token on start; " +
+	"terminate the server and create it again"
+
+// failUnjoinable fails a started server whose provider didn't deliver
+// the start's user-data when its agent holds no certificate valid for the
+// next enroll.TokenTTL either, since nothing lets the agent connect
+// (§7.4.5); the margin covers one that would expire as the agent boots.
+func (s *Service) failUnjoinable(ctx context.Context, v VM) error {
+	ok, err := s.enroll.HasValidCert(ctx, pki.Identity{Kind: pki.KindVM, ID: v.ID}, enroll.TokenTTL)
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.setIf(ctx, v, StateBootstrapping, StateFailed, errCantRejoin)
+	return err
 }
 
 // stopAgain stops the server again when a stop came while it started: a
