@@ -347,12 +347,26 @@ func TestKeepsContainerAndEncryptsState(t *testing.T) {
 		t.Fatalf("moving %s: %v\n%s", tpl.Image, err, out)
 	}
 
-	call(t, s.p, providers.Request{Mode: providers.ModeStart, InstanceID: name}, nil)
+	// A start copies its user-data, with a fresh join token, in before the
+	// container starts (§7.4.5). Its size in bytes isn't its length in
+	// characters.
+	startData := "#!/bin/sh\necho 'non-ASCII é' fresh-start-join-token\n"
+	var started providers.StartResult
+	call(t, s.p, providers.Request{Mode: providers.ModeStart, InstanceID: name, UserData: startData}, &started)
+	if !started.UserDataDelivered {
+		t.Errorf("start = %+v", started)
+	}
 	if started, ok := inspect(t, name); !ok || !started.State.Running || started.ID != c.ID {
 		t.Fatalf("after start: %+v, found %v; want %s running", started, ok, c.ID)
 	}
 	if got := dockerExec(t, "exec", name, "cat", "/kept"); got != "kept\n" {
 		t.Errorf("the container's filesystem wasn't kept: %q", got)
+	}
+	if got := dockerExec(t, "exec", name, "cat", "/etc/tidepool/user-data"); got != startData {
+		t.Errorf("user-data after start = %q", got)
+	}
+	if got := dockerExec(t, "exec", name, "stat", "-c", "%a %u:%g", "/etc/tidepool/user-data"); strings.TrimSpace(got) != "600 0:0" {
+		t.Errorf("user-data mode after start = %s", got)
 	}
 
 	// A container stopped behind Tidepool's back is started again by the

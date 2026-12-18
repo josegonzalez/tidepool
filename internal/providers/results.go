@@ -18,6 +18,9 @@ func CheckResult(mode Mode, resp Response) error {
 		if r.InstanceID == "" {
 			return errors.New("the result has no instance_id")
 		}
+	case ModeStart:
+		var r StartResult
+		return resp.Decode(&r)
 	case ModeStatus:
 		var r StatusResult
 		if err := resp.Decode(&r); err != nil {

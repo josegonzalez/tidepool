@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 // Bootstrap steps (§7.4.1), in the order the agent runs them: sshd trusts
@@ -340,7 +341,9 @@ func (s *Service) Bootstrapped(ctx context.Context, id string, r Result) error {
 		s.agentRead()
 	}
 	ctx = audit.WithActor(ctx, audit.System)
-	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+	running := false
+	err = s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		running = false
 		ru, ok, err := s.runOf(ctx, tx, id, r.Run)
 		if err != nil || !ok {
 			return err
@@ -384,8 +387,18 @@ func (s *Service) Bootstrapped(ctx context.Context, id string, r Result) error {
 		if cur, err = s.setStateTx(ctx, tx, cur, StateRunning, ""); err != nil {
 			return err
 		}
+		running = true
 		return record(s.entry(ctx, cur, "vm.running", "running  "+cur.TemplateName+fmt.Sprintf(" v%d", cur.TemplateVersion)))
 	})
+	if err != nil || !running {
+		return err
+	}
+	// A start's join token that the agent didn't need, since its
+	// certificate was still valid, stops working once the server runs.
+	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, id); err != nil {
+		s.log.Error("vms: revoking a running server's unused join tokens", "vm", id, "error", err.Error())
+	}
+	return nil
 }
 
 // Heartbeat is the agent's heartbeat (§7.6.3): its activity signals.

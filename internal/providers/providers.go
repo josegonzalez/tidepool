@@ -246,6 +246,15 @@ type CreateResult struct {
 	Addresses  Addresses `json:"addresses"`
 }
 
+// StartResult is start's result. UserDataDelivered says the provider put
+// the request's user-data, with its fresh join token, on the instance
+// before or as it booted (§7.4.5); a provider that leaves it out can't,
+// so a server whose agent certificate expired while it was stopped
+// can't rejoin.
+type StartResult struct {
+	UserDataDelivered bool `json:"user_data_delivered,omitempty"`
+}
+
 // Instance states a provider reports.
 const (
 	StateRunning = "running"

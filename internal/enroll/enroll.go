@@ -403,6 +403,15 @@ func (s *Service) RevokeReplacedTx(ctx context.Context, tx *sql.Tx, id, tokenID 
 	return func() { s.notifyRevoked(serials) }, nil
 }
 
+// HasValidCert reports whether the agent holds a certificate that isn't
+// revoked and hasn't expired, which it can still connect with.
+func (s *Service) HasValidCert(ctx context.Context, id pki.Identity) (bool, error) {
+	var n int
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM agent_certs WHERE agent_kind = ? AND agent_id = ?
+		AND revoked_at IS NULL AND not_after > ?`, id.Kind, id.ID, s.clock.Now().UTC()).Scan(&n)
+	return n > 0, err
+}
+
 // JoinTokenOfTx returns, inside tx, the id of the join token the
 // certificate with serial comes from, directly or through its renewals,
 // or "" when there is none, as for a host's or an unknown certificate.

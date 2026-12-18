@@ -66,6 +66,22 @@ func TestAgentUserData(t *testing.T) {
 		t.Error("a directory read as user-data")
 	}
 
+	// The join token is read again each time, so a start's fresh token
+	// reaches an agent that is already running.
+	path := write("token", good, 0o600)
+	token := userDataToken(path)
+	if got, err := token(); err != nil || got != "tpj_x" {
+		t.Errorf("token = %q, %v", got, err)
+	}
+	write("token", strings.Replace(good, "tpj_x", "tpj_y", 1), 0o600)
+	if got, err := token(); err != nil || got != "tpj_y" {
+		t.Errorf("token after a start = %q, %v", got, err)
+	}
+	write("token", good, 0o644)
+	if _, err := token(); err == nil {
+		t.Error("a user-data file anyone can read gave a token")
+	}
+
 	// A file owned by another user, unless that is root.
 	info, err := os.Stat(write("owned", good, 0o600))
 	if err != nil {

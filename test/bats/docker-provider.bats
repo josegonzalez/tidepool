@@ -361,6 +361,34 @@ ID="local:tpi-0123456789abcdef"
   grep -q '^start|--|tpi-0123456789abcdef$' "$FAKE/calls"
 }
 
+@test "start copies its user-data in before the container starts" {
+  echo abc >"$FAKE/ps"
+  inspect exited
+  call start "{\"instance_id\":\"$ID\",\"user_data\":\"#cloud-config\\nfresh\\n\"}"
+  [ "$status" -eq 0 ]
+  [ "$(result)" = '{"user_data_delivered":true}' ]
+  [ "$(cat "$FAKE/cp/user-data")" = "$(printf '#cloud-config\nfresh')" ]
+  [ "$(stat -c %a "$FAKE/cp/user-data" 2>/dev/null || stat -f %Lp "$FAKE/cp/user-data")" = 600 ]
+  # The copy comes before the start, and the call's folder keeps nothing.
+  [ "$(grep -n '^cp|' "$FAKE/calls" | cut -d: -f1)" -lt "$(grep -n '^start|' "$FAKE/calls" | cut -d: -f1)" ]
+  grep -q '^cp|.*/tidepool|tpi-0123456789abcdef:/etc/$' "$FAKE/calls"
+  # Without user-data there is nothing to deliver.
+  : >"$FAKE/calls"
+  call start "{\"instance_id\":\"$ID\"}"
+  [ "$status" -eq 0 ]
+  [ "$(result)" = '{}' ]
+  run ! grep -q '^cp|' "$FAKE/calls"
+}
+
+@test "start fails when its user-data can't be copied" {
+  echo abc >"$FAKE/ps"
+  inspect exited
+  export FAKE_FAIL=cp
+  call start "{\"instance_id\":\"$ID\",\"user_data\":\"#cloud-config\\n\"}"
+  [ "$status" -eq 1 ]
+  run ! grep -q '^start|' "$FAKE/calls"
+}
+
 @test "start resumes a paused container" {
   echo abc >"$FAKE/ps"
   inspect paused

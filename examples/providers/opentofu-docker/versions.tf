@@ -1,12 +1,18 @@
 terraform {
   # Tidepool adds the http backend itself (tidepool_backend.tf), so the
-  # module configures none.
-  required_version = ">= 1.9.0"
+  # module configures none. Ephemeral resources need OpenTofu 1.11.
+  required_version = ">= 1.11.0"
 
   required_providers {
     docker = {
       source  = "kreuzwerker/docker"
       version = "4.7.0"
+    }
+    # local_command copies the user-data into the container from its
+    # standard input, without a file or the state (main.tf).
+    local = {
+      source  = "hashicorp/local"
+      version = "2.9.1"
     }
   }
 }

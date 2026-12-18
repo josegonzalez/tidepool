@@ -1,6 +1,6 @@
 # Tidepool's OpenTofu Docker example (PRD §7.3.2, §7.3.3): each server is
 # a container on the operator's Docker host, which runs the image's
-# agent as PID 1 with the user-data copied in.
+# agent as PID 1 with the user-data copied in before every start.
 
 locals {
   name_re  = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
@@ -126,7 +126,9 @@ resource "docker_container" "this" {
     # A tag that moves on the host gives the image a new id, which would
     # replace the container, its writable layer and its volumes at the
     # next stop or start. A server keeps the image it was made from.
-    ignore_changes = [image]
+    # Containers made before the user-data was copied in at every start
+    # had it uploaded and started at once; they are kept as they are.
+    ignore_changes = [image, upload, start]
   }
 
   # The size's limits. Docker reports a whole number of CPUs as "1.0".
@@ -141,11 +143,12 @@ resource "docker_container" "this" {
   runtime    = local.runtime == "privileged" ? "runc" : local.runtime
   privileged = local.runtime == "privileged"
 
-  # Power. A stopped container is kept, with its filesystem: off sets
-  # must_run false so OpenTofu leaves it stopped, and terraform_data.power
-  # stops it; on starts it again.
-  must_run              = var.tidepool_power == "on"
-  start                 = true
+  # Power. A stopped container is kept, with its filesystem. The container
+  # is made stopped and OpenTofu never starts it itself: the user-data is
+  # copied in first (ephemeral.local_command.user_data), and then
+  # terraform_data.power starts it, or stops it when the power is off.
+  must_run              = false
+  start                 = false
   stop_timeout          = var.stop_timeout
   destroy_grace_seconds = var.stop_timeout
   # Anonymous volumes go with the container.
@@ -177,28 +180,86 @@ resource "docker_container" "this" {
     }
   }
   depends_on = [terraform_data.volume_exists]
+}
 
-  # The user-data, for the agent's bootstrap, written before the
-  # container first starts.
-  dynamic "upload" {
-    for_each = nonsensitive(var.tidepool_user_data != "") ? [1] : []
-    content {
-      file        = "/etc/tidepool/user-data"
-      content     = var.tidepool_user_data
-      permissions = "0600"
-    }
-  }
+# The user-data, which holds the server's join token, as a tar archive of
+# /etc/tidepool/user-data (root, mode 0600) for docker container cp to read
+# from its standard input (PRD §7.3.5, §7.4.5). A create's user-data, and
+# each start's with a fresh join token, is copied in while the container
+# is stopped, before terraform_data.power starts it, so the agent, PID 1,
+# reads it as it starts. It is never written to a file or kept in the
+# state: the archive is an ephemeral resource's input, which OpenTofu
+# doesn't store, and the variable is sensitive, so no log shows it.
+locals {
+  # A tar header is ASCII, NULs and octal numbers; its checksum is the sum
+  # of its bytes, with the checksum field counted as spaces.
+  ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+  codes = { for i, c in split("", local.ascii) : c => i + 32 }
+  nul   = { for n in [2, 8, 12, 32, 54, 91, 100, 155, 512, 1024] : n => join("", [for i in range(n) : "\u0000"]) }
+
+  user_data = var.tidepool_user_data
+  # The user-data's length in bytes, from its base64 form, since length
+  # counts characters.
+  user_data_b64  = base64encode(local.user_data)
+  user_data_size = length(local.user_data_b64) / 4 * 3 - (endswith(local.user_data_b64, "==") ? 2 : endswith(local.user_data_b64, "=") ? 1 : 0)
+  user_data_pad  = (512 - local.user_data_size % 512) % 512
+
+  # Each header in two parts around its checksum: the name (100), mode,
+  # uid and gid (8 each), size and mtime (12 each); then the type flag,
+  # the link name (100), "ustar" and its version, user and group names
+  # (32 each), device numbers (8 each), prefix (155) and padding (12).
+  tar_tail = "${local.nul[100]}ustar\u000000${local.nul[32]}${local.nul[32]}${local.nul[8]}${local.nul[8]}${local.nul[155]}${local.nul[12]}"
+  dir_head = "tidepool/${local.nul[91]}0000755\u00000000000\u00000000000\u0000${format("%011o", 0)}\u0000${format("%011o", 0)}\u0000"
+  dir_tail = "5${local.tar_tail}"
+  file_head = join("", [
+    "tidepool/user-data${substr(local.nul[100], 0, 82)}0000600\u00000000000\u00000000000\u0000",
+    "${format("%011o", local.user_data_size)}\u0000${format("%011o", 0)}\u0000",
+  ])
+  file_tail = "0${local.tar_tail}"
+  dir_sum   = sum([for c in split("", "${local.dir_head}        ${local.dir_tail}") : lookup(local.codes, c, 0)])
+  file_sum  = sum([for c in split("", "${local.file_head}        ${local.file_tail}") : lookup(local.codes, c, 0)])
+  user_data_tar = join("", [
+    local.dir_head, format("%06o", local.dir_sum), "\u0000 ", local.dir_tail,
+    local.file_head, format("%06o", local.file_sum), "\u0000 ", local.file_tail,
+    local.user_data, substr(local.nul[512], 0, local.user_data_pad), local.nul[1024],
+  ])
+}
+
+# Copies the user-data into the container, with the Docker CLI and
+# OpenTofu's environment, never through a shell, whenever the power is
+# on and there is user-data: before the container's first start, and
+# before each start, while the container is stopped. An apply that only
+# checks the container (status) copies the same user-data again; an agent
+# that reads it meanwhile tries again.
+ephemeral "local_command" "user_data" {
+  count     = var.tidepool_power == "on" && nonsensitive(var.tidepool_user_data != "") ? 1 : 0
+  command   = "docker"
+  arguments = ["container", "cp", "-", "${docker_container.this.name}:/etc/"]
+  stdin     = local.user_data_tar
 }
 
 # Stops the container when the power goes off, and starts it when it comes
 # back on, by its id, with the Docker CLI and OpenTofu's environment (and
-# so the operator's DOCKER_HOST), never through a shell. Every apply with
-# the power off stops it again, in case it was started outside Tidepool.
+# so the operator's DOCKER_HOST), never through a shell. Every apply stops
+# it again with the power off, or starts it again with the power on, in
+# case it was started or stopped outside Tidepool.
 resource "terraform_data" "power" {
-  triggers_replace = [docker_container.this.id, var.tidepool_power, var.tidepool_power == "off" ? plantimestamp() : ""]
+  triggers_replace = [docker_container.this.id, var.tidepool_power, plantimestamp()]
+  depends_on       = [ephemeral.local_command.user_data]
 
   provisioner "local-exec" {
     interpreter = var.tidepool_power == "on" ? ["docker", "container", "start"] : ["docker", "container", "stop", "-t", tostring(var.stop_timeout)]
     command     = docker_container.this.id
   }
+}
+
+# The container's addresses on its Docker networks, read with the Docker
+# CLI once terraform_data.power has started it, since the container's own
+# attributes are read before its first start. A container that is gone
+# has none.
+data "local_command" "networks" {
+  command                  = "docker"
+  arguments                = ["container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", docker_container.this.id]
+  allow_non_zero_exit_code = true
+  depends_on               = [terraform_data.power]
 }

@@ -135,7 +135,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 			return err
 		}
 		c.url, ca = cfg.AgentURL, cfg.CAPEM
-		joinToken = func() (string, error) { return cfg.JoinToken, nil }
+		joinToken = userDataToken(c.userData)
 	} else {
 		if c.url == "" || c.caFile == "" {
 			return command.NewUserError("the agent needs --agent-url and --ca-file, or --user-data", "Pass the control server's agent URL and the TLS CA's certificate, as user-data does.")
@@ -183,6 +183,19 @@ func readUserData(path string) (vms.AgentConfig, error) {
 		return vms.AgentConfig{}, command.NewUserError(err.Error(), "Pass the user-data Tidepool gave the server.")
 	}
 	return cfg, nil
+}
+
+// userDataToken returns the join token of the user-data file at path,
+// read again each time the agent joins, as the token file is: a start
+// delivers a fresh token into it (§7.4.5), maybe after the agent started.
+func userDataToken(path string) func() (string, error) {
+	return func() (string, error) {
+		cfg, err := readUserData(path)
+		if err != nil {
+			return "", err
+		}
+		return cfg.JoinToken, nil
+	}
 }
 
 // checkUserDataFile refuses a user-data file that others could read, for

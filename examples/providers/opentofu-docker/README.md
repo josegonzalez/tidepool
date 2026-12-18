@@ -2,7 +2,7 @@
 
 This folder is Tidepool's OpenTofu Docker example (PRD §7.3.2, §7.3.3), a module provider that runs each server as a container on the operator's Docker host with the [kreuzwerker/docker](https://search.opentofu.org/provider/kreuzwerker/docker) provider. It shows the module contract next to the Docker script example in `../docker`, and it is meant to be read and changed. It isn't compiled into Tidepool.
 
-It needs OpenTofu (`tofu`, which the Tidepool image ships) and the `docker` CLI on the control server, because the Docker provider can start a stopped container but can't stop one, so the module stops it with `docker container stop`. The image ships the CLI too. The first `tofu init` downloads the provider from the OpenTofu registry into the plugin cache (`<data_dir>/provider-cache/tofu`), so the control server needs to reach `registry.opentofu.org` and `github.com` once. The committed `.terraform.lock.hcl` pins version 4.7.0 with checksums for Linux and macOS on amd64 and arm64.
+It needs OpenTofu 1.11 or later (`tofu`, which the Tidepool image ships) and the `docker` CLI on the control server, because the module starts and stops the container with `docker container start` and `docker container stop`, copies the user-data in with `docker container cp`, and reads the container's addresses with `docker container inspect`. The image ships the CLI too. The first `tofu init` downloads the providers from the OpenTofu registry into the plugin cache (`<data_dir>/provider-cache/tofu`), so the control server needs to reach `registry.opentofu.org` and `github.com` once. The committed `.terraform.lock.hcl` pins `kreuzwerker/docker` 4.7.0 and `hashicorp/local` 2.9.1 with checksums for Linux and macOS on amd64 and arm64.
 
 ## Installing
 
@@ -100,14 +100,14 @@ A template can't choose the host, privileged mode (except as an allowed `runtime
 
 ## What it does
 
-- `create` pulls the template's image for its arch (and keeps it when the server goes), and makes and starts a container named `tpi-<16 hex digits>` with the server's labels, the size's limits, the runtime and network, and no published ports. Before the container first starts, it copies the user-data into it as `/etc/tidepool/user-data` (mode 0600) for the agent, which the image runs as PID 1. A volume spec with an id mounts that named volume, which must exist; one without gets an anonymous Docker volume at its mount path, removed with the container.
-- `stop` and `start` apply the module again with `tidepool_power` `off` or `on`: the container is stopped with `docker container stop` and kept, filesystem and all, and started again. A container stopped behind Tidepool's back is started at the next apply with the power on, and every `stop` stops the container again, even one started outside Tidepool.
+- `create` pulls the template's image for its arch (and keeps it when the server goes), and makes a container named `tpi-<16 hex digits>` with the server's labels, the size's limits, the runtime and network, and no published ports, copies the user-data into it as `/etc/tidepool/user-data` (root, mode 0600) for the agent, which the image runs as PID 1, and only then starts it. The copy is `docker container cp -` reading a tar archive of the file from its standard input, run by the `hashicorp/local` provider's ephemeral `local_command`, so the user-data, which holds the join token, is never written to a file or kept in OpenTofu's state. A volume spec with an id mounts that named volume, which must exist; one without gets an anonymous Docker volume at its mount path, removed with the container.
+- `stop` and `start` apply the module again with `tidepool_power` `off` or `on`: the container is stopped with `docker container stop` and kept, filesystem and all, and started again. A `start` copies its user-data, with a fresh join token, into the stopped container before starting it, so an agent whose certificate expired while the server was stopped joins again, and answers `user_data_delivered` (PRD §7.4.5). A container stopped behind Tidepool's back is started at the next apply with the power on, and every `stop` stops the container again, even one started outside Tidepool. An apply with the power on that only checks the container (`status`) copies the same user-data in again.
 - `status` refreshes the state and answers `running` or `stopped` by the power, or `gone` once the container no longer exists. A container stopped outside Tidepool keeps being reported as `running` until the next `start`.
 - A server keeps the image it was made from: a tag that moves on the host doesn't replace its container.
 - `destroy` removes the container and its anonymous volumes, and keeps its named volumes.
 - `list` is answered by Tidepool from what it keeps, without running the module.
 
-The outputs are `instance_id` (the container's name), `addresses` (no public addresses, and the container's addresses on its networks as private ones) and `cost_estimate`. The user-data input is `sensitive`, and the state, which holds it, is encrypted by Tidepool.
+The outputs are `instance_id` (the container's name), `addresses` (no public addresses, and the container's addresses on its networks as private ones), `cost_estimate` and `user_data_delivered`. The user-data input is `sensitive` and isn't kept in the state, which Tidepool encrypts.
 
 ## Volumes and snapshots
 
