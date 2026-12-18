@@ -1,0 +1,463 @@
+// Package vms is Tidepool's servers (PRD §7.1, §7.4): their rows, their
+// lifecycle and the jobs that drive their providers.
+//
+// A create, start, stop or terminate changes the server's state at once,
+// in the transaction that records it, and enqueues a job that makes the
+// provider call through providers.Service, which keeps the server's
+// state blob and serializes calls on it. Each handler checks that the
+// server is still in the state its request left it in, so a job that a
+// later request overtook does nothing; a terminate cancels the server's
+// other jobs. The states follow §7.1.1:
+//
+//	pending -> provisioning -> bootstrapping -> running
+//	running | bootstrapping -> stopping -> stopped
+//	stopped -> bootstrapping (start) -> running
+//	any but terminating, terminated -> terminating -> terminated
+//	provisioning, bootstrapping (start), stopping -> failed
+//
+// A server becomes running when its agent's tunnel says hello
+// (AgentConnected); the agent's bootstrap steps (M5.3) will come before
+// it. Each create makes the server a join token (enroll.CreateToken) and
+// hands it to the instance in its user-data, with the TLS CA and the
+// agent URL (UserData). A terminate revokes the server's tokens and
+// certificates (enroll.RevokeServer), and the enroll service refuses to
+// join a server that is terminating or terminated.
+package vms
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/templates"
+)
+
+// State is where a server is in its life (§7.1.1).
+type State string
+
+// The states.
+const (
+	StatePending       State = "pending"
+	StateProvisioning  State = "provisioning"
+	StateBootstrapping State = "bootstrapping"
+	StateRunning       State = "running"
+	StateStopping      State = "stopping"
+	StateStopped       State = "stopped"
+	StateTerminating   State = "terminating"
+	StateTerminated    State = "terminated"
+	StateFailed        State = "failed"
+)
+
+// States lists every state in the PRD's order.
+var States = []State{StatePending, StateProvisioning, StateBootstrapping, StateRunning, StateStopping, StateStopped,
+	StateTerminating, StateTerminated, StateFailed}
+
+// Valid reports whether s is one of States.
+func (s State) Valid() bool {
+	for _, v := range States {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Job kinds.
+const (
+	KindCreate    = "vm.create"
+	KindStart     = "vm.start"
+	KindStop      = "vm.stop"
+	KindTerminate = "vm.terminate"
+)
+
+// MaxName is the longest server name (§7.1.2).
+const MaxName = 32
+
+var (
+	nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	// idRE is a server id's shape: newID's 26 base32 characters.
+	idRE = regexp.MustCompile(`^[a-z2-7]{26}$`)
+)
+
+// ValidName reports whether name is a valid server name: lowercase
+// letters, digits and hyphens, starting with a letter or digit and not
+// ending with a hyphen, at most MaxName characters, so it fits in a DNS
+// label. A name shaped like a server id is refused, so a name never
+// reads as another server's id.
+func ValidName(name string) bool {
+	return nameRE.MatchString(name) && !strings.HasSuffix(name, "-") && !idRE.MatchString(name)
+}
+
+var (
+	// ErrNotFound means there is no such server, or the caller can't see
+	// it.
+	ErrNotFound = errors.New("vms: no such server")
+	// ErrNameTaken means the owner has a server, not terminated, with
+	// the name.
+	ErrNameTaken = errors.New("vms: the name is taken")
+	// ErrState means the server's state doesn't allow the action.
+	ErrState = errors.New("vms: the server's state doesn't allow this")
+	// ErrNoTemplate means the create named no template and the user has
+	// no default.
+	ErrNoTemplate = errors.New("vms: no template")
+)
+
+// InvalidError is a create request that breaks a rule, naming the field.
+type InvalidError struct {
+	Field   string
+	Problem string
+}
+
+func (e *InvalidError) Error() string { return "vms: " + e.Field + ": " + e.Problem }
+
+// VM is a server.
+type VM struct {
+	// Seq orders servers by when they were made, for List's pages.
+	Seq             int64
+	ID              string
+	OwnerID         string
+	OwnerName       string
+	Name            string
+	TemplateID      string
+	TemplateName    string
+	TemplateVersion int
+	ProviderID      string
+	Region          string
+	Arch            string
+	State           State
+	InstanceID      string
+	Addresses       providers.Addresses
+	// Error is the last failure, safe to show.
+	Error        string
+	RunningSince time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	TerminatedAt time.Time
+}
+
+// Event is one line of a server's progress log and lifecycle.
+type Event struct {
+	ID     int64
+	At     time.Time
+	Kind   string
+	Detail string
+}
+
+// Options configures a Service.
+type Options struct {
+	Store     *store.Store
+	Recorder  *audit.Recorder
+	Feed      *activity.Feed
+	Queue     *jobs.Queue
+	Providers *providers.Service
+	Templates *templates.Service
+	Enroll    *enroll.Service
+	// Config returns the configuration in effect. Required.
+	Config func() *config.Config
+	Clock  clock.Clock
+	Logger *slog.Logger
+}
+
+// Service manages servers.
+type Service struct {
+	st     *store.Store
+	rec    *audit.Recorder
+	feed   *activity.Feed
+	queue  *jobs.Queue
+	provs  *providers.Service
+	tpls   *templates.Service
+	enroll *enroll.Service
+	cfg    func() *config.Config
+	clock  clock.Clock
+	log    *slog.Logger
+	// installation is the installation's id (§7.1.4).
+	installation string
+	// agentRead, when set by a test, runs in AgentConnected between its
+	// read and its write transaction.
+	agentRead func()
+}
+
+// New returns a Service and registers its job handlers on the queue. It
+// reads the installation's id, making it on first start.
+func New(ctx context.Context, o Options) (*Service, error) {
+	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
+		enroll: o.Enroll, cfg: o.Config, clock: o.Clock, log: o.Logger}
+	if s.clock == nil {
+		s.clock = clock.New()
+	}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT id FROM installation`).Scan(&s.installation)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		s.installation = newID()
+		_, err = tx.ExecContext(ctx, `INSERT INTO installation (id, created_at) VALUES (?, ?)`, s.installation, s.clock.Now().UTC())
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("vms: reading the installation's id: %w", err)
+	}
+	s.register()
+	s.sweepLogged(ctx)
+	s.queue.OnExpire(s.sweepLogged)
+	return s, nil
+}
+
+// stuckJobs are the server states a job carries out, and that job's kind.
+var stuckJobs = map[State]string{StateProvisioning: KindCreate, StateStopping: KindStop, StateBootstrapping: KindStart}
+
+// Sweep marks failed the servers stuck in a state their last job was
+// carrying out (provisioning, stopping, or bootstrapping after a start)
+// when that job failed and none is left to run: as when the worker
+// stopped during the job's last attempt, so its handler never marked the
+// server failed. It returns how many it marked. The full cleanup comes
+// with M7.6.
+func (s *Service) Sweep(ctx context.Context) (int, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, v.state, j.kind, coalesce(j.error, '') FROM vms v
+		JOIN jobs j ON j.id = (SELECT id FROM jobs WHERE vm_id = v.id ORDER BY created_at DESC, rowid DESC LIMIT 1)
+		WHERE v.state IN ('provisioning', 'stopping', 'bootstrapping') AND j.state = 'failed'
+		AND NOT EXISTS (SELECT 1 FROM jobs a WHERE a.vm_id = v.id AND a.state IN ('pending', 'running'))`)
+	if err != nil {
+		return 0, fmt.Errorf("vms: finding stuck servers: %w", err)
+	}
+	type stuck struct {
+		v          VM
+		kind, jerr string
+	}
+	var found []stuck
+	for rows.Next() {
+		var st stuck
+		// The columns are TEXT NOT NULL or coalesced, so Scan can't fail.
+		_ = rows.Scan(&st.v.ID, &st.v.State, &st.kind, &st.jerr)
+		found = append(found, st)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("vms: finding stuck servers: %w", err)
+	}
+	n := 0
+	for _, st := range found {
+		if stuckJobs[st.v.State] != st.kind {
+			continue
+		}
+		msg := "its " + st.kind + " job failed"
+		if st.jerr != "" {
+			msg += ": " + st.jerr
+		}
+		moved, err := s.setIf(audit.WithActor(ctx, audit.System), st.v, st.v.State, StateFailed, msg)
+		if err != nil {
+			return n, err
+		}
+		if moved {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// sweepLogged runs Sweep, logging what it did.
+func (s *Service) sweepLogged(ctx context.Context) {
+	n, err := s.Sweep(ctx)
+	if err != nil {
+		s.log.Error("vms: failing stuck servers", "error", err.Error())
+	}
+	if n > 0 {
+		s.log.Warn("vms: failed servers whose last job failed without marking them", "servers", n)
+	}
+}
+
+// Installation returns the installation's id, which labels every
+// provider resource.
+func (s *Service) Installation() string { return s.installation }
+
+func newID() string { return strings.ToLower(rand.Text()) }
+
+// columns are what scanVM reads, in order.
+const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.template_id, coalesce(t.name, v.template_id),
+	v.template_version, v.provider_id, v.region, v.arch, v.state, coalesce(v.instance_id, ''), coalesce(v.addresses, ''),
+	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at`
+
+const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanVM(r scanner) (VM, error) {
+	var v VM
+	var addrs string
+	var running, terminated sql.NullTime
+	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
+		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
+		&v.UpdatedAt, &terminated); err != nil {
+		return VM{}, err
+	}
+	if addrs != "" {
+		_ = json.Unmarshal([]byte(addrs), &v.Addresses)
+	}
+	v.RunningSince, v.TerminatedAt = running.Time, terminated.Time
+	return v, nil
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func get(ctx context.Context, q rowQuerier, id string) (VM, error) {
+	v, err := scanVM(q.QueryRowContext(ctx, `SELECT `+columns+from+` WHERE v.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return VM{}, ErrNotFound
+	}
+	if err != nil {
+		return VM{}, fmt.Errorf("vms: reading %s: %w", id, err)
+	}
+	return v, nil
+}
+
+// Get returns the server with the id.
+func (s *Service) Get(ctx context.Context, id string) (VM, error) { return get(ctx, s.st.ReadDB(), id) }
+
+// Filter narrows List.
+type Filter struct {
+	// OwnerID, when set, is the only owner listed.
+	OwnerID string
+	// Owner, when set, is the only owner listed, by id or username.
+	Owner string
+	// State, when set, is the only state listed.
+	State State
+	// TemplateID, when set, is the only template listed.
+	TemplateID string
+	// Name, when set, is the only name listed.
+	Name string
+	// IDs, when not nil, are the only servers listed.
+	IDs []string
+	// Terminated lists terminated servers too; they are left out
+	// unless State asks for them.
+	Terminated bool
+	// Before, when set, lists only servers made before the one with
+	// this Seq, for the next page.
+	Before int64
+	// Limit, when set, is the most servers listed.
+	Limit int
+}
+
+// List returns the servers the filter matches, newest first (by Seq).
+func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
+	var where []string
+	var args []any
+	if f.OwnerID != "" {
+		where, args = append(where, "v.owner_id = ?"), append(args, f.OwnerID)
+	}
+	if f.Owner != "" {
+		where, args = append(where, "(v.owner_id = ? OR u.username = ?)"), append(args, f.Owner, f.Owner)
+	}
+	if f.Before > 0 {
+		where, args = append(where, "v.seq < ?"), append(args, f.Before)
+	}
+	if f.Name != "" {
+		where, args = append(where, "v.name = ?"), append(args, f.Name)
+	}
+	if f.State != "" {
+		where, args = append(where, "v.state = ?"), append(args, string(f.State))
+	} else if !f.Terminated {
+		where = append(where, "v.state != 'terminated'")
+	}
+	if f.TemplateID != "" {
+		where, args = append(where, "v.template_id = ?"), append(args, f.TemplateID)
+	}
+	if f.IDs != nil {
+		if len(f.IDs) == 0 {
+			return nil, nil
+		}
+		where = append(where, "v.id IN (?"+strings.Repeat(", ?", len(f.IDs)-1)+")")
+		for _, id := range f.IDs {
+			args = append(args, id)
+		}
+	}
+	q := `SELECT ` + columns + from
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY v.seq DESC"
+	if f.Limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", f.Limit)
+	}
+	rows, err := s.st.ReadDB().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("vms: listing: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []VM
+	for rows.Next() {
+		v, err := scanVM(rows)
+		if err != nil {
+			return nil, fmt.Errorf("vms: listing: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Events returns the server's events, oldest first.
+func (s *Service) Events(ctx context.Context, id string) ([]Event, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT id, at, kind, coalesce(detail, '') FROM vm_events
+		WHERE vm_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("vms: reading the events of %s: %w", id, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		// The columns are the table's, so Scan can't fail.
+		_ = rows.Scan(&e.ID, &e.At, &e.Kind, &e.Detail)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Owner is a server's owner and template, for the OIDC issuer (§7.19.3).
+type Owner struct {
+	Username string
+	Template string
+}
+
+// ErrUnknown means a server may not get an identity token: it doesn't
+// exist, is terminating or terminated, or its owner is disabled.
+var ErrUnknown = errors.New("vms: no such live server")
+
+// Lookup returns a live server's owner's username and template's name,
+// or ErrUnknown.
+func (s *Service) Lookup(ctx context.Context, id string) (Owner, error) {
+	var o Owner
+	var state string
+	var disabled sql.NullTime
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT u.username, coalesce(t.name, v.template_id), v.state, u.disabled_at
+		FROM vms v JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id WHERE v.id = ?`, id).
+		Scan(&o.Username, &o.Template, &state, &disabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Owner{}, ErrUnknown
+	}
+	if err != nil {
+		return Owner{}, fmt.Errorf("vms: reading %s: %w", id, err)
+	}
+	if State(state) == StateTerminating || State(state) == StateTerminated || disabled.Valid {
+		return Owner{}, ErrUnknown
+	}
+	return o, nil
+}

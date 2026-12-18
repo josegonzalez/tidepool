@@ -187,8 +187,15 @@ func TestCrashRecovery(t *testing.T) {
 	h := newHarness(t, st, fake, Options{})
 	rec := newRecorder(fake)
 	h.q.Register("k", rec.handle)
+	expired := make(chan struct{}, 10)
+	h.q.OnExpire(func(context.Context) { expired <- struct{}{} })
 	h.run()
 	h.waitFor(0, DefaultLease)
+	select {
+	case <-expired:
+		t.Fatal("OnExpire ran before a lease expired")
+	default:
+	}
 	noRecv(t, rec.calls)
 	fake.Advance(DefaultLease)
 	c := recv(t, rec.calls)
@@ -202,7 +209,17 @@ func TestCrashRecovery(t *testing.T) {
 	if j := h.get(last.ID); j.State != StateFailed || j.Attempts != 1 || j.Error != leaseExpiredMsg || j.LeaseExpiries != 1 {
 		t.Errorf("job whose last attempt was cut short = %+v", j)
 	}
+	// The claim that failed the last job told OnExpire, once.
+	if len(expired) != 1 {
+		t.Errorf("OnExpire ran %d times", len(expired))
+	}
 	noRecv(t, rec.calls)
+	defer func() {
+		if recover() == nil {
+			t.Error("OnExpire after Run didn't panic")
+		}
+	}()
+	h.q.OnExpire(func(context.Context) {})
 }
 
 func TestHeartbeatKeepsLease(t *testing.T) {

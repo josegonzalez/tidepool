@@ -1,0 +1,504 @@
+package vms
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/providers"
+)
+
+// AttemptTimeout bounds each attempt of a server job: past two of the
+// longest provider timeout a provider can set by default (10 minutes),
+// as terminate's destroy and status, with room for the database.
+const AttemptTimeout = 25 * time.Minute
+
+// maxStderr is how much of a failed call's stderr the progress log
+// keeps.
+const maxStderr = 4 << 10
+
+// InstallationLabel and the other labels go on every provider resource
+// (§7.1.4).
+const (
+	LabelInstallation    = "tidepool.installation"
+	LabelVM              = "tidepool.vm"
+	LabelTemplate        = "tidepool.template"
+	LabelTemplateVersion = "tidepool.template_version"
+)
+
+func (s *Service) register() {
+	for kind, h := range map[string]func(context.Context, VM, jobs.Job) error{
+		KindCreate: s.runCreate, KindStart: s.runStart, KindStop: s.runStop, KindTerminate: s.runTerminate,
+	} {
+		s.queue.Register(kind, s.handler(h), jobs.AttemptTimeout(AttemptTimeout))
+	}
+}
+
+// RunJob runs one attempt of a server job in the caller's goroutine, as
+// the queue would, without recording its outcome on the job: for tests
+// that drive the lifecycle step by step.
+func (s *Service) RunJob(ctx context.Context, job jobs.Job) error {
+	h := map[string]func(context.Context, VM, jobs.Job) error{
+		KindCreate: s.runCreate, KindStart: s.runStart, KindStop: s.runStop, KindTerminate: s.runTerminate,
+	}[job.Kind]
+	if h == nil {
+		return fmt.Errorf("vms: %s isn't a server job", job.Kind)
+	}
+	return s.handler(h)(ctx, job)
+}
+
+// handler reads the job's server and runs h as the system.
+func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Handler {
+	return func(ctx context.Context, job jobs.Job) error {
+		var p jobPayload
+		if err := job.Decode(&p); err != nil {
+			return jobs.Permanent(err)
+		}
+		v, err := s.Get(ctx, p.VMID)
+		if errors.Is(err, ErrNotFound) {
+			return jobs.Permanent(jobs.Safe(errors.New("the server no longer exists")))
+		}
+		if err != nil {
+			return err
+		}
+		return h(audit.WithActor(ctx, audit.System), v, job)
+	}
+}
+
+// providerName is the name the server's provider is called by.
+func (s *Service) providerName(ctx context.Context, v VM) (string, error) {
+	in, err := s.provs.Get(ctx, v.ProviderID)
+	if err != nil {
+		return "", jobs.Safe(fmt.Errorf("the server's provider %s doesn't exist", v.ProviderID))
+	}
+	return in.Name, nil
+}
+
+func resource(v VM) string { return "vm:" + v.ID }
+
+// call runs one provider call for the server. A failure is written to
+// the progress log, with the end of the provider's stderr; secret, when
+// set, is kept out of it.
+func (s *Service) call(ctx context.Context, v VM, req providers.Request, secret string) (providers.Response, error) {
+	return s.callOn(ctx, v, resource(v), req, secret)
+}
+
+// callOn is call for the resource res, "" for list.
+func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Request, secret string) (providers.Response, error) {
+	name, err := s.providerName(ctx, v)
+	if err != nil {
+		return providers.Response{}, err
+	}
+	resp, err := s.provs.Call(ctx, name, res, req)
+	if err == nil {
+		return resp, nil
+	}
+	detail := err.Error()
+	if perr, ok := errors.AsType[*providers.Error](err); ok && perr.Stderr != "" {
+		stderr := perr.Stderr
+		if len(stderr) > maxStderr {
+			stderr = stderr[len(stderr)-maxStderr:]
+		}
+		detail += "\n" + stderr
+	}
+	s.event(ctx, v.ID, "error", redact(detail, secret))
+	if errors.Is(err, providers.ErrUnsupported) {
+		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
+	}
+	if _, ok := errors.AsType[*providers.Error](err); ok {
+		return providers.Response{}, jobs.Safe(err)
+	}
+	return providers.Response{}, err
+}
+
+// redact keeps secret, when set, out of text.
+func redact(text, secret string) string {
+	if secret == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, "***")
+}
+
+// event adds a line to the progress log outside a transaction, logging
+// a failure to.
+func (s *Service) event(ctx context.Context, id, kind, detail string) {
+	ctx = context.WithoutCancel(ctx)
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error { return s.eventTx(ctx, tx, id, kind, detail) })
+	if err != nil {
+		s.log.Error("vms: writing the progress log", "vm", id, "error", err.Error())
+	}
+}
+
+// lastAttempt reports whether a failure of this attempt fails the job:
+// its attempts are used up, or err is permanent. A cancelled attempt,
+// as at shutdown, isn't the last; one that timed out counts.
+func lastAttempt(ctx context.Context, job jobs.Job, err error) bool {
+	if ctx.Err() != nil && !jobs.IsTimeout(context.Cause(ctx)) {
+		return false
+	}
+	return jobs.IsPermanent(err) || (job.MaxAttempts > 0 && job.Attempts >= job.MaxAttempts)
+}
+
+// errTemplateGone is a create whose template version is gone.
+var errTemplateGone = errors.New("the server's template version no longer exists")
+
+// fail marks the server failed when the job won't run again and the
+// server is still in the state the job was for, then returns err. The
+// secret of a secretError is kept out of the server's error.
+func (s *Service) fail(ctx context.Context, v VM, job jobs.Job, in State, err error) error {
+	if !lastAttempt(ctx, job, err) {
+		return err
+	}
+	msg := "the provider call failed"
+	if jobs.IsTimeout(context.Cause(ctx)) {
+		msg = "the attempt timed out"
+	} else if perr, ok := errors.AsType[*providers.Error](err); ok {
+		msg = perr.Error()
+		if se, ok := errors.AsType[*secretError](err); ok {
+			msg = redact(msg, se.secret)
+		}
+	} else if errors.Is(err, errTemplateGone) {
+		msg = errTemplateGone.Error()
+	}
+	if _, ferr := s.setIf(context.WithoutCancel(ctx), v, in, StateFailed, msg); ferr != nil {
+		s.log.Error("vms: marking a server failed", "vm", v.ID, "error", ferr.Error())
+	}
+	return err
+}
+
+// setIf moves the server to to when it is in the state in, with the
+// activity feed's entry, and reports whether it did.
+func (s *Service) setIf(ctx context.Context, v VM, in, to State, errMsg string) (bool, error) {
+	moved := false
+	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		moved = false
+		cur, err := get(ctx, tx, v.ID)
+		if err != nil || cur.State != in {
+			return err
+		}
+		if cur, err = s.setStateTx(ctx, tx, cur, to, errMsg); err != nil {
+			return err
+		}
+		summary := string(to)
+		if errMsg != "" {
+			summary += ": " + errMsg
+		}
+		moved = true
+		return record(s.entry(ctx, cur, "vm."+string(to), summary))
+	})
+	return moved && err == nil, err
+}
+
+func (s *Service) labels(v VM) map[string]string {
+	return map[string]string{LabelInstallation: s.installation, LabelVM: v.ID, LabelTemplate: v.TemplateID,
+		LabelTemplateVersion: fmt.Sprint(v.TemplateVersion)}
+}
+
+// runCreate provisions the server: it makes a join token, calls the
+// provider's create with the user-data, and records the instance. A
+// retry first looks for an instance an earlier attempt made, and adopts
+// it with the join token it was given.
+func (s *Service) runCreate(ctx context.Context, v VM, job jobs.Job) error {
+	retry := false
+	switch v.State {
+	case StatePending:
+		moved, err := s.setIf(ctx, v, StatePending, StateProvisioning, "")
+		if err != nil {
+			return err
+		}
+		if !moved {
+			// Terminated, or otherwise moved on, since the job read it.
+			return nil
+		}
+	case StateProvisioning:
+		retry = true
+	default:
+		// Terminated, or otherwise moved on, before the job ran.
+		return nil
+	}
+	ver, err := s.tpls.Version(ctx, v.TemplateID, v.TemplateVersion)
+	if err != nil {
+		return s.fail(ctx, v, job, StateProvisioning, jobs.Permanent(jobs.Safe(errTemplateGone)))
+	}
+	var res providers.CreateResult
+	var found bool
+	if retry {
+		if res, found, err = s.adopt(ctx, v); err != nil {
+			return s.fail(ctx, v, job, StateProvisioning, err)
+		}
+	}
+	if !found {
+		if res, err = s.create(ctx, v, ver.Settings); err != nil {
+			return s.fail(ctx, v, job, StateProvisioning, err)
+		}
+	}
+	return s.provisioned(ctx, v, res, found)
+}
+
+// create makes the server's instance with a new join token, which
+// replaces an earlier attempt's.
+func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings) (providers.CreateResult, error) {
+	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
+		return providers.CreateResult{}, err
+	}
+	token, _, err := s.enroll.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: v.ID})
+	if err != nil {
+		return providers.CreateResult{}, err
+	}
+	c := s.cfg()
+	req := providers.Request{Mode: providers.ModeCreate, VM: &providers.VM{ID: v.ID, Name: v.Name, Owner: v.OwnerName},
+		Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
+			Arch: v.Arch, ProviderOptions: set.ProviderOptions},
+		Region: v.Region, Labels: s.labels(v),
+		UserData: UserData(UserDataInput{AgentURL: c.Server.AgentEndpoint().String(), CAPEM: s.enroll.CAPEM(),
+			JoinToken: token, Install: set.AgentInstall, PublicURL: c.Server.PublicURL, Arch: v.Arch})}
+	resp, err := s.call(ctx, v, req, token)
+	if err != nil {
+		return providers.CreateResult{}, &secretError{err: err, secret: token}
+	}
+	var res providers.CreateResult
+	// The Service checked the result's shape.
+	_ = resp.Decode(&res)
+	return res, nil
+}
+
+// secretError is an error whose text may hold secret, which the server's
+// error leaves out.
+type secretError struct {
+	err    error
+	secret string
+}
+
+func (e *secretError) Error() string { return redact(e.err.Error(), e.secret) }
+func (e *secretError) Unwrap() error { return e.err }
+
+// errSeveral is a create retry that finds more than one instance for the
+// server: which to keep is for terminate, which destroys them all.
+var errSeveral = jobs.Safe(errors.New("the provider lists several instances for the server; terminate it to destroy them"))
+
+// adopt returns the instance an earlier attempt made for the server, with
+// the addresses status reports: the one the server records, else the one
+// list finds by its labels (§7.1.4). A provider without list has none to
+// find, and several fail the attempt.
+func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, bool, error) {
+	id := v.InstanceID
+	if id == "" {
+		ids, err := s.findInstances(ctx, v)
+		if err != nil || len(ids) == 0 {
+			return providers.CreateResult{}, false, err
+		}
+		if len(ids) > 1 {
+			s.event(ctx, v.ID, "error", "the provider lists instances "+strings.Join(ids, ", ")+" for the server")
+			return providers.CreateResult{}, false, errSeveral
+		}
+		id = ids[0]
+	}
+	resp, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStatus, InstanceID: id, Region: v.Region}, "")
+	if err != nil {
+		return providers.CreateResult{}, false, err
+	}
+	var st providers.StatusResult
+	_ = resp.Decode(&st)
+	return providers.CreateResult{InstanceID: id, Addresses: st.Addresses}, true, nil
+}
+
+// findInstances returns the ids of the server's live instances that list
+// finds by its labels; none with a provider without list.
+func (s *Service) findInstances(ctx context.Context, v VM) ([]string, error) {
+	labels := map[string]string{LabelInstallation: s.installation, LabelVM: v.ID}
+	resp, err := s.callOn(ctx, v, "", providers.Request{Mode: providers.ModeList, Region: v.Region, Labels: labels}, "")
+	if errors.Is(err, providers.ErrUnsupported) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list providers.ListResult
+	_ = resp.Decode(&list)
+	var ids []string
+	for _, in := range list.Instances {
+		if in.State != providers.StateGone && in.Labels[LabelVM] == v.ID && in.Labels[LabelInstallation] == s.installation &&
+			!slices.Contains(ids, in.InstanceID) {
+			ids = append(ids, in.InstanceID)
+		}
+	}
+	return ids, nil
+}
+
+// provisioned records the server's instance and moves it on from
+// provisioning: to running when its agent connected while the create
+// ran, else to bootstrapping.
+func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateResult, adopted bool) error {
+	addrs, _ := json.Marshal(res.Addresses)
+	wctx := context.WithoutCancel(ctx)
+	return s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		// The instance is recorded whatever the state, so a terminate
+		// that came meanwhile destroys it.
+		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = ?, addresses = ?, updated_at = ? WHERE id = ?`,
+			res.InstanceID, string(addrs), s.clock.Now().UTC(), v.ID); err != nil {
+			return err
+		}
+		detail := "instance " + res.InstanceID + " created"
+		if adopted {
+			detail = "instance " + res.InstanceID + " found, made by an earlier attempt"
+		}
+		if err := s.eventTx(wctx, tx, v.ID, "provision", detail); err != nil {
+			return err
+		}
+		cur, err := get(wctx, tx, v.ID)
+		if err != nil || cur.State != StateProvisioning {
+			return err
+		}
+		var connected bool
+		if err := tx.QueryRowContext(wctx, `SELECT EXISTS (SELECT 1 FROM vm_events WHERE vm_id = ? AND kind = ?)`,
+			v.ID, eventAgent).Scan(&connected); err != nil {
+			return err
+		}
+		to := StateBootstrapping
+		if connected {
+			to = StateRunning
+		}
+		if cur, err = s.setStateTx(wctx, tx, cur, to, ""); err != nil {
+			return err
+		}
+		return record(s.entry(wctx, cur, "vm."+string(to), string(to)))
+	})
+}
+
+// runStart powers the stopped server on.
+func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
+	if v.State != StateBootstrapping {
+		return nil
+	}
+	_, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStart, InstanceID: v.InstanceID, Region: v.Region}, "")
+	if err != nil {
+		return s.fail(ctx, v, job, StateBootstrapping, err)
+	}
+	s.event(ctx, v.ID, "start", "instance started")
+	return s.stopAgain(context.WithoutCancel(ctx), v.ID)
+}
+
+// stopAgain stops the server again when a stop came while it started: a
+// stop whose call ran before the start's would leave it running.
+func (s *Service) stopAgain(ctx context.Context, id string) error {
+	_, err := s.transition(ctx, id, []State{StateStopping, StateStopped}, StateStopping, "", func(tx *sql.Tx, v VM) error {
+		if err := s.eventTx(ctx, tx, id, "start", "stopped while it started; stopping it again"); err != nil {
+			return err
+		}
+		var job jobs.Job
+		return s.enqueue(ctx, KindStop, &job)(tx, v)
+	})
+	if errors.Is(err, ErrState) {
+		return nil
+	}
+	return err
+}
+
+// runStop powers the server off.
+func (s *Service) runStop(ctx context.Context, v VM, job jobs.Job) error {
+	if v.State != StateStopping {
+		return nil
+	}
+	_, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, "")
+	if err != nil {
+		return s.fail(ctx, v, job, StateStopping, err)
+	}
+	_, err = s.setIf(context.WithoutCancel(ctx), v, StateStopping, StateStopped, "")
+	return err
+}
+
+// destroy destroys one of the server's instances and checks it is gone.
+func (s *Service) destroy(ctx context.Context, v VM, id string) error {
+	base := providers.Request{InstanceID: id, Region: v.Region}
+	req := base
+	req.Mode = providers.ModeDestroy
+	if _, err := s.call(ctx, v, req, ""); err != nil {
+		return err
+	}
+	req = base
+	req.Mode = providers.ModeStatus
+	resp, err := s.call(ctx, v, req, "")
+	if err != nil {
+		return err
+	}
+	var st providers.StatusResult
+	_ = resp.Decode(&st)
+	if st.State != providers.StateGone {
+		s.event(ctx, v.ID, "terminate", "the provider still reports instance "+id+" as "+st.State)
+		return errStillThere
+	}
+	s.event(ctx, v.ID, "terminate", "instance "+id+" destroyed")
+	return nil
+}
+
+// errStillThere is a terminate whose instance the provider still
+// reports, tried again later.
+var errStillThere = jobs.Safe(errors.New("the provider still reports the instance; checking again later"))
+
+// runTerminate destroys the instance and checks it is gone (§7.4.5),
+// waiting for the server's other jobs to finish first. It retries until
+// it succeeds.
+func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
+	if v.State != StateTerminating {
+		return nil
+	}
+	// Terminate revoked them too; this covers a failure there.
+	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
+		return err
+	}
+	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
+		return err
+	}
+	// A running create isn't cancelled, so it records the instance it
+	// makes; the row is read again once nothing else runs for it.
+	if active, err := s.queue.ActiveForVM(ctx, v.ID); err != nil {
+		return err
+	} else if len(active) > 1 {
+		return jobs.Safe(errors.New("waiting for the server's other jobs to finish"))
+	}
+	v, err := s.Get(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	// Every live instance list finds is destroyed besides the recorded
+	// one: a create that failed may have made one all the same.
+	found, err := s.findInstances(ctx, v)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	if v.InstanceID != "" {
+		ids = append(ids, v.InstanceID)
+	}
+	for _, id := range found {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		if err := s.destroy(ctx, v, id); err != nil {
+			return err
+		}
+	}
+	if name, err := s.providerName(ctx, v); err == nil {
+		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
+			return err
+		}
+	}
+	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
+		return err
+	}
+	_, err = s.setIf(context.WithoutCancel(ctx), v, StateTerminating, StateTerminated, "")
+	return err
+}

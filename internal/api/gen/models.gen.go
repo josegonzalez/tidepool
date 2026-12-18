@@ -1165,6 +1165,63 @@ func (e UserSource) Valid() bool {
 	}
 }
 
+// Defines values for VMArch.
+const (
+	VMArchAmd64 VMArch = "amd64"
+	VMArchArm64 VMArch = "arm64"
+)
+
+// Valid indicates whether the value is a known member of the VMArch enum.
+func (e VMArch) Valid() bool {
+	switch e {
+	case VMArchAmd64:
+		return true
+	case VMArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VMState.
+const (
+	Bootstrapping VMState = "bootstrapping"
+	Failed        VMState = "failed"
+	Pending       VMState = "pending"
+	Provisioning  VMState = "provisioning"
+	Running       VMState = "running"
+	Stopped       VMState = "stopped"
+	Stopping      VMState = "stopping"
+	Terminated    VMState = "terminated"
+	Terminating   VMState = "terminating"
+)
+
+// Valid indicates whether the value is a known member of the VMState enum.
+func (e VMState) Valid() bool {
+	switch e {
+	case Bootstrapping:
+		return true
+	case Failed:
+		return true
+	case Pending:
+		return true
+	case Provisioning:
+		return true
+	case Running:
+		return true
+	case Stopped:
+		return true
+	case Stopping:
+		return true
+	case Terminated:
+		return true
+	case Terminating:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivityWhoParam.
 const (
 	ActivityWhoParamAll  ActivityWhoParam = "all"
@@ -2855,6 +2912,103 @@ type UserUpdate struct {
 	Role *Role `json:"role,omitempty"`
 }
 
+// VM defines model for VM.
+type VM struct {
+	Addresses VMAddresses `json:"addresses"`
+	Arch      VMArch      `json:"arch"`
+	CreatedAt time.Time   `json:"created_at"`
+
+	// Error Why the server failed.
+	Error *string `json:"error,omitempty"`
+	Id    string  `json:"id"`
+
+	// InstanceId The provider's id of the instance, once it exists.
+	InstanceId *string `json:"instance_id,omitempty"`
+	Name       string  `json:"name"`
+
+	// Owner The owner's username.
+	Owner        string     `json:"owner"`
+	OwnerId      string     `json:"owner_id"`
+	ProviderId   string     `json:"provider_id"`
+	Region       string     `json:"region"`
+	RunningSince *time.Time `json:"running_since,omitempty"`
+
+	// State Where a server is in its life (PRD §7.1.1).
+	State VMState `json:"state"`
+
+	// Template The template's name.
+	Template        string     `json:"template"`
+	TemplateId      string     `json:"template_id"`
+	TemplateVersion int        `json:"template_version"`
+	TerminatedAt    *time.Time `json:"terminated_at,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+// VMArch defines model for VM.Arch.
+type VMArch string
+
+// VMAction defines model for VMAction.
+type VMAction struct {
+	// JobId The job that carries the action out.
+	JobId string `json:"job_id"`
+	Vm    VM     `json:"vm"`
+}
+
+// VMAddresses defines model for VMAddresses.
+type VMAddresses struct {
+	Private []string `json:"private"`
+	Public  []string `json:"public"`
+}
+
+// VMCreate defines model for VMCreate.
+type VMCreate struct {
+	// Branch Refused until repo clones arrive.
+	Branch *string `json:"branch,omitempty"`
+
+	// DataSize Refused until data volumes arrive.
+	DataSize *string `json:"data_size,omitempty"`
+
+	// Name At most 32 lowercase letters, digits and hyphens, starting with a letter or digit, not ending with a hyphen and not shaped like a server id (26 of `a-z` and `2-7`).
+	Name *string `json:"name,omitempty"`
+
+	// Pause Refused until pauses arrive.
+	Pause *string `json:"pause,omitempty"`
+
+	// Preset Refused until presets arrive.
+	Preset *string `json:"preset,omitempty"`
+	Region *string `json:"region,omitempty"`
+
+	// Repo Refused until repo clones arrive.
+	Repo *string `json:"repo,omitempty"`
+
+	// Template A template's id or name.
+	Template *string `json:"template,omitempty"`
+}
+
+// VMEvent defines model for VMEvent.
+type VMEvent struct {
+	At     time.Time `json:"at"`
+	Detail string    `json:"detail"`
+	Id     int64     `json:"id"`
+
+	// Kind `state` (a new state), `provision`, `start`, `terminate` or `error`.
+	Kind string `json:"kind"`
+}
+
+// VMEventList defines model for VMEventList.
+type VMEventList struct {
+	Items []VMEvent `json:"items"`
+}
+
+// VMPage defines model for VMPage.
+type VMPage struct {
+	Items      []VM    `json:"items"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// VMState Where a server is in its life (PRD §7.1.1).
+type VMState string
+
 // ActivityKindParam defines model for ActivityKindParam.
 type ActivityKindParam = ActivityKind
 
@@ -3020,6 +3174,27 @@ type ListUsersParams struct {
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// ListVMsParams defines parameters for ListVMs.
+type ListVMsParams struct {
+	// Name Only the servers with this name.
+	Name *string `form:"name,omitempty" json:"name,omitempty"`
+
+	// Owner Only the servers of this owner, by user id or username. A developer sees only their own.
+	Owner *string `form:"owner,omitempty" json:"owner,omitempty"`
+
+	// State Only the servers in this state.
+	State *VMState `form:"state,omitempty" json:"state,omitempty"`
+
+	// Template Only the servers made from this template, by id.
+	Template *string `form:"template,omitempty" json:"template,omitempty"`
+
+	// Cursor The `next_cursor` of the previous page. Omit it for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit The most items to return.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.
 type AgentIdentityTokenJSONRequestBody = AgentIdentityTokenRequest
 
@@ -3088,3 +3263,6 @@ type UpdateUserJSONRequestBody = UserUpdate
 
 // CreateUserTokenJSONRequestBody defines body for CreateUserToken for application/json ContentType.
 type CreateUserTokenJSONRequestBody = TokenCreate
+
+// CreateVMJSONRequestBody defines body for CreateVM for application/json ContentType.
+type CreateVMJSONRequestBody = VMCreate

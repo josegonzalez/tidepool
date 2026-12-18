@@ -67,6 +67,9 @@ var (
 	// ErrVersionConflict means the template's current version isn't the
 	// one the change was made from: someone else published since.
 	ErrVersionConflict = errors.New("templates: the template changed since it was read")
+	// ErrInUse means a server that isn't terminated was made from the
+	// template, which then can't be deleted.
+	ErrInUse = errors.New("templates: a server uses the template")
 
 	errUnchanged = errors.New("templates: unchanged")
 )
@@ -666,7 +669,8 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 
 // Delete deletes a database template and its versions. A template a
 // declared one hides can be deleted; a declared one answers
-// ErrConfigManaged.
+// ErrConfigManaged, and one a server that isn't terminated was made from
+// ErrInUse.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	cfg := s.cfg()
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
@@ -677,8 +681,15 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if t.Source == SourceConfig {
 			return ErrConfigManaged
 		}
-		// Servers come with M5.4, which refuses to delete a template a
-		// server uses (409 template_in_use).
+		// A server keeps its template, so one in use stays (409
+		// template_in_use); terminated servers keep only its id.
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM vms WHERE template_id = ? AND state != 'terminated'`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrInUse
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM template_versions WHERE template_id = ?`, id); err != nil {
 			return err
 		}

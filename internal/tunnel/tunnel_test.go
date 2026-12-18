@@ -83,6 +83,8 @@ type tenv struct {
 	mu       sync.Mutex
 	refuse   error
 	messages chan string
+	// opened gets the id of each agent whose tunnel opened.
+	opened chan string
 	// ips are the client addresses the next tunnels come from, in turn.
 	ips    []string
 	issued string
@@ -95,7 +97,8 @@ type tenv struct {
 // certificate, as the agent listener does.
 func newTEnv(t *testing.T) *tenv {
 	t.Helper()
-	e := &tenv{ca: newCA(t), logs: &logtest.Buffer{}, messages: make(chan string, 16), st: storetest.New(t)}
+	e := &tenv{ca: newCA(t), logs: &logtest.Buffer{}, messages: make(chan string, 16), opened: make(chan string, 16),
+		st: storetest.New(t)}
 	log := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	e.rec = audit.New(audit.Options{Store: e.st, Logger: log})
 	e.hub = NewTunnelHub(RegistryOptions{Logger: log})
@@ -130,7 +133,13 @@ func newTEnv(t *testing.T) *tenv {
 		Recorder:     e.rec,
 		HelloTimeout: time.Second,
 		Version:      "2.0.0",
-		Logger:       log,
+		Opened: func(_ context.Context, agent pki.Identity) {
+			select {
+			case e.opened <- agent.ID:
+			default:
+			}
+		},
+		Logger: log,
 	})
 	// As the audit middleware does, the request carries its client
 	// address, here the next one the test set.
@@ -220,6 +229,9 @@ func TestTunnelDialsThroughTheAgent(t *testing.T) {
 	tn := e.waitTunnel(t, "vm1")
 	if tn.Serial != "10" {
 		t.Errorf("serial = %q", tn.Serial)
+	}
+	if id := <-e.opened; id != "vm1" {
+		t.Errorf("opened %q", id)
 	}
 	port := echoServer(t)
 	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, port)

@@ -105,8 +105,8 @@ The admin wants spending to stay bounded without chasing people, wants to know w
 | State          | Meaning                                                                                   |
 | -------------- | ----------------------------------------------------------------------------------------- |
 | `pending`      | Accepted and queued; nothing created at the provider yet.                                 |
-| `provisioning` | The provider is creating the instance.                                                    |
-| `bootstrapping`| The instance exists; the agent is joining, mounting storage and running setup (§7.4).     |
+| `provisioning` | The provider's `create` is running.                                                       |
+| `bootstrapping`| `create` returned and the instance exists; the agent is joining, mounting storage and running setup (§7.4). |
 | `running`      | Ready for sessions. Idle and lifetime timers run.                                         |
 | `stopping`     | Being powered off (idle or lifetime action `stop`, or a user/admin stop).                 |
 | `stopped`      | Powered off; disk kept. Can be started again.                                             |
@@ -133,19 +133,21 @@ The admin wants spending to stay bounded without chasing people, wants to know w
 
 A `running` server can go straight to `terminating` when its template's idle or lifetime action is `terminate`, or when a user or admin terminates it. A `failed` server goes to `terminating` through a cleanup job (§7.34.2).
 
+A server becomes `running` when its agent's tunnel opens (§7.6.2); a tunnel that opens while the server is still `provisioning` is noted in the progress log, and the server goes straight to `running` once `create` returns. Bootstrap's steps (#38) move `running` behind them, and step timeouts (M7.6) fail a server stuck in `bootstrapping`. A `bootstrapping` server can be stopped as a `running` one can. Start takes a `stopped` server back to `bootstrapping`, and the agent's tunnel opening makes it `running` again; a stop that comes while the start's provider call runs is carried out again once it returns. Terminate takes a server in any state but `terminating` and `terminated` to `terminating`. A provider call that still fails after its retries (§7.34.1), or whose last attempt runs out of time, makes the server `failed`, with the error, when the server is still in the state the call was for. A job whose worker stops during its last attempt, as in a crash, can't do that, so at startup and whenever the job queue fails such a job, a server still `provisioning`, `stopping`, or `bootstrapping` after a start, whose last job for that failed and has none left to run, is made `failed` too; the full cleanup of stuck servers comes with step timeouts (M7.6).
+
 #### 7.1.2 Creating a server
 
 A server is created through any of these channels. All of them take the same options and end in the same flow (§7.4).
 
 - **Web UI.** A "New server" button opens a form with name, template, region, data volume size, repo URL and branch, and an optional pause. Submitting opens the server's detail page with the live progress log and a Connect menu (web terminal, SSH and mosh commands, ssh_config for IDEs).
-- **CLI.** `tidepool create [name] [--template t] [--region r] [--size 50G] [--repo url] [--branch b] [--preset p] [--connect]`. It streams the progress log; `--connect` opens a shell when the server is ready.
+- **CLI.** `tidepool create [name] [--template t] [--region r] [--size 50G] [--repo url] [--branch b] [--preset p] [--connect]`. It streams the progress log; `--connect` opens a shell when the server is ready. For now `create` takes `name`, `--template` and `--region`, prints each new state as the server is provisioned, and returns once it is `bootstrapping` (`--no-wait` returns at once, and `--wait-timeout` bounds the wait); the other options come with their features. `tidepool list`, `info`, `start`, `stop` and `terminate` take a server's name or id; a terminated server, whose name may be in use again, is named by its id.
 - **SSH.** Connecting to a name that does not exist (`ssh brave-otter@gateway`), or choosing "Create" in the interactive menu (§7.11.2). What happens is the connect behavior of §7.1.3.
 - **API.** `POST /api/vms` (§13.2) returns the server and a job id.
 - **Jobs.** `tidepool run` creates a job server (§7.31).
 
-**Nothing is required.** With no options, the name is generated (an adjective and an animal, such as `brave-otter`), and the user's default template and region apply (§7.1.5). A user may only use templates their permission sets allow (§7.26.4).
+**Nothing is required.** With no options, the name is generated (an adjective and an animal, such as `brave-otter`), and the user's default template and region apply (§7.1.5). A user may only use templates their permission sets allow (§7.26.4). Until user defaults arrive, a user who may use one template gets it, one who may use several must name one, and the region is the template's first.
 
-**Naming.** Names are unique per user and route SSH and previews, so they must be valid in a DNS label: lowercase letters, digits and hyphens, starting with a letter or digit, at most 32 characters. A user can have as many servers as their quota allows (§7.21). Servers cannot be renamed or transferred to another owner in v1.
+**Naming.** Names are unique per user and route SSH and previews, so they must be valid in a DNS label: lowercase letters, digits and hyphens, starting with a letter or digit and not ending with a hyphen, at most 32 characters. A name shaped like a server id (26 of `a-z` and `2-7`) is refused, so a name never reads as another server's id. A user can have as many servers as their quota allows (§7.21). Servers cannot be renamed or transferred to another owner in v1.
 
 **No duplicate.** There is no "duplicate server" action. To start from an existing server's data, users clone its data volume (§7.29).
 
@@ -161,7 +163,7 @@ Admins set this as a global default (`connect.on_missing`, `connect.on_stopped`)
 
 #### 7.1.4 Reconciliation
 
-Every provider resource Tidepool creates carries labels (or tags, where the provider uses that term) with the installation id, the server id and the template id and version. At startup and periodically after, Tidepool lists each provider's resources by installation label and compares them with the database:
+Every provider resource Tidepool creates carries labels (or tags, where the provider uses that term) with the installation id, the server id and the template id and version: `tidepool.installation`, `tidepool.vm`, `tidepool.template` and `tidepool.template_version`. The installation id is made when Tidepool first starts and kept in the database (`installation`, §10.1). At startup and periodically after, Tidepool lists each provider's resources by installation label and compares them with the database:
 
 - a labeled resource with no row is an **orphan resource**;
 - a row whose resource is gone is an **orphan row**.
@@ -199,7 +201,7 @@ A template's fields are the template-only fields (`description`, `provider`, `im
 
 `provider_options` are choices a provider defines for its templates, such as the Docker example's runtime (§7.3.5): a mapping of at most 32 names, each 1-128 letters, digits and `_` not starting with a digit (the rule for environment variable names), to values of 1-256 characters without control characters or leading and trailing spaces. Tidepool checks only that shape and versions the options with the template; they reach the provider as `template.provider_options` in its request (§7.3.1), and the provider checks the names and values itself, refusing those it doesn't know with an error. The options are one field: a version that changes any of them changes `provider_options`, and one that leaves them unset inherits none. A provider's operator settings decide which values a template may choose, so a template editor, who isn't the operator, can't pick something the operator didn't allow.
 
-A template's name is 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit, and unique without regard to case (`409 name_taken`). Admins manage templates with `/api/admin/templates` (§13.8), `tidepool templates list`, `show`, `create`, `publish`, `edit` (rename) and `delete` (`create` and `publish` read the fields from a YAML or JSON file with `--spec-file`, and `publish --apply-policy` applies the policy changes), and the editor. A template can be renamed; permission sets refer to templates by id, so a rename doesn't change who can use it (§7.26.4). Deleting a template deletes its versions; once servers exist, deleting a template a server uses answers `409 template_in_use`. A spec that doesn't validate is refused with `400` and every problem, each starting with its key. A template whose settings stop validating because the defaults changed (for example, a warning no longer shorter than a changed idle timeout) is listed with its problems and can't be used until it is fixed. Developers see a summary of the templates their permission sets allow and that can be used with `GET /api/templates`, `tidepool templates list` and `tidepool templates show` (§7.28); a template they may not use, or one a declared template hides, answers `404` as one that doesn't exist does.
+A template's name is 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit, and unique without regard to case (`409 name_taken`). Admins manage templates with `/api/admin/templates` (§13.8), `tidepool templates list`, `show`, `create`, `publish`, `edit` (rename) and `delete` (`create` and `publish` read the fields from a YAML or JSON file with `--spec-file`, and `publish --apply-policy` applies the policy changes), and the editor. A template can be renamed; permission sets refer to templates by id, so a rename doesn't change who can use it (§7.26.4). Deleting a template deletes its versions; deleting a template a server that isn't terminated was made from answers `409 template_in_use`. A spec that doesn't validate is refused with `400` and every problem, each starting with its key. A template whose settings stop validating because the defaults changed (for example, a warning no longer shorter than a changed idle timeout) is listed with its problems and can't be used until it is fixed. Developers see a summary of the templates their permission sets allow and that can be used with `GET /api/templates`, `tidepool templates list` and `tidepool templates show` (§7.28); a template they may not use, or one a declared template hides, answers `404` as one that doesn't exist does.
 
 Templates can also be declared in the configuration file (`templates`, §7.25.1), where they are read-only and win over a database template of the same name, following the permission sets' rule (§7.25.1). Each is a mapping of `name` and the template's fields; `TIDEPOOL_TEMPLATES` takes the same list as JSON. A declared template's id is `config:` followed by its name in lower case, and it can't be renamed through the API or the editor. Its versions are stored like a database template's, published by `config` and recorded as `system`: the first time the file declares it, and whenever its fields change, at startup or on SIGHUP. A database template it hides can only be renamed or deleted. A template the file stops declaring keeps its stored versions but isn't listed.
 
@@ -306,11 +308,11 @@ The repository also ships the Docker example as a module, `examples/providers/op
 
 #### 7.4.1 The flow
 
-1. **Trigger.** A create comes from one of the channels in §7.1.2. Quotas are checked (§7.21); a `block` quota action refuses here.
+1. **Trigger.** A create comes from one of the channels in §7.1.2. Quotas are checked (§7.21); a `block` quota action refuses here. Until quotas arrive (M7.4) there is no interim cap: nothing limits how many servers a user creates.
 2. **Warm pool.** If the template has a warm pool with an unclaimed server in the chosen region, that server is claimed and the flow continues at step 6 (§7.5).
-3. **Provision.** A job calls the provider's `create` with labels and user-data. The server is `provisioning`.
+3. **Provision.** A job calls the provider's `create` with labels and user-data. The server is `provisioning` while `create` runs, and `bootstrapping` once it returns. A retry adopts an instance an earlier attempt made, with the join token it was given, rather than making a second one: the one the server records, else the one the provider's `list` finds with the server's labels (§7.1.4). When `list` finds several, the attempt fails and terminate destroys them all; a provider without `list` makes another.
 4. **Bootstrap.** The instance boots. User-data carries a one-time join token, the control server's URL and CA certificate, and (for the cloud-init install mode) the agent install step.
-5. **Agent joins.** The agent exchanges the join token for its identity (§7.4.4) and, in `tunnel` reachability mode, opens its tunnel (§7.6.2). The server is `bootstrapping`.
+5. **Agent joins.** The agent exchanges the join token for its identity (§7.4.4) and, in `tunnel` reachability mode, opens its tunnel (§7.6.2).
 6. **Attach and set up.** The control server attaches the home and data volumes through the provider. The agent then mounts them, creates the user account with the user's UID/GID (§7.9.2), runs the template's setup script, fetches secrets (§7.19), runs the user's dotfiles or setup hook when the home is new (§7.20), clones the repo if one was given, and builds the devcontainer if the template supports it and the repo has one (§7.20.3).
 7. **Running.** The idle and lifetime timers start.
 
@@ -320,16 +322,20 @@ Each step reports to the **progress log**, which streams to the server's detail 
 
 Tidepool generates cloud-init user-data for every server. Providers pass it to the instance unchanged (cloud-init for clouds and Incus; the OrbStack example runs the same steps through `orb` after the machine starts).
 
+The user-data is a `#cloud-config` that writes, as root, the TLS CA's certificate to `/etc/tidepool/ca.pem`, the server's join token to `/etc/tidepool/join-token` (mode `0600`), the agent's settings (`TIDEPOOL_AGENT_URL`, `TIDEPOOL_CA_FILE` and `TIDEPOOL_JOIN_TOKEN_FILE`) to `/etc/tidepool/agent.env`, and a systemd unit that runs `tidepool agent` with them, and then enables and starts the unit. With the cloud-init install mode it also writes an install script, `/etc/tidepool/install-agent.sh` (mode `0700`), and runs it instead: it downloads the agent from `GET /agent/download?arch=...` on `public_url` (§13.12) with `curl`, over `https` only, redirects included, trying a transient failure again (a refused connection, a timeout, or a `429` after its `Retry-After`, as when many servers behind one address start at once) up to 10 times within 15 minutes, with 30 seconds to connect and 10 minutes per try, checks the binary's SHA-256 against `Tidepool-Agent-Sha256` and the TLS CA's signature of it (§7.6.4) against `/etc/tidepool/ca.pem` with `openssl`, and only then installs the agent and starts the unit. A binary that fails either check is never run. The cloud-init install mode therefore needs an `https` `public_url`, which creating a server from such a template checks, and an image with `curl` and `openssl`. Each server gets its own join token, made when its create job runs; a retry's token replaces the last attempt's, unless the retry adopts the earlier attempt's instance.
+
+On an instance without cloud-init, as with the Docker example, which copies the user-data in as `/etc/tidepool/user-data` (§7.3.5), `tidepool agent --user-data FILE` takes the agent URL, the CA and the join token from it. It refuses anything else in the file: other keys, files or commands, a token file another user could read, an agent URL that isn't `https`, or a CA that isn't certificates. It also refuses a user-data file that anyone can read, since it holds the token, one that its group or anyone can write, and one owned by neither root nor the agent's user, since it names the control server the agent trusts. The setup steps user-data will carry come with bootstrap (#38).
+
 #### 7.4.3 Agent install mode
 
 Set per template:
 
 - **Prebaked image.** The image already has the agent installed. Fastest start.
-- **Cloud-init install.** A stock image; user-data downloads the agent from the control server (`GET /agent/download?arch=...`, §13.12) and starts it.
+- **Cloud-init install.** A stock image with `curl` and `openssl`; user-data downloads the agent from the control server (`GET /agent/download?arch=...`, §13.12), checks its hash and signature (§7.4.2) and starts it.
 
 #### 7.4.4 Join token and agent identity
 
-The join token is valid once, for 15 minutes, and is stored only as its SHA-256. The agent makes its own key (ECDSA P-256 or P-384, or Ed25519) and exchanges the token and a certificate request for it for an mTLS client certificate issued by Tidepool's internal TLS CA, valid for 24 hours and renewed by the agent at half its lifetime. The certificate names the server id, as its common name `vm:<id>` and its URI SAN `tidepool://vm/<id>`, so its private key never leaves the server. Renewing takes the current certificate and a new certificate request, is open only to the agent's newest certificate and at most once a minute, and revokes the certificate it replaces at once. Joining again, as after a certificate expired while the server was stopped (§7.4.5), revokes the server's earlier certificates. Terminating a server revokes its certificate. Tidepool is the only party that checks these certificates, so there is no CRL: every request on the agent listener checks the presented certificate against the certificates Tidepool issued (`agent_certs`, §10.1), and a revoked one stops working at once. Creating, using and revoking join tokens, and issuing, renewing and revoking certificates, are audited, refusals included. Each certificate keeps the client address it was issued to, and a renewal from another address than the one that got the certificate it replaces is audited as `agent_cert.address_change`, naming both, since whoever renews first with a copied certificate locks the real agent out. A join token that expires before use leaves the server in `bootstrapping` until the step times out, and the server becomes `failed`.
+The join token is valid once, for 15 minutes, and is stored only as its SHA-256. The agent makes its own key (ECDSA P-256 or P-384, or Ed25519) and exchanges the token and a certificate request for it for an mTLS client certificate issued by Tidepool's internal TLS CA, valid for 24 hours and renewed by the agent at half its lifetime. The certificate names the server id, as its common name `vm:<id>` and its URI SAN `tidepool://vm/<id>`, so its private key never leaves the server. Renewing takes the current certificate and a new certificate request, is open only to the agent's newest certificate and at most once a minute, and revokes the certificate it replaces at once. Joining again, as after a certificate expired while the server was stopped (§7.4.5), revokes the server's earlier certificates. Terminating a server revokes its certificate. Tidepool is the only party that checks these certificates, so there is no CRL: every request on the agent listener checks the presented certificate against the certificates Tidepool issued (`agent_certs`, §10.1), and a revoked one stops working at once. Creating, using and revoking join tokens, and issuing, renewing and revoking certificates, are audited, refusals included. Each certificate keeps the client address it was issued to, and a renewal from another address than the one that got the certificate it replaces is audited as `agent_cert.address_change`, naming both, since whoever renews first with a copied certificate locks the real agent out. A join from an address that isn't one of those the provider reported for the server, once it has reported some, is audited as `agent.join_address_mismatch`, naming the address and the server's. It isn't refused, since behind NAT or on a private network an agent joins from an address its provider doesn't report. A join token that expires before use leaves the server in `bootstrapping` until the step times out, and the server becomes `failed`.
 
 The agent endpoints (§13.12) are served on an address of their own, `server.agent_listen` (port 8443 by default), where Tidepool ends TLS itself with a certificate from its TLS CA, made at startup for the host of `server.agent_url` (by default `public_url`'s host on that port) and made again at half its 30-day lifetime. Agents reach it at `server.agent_url` and trust the TLS CA's certificate, which user-data carries (§7.4.1). The operator must not end TLS for that port at a proxy, since the agents' client certificates have to reach Tidepool (§15.5). Changing `public_url` or `server.agent_url` needs a restart, like the listen addresses (§7.25.2), since the listener's certificate is made for the host at startup. The listener takes TLS 1.3 and HTTP/1.1 only, gives the TLS handshake and request headers 5 seconds and a request 30 seconds to send its headers and body, and holds at most 4096 connections at once. A connection counts as an agent's only once the agent gate has accepted its certificate, checked against `agent_certs`, on an agent route; until then, and for joins, revoked certificates and connections without one, it is unverified. Unverified connections have a budget of their own: at most 256 at once, the oldest closed when a new one arrives with the budget full, and 8 from one address (an IPv6 address by its /64), more from that address closed at once. An agent holds at most 4 connections (its tunnel and a few while it renews) and one address at most 1024 agents' connections, for agents behind one NAT; another request is answered `429 too_many_connections`. A request without a verified client certificate, and every refused request, closes its connection after the response. After 5 refused join tokens from one address, joins from it wait a minute, doubling up to 15 minutes, as invite acceptance does (§7.26.1); a token's format and its hash are checked before any write. Unlike sign-in and invite acceptance, this limiter doesn't fail closed: when it holds 10,000 blocked addresses, a new one takes the place of the one closest to unblocking, since join tokens are 256-bit random values no number of guesses finds, and failing closed would turn away every agent.
 
@@ -339,7 +345,7 @@ An agent whose certificate expired, as while its server was stopped, must join w
 
 - **Stop** powers the instance off through the provider and keeps its disk and volumes attached.
 - **Start** powers it on. The agent rejoins with its certificate (or a fresh join token, if the certificate expired while stopped), remounts, and re-runs the setup steps that must run on every boot (secret fetch, mounts). The home and data volumes are as they were.
-- **Terminate** stops sessions, has the agent flush recordings and unmount (when it is reachable), detaches the volumes, destroys the instance, and calls `status` (or `list`) until the provider confirms it is gone.
+- **Terminate** stops sessions, has the agent flush recordings and unmount (when it is reachable), detaches the volumes, destroys the instance, and calls `status` (or `list`) until the provider confirms it is gone. It cancels the server's pending jobs and leaves a job already running for the server, such as a create still in the provider, to finish first, so the instance that job makes is recorded and destroyed too. Every live instance `list` finds with the server's labels is destroyed as well as the recorded one, as one a failed create made all the same. Terminate revokes the server's join tokens and agent certificates when it is asked for and again when its job runs; a join token of a `terminating` or `terminated` server is refused. The terminate job retries until it succeeds.
 
 ### 7.5 Warm pools
 
@@ -770,7 +776,7 @@ The CLI is the same binary (`tidepool`), authenticating with an API token (§7.2
 
 | Group              | Commands                                                                                           |
 | ------------------ | -------------------------------------------------------------------------------------------------- |
-| Servers            | `login`, `create`, `list`, `show`, `ssh`, `mosh`, `stop`, `start`, `terminate`, `pause`, `unpause`, `extend` |
+| Servers            | `login`, `create`, `list`, `info`, `ssh`, `mosh`, `stop`, `start`, `terminate`, `pause`, `unpause`, `extend` |
 | Sharing, previews  | `share`, `unshare`, `preview add`, `preview list`, `preview rm`, `forward`                          |
 | Jobs, recordings   | `run`, `logs`, `recordings list`, `recordings play`, `recordings download`, `sessions join`         |
 | Config helpers     | `ssh-config`, `keys add`, `keys list`, `keys rm`, `tokens`, `completion`, `dotfiles run`, `home apply` |
@@ -1003,7 +1009,7 @@ Tokens have a scope (`read`, `vm_control` or `admin`, the last only for admins),
 
 - **Value.** `tp_` and 48 lowercase hex characters (24 random bytes), shown once in the answer that creates it. Only its SHA-256 is stored, with `tp_` and the next 8 characters kept to tell tokens apart. A token is sent as `Authorization: Bearer tp_...`; an unknown or expired token answers `401`, and a disabled user's token `403`. Token values never appear in logs or audit entries.
 - **Scopes.** `read` allows `GET` and `HEAD` requests. `vm_control` adds the server actions that are marked for it (connect, pause, stop and the like, as server routes arrive). `admin` allows every request the user's role allows, and only a user whose stored role is admin can have one, so an admin through the proxy's admin group can't. A token never does more than its user's current role and permissions, and session-only routes refuse tokens (`403 session_required`): creating tokens, changing the password, the profile and SSH keys, and the admin's user, invite and token-creation routes. A request beyond the token's scope answers `403 insufficient_scope`. Revoking one of the user's own tokens (`DELETE /api/me/tokens/{id}`) is allowed with any scope, so a CLI can sign itself out.
-- **Servers.** A token can be limited to at most 100 server ids, except an `admin` token. Server routes then refuse the others.
+- **Servers.** A token can be limited to at most 100 server ids, except an `admin` token. Server routes then refuse the others. An admin's reach over other users' servers and their activity needs a browser session or an `admin` token: an admin's `read` or `vm_control` token sees and acts on only the admin's own servers, as a developer's does.
 - **Expiry.** Required, either as `expires_at` or as `expires_in_days` (1 to 365), and at most 365 days away. There is no default. Expired tokens are refused at once and deleted with the hourly cleanup.
 - **Limits.** A user has at most 100 tokens (`409 too_many_tokens`). A token's last use is recorded, at most once a minute.
 - **For other users.** An admin can list and revoke any user's tokens, and create a `read` or `vm_control` token (never `admin`) for another user in a browser session. Only an admin by stored role can, not one through the proxy's admin group. The value is shown once to that admin, the token is capped by the target user's role (not the admin's), and the audit entry names the admin as actor and the user as the token's owner. A user who must still change a temporary password gets no token (`409 must_change_password`).
@@ -1480,7 +1486,8 @@ CREATE TABLE templates (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, 
 CREATE TABLE template_versions (template_id TEXT NOT NULL REFERENCES templates (id) ON DELETE CASCADE, version INTEGER NOT NULL, spec TEXT NOT NULL, published_by TEXT NOT NULL, published_at TIMESTAMP NOT NULL, apply_policy INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (template_id, version));  -- spec: only the fields the version sets; published_by: a user id or config
 
 CREATE TABLE vms (
-  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL,
+  id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE,  -- seq: the order servers were made in, for the list's pages
+  owner_id TEXT NOT NULL, name TEXT NOT NULL,
   template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
   provider_id TEXT NOT NULL, region TEXT NOT NULL, arch TEXT NOT NULL,
   state TEXT NOT NULL, instance_id TEXT, addresses TEXT,
@@ -1488,10 +1495,12 @@ CREATE TABLE vms (
   is_job INTEGER NOT NULL DEFAULT 0,
   running_since TIMESTAMP, last_activity_at TIMESTAMP,
   agent_last_seen_at TIMESTAMP,
-  error TEXT, created_at TIMESTAMP NOT NULL, terminated_at TIMESTAMP,
-  UNIQUE (owner_id, name, terminated_at)
+  error TEXT, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
+  terminated_at TIMESTAMP
 );
+CREATE UNIQUE INDEX vms_owner_name ON vms (owner_id, name) WHERE terminated_at IS NULL;  -- a name is unique among its owner's servers that aren't terminated
 CREATE TABLE vm_events (id INTEGER PRIMARY KEY, vm_id TEXT NOT NULL, at TIMESTAMP NOT NULL, kind TEXT NOT NULL, detail TEXT);  -- progress log and lifecycle
+CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL);  -- one row: the installation id on provider labels (§7.1.4)
 CREATE TABLE pauses (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, set_by TEXT NOT NULL, holds_lifetime INTEGER NOT NULL, expires_at TIMESTAMP NOT NULL, removed_at TIMESTAMP);
 CREATE TABLE vm_grants (vm_id TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, granted_by TEXT NOT NULL, PRIMARY KEY (vm_id, subject_kind, subject_id));  -- subject: user | group
 
@@ -1612,8 +1621,8 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 
 | Method and path                        | Purpose                                                    |
 | -------------------------------------- | ---------------------------------------------------------- |
-| `GET /api/vms`                         | List servers the caller can see (filters: owner, state, template). |
-| `POST /api/vms`                        | Create. Body: all optional: `name`, `template`, `region`, `data_size`, `repo`, `branch`, `preset`, `pause`. Returns `202` with the server and job id. |
+| `GET /api/vms`                         | List servers the caller can see, newest first and paged (filters: owner, state, template, name). Terminated servers are listed only with `state=terminated`. |
+| `POST /api/vms`                        | Create. Body: all optional: `name`, `template`, `region`, `data_size`, `repo`, `branch`, `preset`, `pause`. Returns `202` with the server and job id. A name the caller already uses answers `409 name_taken`. `data_size`, `repo`, `branch`, `preset` and `pause` are refused (`400`) until their features arrive. |
 | `GET /api/vms/{id}`                    | Detail, including timers, pause, previews and grants.      |
 | `POST /api/vms/{id}/start`             | Start a stopped server.                                    |
 | `POST /api/vms/{id}/stop`              | Stop.                                                      |
@@ -1627,6 +1636,8 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 | `POST /api/vms/{id}/dotfiles/run`      | Re-run the owner's dotfiles.                               |
 | `GET /api/vms/{id}/host-keys`          | The server's pinned SSH host keys and any pending or changed key (§7.11.7). |
 | `POST /api/admin/vms/{id}/host-keys/{key_id}/accept` | Admin: accept a presented key as pinned (audited). |
+
+Owners see and act on their own servers, and admins on every server, signed in through the browser or with an `admin` token; an admin's `read` or `vm_control` token reaches only the admin's own servers (§7.26.3), and the activity feed follows the same rule. A developer sees other users' servers once they are shared (§7.17.1). A server the caller can't see answers `404`. Create, start, stop and terminate need the `vm_control` scope; an API token limited to servers sees and acts on only those, and can't create one (`403 forbidden`). An action the server's state doesn't allow answers `409 conflict`.
 
 ### 13.3 Volumes and snapshots
 

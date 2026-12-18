@@ -94,6 +94,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		{templates.ErrNotFound, http.StatusNotFound, "not_found", "No such object."},
 		{templates.ErrNameTaken, http.StatusConflict, "name_taken", "Another template has that name."},
 		{templates.ErrConfigManaged, http.StatusConflict, "config_managed", "This template is managed in the configuration file; change it there."},
+		{templates.ErrInUse, http.StatusConflict, "template_in_use", "A server uses this template; terminate its servers first."},
 		{templates.ErrVersionConflict, http.StatusConflict, "version_conflict", "Someone published a new version since this one was read; reload it and apply the changes again."},
 	} {
 		if errors.Is(err, e.err) {

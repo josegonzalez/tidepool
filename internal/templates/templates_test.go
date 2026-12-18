@@ -292,6 +292,26 @@ func TestDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A server that isn't terminated keeps it.
+	if _, err := e.st.DB().Exec(`INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id, region, arch, state,
+		created_at, updated_at) VALUES ('v1', 1, 'u1', 'web', ?, 1, 'config:docker', 'local', 'amd64', 'stopped', ?, ?)`, tpl.ID, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Delete(ctx, tpl.ID); !errors.Is(err, ErrInUse) {
+		t.Fatalf("delete in use = %v", err)
+	}
+	if _, err := e.st.DB().Exec(`ALTER TABLE vms RENAME TO vms_away`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Delete(ctx, tpl.ID); err == nil || errors.Is(err, ErrInUse) {
+		t.Fatalf("delete without a vms table = %v", err)
+	}
+	if _, err := e.st.DB().Exec(`ALTER TABLE vms_away RENAME TO vms`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE vms SET state = 'terminated'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.svc.Delete(ctx, tpl.ID); err != nil {
 		t.Fatal(err)
 	}

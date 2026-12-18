@@ -22,6 +22,24 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
 		},
+		"create": func() (cli.Command, error) {
+			return &CreateCommand{apiCommand: api()}, nil
+		},
+		"list": func() (cli.Command, error) {
+			return &ListCommand{apiCommand: api()}, nil
+		},
+		"info": func() (cli.Command, error) {
+			return &InfoCommand{apiCommand: api()}, nil
+		},
+		"start": func() (cli.Command, error) {
+			return &StartCommand{apiCommand: api()}, nil
+		},
+		"stop": func() (cli.Command, error) {
+			return &StopCommand{apiCommand: api()}, nil
+		},
+		"terminate": func() (cli.Command, error) {
+			return &TerminateCommand{apiCommand: api()}, nil
+		},
 		"tokens list": func() (cli.Command, error) {
 			return &TokensListCommand{apiCommand: api()}, nil
 		},

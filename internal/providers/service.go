@@ -537,6 +537,12 @@ func (s *Service) providerID(ctx context.Context, name string) (string, error) {
 	return r.ID, err
 }
 
+// ID returns the id of the provider the name calls, which keys its
+// state: ConfigID for a declared provider, or ErrUnknownProvider.
+func (s *Service) ID(ctx context.Context, name string) (string, error) {
+	return s.providerID(ctx, name)
+}
+
 // State returns the stored state blob of the named provider's resource,
 // or nil when there is none.
 func (s *Service) State(ctx context.Context, name, resource string) (json.RawMessage, error) {

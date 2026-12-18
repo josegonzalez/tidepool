@@ -244,7 +244,15 @@ func TestTemplatePages(t *testing.T) {
 	}
 	expectPage(t, s.send(http.MethodPost, "/admin/templates/config:golang/delete", url.Values{}), http.StatusConflict)
 
-	// Deleting.
+	// Deleting: not while a server uses it.
+	if _, err := s.st.DB().Exec(`INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id, region, arch, state,
+		created_at, updated_at) VALUES ('v1', 1, 'u1', 'web', ?, 1, 'config:docker', 'local', 'amd64', 'running', ?, ?)`, tpl.ID, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, s.send(http.MethodPost, page+"/delete", url.Values{}), http.StatusConflict, "A server uses this template")
+	if _, err := s.st.DB().Exec(`UPDATE vms SET state = 'terminated'`); err != nil {
+		t.Fatal(err)
+	}
 	expectRedirect(t, s.send(http.MethodPost, page+"/delete", url.Values{}), "/admin/templates?deleted=1")
 	if w := s.send(http.MethodGet, "/admin/templates?deleted=%3Cb%3Eevil", nil); !strings.Contains(w.Body.String(), "Deleted the template.") ||
 		strings.Contains(w.Body.String(), "evil") {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,6 +122,17 @@ func Permanent(err error) error {
 	return &permanentError{err: err}
 }
 
+// IsPermanent reports whether err was wrapped with Permanent.
+func IsPermanent(err error) bool {
+	_, ok := errors.AsType[*permanentError](err)
+	return ok
+}
+
+// IsTimeout reports whether err, such as context.Cause of a handler's
+// context, is an attempt's timeout (AttemptTimeout), which counts as a
+// failed attempt, rather than a cancel or the queue shutting down.
+func IsTimeout(err error) bool { return errors.Is(err, errAttemptTimeout) }
+
 type safeError struct{ err error }
 
 func (e *safeError) Error() string { return e.err.Error() }
@@ -211,9 +223,26 @@ type Queue struct {
 	// pruneBatch is how many jobs Prune deletes per statement.
 	pruneBatch int
 
+	// onExpire are called after a claim failed jobs whose lease expired
+	// on their last attempt (OnExpire).
+	onExpire []func(context.Context)
+
 	// waitHook, when set by a test, is called each time Run is about to
 	// wait, with how long and how many handlers are running.
 	waitHook func(wait time.Duration, active int)
+}
+
+// OnExpire adds fn, called after the queue fails jobs whose worker stopped
+// during their last attempt, as after a crash: their handlers never
+// returned, so whatever they were for may need cleaning up. It panics
+// after Run has started.
+func (q *Queue) OnExpire(fn func(context.Context)) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.started {
+		panic("jobs: OnExpire after Run")
+	}
+	q.onExpire = append(q.onExpire, fn)
 }
 
 // New returns a Queue on s.
@@ -296,6 +325,7 @@ type EnqueueOption func(*enqueueOptions)
 type enqueueOptions struct {
 	runAt       time.Time
 	dedupeKey   string
+	pendingOnly bool
 	vmID        string
 	maxAttempts int
 	err         error
@@ -312,6 +342,14 @@ func RunAt(t time.Time) EnqueueOption {
 // alone, so one user can't hold back another's job.
 func DedupeKey(key string) EnqueueOption {
 	return func(o *enqueueOptions) { o.dedupeKey = key }
+}
+
+// DedupePendingForVM adds nothing when a pending job of the same kind is
+// for the same server (ForVM), and returns that job instead. Unlike
+// DedupeKey, a running one doesn't count: it may have done its work too
+// early, so another is added.
+func DedupePendingForVM() EnqueueOption {
+	return func(o *enqueueOptions) { o.pendingOnly = true }
 }
 
 // ForVM records the server the job is for.
@@ -406,6 +444,16 @@ func (q *Queue) enqueue(ctx context.Context, tx *sql.Tx, kind string, payload an
 			return Job{}, false, fmt.Errorf("jobs: looking up %s job %q: %w", kind, o.dedupeKey, err)
 		}
 	}
+	if o.pendingOnly && o.vmID != "" {
+		job, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs
+			WHERE kind = ? AND vm_id = ? AND state = 'pending' ORDER BY created_at, rowid LIMIT 1`, kind, o.vmID))
+		if err == nil {
+			return job, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Job{}, false, fmt.Errorf("jobs: looking up %s job for %s: %w", kind, o.vmID, err)
+		}
+	}
 	now := q.clock.Now().UTC()
 	job := Job{
 		ID:          newID(),
@@ -443,6 +491,32 @@ func (q *Queue) Get(ctx context.Context, id string) (Job, error) {
 		return Job{}, fmt.Errorf("jobs: reading job %s: %w", id, err)
 	}
 	return job, nil
+}
+
+// ActiveForVM returns the server's pending and running jobs, oldest
+// first, and the ones whose handler this queue still runs although they
+// were cancelled: a cancelled handler may not have returned yet.
+func (q *Queue) ActiveForVM(ctx context.Context, vmID string) ([]Job, error) {
+	q.mu.Lock()
+	args := []any{vmID}
+	for id := range q.running {
+		args = append(args, id)
+	}
+	q.mu.Unlock()
+	rows, err := q.store.ReadDB().QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs
+		WHERE vm_id = ? AND (state IN ('pending', 'running') OR id IN (`+strings.Repeat("?, ", len(args)-1)+`NULL))
+		ORDER BY created_at, rowid`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: listing the jobs of %s: %w", vmID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Job
+	for rows.Next() {
+		// The columns are the table's, so Scan can't fail.
+		j, _ := scanJob(rows)
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }
 
 // Cancel makes a pending or running job cancelled, and cancels the context
