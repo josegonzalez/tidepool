@@ -94,6 +94,11 @@ type Options struct {
 	PKI      *pki.PKI
 	Clock    clock.Clock
 	Logger   *slog.Logger
+	// Revoked, when set, is called with the serials of certificates
+	// once their revocation is committed, so connections made with
+	// them, such as tunnels, can be closed: a revoked certificate's
+	// requests already fail, but a tunnel is one long request.
+	Revoked func(serials []string)
 }
 
 // Service issues join tokens and agent certificates.
@@ -103,13 +108,15 @@ type Service struct {
 	pki   *pki.PKI
 	clock clock.Clock
 	log   *slog.Logger
+	// revoked is Options.Revoked.
+	revoked func(serials []string)
 	// purged, when set, is called after each of Run's purges.
 	purged func()
 }
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger}
+	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger, revoked: o.Revoked}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -339,18 +346,20 @@ func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind, targetID
 // certificates (reason terminated), in one transaction, as when the
 // server is terminated, and returns how many of each it revoked.
 func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs int, err error) {
+	var serials []string
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindVM, id); err != nil {
 			return err
 		}
-		certs, err = s.revokeAgentCount(ctx, tx, pki.Identity{Kind: pki.KindVM, ID: id}, ReasonTerminated)
+		serials, err = s.revokeAgentTx(ctx, tx, pki.Identity{Kind: pki.KindVM, ID: id}, ReasonTerminated)
 		return err
 	})
 	if err != nil {
 		return 0, 0, err
 	}
-	return tokens, certs, nil
+	s.notifyRevoked(serials)
+	return tokens, len(serials), nil
 }
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -396,6 +405,7 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 		return Enrollment{}, err
 	}
 	var e Enrollment
+	var revoked []string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		t, err := s.usable(ctx, tx, value)
 		if err != nil {
@@ -410,7 +420,7 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.use", Target: tokenTarget(t), Details: tokenDetails(t)}); err != nil {
 			return err
 		}
-		if _, err := s.revokeAgentCount(ctx, tx, id, ReasonRejoined); err != nil {
+		if revoked, err = s.revokeAgentTx(ctx, tx, id, ReasonRejoined); err != nil {
 			return err
 		}
 		cert, err := s.issueTx(ctx, tx, id, t.ID, csr, "agent_cert.issue", nil)
@@ -423,6 +433,7 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 	if err != nil {
 		return Enrollment{}, err
 	}
+	s.notifyRevoked(revoked)
 	return e, nil
 }
 
@@ -496,8 +507,8 @@ func (s *Service) issueTx(ctx context.Context, tx *sql.Tx, id pki.Identity, toke
 		return pki.AgentCert{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_certs (serial, agent_kind, agent_id, join_token_id, not_before,
-		not_after, issued_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, cert.Serial, id.Kind, id.ID, nullStr(tokenID),
-		cert.NotBefore, cert.NotAfter, s.clock.Now().UTC()); err != nil {
+		not_after, issued_at, client_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, cert.Serial, id.Kind, id.ID, nullStr(tokenID),
+		cert.NotBefore, cert.NotAfter, s.clock.Now().UTC(), nullStr(audit.RequestFrom(ctx).ClientIP)); err != nil {
 		return pki.AgentCert{}, err
 	}
 	d := map[string]any{"agent": id.String(), "not_after": cert.NotAfter.Format(time.RFC3339)}
@@ -549,10 +560,11 @@ func (s *Service) Renew(ctx context.Context, a Agent, csr *x509.CertificateReque
 	var cert pki.AgentCert
 	var reason string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
-		var newest string
+		var newest, lastIP string
 		var issued time.Time
-		if err := tx.QueryRowContext(ctx, `SELECT serial, issued_at FROM agent_certs WHERE agent_kind = ? AND agent_id = ?
-			AND revoked_at IS NULL ORDER BY issued_at DESC, rowid DESC LIMIT 1`, a.Identity.Kind, a.Identity.ID).Scan(&newest, &issued); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT serial, issued_at, coalesce(client_ip, '') FROM agent_certs
+			WHERE agent_kind = ? AND agent_id = ? AND revoked_at IS NULL ORDER BY issued_at DESC, rowid DESC LIMIT 1`,
+			a.Identity.Kind, a.Identity.ID).Scan(&newest, &issued, &lastIP); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				reason = "revoked"
 				return ErrCertInvalid
@@ -572,9 +584,11 @@ func (s *Service) Renew(ctx context.Context, a Agent, csr *x509.CertificateReque
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE agent_certs SET revoked_at = ?, revoke_reason = ?, replaced_by = ? WHERE serial = ?`,
-			s.clock.Now().UTC(), ReasonRenewed, cert.Serial, a.Serial)
-		return err
+		if _, err = tx.ExecContext(ctx, `UPDATE agent_certs SET revoked_at = ?, revoke_reason = ?, replaced_by = ? WHERE serial = ?`,
+			s.clock.Now().UTC(), ReasonRenewed, cert.Serial, a.Serial); err != nil {
+			return err
+		}
+		return s.addressChangeTx(ctx, tx, a, cert.Serial, lastIP)
 	})
 	if reason != "" {
 		s.recordFailure(ctx, "agent_cert.renew", certTarget(a.Serial), reason)
@@ -582,40 +596,67 @@ func (s *Service) Renew(ctx context.Context, a Agent, csr *x509.CertificateReque
 	if err != nil {
 		return pki.AgentCert{}, err
 	}
+	s.notifyRevoked([]string{a.Serial})
 	return cert, nil
+}
+
+// addressChangeTx audits a renewal from another address than the one
+// that got the certificate it replaces, as agent_cert.address_change:
+// whoever renews first with a copied certificate locks the real agent
+// out, so a renewal from a new address is worth an admin's look.
+func (s *Service) addressChangeTx(ctx context.Context, tx *sql.Tx, a Agent, serial, lastIP string) error {
+	ip := audit.RequestFrom(ctx).ClientIP
+	if ip == "" || lastIP == "" || ip == lastIP {
+		return nil
+	}
+	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "agent_cert.address_change", Target: certTarget(serial),
+		Details: map[string]any{"agent": a.Identity.String(), "replaces": a.Serial, "previous_ip": lastIP, "client_ip": ip}})
 }
 
 // RevokeAgent revokes every certificate of the agent that isn't revoked
 // yet, as when its host is deregistered (RevokeServer does a server's), each
 // audited as agent_cert.revoke, and returns how many.
 func (s *Service) RevokeAgent(ctx context.Context, id pki.Identity, reason string) (int, error) {
-	var n int
+	var serials []string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		n, err = s.revokeAgentCount(ctx, tx, id, reason)
+		serials, err = s.revokeAgentTx(ctx, tx, id, reason)
 		return err
 	})
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	s.notifyRevoked(serials)
+	return len(serials), nil
 }
 
-func (s *Service) revokeAgentCount(ctx context.Context, tx *sql.Tx, id pki.Identity, reason string) (int, error) {
+// notifyRevoked tells Options.Revoked about committed revocations.
+func (s *Service) notifyRevoked(serials []string) {
+	if s.revoked != nil && len(serials) > 0 {
+		s.revoked(serials)
+	}
+}
+
+// revokeAgentTx revokes the agent's unrevoked certificates inside tx and
+// returns their serials.
+func (s *Service) revokeAgentTx(ctx context.Context, tx *sql.Tx, id pki.Identity, reason string) ([]string, error) {
 	serials, err := queryStrings(ctx, tx, `SELECT serial FROM agent_certs WHERE agent_kind = ? AND agent_id = ? AND revoked_at IS NULL`,
 		id.Kind, id.ID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	now := s.clock.Now().UTC()
 	for _, serial := range serials {
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_certs SET revoked_at = ?, revoke_reason = ? WHERE serial = ?`,
 			now, reason, serial); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "agent_cert.revoke", Target: certTarget(serial),
 			Details: map[string]any{"agent": id.String(), "reason": reason}}); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
-	return len(serials), nil
+	return serials, nil
 }
 
 // Purge deletes join tokens and certificates that expired more than
@@ -652,3 +693,14 @@ func (s *Service) Run(ctx context.Context) {
 
 // CAPEM returns the TLS CA's certificate, which agents trust.
 func (s *Service) CAPEM() []byte { return s.pki.TLSCAPEM() }
+
+// IssuedTo returns the client address a certificate was issued to, or
+// "" when it isn't known.
+func (s *Service) IssuedTo(ctx context.Context, serial string) (string, error) {
+	var ip sql.NullString
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT client_ip FROM agent_certs WHERE serial = ?`, serial).Scan(&ip)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return ip.String, err
+}

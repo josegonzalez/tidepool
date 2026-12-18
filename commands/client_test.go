@@ -387,7 +387,7 @@ templates:
 func TestAPICommandText(t *testing.T) {
 	t.Parallel()
 	for name, factory := range Commands(t.Context(), *command.NewMeta(t.Context(), "tidepool", "dev")) {
-		if name == "server" || name == "version" {
+		if name == "server" || name == "agent" || name == "version" {
 			continue
 		}
 		c, _ := factory()

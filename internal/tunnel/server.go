@@ -1,0 +1,323 @@
+package tunnel
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/server"
+)
+
+// Errors of Tunnel.Dial and Hub.Dial.
+var (
+	// ErrNoTunnel means the agent has no tunnel open.
+	ErrNoTunnel = errors.New("tunnel: the agent has no tunnel open")
+	// ErrTooManyStreams means the tunnel has MaxStreams open.
+	ErrTooManyStreams = errors.New("tunnel: the tunnel has as many streams open as it may")
+	// ErrRefused means the agent refused the stream.
+	ErrRefused = errors.New("tunnel: the agent refused the stream")
+)
+
+// MessageHandler handles one type of control message from an agent.
+type MessageHandler func(ctx context.Context, agent pki.Identity, body json.RawMessage) error
+
+// Tunnel is an agent's open tunnel, on the control server's side.
+type Tunnel struct {
+	Agent  pki.Identity
+	Serial string
+	// Addr is the agent's address as the tunnel came from it.
+	Addr string
+
+	sess  *yamux.Session
+	slots slots
+}
+
+// Close ends the tunnel and every stream in it.
+func (t *Tunnel) Close() error { return t.sess.Close() }
+
+// Done is closed when the tunnel has ended.
+func (t *Tunnel) Done() <-chan struct{} { return t.sess.CloseChan() }
+
+// Dial opens a stream to port on the agent's loopback, such as sshd's,
+// and returns it once the agent has connected it.
+func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
+	if !t.slots.take() {
+		return nil, ErrTooManyStreams
+	}
+	st, err := t.sess.OpenStream()
+	if err != nil {
+		t.slots.give()
+		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
+	}
+	c := &slotConn{Conn: st, slots: t.slots}
+	// The header and the reply are bounded by dialTimeout, and by ctx.
+	_ = st.SetDeadline(time.Now().Add(dialTimeout))
+	stop := context.AfterFunc(ctx, c.expire)
+	var reply Reply
+	err = writeFrame(st, Header{Type: TypeDial, Port: port}, MaxHeader)
+	if err == nil {
+		err = readFrame(st, &reply, MaxHeader)
+	}
+	if !stop() {
+		err = errors.Join(ctx.Err(), err)
+	}
+	_ = st.SetDeadline(time.Time{})
+	switch {
+	case errors.Is(err, errTooLarge), errors.Is(err, errBadFrame):
+		// The agent broke the protocol: the tunnel ends, so nothing of
+		// the stream stays behind.
+		_ = c.Close()
+		_ = t.Close()
+		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
+	case err != nil:
+		_ = c.Close()
+		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
+	case !reply.OK:
+		_ = c.Close()
+		return nil, fmt.Errorf("%w: %s", ErrRefused, clip(reply.Error))
+	}
+	return c, nil
+}
+
+// Hub holds the control server's tunnels.
+type Hub = Registry[*Tunnel]
+
+// NewTunnelHub returns an empty Hub.
+func NewTunnelHub(o RegistryOptions) *Hub { return NewRegistry[*Tunnel](o) }
+
+// DialAgent opens a stream to port on agent's loopback through its
+// tunnel, for the gateway (§7.11).
+func DialAgent(ctx context.Context, h *Hub, agent pki.Identity, port int) (net.Conn, error) {
+	t, ok := h.Get(agent)
+	if !ok {
+		return nil, ErrNoTunnel
+	}
+	return t.Dial(ctx, port)
+}
+
+// HandlerOptions configures Handler.
+type HandlerOptions struct {
+	Hub *Hub
+	// Agent returns the agent the request's certificate names, its
+	// serial and when it expires, as auth.AgentGate's authenticator put
+	// them in the request.
+	Agent func(r *http.Request) (pki.Identity, string, bool)
+	// Check checks the request's certificate again once the tunnel is
+	// in the hub, so a revocation between the gate's check and then
+	// still closes it.
+	Check func(ctx context.Context, c *x509.Certificate) error
+	// Messages handles control messages by type; a message of another
+	// type ends the tunnel. M5.3 adds heartbeats here, M6.9 host keys.
+	Messages map[string]MessageHandler
+	// IssuedFrom returns the address a certificate was issued to, by
+	// serial, or "" when it isn't known.
+	IssuedFrom func(ctx context.Context, serial string) (string, error)
+	// Recorder audits a tunnel that replaces one from another address,
+	// or that comes from another address than its certificate's.
+	Recorder *audit.Recorder
+	// HelloTimeout bounds how long the agent takes to say hello once
+	// the tunnel is open; helloTimeout when zero.
+	HelloTimeout time.Duration
+	Logger       *slog.Logger
+}
+
+// Handler serves GET /agent/tunnel, which auth.AgentGate lets through
+// only with an accepted certificate, counted against the agent's
+// connections (server.PromoteAgentConn). The tunnel lasts as long as
+// the request, so the route needs no request timeout
+// (server.Options.MountAgentStreams).
+func Handler(o HandlerOptions) http.Handler {
+	if o.HelloTimeout <= 0 {
+		o.HelloTimeout = helloTimeout
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agent, serial, ok := o.Agent(r)
+		if !ok {
+			server.WriteError(w, http.StatusUnauthorized, "certificate_required", "Present the agent's client certificate.")
+			return
+		}
+		cert := r.TLS.VerifiedChains[0][0]
+		// The listener's per-request read deadline would end the tunnel.
+		if err := server.ClearReadDeadline(w); err != nil {
+			o.Logger.Error("tunnel: clearing the read deadline", slog.String("error", err.Error()))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			// Accept answered the request.
+			return
+		}
+		ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+		defer cancel()
+		conn := newFrameGuard(websocket.NetConn(ctx, ws, websocket.MessageBinary), time.Now)
+		sess, _ := yamux.Server(conn, muxConfig(o.Logger))
+		addr := audit.RequestFrom(r.Context()).ClientIP
+		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, slots: make(slots, MaxStreams)}
+		log := o.Logger.With(slog.String("agent", agent.String()), slog.String("serial", serial), slog.String("client_ip", addr))
+		// The tunnel is dialable, and replaces the agent's earlier one,
+		// only once the agent has said hello, within helloTimeout.
+		late := time.AfterFunc(o.HelloTimeout, func() {
+			log.Warn("tunnel: the agent didn't say hello in time; closing the tunnel")
+			_ = t.Close()
+		})
+		defer late.Stop()
+		unregister := func() {}
+		hello := func() bool {
+			if !late.Stop() {
+				return false
+			}
+			var old *Tunnel
+			var replaced bool
+			unregister, old, replaced = o.Hub.Replace(agent, serial, cert.NotAfter, t)
+			// Checked again now the tunnel is in the hub, so a revocation
+			// since the gate's check still closes it.
+			if err := o.Check(ctx, cert); err != nil {
+				log.Info("tunnel: the certificate was refused as the tunnel opened", slog.String("error", err.Error()))
+				return false
+			}
+			o.auditAddress(r.Context(), t, old, replaced, log)
+			log.Info("tunnel: open")
+			return true
+		}
+		serveAgentStreams(ctx, t, o.Messages, hello, log)
+		// serveAgentStreams has waited for hello, which set unregister.
+		unregister()
+		<-t.Done()
+		log.Info("tunnel: closed")
+	})
+}
+
+// auditAddress audits a tunnel that took the place of one from another
+// address (agent_tunnel.replace), or that comes from another address
+// than the one its certificate was issued to
+// (agent_tunnel.address_change): either can be a copied certificate.
+func (o HandlerOptions) auditAddress(ctx context.Context, t, old *Tunnel, replaced bool, log *slog.Logger) {
+	if o.Recorder == nil || t.Addr == "" || (o.Hub != nil && o.Hub.seenFrom(t.Serial, t.Addr)) {
+		return
+	}
+	details := map[string]any{"agent": t.Agent.String(), "client_ip": t.Addr}
+	record := func(action string, extra map[string]any) bool {
+		d := map[string]any{}
+		for k, v := range details {
+			d[k] = v
+		}
+		for k, v := range extra {
+			d[k] = v
+		}
+		if err := o.Recorder.Record(ctx, audit.Entry{Action: action, Target: audit.Target{Type: "agent_cert", ID: t.Serial},
+			Details: d}); err != nil {
+			log.Error("tunnel: auditing the tunnel's address", slog.String("error", err.Error()))
+			return false
+		}
+		return true
+	}
+	ok := true
+	if replaced && old.Addr != "" && old.Addr != t.Addr {
+		ok = record("agent_tunnel.replace", map[string]any{"previous_ip": old.Addr, "replaces": old.Serial})
+	}
+	if o.IssuedFrom != nil {
+		issued, err := o.IssuedFrom(ctx, t.Serial)
+		switch {
+		case err != nil:
+			log.Error("tunnel: reading the certificate's address", slog.String("error", err.Error()))
+			ok = false
+		case issued != "" && issued != t.Addr:
+			ok = record("agent_tunnel.address_change", map[string]any{"issued_ip": issued}) && ok
+		}
+	}
+	// The pair counts as seen only once its audit is recorded, so a
+	// failure is tried again at the next tunnel.
+	if ok && o.Hub != nil {
+		o.Hub.markSeen(t.Serial, t.Addr)
+	}
+}
+
+// serveAgentStreams accepts the one stream the agent opens, its control
+// stream, and serves it until the tunnel ends, calling hello at the
+// agent's hello. Anything else the agent does on its side, such as a
+// second stream or a stream that isn't a control stream, breaks the
+// protocol and ends the whole tunnel: closing only the stream would
+// leave it in the session, buffering, for closeTimeout.
+func serveAgentStreams(ctx context.Context, t *Tunnel, handlers map[string]MessageHandler, hello func() bool, log *slog.Logger) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for n := 0; ; n++ {
+		st, err := t.sess.AcceptStream()
+		if err != nil {
+			return
+		}
+		if n >= MaxAgentStreams {
+			log.Warn("tunnel: the agent opened a second stream; closing the tunnel")
+			_ = t.Close()
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// The control stream lasts as long as the tunnel.
+			defer func() { _ = t.Close() }()
+			var h Header
+			if err := readHeader(st, &h); err != nil || h.Type != TypeControl {
+				log.Warn("tunnel: the agent's stream isn't a control stream; closing the tunnel", slog.String("type", clip(h.Type)))
+				return
+			}
+			if why := serveControl(ctx, st, t.Agent, handlers, hello, log); why != "" {
+				log.Warn("tunnel: " + why + "; closing the tunnel")
+			}
+		}()
+	}
+}
+
+// serveControl reads the agent's control messages until the stream
+// ends or the agent breaks the protocol, and says how it did: the first
+// message must be the one hello, after which hello must accept the
+// tunnel, and every other one of a type handlers knows.
+func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers map[string]MessageHandler, hello func() bool, log *slog.Logger) string {
+	for n := 0; ; n++ {
+		var m Message
+		if err := readFrame(st, &m, MaxMessage); err != nil {
+			if errors.Is(err, errTooLarge) || errors.Is(err, errBadFrame) {
+				return "the agent sent a bad control message"
+			}
+			return ""
+		}
+		switch {
+		case n == 0 && m.Type != MessageHello:
+			return "the agent's first message isn't a hello"
+		case n == 0:
+			var h Hello
+			_ = json.Unmarshal(m.Body, &h)
+			log.Info("tunnel: the agent said hello", slog.String("version", clip(h.Version)))
+			if !hello() {
+				return ""
+			}
+			continue
+		case m.Type == MessageHello:
+			return "the agent said hello again"
+		}
+		handle, ok := handlers[m.Type]
+		if !ok {
+			log.Warn("tunnel: a control message of an unknown type", slog.String("type", clip(m.Type)))
+			return "the agent sent a message of an unknown type"
+		}
+		if err := handle(ctx, agent, m.Body); err != nil {
+			log.Warn("tunnel: handling a control message failed", slog.String("type", m.Type), slog.String("error", clip(err.Error())))
+		}
+	}
+}

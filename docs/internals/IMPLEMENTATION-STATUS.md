@@ -42,7 +42,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 ## M5 - agent and server lifecycle basics
 
 - [x] M5.1 PKI, join tokens and agent enrollment
-- [ ] M5.2 agent tunnel
+- [x] M5.2 agent tunnel
 - [ ] M5.3 agent bootstrap, heartbeat and progress log
 - [ ] M5.4 spawn flow and server API and CLI
 - [ ] M5.5 agent download and self-upgrade

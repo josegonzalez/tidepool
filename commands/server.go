@@ -45,6 +45,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/templates/templatesapi"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/tunnel/tunnelapi"
 	"github.com/josegonzalez/tidepool/internal/ui"
 )
 
@@ -287,7 +289,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger})
+	// Agents' tunnels (§7.6.2) close when the certificate they opened
+	// with is revoked.
+	tunnels := tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: c.clock, Logger: logger})
+	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger,
+		Revoked: tunnels.Revoked})
 	// The OIDC issuer (§7.19.3) is server.public_url, read per request.
 	// Servers' owners and templates come with the spawn flow (#39), and
 	// secret stores' audiences with #68; until both are wired no agent
@@ -390,6 +396,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
 			oidcapi.MountAgent(oidcOpts)(r)
 		},
+		MountAgentStreams: tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Logger: logger}),
 	})
 
 	if c.routesHook != nil {
@@ -426,7 +433,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { enrollSvc.Run(runCtx); close(enrollDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
-	go func() { <-runCtx.Done(); hub.Close() }()
+	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
 	logger.Info("job queue started")
 
 	err = srv.Serve(runCtx, ls, ShutdownTimeout)

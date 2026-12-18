@@ -1,0 +1,243 @@
+package agent
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
+	"github.com/josegonzalez/tidepool/internal/keys"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/metrics"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/tunnel/tunnelapi"
+)
+
+var vm1 = pki.Identity{Kind: pki.KindVM, ID: "vm1"}
+
+// env is the control server's agent listener, served as the server
+// serves it: real TLS with the TLS CA, the agent gate, the enrollment
+// routes and the tunnel, within the listener's connection limits.
+type env struct {
+	st      *store.Store
+	rec     *audit.Recorder
+	clock   *clock.Fake
+	pki     *pki.PKI
+	svc     *enroll.Service
+	hub     *tunnel.Hub
+	url     string
+	logs    *logtest.Buffer
+	agentLg *logtest.Buffer
+
+	mu    sync.Mutex
+	token string
+	// failRenew answers renewals 500, as a server that fails does.
+	failRenew bool
+}
+
+func (e *env) failRenewals(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		fail := e.failRenew
+		e.mu.Unlock()
+		if fail && r.URL.Path == "/agent/renew" {
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "failed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (e *env) setFailRenew(v bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.failRenew = v
+}
+
+// newEnv starts the server. The clock starts now, since TLS checks the
+// certificates' validity against it on both sides.
+func newEnv(t *testing.T, limits server.AgentLimits) *env {
+	t.Helper()
+	e := &env{st: storetest.New(t), clock: clock.NewFake(time.Now().Truncate(time.Second)), logs: &logtest.Buffer{},
+		agentLg: &logtest.Buffer{}}
+	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
+	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock, Logger: logger})
+	var err error
+	e.pki, err = pki.Load(t.Context(), pki.Options{Source: keys.Dir(t.TempDir()), Store: e.st, Clock: e.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.hub = tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: e.clock, Logger: logger})
+	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: e.pki, Clock: e.clock, Logger: logger, Revoked: e.hub.Revoked})
+	cfg := config.Default()
+	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },
+		Clock: e.clock, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(server.Options{Config: func() *config.Config { return cfg }, Logger: logger, Clock: e.clock,
+		Registry: metrics.NewRegistry("test"),
+		AgentMiddleware: []func(http.Handler) http.Handler{
+			e.failRenewals,
+			e.rec.Middleware(audit.MiddlewareOptions{
+				ClientIP:  func(r *http.Request) string { return server.ClientIP(r, config.AuthProxy{}) },
+				RequestID: server.RequestID,
+			}),
+			authSvc.AgentGate(enrollapi.Authenticator(e.svc)),
+		},
+		MountAgent:        enrollapi.Mount(enrollapi.Options{Service: e.svc, Logger: logger, Clock: e.clock}),
+		MountAgentStreams: tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger}),
+	})
+	agentTLS, err := e.pki.AgentTLSConfig("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := server.Listeners{HTTP: listen(t), Agent: listen(t), AgentTLS: agentTLS, AgentLimits: limits}
+	e.url = "https://" + ls.Agent.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ls, time.Second) }()
+	t.Cleanup(func() {
+		e.hub.Close()
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return e
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// newToken makes a join token for vm1 and has the agent read it.
+func (e *env) newToken(t *testing.T) {
+	t.Helper()
+	v, _, err := e.svc.CreateToken(audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindSystem}),
+		enroll.NewToken{Kind: pki.KindVM, TargetID: vm1.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setToken(v)
+}
+
+func (e *env) setToken(v string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.token = v
+}
+
+func (e *env) joinToken() (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.token, nil
+}
+
+// newAgent returns an agent of vm1 keeping its state in dir.
+func (e *env) newAgent(t *testing.T, dir string) *Agent {
+	t.Helper()
+	a, err := New(Options{URL: e.url + "/", CAPEM: e.pki.TLSCAPEM(), StateDir: dir, JoinToken: e.joinToken, Version: "test",
+		Backoff: Backoff{Min: time.Second, Max: time.Minute, Rand: func() float64 { return 0 }},
+		Clock:   e.clock, Logger: slog.New(slog.NewJSONHandler(e.agentLg, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// run runs a until the test ends or stop is called.
+func run(t *testing.T, a *Agent) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("Run = %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+// eventually waits for cond, which the agent's goroutines make true.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// tunnelSerial waits for vm1's tunnel and returns its serial.
+func (e *env) tunnelSerial(t *testing.T, not string) string {
+	t.Helper()
+	var serial string
+	eventually(t, "a tunnel", func() bool {
+		tn, ok := e.hub.Get(vm1)
+		if ok && tn.Serial != not {
+			serial = tn.Serial
+		}
+		return serial != ""
+	})
+	return serial
+}
+
+// audited returns the audit log's actions and outcomes.
+func (e *env) audited(t *testing.T) string {
+	t.Helper()
+	e.rec.Flush()
+	rows, err := e.st.ReadDB().QueryContext(t.Context(), `SELECT action || ' ' || outcome FROM audit_events ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		out = append(out, s)
+	}
+	return strings.Join(out, "\n")
+}
+
+// advanceUntil moves the fake clock on by step at each look until cond
+// holds, for an agent waiting out its backoff.
+func (e *env) advanceUntil(t *testing.T, what string, step time.Duration, cond func() bool) {
+	t.Helper()
+	eventually(t, what, func() bool {
+		if cond() {
+			return true
+		}
+		e.clock.Advance(step)
+		return false
+	})
+}

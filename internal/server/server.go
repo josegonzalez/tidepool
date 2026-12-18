@@ -73,6 +73,11 @@ type Options struct {
 	// Their contexts end after RequestTimeout.
 	MountAgent      func(r chi.Router)
 	AgentMiddleware []func(http.Handler) http.Handler
+	// MountAgentStreams, when set, adds long-lived routes to the agent
+	// listener, such as the tunnel (§7.6.2): they have AgentMiddleware
+	// but no request timeout, and last until the agent leaves or the
+	// server shuts down.
+	MountAgentStreams func(r chi.Router)
 }
 
 // Server builds the control server's HTTP handlers.
@@ -107,7 +112,7 @@ func New(o Options) *Server {
 	}
 	s.metrics = newHTTPMetrics(o.Registry)
 	s.handler = s.routes(o.Middleware, o.Mount, o.MountStreams)
-	s.agent = s.agentRoutes(o.AgentMiddleware, o.MountAgent)
+	s.agent = s.agentRoutes(o.AgentMiddleware, o.MountAgent, o.MountAgentStreams)
 	return s
 }
 
@@ -118,10 +123,10 @@ func (s *Server) Handler() http.Handler { return s.handler }
 func (s *Server) AgentHandler() http.Handler { return s.agent }
 
 // agentRoutes builds the agent listener's router: mount's routes behind
-// the request timeout, and nothing else, not even /healthz. Requests
-// without a verified client certificate, and refused ones, close their
-// connection.
-func (s *Server) agentRoutes(mws []func(http.Handler) http.Handler, mount func(chi.Router)) http.Handler {
+// the request timeout, streams' routes without it, and nothing else, not
+// even /healthz. Requests without a verified client certificate, and
+// refused ones, close their connection.
+func (s *Server) agentRoutes(mws []func(http.Handler) http.Handler, mount, streams func(chi.Router)) http.Handler {
 	r := chi.NewRouter()
 	r.Use(requestID, s.observe, s.recoverPanics, closeRefused)
 	r.Use(mws...)
@@ -133,6 +138,9 @@ func (s *Server) agentRoutes(mws []func(http.Handler) http.Handler, mount func(c
 			mount(r)
 		}
 	})
+	if streams != nil {
+		r.Group(streams)
+	}
 	return r
 }
 

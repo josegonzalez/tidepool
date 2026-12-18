@@ -1,0 +1,396 @@
+// Package agent is `tidepool agent` (PRD §7.6): it joins the control
+// server, holds and renews its identity (§7.4.4), and keeps its tunnel
+// open (§7.6.2), reconnecting with backoff.
+//
+// The identity is a key the agent makes and the certificate the control
+// server issues for it, kept in the state directory. The agent renews
+// the certificate at half its lifetime; the server revokes the old one
+// at once and closes the tunnel opened with it, so the agent reconnects
+// with the new one. A certificate that expired, as while the server was
+// stopped, or that the server refuses, is dropped, and the agent joins
+// again with the join token it reads then, without presenting it.
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+)
+
+// errClosed means the control server ended the tunnel.
+var errClosed = errors.New("agent: the control server closed the tunnel")
+
+// ErrNoJoinToken means the agent needs to join and has no join token.
+var ErrNoJoinToken = errors.New("agent: no join token to join with")
+
+// ErrJoinTokenRefused means the control server refused the join token
+// the agent holds, as unknown, used or expired: the agent doesn't send
+// it again, which would count against its address, until the token
+// changes.
+var ErrJoinTokenRefused = errors.New("agent: the control server refused the join token; waiting for a new one")
+
+// Options configures an Agent.
+type Options struct {
+	// URL is the agent listener's address, server.agent_url, such as
+	// https://tidepool.example.com:8443.
+	URL string
+	// CAPEM is the TLS CA's certificate, the only one the agent trusts.
+	CAPEM []byte
+	// StateDir keeps the agent's key and certificate.
+	StateDir string
+	// JoinToken returns the join token to join with, or "" when there
+	// is none. It is read each time the agent needs to join, so a new
+	// token, as for a server whose certificate expired while it was
+	// stopped (§7.4.5), is picked up.
+	JoinToken func() (string, error)
+	// Streams serves the streams the control server opens over the
+	// tunnel; tunnel.LoopbackDialer when nil.
+	Streams tunnel.StreamHandler
+	// Version is the agent's version, which it tells the control server.
+	Version string
+	// Backoff is the wait between failed attempts; DefaultBackoff when
+	// zero.
+	Backoff Backoff
+	Clock   clock.Clock
+	Logger  *slog.Logger
+	// Dial makes the TCP connections to the agent listener; a
+	// net.Dialer's when nil.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// Agent is a running agent.
+type Agent struct {
+	url      string
+	roots    *x509.CertPool
+	dir      string
+	token    func() (string, error)
+	streams  tunnel.StreamHandler
+	version  string
+	backoff  Backoff
+	clock    clock.Clock
+	log      *slog.Logger
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
+	retryAt  time.Time
+	onListen func()
+	// refused is the SHA-256 of the last join token the server refused.
+	refused [sha256.Size]byte
+	// renewBackoff spaces failed renewals, apart from reconnects.
+	renewBackoff Backoff
+	// cur is the identity the agent holds; unsaved when saving it
+	// failed.
+	cur     *Identity
+	unsaved bool
+}
+
+const (
+	// stableAfter is how long a tunnel stays open before the reconnect
+	// backoff starts over.
+	stableAfter = time.Minute
+	// attemptTimeout bounds one join, renewal or tunnel connection,
+	// from the TCP connection to the answer.
+	attemptTimeout = 30 * time.Second
+)
+
+// New checks the options and returns an Agent.
+func New(o Options) (*Agent, error) {
+	u, err := url.Parse(o.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, fmt.Errorf("agent: the control server's agent URL %q must be https://host[:port]", o.URL)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(o.CAPEM) {
+		return nil, errors.New("agent: the CA certificate holds no PEM certificate")
+	}
+	if o.StateDir == "" {
+		return nil, errors.New("agent: a state directory is needed")
+	}
+	a := &Agent{url: strings.TrimSuffix(u.String(), "/"), roots: roots, dir: o.StateDir, token: o.JoinToken,
+		streams: o.Streams, version: o.Version, backoff: o.Backoff, clock: o.Clock, log: o.Logger, dial: o.Dial}
+	if a.token == nil {
+		a.token = func() (string, error) { return "", nil }
+	}
+	if a.streams == nil {
+		a.streams = tunnel.LoopbackDialer{}
+	}
+	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
+		a.backoff = DefaultBackoff
+	}
+	a.renewBackoff = Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand}
+	if a.clock == nil {
+		a.clock = clock.New()
+	}
+	if a.log == nil {
+		a.log = slog.Default()
+	}
+	if a.dial == nil {
+		a.dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	if err := a.checkStateDir(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// checkStateDir makes an existing state directory, which holds the
+// agent's key, private to its owner.
+func (a *Agent) checkStateDir() error {
+	fi, err := os.Lstat(a.dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("agent: the state directory: %w", err)
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("agent: the state directory %s is a symbolic link; name the directory itself", a.dir)
+	case !fi.IsDir():
+		return fmt.Errorf("agent: the state directory %s isn't a directory", a.dir)
+	case !ownedByMe(fi):
+		return fmt.Errorf("agent: the state directory %s belongs to another user", a.dir)
+	case fi.Mode().Perm()&0o077 == 0:
+		return nil
+	}
+	if err := os.Chmod(a.dir, fi.Mode().Perm()&0o700); err != nil {
+		return fmt.Errorf("agent: making the state directory private: %w", err)
+	}
+	a.log.Warn("agent: the state directory was open to other users; made it private", slog.String("dir", a.dir),
+		slog.String("was", fi.Mode().Perm().String()))
+	return nil
+}
+
+// Run keeps the agent's identity and tunnel until ctx ends, and returns
+// nil then.
+func (a *Agent) Run(ctx context.Context) error {
+	for ctx.Err() == nil {
+		id, err := a.identity(ctx)
+		if err == nil {
+			err = a.session(ctx, id)
+		}
+		if err == nil || ctx.Err() != nil {
+			continue
+		}
+		wait := a.backoff.Next()
+		var ae *APIError
+		if errors.As(err, &ae) && ae.RetryAfter > wait {
+			wait = ae.RetryAfter
+		}
+		a.log.Warn("agent: can't reach the control server; trying again", slog.String("error", err.Error()),
+			slog.String("wait", wait.String()))
+		a.sleep(ctx, wait)
+	}
+	return nil
+}
+
+// sleep waits d on the agent's clock, or until ctx ends.
+func (a *Agent) sleep(ctx context.Context, d time.Duration) {
+	t := a.clock.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C():
+	}
+}
+
+// identity returns the agent's identity: the one it holds, renewed when
+// it is due, or a new one from a join when it holds none, or one that
+// expired.
+func (a *Agent) identity(ctx context.Context) (Identity, error) {
+	if a.cur == nil {
+		id, err := loadIdentity(a.dir)
+		switch {
+		case err == nil:
+			a.cur = &id
+		case errors.Is(err, errBadIdentity):
+			a.log.Warn("agent: the stored identity can't be read; joining again", slog.String("error", err.Error()))
+			if err := a.forget(); !errors.Is(err, errNoIdentity) {
+				return Identity{}, err
+			}
+		case !errors.Is(err, errNoIdentity):
+			// Not the identity's fault, as a permission: kept, and tried
+			// again after the backoff.
+			return Identity{}, fmt.Errorf("agent: reading the identity: %w", err)
+		}
+	}
+	if a.cur != nil && !a.clock.Now().Before(a.cur.Leaf.NotAfter) {
+		// The listener checks a presented certificate in the handshake,
+		// so an expired one would fail it: join without it (§7.4.4).
+		a.log.Info("agent: the certificate expired; joining again", slog.String("not_after", a.cur.Leaf.NotAfter.Format(time.RFC3339)))
+		if err := a.forget(); !errors.Is(err, errNoIdentity) {
+			return Identity{}, err
+		}
+	}
+	if a.cur != nil {
+		if a.unsaved {
+			a.keep(*a.cur)
+		}
+		return a.renewIfDue(ctx, *a.cur)
+	}
+	token, err := a.token()
+	if err != nil {
+		return Identity{}, fmt.Errorf("agent: reading the join token: %w", err)
+	}
+	if token == "" {
+		return Identity{}, ErrNoJoinToken
+	}
+	sum := sha256.Sum256([]byte(token))
+	if sum == a.refused {
+		return Identity{}, ErrJoinTokenRefused
+	}
+	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	id, err := a.join(actx, token)
+	var ae *APIError
+	if errors.As(err, &ae) && (ae.Code == "invalid_token" || ae.Code == "token_kind") {
+		a.refused = sum
+	}
+	if err != nil {
+		return Identity{}, err
+	}
+	a.keep(id)
+	a.retryAt = time.Time{}
+	a.renewBackoff.Reset()
+	a.log.Info("agent: joined", slog.String("agent", id.Leaf.Subject.CommonName), slog.String("serial", serial(id)))
+	return id, nil
+}
+
+// keep makes id the agent's identity and saves it. When the save fails,
+// the agent goes on with id in memory, since the server has issued it
+// and revoked any earlier one, and saves it again next time.
+func (a *Agent) keep(id Identity) {
+	a.cur = &id
+	if err := saveIdentity(a.dir, id); err != nil {
+		a.unsaved = true
+		a.log.Error("agent: saving the identity failed; keeping it in memory and trying again", slog.String("error", err.Error()))
+		return
+	}
+	a.unsaved = false
+}
+
+// forget drops the identity and reports errNoIdentity, or why it
+// couldn't.
+func (a *Agent) forget() error {
+	a.cur, a.unsaved = nil, false
+	if err := dropIdentity(a.dir); err != nil {
+		return fmt.Errorf("agent: dropping the identity: %w", err)
+	}
+	return errNoIdentity
+}
+
+// renewAt is when the agent next tries to renew id: at half its
+// lifetime, or later after a failed try.
+func (a *Agent) renewAt(id Identity) time.Time {
+	if a.retryAt.After(id.RenewAfter) {
+		return a.retryAt
+	}
+	return id.RenewAfter
+}
+
+// renewIfDue renews id when its renewal is due. A certificate the server
+// refuses is dropped, so the agent joins again; on any other failure the
+// agent goes on with id, which is still valid, and tries again after the
+// renewal's own backoff.
+func (a *Agent) renewIfDue(ctx context.Context, id Identity) (Identity, error) {
+	if a.clock.Now().Before(a.renewAt(id)) {
+		return id, nil
+	}
+	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	next, err := a.renew(actx, id)
+	var ae *APIError
+	switch {
+	case err == nil:
+		a.keep(next)
+		a.retryAt = time.Time{}
+		a.renewBackoff.Reset()
+		a.log.Info("agent: renewed the certificate", slog.String("serial", serial(next)), slog.String("replaces", serial(id)))
+		return next, nil
+	case errors.As(err, &ae) && (ae.Status == 401 || ae.Code == "not_newest"):
+		// Revoked, or replaced by a renewal this agent didn't make.
+		a.log.Warn("agent: the control server refused the certificate; joining again", slog.String("error", err.Error()))
+		if ferr := a.forget(); !errors.Is(ferr, errNoIdentity) {
+			return Identity{}, ferr
+		}
+		return Identity{}, err
+	}
+	wait := a.renewBackoff.Next()
+	if errors.As(err, &ae) && ae.RetryAfter > wait {
+		wait = ae.RetryAfter
+	}
+	a.retryAt = a.clock.Now().Add(wait)
+	a.log.Warn("agent: renewing the certificate failed; trying again later", slog.String("error", err.Error()),
+		slog.String("wait", wait.String()))
+	return id, nil
+}
+
+// session opens the tunnel with id and serves it until it ends or ctx
+// ends. The agent renews the certificate while the tunnel stays open; a
+// renewal revokes the certificate the tunnel opened with, so after one
+// the agent reconnects at once with the new certificate, and after a
+// failed one keeps the tunnel and tries again later. The reconnect
+// backoff starts over only once a tunnel has stayed open for
+// stableAfter, so a tunnel the server keeps closing, as for two agents
+// sharing an identity, is retried ever more slowly.
+func (a *Agent) session(ctx context.Context, id Identity) error {
+	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	t, err := tunnel.Dial(dctx, tunnel.DialOptions{URL: a.url, TLS: tlsConfig(a.roots, a.clock.Now, &id.Cert),
+		DialContext: a.dial, Version: a.version, Logger: a.log})
+	cancel()
+	if err != nil {
+		var se *tunnel.StatusError
+		if errors.As(err, &se) && se.Status == 401 {
+			a.log.Warn("agent: the control server refused the certificate; joining again", slog.String("error", err.Error()))
+			if ferr := a.forget(); !errors.Is(ferr, errNoIdentity) {
+				return ferr
+			}
+		}
+		return err
+	}
+	served := make(chan struct{})
+	sctx, stop := context.WithCancel(ctx)
+	go func() { t.Serve(sctx, a.streams); close(served) }()
+	defer func() {
+		stop()
+		_ = t.Close()
+		<-served
+	}()
+	a.log.Info("agent: the tunnel is open", slog.String("serial", serial(id)))
+	if a.onListen != nil {
+		a.onListen()
+	}
+	stable := a.clock.NewTimer(stableAfter)
+	defer stable.Stop()
+	renew := a.clock.NewTimer(a.clock.Until(a.renewAt(id)))
+	defer renew.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-stable.C():
+			a.backoff.Reset()
+		case <-renew.C():
+			next, err := a.renewIfDue(ctx, id)
+			if err != nil {
+				return err
+			}
+			if next.Leaf != id.Leaf {
+				return nil
+			}
+			renew.Reset(a.clock.Until(a.renewAt(id)))
+		case <-t.Done():
+			return errClosed
+		}
+	}
+}
+
+func serial(id Identity) string { return fmt.Sprintf("%x", id.Leaf.SerialNumber.Bytes()) }

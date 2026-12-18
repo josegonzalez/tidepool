@@ -1,0 +1,798 @@
+package tunnel
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+)
+
+// testCA signs a server certificate for 127.0.0.1 and agents' client
+// certificates.
+type testCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pool *x509.CertPool
+}
+
+func newCA(t *testing.T) *testCA {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(c)
+	return &testCA{cert: c, key: k, pool: pool}
+}
+
+func (ca *testCA) issue(t *testing.T, serial int64, cn string, server bool) tls.Certificate {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	if server {
+		tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	} else {
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, k.Public(), ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, _ := x509.ParseCertificate(der)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k, Leaf: leaf}
+}
+
+type tenv struct {
+	ca       *testCA
+	hub      *Hub
+	url      string
+	logs     *logtest.Buffer
+	mu       sync.Mutex
+	refuse   error
+	messages chan string
+	// ips are the client addresses the next tunnels come from, in turn.
+	ips    []string
+	issued string
+	issErr error
+	st     *store.Store
+	rec    *audit.Recorder
+}
+
+// newTEnv serves Handler over real TLS that asks for a client
+// certificate, as the agent listener does.
+func newTEnv(t *testing.T) *tenv {
+	t.Helper()
+	e := &tenv{ca: newCA(t), logs: &logtest.Buffer{}, messages: make(chan string, 16), st: storetest.New(t)}
+	log := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	e.rec = audit.New(audit.Options{Store: e.st, Logger: log})
+	e.hub = NewTunnelHub(RegistryOptions{Logger: log})
+	h := Handler(HandlerOptions{
+		Hub: e.hub,
+		Agent: func(r *http.Request) (pki.Identity, string, bool) {
+			if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+				return pki.Identity{}, "", false
+			}
+			c := r.TLS.VerifiedChains[0][0]
+			return pki.Identity{Kind: pki.KindVM, ID: c.Subject.CommonName}, c.SerialNumber.String(), true
+		},
+		Check: func(context.Context, *x509.Certificate) error {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.refuse
+		},
+		Messages: map[string]MessageHandler{
+			"note": func(_ context.Context, agent pki.Identity, body json.RawMessage) error {
+				e.messages <- agent.ID + " " + string(body)
+				return nil
+			},
+			"fail": func(context.Context, pki.Identity, json.RawMessage) error {
+				return errors.New("handler failed " + strings.Repeat("x", 500))
+			},
+		},
+		IssuedFrom: func(context.Context, string) (string, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.issued, e.issErr
+		},
+		Recorder:     e.rec,
+		HelloTimeout: time.Second,
+		Logger:       log,
+	})
+	// As the audit middleware does, the request carries its client
+	// address, here the next one the test set.
+	withIP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		ip := ""
+		if len(e.ips) > 0 {
+			ip, e.ips = e.ips[0], e.ips[1:]
+		}
+		e.mu.Unlock()
+		h.ServeHTTP(w, r.WithContext(audit.WithRequest(r.Context(), audit.Request{ClientIP: ip})))
+	})
+	ts := httptest.NewUnstartedServer(withIP)
+	ts.TLS = &tls.Config{Certificates: []tls.Certificate{e.ca.issue(t, 2, "server", true)}, ClientAuth: tls.VerifyClientCertIfGiven,
+		ClientCAs: e.ca.pool, MinVersion: tls.VersionTLS13}
+	ts.StartTLS()
+	t.Cleanup(func() {
+		e.hub.Close()
+		ts.Close()
+	})
+	e.url = ts.URL
+	return e
+}
+
+func (e *tenv) dial(t *testing.T, id string, serial int64) *Client {
+	t.Helper()
+	c, err := e.tryDial(t, id, serial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func (e *tenv) tryDial(t *testing.T, id string, serial int64) (*Client, error) {
+	t.Helper()
+	cfg := &tls.Config{RootCAs: e.ca.pool, MinVersion: tls.VersionTLS13}
+	if id != "" {
+		cfg.Certificates = []tls.Certificate{e.ca.issue(t, serial, id, false)}
+	}
+	return Dial(t.Context(), DialOptions{URL: e.url, TLS: cfg, Version: "1.2.3"})
+}
+
+// waitTunnel waits for the hub to hold the agent's tunnel.
+func (e *tenv) waitTunnel(t *testing.T, id string) *Tunnel {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if tn, ok := e.hub.Get(pki.Identity{Kind: pki.KindVM, ID: id}); ok {
+			return tn
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no tunnel for %s", id)
+	return nil
+}
+
+// echoServer listens on the loopback and echoes each line.
+func echoServer(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func TestTunnelDialsThroughTheAgent(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), LoopbackDialer{})
+	tn := e.waitTunnel(t, "vm1")
+	if tn.Serial != "10" {
+		t.Errorf("serial = %q", tn.Serial)
+	}
+	port := echoServer(t)
+	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn, "hello\n")
+	if line, _ := bufio.NewReader(conn).ReadString('\n'); line != "hello\n" {
+		t.Errorf("echo = %q", line)
+	}
+	_ = conn.Close()
+
+	// Refused streams: a bad port, and nothing listening.
+	if _, err := tn.Dial(t.Context(), 0); !errors.Is(err, ErrRefused) {
+		t.Errorf("Dial(0) = %v", err)
+	}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	closed := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	if _, err := tn.Dial(t.Context(), closed); !errors.Is(err, ErrRefused) {
+		t.Errorf("Dial(closed port) = %v", err)
+	}
+	// A canceled context ends the dial.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := tn.Dial(ctx, port); err == nil {
+		t.Error("Dial with a canceled context succeeded")
+	}
+}
+
+func TestTunnelControlMessages(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	e.waitTunnel(t, "vm1")
+	for _, typ := range []string{"fail", "note"} {
+		if err := c.Send(typ, json.RawMessage(`{"n":1}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case m := <-e.messages:
+		if m != `vm1 {"n":1}` {
+			t.Errorf("message = %q", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no message")
+	}
+	if err := c.Send("note", json.RawMessage(`"`+strings.Repeat("x", MaxMessage)+`"`)); !errors.Is(err, errTooLarge) {
+		t.Errorf("Send(too large) = %v", err)
+	}
+	// A message of an unknown type ends the tunnel.
+	if err := c.Send(strings.Repeat("u", 1000), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, c.Done(), "a tunnel with an unknown message")
+	logs := e.logs.String()
+	for _, w := range []string{`"version":"1.2.3"`, "unknown type", "handler failed"} {
+		if !strings.Contains(logs, w) {
+			t.Errorf("logs have no %q", w)
+		}
+	}
+	// Agent-supplied strings are cut short in the log.
+	if strings.Contains(logs, strings.Repeat("u", maxLogged+1)) || strings.Contains(logs, strings.Repeat("x", maxLogged+1)) {
+		t.Error("a long agent-supplied string was logged whole")
+	}
+}
+
+func waitDone(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s stayed open", what)
+	}
+}
+
+// rawDial opens a tunnel's WebSocket and session without the client's
+// control stream, to break the protocol.
+func (e *tenv) rawDial(t *testing.T, id string, serial int64) *yamux.Session {
+	t.Helper()
+	cfg := &tls.Config{RootCAs: e.ca.pool, MinVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{e.ca.issue(t, serial, id, false)}}
+	ws, _, err := websocket.Dial(t.Context(), "wss"+strings.TrimPrefix(e.url, "https")+"/agent/tunnel", //nolint:bodyclose
+		&websocket.DialOptions{HTTPClient: &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := yamux.Client(websocket.NetConn(context.Background(), ws, websocket.MessageBinary), muxConfig(slog.Default()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
+}
+
+// control opens the raw session's control stream and says hello.
+func control(t *testing.T, sess *yamux.Session) net.Conn {
+	t.Helper()
+	st, err := sess.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(st, Header{Type: TypeControl}, MaxHeader); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(st, Message{Type: MessageHello}, MaxMessage); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// TestAgentProtocolViolationsCloseTheTunnel breaks the protocol on the
+// agent's side in each way it can: each ends the whole tunnel, so
+// nothing the agent sent stays buffered in the session.
+func TestAgentProtocolViolationsCloseTheTunnel(t *testing.T) {
+	t.Parallel()
+	for name, violate := range map[string]func(t *testing.T, e *tenv, sess *yamux.Session){
+		"second stream": func(t *testing.T, e *tenv, sess *yamux.Session) {
+			control(t, sess)
+			tn := e.waitTunnel(t, "vm1")
+			// The agent floods streams with data, as the reviewer's
+			// proof of concept did.
+			for range 400 {
+				st, err := sess.OpenStream()
+				if err != nil {
+					break
+				}
+				_, _ = st.Write(make([]byte, 64<<10))
+			}
+			waitDone(t, tn.Done(), "the tunnel")
+			// The session stopped taking streams when it closed: what the
+			// agent sent is bounded by the streams accepted before then.
+			if n := tn.sess.NumStreams(); n > MaxAgentStreams+acceptBacklog+1 {
+				t.Errorf("%d streams in the closed session", n)
+			}
+		},
+		"bad header": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st, _ := sess.OpenStream()
+			_ = writeFrame(st, Header{Type: TypeDial, Port: 22}, MaxHeader)
+		},
+		"header too large": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st, _ := sess.OpenStream()
+			_, _ = st.Write([]byte{0xff, 0xff})
+		},
+		"no hello": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st, _ := sess.OpenStream()
+			_ = writeFrame(st, Header{Type: TypeControl}, MaxHeader)
+			_ = writeFrame(st, Message{Type: "note"}, MaxMessage)
+		},
+		"second hello": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st := control(t, sess)
+			_ = writeFrame(st, Message{Type: MessageHello}, MaxMessage)
+		},
+		"bad message": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st := control(t, sess)
+			_, _ = st.Write([]byte{0, 1, '{'})
+		},
+		"control stream closed": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			_ = control(t, sess).Close()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newTEnv(t)
+			sess := e.rawDial(t, "vm1", 10)
+			violate(t, e, sess)
+			waitDone(t, sess.CloseChan(), "the agent's session")
+			eventually(t, func() bool { return e.hub.Len() == 0 })
+		})
+	}
+}
+
+func eventually(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// garbageHandler answers a dial stream with a reply that isn't JSON.
+type garbageHandler struct{ refuse string }
+
+func (h garbageHandler) ServeStream(_ context.Context, _ Header, s *Stream) {
+	if h.refuse != "" {
+		s.Refuse(h.refuse)
+		return
+	}
+	s.answered = true
+	_, _ = s.Write([]byte{0, 1, '{'})
+}
+
+func TestDialProtocolViolationClosesTheTunnel(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), garbageHandler{})
+	tn := e.waitTunnel(t, "vm1")
+	if _, err := tn.Dial(t.Context(), 22); !errors.Is(err, errBadFrame) {
+		t.Errorf("Dial = %v", err)
+	}
+	waitDone(t, tn.Done(), "a tunnel whose agent sent a bad reply")
+}
+
+func TestDialClipsTheAgentsReason(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), garbageHandler{refuse: strings.Repeat("r", 1000)})
+	tn := e.waitTunnel(t, "vm1")
+	_, err := tn.Dial(t.Context(), 22)
+	if !errors.Is(err, ErrRefused) || len(err.Error()) > 200 {
+		t.Errorf("Dial = %v", err)
+	}
+}
+
+// TestTunnelAddressesAudited opens a tunnel from the certificate's
+// address, then one from another address that replaces it.
+func TestTunnelAddressesAudited(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	e.mu.Lock()
+	e.ips = []string{"192.0.2.1", "198.51.100.2"}
+	e.issued = "192.0.2.1"
+	e.mu.Unlock()
+	e.dial(t, "vm1", 10)
+	e.waitTunnel(t, "vm1")
+	e.dial(t, "vm1", 10)
+	eventually(t, func() bool {
+		tn, ok := e.hub.Get(pki.Identity{Kind: pki.KindVM, ID: "vm1"})
+		return ok && tn.Addr == "198.51.100.2"
+	})
+	eventually(t, func() bool { return len(e.audited(t)) == 2 })
+	got := strings.Join(e.audited(t), "\n")
+	for _, w := range []string{`agent_tunnel.replace {"agent":"vm:vm1","client_ip":"198.51.100.2","previous_ip":"192.0.2.1","replaces":"10"}`,
+		`agent_tunnel.address_change {"agent":"vm:vm1","client_ip":"198.51.100.2","issued_ip":"192.0.2.1"}`} {
+		if !strings.Contains(got, w) {
+			t.Errorf("audit has no %s:\n%s", w, got)
+		}
+	}
+	// The address of the certificate can't be read: logged.
+	e.mu.Lock()
+	e.ips = []string{"203.0.113.9"}
+	e.issErr = errors.New("database gone")
+	e.mu.Unlock()
+	e.dial(t, "vm1", 11)
+	eventually(t, func() bool { return strings.Contains(e.logs.String(), "database gone") })
+}
+
+func (e *tenv) audited(t *testing.T) []string {
+	t.Helper()
+	e.rec.Flush()
+	rows, err := e.st.ReadDB().QueryContext(t.Context(), `SELECT action || ' ' || coalesce(details, '') FROM audit_events ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestTunnelClosedOnRevokeAndReplace(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	e.waitTunnel(t, "vm1")
+	// A second tunnel of the agent replaces the first.
+	c2 := e.dial(t, "vm1", 11)
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first tunnel stayed open")
+	}
+	eventually(t, func() bool { return e.waitTunnel(t, "vm1").Serial == "11" })
+	e.hub.Revoked([]string{"11"})
+	select {
+	case <-c2.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a revoked tunnel stayed open")
+	}
+}
+
+func TestTunnelRefused(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	// No certificate.
+	_, err := e.tryDial(t, "", 0)
+	var se *StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusUnauthorized || se.Code != "certificate_required" {
+		t.Errorf("Dial without a certificate = %v", err)
+	}
+	if !strings.Contains(err.Error(), "401") {
+		t.Errorf("error = %q", err)
+	}
+	// Revoked as the tunnel opened.
+	e.mu.Lock()
+	e.refuse = errors.New("revoked")
+	e.mu.Unlock()
+	c, err := e.tryDial(t, "vm1", 12)
+	if err == nil {
+		select {
+		case <-c.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("a refused tunnel stayed open")
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for e.hub.Len() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if e.hub.Len() != 0 {
+		t.Error("a refused tunnel is held")
+	}
+	// Nothing listens: the connection fails before any answer.
+	_, err = Dial(t.Context(), DialOptions{URL: "https://127.0.0.1:1", TLS: &tls.Config{MinVersion: tls.VersionTLS13}})
+	if err == nil {
+		t.Error("Dial to a closed port succeeded")
+	}
+}
+
+func TestTunnelLimitsServerStreams(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	block := make(chan struct{})
+	defer close(block)
+	go c.Serve(t.Context(), blockingHandler{block})
+	tn := e.waitTunnel(t, "vm1")
+	var conns []net.Conn
+	for range MaxStreams {
+		conn, err := tn.Dial(t.Context(), 22)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+	}
+	if _, err := tn.Dial(t.Context(), 22); !errors.Is(err, ErrTooManyStreams) {
+		t.Errorf("Dial over the limit = %v", err)
+	}
+	_ = conns[0].Close()
+	_ = conns[0].Close()
+	// The agent lets its side go once it sees the stream end.
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		var conn net.Conn
+		if conn, err = tn.Dial(t.Context(), 22); err == nil {
+			_ = conn.Close()
+			break
+		}
+	}
+	if err != nil {
+		t.Errorf("Dial after a close = %v", err)
+	}
+}
+
+// blockingHandler accepts every stream and holds it until the control
+// server closes it.
+type blockingHandler struct{ block chan struct{} }
+
+func (h blockingHandler) ServeStream(_ context.Context, _ Header, s *Stream) {
+	_ = s.Accept()
+	_, _ = io.Copy(io.Discard, s)
+}
+
+// silentHandler never answers.
+type silentHandler struct{}
+
+func (silentHandler) ServeStream(context.Context, Header, *Stream) {}
+
+// hangingHandler doesn't answer until the tunnel ends.
+type hangingHandler struct{}
+
+func (hangingHandler) ServeStream(ctx context.Context, _ Header, _ *Stream) { <-ctx.Done() }
+
+// TestDialEndsWithItsContext dials an agent that doesn't answer: Dial
+// returns when its context ends, not after yamux's own timeouts.
+func TestDialEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), hangingHandler{})
+	tn := e.waitTunnel(t, "vm1")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := DialAgent(ctx, e.hub, tn.Agent, 22); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Dial = %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Dial took %v after its context ended", d)
+	}
+	if _, err := DialAgent(ctx, e.hub, pki.Identity{Kind: pki.KindVM, ID: "nobody"}, 22); !errors.Is(err, ErrNoTunnel) {
+		t.Errorf("DialAgent(no tunnel) = %v", err)
+	}
+}
+
+// TestSlotConnHalfClose closes a dial stream for writing: its slot is
+// held until it is closed.
+func TestSlotConnHalfClose(t *testing.T) {
+	t.Parallel()
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	s := make(slots, 1)
+	s.take()
+	c := &slotConn{Conn: a, slots: s}
+	_ = c.CloseWrite()
+	if s.take() {
+		t.Fatal("CloseWrite gave the slot back")
+	}
+	_ = c.Close()
+	_ = c.Close()
+	// Once the stream is gone, here at once, the slot comes back.
+	eventually(t, s.take)
+}
+
+// TestProxyClosesBothOnError fails one direction: Proxy closes both
+// ends at once, though the other peer holds its connection open.
+func TestProxyClosesBothOnError(t *testing.T) {
+	t.Parallel()
+	a1, a2 := net.Pipe()
+	b1, b2 := net.Pipe()
+	defer func() { _ = b2.Close() }()
+	done := make(chan struct{})
+	go func() { Proxy(a2, b1); close(done) }()
+	_ = a1.SetDeadline(time.Now())
+	// a1's peer, a2, now fails a write; force a read error on a2.
+	_ = a2.SetReadDeadline(time.Now())
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Proxy waited on a held connection after an error")
+	}
+}
+
+func TestClientRefusesUnservedAndExtraStreams(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), silentHandler{})
+	tn := e.waitTunnel(t, "vm1")
+	if _, err := tn.Dial(t.Context(), 22); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "not served") {
+		t.Errorf("Dial to a silent handler = %v", err)
+	}
+	// A stream type the loopback dialer doesn't serve.
+	r, w := net.Pipe()
+	defer func() { _ = r.Close() }()
+	go LoopbackDialer{}.ServeStream(t.Context(), Header{Type: "relay"}, &Stream{Conn: w})
+	var reply Reply
+	if err := readFrame(r, &reply, MaxHeader); err != nil || reply.OK || !strings.Contains(reply.Error, "relay") {
+		t.Errorf("relay reply = %+v, %v", reply, err)
+	}
+}
+
+func TestClientStreamHeaderErrors(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), LoopbackDialer{})
+	tn := e.waitTunnel(t, "vm1")
+	// A header too large is refused before it is read.
+	st, err := tn.sess.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.Write([]byte{0xff, 0xff})
+	if _, err := st.Read(make([]byte, 1)); err == nil {
+		t.Error("a stream with a header too large stayed open")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(e.logs.String(), "reading a stream") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestFrames(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	if err := writeFrame(&b, strings.Repeat("x", 100), 10); !errors.Is(err, errTooLarge) {
+		t.Errorf("writeFrame(too large) = %v", err)
+	}
+	if err := writeFrame(&b, func() {}, 10); err == nil {
+		t.Error("writeFrame(func) succeeded")
+	}
+	var h Header
+	if err := readFrame(strings.NewReader("\x00\x03abc"), &h, 10); err == nil {
+		t.Error("readFrame(bad JSON) succeeded")
+	}
+	if err := readFrame(strings.NewReader("\x00\x05ab"), &h, 10); err == nil {
+		t.Error("readFrame(short) succeeded")
+	}
+	l := muxLogger{slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	l.Print("a")
+	l.Printf("%s", "b")
+	l.Println("c")
+}
+
+func TestProxy(t *testing.T) {
+	t.Parallel()
+	a1, a2 := net.Pipe()
+	b1, b2 := net.Pipe()
+	done := make(chan struct{})
+	go func() { Proxy(a2, b1); close(done) }()
+	go func() { _, _ = io.WriteString(a1, "x"); _ = a1.Close() }()
+	buf := make([]byte, 1)
+	if _, err := io.ReadFull(b2, buf); err != nil || buf[0] != 'x' {
+		t.Errorf("read %q, %v", buf, err)
+	}
+	_ = b2.Close()
+	<-done
+}
+
+// TestServeEndsWithTheTunnel closes the tunnel from the server's side:
+// Serve returns, though its context goes on.
+func TestServeEndsWithTheTunnel(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	served := make(chan struct{})
+	go func() { c.Serve(context.Background(), hangingHandler{}); close(served) }()
+	tn := e.waitTunnel(t, "vm1")
+	go func() { _, _ = tn.Dial(t.Context(), 22) }()
+	_ = tn.Close()
+	waitDone(t, served, "Serve")
+}
+
+// TestClientRefusesExtraStreams opens more streams than the agent
+// serves at once: it refuses the extra one.
+func TestClientRefusesExtraStreams(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	block := make(chan struct{})
+	defer close(block)
+	go c.Serve(t.Context(), blockingHandler{block})
+	tn := e.waitTunnel(t, "vm1")
+	for range MaxStreams {
+		if _, err := tn.Dial(t.Context(), 22); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Past the tunnel's own bound, as a control server that doesn't
+	// keep it would.
+	st, err := tn.sess.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply Reply
+	if err := readFrame(st, &reply, MaxHeader); err != nil || reply.OK || !strings.Contains(reply.Error, "as many streams") {
+		t.Errorf("reply = %+v, %v", reply, err)
+	}
+}
+
+func TestHandlerDefaults(t *testing.T) {
+	t.Parallel()
+	h := Handler(HandlerOptions{Agent: func(*http.Request) (pki.Identity, string, bool) { return pki.Identity{}, "", false }})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/agent/tunnel", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d", w.Code)
+	}
+	if err := NoRedirects(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Errorf("NoRedirects = %v", err)
+	}
+	// Without IssuedFrom, only a replacement is audited.
+	st := storetest.New(t)
+	o := HandlerOptions{Recorder: audit.New(audit.Options{Store: st})}
+	tn := &Tunnel{Agent: pki.Identity{Kind: pki.KindVM, ID: "vm1"}, Serial: "1", Addr: "192.0.2.1"}
+	o.auditAddress(t.Context(), tn, nil, false, slog.Default())
+}

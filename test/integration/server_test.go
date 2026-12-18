@@ -130,6 +130,7 @@ func TestServer(t *testing.T) {
 		err  error
 	}
 	started := make(chan scanResult, 1)
+	serverLogs := &logBuffer{}
 	go func() {
 		lines := bufio.NewScanner(stdout)
 		listening := 0
@@ -152,7 +153,7 @@ func TestServer(t *testing.T) {
 			err = fmt.Errorf("the server stopped before listening")
 		}
 		started <- scanResult{logs.String(), err}
-		_, _ = io.Copy(io.Discard, stdout)
+		_, _ = io.Copy(serverLogs, stdout)
 	}()
 	select {
 	case res := <-started:
@@ -175,6 +176,7 @@ func TestServer(t *testing.T) {
 
 	signIn(t, "http://"+httpAddr)
 	checkAgentListener(t, agentAddr, filepath.Join(dir, "data", "keys"))
+	checkAgentTunnel(t, bin, agentAddr, filepath.Join(dir, "data"), serverLogs)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

@@ -245,6 +245,8 @@ var DefaultRules = map[string]Rule{
 	"GET /.well-known/openid-configuration": rulePublic,
 	"GET /oidc/jwks":                        rulePublic,
 	"POST /agent/identity-token":            {Agent: true},
+	// The tunnel (§7.6.2, #37).
+	"GET /agent/tunnel": {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and
