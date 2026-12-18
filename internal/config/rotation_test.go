@@ -16,7 +16,7 @@ func TestRotationValidation(t *testing.T) {
 	checkProblems(t, problems(t, c), []string{
 		"keys.rotation.ssh_ca.retire_after: must be at least 61m, so nothing the old key issued is still valid when it retires",
 		"keys.rotation.tls_ca.retire_after: must be at least 1445m, so nothing the old key issued is still valid when it retires",
-		"keys.rotation.oidc.publish: must be at least 1h",
+		"keys.rotation.oidc.publish: must be at least 61m",
 		"keys.rotation.oidc.retire_after: must be at least 11m, so nothing the old key issued is still valid when it retires",
 	})
 	// The minimums are allowed, and longer periods.

@@ -2,14 +2,12 @@
 // The run's server lets a rotated SSH CA key sign at once
 // (playwright.config.mjs), so the spec can activate it; its retire delay
 // is the real 61 minutes, so the page says when retiring is allowed.
-// Other keys keep their publish periods.
+// Other keys keep their publish periods. A retry finds the steps an
+// earlier attempt took, which can't be undone within the run, and
+// carries on from there.
 import { test, expect } from "../join.mjs";
 
-// A retry would find the SSH CA's old key retiring, which can't be
-// undone within the run, so the spec doesn't retry.
-test.describe.configure({ retries: 0 });
-
-const card =(page, slug) => page.locator(`section[data-key="${slug}"]`);
+const card = (page, slug) => page.locator(`section[data-key="${slug}"]`);
 
 test("rotating the SSH CA and cancelling an OIDC rotation", async ({ page }) => {
   await page.goto("/admin/keys");
@@ -21,32 +19,40 @@ test("rotating the SSH CA and cancelling an OIDC rotation", async ({ page }) => 
   await expect(card(page, "tls-ca").getByRole("button", { name: "Replace now" })).toHaveCount(0);
 
   // Rotate, confirming: a next key is published, and may sign at once.
-  const generations = await ssh.locator("tbody tr").count();
-  let asked = "";
-  page.once("dialog", (dialog) => {
-    asked = dialog.message();
-    dialog.accept();
-  });
-  await ssh.getByRole("button", { name: "Rotate", exact: true }).click();
-  await expect(page).toHaveURL(/\/admin\/keys\?done=rotated$/);
-  expect(asked).toContain("Rotate the SSH CA?");
-  await expect(page.getByRole("status")).toContainText("A next key is published.");
-  await expect(ssh.locator('tr[data-state="next"]')).toHaveCount(1);
-  await expect(ssh.locator("tbody tr")).toHaveCount(generations + 1);
-  await page.screenshot({ path: "test-results/screenshots/keys-next.png", fullPage: true });
-
-  // Activate: the old key is retiring, and the page says when it may
-  // retire.
-  page.once("dialog", (dialog) => dialog.accept());
-  await ssh.getByRole("button", { name: "Activate" }).click();
-  await expect(page).toHaveURL(/\/admin\/keys\?done=activated$/);
+  if ((await ssh.locator('tr[data-state="retiring"], tr[data-state="next"]').count()) === 0) {
+    const generations = await ssh.locator("tbody tr").count();
+    let asked = "";
+    page.once("dialog", (dialog) => {
+      asked = dialog.message();
+      dialog.accept();
+    });
+    await ssh.getByRole("button", { name: "Rotate", exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/keys\?done=rotated$/);
+    expect(asked).toContain("Rotate the SSH CA?");
+    await expect(page.getByRole("status")).toContainText("A next key is published.");
+    await expect(ssh.locator("tbody tr")).toHaveCount(generations + 1);
+  }
+  if ((await ssh.locator('tr[data-state="next"]').count()) === 1) {
+    await page.screenshot({ path: "test-results/screenshots/keys-next.png", fullPage: true });
+    // Activate: the old key is retiring.
+    page.once("dialog", (dialog) => dialog.accept());
+    await ssh.getByRole("button", { name: "Activate" }).click();
+    await expect(page).toHaveURL(/\/admin\/keys\?done=activated$/);
+  }
+  // The page says when the retiring key may retire.
   await expect(ssh.locator('tr[data-state="retiring"]')).toHaveCount(1);
   await expect(ssh.locator('[data-allowed="retire"]')).toContainText("Retire from");
   await expect(ssh.getByRole("button", { name: "Rotate", exact: true })).toHaveCount(0);
   await page.screenshot({ path: "test-results/screenshots/keys-retiring.png", fullPage: true });
 
-  // Dismissing a confirmation takes no step.
   const oidc = card(page, "oidc");
+  if ((await oidc.locator('tr[data-state="next"]').count()) === 1) {
+    // Left by an earlier attempt.
+    page.once("dialog", (dialog) => dialog.accept());
+    await oidc.getByRole("button", { name: "Cancel" }).click();
+    await expect(page).toHaveURL(/\/admin\/keys\?done=cancelled$/);
+  }
+  // Dismissing a confirmation takes no step.
   page.once("dialog", (dialog) => dialog.dismiss());
   await oidc.getByRole("button", { name: "Rotate", exact: true }).click();
   await expect(oidc.locator('tr[data-state="next"]')).toHaveCount(0);

@@ -47,7 +47,8 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 	}
 	setPlan()
 	dir := t.TempDir()
-	run(t, e.newAgentOn(t, dir, HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}))
+	a := e.newAgentOn(t, dir, HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill})
+	run(t, a)
 	first := e.tunnelSerial(t, "")
 	want := strings.Join(e.pki.SSHCAPublicKeys(), "\n") + "\n"
 	eventually(t, "the plan's SSH CA key", func() bool { return m.Read(SSHCAFile) == want })
@@ -59,7 +60,7 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	setPlan()
-	tunnel.RefreshAll(t.Context(), e.hub, slog.Default())
+	tunnel.RefreshAll(t.Context(), e.hub, e.clock, slog.Default())
 	want = strings.Join(e.pki.SSHCAPublicKeys(), "\n") + "\n"
 	eventually(t, "the rotated SSH CA keys", func() bool { return m.Read(SSHCAFile) == want })
 	bundle := e.pki.TLSCAPEM()
@@ -96,6 +97,12 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 	e.advanceUntil(t, "a tunnel after the retirement", time.Minute, func() bool {
 		tn, ok := e.hub.Get(vm1)
 		return ok && tn.Serial != second
+	})
+	// The agent stops trusting the retired root, though its CA file, the
+	// user-data's, still names it.
+	eventually(t, "the retired root dropped", func() bool {
+		keys := a.trust.keys()
+		return len(keys) == 1 && keys[0].Equal(e.pki.TLSCA().PublicKey)
 	})
 }
 
@@ -149,9 +156,46 @@ func TestTrustBundle(t *testing.T) {
 	if strings.Count(logs.String(), "CA bundle changed") != 1 {
 		t.Errorf("logs = %s", logs)
 	}
-	again := newTrust(dir, ca1, nil, log)
-	if len(again.keys()) != 2 {
-		t.Error("the saved bundle isn't loaded")
+	// The saved bundle is authoritative: the CA file still names the
+	// first root, but while the file is unchanged only the bundle's
+	// roots are trusted, for connections and for binaries.
+	onlyCA2 := x509.NewCertPool()
+	onlyCA2.AppendCertsFromPEM(ca2)
+	both := x509.NewCertPool()
+	both.AppendCertsFromPEM(ca2)
+	both.AppendCertsFromPEM(ca1)
+	if got := tr.keys(); len(got) != 1 || !got[0].Equal(&k2.PublicKey) {
+		t.Errorf("keys beside an unchanged CA file = %d", len(got))
+	}
+	if !tr.pool().Equal(onlyCA2) {
+		t.Error("the pool trusts the CA file's roots beside a saved bundle")
+	}
+	// A restart keeps that.
+	if got := newTrust(dir, file, nil, log).keys(); len(got) != 1 || !got[0].Equal(&k2.PublicKey) {
+		t.Errorf("keys after a restart = %d", len(got))
+	}
+	// A changed CA file, as a start's fresh user-data writes, is trusted
+	// again, until the next bundle is saved beside it.
+	file = ca1
+	if !tr.pool().Equal(both) || len(tr.keys()) != 2 {
+		t.Error("a changed CA file isn't trusted")
+	}
+	if got := newTrust(dir, ca1, nil, log).keys(); len(got) != 2 {
+		t.Errorf("keys after a restart with a changed CA file = %d", len(got))
+	}
+	tr.save(ca2)
+	if !tr.pool().Equal(onlyCA2) || len(tr.keys()) != 1 || strings.Count(logs.String(), "CA bundle changed") != 1 {
+		t.Errorf("after saving beside the changed file: keys = %d, logs = %s", len(tr.keys()), logs)
+	}
+	if got := newTrust(dir, ca1, nil, log).keys(); len(got) != 1 {
+		t.Errorf("keys after a restart = %d", len(got))
+	}
+	// A bundle saved before the CA file's sum was kept trusts both.
+	if err := os.Remove(filepath.Join(dir, caFileSumFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := newTrust(dir, ca1, nil, log).keys(); len(got) != 2 {
+		t.Errorf("keys without a saved sum = %d", len(got))
 	}
 	// An Ed25519 root signs no binary.
 	_, ed, _ := ed25519.GenerateKey(rand.Reader)
@@ -168,7 +212,7 @@ func TestTrustBundle(t *testing.T) {
 	_ = os.WriteFile(file2, nil, 0o600)
 	bad := newTrust(filepath.Join(file2, "state"), ca1, nil, log)
 	bad.save(ca2)
-	if len(bad.keys()) != 2 || !strings.Contains(logs.String(), "saving the CA bundle failed") {
+	if len(bad.keys()) != 1 || !strings.Contains(logs.String(), "saving the CA bundle failed") {
 		t.Errorf("an unsaved bundle: keys = %d", len(bad.keys()))
 	}
 }

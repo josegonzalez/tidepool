@@ -477,10 +477,16 @@ func (p *PKI) OIDCPublicKeys() []*rsa.PublicKey {
 	return out
 }
 
-// TLSCASigner returns the active TLS CA's key, which also signs the
-// agent binaries the control server serves (§7.6.4): agents check them
-// against the CA certificates they already trust.
+// TLSCASigner returns the active TLS CA's key, which issues agent
+// certificates.
 func (p *PKI) TLSCASigner() crypto.Signer { return p.active(TLSCAKey).tlsKey }
+
+// BinarySigner returns the key that signs the agent binaries the control
+// server serves (§7.6.4), which agents check against the CA certificates
+// they trust: the listener's CA, so the retiring TLS CA while there is
+// one, which every agent trusts, even one that trusts a single root
+// (§8.7.4).
+func (p *PKI) BinarySigner() crypto.Signer { return p.listenerCA().tlsKey }
 
 // listenerCA is the TLS CA generation that issues the agent listener's
 // own certificate: the retiring one while there is one, so an agent

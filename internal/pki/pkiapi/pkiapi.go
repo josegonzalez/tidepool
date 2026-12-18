@@ -72,18 +72,34 @@ func Mount(o Options) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Get("/api/admin/keys", a.list)
 		r.Post("/api/admin/keys/{name}/rotate", a.rotate)
-		r.Post("/api/admin/keys/{name}/activate", a.step(Keys.Activate))
-		r.Post("/api/admin/keys/{name}/retire", a.step(Keys.Retire))
+		r.Post("/api/admin/keys/{name}/activate", a.step(Keys.Activate, signing))
+		r.Post("/api/admin/keys/{name}/retire", a.step(Keys.Retire, KeyJSON))
 		r.Delete("/api/admin/keys/{name}/next", a.cancel)
 	}
 }
 
 // KeyJSON is a key's generation as the API shows it.
 func KeyJSON(k pki.Key) gen.PKIKey {
-	return gen.PKIKey{Name: apiName(k.Name), Generation: k.Generation, File: k.File,
+	out := gen.PKIKey{Name: apiName(k.Name), Generation: k.Generation, File: k.File,
 		Fingerprint: k.Fingerprint, State: gen.PKIKeyState(k.State), CreatedAt: k.CreatedAt,
 		ActivateAt: optional(k.ActivateAt), ActivatedAt: optional(k.ActivatedAt),
 		RetireAt: optional(k.RetireAt), RetiredAt: optional(k.RetiredAt)}
+	if k.PublicKey != "" {
+		out.PublicKey = &k.PublicKey
+	}
+	return out
+}
+
+// signing is KeyJSON for the answer to a step that moved the key's
+// signing to a new generation: for the SSH CA it warns about agentless
+// hosts (§8.7.4).
+func signing(k pki.Key) gen.PKIKey {
+	out := KeyJSON(k)
+	if k.Name == pki.SSHCAKey {
+		w := pki.AgentlessHostsWarning
+		out.Warning = &w
+	}
+	return out
 }
 
 func optional(t time.Time) *time.Time {
@@ -126,7 +142,8 @@ func (a *api) rotate(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !server.DecodeJSON(w, r, MaxBody, &body) {
 		return
 	}
-	k, err := a.pki.Rotate(r.Context(), n, body.Immediate != nil && *body.Immediate)
+	immediate := body.Immediate != nil && *body.Immediate
+	k, err := a.pki.Rotate(r.Context(), n, immediate)
 	switch {
 	case errors.Is(err, pki.ErrRotationInProgress):
 		server.WriteError(w, http.StatusConflict, "rotation_in_progress",
@@ -136,13 +153,15 @@ func (a *api) rotate(w http.ResponseWriter, r *http.Request) {
 			"The TLS CA can't be rotated immediately: every agent holding a certificate of the old CA would be cut off.")
 	case err != nil:
 		a.internal(w, err)
+	case immediate:
+		server.WriteJSON(w, http.StatusCreated, signing(k))
 	default:
 		server.WriteJSON(w, http.StatusCreated, KeyJSON(k))
 	}
 }
 
-// step serves activate and retire.
-func (a *api) step(do func(Keys, context.Context, string) (pki.Key, error)) http.HandlerFunc {
+// step serves activate and retire, answering with answer.
+func (a *api) step(do func(Keys, context.Context, string) (pki.Key, error), answer func(pki.Key) gen.PKIKey) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		n, ok := name(w, r)
 		if !ok {
@@ -163,7 +182,7 @@ func (a *api) step(do func(Keys, context.Context, string) (pki.Key, error)) http
 		case err != nil:
 			a.internal(w, err)
 		default:
-			server.WriteJSON(w, http.StatusOK, KeyJSON(k))
+			server.WriteJSON(w, http.StatusOK, answer(k))
 		}
 	}
 }

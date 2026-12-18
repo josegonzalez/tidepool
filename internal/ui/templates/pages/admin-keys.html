@@ -15,7 +15,7 @@
         <h2 id="key-{{.Slug}}">{{.Label}}</h2><span class="grow"></span>
         {{- if .Next}}
         {{- if .Next.Allowed}}
-        <form method="post" action="/admin/keys/{{.Slug}}/activate" data-confirm="Activate generation {{.Next.Generation}} of the {{.Label}}? It signs everything new from now on.">
+        <form method="post" action="/admin/keys/{{.Slug}}/activate" data-confirm="Activate generation {{.Next.Generation}} of the {{.Label}}? It signs everything new from now on.{{with .HostsWarning}} {{.}}{{end}}">
           <button class="btn btn-primary btn-small" type="submit">Activate</button>
         </form>
         {{- else}}
@@ -37,7 +37,7 @@
           <button class="btn btn-small" type="submit">Rotate</button>
         </form>
         {{- if .Immediate}}
-        <form method="post" action="/admin/keys/{{.Slug}}/rotate" data-confirm="Replace the {{.Label}} at once? The old key stops being trusted now, without waiting: only do this when it is compromised.">
+        <form method="post" action="/admin/keys/{{.Slug}}/rotate" data-confirm="Replace the {{.Label}} at once? The old key stops being trusted now, without waiting: only do this when it is compromised.{{with .HostsWarning}} {{.}}{{end}}">
           <input type="hidden" name="immediate" value="1">
           <button class="btn btn-danger btn-small" type="submit">Replace now</button>
         </form>
@@ -45,6 +45,15 @@
         {{- end}}
       </div>
       <div class="card-body"><p class="muted small">Publish period {{.Publish}}; retire delay {{.Retire}} (<code>keys.rotation</code>).</p></div>
+      {{- if .HostsWarning}}
+      <div class="card-body" data-hosts>
+        <p class="muted small">{{.HostsWarning}}</p>
+        {{- with .Next}}{{if .PublicKey}}
+        <p class="small">Add the next key to agentless hosts' <code>TrustedUserCAKeys</code> before activating it:</p>
+        <pre class="small" data-public-key><code>{{.PublicKey}}</code></pre>
+        {{- end}}{{end}}
+      </div>
+      {{- end}}
       <table class="rows-table" role="table">
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Generation</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Fingerprint</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Activated</th><th scope="col" role="columnheader">Retired</th></tr></thead>
         <tbody role="rowgroup">

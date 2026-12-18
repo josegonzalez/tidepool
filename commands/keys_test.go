@@ -53,10 +53,17 @@ func testKeysCLI(t *testing.T, clk *clock.Fake, veraFile string) {
 	if out := ok(t, "keys", "list", "--json"); !strings.Contains(out, `"state": "retired"`) || !strings.Contains(out, `"retired_at"`) {
 		t.Errorf("keys list --json = %q", out)
 	}
-	ok(t, "keys", "rotate", "ssh-ca", "--json")
+	// A next SSH CA key's public key is shown for agentless hosts, and
+	// activating it warns about them.
+	if out := ok(t, "keys", "rotate", "ssh-ca"); !strings.Contains(out, "agentless hosts' TrustedUserCAKeys before activating it: ssh-ed25519 ") {
+		t.Errorf("keys rotate ssh-ca = %q", out)
+	}
+	if out := ok(t, "keys", "list"); !strings.Contains(out, "Add the next SSH CA key to agentless hosts' TrustedUserCAKeys before activating it:\nssh-ed25519 ") {
+		t.Errorf("keys list during an SSH CA rotation = %q", out)
+	}
 	clk.Advance(time.Hour)
-	if out := ok(t, "keys", "activate", "ssh-ca", "--json"); !strings.Contains(out, `"state": "active"`) {
-		t.Errorf("keys activate --json = %q", out)
+	if r := runCLI(t, "keys", "activate", "ssh-ca"); r.code != 0 || !strings.Contains(r.stdout+r.stderr, "Agentless hosts refuse the gateway") {
+		t.Errorf("keys activate ssh-ca = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	clk.Advance(time.Hour + time.Minute)
 	if out := ok(t, "keys", "retire-old", "ssh-ca", "--json"); !strings.Contains(out, `"state": "retired"`) {

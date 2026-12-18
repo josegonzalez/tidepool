@@ -78,10 +78,24 @@ func TestKeysAPI(t *testing.T) {
 
 	var k gen.PKIKey
 	r = h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/rotate", "")
+	k = gen.PKIKey{}
 	r.JSON(t, &k)
 	if r.StatusCode != http.StatusCreated || k.State != gen.PKIKeyNext || k.Generation != 2 || k.ActivateAt == nil ||
-		!k.ActivateAt.Equal(start.Add(time.Hour)) {
+		!k.ActivateAt.Equal(start.Add(time.Hour)) || k.PublicKey == nil || !strings.HasPrefix(*k.PublicKey, "ssh-ed25519 ") ||
+		k.Warning != nil {
 		t.Fatalf("rotate = %d %+v", r.StatusCode, k)
+	}
+	// The list names the next SSH CA key's public key, for agentless
+	// hosts; other keys have none.
+	r = h.do(t, http.MethodGet, "/api/admin/keys", "")
+	r.JSON(t, &list)
+	for _, g := range list.Keys {
+		if (g.Name == gen.PKIKeySSHCA) != (g.PublicKey != nil) {
+			t.Errorf("listed %s generation %d has public key %v", g.Name, g.Generation, g.PublicKey)
+		}
+		if g.Name == gen.PKIKeySSHCA && g.State == gen.PKIKeyNext && *g.PublicKey != *k.PublicKey {
+			t.Errorf("the next key's listed public key = %q", *g.PublicKey)
+		}
 	}
 	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/rotate", "{}"); r.StatusCode != http.StatusConflict ||
 		!strings.Contains(string(r.Body), "rotation_in_progress") {
@@ -99,8 +113,10 @@ func TestKeysAPI(t *testing.T) {
 	}
 	h.clk.Advance(time.Hour)
 	r = h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/activate", "")
+	k = gen.PKIKey{}
 	r.JSON(t, &k)
-	if r.StatusCode != http.StatusOK || k.State != gen.PKIKeyActive || k.Generation != 2 {
+	if r.StatusCode != http.StatusOK || k.State != gen.PKIKeyActive || k.Generation != 2 || k.Warning == nil ||
+		!strings.Contains(*k.Warning, "Agentless hosts") {
 		t.Errorf("activate = %d %+v", r.StatusCode, k)
 	}
 	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/activate", ""); r.StatusCode != http.StatusConflict ||
@@ -113,8 +129,9 @@ func TestKeysAPI(t *testing.T) {
 	}
 	h.clk.Advance(time.Hour + time.Minute)
 	r = h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/retire", "")
+	k = gen.PKIKey{}
 	r.JSON(t, &k)
-	if r.StatusCode != http.StatusOK || k.State != gen.PKIKeyRetired || k.Generation != 1 {
+	if r.StatusCode != http.StatusOK || k.State != gen.PKIKeyRetired || k.Generation != 1 || k.Warning != nil || k.PublicKey != nil {
 		t.Errorf("retire = %d %+v", r.StatusCode, k)
 	}
 	if r := h.do(t, http.MethodPost, "/api/admin/keys/gateway/activate", ""); r.StatusCode != http.StatusNotFound {
@@ -126,6 +143,7 @@ func TestKeysAPI(t *testing.T) {
 		t.Fatalf("rotate = %d", r.StatusCode)
 	}
 	r = h.do(t, http.MethodDelete, "/api/admin/keys/ssh-ca/next", "")
+	k = gen.PKIKey{}
 	r.JSON(t, &k)
 	if r.StatusCode != http.StatusOK || k.Generation != 3 {
 		t.Errorf("cancel = %d %+v", r.StatusCode, k)
@@ -137,9 +155,16 @@ func TestKeysAPI(t *testing.T) {
 
 	// Immediate: the OIDC key is replaced at once; the TLS CA refuses.
 	r = h.do(t, http.MethodPost, "/api/admin/keys/oidc/rotate", `{"immediate": true}`)
+	k = gen.PKIKey{}
 	r.JSON(t, &k)
-	if r.StatusCode != http.StatusCreated || k.Name != gen.PKIKeyOIDC {
+	if r.StatusCode != http.StatusCreated || k.Name != gen.PKIKeyOIDC || k.Warning != nil {
 		t.Errorf("immediate rotate = %d %+v", r.StatusCode, k)
+	}
+	r = h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/rotate", `{"immediate": true}`)
+	k = gen.PKIKey{}
+	r.JSON(t, &k)
+	if r.StatusCode != http.StatusCreated || k.State != gen.PKIKeyActive || k.Warning == nil {
+		t.Errorf("immediate SSH CA rotate = %d %+v", r.StatusCode, k)
 	}
 	r = h.do(t, http.MethodGet, "/api/admin/keys", "")
 	r.JSON(t, &list)

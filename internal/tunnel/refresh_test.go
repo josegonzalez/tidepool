@@ -5,8 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 )
 
@@ -21,6 +24,98 @@ func (h refreshHandler) ServeStream(_ context.Context, hdr Header, s *Stream) {
 	}
 	_ = s.Accept()
 	h.got <- hdr
+}
+
+// flakyRefresh drops the first fail refresh streams without an answer,
+// then accepts like refreshHandler.
+type flakyRefresh struct {
+	refreshHandler
+	fail  int32
+	calls *atomic.Int32
+}
+
+func (h flakyRefresh) ServeStream(ctx context.Context, hdr Header, s *Stream) {
+	if h.calls.Add(1) <= h.fail {
+		s.answered = true
+		_ = s.Close()
+		return
+	}
+	h.refreshHandler.ServeStream(ctx, hdr, s)
+}
+
+// advanceWhileRunning advances clk by step until done is closed.
+func advanceWhileRunning(t *testing.T, clk *clock.Fake, done <-chan struct{}) {
+	t.Helper()
+	for {
+		select {
+		case <-done:
+			return
+		case <-time.After(10 * time.Millisecond):
+			clk.Advance(refreshBackoff)
+		case <-t.Context().Done():
+			return
+		}
+	}
+}
+
+// TestRefreshAllRetries tries a refresh that failed again, with waits
+// on the clock, and logs one that never succeeds at Warn.
+func TestRefreshAllRetries(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	got := make(chan Header, 4)
+	var calls1, calls2 atomic.Int32
+	c1 := e.dial(t, "vm1", 10)
+	go c1.Serve(t.Context(), flakyRefresh{refreshHandler: refreshHandler{got: got}, fail: 2, calls: &calls1})
+	c2 := e.dial(t, "vm2", 11)
+	go c2.Serve(t.Context(), flakyRefresh{refreshHandler: refreshHandler{got: got}, fail: refreshAttempts, calls: &calls2})
+	e.waitTunnel(t, "vm1")
+	e.waitTunnel(t, "vm2")
+	clk := clock.NewFake(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	logs := &logtest.Buffer{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RefreshAll(t.Context(), e.hub, clk, slog.New(slog.NewJSONHandler(logs, nil)))
+	}()
+	advanceWhileRunning(t, clk, done)
+	<-done
+	if calls1.Load() != 3 || len(got) != 1 {
+		t.Errorf("vm1 was asked %d times, %d refreshes taken", calls1.Load(), len(got))
+	}
+	if calls2.Load() != refreshAttempts || strings.Count(logs.String(), "didn't take a refresh") != 1 ||
+		!strings.Contains(logs.String(), `"level":"WARN"`) {
+		t.Errorf("vm2 was asked %d times; logs = %s", calls2.Load(), logs)
+	}
+
+	// A tunnel that closed isn't asked again after the wait.
+	c3 := e.dial(t, "vm3", 12)
+	tn := e.waitTunnel(t, "vm3")
+	_ = c3.Close()
+	for {
+		if _, ok := e.hub.Get(tn.Agent); !ok {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	logs = &logtest.Buffer{}
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		refresh(t.Context(), e.hub, tn, clk, slog.New(slog.NewJSONHandler(logs, nil)))
+	}()
+	advanceWhileRunning(t, clk, done)
+	<-done
+	if logs.String() != "" {
+		t.Errorf("a closed tunnel's refresh logged %s", logs)
+	}
+	// Nor once ctx ends: the wait ends with it.
+	c4 := e.dial(t, "vm4", 13)
+	tn = e.waitTunnel(t, "vm4")
+	_ = c4.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	refresh(ctx, e.hub, tn, clk, slog.New(slog.DiscardHandler))
 }
 
 // TestRefreshAll tells every agent with an open tunnel that its keys
@@ -40,11 +135,11 @@ func TestRefreshAll(t *testing.T) {
 		t.Fatalf("All = %d tunnels", n)
 	}
 	logs := &logtest.Buffer{}
-	RefreshAll(t.Context(), e.hub, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	RefreshAll(t.Context(), e.hub, clock.NewFake(time.Now()), slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if h := <-got; h.Type != TypeRefresh {
 		t.Errorf("header = %+v", h)
 	}
-	if !strings.Contains(logs.String(), "didn't take a refresh") {
+	if !strings.Contains(logs.String(), "refused a refresh") {
 		t.Errorf("logs = %s", logs)
 	}
 	// A refresh the agent refuses is an error.

@@ -3,7 +3,9 @@ package agent
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -16,10 +18,18 @@ import (
 // control server last sent over a verified connection (§8.7.4).
 const caBundleFile = "ca-bundle.pem"
 
-// trust is the TLS CA roots the agent trusts: the bundle the control
-// server last sent, saved in the state directory, and the CA file
-// user-data wrote, which is read again for each connection, as the join
-// token is, so a start's fresh user-data counts at once (§8.7.4).
+// caFileSumFile holds, beside the bundle, the SHA-256 of the CA file as
+// it was when the bundle was saved.
+const caFileSumFile = "ca-bundle.ca-file.sha256"
+
+// trust is the TLS CA roots the agent trusts (§8.7.4). The bundle the
+// control server last sent, saved in the state directory, is
+// authoritative, so a retired root stops being trusted even though the
+// CA file user-data wrote still names it. The CA file's roots are
+// trusted while no bundle is saved, and when the file has changed since
+// the bundle was saved, which a start's fresh user-data does. The file
+// is read again for each connection, as the join token is, so fresh
+// user-data counts at once.
 type trust struct {
 	dir  string
 	file func() ([]byte, error)
@@ -28,6 +38,8 @@ type trust struct {
 	mu     sync.Mutex
 	fileCA []byte
 	stored []byte
+	// storedSum is the SHA-256 of the CA file when stored was saved.
+	storedSum string
 }
 
 // newTrust starts from the CA file's contents, initial, and the bundle
@@ -36,8 +48,17 @@ func newTrust(dir string, initial []byte, file func() ([]byte, error), log *slog
 	t := &trust{dir: dir, file: file, log: log, fileCA: initial}
 	if b, err := os.ReadFile(filepath.Join(dir, caBundleFile)); err == nil && len(certificates(b)) > 0 { // #nosec G304 -- the operator's state directory.
 		t.stored = b
+		if s, err := os.ReadFile(filepath.Join(dir, caFileSumFile)); err == nil { // #nosec G304 -- the operator's state directory.
+			t.storedSum = string(bytes.TrimSpace(s))
+		}
 	}
 	return t
+}
+
+// sum returns the hex SHA-256 of data.
+func sum(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
 }
 
 // certificates returns the certificates a PEM bundle holds, skipping
@@ -78,11 +99,17 @@ func (t *trust) reload() {
 	t.fileCA = b
 }
 
-// all returns every trusted root.
+// all returns every trusted root: the saved bundle's, and the CA file's
+// while there is no saved bundle or the file has changed since it was
+// saved.
 func (t *trust) all() []*x509.Certificate {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return append(certificates(t.stored), certificates(t.fileCA)...)
+	out := certificates(t.stored)
+	if len(out) == 0 || sum(t.fileCA) != t.storedSum {
+		out = append(out, certificates(t.fileCA)...)
+	}
+	return out
 }
 
 // pool reads the CA file again and returns a pool of every trusted
@@ -109,26 +136,35 @@ func (t *trust) keys() []*ecdsa.PublicKey {
 }
 
 // save keeps the bundle the control server sent over a verified
-// connection, as the join and renew answers and the plan carry it. A
-// bundle with no certificate, or the one already kept, changes nothing.
-// When saving fails the bundle is kept in memory.
+// connection, as the join and renew answers and the plan carry it, with
+// the SHA-256 of the CA file it was sent beside, so the file's roots
+// stop counting until the file changes. A bundle with no certificate, or
+// the one already kept beside the same CA file, changes nothing. When
+// saving fails the bundle is kept in memory.
 func (t *trust) save(bundle []byte) {
 	if len(certificates(bundle)) == 0 {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if bytes.Equal(bundle, t.stored) {
+	fileSum := sum(t.fileCA)
+	changed := !bytes.Equal(bundle, t.stored)
+	if !changed && fileSum == t.storedSum {
 		return
 	}
-	t.stored = append([]byte(nil), bundle...)
+	t.stored, t.storedSum = append([]byte(nil), bundle...), fileSum
 	err := os.MkdirAll(t.dir, 0o700)
 	if err == nil {
 		err = writeFile(t.dir, caBundleFile, t.stored)
+	}
+	if err == nil {
+		err = writeFile(t.dir, caFileSumFile, []byte(fileSum+"\n"))
 	}
 	if err != nil {
 		t.log.Error("agent: saving the CA bundle failed; keeping it in memory", slog.String("error", err.Error()))
 		return
 	}
-	t.log.Info("agent: the control server's CA bundle changed", slog.Int("roots", len(certificates(t.stored))))
+	if changed {
+		t.log.Info("agent: the control server's CA bundle changed", slog.Int("roots", len(certificates(t.stored))))
+	}
 }

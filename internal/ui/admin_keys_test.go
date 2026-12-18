@@ -49,7 +49,8 @@ func TestAdminKeysPage(t *testing.T) {
 	expectRedirect(t, admin.send(http.MethodPost, "/admin/keys/ssh-ca/rotate", url.Values{}), "/admin/keys?done=rotated")
 	w := admin.send(http.MethodGet, "/admin/keys?done=rotated", nil)
 	expectPage(t, w, http.StatusOK, "A next key is published.", `data-allowed="activate"`, "Activate from", "Dec 16 13:00 UTC",
-		`action="/admin/keys/ssh-ca/cancel"`, `data-state="next"`)
+		`action="/admin/keys/ssh-ca/cancel"`, `data-state="next"`, "Agentless hosts refuse the gateway",
+		"before activating it:</p>", `<pre class="small" data-public-key><code>ssh-ed25519 `)
 	// Too early: the page says when.
 	expectPage(t, admin.send(http.MethodPost, "/admin/keys/ssh-ca/activate", url.Values{}), http.StatusConflict,
 		"That step isn&#39;t allowed until Dec 16 13:00 UTC.")

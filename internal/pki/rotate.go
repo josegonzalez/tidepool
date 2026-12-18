@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/josegonzalez/tidepool/internal/audit"
 )
 
@@ -53,7 +55,16 @@ type Key struct {
 	RetireAt time.Time
 	// RetiredAt is when it was retired.
 	RetiredAt time.Time
+	// PublicKey is a published SSH CA generation's public key in
+	// authorized_keys form, which agentless hosts trust (§8.7.4).
+	PublicKey string
 }
+
+// AgentlessHostsWarning is what a step that moves the SSH CA's signing to
+// a new key warns: agentless hosts, which no agent keeps in step, refuse
+// the gateway until an admin adds the new key (§7.35.1, §8.7.4). Hosts
+// can't be counted yet, so it is given whether or not there are any.
+const AgentlessHostsWarning = "Agentless hosts refuse the gateway until an admin adds the new SSH CA public key to their TrustedUserCAKeys."
 
 // Policy says when a rotated key's steps are allowed (§8.7.4).
 type Policy struct {
@@ -190,15 +201,34 @@ func (p *PKI) Keys(ctx context.Context) ([]Key, error) {
 		}
 		out = append(out, ks...)
 	}
+	for i := range out {
+		out[i].PublicKey = p.sshPublicKey(out[i])
+	}
 	return out, nil
+}
+
+// sshPublicKey returns a published SSH CA generation's public key in
+// authorized_keys form, or "".
+func (p *PKI) sshPublicKey(k Key) string {
+	if k.Name != SSHCAKey {
+		return ""
+	}
+	for _, g := range p.published(SSHCAKey) {
+		if g.Generation == k.Generation {
+			b := ssh.MarshalAuthorizedKey(g.sshCA.PublicKey())
+			return string(b[:len(b)-1])
+		}
+	}
+	return ""
 }
 
 // Rotate starts a rotation of the key: it makes a new generation in
 // next state, published beside the active one, which Activate may make
 // active once the key's publish period has passed. With immediate, for
-// a key whose policy allows it, the new key is active at once and the
-// one it replaces retired at once. The steps are audited as the
-// context's actor.
+// a key whose policy allows it, a key still retiring from an earlier
+// rotation is retired first, the new key is active at once and the one
+// it replaces retired at once. Each step is audited as its own entry, as
+// the context's actor.
 func (p *PKI) Rotate(ctx context.Context, name string, immediate bool) (Key, error) {
 	pol, ok := p.Policy(name)
 	if !ok {
@@ -209,14 +239,25 @@ func (p *PKI) Rotate(ctx context.Context, name string, immediate bool) (Key, err
 	}
 	p.rot.Lock()
 	defer p.rot.Unlock()
+	var retiring *generation
 	p.mu.RLock()
 	for _, g := range p.keys[name] {
-		if g.State == StateNext || g.State == StateRetiring {
+		if g.State == StateNext || (g.State == StateRetiring && !immediate) {
 			p.mu.RUnlock()
 			return Key{}, ErrRotationInProgress
 		}
+		if g.State == StateRetiring {
+			retiring = g
+		}
 	}
 	p.mu.RUnlock()
+	if retiring != nil {
+		// Replacing a compromised active key at once: the key it
+		// replaced earlier goes first.
+		if err := p.retire(ctx, nil, name, retiring, p.clock.Now().UTC(), false); err != nil {
+			return Key{}, err
+		}
+	}
 	k, _ := kindOf(name)
 	var last int
 	if err := p.st.ReadDB().QueryRowContext(ctx, `SELECT COALESCE(MAX(generation), 0) FROM pki_keys WHERE name = ?`, name).Scan(&last); err != nil {
@@ -255,7 +296,9 @@ func (p *PKI) Rotate(ctx context.Context, name string, immediate bool) (Key, err
 	p.mu.Lock()
 	p.keys[name] = append(p.keys[name], g)
 	p.mu.Unlock()
-	p.audit(ctx, nil, ActionRotate, g.Key, map[string]any{"immediate": immediate}, true)
+	// An immediate rotation's steps are separate entries, so the request
+	// isn't left to the rotate step alone.
+	p.audit(ctx, nil, ActionRotate, g.Key, map[string]any{"immediate": immediate}, !immediate)
 	p.log.Info("pki: rotating a key", slog.String("key", name), slog.String("fingerprint", g.Fingerprint),
 		slog.Time("activate_at", g.ActivateAt), slog.Bool("immediate", immediate))
 	p.notify(name)
@@ -267,7 +310,9 @@ func (p *PKI) Rotate(ctx context.Context, name string, immediate bool) (Key, err
 			return g.Key, err
 		}
 	}
-	return g.Key, nil
+	out := g.Key
+	out.PublicKey = p.sshPublicKey(out)
+	return out, nil
 }
 
 // Cancel deletes a key's next generation, before it signs anything.
@@ -339,7 +384,9 @@ func (p *PKI) Activate(ctx context.Context, name string) (Key, error) {
 	if err := p.activate(ctx, nil, name, g, now, true); err != nil {
 		return g.Key, err
 	}
-	return g.Key, nil
+	out := g.Key
+	out.PublicKey = p.sshPublicKey(out)
+	return out, nil
 }
 
 // Retire retires the key's retiring generation once its retire delay

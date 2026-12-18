@@ -218,9 +218,10 @@ type Options struct {
 	Enroll    *enroll.Service
 	// Config returns the configuration in effect. Required.
 	Config func() *config.Config
-	// SSHCAKey is the SSH CA's public key in authorized_keys form, which
-	// servers' sshd trusts (§7.11.3).
-	SSHCAKey string
+	// SSHCAKey returns the active SSH CA public key in authorized_keys
+	// form, which servers' sshd trusts (§7.11.3); a rotation changes it
+	// (§8.7.4). Nil leaves plans without one.
+	SSHCAKey func() string
 	Clock    clock.Clock
 	Logger   *slog.Logger
 }
@@ -239,7 +240,7 @@ type Service struct {
 	log    *slog.Logger
 	// installation is the installation's id (§7.1.4).
 	installation string
-	sshCAKey     string
+	sshCAKey     func() string
 	beats        heartbeats
 	// agentRead, when set by a test, runs in Bootstrapped between its
 	// read and its write transaction.

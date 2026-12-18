@@ -87,6 +87,10 @@ func (c *KeysRotateCommand) Run(args []string) int {
 			return c.OutputJSON(k)
 		}
 		c.Success(fmt.Sprintf("Rotating %s: generation %d (SHA-256 %s) is %s; %s", name, k.Generation, k.Fingerprint, k.State, keyNext(k)))
+		if k.State == gen.PKIKeyNext && k.PublicKey != nil {
+			c.Ui.Output("Add it to agentless hosts' TrustedUserCAKeys before activating it: " + *k.PublicKey)
+		}
+		warn(c.Ui, k)
 		if c.immediate && name == gen.PKIKeyOIDC {
 			c.Ui.Warn("Secret stores cache the JWKS for up to an hour: until they fetch it again they may refuse tokens signed by the new key and keep trusting the old one. Make each store fetch it again where you can.")
 		}

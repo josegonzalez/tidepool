@@ -48,7 +48,10 @@ type pkiCard struct {
 	// Publish and Retire are its periods, as text.
 	Publish, Retire string
 	Immediate       bool
-	Generations     []pkiRow
+	// HostsWarning, for the SSH CA, warns that agentless hosts need a
+	// new key added by hand (§8.7.4).
+	HostsWarning string
+	Generations  []pkiRow
 	// Next and Retiring are its next and retiring generations, when it
 	// has one.
 	Next, Retiring *pkiRow
@@ -66,6 +69,9 @@ type pkiRow struct {
 	// Allowed says the time has passed.
 	ActivateAt, RetireAt *timeText
 	Allowed              bool
+	// PublicKey is a published SSH CA generation's, in authorized_keys
+	// form.
+	PublicKey string
 }
 
 func optionalTime(k pki.Key, set bool, t func(pki.Key) timeText) *timeText {
@@ -87,12 +93,15 @@ func (u *UI) loadPKI(r *http.Request) (*pkiView, error) {
 		pol, _ := u.keys.Policy(n.File)
 		c := pkiCard{Slug: n.Slug, Label: n.Label, Publish: durationText(pol.Publish), Retire: durationText(pol.Retire),
 			Immediate: pol.Immediate}
+		if n.File == pki.SSHCAKey {
+			c.HostsWarning = pki.AgentlessHostsWarning
+		}
 		for i := len(ks) - 1; i >= 0; i-- {
 			k := ks[i]
 			if k.Name != n.File {
 				continue
 			}
-			row := pkiRow{Generation: k.Generation, State: k.State, Fingerprint: k.Fingerprint, Created: timeOf(k.CreatedAt),
+			row := pkiRow{Generation: k.Generation, State: k.State, Fingerprint: k.Fingerprint, Created: timeOf(k.CreatedAt), PublicKey: k.PublicKey,
 				Activated: optionalTime(k, !k.ActivatedAt.IsZero(), func(k pki.Key) timeText { return timeOf(k.ActivatedAt) }),
 				Retired:   optionalTime(k, !k.RetiredAt.IsZero(), func(k pki.Key) timeText { return timeOf(k.RetiredAt) })}
 			switch k.State {

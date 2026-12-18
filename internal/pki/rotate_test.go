@@ -335,13 +335,21 @@ func TestRotateTLSCA(t *testing.T) {
 	if _, err := p.Activate(t.Context(), pki.TLSCAKey); err != nil {
 		t.Fatal(err)
 	}
-	// The new CA issues agents' certificates and signs binaries; the
-	// listener's stays the old CA's until it is retired.
+	// The new CA issues agents' certificates; the listener's, and the
+	// binaries' signature, stay the old CA's until it is retired, so an
+	// agent that trusts only the old root can still connect and upgrade.
 	if !p.TLSCA().Equal(newCA) || !listener().Equal(oldCA) {
 		t.Error("after activation: wrong issuers")
 	}
 	if pub, ok := p.TLSCASigner().Public().(*ecdsa.PublicKey); !ok || !pub.Equal(newCA.PublicKey) {
-		t.Error("the binaries' signer isn't the new CA")
+		t.Error("the agent certificates' signer isn't the new CA")
+	}
+	signs := func(ca *x509.Certificate) bool {
+		pub, ok := p.BinarySigner().Public().(*ecdsa.PublicKey)
+		return ok && pub.Equal(ca.PublicKey)
+	}
+	if !signs(oldCA) {
+		t.Error("the binaries' signer isn't the retiring CA")
 	}
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	req, _ := pki.ParseCSR(csr(t, k))
@@ -360,7 +368,7 @@ func TestRotateTLSCA(t *testing.T) {
 	if _, err := p.Retire(t.Context(), pki.TLSCAKey); err != nil {
 		t.Fatal(err)
 	}
-	if !listener().Equal(newCA) || clientCAs() != 1 || len(certs(t, p.TLSCAPEM())) != 1 {
+	if !listener().Equal(newCA) || clientCAs() != 1 || len(certs(t, p.TLSCAPEM())) != 1 || !signs(newCA) {
 		t.Error("after retirement the old CA is still used or trusted")
 	}
 }

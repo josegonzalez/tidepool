@@ -163,7 +163,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	}
 	sudo := cur.Settings.Sudo
 	p.Account = Account{Login: login, UID: uid, GID: gid, Principal: Principal(id, login), Sudo: sudo}
-	p.CAKey = s.sshCAKey
+	if s.sshCAKey != nil {
+		p.CAKey = s.sshCAKey()
+	}
 	p.SetupScript = set.SetupScript
 	// A version stored before attempts were capped may hold more.
 	p.Attempts = min(max(set.Retries.Attempts, 1), config.MaxRetryAttempts)

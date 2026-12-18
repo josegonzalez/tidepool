@@ -20,9 +20,9 @@ const (
 )
 
 // MinOIDCPublish is the shortest OIDC publish period: secret stores
-// cache the JWKS for an hour, so a key that signs sooner may not be
-// trusted yet.
-const MinOIDCPublish = time.Hour
+// cache the JWKS for an hour, and a minute covers clock skew, so a key
+// that signs sooner may not be trusted yet.
+const MinOIDCPublish = time.Hour + time.Minute
 
 // Rotation holds the rotatable keys' periods.
 type Rotation struct {

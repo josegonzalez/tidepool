@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
 	flag "github.com/spf13/pflag"
 
@@ -51,6 +52,7 @@ func (c *KeysActivateCommand) Run(args []string) int {
 			return jsonOr(&c.apiCommand, k, err)
 		}
 		c.Success(fmt.Sprintf("%s generation %d (SHA-256 %s) signs now; keys list says when the old key may retire", k.Name, k.Generation, k.Fingerprint))
+		warn(c.Ui, k)
 		return nil
 	})
 }
@@ -83,6 +85,14 @@ func keyStep(c *apiCommand, arguments map[string]command.Argument, step string) 
 	}
 	err = c.call(http.MethodPost, "/api/admin/keys/"+url.PathEscape(string(name))+"/"+step, nil, &k)
 	return k, err
+}
+
+// warn prints the answer's warning, as an SSH CA step's about agentless
+// hosts (§8.7.4).
+func warn(ui cli.Ui, k gen.PKIKey) {
+	if k.Warning != nil {
+		ui.Warn(*k.Warning)
+	}
 }
 
 // jsonOr writes k as JSON, or returns err.

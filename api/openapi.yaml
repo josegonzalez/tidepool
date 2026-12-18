@@ -5222,6 +5222,16 @@ components:
         retired_at:
           type: string
           format: date-time
+        public_key:
+          type: string
+          description: >-
+            A published SSH CA generation's public key in authorized_keys form, for adding a next key to the
+            `TrustedUserCAKeys` of agentless hosts during its publish period.
+        warning:
+          type: string
+          description: >-
+            Set on the answer to a step that moves the SSH CA's signing to a new key: agentless hosts refuse the
+            gateway until an admin adds its public key to their `TrustedUserCAKeys`.
     GroupList:
       type: object
       required: [items]

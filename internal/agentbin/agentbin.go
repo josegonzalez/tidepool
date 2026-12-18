@@ -96,7 +96,7 @@ type Options struct {
 	Self, SelfArch string
 	// Version is the server's version, which the binaries share.
 	Version string
-	// Signer is the TLS CA's key (pki.PKI.TLSCASigner).
+	// Signer is the TLS CA's key (pki.PKI.BinarySigner).
 	Signer crypto.Signer
 	Logger *slog.Logger
 }

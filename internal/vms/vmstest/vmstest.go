@@ -100,7 +100,7 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	check(tb, err)
 	e.Enroll = enroll.New(enroll.Options{Store: e.Store, Recorder: e.Recorder, PKI: e.PKI, Clock: e.Clock})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
-		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey(),
+		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
 		Clock: e.Clock})
 	check(tb, err)
 	for i, u := range []struct{ id, name, role string }{{Ada, "ada", "admin"}, {Bob, "bob", "developer"}} {

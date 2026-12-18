@@ -334,19 +334,23 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A rotation (§8.7.4) re-signs the agent binaries once a new TLS CA
-	// signs, and tells every connected agent to read the keys it trusts
-	// again when the SSH CA's or the TLS CA's change.
+	// A rotation (§8.7.4) re-signs the agent binaries when the key that
+	// signs them changes, which is when the old TLS CA is retired, and
+	// tells every connected agent to read the keys it trusts again when
+	// the SSH CA's or the TLS CA's change.
+	binSigner := newSignerWatch(keyring.BinarySigner())
 	keyring.OnChange(func(name string) {
 		if name == pki.OIDCKey {
 			return
 		}
 		if name == pki.TLSCAKey {
-			if err := agentBins.Resign(keyring.TLSCASigner()); err != nil {
-				logger.Error("agent binaries: signing with the rotated TLS CA", slog.String("error", err.Error()))
+			if s, changed := binSigner.swap(keyring.BinarySigner()); changed {
+				if err := agentBins.Resign(s); err != nil {
+					logger.Error("agent binaries: signing with the rotated TLS CA", slog.String("error", err.Error()))
+				}
 			}
 		}
-		go tunnel.RefreshAll(context.WithoutCancel(ctx), tunnels, logger)
+		go tunnel.RefreshAll(context.WithoutCancel(ctx), tunnels, c.clock, logger)
 	})
 	// GET /agent/download counts downloads by client address, an IPv6
 	// address by its /64, and GET /agent/binary by agent (§7.6.4).
@@ -368,7 +372,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// OIDC issuer names their owners and templates.
 	queue := jobs.New(st, jobs.Options{Clock: c.clock, Logger: logger, ShutdownTimeout: JobsShutdownTimeout})
 	vmSvc, err := vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
-		Templates: tplSvc, Enroll: enrollSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey(), Clock: c.clock,
+		Templates: tplSvc, Enroll: enrollSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey, Clock: c.clock,
 		Logger: logger})
 	if err != nil {
 		return err
@@ -723,7 +727,7 @@ func (c *ServerCommand) agentBinaries(keyring *pki.PKI, logger *slog.Logger) (*a
 	if !ok || dir == "" {
 		dir = DefaultAgentBinariesDir
 	}
-	o := agentbin.Options{Dir: dir, Version: c.Version(), Signer: keyring.TLSCASigner(), Logger: logger}
+	o := agentbin.Options{Dir: dir, Version: c.Version(), Signer: keyring.BinarySigner(), Logger: logger}
 	if runtime.GOOS == "linux" {
 		o.SelfArch = runtime.GOARCH
 		o.Self, _ = os.Executable()

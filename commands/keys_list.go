@@ -52,10 +52,22 @@ func (c *KeysListCommand) Run(args []string) int {
 			return c.OutputJSON(list.Keys)
 		}
 		rows := make([][]string, 0, len(list.Keys))
+		var next string
 		for _, k := range list.Keys {
 			rows = append(rows, []string{string(k.Name), strconv.Itoa(k.Generation), string(k.State), k.Fingerprint, keyNext(k)})
+			if k.Name == gen.PKIKeySSHCA && k.State == gen.PKIKeyNext && k.PublicKey != nil {
+				next = *k.PublicKey
+			}
 		}
-		return c.OutputTable([]string{"Key", "Generation", "State", "Fingerprint", "Next step"}, rows)
+		if err := c.OutputTable([]string{"Key", "Generation", "State", "Fingerprint", "Next step"}, rows); err != nil {
+			return err
+		}
+		if next != "" {
+			// Agentless hosts trust the SSH CA from their own
+			// TrustedUserCAKeys, which no agent keeps in step (§8.7.4).
+			c.Ui.Output("\nAdd the next SSH CA key to agentless hosts' TrustedUserCAKeys before activating it:\n" + next)
+		}
+		return nil
 	})
 }
 

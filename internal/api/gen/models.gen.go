@@ -2321,10 +2321,16 @@ type PKIKey struct {
 	Generation  int        `json:"generation"`
 	Name        PKIKeyName `json:"name"`
 
+	// PublicKey A published SSH CA generation's public key in authorized_keys form, for adding a next key to the `TrustedUserCAKeys` of agentless hosts during its publish period.
+	PublicKey *string `json:"public_key,omitempty"`
+
 	// RetireAt When a retiring key may be retired.
 	RetireAt  *time.Time  `json:"retire_at,omitempty"`
 	RetiredAt *time.Time  `json:"retired_at,omitempty"`
 	State     PKIKeyState `json:"state"`
+
+	// Warning Set on the answer to a step that moves the SSH CA's signing to a new key: agentless hosts refuse the gateway until an admin adds its public key to their `TrustedUserCAKeys`.
+	Warning *string `json:"warning,omitempty"`
 }
 
 // PKIKeyName defines model for PKIKey.Name.
