@@ -52,6 +52,11 @@ type conn struct {
 	keyID   string
 	gone    bool
 
+	// closedBy is who closed the connection first: one of the
+	// closedBy constants, set before close so a session ending with the
+	// connection names the side that left (tap.go).
+	closedBy atomic.Int32
+
 	closeOnce sync.Once
 	mu        sync.Mutex
 	closers   []func()
@@ -69,6 +74,20 @@ func (c *conn) onClose(fn func()) {
 	}
 	c.closers = append(c.closers, fn)
 	c.mu.Unlock()
+}
+
+// Who closed a connection first, for conn.closedBy.
+const (
+	byUser int32 = iota + 1
+	byServer
+	byGateway
+)
+
+// closeBy closes the connection, naming who closed it unless someone
+// already did.
+func (c *conn) closeBy(who int32) {
+	c.closedBy.CompareAndSwap(0, who)
+	c.close()
 }
 
 // close closes the connection and what was added with onClose.
@@ -322,7 +341,7 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	// waiting for, such as its hop; closing it ends Wait.
 	go func() {
 		_ = sconn.Wait()
-		c.close()
+		c.closeBy(byUser)
 	}()
 
 	// The connection counts as its user's before the user is read

@@ -210,6 +210,7 @@ func (a *api) download(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", `attachment; filename="`+s.Recording.ID+`.cast"`)
 	h.Set("Content-Length", strconv.FormatInt(s.Recording.Size, 10))
 	h.Set("Cache-Control", "private, no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	// The file was closed and fsynced before it was marked local, so its
 	// size is the recorded one.

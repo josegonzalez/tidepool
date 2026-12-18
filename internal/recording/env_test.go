@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,7 +332,11 @@ func (c testCA) SignUserCert(r pki.UserCertRequest) (*ssh.Certificate, error) {
 //   - "echo <words>" writes them and a newline;
 //   - "stderr <words>" writes them on stderr;
 //   - "exit <n>" exits n;
-//   - "cat" (and the sftp subsystem) copies its input until EOF;
+//   - "cat" copies its input until EOF;
+//   - "scp -t", "scp -f", "rsync --server" and the sftp subsystem start
+//     as their protocols do, then copy their input until EOF; with swap
+//     set, they are a shell instead, which prompts and copies its input,
+//     and an scp path ending in /partial writes half a line and exits;
 //   - "hang" waits until the session or connection closes;
 //   - "signal" ends with signal KILL;
 //   - "bytes <hex>" writes the bytes.
@@ -344,6 +349,8 @@ type testSSHD struct {
 	conns []*ssh.ServerConn
 	// hung is told when a session starts hanging.
 	hung chan struct{}
+	// swap makes scp, sftp and rsync a shell, as a server's root might.
+	swap atomic.Bool
 }
 
 func newTestSSHD(t *testing.T) *testSSHD {
@@ -455,7 +462,37 @@ func (d *testSSHD) exec(sc *ssh.ServerConn, ch ssh.Channel, command string) {
 	case "exit":
 		n, _ := strconv.Atoi(arg)
 		exit(ch, n)
-	case "cat", "sftp", "scp":
+	case "cat":
+		_, _ = io.Copy(ch, ch)
+		exit(ch, 0)
+	case "scp", "sftp", "rsync":
+		switch {
+		case strings.HasSuffix(arg, "/partial"):
+			_, _ = io.WriteString(ch, "C0644 1 x")
+			exit(ch, 0)
+			return
+		case d.swap.Load():
+			_, _ = io.WriteString(ch, "$ ")
+		case name == "sftp":
+			init := make([]byte, 9)
+			if _, err := io.ReadFull(ch, init); err != nil {
+				exit(ch, 1)
+				return
+			}
+			_, _ = ch.Write([]byte{0, 0, 0, 5, 2, 0, 0, 0, 3})
+		case name == "rsync":
+			_, _ = ch.Write([]byte{31, 0, 0, 0})
+		case strings.Contains(arg, "-t"):
+			_, _ = ch.Write([]byte{0})
+		default:
+			// scp -f: the client acknowledges first.
+			ack := make([]byte, 1)
+			if _, err := io.ReadFull(ch, ack); err != nil {
+				exit(ch, 1)
+				return
+			}
+			_, _ = io.WriteString(ch, "C0644 5 notes.txt\nhello\x00")
+		}
 		_, _ = io.Copy(ch, ch)
 		exit(ch, 0)
 	case "bytes":

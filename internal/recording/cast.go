@@ -2,6 +2,7 @@ package recording
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -60,10 +61,15 @@ type Cast struct {
 	clk   clock.Clock
 	start time.Time
 
-	mu      sync.Mutex
-	f       File
-	w       *bufio.Writer
+	mu sync.Mutex
+	f  File
+	w  *bufio.Writer
+	// sum hashes the whole lines that reached the file, whole is their
+	// size, and tail is a line that reached it only in part so far; size
+	// counts every byte written.
 	sum     hash.Hash
+	whole   int64
+	tail    []byte
 	size    int64
 	err     error
 	closed  bool
@@ -72,16 +78,25 @@ type Cast struct {
 }
 
 // File is what a Cast writes to: an *os.File, or a fake in tests.
+// Truncate cuts a file whose write failed back to its last whole line.
 type File interface {
 	io.Writer
 	Sync() error
+	Truncate(size int64) error
 	Close() error
 }
 
 // NewCast starts a recording in f with header h, timing its events from
 // now on clk. It writes the header at once.
 func NewCast(f File, h Header, clk clock.Clock) (*Cast, error) {
-	c := &Cast{clk: clk, start: clk.Now(), f: f, sum: sha256.New(), pending: map[string][]byte{}}
+	return newCastAt(f, h, clk, clk.Now())
+}
+
+// newCastAt is NewCast timing its events from start, which may be
+// earlier than now, for a recording that begins with events seen before
+// it was made (eventAt).
+func newCastAt(f File, h Header, clk clock.Clock, start time.Time) (*Cast, error) {
+	c := &Cast{clk: clk, start: start, f: f, sum: sha256.New(), pending: map[string][]byte{}}
 	c.w = bufio.NewWriterSize(writerFunc(c.write), bufferSize)
 	h.Version = 2
 	if h.Timestamp == 0 {
@@ -109,11 +124,20 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// write sends p to the file, hashing and counting what was written.
+// write sends p to the file, counting what was written and hashing the
+// lines it finished.
 func (c *Cast) write(p []byte) (int, error) {
 	n, err := c.f.Write(p)
-	c.sum.Write(p[:n])
 	c.size += int64(n)
+	data := p[:n]
+	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
+		c.sum.Write(c.tail)
+		c.sum.Write(data[:i+1])
+		c.whole += int64(len(c.tail) + i + 1)
+		c.tail = append(c.tail[:0], data[i+1:]...)
+	} else {
+		c.tail = append(c.tail, data...)
+	}
 	return n, err
 }
 
@@ -153,6 +177,12 @@ func (c *Cast) Elapsed() time.Duration { return c.clk.Since(c.start) }
 // may split a UTF-8 sequence between two calls: the incomplete end is
 // held until the next event of its code, and invalid bytes become U+FFFD.
 func (c *Cast) Event(code string, data []byte) error {
+	return c.eventAt(c.clk.Now(), code, data)
+}
+
+// eventAt is Event timed at, for events seen before the recording was
+// made (newCastAt); events must come in order.
+func (c *Cast) eventAt(at time.Time, code string, data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -174,12 +204,12 @@ func (c *Cast) Event(code string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	return c.eventLocked(code, string(data))
+	return c.eventAtLocked(at, code, string(data))
 }
 
-// eventLocked writes one event. c.mu is held.
-func (c *Cast) eventLocked(code, data string) error {
-	t := c.clk.Since(c.start).Seconds()
+// eventAtLocked writes one event timed at. c.mu is held.
+func (c *Cast) eventAtLocked(at time.Time, code, data string) error {
+	t := at.Sub(c.start).Seconds()
 	// json.Marshal replaces invalid UTF-8 with U+FFFD.
 	d, err := json.Marshal(data)
 	if err != nil {
@@ -212,9 +242,9 @@ type Result struct {
 }
 
 // Close writes what is held, fsyncs and closes the file, and reports its
-// size and SHA-256. After a write failed, it fsyncs and closes what
-// reached the file. It returns the first error; later calls return
-// ErrClosed.
+// size and SHA-256. After a write failed, it cuts what reached the file
+// to its last whole line, so the recording still plays, then fsyncs and
+// closes it. It returns the first error; later calls return ErrClosed.
 func (c *Cast) Close() (Result, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -232,7 +262,7 @@ func (c *Cast) Close() (Result, error) {
 		// shows as U+FFFD.
 		for _, code := range []string{EventOutput, EventInput} {
 			if held := c.pending[code]; len(held) > 0 && err == nil {
-				err = c.eventLocked(code, string(held))
+				err = c.eventAtLocked(c.clk.Now(), code, string(held))
 			}
 		}
 		if err == nil {
@@ -240,7 +270,12 @@ func (c *Cast) Close() (Result, error) {
 		}
 	}
 	// What reached the file is kept and fsynced, also after a write
-	// failed.
+	// failed, without a line written in part.
+	if c.whole != c.size {
+		if terr := c.f.Truncate(c.whole); err == nil {
+			err = terr
+		}
+	}
 	if serr := c.f.Sync(); err == nil {
 		err = serr
 	}
@@ -250,7 +285,7 @@ func (c *Cast) Close() (Result, error) {
 	if err != nil {
 		c.err = err
 	}
-	return Result{Size: c.size, SHA256: hex.EncodeToString(c.sum.Sum(nil))}, err
+	return Result{Size: c.whole, SHA256: hex.EncodeToString(c.sum.Sum(nil))}, err
 }
 
 // incompleteTail is how many bytes at the end of b start a UTF-8

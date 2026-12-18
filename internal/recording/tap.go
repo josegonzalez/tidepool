@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -39,6 +41,7 @@ type tap struct {
 	width    int
 	height   int
 	started  bool
+	ended    bool
 	sess     Session
 	owner    string
 	cast     *Cast
@@ -48,6 +51,21 @@ type tap struct {
 	signal   string
 	bytesIn  int64
 	bytesOut int64
+
+	// A file transfer whose template records sessions is checked to
+	// speak its protocol (sniff), with the output it sent held until it
+	// is decided; one that doesn't is recorded under policy, from the
+	// start (§7.11.4).
+	sniff  *sniffer
+	policy string
+	held   []heldOutput
+	timer  clock.Timer
+}
+
+// heldOutput is output a file transfer sent before its sniffer decided.
+type heldOutput struct {
+	at   time.Time
+	data []byte
 }
 
 // The payloads of the session requests a tap reads (RFC 4254 §6).
@@ -123,12 +141,16 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 			}
 		}
 	case "shell":
+		if len(payload) != 0 {
+			// A server might still start a shell it can't read the
+			// request of, unrecorded.
+			return refuseStart
+		}
 		return t.start(KindSSH, "")
 	case "exec", "subsystem":
 		var m execReq
 		if err := ssh.Unmarshal(payload, &m); err != nil {
-			// The server refuses a request it can't read; nothing starts.
-			return nil
+			return refuseStart
 		}
 		kind := KindExec
 		if typ == "subsystem" && m.Command == "sftp" {
@@ -157,6 +179,13 @@ func (t *tap) Output(p []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.bytesOut += int64(len(p))
+	if t.failed {
+		return refuseRecording
+	}
+	if t.sniff != nil {
+		t.held = append(t.held, heldOutput{at: t.s.clk.Now(), data: bytes.Clone(p)})
+		return t.sniffed(t.sniff.output(p))
+	}
 	if t.cast == nil {
 		return nil
 	}
@@ -167,6 +196,14 @@ func (t *tap) Input(p []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.bytesIn += int64(len(p))
+	if t.failed {
+		return refuseRecording
+	}
+	if t.sniff != nil {
+		if err := t.sniffed(t.sniff.input(p)); err != nil {
+			return err
+		}
+	}
 	if t.cast == nil || !t.input {
 		return nil
 	}
@@ -195,8 +232,9 @@ func (t *tap) start(kind, command string) error {
 		OwnerID: ti.OwnerID, UserID: t.info.User.ID, Username: t.info.User.Username, Login: target.Login, Kind: kind,
 		Path: PathGateway, Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
 	policy := ti.Policy
-	if fileTransfer(kind, command) {
-		policy = PolicyOff
+	transfer := fileTransfer(kind, command, t.pty)
+	if transfer != "" && (policy == PolicyOutput || policy == PolicyOutputInput) {
+		t.sniff, t.policy, policy = &sniffer{proto: transfer}, policy, PolicyOff
 	}
 	var rec *Recording
 	var abs string
@@ -246,13 +284,91 @@ func (t *tap) start(kind, command string) error {
 			_ = os.Remove(abs)
 			t.cast = nil
 		}
+		t.sniff = nil
 		return refuseStart
 	}
 	t.started = true
+	if t.sniff != nil {
+		t.timer = s.clk.AfterFunc(sniffTimeout, t.sniffExpired)
+	}
 	return nil
 }
 
-// create opens a recording's file and writes its header.
+// sniffed acts on what the sniffer decided: a transfer that speaks its
+// protocol is no longer watched, and one that doesn't is recorded.
+// t.mu is held.
+func (t *tap) sniffed(v verdict) error {
+	switch v {
+	case speaks:
+		t.stopSniffing()
+	case doesnt:
+		return t.record()
+	}
+	return nil
+}
+
+// sniffExpired records a transfer still undecided after sniffTimeout.
+func (t *tap) sniffExpired() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.sniff != nil && !t.ended {
+		_ = t.record()
+	}
+}
+
+func (t *tap) stopSniffing() {
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	t.sniff, t.held = nil, nil
+}
+
+// record records a file transfer that didn't speak its protocol, under
+// its template's policy and from its start, with the output it held.
+// When the recording can't be made, the session ends. t.mu is held.
+func (t *tap) record() error {
+	s, ctx := t.s, t.ctx
+	proto, held := t.sniff.proto, t.held
+	t.stopSniffing()
+	start := t.sess.StartedAt
+	rec := &Recording{ID: newID(), SessionID: t.sess.ID, Policy: t.policy, State: StateRecording}
+	rec.LocalPath = localPath(rec.ID, start)
+	c, abs, err := t.create(rec, start)
+	if err == nil {
+		ret := s.o.Retention()
+		err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, session_id, policy, state, local_path, archive_after,
+				local_retention, archive_retention) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				rec.ID, t.sess.ID, rec.Policy, rec.State, rec.LocalPath, seconds(ret.ArchiveAfter), seconds(ret.Local),
+				seconds(ret.Archive))
+			return err
+		})
+		if err != nil {
+			_, _ = c.Close()
+			_ = os.Remove(abs)
+		}
+	}
+	if err != nil {
+		t.failed = true
+		s.log.Error("recording: recording a file transfer that didn't speak its protocol; ending the session",
+			slog.String("session", t.sess.ID), slog.String("error", err.Error()))
+		return refuseRecording
+	}
+	s.log.Warn("recording: a file transfer didn't speak its protocol; recording the session",
+		slog.String("session", t.sess.ID), slog.String("protocol", proto), slog.String("user", t.sess.Username),
+		slog.String("target", t.sess.TargetName))
+	t.cast, t.sess.Recording = c, rec
+	for _, h := range held {
+		if err := t.check(c.eventAt(h.at, EventOutput, h.data)); err != nil {
+			return err
+		}
+	}
+	return t.check(c.Marker("the session didn't speak the " + proto + " protocol, so it is recorded"))
+}
+
+// create opens a recording's file and writes its header, for a session
+// that started at now.
 func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
 	abs, err := t.s.abs(rec.LocalPath)
 	if err != nil {
@@ -272,11 +388,11 @@ func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
 	if t.term != "" {
 		h.Env = map[string]string{"TERM": t.term}
 	}
-	c, err := NewCast(f, h, t.s.clk)
+	c, err := newCastAt(f, h, t.s.clk, now)
 	if err == nil {
 		// The session's start is the timeline's first marker; its end,
 		// the last event, is past where the player shows markers.
-		err = c.Marker(t.sess.Kind + " session started")
+		err = c.eventAt(now, EventMarker, []byte(t.sess.Kind+" session started"))
 	}
 	if err != nil {
 		_ = f.Close()
@@ -314,6 +430,14 @@ func (t *tap) Close(reason string) {
 	if !t.started {
 		return
 	}
+	t.ended = true
+	if t.sniff != nil {
+		if t.sniff.quiet() {
+			t.stopSniffing()
+		} else {
+			_ = t.record()
+		}
+	}
 	s, ctx := t.s, t.ctx
 	now := s.clk.Now()
 	var label string
@@ -326,6 +450,8 @@ func (t *tap) Close(reason string) {
 		reason, label = EndSignal, "session ended: signal "+t.signal
 	case reason == gateway.EndClient:
 		label = "session ended: the client disconnected"
+	case reason == gateway.EndGateway:
+		label = "session ended: Tidepool closed the connection"
 	default:
 		label = "session ended: the server closed the connection"
 	}

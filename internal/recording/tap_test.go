@@ -27,10 +27,16 @@ func TestTapEdges(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	tp := e.directTap("dev")
-	// Requests that can't be read change nothing; a session that never
-	// started closes without a trace.
-	for _, typ := range []string{"exec", "pty-req", "window-change"} {
+	// Terminal requests that can't be read change nothing, and a shell,
+	// command or subsystem that can't be read is refused; a session that
+	// never started closes without a trace.
+	for _, typ := range []string{"pty-req", "window-change"} {
 		if err := tp.Request(true, typ, []byte{1}); err != nil {
+			t.Errorf("%s = %v", typ, err)
+		}
+	}
+	for _, typ := range []string{"shell", "exec", "subsystem"} {
+		if err := tp.Request(true, typ, []byte{1}); !errors.Is(err, refuseStart) {
 			t.Errorf("%s = %v", typ, err)
 		}
 	}

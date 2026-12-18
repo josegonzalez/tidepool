@@ -3951,7 +3951,7 @@ components:
         end_reason:
           type: string
           description: Why it ended.
-          enum: [exit, signal, client_closed, target_closed, recording_failed, server_restart]
+          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart]
         exit_status:
           type: integer
         client_addr:

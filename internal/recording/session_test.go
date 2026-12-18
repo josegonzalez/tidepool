@@ -30,7 +30,7 @@ func shell(t *testing.T, c *ssh.Client, w, h int) (*ssh.Session, io.WriteCloser,
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := &syncBuf{}
+	out := newSyncBuf()
 	s.Stdout, s.Stderr = out, out
 	if err := s.RequestPty("xterm-256color", h, w, ssh.TerminalModes{}); err != nil {
 		t.Fatal(err)
@@ -213,55 +213,18 @@ func TestCommandsAreRecorded(t *testing.T) {
 	}
 }
 
-func TestPolicyOffAndFileTransfersKeepMetadataOnly(t *testing.T) {
+func TestPolicyOffKeepsMetadataOnly(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ana := e.user("ana")
 	e.server(ana, "off", PolicyOff)
-	e.server(ana, "full", PolicyOutputInput)
 	off := e.dial(ana, "off")
-	if out, status := runCmd(t, off, "echo hi"); out != "hi\n" {
+	if out, status := runCmd(t, off, "echo hi"); out != "hi\n" || status != 0 {
 		t.Errorf("echo = %q, %d; logs %s", out, status, e.logs.String())
 	}
-	full := e.dial(ana, "full")
-	s, _ := full.NewSession()
-	in, _ := s.StdinPipe()
-	outp, _ := s.StdoutPipe()
-	if err := s.RequestSubsystem("sftp"); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.WriteString(in, "file contents")
-	_ = in.Close()
-	if b, _ := io.ReadAll(outp); string(b) != "file contents" {
-		t.Errorf("sftp = %q", b)
-	}
-	_ = s.Close()
-	s2, _ := full.NewSession()
-	s2.Stdin = strings.NewReader("file contents")
-	if out, err := s2.Output("scp -t /tmp/x"); err != nil || string(out) != "file contents" {
-		t.Errorf("scp = %q, %v", out, err)
-	}
-	for _, id := range e.waitEnded(3) {
-		sess := e.session(id)
-		if sess.Recording != nil {
-			t.Errorf("%s %q recorded", sess.Kind, sess.Command)
-		}
-		switch sess.Command {
-		case "echo hi":
-			if sess.Kind != KindExec || sess.BytesOut != 3 || *sess.ExitStatus != 0 {
-				t.Errorf("echo session = %+v", sess)
-			}
-		case "sftp":
-			if sess.Kind != KindSFTP || sess.BytesIn != 13 {
-				t.Errorf("sftp session = %+v", sess)
-			}
-		case "scp -t /tmp/x":
-			if sess.Kind != KindExec {
-				t.Errorf("scp session = %+v", sess)
-			}
-		default:
-			t.Errorf("session %q", sess.Command)
-		}
+	sess := e.session(e.waitEnded(1)[0])
+	if sess.Recording != nil || sess.Kind != KindExec || sess.BytesOut != 3 || *sess.ExitStatus != 0 {
+		t.Errorf("echo session = %+v", sess)
 	}
 	if entries, _ := os.ReadDir(e.dir); len(entries) != 0 {
 		t.Errorf("files written: %v", entries)
@@ -305,13 +268,36 @@ func TestServerGoingAwayClosesTheRecording(t *testing.T) {
 	e.sshd.closeAll()
 	_ = s.Wait()
 	sess := e.session(e.waitEnded(1)[0])
-	// The gateway closes the user's connection when the server's goes,
-	// so either side may be seen to end first.
-	if (sess.EndReason != gateway.EndTarget && sess.EndReason != gateway.EndClient) || sess.Recording.State != StateLocal {
+	// The gateway closes the user's connection when the server's goes;
+	// the server still left first.
+	if sess.EndReason != gateway.EndTarget || sess.Recording.State != StateLocal {
 		t.Errorf("ended %q, recording %+v", sess.EndReason, sess.Recording)
 	}
 	_, evs := e.cast(sess.Recording)
-	if got := lastMarker(evs); !strings.HasPrefix(got, "session ended: the ") {
+	if got := lastMarker(evs); got != "session ended: the server closed the connection" {
+		t.Errorf("marker %q", got)
+	}
+}
+
+func TestGatewayClosingClosesTheRecording(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ana := e.user("ana")
+	e.server(ana, "dev", PolicyOutput)
+	c := e.dial(ana, "dev")
+	s, _ := c.NewSession()
+	if err := s.Start("hang"); err != nil {
+		t.Fatal(err)
+	}
+	<-e.sshd.hung
+	e.gw.ProxyUnlinked(ana.ID)
+	_ = s.Wait()
+	sess := e.session(e.waitEnded(1)[0])
+	if sess.EndReason != gateway.EndGateway || sess.Recording.State != StateLocal {
+		t.Errorf("ended %q, recording %+v", sess.EndReason, sess.Recording)
+	}
+	_, evs := e.cast(sess.Recording)
+	if got := lastMarker(evs); got != "session ended: Tidepool closed the connection" {
 		t.Errorf("marker %q", got)
 	}
 }
@@ -373,7 +359,8 @@ func (f *failingFile) Sync() error {
 	return f.f.Sync()
 }
 
-func (f *failingFile) Close() error { return f.f.Close() }
+func (f *failingFile) Truncate(n int64) error { return f.f.Truncate(n) }
+func (f *failingFile) Close() error           { return f.f.Close() }
 
 func TestWriteFailureEndsTheSession(t *testing.T) {
 	t.Parallel()
@@ -389,7 +376,7 @@ func TestWriteFailureEndsTheSession(t *testing.T) {
 	_, _ = io.WriteString(in, "a")
 	// The flush after FlushInterval fails, and the next output ends the
 	// session.
-	eventually(t, "the echo", func() bool { return out.String() == "a" })
+	out.waitFor(t, "a")
 	e.clock.Advance(FlushInterval)
 	_, _ = io.WriteString(in, "b")
 	err := s.Wait()
@@ -425,30 +412,40 @@ func TestSyncFailureMarksTheSession(t *testing.T) {
 
 // syncBuf is a buffer safe to write and read from two goroutines.
 type syncBuf struct {
-	mu sync.Mutex
-	b  strings.Builder
+	mu      sync.Mutex
+	b       strings.Builder
+	written chan struct{}
 }
+
+func newSyncBuf() *syncBuf { return &syncBuf{written: make(chan struct{}, 1)} }
 
 func (b *syncBuf) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.b.Write(p)
+	n, err := b.b.Write(p)
+	select {
+	case b.written <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+// waitFor waits until the buffer holds exactly want, woken by each
+// write.
+func (b *syncBuf) waitFor(t *testing.T, want string) {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for b.String() != want {
+		select {
+		case <-b.written:
+		case <-timeout:
+			t.Fatalf("output %q, want %q", b.String(), want)
+		}
+	}
 }
 
 func (b *syncBuf) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.b.String()
-}
-
-// eventually waits for cond, polling.
-func eventually(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 }

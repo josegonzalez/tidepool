@@ -215,7 +215,7 @@ func TestGetAndDownload(t *testing.T) {
 
 	resp = h.do(bob, "/api/recordings/r-s1.cast")
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/x-asciicast" ||
-		resp.Header.Get("Content-Disposition") != `attachment; filename="r-s1.cast"` || !strings.Contains(string(resp.Body), `"s1"`) {
+		resp.Header.Get("Content-Disposition") != `attachment; filename="r-s1.cast"` || resp.Header.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(string(resp.Body), `"s1"`) {
 		t.Errorf("download = %d %v %q", resp.StatusCode, resp.Header, resp.Body)
 	}
 	var s2 gen.Session

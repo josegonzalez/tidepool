@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -91,20 +92,38 @@ func TestRecoverClosesWhatWasLeftOpen(t *testing.T) {
 
 func TestRecoverFailures(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	ana := e.user("ana")
-	// A path outside the recordings folder.
-	e.openSession("a", ana.ID, "vm-x", "../outside.cast")
-	if _, err := e.svc.Recover(e.ctx); err == nil {
-		t.Error("Recover with a bad path succeeded")
-	}
+	// A recording Recover can't repair is logged and marked incomplete,
+	// and the others are still closed: a path outside the recordings
+	// folder, a folder where the file should be, and a symbolic link.
 	e2 := newEnv(t)
-	// A folder where the file should be.
+	bo := e2.user("bo")
+	e2.openSession("a", bo.ID, "vm-x", "../outside.cast")
 	rel := filepath.Join(Dir, "d.cast")
 	_ = os.MkdirAll(filepath.Join(e2.dir, rel), 0o700)
-	e2.openSession("d", e2.user("bo").ID, "vm-x", rel)
-	if _, err := e2.svc.Recover(e2.ctx); err == nil {
-		t.Error("Recover of a folder succeeded")
+	e2.openSession("d", bo.ID, "vm-x", rel)
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(target, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(Dir, "l.cast")
+	if err := os.Symlink(target, filepath.Join(e2.dir, link)); err != nil {
+		t.Fatal(err)
+	}
+	e2.openSession("l", bo.ID, "vm-x", link)
+	if n, err := e2.svc.Recover(e2.ctx); err != nil || n != 3 {
+		t.Errorf("Recover = %d, %v", n, err)
+	}
+	for _, id := range []string{"a", "d", "l"} {
+		sess := e2.session(id)
+		if sess.EndReason != EndServerRestart || sess.Recording.State != StateLocal || !sess.Recording.Incomplete {
+			t.Errorf("%s: %+v, recording %+v", id, sess, sess.Recording)
+		}
+	}
+	if !strings.Contains(e2.logs.String(), "repairing a recording left open") {
+		t.Errorf("logs %s", e2.logs.String())
+	}
+	if b, _ := os.ReadFile(target); string(b) != "{}\n" {
+		t.Errorf("the link's target was changed: %q", b)
 	}
 	_ = e2.st.Close()
 	if _, err := e2.svc.Recover(e2.ctx); err == nil {
@@ -180,5 +199,55 @@ func TestListAndGet(t *testing.T) {
 	}
 	if _, err := e.svc.Recover(e.ctx); err == nil {
 		t.Error("Recover on a closed store succeeded")
+	}
+}
+
+// Recover removes recording files no row names once they are older than
+// OrphanGrace, and keeps newer ones and the ones rows name.
+func TestRecoverSweepsOrphans(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ana := e.user("ana")
+	e.server(ana, "dev", PolicyOutput)
+	runCmd(t, e.dial(ana, "dev"), "echo hi")
+	kept := e.session(e.waitEnded(1)[0]).Recording
+	dir := filepath.Join(e.dir, Dir, "2026", "12", "17")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, young, other := filepath.Join(dir, "old.cast"), filepath.Join(dir, "young.cast"), filepath.Join(dir, "notes.txt")
+	for _, p := range []string{old, young, other} {
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The fake clock is the server's now; file times are set from it.
+	past := e.clock.Now().Add(-OrphanGrace - time.Minute)
+	_ = os.Chtimes(old, past, past)
+	_ = os.Chtimes(filepath.Join(e.dir, kept.LocalPath), past, past)
+	_ = os.Chtimes(young, e.clock.Now(), e.clock.Now())
+	_ = os.Chtimes(other, past, past)
+	if _, err := e.svc.Recover(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{old: false, young: true, other: true, filepath.Join(e.dir, kept.LocalPath): true} {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", p, err == nil, want)
+		}
+	}
+
+	// A folder it can't read is logged, and Recover goes on.
+	e2 := newEnv(t)
+	locked := filepath.Join(e2.dir, Dir, "locked")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(locked, 0)
+	defer func() { _ = os.Chmod(locked, 0o700) }()
+	if _, err := e2.svc.Recover(e2.ctx); err != nil {
+		t.Errorf("Recover = %v", err)
+	}
+	if !strings.Contains(e2.logs.String(), "sweeping recording files") {
+		t.Errorf("logs %s", e2.logs.String())
 	}
 }

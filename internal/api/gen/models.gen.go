@@ -650,6 +650,7 @@ func (e Role) Valid() bool {
 const (
 	ClientClosed    SessionEndReason = "client_closed"
 	Exit            SessionEndReason = "exit"
+	GatewayClosed   SessionEndReason = "gateway_closed"
 	RecordingFailed SessionEndReason = "recording_failed"
 	ServerRestart   SessionEndReason = "server_restart"
 	Signal          SessionEndReason = "signal"
@@ -662,6 +663,8 @@ func (e SessionEndReason) Valid() bool {
 	case ClientClosed:
 		return true
 	case Exit:
+		return true
+	case GatewayClosed:
 		return true
 	case RecordingFailed:
 		return true

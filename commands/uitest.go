@@ -111,7 +111,10 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return
 			}
-			tap := sessions.Open(r.Context(), gateway.TapInfo{User: auth.FromContext(r.Context()).User, ClientIP: "127.0.0.1",
+			// The session's timeline is played out on a clock of its
+			// own, so the recording has one without waiting for it.
+			timeline := clock.NewFake(clk.Now())
+			tap := sessions.WithClock(timeline).Open(r.Context(), gateway.TapInfo{User: auth.FromContext(r.Context()).User, ClientIP: "127.0.0.1",
 				Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: "dev"}})
 			pty := ssh.Marshal(struct {
 				Term                         string
@@ -135,8 +138,7 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 				if err = step(); err != nil {
 					break
 				}
-				// A moment between steps, so the recording has a timeline.
-				time.Sleep(150 * time.Millisecond)
+				timeline.Advance(150 * time.Millisecond)
 			}
 			tap.Close(gateway.EndTarget)
 			if err != nil {

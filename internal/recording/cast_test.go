@@ -3,6 +3,8 @@ package recording
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -20,7 +22,9 @@ import (
 // memFile is a File in memory that can fail.
 type memFile struct {
 	bytes.Buffer
-	failAt   int // fail writes once this many bytes are written; 0 never
+	failAt   int  // fail writes once this many bytes are written; 0 never
+	short    bool // write what fits before failing
+	truncErr error
 	syncErr  error
 	closeErr error
 	synced   bool
@@ -29,12 +33,23 @@ type memFile struct {
 
 func (f *memFile) Write(p []byte) (int, error) {
 	if f.failAt > 0 && f.Len()+len(p) > f.failAt {
-		return 0, errors.New("disk full")
+		n := 0
+		if f.short {
+			n, _ = f.Buffer.Write(p[:max(f.failAt-f.Len(), 0)])
+		}
+		return n, errors.New("disk full")
 	}
 	return f.Buffer.Write(p)
 }
 
-func (f *memFile) Sync() error  { f.synced = true; return f.syncErr }
+func (f *memFile) Sync() error { f.synced = true; return f.syncErr }
+func (f *memFile) Truncate(n int64) error {
+	if f.truncErr != nil {
+		return f.truncErr
+	}
+	f.Buffer.Truncate(int(n))
+	return nil
+}
 func (f *memFile) Close() error { f.closed = true; return f.closeErr }
 
 func TestCastWritesAsciicast(t *testing.T) {
@@ -169,6 +184,45 @@ func TestCastKeepsTheFirstError(t *testing.T) {
 	}
 }
 
+// A short write leaves half a line in the file; Close cuts it, so the
+// recording still plays, and reports the size and SHA-256 of what is
+// left.
+func TestCastCutsAShortWrite(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(start)
+	f := &memFile{failAt: 120, short: true}
+	c, err := NewCast(f, Header{Width: 1, Height: 1}, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := f.Len()
+	_ = c.Event(EventOutput, []byte("first"))
+	clk.Advance(FlushInterval)
+	whole := f.Len()
+	_ = c.Event(EventOutput, []byte(strings.Repeat("x", 200)))
+	clk.Advance(FlushInterval)
+	res, err := c.Close()
+	if err == nil || err.Error() != "disk full" {
+		t.Errorf("Close = %v", err)
+	}
+	if whole <= header || f.Len() != whole || res.Size != int64(whole) || !bytes.HasSuffix(f.Bytes(), []byte("\n")) {
+		t.Errorf("file %d bytes (%q), result %+v, want %d", f.Len(), f.String(), res, whole)
+	}
+	sum := sha256.Sum256(f.Bytes())
+	if res.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("sha %s, want the file's", res.SHA256)
+	}
+
+	// A file that can't be cut reports why.
+	tf := &memFile{failAt: 60, short: true, truncErr: errors.New("truncate")}
+	c, _ = NewCast(tf, Header{}, clk)
+	_ = c.Event(EventOutput, []byte(strings.Repeat("y", 100)))
+	clk.Advance(FlushInterval)
+	if _, err := c.Close(); err == nil || err.Error() != "disk full" {
+		t.Errorf("Close = %v", err)
+	}
+}
+
 func TestIncompleteTail(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]int{
@@ -198,14 +252,10 @@ func TestHelpers(t *testing.T) {
 	if cut("héllo", 2) != "h" || cut("abc", 5) != "abc" {
 		t.Error("cut")
 	}
-	for cmd, want := range map[string]bool{"scp -t x": true, "/usr/bin/scp -f y": true, "rsync --server -e": true,
-		"rsync a b": false, "ls": false, "": false, "/usr/lib/openssh/sftp-server": true} {
-		if got := fileTransfer(KindExec, cmd); got != want {
-			t.Errorf("fileTransfer(%q) = %v", cmd, got)
-		}
-	}
-	if !fileTransfer(KindSFTP, "") {
-		t.Error("sftp isn't a file transfer")
+	svc := &Service{clk: clock.NewFake(start)}
+	other := clock.NewFake(start.Add(time.Hour))
+	if got := svc.WithClock(other); got.clk != other || svc.clk == clock.Clock(other) {
+		t.Error("WithClock")
 	}
 	for in, want := range map[uint32]int{0: 7, 5: 5, 5000: 1000} {
 		if got := size(in, 7); got != want {

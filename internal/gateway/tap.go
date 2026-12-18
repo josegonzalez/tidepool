@@ -44,15 +44,18 @@ type SessionTap interface {
 	Output(p []byte) error
 	Input(p []byte) error
 	// Close is called once, when the session has ended, with why:
-	// EndClient when the user's side closed first and EndTarget when
-	// the server's did.
+	// EndClient when the user's side closed first, EndTarget when the
+	// server's did, and EndGateway when the gateway closed the
+	// connection, as it does when it shuts down or the user may no
+	// longer connect.
 	Close(reason string)
 }
 
 // Why a session ended, for SessionTap.Close.
 const (
-	EndClient = "client_closed"
-	EndTarget = "target_closed"
+	EndClient  = "client_closed"
+	EndTarget  = "target_closed"
+	EndGateway = "gateway_closed"
 )
 
 // noTap watches nothing.
@@ -90,6 +93,9 @@ type tapped struct {
 	// first is the side whose requests ended first: 1 the user's, 2 the
 	// server's.
 	first atomic.Int32
+	// turn orders the requests and answers relayed on the user's
+	// channel (bridge).
+	turn sync.Mutex
 }
 
 // tapMessage is what the user sees when the watch ends a session for an
@@ -97,9 +103,13 @@ type tapped struct {
 const tapMessage = "the gateway couldn't record this session, so it ended"
 
 // end ends the session for err, which the watch returned: its message on
-// the user's stderr, exit status 1, and both channels closed.
+// the user's stderr, exit status 1, and both channels closed. It waits
+// for the turn, so the answer to a request the user is waiting on
+// reaches them first.
 func (t *tapped) end(err error) {
 	t.ended.Do(func() {
+		t.turn.Lock()
+		defer t.turn.Unlock()
 		msg := tapMessage
 		if r := (&Refusal{}); errors.As(err, &r) {
 			msg = r.Message
@@ -163,16 +173,22 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 }
 
 // close tells the watch the session ended, naming the side that closed
-// first.
+// first: the connection's, when it was closed, since closing it ends
+// both sides of the channel in either order; otherwise the channel's.
 func (t *tapped) close() {
 	reason := EndTarget
 	if t.first.Load() == 1 {
 		reason = EndClient
 	}
-	// The user's connection ending closes the hop to the server too,
-	// whose requests can then end before the user's are seen to.
-	if ct, ok := t.tap.(connTap); ok && ct.ss.userLeft.Load() {
-		reason = EndClient
+	if ct, ok := t.tap.(connTap); ok {
+		switch ct.ss.c.closedBy.Load() {
+		case byGateway:
+			reason = EndGateway
+		case byServer:
+			reason = EndTarget
+		case byUser:
+			reason = EndClient
+		}
 	}
 	t.tap.Close(reason)
 }

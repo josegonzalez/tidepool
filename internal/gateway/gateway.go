@@ -321,7 +321,7 @@ func (s *Server) shutdown() {
 		_ = ln.Close()
 	}
 	for _, c := range all {
-		c.close()
+		c.closeBy(byGateway)
 	}
 }
 
@@ -522,7 +522,7 @@ func (s *Server) closeUser(userID, keyID, why string) {
 	s.mu.Unlock()
 	for _, c := range all {
 		s.log.Info("gateway: closing a connection: "+why, slog.String("user_id", userID), slog.String("client_ip", c.ip))
-		c.close()
+		c.closeBy(byGateway)
 	}
 }
 

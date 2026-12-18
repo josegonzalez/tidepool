@@ -130,6 +130,33 @@ func TestTapSeesTheSession(t *testing.T) {
 	}
 }
 
+// Who closed the connection first names why its sessions ended.
+func TestTapNamesWhoClosedTheConnection(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		close func(e *env, u auth.User, c *ssh.Client)
+		want  string
+	}{
+		"gateway": {func(e *env, u auth.User, _ *ssh.Client) { e.gw.ProxyUnlinked(u.ID) }, EndGateway},
+		"user":    {func(_ *env, _ auth.User, c *ssh.Client) { _ = c.Close() }, EndClient},
+	} {
+		tap := newFakeTap()
+		e := newEnv(t, func(c *envConfig) { c.tap = tap })
+		vera := e.user("vera", auth.RoleDeveloper)
+		key := e.key(vera)
+		e.server(vera, "brave-otter", vms.StateRunning)
+		cl := e.mustDial("brave-otter", key)
+		s, _ := cl.NewSession()
+		if err := s.Start("hang"); err != nil {
+			t.Fatal(err)
+		}
+		c.close(e, vera, cl)
+		if r := tap.waitClosed(t); r != c.want {
+			t.Errorf("%s: closed %q, want %q", name, r, c.want)
+		}
+	}
+}
+
 func TestTapRefusesARequest(t *testing.T) {
 	t.Parallel()
 	tap := newFakeTap()

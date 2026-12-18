@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 
@@ -30,10 +29,6 @@ type session struct {
 	// first is the first session, when the route's connect flow ran on
 	// it.
 	first *first
-	// serverLeft is set when the server's connection ended, and
-	// userLeft when the user's ended before it, so a session that ends
-	// with them names the side that left (tap.go).
-	serverLeft, userLeft atomic.Bool
 }
 
 // toServer are the session requests a user may make of the server. X11
@@ -94,8 +89,7 @@ func (ss *session) run(ctx context.Context) {
 	// agent's certificate being revoked, ends the user's too.
 	go func() {
 		_ = client.Wait()
-		ss.serverLeft.Store(true)
-		ss.c.close()
+		ss.c.closeBy(byServer)
 	}()
 	var wg sync.WaitGroup
 	if ss.first != nil {
@@ -114,10 +108,7 @@ func (ss *session) run(ctx context.Context) {
 			proxySession(client, nc, ss.openTap(ctx, t))
 		})
 	}
-	if !ss.serverLeft.Load() {
-		ss.userLeft.Store(true)
-	}
-	ss.c.close()
+	ss.c.closeBy(byUser)
 	wg.Wait()
 	s.log.Info("gateway: disconnected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
 		slog.String("client_ip", ss.c.ip))
@@ -267,9 +258,8 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// A request from the user holds turn from when it arrives until it
 	// is answered, so an answer the server gave is relayed before the
 	// exit status that followed it, and before the channel closes.
-	var turn sync.Mutex
 	go func() {
-		forward(downReqs, up, toServer, nil, t.request(true), &turn, true)
+		forward(downReqs, up, toServer, nil, t.request(true), &t.turn, true)
 		t.first.CompareAndSwap(0, 1)
 		_ = up.Close()
 	}()
@@ -277,12 +267,12 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// from the server that waits for the user's answer, such as a
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
-	forward(upReqs, down, toUser, data.Wait, t.request(false), &turn, false)
+	forward(upReqs, down, toUser, data.Wait, t.request(false), &t.turn, false)
 	t.first.CompareAndSwap(0, 2)
 	data.Wait()
-	turn.Lock()
+	t.turn.Lock()
 	_ = down.Close()
-	turn.Unlock()
+	t.turn.Unlock()
 }
 
 // forward sends the requests allowed names from reqs to dst, with dst's

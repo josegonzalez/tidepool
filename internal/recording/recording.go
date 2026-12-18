@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
@@ -75,7 +76,8 @@ const (
 	StateDeleted   = "deleted"
 )
 
-// Why a session ended, beyond gateway.EndClient and gateway.EndTarget.
+// Why a session ended, beyond gateway.EndClient, gateway.EndTarget and
+// gateway.EndGateway.
 const (
 	EndExit            = "exit"
 	EndSignal          = "signal"
@@ -178,6 +180,15 @@ func New(o Options) (*Service, error) {
 	return s, nil
 }
 
+// WithClock returns a Service like s that times what it records on clk,
+// for the UI test server, which records a session with a timeline
+// without waiting through it.
+func (s *Service) WithClock(clk clock.Clock) *Service {
+	c := *s
+	c.clk = clk
+	return &c
+}
+
 func newID() string { return strings.ToLower(rand.Text()) }
 
 // Session is one session, with its recording when it has one.
@@ -241,26 +252,6 @@ func (s *Service) abs(rel string) (string, error) {
 	return filepath.Join(s.o.DataDir(), clean), nil
 }
 
-// fileTransfer reports whether a session is a file transfer, whose
-// contents are never recorded (§7.11.4): sftp, and scp and rsync run as
-// commands.
-func fileTransfer(kind, command string) bool {
-	if kind == KindSFTP {
-		return true
-	}
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return false
-	}
-	switch filepath.Base(fields[0]) {
-	case "scp", "sftp-server":
-		return true
-	case "rsync":
-		return strings.Contains(command, "--server")
-	}
-	return false
-}
-
 // cut shortens s to at most n bytes of valid UTF-8.
 func cut(s string, n int) string {
 	if len(s) <= n {
@@ -286,9 +277,15 @@ func Short(d time.Duration) string {
 // sessions left open: each session still running ends with
 // server_restart, at its recording's last write when it has one, and
 // each recording still recording is cut to its last whole line, fsynced
-// and marked local, or deleted when its file is gone. Call it at startup,
-// before the gateway listens. It returns how many sessions it closed.
+// and marked local and incomplete, or deleted when its file is gone. A
+// file it can't repair is logged and its recording marked incomplete,
+// so one bad file doesn't keep the server from starting. Recording files
+// no row names, left by a crash between making the file and recording
+// it, are removed once they are older than OrphanGrace. Call it at
+// startup, before the gateway listens. It returns how many sessions it
+// closed.
 func (s *Service) Recover(ctx context.Context) (int, error) {
+	s.sweep(ctx)
 	rows, err := s.st.ReadDB().QueryContext(ctx, sessionQuery+` WHERE s.ended_at IS NULL ORDER BY s.seq`)
 	if err != nil {
 		return 0, err
@@ -309,7 +306,9 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 			case errors.Is(err, os.ErrNotExist):
 				state = StateDeleted
 			case err != nil:
-				return 0, fmt.Errorf("recording: recovering %s: %w", r.ID, err)
+				s.log.Error("recording: repairing a recording left open; marking it incomplete", slog.String("recording", r.ID),
+					slog.String("error", err.Error()))
+				state = StateLocal
 			default:
 				state, res, mod = StateLocal, &out, mt
 			}
@@ -347,7 +346,7 @@ func (s *Service) repair(rel string) (Result, time.Time, error) {
 	if err != nil {
 		return Result{}, time.Time{}, err
 	}
-	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR, 0)
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return Result{}, time.Time{}, err
 	}

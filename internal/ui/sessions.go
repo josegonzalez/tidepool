@@ -57,6 +57,7 @@ var endNames = map[string]string{
 	recording.EndSignal:          "killed by a signal",
 	"client_closed":              "the client disconnected",
 	"target_closed":              "the server closed it",
+	"gateway_closed":             "Tidepool closed it",
 	recording.EndRecordingFailed: "recording failed",
 	recording.EndServerRestart:   "Tidepool restarted",
 }
