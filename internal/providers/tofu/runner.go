@@ -16,8 +16,10 @@
 // script): a fixed PATH, LANG, HOME and TMPDIR set to the working
 // directory, TIDEPOOL_PROVIDER and TIDEPOOL_PROVIDER_MODE, and the
 // provider's env and pass_env; and then, so a provider's variables
-// can't change them, its data folder in the working directory, a plugin
-// cache in <data_dir>/provider-cache/tofu, an empty CLI configuration,
+// can't change them, its data folder in the working directory, a
+// private folder of the call's own in the server's temporary folder for
+// the provider plugins' sockets (PLUGIN_UNIX_SOCKET_DIR), a plugin cache in
+// <data_dir>/provider-cache/tofu, an empty CLI configuration,
 // the state backend's address and the run's credentials (TF_HTTP_*), and
 // its state encryption (TF_ENCRYPTION). It runs, and is stopped, as a
 // script is.
@@ -26,13 +28,13 @@ package tofu
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -49,6 +51,10 @@ type Options struct {
 	// RunDir is the directory the calls' working directories are made
 	// in (storage.data_dir/provider-runs). Required.
 	RunDir string
+	// SocketTemp is the folder each call's plugin socket folder is made
+	// in; os.TempDir() when empty. A Unix socket's path is short, so it
+	// isn't under RunDir, whose length is the operator's choice.
+	SocketTemp string
 	// CacheDir is OpenTofu's plugin cache
 	// (storage.data_dir/provider-cache/tofu). Required.
 	CacheDir string
@@ -89,6 +95,9 @@ func New(decl config.Provider, o Options) *Runner {
 	}
 	if o.Clock == nil {
 		o.Clock = clock.New()
+	}
+	if o.SocketTemp == "" {
+		o.SocketTemp = os.TempDir()
 	}
 	return &Runner{decl: decl, opts: o}
 }
@@ -185,11 +194,13 @@ type call struct {
 	mode       providers.Mode
 	providerID string
 	dir        string
-	module     string
-	vars       string
-	bin        string
-	env        []string
-	log        bytes.Buffer
+	// socketDir is the plugins' socket folder (PLUGIN_UNIX_SOCKET_DIR).
+	socketDir string
+	module    string
+	vars      string
+	bin       string
+	env       []string
+	log       bytes.Buffer
 	// grace is how long a stopped step has to finish (Options.KillDelay).
 	grace time.Duration
 	// redact are the values kept out of the log, each with what replaces
@@ -281,13 +292,10 @@ func (r *Runner) run(ctx context.Context, req providers.Request, key string, rec
 		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", fmt.Errorf("finding opentofu.binary: %w", err))
 	}
 	c.bin = bin
+	defer c.cleanup()
 	if err := c.prepare(rec); err != nil {
-		if c.dir != "" {
-			_ = os.RemoveAll(c.dir)
-		}
 		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
 	}
-	defer func() { _ = os.RemoveAll(c.dir) }()
 	session, end, err := r.opts.Backend.Open(key, encrypt)
 	if err != nil {
 		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
@@ -299,7 +307,7 @@ func (r *Runner) run(ctx context.Context, req providers.Request, key string, rec
 			return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
 		}
 	}
-	c.env = r.env(c.dir, req.Mode, session, EncryptionConfig(r.opts.Key, encrypt, migrate))
+	c.env = r.env(c.dir, c.socketDir, req.Mode, session, EncryptionConfig(r.opts.Key, encrypt, migrate))
 
 	callCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -342,18 +350,24 @@ func (r *Runner) run(ctx context.Context, req providers.Request, key string, rec
 }
 
 // prepare makes the working directory, with the module's copy and the
-// variables file.
+// variables file, and the plugins' socket folder.
 func (c *call) prepare(rec *record) error {
 	r := c.r
-	if err := os.MkdirAll(r.opts.RunDir, 0o700); err != nil {
-		return fmt.Errorf("making the run directory: %w", err)
-	}
 	if err := os.MkdirAll(r.opts.CacheDir, 0o700); err != nil {
 		return fmt.Errorf("making the plugin cache: %w", err)
 	}
-	c.dir = filepath.Join(r.opts.RunDir, r.decl.Name+"-"+rand.Text())
-	if err := os.Mkdir(c.dir, 0o700); err != nil {
-		return fmt.Errorf("making the run directory: %w", err)
+	dir, err := script.MakeRunDir(r.opts.RunDir)
+	if err != nil {
+		return err
+	}
+	c.dir = dir
+	// The sockets get a folder of their own (0700) in the temporary
+	// folder, whose path is short whatever storage.data_dir is.
+	if c.socketDir, err = os.MkdirTemp(r.opts.SocketTemp, "tp"); err != nil {
+		return fmt.Errorf("making the plugins' socket folder: %w", err)
+	}
+	if err := checkSocketDir(c.socketDir, maxSocketPath(runtime.GOOS)); err != nil {
+		return err
 	}
 	c.module = filepath.Join(c.dir, "module")
 	if r.decl.Module.Path != "" {
@@ -368,8 +382,43 @@ func (c *call) prepare(rec *record) error {
 	return os.WriteFile(c.vars, b, 0o600)
 }
 
+// socketName is the length of the longest path a provider plugin gives
+// its Unix socket in PLUGIN_UNIX_SOCKET_DIR, after the folder: go-plugin
+// names it with os.CreateTemp, "/plugin" and up to 10 digits.
+const socketName = len("/plugin") + 10
+
+// maxSocketPath is the longest path a Unix socket can have on goos: its
+// address holds 104 bytes on macOS and the BSDs and 108 on Linux, and Go
+// keeps one for the closing NUL.
+func maxSocketPath(goos string) int {
+	if goos == "linux" {
+		return 107
+	}
+	return 103
+}
+
+// checkSocketDir refuses a call whose plugins' sockets in dir would have
+// a path over limit bytes, which OpenTofu would only report as an
+// "Unrecognized remote plugin message".
+func checkSocketDir(dir string, limit int) error {
+	if n := len(dir) + socketName; n > limit {
+		return fmt.Errorf("the provider plugins' sockets in %s would have paths of up to %d bytes, over the %d a Unix socket allows; set the server's TMPDIR to a folder at least %d bytes shorter",
+			dir, n, limit, n-limit)
+	}
+	return nil
+}
+
+// cleanup removes the call's folders.
+func (c *call) cleanup() {
+	for _, dir := range []string{c.dir, c.socketDir} {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}
+}
+
 // env is OpenTofu's whole environment.
-func (r *Runner) env(dir string, mode providers.Mode, s Session, encryption string) []string {
+func (r *Runner) env(dir, socketDir string, mode providers.Mode, s Session, encryption string) []string {
 	vars := map[string]string{"PATH": script.DefaultPath, "LANG": "C.UTF-8"}
 	for _, name := range r.decl.PassEnv {
 		if v, ok := r.opts.LookupEnv(name); ok {
@@ -381,6 +430,9 @@ func (r *Runner) env(dir string, mode providers.Mode, s Session, encryption stri
 	}
 	vars["HOME"], vars["TMPDIR"] = dir, dir
 	vars["TIDEPOOL_PROVIDER"], vars["TIDEPOOL_PROVIDER_MODE"] = r.decl.Name, string(mode)
+	// Provider plugins make their Unix sockets in the call's socket
+	// folder, whose short path checkSocketDir checked.
+	vars["PLUGIN_UNIX_SOCKET_DIR"] = socketDir
 	vars["TF_DATA_DIR"] = filepath.Join(dir, "data")
 	vars["TF_PLUGIN_CACHE_DIR"] = r.opts.CacheDir
 	// An empty CLI configuration, so none is read from elsewhere.

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -153,6 +154,20 @@ func TestFakeLifecycle(t *testing.T) {
 		e["TF_PLUGIN_CACHE_DIR"] != f.opts.CacheDir || e["TF_CLI_CONFIG_FILE"] != os.DevNull || e["TF_INPUT"] != "0" ||
 		e["TIDEPOOL_PROVIDER"] != "fake" || e["TIDEPOOL_PROVIDER_MODE"] != "create" {
 		t.Errorf("env = %v", e)
+	}
+	// The plugins' sockets go in a folder of the call's own in the
+	// temporary folder, removed with the run.
+	socketDir := e["PLUGIN_UNIX_SOCKET_DIR"]
+	if filepath.Dir(socketDir) != filepath.Clean(os.TempDir()) {
+		t.Errorf("PLUGIN_UNIX_SOCKET_DIR = %s", socketDir)
+	}
+	if _, err := os.Stat(socketDir); !os.IsNotExist(err) {
+		t.Errorf("the socket folder is left: %v", err)
+	}
+	// The run folder is named without the provider's name, so it stays
+	// short.
+	if filepath.Dir(runDir) != f.opts.RunDir || len(filepath.Base(runDir)) != script.RunNameLen {
+		t.Errorf("run folder = %s", runDir)
 	}
 	if !strings.Contains(e["TF_ENCRYPTION"], `"enforced":true`) || strings.Contains(e["TF_ENCRYPTION"], "unencrypted") {
 		t.Errorf("TF_ENCRYPTION = %s", e["TF_ENCRYPTION"])
@@ -335,12 +350,81 @@ func TestFakeRefusals(t *testing.T) {
 	h.r.opts.RunDir, h.r.opts.CacheDir = t.TempDir(), filepath.Join(blocker, "cache")
 	_ = mustFail(t, h.r, createReq(), providers.KindStart)
 
+	// A temporary folder too long for the plugins' sockets, or missing:
+	// the call is refused before OpenTofu runs, and its folders removed.
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", 100))
+	if err := os.Mkdir(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tmp := range []string{long, filepath.Join(long, "missing")} {
+		h = fake(t, nil, "ok", nil)
+		h.r.opts.SocketTemp = tmp
+		pe = mustFail(t, h.r, createReq(), providers.KindStart)
+		if !strings.Contains(pe.Error(), "socket") {
+			t.Errorf("%s: %v", tmp, pe)
+		}
+		if left, _ := os.ReadDir(h.r.opts.RunDir); len(left) != 0 {
+			t.Errorf("run folders left: %v", left)
+		}
+		if _, err := os.Stat(filepath.Join(h.dir, "calls")); !os.IsNotExist(err) {
+			t.Errorf("OpenTofu ran: %v", err)
+		}
+	}
+	if pe := mustFail(t, h.r, createReq(), providers.KindStart); strings.Contains(pe.Error(), "TMPDIR") {
+		t.Errorf("missing folder: %v", pe)
+	}
+	if left, _ := os.ReadDir(long); len(left) != 0 {
+		t.Errorf("socket folders left: %v", left)
+	}
+
+	// A long data directory works: the sockets aren't in it.
+	h = fake(t, nil, "ok", nil)
+	h.r.opts.RunDir = filepath.Join(h.dataDir, strings.Repeat("d", 100), config.ProviderRunsDir)
+	must(t, h.r, createReq())
+
 	// A record the key doesn't open.
 	h = fake(t, nil, "ok", nil)
 	must(t, h.r, createReq())
 	h.r.opts.Key = []byte("another key of thirty-two bytes!")
 	_ = mustFail(t, h.r, req(providers.ModeStatus), providers.KindStart)
 	_ = mustFail(t, h.r, providers.Request{Mode: providers.ModeList, ProviderID: "pid"}, providers.KindStart)
+}
+
+func TestCheckSocketDir(t *testing.T) {
+	t.Parallel()
+	if maxSocketPath("linux") != 107 || maxSocketPath("darwin") != 103 || maxSocketPath("freebsd") != 103 {
+		t.Errorf("maxSocketPath = %d, %d, %d", maxSocketPath("linux"), maxSocketPath("darwin"), maxSocketPath("freebsd"))
+	}
+	// /tmp/tp<up to 10 digits>, the socket folder on Linux.
+	if err := checkSocketDir("/tmp/tp1234567890", 103); err != nil {
+		t.Error(err)
+	}
+	fits := strings.Repeat("d", 103-socketName)
+	if err := checkSocketDir(fits, 103); err != nil {
+		t.Errorf("%d bytes: %v", len(fits), err)
+	}
+	err := checkSocketDir(fits+"d", 103)
+	if err == nil || !strings.Contains(err.Error(), "TMPDIR") || !strings.Contains(err.Error(), "up to 104 bytes") ||
+		!strings.Contains(err.Error(), "at least 1 bytes shorter") {
+		t.Errorf("one byte over: %v", err)
+	}
+	// What a socket of the longest name allowed takes on this system.
+	dir := shortDir(t)
+	long := filepath.Join(dir, strings.Repeat("s", maxSocketPath(runtime.GOOS)-socketName-len(dir)-1))
+	if err := os.Mkdir(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSocketDir(long, maxSocketPath(runtime.GOOS)); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", filepath.Join(long, "plugin"+strings.Repeat("9", 10)))
+	if err != nil {
+		t.Fatalf("a socket checkSocketDir allows: %v", err)
+	}
+	_ = l.Close()
+	if _, err := net.Listen("unix", filepath.Join(long, "plugin"+strings.Repeat("9", 11))); err == nil {
+		t.Error("a socket one byte longer listens: the limit is too low")
+	}
 }
 
 func writeFile(t *testing.T, p, s string) {
@@ -352,7 +436,8 @@ func writeFile(t *testing.T, p, s string) {
 
 func TestFakeEnvironment(t *testing.T) {
 	t.Parallel()
-	f := fake(t, nil, "ok", map[string]string{"TF_HTTP_ADDRESS": "http://evil", "TF_ENCRYPTION": "evil", "TF_HTTP_SKIP_CERT_VERIFICATION": "1"})
+	f := fake(t, nil, "ok", map[string]string{"TF_HTTP_ADDRESS": "http://evil", "TF_ENCRYPTION": "evil", "TF_HTTP_SKIP_CERT_VERIFICATION": "1",
+		"PLUGIN_UNIX_SOCKET_DIR": "/evil"})
 	f.r.decl.PassEnv = []string{"FAKE_PASSED", "FAKE_UNSET"}
 	f.r.opts.LookupEnv = func(name string) (string, bool) {
 		if name == "FAKE_PASSED" {
@@ -362,7 +447,8 @@ func TestFakeEnvironment(t *testing.T) {
 	}
 	must(t, f.r, createReq())
 	e := envOf(f.calls(t)[1])
-	if strings.Contains(e["TF_HTTP_ADDRESS"], "evil") || strings.Contains(e["TF_ENCRYPTION"], "evil") {
+	if strings.Contains(e["TF_HTTP_ADDRESS"], "evil") || strings.Contains(e["TF_ENCRYPTION"], "evil") ||
+		strings.Contains(e["PLUGIN_UNIX_SOCKET_DIR"], "evil") {
 		t.Errorf("a provider's variable replaced Tidepool's: %v", e)
 	}
 	if _, ok := e["TF_HTTP_SKIP_CERT_VERIFICATION"]; ok || e["FAKE_PASSED"] != "yes" {

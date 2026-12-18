@@ -249,9 +249,10 @@ func ValidProviderName(s string) bool { return providerRE.MatchString(s) }
 
 // TofuEnv are the variables Tidepool sets for OpenTofu (§7.3.2), besides
 // TF_HTTP_*: its encryption, data and plugin cache folders, its CLI
-// configuration and automation settings.
+// configuration and automation settings, and its provider plugins'
+// socket folder.
 var TofuEnv = []string{"TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "TF_ENCRYPTION", "TF_IN_AUTOMATION", "TF_INPUT",
-	"TF_CLI_CONFIG_FILE"}
+	"TF_CLI_CONFIG_FILE", "PLUGIN_UNIX_SOCKET_DIR"}
 
 // reservedEnv reports whether a provider may not set or pass the
 // variable: HOME and TMPDIR are the call's own directory, TIDEPOOL_* is

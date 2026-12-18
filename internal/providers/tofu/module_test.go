@@ -15,15 +15,24 @@ import (
 func TestCopyModule(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
-	for _, p := range []string{"main.tf", "sub/x.tf", ".terraform/providers/big", "terraform.tfstate", "terraform.tfstate.backup", ".terraform.lock.hcl", ".git/HEAD"} {
+	for _, p := range []string{"main.tf", "sub/x.tf", "sub/plugin", ".terraform/providers/big", "terraform.tfstate", "terraform.tfstate.backup", ".terraform.lock.hcl", ".git/HEAD"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(src, p)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(src, p), p)
 	}
+	if err := os.Chmod(filepath.Join(src, "sub/plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := copyModule(src, dst, true); err != nil {
 		t.Fatal(err)
+	}
+	// A program stays runnable, by its owner only.
+	for p, want := range map[string]os.FileMode{"sub/plugin": 0o700, "main.tf": 0o600} {
+		if fi, err := os.Stat(filepath.Join(dst, p)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: mode = %v, %v; want %v", p, fi.Mode(), err, want)
+		}
 	}
 	var got []string
 	_ = filepath.WalkDir(dst, func(p string, d os.DirEntry, err error) error {
@@ -34,7 +43,7 @@ func TestCopyModule(t *testing.T) {
 		return nil
 	})
 	slices.Sort(got)
-	if want := []string{".terraform.lock.hcl", "main.tf", "sub/x.tf"}; !slices.Equal(got, want) {
+	if want := []string{".terraform.lock.hcl", "main.tf", "sub/plugin", "sub/x.tf"}; !slices.Equal(got, want) {
 		t.Errorf("copied %v, want %v", got, want)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "sub/x.tf")); string(b) != "sub/x.tf" {

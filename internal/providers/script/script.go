@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -187,10 +188,22 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 
 // workDir makes the call's own working directory.
 func (r *Runner) workDir() (string, error) {
-	if err := os.MkdirAll(r.opts.RunDir, 0o700); err != nil {
+	return MakeRunDir(r.opts.RunDir)
+}
+
+// RunNameLen is the length of a call's working directory's name.
+const RunNameLen = 8
+
+// MakeRunDir makes a call's working directory in runDir, made first if
+// needed, with mode 0700. Its name is RunNameLen random characters
+// rather than the provider's name, so the paths under it stay short: a
+// plugin's Unix socket has to fit in 104 bytes on macOS and 108 on
+// Linux.
+func MakeRunDir(runDir string) (string, error) {
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return "", fmt.Errorf("making the run directory: %w", err)
 	}
-	dir := filepath.Join(r.opts.RunDir, r.decl.Name+"-"+rand.Text())
+	dir := filepath.Join(runDir, strings.ToLower(rand.Text()[:RunNameLen]))
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return "", fmt.Errorf("making the run directory: %w", err)
 	}

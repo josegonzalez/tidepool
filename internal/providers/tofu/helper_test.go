@@ -16,6 +16,8 @@ package tofu
 //	hang            apply connects to FAKE_READY, then waits to be killed
 //	finish-on-term  apply connects to FAKE_READY, waits for SIGTERM, then
 //	                exits 0
+//
+// Run with FAKE_PLUGIN set instead, it is a provider plugin (fakePlugin).
 
 import (
 	"encoding/json"
@@ -42,7 +44,34 @@ func TestMain(m *testing.M) {
 		_ = os.Setenv("GOCOVERDIR", os.TempDir())
 		os.Exit(fakeTofu(b))
 	}
+	if record := os.Getenv("FAKE_PLUGIN"); record != "" {
+		_ = os.Setenv("GOCOVERDIR", os.TempDir())
+		os.Exit(fakePlugin(record))
+	}
 	os.Exit(m.Run())
+}
+
+// fakePlugin is a provider plugin that makes its Unix socket as
+// go-plugin's server does, in PLUGIN_UNIX_SOCKET_DIR or else the
+// temporary folder, then writes the socket's path and the error
+// listening on it, if any, to record, and exits 1.
+func fakePlugin(record string) int {
+	f, err := os.CreateTemp(os.Getenv("PLUGIN_UNIX_SOCKET_DIR"), "plugin")
+	if err != nil {
+		_ = os.WriteFile(record, []byte("\n"+err.Error()), 0o600)
+		return 1
+	}
+	path := f.Name()
+	_ = f.Close()
+	_ = os.Remove(path)
+	msg := ""
+	if l, err := net.Listen("unix", path); err != nil {
+		msg = err.Error()
+	} else {
+		_ = l.Close()
+	}
+	_ = os.WriteFile(record, []byte(path+"\n"+msg), 0o600)
+	return 1
 }
 
 // fakeCall is one recorded run of the fake.
