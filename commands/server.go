@@ -306,7 +306,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// and agent certificates (§7.4.4) are exchanged on the agent
 	// listener, whose TLS Tidepool ends itself.
 	keyring, err := pki.Load(ctx, pki.Options{Source: keys.DirIn(dataDir), Store: st, Clock: c.clock, Recorder: rec,
-		Logger: logger})
+		Rotation: func() config.Rotation { return mgr.Current().Keys.Rotation },
+		Logger:   logger})
 	if err != nil {
 		return err
 	}
@@ -399,7 +400,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler})
+		Reconcile: reconciler, Keys: keyring})
 	if err != nil {
 		return err
 	}
@@ -526,10 +527,6 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { enrollSvc.Run(runCtx); close(enrollDone) }()
 	reconcileDone := make(chan struct{})
 	go func() { reconciler.Run(runCtx); close(reconcileDone) }()
-	// Rotations take their steps on time (§8.7.4), those that came due
-	// while the server was stopped first.
-	pkiDone := make(chan struct{})
-	go func() { keyring.Run(runCtx); close(pkiDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -554,7 +551,6 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		err = fmt.Errorf("job queue: %w", qerr)
 	}
 	logger.Info("job queue stopped")
-	<-pkiDone
 	<-auditDone
 	// The gateway's connections, closed as it stopped, may have
 	// queued failures after the recorder's last flush.

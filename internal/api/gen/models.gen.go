@@ -1498,6 +1498,27 @@ func (e AgentDownloadParamsArch) Valid() bool {
 	}
 }
 
+// Defines values for ActivateKeyParamsName.
+const (
+	ActivateKeyParamsNameOidc  ActivateKeyParamsName = "oidc"
+	ActivateKeyParamsNameSshCa ActivateKeyParamsName = "ssh-ca"
+	ActivateKeyParamsNameTlsCa ActivateKeyParamsName = "tls-ca"
+)
+
+// Valid indicates whether the value is a known member of the ActivateKeyParamsName enum.
+func (e ActivateKeyParamsName) Valid() bool {
+	switch e {
+	case ActivateKeyParamsNameOidc:
+		return true
+	case ActivateKeyParamsNameSshCa:
+		return true
+	case ActivateKeyParamsNameTlsCa:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CancelKeyRotationParamsName.
 const (
 	CancelKeyRotationParamsNameOidc  CancelKeyRotationParamsName = "oidc"
@@ -1513,6 +1534,27 @@ func (e CancelKeyRotationParamsName) Valid() bool {
 	case CancelKeyRotationParamsNameSshCa:
 		return true
 	case CancelKeyRotationParamsNameTlsCa:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RetireKeyParamsName.
+const (
+	RetireKeyParamsNameOidc  RetireKeyParamsName = "oidc"
+	RetireKeyParamsNameSshCa RetireKeyParamsName = "ssh-ca"
+	RetireKeyParamsNameTlsCa RetireKeyParamsName = "tls-ca"
+)
+
+// Valid indicates whether the value is a known member of the RetireKeyParamsName enum.
+func (e RetireKeyParamsName) Valid() bool {
+	switch e {
+	case RetireKeyParamsNameOidc:
+		return true
+	case RetireKeyParamsNameSshCa:
+		return true
+	case RetireKeyParamsNameTlsCa:
 		return true
 	default:
 		return false
@@ -2266,7 +2308,7 @@ type OIDCDiscovery struct {
 
 // PKIKey One generation of a rotatable key (PRD §8.7.4).
 type PKIKey struct {
-	// ActivateAt When a next key becomes active.
+	// ActivateAt When a next key may be activated.
 	ActivateAt  *time.Time `json:"activate_at,omitempty"`
 	ActivatedAt *time.Time `json:"activated_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -2279,7 +2321,7 @@ type PKIKey struct {
 	Generation  int        `json:"generation"`
 	Name        PKIKeyName `json:"name"`
 
-	// RetireAt When a retiring key is retired.
+	// RetireAt When a retiring key may be retired.
 	RetireAt  *time.Time  `json:"retire_at,omitempty"`
 	RetiredAt *time.Time  `json:"retired_at,omitempty"`
 	State     PKIKeyState `json:"state"`
@@ -3643,8 +3685,14 @@ type ExportAuditEventsParams struct {
 	To *AuditToParam `form:"to,omitempty" json:"to,omitempty"`
 }
 
+// ActivateKeyParamsName defines parameters for ActivateKey.
+type ActivateKeyParamsName string
+
 // CancelKeyRotationParamsName defines parameters for CancelKeyRotation.
 type CancelKeyRotationParamsName string
+
+// RetireKeyParamsName defines parameters for RetireKey.
+type RetireKeyParamsName string
 
 // RotateKeyParamsName defines parameters for RotateKey.
 type RotateKeyParamsName string

@@ -12,7 +12,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 )
 
-// KeysRotateCommand starts or cancels a key rotation (§8.7.4).
+// KeysRotateCommand starts or cancels a key rotation (§8.7.4): it
+// publishes a next key, which keys activate and keys retire take on.
 type KeysRotateCommand struct {
 	apiCommand
 	immediate bool
@@ -41,19 +42,15 @@ func (c *KeysRotateCommand) Examples() []command.Example {
 }
 
 // Arguments returns the command's positional arguments.
-func (c *KeysRotateCommand) Arguments() []command.Argument {
-	return []command.Argument{{Name: "key", Description: "the key: ssh-ca, tls-ca or oidc", Type: command.ArgumentString}}
-}
+func (c *KeysRotateCommand) Arguments() []command.Argument { return keyArguments() }
 
 // AutocompleteArgs completes the key's name.
-func (c *KeysRotateCommand) AutocompleteArgs() complete.Predictor {
-	return complete.PredictSet(string(gen.PKIKeySSHCA), string(gen.PKIKeyTLSCA), string(gen.PKIKeyOIDC))
-}
+func (c *KeysRotateCommand) AutocompleteArgs() complete.Predictor { return keyPredictor() }
 
 // FlagSet returns the command's flags.
 func (c *KeysRotateCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
-	f.BoolVar(&c.immediate, "immediate", false, "make the new key sign at once and retire the old one at once, for a compromised key (ssh-ca and oidc only)")
+	f.BoolVar(&c.immediate, "immediate", false, "take all three steps at once, ignoring the periods, for a compromised key (ssh-ca and oidc only)")
 	f.BoolVar(&c.cancel, "cancel", false, "delete the key's next key, before it signs")
 	return f
 }
@@ -61,9 +58,9 @@ func (c *KeysRotateCommand) FlagSet() *flag.FlagSet {
 // Run runs the command.
 func (c *KeysRotateCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		name := gen.PKIKeyName(arguments["key"].StringValue())
-		if !name.Valid() {
-			return command.NewUserError(fmt.Sprintf("%q is not a key that can be rotated", name), "Name ssh-ca, tls-ca or oidc.")
+		name, err := keyName(arguments)
+		if err != nil {
+			return err
 		}
 		if c.immediate && c.cancel {
 			return command.NewUserError("--immediate and --cancel can't be combined", "Pass one of them.")

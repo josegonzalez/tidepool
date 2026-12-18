@@ -66,6 +66,7 @@ var adminSections = []link{
 	{Label: "Templates", Href: templatesPage},
 	{Label: "Providers", Href: adminProvidersPage},
 	{Label: "Needs attention", Href: adminNeedsPage},
+	{Label: "Keys", Href: adminKeysPage},
 	{Label: "Audit log", Href: adminAuditPage},
 }
 
@@ -75,7 +76,8 @@ func (u *UI) newFrame(section, heading string) adminFrame {
 	f := adminFrame{Heading: heading}
 	for _, l := range adminSections {
 		if (l.Href == adminAuditPage && u.audit == nil) || (l.Href == templatesPage && u.templates == nil) ||
-			(l.Href == adminProvidersPage && u.providers == nil) || (l.Href == adminNeedsPage && u.reconcile == nil) {
+			(l.Href == adminProvidersPage && u.providers == nil) || (l.Href == adminNeedsPage && u.reconcile == nil) ||
+			(l.Href == adminKeysPage && u.keys == nil) {
 			continue
 		}
 		l.Active = l.Href == section
@@ -136,6 +138,9 @@ func (u *UI) mountAdmin(r chi.Router) {
 	if u.reconcile != nil {
 		u.mountNeeds(r)
 	}
+	if u.keys != nil {
+		u.mountKeys(r)
+	}
 
 	if u.audit != nil {
 		r.Get(adminAuditPage, u.auditPage)
@@ -171,6 +176,9 @@ func adminError(err error) (int, string) {
 		return status, msg
 	}
 	if status, msg := needsError(err); status != 0 {
+		return status, msg
+	}
+	if status, msg := pkiError(err); status != 0 {
 		return status, msg
 	}
 	switch {

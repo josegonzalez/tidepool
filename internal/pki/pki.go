@@ -50,6 +50,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/store"
 )
@@ -88,10 +89,8 @@ type PKI struct {
 	// oldest first.
 	keys    map[string][]*generation
 	changed []func(name string)
-	// wake tells Run a key's schedule changed.
-	wake chan struct{}
-	// waiting, when set by a test, is told each wait Run starts.
-	waiting func(time.Duration)
+	// rotation returns when each rotation step is allowed.
+	rotation func() config.Rotation
 }
 
 // generation is one loaded generation of a key.
@@ -111,11 +110,14 @@ type Options struct {
 	// Store records the keys' fingerprints and generations.
 	Store *store.Store
 	// Clock dates the TLS CA's root and the certificates it issues, and
-	// schedules rotations.
+	// the rotation steps.
 	Clock clock.Clock
-	// Recorder audits the rotation steps the server takes on its own;
+	// Recorder audits the rotation steps taken outside a write request;
 	// nil audits nothing.
 	Recorder *audit.Recorder
+	// Rotation returns keys.rotation, read at each rotation step; nil
+	// uses the defaults.
+	Rotation func() config.Rotation
 	// Logger logs rotation steps; slog.Default when nil.
 	Logger *slog.Logger
 	// Generate makes the bytes of a new key by name, in place of the
@@ -182,7 +184,11 @@ func Load(ctx context.Context, o Options) (*PKI, error) {
 		o.Logger = slog.Default()
 	}
 	p := &PKI{clock: o.Clock, src: o.Source, st: o.Store, rec: o.Recorder, log: o.Logger, gen: o.Generate,
-		keys: map[string][]*generation{}, wake: make(chan struct{}, 1)}
+		keys: map[string][]*generation{}, rotation: o.Rotation}
+	if p.rotation == nil {
+		def := config.Default().Keys.Rotation
+		p.rotation = func() config.Rotation { return def }
+	}
 	for _, k := range kinds {
 		gens, err := p.loadKind(ctx, k)
 		if err != nil {

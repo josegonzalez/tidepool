@@ -1,9 +1,10 @@
 // Package pkiapi serves the admin API of key rotation (PRD §8.7.4,
-// §13.8): GET /api/admin/keys lists the rotatable keys' generations,
-// POST /api/admin/keys/{name}/rotate starts a rotation and DELETE
-// /api/admin/keys/{name}/next cancels one before its key signs. The
-// routes are admin-only in internal/auth's route policy, and the writes
-// are audited through the request's entry.
+// §13.8): GET /api/admin/keys lists the rotatable keys' generations;
+// POST /api/admin/keys/{name}/rotate, activate and retire take the
+// rotation's three steps; and DELETE /api/admin/keys/{name}/next
+// cancels a next key before it signs. The routes are admin-only in
+// internal/auth's route policy, and the writes are audited through the
+// request's entry.
 package pkiapi
 
 import (
@@ -44,6 +45,8 @@ func apiName(name string) gen.PKIKeyName {
 type Keys interface {
 	Keys(ctx context.Context) ([]pki.Key, error)
 	Rotate(ctx context.Context, name string, immediate bool) (pki.Key, error)
+	Activate(ctx context.Context, name string) (pki.Key, error)
+	Retire(ctx context.Context, name string) (pki.Key, error)
 	Cancel(ctx context.Context, name string) (pki.Key, error)
 }
 
@@ -69,6 +72,8 @@ func Mount(o Options) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Get("/api/admin/keys", a.list)
 		r.Post("/api/admin/keys/{name}/rotate", a.rotate)
+		r.Post("/api/admin/keys/{name}/activate", a.step(Keys.Activate))
+		r.Post("/api/admin/keys/{name}/retire", a.step(Keys.Retire))
 		r.Delete("/api/admin/keys/{name}/next", a.cancel)
 	}
 }
@@ -117,7 +122,7 @@ func (a *api) rotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body gen.PKIKeyRotate
-	// The body is optional: an empty one rotates with the waits.
+	// The body is optional: an empty one only publishes a next key.
 	if r.ContentLength != 0 && !server.DecodeJSON(w, r, MaxBody, &body) {
 		return
 	}
@@ -133,6 +138,33 @@ func (a *api) rotate(w http.ResponseWriter, r *http.Request) {
 		a.internal(w, err)
 	default:
 		server.WriteJSON(w, http.StatusCreated, KeyJSON(k))
+	}
+}
+
+// step serves activate and retire.
+func (a *api) step(do func(Keys, context.Context, string) (pki.Key, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		n, ok := name(w, r)
+		if !ok {
+			return
+		}
+		k, err := do(a.pki, r.Context(), n)
+		if te, ok := errors.AsType[*pki.TooEarlyError](err); ok {
+			at := te.At.UTC().Format(time.RFC3339)
+			server.WriteJSON(w, http.StatusConflict, gen.Error{Error: gen.ErrorBody{Code: "too_early",
+				Message: "The key can't " + te.Step + " until " + at + ".", Details: &map[string]any{"allowed_at": at}}})
+			return
+		}
+		switch {
+		case errors.Is(err, pki.ErrNoNextKey):
+			server.WriteError(w, http.StatusConflict, "no_next_key", "The key has no next key to activate; rotate it first.")
+		case errors.Is(err, pki.ErrNoRetiringKey):
+			server.WriteError(w, http.StatusConflict, "no_retiring_key", "The key has no retiring key; activate its next key first.")
+		case err != nil:
+			a.internal(w, err)
+		default:
+			server.WriteJSON(w, http.StatusOK, KeyJSON(k))
+		}
 	}
 }
 

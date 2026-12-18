@@ -63,9 +63,9 @@ func (c *KeysListCommand) Run(args []string) int {
 func keyNext(k gen.PKIKey) string {
 	switch {
 	case k.State == gen.PKIKeyNext && k.ActivateAt != nil:
-		return "active at " + k.ActivateAt.UTC().Format(time.RFC3339)
+		return "activate from " + k.ActivateAt.UTC().Format(time.RFC3339)
 	case k.State == gen.PKIKeyRetiring && k.RetireAt != nil:
-		return "retired at " + k.RetireAt.UTC().Format(time.RFC3339)
+		return "retire from " + k.RetireAt.UTC().Format(time.RFC3339)
 	}
 	return "-"
 }

@@ -1380,15 +1380,15 @@ paths:
       tags: [Admin]
       summary: Start a key rotation
       description: |
-        Makes a new generation of the key in `next` state, published
-        beside the active one; the server makes it active once the key's
-        publish period has passed and retires the old one once nothing it
-        issued can still be valid (PRD §8.7.4). `immediate`, for the SSH
-        CA and the OIDC key only, makes the new key active and retires
-        the old one at once, as for a compromised key. A key with a
-        rotation in progress answers `409 rotation_in_progress`, and an
-        immediate TLS CA rotation `400 immediate_not_allowed`. Admins
-        only. The body is JSON, and may be empty.
+        The first step of a rotation (PRD §8.7.4): makes a new generation
+        of the key in `next` state, published beside the active one, which
+        `activate` may make active once the key's publish period
+        (`activate_at`) has passed. `immediate`, for the SSH CA and the
+        OIDC key only, takes all three steps at once, ignoring the
+        periods, as for a compromised key. A key with a rotation in
+        progress answers `409 rotation_in_progress`, and an immediate TLS
+        CA rotation `400 immediate_not_allowed`. Admins only. The body is
+        JSON, and may be empty.
       parameters:
         - $ref: "#/components/parameters/KeyName"
       requestBody:
@@ -1421,6 +1421,75 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/keys/{name}/activate:
+    post:
+      operationId: activateKey
+      tags: [Admin]
+      summary: Activate a rotated key
+      description: |
+        The second step of a rotation (PRD §8.7.4): moves signing to the
+        key's `next` generation, and makes the active one `retiring`,
+        still trusted until `retire`. It is refused with `409 too_early`,
+        naming the time in `details.allowed_at`, until the key's publish
+        period has passed, and with `409 no_next_key` when there is no
+        next key. Admins only.
+      parameters:
+        - $ref: "#/components/parameters/KeyName"
+      responses:
+        "200":
+          description: The key that now signs.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PKIKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/keys/{name}/retire:
+    post:
+      operationId: retireKey
+      tags: [Admin]
+      summary: Retire a rotated key
+      description: |
+        The last step of a rotation (PRD §8.7.4): stops trusting the key's
+        `retiring` generation and deletes its file. It is refused with
+        `409 too_early`, naming the time in `details.allowed_at`, until
+        the retire delay after the activation has passed, once nothing
+        the old key issued can still be valid, and with
+        `409 no_retiring_key` when there is no retiring key. Admins
+        only.
+      parameters:
+        - $ref: "#/components/parameters/KeyName"
+      responses:
+        "200":
+          description: The retired key.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PKIKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/admin/keys/{name}/next:
@@ -5142,14 +5211,14 @@ components:
         activate_at:
           type: string
           format: date-time
-          description: When a next key becomes active.
+          description: When a next key may be activated.
         activated_at:
           type: string
           format: date-time
         retire_at:
           type: string
           format: date-time
-          description: When a retiring key is retired.
+          description: When a retiring key may be retired.
         retired_at:
           type: string
           format: date-time

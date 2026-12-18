@@ -71,7 +71,7 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 	// The new TLS CA becomes active; the agent's renewal brings a
 	// certificate of it.
 	e.clock.Advance(time.Hour)
-	if err := e.pki.Advance(t.Context()); err != nil {
+	if _, err := e.pki.Activate(t.Context(), pki.TLSCAKey); err != nil {
 		t.Fatal(err)
 	}
 	setPlan()
@@ -86,8 +86,8 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 	}
 	// The old CA is retired: the listener's certificate comes from the
 	// new one, which the agent trusts from the bundle it saved.
-	e.clock.Advance(pki.Policies[pki.TLSCAKey].Retire - pki.AgentCertLifetime/2 + time.Hour)
-	if err := e.pki.Advance(t.Context()); err != nil {
+	e.clock.Advance(pki.AgentCertLifetime + 5*time.Minute - pki.AgentCertLifetime/2 + time.Hour)
+	if _, err := e.pki.Retire(t.Context(), pki.TLSCAKey); err != nil {
 		t.Fatal(err)
 	}
 	if len(certificates(e.pki.TLSCAPEM())) != 1 {

@@ -17,6 +17,7 @@ import (
 	"github.com/posener/complete"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 // cliResult is what a CLI run printed and returned.
@@ -306,7 +307,7 @@ templates:
 	veraFile, _ := veraSession.token("/api/me/tokens", "read")
 	testTemplatesCLI(t, veraFile, vera.Id)
 	testProvidersCLI(t, filepath.Join(st.dir, "data"), veraFile)
-	testKeysCLI(t, veraFile)
+	testKeysCLI(t, st.cmd.clock.(*clock.Fake), veraFile)
 
 	ok(t, "groups", "remove-member", "infra", "vera")
 	fail(t, "groups", "remove-member", "infra", "vera")

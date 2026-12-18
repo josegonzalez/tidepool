@@ -87,9 +87,47 @@ func TestKeysAPI(t *testing.T) {
 		!strings.Contains(string(r.Body), "rotation_in_progress") {
 		t.Errorf("a second rotate = %d %s", r.StatusCode, r.Body)
 	}
+	// The steps: activate once the publish period has passed, retire
+	// once the retire delay has.
+	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/retire", ""); r.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(r.Body), "no_retiring_key") {
+		t.Errorf("retire before activation = %d %s", r.StatusCode, r.Body)
+	}
+	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/activate", ""); r.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(r.Body), `"allowed_at":"2026-12-18T13:00:00Z"`) || !strings.Contains(string(r.Body), "too_early") {
+		t.Errorf("an early activate = %d %s", r.StatusCode, r.Body)
+	}
+	h.clk.Advance(time.Hour)
+	r = h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/activate", "")
+	r.JSON(t, &k)
+	if r.StatusCode != http.StatusOK || k.State != gen.PKIKeyActive || k.Generation != 2 {
+		t.Errorf("activate = %d %+v", r.StatusCode, k)
+	}
+	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/activate", ""); r.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(r.Body), "no_next_key") {
+		t.Errorf("a second activate = %d %s", r.StatusCode, r.Body)
+	}
+	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/retire", ""); r.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(r.Body), "too_early") {
+		t.Errorf("an early retire = %d %s", r.StatusCode, r.Body)
+	}
+	h.clk.Advance(time.Hour + time.Minute)
+	r = h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/retire", "")
+	r.JSON(t, &k)
+	if r.StatusCode != http.StatusOK || k.State != gen.PKIKeyRetired || k.Generation != 1 {
+		t.Errorf("retire = %d %+v", r.StatusCode, k)
+	}
+	if r := h.do(t, http.MethodPost, "/api/admin/keys/gateway/activate", ""); r.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown key activate = %d", r.StatusCode)
+	}
+
+	// Cancel.
+	if r := h.do(t, http.MethodPost, "/api/admin/keys/ssh-ca/rotate", ""); r.StatusCode != http.StatusCreated {
+		t.Fatalf("rotate = %d", r.StatusCode)
+	}
 	r = h.do(t, http.MethodDelete, "/api/admin/keys/ssh-ca/next", "")
 	r.JSON(t, &k)
-	if r.StatusCode != http.StatusOK || k.Generation != 2 {
+	if r.StatusCode != http.StatusOK || k.Generation != 3 {
 		t.Errorf("cancel = %d %+v", r.StatusCode, k)
 	}
 	if r := h.do(t, http.MethodDelete, "/api/admin/keys/ssh-ca/next", ""); r.StatusCode != http.StatusNotFound ||
@@ -144,7 +182,9 @@ func (failing) Keys(context.Context) ([]pki.Key, error) { return nil, errBroken 
 func (failing) Rotate(context.Context, string, bool) (pki.Key, error) {
 	return pki.Key{}, errBroken
 }
-func (failing) Cancel(context.Context, string) (pki.Key, error) { return pki.Key{}, errBroken }
+func (failing) Cancel(context.Context, string) (pki.Key, error)   { return pki.Key{}, errBroken }
+func (failing) Activate(context.Context, string) (pki.Key, error) { return pki.Key{}, errBroken }
+func (failing) Retire(context.Context, string) (pki.Key, error)   { return pki.Key{}, errBroken }
 
 func TestKeysAPIFailures(t *testing.T) {
 	t.Parallel()
@@ -153,6 +193,8 @@ func TestKeysAPIFailures(t *testing.T) {
 		{http.MethodGet, "/api/admin/keys"},
 		{http.MethodPost, "/api/admin/keys/tls-ca/rotate"},
 		{http.MethodDelete, "/api/admin/keys/tls-ca/next"},
+		{http.MethodPost, "/api/admin/keys/tls-ca/activate"},
+		{http.MethodPost, "/api/admin/keys/tls-ca/retire"},
 	} {
 		if r := h.do(t, c.method, c.path, ""); r.StatusCode != http.StatusInternalServerError {
 			t.Errorf("%s %s = %d", c.method, c.path, r.StatusCode)

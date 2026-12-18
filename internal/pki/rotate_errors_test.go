@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -145,13 +146,13 @@ func TestRotateStepErrors(t *testing.T) {
 	if got := states(t, p, pki.SSHCAKey); strings.Join(got, ",") != "retiring,active" {
 		t.Errorf("states = %v", got)
 	}
-	// Advance fails the same way, then retires it once it can.
-	e.clock.Advance(pki.Policies[pki.SSHCAKey].Retire)
-	if err := p.Advance(t.Context()); err == nil {
-		t.Error("Advance succeeded")
+	// Retire fails the same way, then retires it once it can.
+	e.clock.Advance(time.Hour + time.Minute)
+	if _, err := p.Retire(t.Context(), pki.SSHCAKey); err == nil {
+		t.Error("Retire succeeded")
 	}
 	drop("no_retired")
-	if err := p.Advance(t.Context()); err != nil {
+	if _, err := p.Retire(t.Context(), pki.SSHCAKey); err != nil {
 		t.Fatal(err)
 	}
 	if got := states(t, p, pki.SSHCAKey); strings.Join(got, ",") != "retired,active" {

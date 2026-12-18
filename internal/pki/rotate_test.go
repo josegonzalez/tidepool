@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
@@ -105,7 +106,8 @@ func TestRotateSSHCA(t *testing.T) {
 	var mu sync.Mutex
 	p.OnChange(func(name string) { mu.Lock(); changes = append(changes, name); mu.Unlock() })
 	old := p.SSHCAPublicKey()
-	k, err := p.Rotate(audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindUser, ID: "u1", Name: "admin"}), pki.SSHCAKey, false)
+	admin := audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindUser, ID: "u1", Name: "admin"})
+	k, err := p.Rotate(admin, pki.SSHCAKey, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,17 +128,25 @@ func TestRotateSSHCA(t *testing.T) {
 	if _, err := p.Rotate(t.Context(), pki.SSHCAKey, false); !errors.Is(err, pki.ErrRotationInProgress) {
 		t.Errorf("a second Rotate = %v", err)
 	}
-	// Not due yet.
+	// Not allowed yet, nor with nothing to retire.
 	e.clock.Advance(time.Hour - time.Second)
-	if err := p.Advance(t.Context()); err != nil {
-		t.Fatal(err)
+	_, err = p.Activate(admin, pki.SSHCAKey)
+	if te, ok := errors.AsType[*pki.TooEarlyError](err); !ok || !errors.Is(err, pki.ErrTooEarly) || te.Step != "activate" ||
+		!te.At.Equal(start.Add(time.Hour)) || !strings.Contains(err.Error(), "can't activate until") {
+		t.Fatalf("an early Activate = %v", err)
+	}
+	if _, err := p.Retire(admin, pki.SSHCAKey); !errors.Is(err, pki.ErrNoRetiringKey) {
+		t.Errorf("Retire before activation = %v", err)
 	}
 	if got := states(t, p, pki.SSHCAKey); strings.Join(got, ",") != "active,next" {
 		t.Fatalf("states = %v", got)
 	}
 	e.clock.Advance(time.Second)
-	if err := p.Advance(t.Context()); err != nil {
-		t.Fatal(err)
+	if k, err := p.Activate(admin, pki.SSHCAKey); err != nil || k.Generation != 2 {
+		t.Fatalf("Activate = %+v, %v", k, err)
+	}
+	if _, err := p.Activate(admin, pki.SSHCAKey); !errors.Is(err, pki.ErrNoNextKey) {
+		t.Errorf("a second Activate = %v", err)
 	}
 	if got := states(t, p, pki.SSHCAKey); strings.Join(got, ",") != "retiring,active" {
 		t.Fatalf("states = %v", got)
@@ -150,9 +160,13 @@ func TestRotateSSHCA(t *testing.T) {
 	if _, err := p.Rotate(t.Context(), pki.SSHCAKey, false); !errors.Is(err, pki.ErrRotationInProgress) {
 		t.Errorf("Rotate while retiring = %v", err)
 	}
-	e.clock.Advance(pki.Policies[pki.SSHCAKey].Retire)
-	if err := p.Advance(t.Context()); err != nil {
-		t.Fatal(err)
+	e.clock.Advance(time.Hour)
+	if _, err := p.Retire(admin, pki.SSHCAKey); !errors.Is(err, pki.ErrTooEarly) {
+		t.Fatalf("an early Retire = %v", err)
+	}
+	e.clock.Advance(time.Minute)
+	if k, err := p.Retire(admin, pki.SSHCAKey); err != nil || k.Generation != 1 {
+		t.Fatalf("Retire = %+v, %v", k, err)
 	}
 	if got := states(t, p, pki.SSHCAKey); strings.Join(got, ",") != "retired,active" {
 		t.Fatalf("states = %v", got)
@@ -168,7 +182,7 @@ func TestRotateSSHCA(t *testing.T) {
 		t.Errorf("changes = %v", changes)
 	}
 	mu.Unlock()
-	if got := strings.Join(e.actions(t), ","); got != "pki_key.rotate:user,pki_key.activate:system,pki_key.retire:system" {
+	if got := strings.Join(e.actions(t), ","); got != "pki_key.rotate:user,pki_key.activate:user,pki_key.retire:user" {
 		t.Errorf("audit = %s", got)
 	}
 	// A restart loads only the active key, and a new rotation is
@@ -207,8 +221,10 @@ func TestRotateImmediate(t *testing.T) {
 	if _, err := p.Rotate(t.Context(), pki.GatewayHostKey, false); !errors.Is(err, pki.ErrUnknownKey) {
 		t.Errorf("gateway host key = %v", err)
 	}
-	if _, err := p.Cancel(t.Context(), "nope"); !errors.Is(err, pki.ErrUnknownKey) {
-		t.Errorf("Cancel unknown = %v", err)
+	for _, step := range []func(context.Context, string) (pki.Key, error){p.Cancel, p.Activate, p.Retire} {
+		if _, err := step(t.Context(), "nope"); !errors.Is(err, pki.ErrUnknownKey) {
+			t.Errorf("a step of an unknown key = %v", err)
+		}
 	}
 	if !pki.Rotatable(pki.TLSCAKey) || pki.Rotatable(pki.GatewayHostKey) {
 		t.Error("Rotatable")
@@ -227,8 +243,8 @@ func TestRotateOIDCPublishesBothKeys(t *testing.T) {
 	if len(pubs) != 2 || !pubs[0].Equal(signer.Public()) || p.OIDCSigner() != signer {
 		t.Fatalf("OIDC keys during publish = %d", len(pubs))
 	}
-	e.clock.Advance(pki.Policies[pki.OIDCKey].Publish)
-	if err := p.Advance(t.Context()); err != nil {
+	e.clock.Advance(2 * time.Hour)
+	if _, err := p.Activate(t.Context(), pki.OIDCKey); err != nil {
 		t.Fatal(err)
 	}
 	if pubs := p.OIDCPublicKeys(); len(pubs) != 2 || !pubs[0].Equal(p.OIDCSigner().Public()) || !pubs[1].Equal(signer.Public()) {
@@ -316,7 +332,7 @@ func TestRotateTLSCA(t *testing.T) {
 		t.Error("the next CA issues")
 	}
 	e.clock.Advance(time.Hour)
-	if err := p.Advance(t.Context()); err != nil {
+	if _, err := p.Activate(t.Context(), pki.TLSCAKey); err != nil {
 		t.Fatal(err)
 	}
 	// The new CA issues agents' certificates and signs binaries; the
@@ -340,8 +356,8 @@ func TestRotateTLSCA(t *testing.T) {
 	if b := certs(t, p.TLSCAPEM()); len(b) != 2 || !b[0].Equal(newCA) || !b[1].Equal(oldCA) {
 		t.Error("the bundle after activation isn't active then retiring")
 	}
-	e.clock.Advance(pki.Policies[pki.TLSCAKey].Retire)
-	if err := p.Advance(t.Context()); err != nil {
+	e.clock.Advance(24*time.Hour + 5*time.Minute)
+	if _, err := p.Retire(t.Context(), pki.TLSCAKey); err != nil {
 		t.Fatal(err)
 	}
 	if !listener().Equal(newCA) || clientCAs() != 1 || len(certs(t, p.TLSCAPEM())) != 1 {
@@ -378,36 +394,25 @@ func TestLoadCarriesOnARotation(t *testing.T) {
 	if got := again.SSHCAPublicKeys(); strings.Join(got, "|") != strings.Join(pubs, "|") {
 		t.Fatalf("a restart's keys = %q", got)
 	}
-	// Run takes the steps that came due while the server was stopped.
+	// The step's time survives the restart.
+	if _, err := again.Activate(t.Context(), pki.SSHCAKey); !errors.Is(err, pki.ErrTooEarly) {
+		t.Errorf("an early Activate after a restart = %v", err)
+	}
 	e.clock.Advance(3 * time.Hour)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	changed := make(chan string, 4)
-	again.OnChange(func(name string) { changed <- name })
-	waits := make(chan time.Duration, 4)
-	again.SetWaiting(func(d time.Duration) { waits <- d })
-	go func() { again.Run(ctx); close(done) }()
-	<-changed
-	// The old key retires an overlap after the activation, which was
-	// late; Run waits at most an hour at a time.
-	var waited time.Duration
-	for retired := false; !retired; {
-		select {
-		case <-changed:
-			retired = true
-		case d := <-waits:
-			e.clock.Advance(d)
-			waited += d
-		}
+	if _, err := again.Activate(t.Context(), pki.SSHCAKey); err != nil {
+		t.Fatal(err)
 	}
-	if waited != pki.Policies[pki.SSHCAKey].Retire {
-		t.Errorf("waited %v for the retirement", waited)
+	third := e.load(t)
+	if _, err := third.Retire(t.Context(), pki.SSHCAKey); !errors.Is(err, pki.ErrTooEarly) {
+		t.Errorf("an early Retire after a restart = %v", err)
 	}
-	if got := states(t, again, pki.SSHCAKey); strings.Join(got, ",") != "retired,active" {
+	e.clock.Advance(time.Hour + time.Minute)
+	if _, err := third.Retire(t.Context(), pki.SSHCAKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := states(t, third, pki.SSHCAKey); strings.Join(got, ",") != "retired,active" {
 		t.Errorf("states = %v", got)
 	}
-	cancel()
-	<-done
 
 	// A next key whose file is gone stops the server.
 	e2 := newRotEnv(t)
@@ -424,47 +429,44 @@ func TestLoadCarriesOnARotation(t *testing.T) {
 	}
 }
 
-func TestRunTakesStepsOnTime(t *testing.T) {
+func TestRotationPolicyFromConfig(t *testing.T) {
 	t.Parallel()
 	e := newRotEnv(t)
-	p := e.load(t)
-	changed := make(chan string, 8)
-	p.OnChange(func(name string) { changed <- name })
-	waits := make(chan time.Duration, 8)
-	p.SetWaiting(func(d time.Duration) { waits <- d })
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { p.Run(ctx); close(done) }()
-	// With nothing to do, Run waits an hour.
-	if d := <-waits; d != time.Hour {
-		t.Errorf("first wait = %v", d)
-	}
-	if _, err := p.Rotate(t.Context(), pki.OIDCKey, false); err != nil {
+	r := config.Default().Keys.Rotation
+	r.SSHCA.Publish = config.Duration(10 * time.Minute)
+	r.SSHCA.RetireAfter = config.Duration(2 * time.Hour)
+	p, err := pki.Load(t.Context(), pki.Options{Source: keys.Dir(e.dir), Store: e.st, Clock: e.clock,
+		Rotation: func() config.Rotation { return r }})
+	if err != nil {
 		t.Fatal(err)
 	}
-	<-changed
-	// The rotation woke Run, which waits at most an hour at a time for
-	// the publish period.
-	publish := pki.Policies[pki.OIDCKey].Publish
-	for publish > 0 {
-		d := <-waits
-		e.clock.Advance(d)
-		publish -= d
+	pol, ok := p.Policy(pki.SSHCAKey)
+	if !ok || pol.Publish != 10*time.Minute || pol.Retire != 2*time.Hour || !pol.Immediate {
+		t.Errorf("Policy = %+v, %v", pol, ok)
 	}
-	if got := <-changed; got != pki.OIDCKey {
-		t.Errorf("changed %q", got)
+	if pol, _ := p.Policy(pki.TLSCAKey); pol.Immediate || pol.Retire != config.MinTLSCARetire {
+		t.Errorf("TLS CA policy = %+v", pol)
 	}
-	if d := <-waits; d != pki.Policies[pki.OIDCKey].Retire {
-		t.Errorf("wait for the retirement = %v", d)
+	if _, ok := p.Policy(pki.GatewayHostKey); ok {
+		t.Error("the gateway host key has a policy")
 	}
-	e.clock.Advance(pki.Policies[pki.OIDCKey].Retire)
-	<-changed
-	if got := states(t, p, pki.OIDCKey); strings.Join(got, ",") != "retired,active" {
-		t.Errorf("states = %v", got)
+	k, err := p.Rotate(t.Context(), pki.SSHCAKey, false)
+	if err != nil || !k.ActivateAt.Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("Rotate = %+v, %v", k, err)
 	}
-	cancel()
-	<-done
+	e.clock.Advance(10 * time.Minute)
+	if _, err := p.Activate(t.Context(), pki.SSHCAKey); err != nil {
+		t.Fatal(err)
+	}
+	ks, _ := p.Keys(t.Context())
+	if !ks[0].RetireAt.Equal(start.Add(10*time.Minute + 2*time.Hour)) {
+		t.Errorf("retire_at = %v", ks[0].RetireAt)
+	}
+	// The config's minimums are pki's lifetimes: what each key issues
+	// is valid no longer than its retire delay.
+	if config.MinSSHCARetire != pki.UserCertLifetime+pki.UserCertSkew || config.MinTLSCARetire != pki.AgentCertLifetime+5*time.Minute {
+		t.Error("the config's minimum retire delays don't match the certificates' lifetimes")
+	}
 }
 
 func TestRotateStoreErrors(t *testing.T) {
@@ -478,8 +480,8 @@ func TestRotateStoreErrors(t *testing.T) {
 	if err := e.st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Advance(t.Context()); err == nil || !strings.Contains(err.Error(), "activating") {
-		t.Errorf("Advance = %v", err)
+	if _, err := p.Activate(t.Context(), pki.SSHCAKey); err == nil || !strings.Contains(err.Error(), "activating") {
+		t.Errorf("Activate = %v", err)
 	}
 	if _, err := p.Cancel(t.Context(), pki.SSHCAKey); err == nil {
 		t.Error("Cancel succeeded without a store")
@@ -490,15 +492,6 @@ func TestRotateStoreErrors(t *testing.T) {
 	if _, err := p.Keys(t.Context()); err == nil {
 		t.Error("Keys succeeded without a store")
 	}
-	// Run logs the failure and tries again a minute later.
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { p.Run(ctx); close(done) }()
-	if err := e.clock.BlockUntil(ctx, 1); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	<-done
 }
 
 func TestRotateRecordFails(t *testing.T) {

@@ -1,0 +1,68 @@
+{{/* Admin: key rotation (PRD §8.7.4): each rotatable key's generations,
+     newest first, with the rotation's steps behind confirmations. A step
+     is allowed once the key's period has passed, which the page says. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <p class="muted">A rotation takes three steps: rotate publishes a next key beside the active one, activate moves signing to it once its publish period has passed, and retire stops trusting the old key once its retire delay has passed, when nothing it issued is still valid. Back up <code>/data/keys</code> after each rotation.</p>
+    {{- range .Keys}}
+    <section class="card" aria-labelledby="key-{{.Slug}}" data-key="{{.Slug}}">
+      <div class="card-head">
+        <h2 id="key-{{.Slug}}">{{.Label}}</h2><span class="grow"></span>
+        {{- if .Next}}
+        {{- if .Next.Allowed}}
+        <form method="post" action="/admin/keys/{{.Slug}}/activate" data-confirm="Activate generation {{.Next.Generation}} of the {{.Label}}? It signs everything new from now on.">
+          <button class="btn btn-primary btn-small" type="submit">Activate</button>
+        </form>
+        {{- else}}
+        <span class="muted small" data-allowed="activate">Activate from <time datetime="{{.Next.ActivateAt.ISO}}">{{.Next.ActivateAt.Text}}</time></span>
+        {{- end}}
+        <form method="post" action="/admin/keys/{{.Slug}}/cancel" data-confirm="Cancel generation {{.Next.Generation}} of the {{.Label}}? Its file is deleted.">
+          <button class="btn btn-small" type="submit">Cancel</button>
+        </form>
+        {{- else if .Retiring}}
+        {{- if .Retiring.Allowed}}
+        <form method="post" action="/admin/keys/{{.Slug}}/retire" data-confirm="Retire generation {{.Retiring.Generation}} of the {{.Label}}? It is no longer trusted, and its file is deleted.">
+          <button class="btn btn-danger btn-small" type="submit">Retire</button>
+        </form>
+        {{- else}}
+        <span class="muted small" data-allowed="retire">Retire from <time datetime="{{.Retiring.RetireAt.ISO}}">{{.Retiring.RetireAt.Text}}</time></span>
+        {{- end}}
+        {{- else}}
+        <form method="post" action="/admin/keys/{{.Slug}}/rotate" data-confirm="Rotate the {{.Label}}? A next key is published beside the active one.">
+          <button class="btn btn-small" type="submit">Rotate</button>
+        </form>
+        {{- if .Immediate}}
+        <form method="post" action="/admin/keys/{{.Slug}}/rotate" data-confirm="Replace the {{.Label}} at once? The old key stops being trusted now, without waiting: only do this when it is compromised.">
+          <input type="hidden" name="immediate" value="1">
+          <button class="btn btn-danger btn-small" type="submit">Replace now</button>
+        </form>
+        {{- end}}
+        {{- end}}
+      </div>
+      <div class="card-body"><p class="muted small">Publish period {{.Publish}}; retire delay {{.Retire}} (<code>keys.rotation</code>).</p></div>
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Generation</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Fingerprint</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Activated</th><th scope="col" role="columnheader">Retired</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Generations}}
+          <tr role="row" data-generation="{{.Generation}}" data-state="{{.State}}">
+            <td role="cell" data-label="Generation">{{.Generation}}</td>
+            <td role="cell" data-label="State"><span class="chip{{if or (eq .State "next") (eq .State "retiring")}} chip-warn{{else if eq .State "retired"}} muted{{end}}">{{.State}}</span></td>
+            <td role="cell" data-label="Fingerprint"><code class="small" title="{{.Fingerprint}}">{{slice .Fingerprint 0 16}}…</code></td>
+            <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
+            <td role="cell" data-label="Activated">{{with .Activated}}<time datetime="{{.ISO}}">{{.Text}}</time>{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Retired">{{with .Retired}}<time datetime="{{.ISO}}">{{.Text}}</time>{{else}}<span class="muted">-</span>{{end}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
+{{- end}}
