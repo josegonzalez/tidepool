@@ -195,6 +195,7 @@ func TestIdlingAfterTheKeyExchangeBlocksTheAddress(t *testing.T) {
 		}
 		eventually(t, "the idle connections to end", func() bool { return e.gw.Conns() == 0 })
 	}
+	e.waitStalls(3 * DefaultMaxPreAuthPerAddr)
 	if _, err := e.dial("brave-otter", key); err == nil || strings.Contains(err.Error(), "unable to authenticate") {
 		t.Errorf("a blocked address = %v", err)
 	}
@@ -246,6 +247,16 @@ func TestStallsCountPerNetworkForIPv6Only(t *testing.T) {
 	}
 }
 
+// waitStalls waits for n stalled connections to be counted against
+// their address. A connection leaves the gateway's count as its timer
+// closes it, before its stall is counted, which it logs after.
+func (e *env) waitStalls(n int) {
+	e.t.Helper()
+	eventually(e.t, "the stalls to be counted", func() bool {
+		return strings.Count(e.logs.String(), "didn't offer a key in time") == n
+	})
+}
+
 func TestStallingBlocksTheAddress(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -267,6 +278,7 @@ func TestStallingBlocksTheAddress(t *testing.T) {
 		}
 		eventually(t, "the idle connections to end", func() bool { return e.gw.Conns() == 0 })
 	}
+	e.waitStalls(3 * DefaultMaxPreAuthPerAddr)
 	if _, err := e.dial("brave-otter", key); err == nil || strings.Contains(err.Error(), "unable to authenticate") {
 		t.Errorf("a blocked address = %v", err)
 	}

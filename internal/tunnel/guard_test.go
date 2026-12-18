@@ -191,7 +191,7 @@ func readAnswers(t *testing.T, c net.Conn, n int) {
 // dialable, and closes after the hello timeout.
 func TestNoHelloNoTunnel(t *testing.T) {
 	t.Parallel()
-	e := newTEnv(t)
+	e := newTEnvHello(t, RegistryOptions{}, time.Second)
 	c := e.rawConn(t, "vm1", 10)
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
@@ -220,8 +220,22 @@ func TestClosedDialsHoldTheirSlots(t *testing.T) {
 	c := e.dial(t, "vm1", 10)
 	go c.Serve(t.Context(), heldHandler{})
 	tn := e.waitTunnel(t, "vm1")
+	// The streams are closed together once all are open: a closed one
+	// keeps its slot for at most closeTimeout of real time, which the
+	// dials alone can take on a loaded machine.
+	var conns []net.Conn
+	for range MaxStreams {
+		conn, err := tn.Dial(t.Context(), 22)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
 	refused := 0
-	for range 3 * MaxStreams {
+	for range 2 * MaxStreams {
 		conn, err := tn.Dial(t.Context(), 22)
 		if errors.Is(err, ErrTooManyStreams) {
 			refused++

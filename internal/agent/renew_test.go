@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -87,30 +88,61 @@ func TestRefusedRenewalWaitsRetryAfter(t *testing.T) {
 	if n := strings.Count(e.agentLg.String(), "renewing the certificate failed"); n != 4 {
 		t.Errorf("%d failed renewals, want 4", n)
 	}
-	if !strings.Contains(e.agentLg.String(), `"wait":"59m5`) {
-		t.Errorf("the agent didn't wait the Retry-After:\n%s", e.agentLg.String())
+	// The server answers the time until the agent's next renewal in
+	// whole seconds, rounded down. The agent waits the longer of that
+	// and its backoff, which is at most its Max, a minute.
+	limit, err := time.ParseDuration(logField(e.logs.String(), "the agent renews faster than it may", "retry_after"))
+	if err != nil {
+		t.Fatalf("the server didn't log the refusal's wait (%v):\n%s", err, e.logs.String())
 	}
-	if !strings.Contains(e.logs.String(), "the agent renews faster than it may") {
-		t.Errorf("the server didn't log the refusal:\n%s", e.logs.String())
+	retryAfter := limit.Truncate(time.Second)
+	if retryAfter <= time.Minute {
+		t.Fatalf("Retry-After %s isn't past the backoff", retryAfter)
+	}
+	if wait := logField(e.agentLg.String(), "429 renew_rate_limited", "wait"); wait != retryAfter.String() {
+		t.Errorf("the agent waited %s, not the Retry-After %s", wait, retryAfter)
 	}
 	if now, _ := e.hub.Get(vm1); now != tn {
 		t.Error("a refused renewal closed the tunnel")
 	}
 	e.failRenewalWrites(t, false)
-	refused := e.clock.Now()
 	tries := len(e.renewedAt())
 	e.clock.Advance(59 * time.Minute)
 	e.advanceUntil(t, "a renewal", time.Second, func() bool {
 		tn, ok := e.hub.Get(vm1)
 		return ok && tn.Serial != first
 	})
-	// The next try came only once the wait was over: the refusal was seen
-	// at most a step of 100ms after it, so 59m56s is the least it waited.
+	// The agent read the refusal no earlier than the server got the
+	// refused request, so the next try came at least Retry-After after
+	// that request. The test's clock may have moved on before it saw the
+	// refusal, so it is no bound.
 	at := e.renewedAt()
 	if len(at) != tries+1 {
 		t.Fatalf("%d renewals after the refusal, want 1", len(at)-tries)
 	}
-	if waited := at[tries].Sub(refused); waited < 59*time.Minute+56*time.Second {
-		t.Errorf("the agent tried again %s after the refusal", waited)
+	if waited := at[tries].Sub(at[tries-1]); waited < retryAfter {
+		t.Errorf("the agent tried again %s after the refused request, before its Retry-After %s", waited, retryAfter)
 	}
+}
+
+// logField returns field of the last JSON log line whose message
+// contains msg, or "".
+func logField(logs, msg, field string) string {
+	value := ""
+	for line := range strings.Lines(logs) {
+		var l map[string]any
+		if json.Unmarshal([]byte(line), &l) != nil {
+			continue
+		}
+		if m, _ := l["msg"].(string); !strings.Contains(m, msg) {
+			// The agent's refusal is named in its error, not its message.
+			if errText, _ := l["error"].(string); !strings.Contains(errText, msg) {
+				continue
+			}
+		}
+		if v, ok := l[field].(string); ok {
+			value = v
+		}
+	}
+	return value
 }

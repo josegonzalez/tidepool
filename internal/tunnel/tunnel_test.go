@@ -105,6 +105,18 @@ func newTEnv(t *testing.T) *tenv {
 // newTEnvWith is newTEnv with the hub's options, its logger aside.
 func newTEnvWith(t *testing.T, ro RegistryOptions) *tenv {
 	t.Helper()
+	return newTEnvHello(t, ro, testHelloTimeout)
+}
+
+// testHelloTimeout is the hello timeout of the tests that don't test
+// it. The timer runs on the real clock from the WebSocket's accept, so
+// a short one closes tunnels whose hello a loaded machine is slow to
+// read, before they open.
+const testHelloTimeout = time.Minute
+
+// newTEnvHello is newTEnvWith with the handler's hello timeout.
+func newTEnvHello(t *testing.T, ro RegistryOptions, helloTimeout time.Duration) *tenv {
+	t.Helper()
 	e := &tenv{ca: newCA(t), logs: &logtest.Buffer{}, messages: make(chan string, 16), opened: make(chan string, 16),
 		st: storetest.New(t)}
 	log := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -145,7 +157,7 @@ func newTEnvWith(t *testing.T, ro RegistryOptions) *tenv {
 			return e.issued, e.issErr
 		},
 		Recorder:     e.rec,
-		HelloTimeout: time.Second,
+		HelloTimeout: helloTimeout,
 		Version:      "2.0.0",
 		Opened: func(_ context.Context, agent pki.Identity, _ Hello) {
 			select {
@@ -198,6 +210,19 @@ func (e *tenv) tryDial(t *testing.T, id string, serial int64) (*Client, error) {
 	return Dial(t.Context(), DialOptions{URL: e.url, TLS: cfg, Hello: Hello{Version: "1.2.3"}})
 }
 
+// waitOpened waits for the next tunnel to open and returns its agent's
+// id, failing the test instead of hanging when none does.
+func (e *tenv) waitOpened(t *testing.T) string {
+	t.Helper()
+	select {
+	case id := <-e.opened:
+		return id
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no tunnel opened; logs:\n%s", e.logs.String())
+		return ""
+	}
+}
+
 // waitTunnel waits for the hub to hold the agent's tunnel.
 func (e *tenv) waitTunnel(t *testing.T, id string) *Tunnel {
 	t.Helper()
@@ -208,7 +233,7 @@ func (e *tenv) waitTunnel(t *testing.T, id string) *Tunnel {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("no tunnel for %s", id)
+	t.Fatalf("no tunnel for %s; logs:\n%s", id, e.logs.String())
 	return nil
 }
 
@@ -244,7 +269,7 @@ func TestTunnelDialsThroughTheAgent(t *testing.T) {
 	if tn.Serial != "10" {
 		t.Errorf("serial = %q", tn.Serial)
 	}
-	if id := <-e.opened; id != "vm1" {
+	if id := e.waitOpened(t); id != "vm1" {
 		t.Errorf("opened %q", id)
 	}
 	port := echoServer(t)
@@ -604,9 +629,8 @@ func TestTunnelLimitsServerStreams(t *testing.T) {
 	t.Parallel()
 	e := newTEnv(t)
 	c := e.dial(t, "vm1", 10)
-	block := make(chan struct{})
-	defer close(block)
-	go c.Serve(t.Context(), blockingHandler{block})
+	ended := make(chan struct{}, MaxStreams)
+	go c.Serve(t.Context(), blockingHandler{ended})
 	tn := e.waitTunnel(t, "vm1")
 	var conns []net.Conn
 	for range MaxStreams {
@@ -621,27 +645,47 @@ func TestTunnelLimitsServerStreams(t *testing.T) {
 	}
 	_ = conns[0].Close()
 	_ = conns[0].Close()
-	// The agent lets its side go once it sees the stream end.
+	// The agent lets its side go once it sees the stream end, and the
+	// slot comes back once its end reaches the server.
+	waitDone(t, ended, "the agent's side of the closed stream")
+	waitSlot(t, tn)
+	// The agent gives its own slot back just after it closes the stream
+	// (#165), so a dial at once can still find the agent full, and the refused
+	// dial holds the tunnel's slot until the agent's refusal ends it.
 	var err error
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	eventually(t, func() bool {
 		var conn net.Conn
 		if conn, err = tn.Dial(t.Context(), 22); err == nil {
 			_ = conn.Close()
-			break
 		}
-	}
+		return !errors.Is(err, ErrRefused) && !errors.Is(err, ErrTooManyStreams)
+	})
 	if err != nil {
 		t.Errorf("Dial after a close = %v", err)
 	}
 }
 
+// waitSlot waits for one of tn's stream slots to be free.
+func waitSlot(t *testing.T, tn *Tunnel) {
+	t.Helper()
+	select {
+	case tn.slots <- struct{}{}:
+		tn.slots.give()
+	case <-time.After(10 * time.Second):
+		t.Fatal("no stream slot came back")
+	}
+}
+
 // blockingHandler accepts every stream and holds it until the control
-// server closes it.
-type blockingHandler struct{ block chan struct{} }
+// server closes it, then sends on ended, when it is set.
+type blockingHandler struct{ ended chan<- struct{} }
 
 func (h blockingHandler) ServeStream(_ context.Context, _ Header, s *Stream) {
 	_ = s.Accept()
 	_, _ = io.Copy(io.Discard, s)
+	if h.ended != nil {
+		h.ended <- struct{}{}
+	}
 }
 
 // silentHandler never answers.
@@ -936,9 +980,7 @@ func TestClientRefusesExtraStreams(t *testing.T) {
 	t.Parallel()
 	e := newTEnv(t)
 	c := e.dial(t, "vm1", 10)
-	block := make(chan struct{})
-	defer close(block)
-	go c.Serve(t.Context(), blockingHandler{block})
+	go c.Serve(t.Context(), blockingHandler{})
 	tn := e.waitTunnel(t, "vm1")
 	for range MaxStreams {
 		if _, err := tn.Dial(t.Context(), 22); err != nil {
