@@ -58,7 +58,8 @@ type env struct {
 	keyring *pki.PKI
 	logs    *logtest.Buffer
 	hub     *tunnel.Hub
-	servers *fakeServers
+	servers *fakeFleet
+	cfgMu   sync.Mutex
 	sshd    *testSSHD
 	gw      *Server
 	addr    string
@@ -77,13 +78,31 @@ type envConfig struct {
 	// random replaces admit's random numbers; 1, which never drops a
 	// connection, when nil.
 	random func() float64
+	// maxListed is ConnectOptions.MaxListed.
+	maxListed int
+}
+
+// config is a copy of the configuration, for the connector, which reads
+// it while tests change it with setConnect.
+func (e *env) config() *config.Config {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	c := *e.cfg
+	return &c
+}
+
+// setConnect sets connect.on_missing and connect.on_stopped.
+func (e *env) setConnect(onMissing, onStopped string) {
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	e.cfg.Connect = config.Connect{OnMissing: onMissing, OnStopped: onStopped}
 }
 
 func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &env{t: t, ctx: ctx, cancel: cancel, clock: clock.NewFake(start), st: storetest.New(t), cfg: config.Default(),
-		logs: &logtest.Buffer{}, servers: &fakeServers{}, served: make(chan error, 1)}
+		logs: &logtest.Buffer{}, served: make(chan error, 1)}
 	t.Cleanup(cancel)
 	log := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock, Logger: log})
@@ -106,7 +125,10 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	for _, m := range mods {
 		m(&ec)
 	}
-	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: ServerResolver(e.servers),
+	e.servers = newFakeFleet(e.clock)
+	resolve := Connector(ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
+		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log})
+	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: resolve,
 		Dial: ec.dial, HostKeyCallback: ec.hostKey, Recorder: e.rec, Limits: ec.limits, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
@@ -276,34 +298,6 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// fakeServers is an in-memory server list for ServerResolver.
-type fakeServers struct {
-	mu   sync.Mutex
-	list []vms.VM
-	err  error
-}
-
-func (f *fakeServers) add(v vms.VM) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.list = append(f.list, v)
-}
-
-func (f *fakeServers) List(_ context.Context, flt vms.Filter) ([]vms.VM, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.err != nil {
-		return nil, f.err
-	}
-	var out []vms.VM
-	for _, v := range f.list {
-		if v.OwnerID == flt.OwnerID && v.Name == flt.Name && v.State != vms.StateTerminated {
-			out = append(out, v)
-		}
-	}
-	return out, nil
-}
-
 // connectAgent opens a real tunnel for vmID whose agent serves dial
 // streams on its loopback.
 func (e *env) connectAgent(log *slog.Logger) *tunnel.Client {
@@ -391,10 +385,14 @@ type testSSHD struct {
 	mu sync.Mutex
 	// rejectSessions makes it refuse sessions.
 	rejectSessions bool
-	certs          []*ssh.Certificate
-	requests       []string
-	channels       []string
-	conns          []*ssh.ServerConn
+	// rejectShell makes it refuse shell requests, and rejectPTY pty-req
+	// requests.
+	rejectShell bool
+	rejectPTY   bool
+	certs       []*ssh.Certificate
+	requests    []string
+	channels    []string
+	conns       []*ssh.ServerConn
 }
 
 func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
@@ -556,6 +554,13 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 			}
 			return
 		case "shell", "subsystem":
+			d.mu.Lock()
+			noShell := d.rejectShell && req.Type == "shell"
+			d.mu.Unlock()
+			if noShell {
+				_ = req.Reply(false, nil)
+				continue
+			}
 			_ = req.Reply(true, nil)
 			go func() {
 				_, _ = io.Copy(ch, ch)
@@ -564,7 +569,10 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 				_ = ch.Close()
 			}()
 		case "pty-req", "env", "window-change":
-			_ = req.Reply(true, nil)
+			d.mu.Lock()
+			ok := !d.rejectPTY || req.Type != "pty-req"
+			d.mu.Unlock()
+			_ = req.Reply(ok, nil)
 		default:
 			if req.WantReply {
 				_ = req.Reply(false, nil)

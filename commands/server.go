@@ -385,10 +385,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 
 	// The SSH gateway (§7.11) takes users by their keys and hops to
 	// their servers through the agents' tunnels with certificates from
-	// the SSH CA. Disabling a user, deleting a key or unlinking a proxy
-	// identity ends the connections they opened.
+	// the SSH CA. The SSH user name addresses a server, or opens the menu,
+	// and connecting starts or creates a server as connect.on_stopped and
+	// connect.on_missing say (§7.1.3, §7.11.2). Disabling a user, deleting
+	// a key or unlinking a proxy identity ends the connections they opened.
+	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
+		Config: mgr.Current, Clock: c.clock, Logger: logger})
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: gateway.ServerResolver(vmSvc), Dial: gateway.TunnelDialer(tunnels, c.sshPort),
+		Resolve: resolve, Dial: gateway.TunnelDialer(tunnels, c.sshPort),
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)

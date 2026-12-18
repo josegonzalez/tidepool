@@ -1,0 +1,580 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/templates"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+// Fleet is the servers the connect flow reads and acts on (vms.Service).
+type Fleet interface {
+	List(ctx context.Context, f vms.Filter) ([]vms.VM, error)
+	Get(ctx context.Context, id string) (vms.VM, error)
+	Events(ctx context.Context, id string) ([]vms.Event, error)
+	Start(ctx context.Context, id string) (vms.VM, jobs.Job, error)
+	Create(ctx context.Context, c vms.Creator, req vms.CreateRequest) (vms.VM, jobs.Job, error)
+	// Hub carries the servers' progress lines and state changes
+	// (vms.StreamProgress, vms.StreamState).
+	Hub() *events.Hub
+}
+
+// Templates are the templates a create on connect picks from
+// (templates.Service).
+type Templates interface {
+	Usable(ctx context.Context, perms permissions.Permissions) ([]templates.Template, error)
+	Get(ctx context.Context, id string) (templates.Template, error)
+}
+
+// ConnectOptions configures Connector.
+type ConnectOptions struct {
+	// Fleet, Templates, Permissions and Config are required.
+	Fleet     Fleet
+	Templates Templates
+	// Permissions returns a user's effective permissions, for the
+	// templates a developer may create from (auth.Service.Permissions).
+	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
+	// Config returns the configuration in effect, for connect.on_missing
+	// and connect.on_stopped (§7.1.3).
+	Config func() *config.Config
+	// WaitTimeout bounds waiting for a server to be running,
+	// DefaultWaitTimeout when zero, and MaxListed how many servers the
+	// menu lists, DefaultMaxListed when zero. How long the menu waits
+	// for a keystroke is Limits.IdleTimeout.
+	WaitTimeout time.Duration
+	MaxListed   int
+	Clock       clock.Clock
+	Logger      *slog.Logger
+}
+
+// The defaults of ConnectOptions.
+const (
+	DefaultWaitTimeout = 15 * time.Minute
+	DefaultMaxListed   = 100
+)
+
+// The values of connect.on_missing and connect.on_stopped.
+const (
+	modeCreate = "create"
+	modePrompt = "prompt"
+	modeRefuse = "refuse"
+)
+
+// maxErrorShown bounds a server's error repeated to the user.
+const maxErrorShown = 300
+
+type connector struct {
+	o ConnectOptions
+}
+
+// Connector resolves the addresses of §7.11.2 among the user's own
+// servers that aren't terminated: a server's name or id, alone or after
+// the user's username or login and a plus (jose+brave-otter). An address
+// that names no server, or names the user (ssh sends the local user name
+// when none is given), opens the menu. A running server is reached at
+// once; a stopped or missing one follows connect.on_stopped (the
+// template's) and connect.on_missing (§7.1.3), and one on its way to
+// running is waited for, its progress log shown in the session.
+func Connector(o ConnectOptions) Resolver {
+	if o.WaitTimeout <= 0 {
+		o.WaitTimeout = DefaultWaitTimeout
+	}
+	if o.MaxListed <= 0 {
+		o.MaxListed = DefaultMaxListed
+	}
+	if o.Clock == nil {
+		o.Clock = clock.New()
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	return (&connector{o: o}).resolve
+}
+
+// address is a parsed SSH user name.
+type address struct {
+	// ref is a server's name or, when id is set, its id.
+	ref string
+	id  bool
+	// self is set when the address names the user, or nothing: the menu
+	// opens unless the user has a server of that name.
+	self bool
+}
+
+// parseAddress parses requested for the user with the username and
+// login. A username may hold a "+", so the user's own names are matched
+// whole before anything is cut, and before a name shaped like an id is
+// taken for one.
+func parseAddress(requested, username, login string) (address, error) {
+	name := requested
+	if requested != username && requested != login {
+		if rest, ok := strings.CutPrefix(requested, username+"+"); ok {
+			name = rest
+		} else if rest, ok := strings.CutPrefix(requested, login+"+"); ok {
+			name = rest
+		} else if strings.Contains(requested, "+") {
+			return address{}, &Refusal{Code: CodeNoServer,
+				Message: fmt.Sprintf("no server %s that you can reach; connect to your own as <server> or %s+<server>", shown(requested), username)}
+		}
+	}
+	switch {
+	case name == "":
+		return address{self: true}, nil
+	case name == username || name == login:
+		a := address{self: true}
+		if vms.ValidName(name) {
+			// A server named for the user is theirs to reach.
+			a.ref = name
+		}
+		return a, nil
+	case vms.ValidID(name):
+		return address{ref: name, id: true}, nil
+	case vms.ValidName(name):
+		return address{ref: name}, nil
+	}
+	return address{}, &Refusal{Code: CodeNoServer, Message: "you have no server named " + shown(name)}
+}
+
+func (c *connector) resolve(ctx context.Context, u auth.User, requested string) (Route, error) {
+	a, err := parseAddress(requested, u.Username, vms.Login(u.Username, u.UID))
+	if err != nil {
+		return Route{}, err
+	}
+	if a.ref == "" {
+		return Route{Connect: c.menu(u)}, nil
+	}
+	v, found, err := c.find(ctx, u, a.ref, a.id)
+	switch {
+	case err != nil:
+		return Route{}, err
+	case found:
+		return c.route(ctx, u, v)
+	case a.self:
+		return Route{Connect: c.menu(u)}, nil
+	case a.id:
+		return Route{}, &Refusal{Code: CodeNoServer, Message: "you have no server with the id " + shown(a.ref)}
+	}
+	return c.missing(u, a.ref)
+}
+
+// find returns the user's server, not terminated, with the name or id.
+func (c *connector) find(ctx context.Context, u auth.User, ref string, id bool) (vms.VM, bool, error) {
+	if id {
+		v, err := c.o.Fleet.Get(ctx, ref)
+		switch {
+		case errors.Is(err, vms.ErrNotFound):
+			return vms.VM{}, false, nil
+		case err != nil:
+			return vms.VM{}, false, err
+		}
+		return v, v.OwnerID == u.ID && v.State != vms.StateTerminated, nil
+	}
+	list, err := c.o.Fleet.List(ctx, vms.Filter{OwnerID: u.ID, Name: ref, Limit: 1})
+	if err != nil || len(list) == 0 {
+		return vms.VM{}, false, err
+	}
+	return list[0], true, nil
+}
+
+// target is the hop's target for the user's server.
+func target(u auth.User, v vms.VM, action string) Target {
+	return Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: vms.Login(u.Username, u.UID), Action: action}
+}
+
+// route is the route to the user's server v, by its state.
+func (c *connector) route(ctx context.Context, u auth.User, v vms.VM) (Route, error) {
+	t := target(u, v, "")
+	switch v.State {
+	case vms.StateRunning:
+		return Route{Target: t}, nil
+	case vms.StateStopped:
+		mode := c.onStopped(ctx, v)
+		if mode == modeRefuse {
+			return Route{Target: t}, stoppedRefusal(v, CodeNotRunning, "")
+		}
+		return Route{Target: t, Connect: func(ctx context.Context, term *Term) (Target, error) {
+			return c.start(ctx, term, u, v, mode == modePrompt)
+		}}, nil
+	case vms.StatePending, vms.StateProvisioning, vms.StateBootstrapping:
+		return Route{Target: t, Connect: func(ctx context.Context, term *Term) (Target, error) {
+			return c.follow(ctx, term, u, v, ActionWait, nil)
+		}}, nil
+	case vms.StateFailed:
+		return Route{Target: t}, failedRefusal(v)
+	}
+	return Route{Target: t}, &Refusal{Code: CodeNotRunning,
+		Message: fmt.Sprintf("server %q is %s; it must be running to connect; see its progress log with `tidepool info %s --events`",
+			v.Name, v.State, v.ID)}
+}
+
+// onStopped is connect.on_stopped for the server: its template's, which
+// is the global one unless the template overrides it.
+func (c *connector) onStopped(ctx context.Context, v vms.VM) string {
+	if tpl, err := c.o.Templates.Get(ctx, v.TemplateID); err == nil && tpl.Settings.Connect.OnStopped != "" {
+		return tpl.Settings.Connect.OnStopped
+	}
+	return c.o.Config().Connect.OnStopped
+}
+
+// stoppedRefusal tells the user how to start a stopped server, with
+// more said after it.
+func stoppedRefusal(v vms.VM, code, more string) *Refusal {
+	return &Refusal{Code: code, Message: fmt.Sprintf("server %q is stopped; start it with `tidepool start %s`%s", v.Name, v.Name, more)}
+}
+
+// failedRefusal tells the user a server failed, and where to read why.
+func failedRefusal(v vms.VM) *Refusal {
+	why := v.Error
+	if why == "" {
+		why = "no reason was recorded"
+	}
+	if len(why) > maxErrorShown {
+		why = strings.ToValidUTF8(why[:maxErrorShown], "") + "..."
+	}
+	return &Refusal{Code: CodeServerFailed, Message: fmt.Sprintf("server %q failed: %s; see its progress log with `tidepool info %s --events`",
+		v.Name, printable(why), v.ID)}
+}
+
+// answerRefusal is the refusal for an answer the user didn't give.
+func answerRefusal(term *Term, err error) error {
+	switch {
+	case errors.Is(err, errIdle):
+		return &Refusal{Code: CodeIdle, Message: fmt.Sprintf("no answer for %s; closing", term.idle)}
+	case errors.Is(err, errQuit), errors.Is(err, errInputClosed):
+		return &Refusal{Code: CodeCanceled, Message: "closed without connecting"}
+	}
+	return err
+}
+
+// start starts the stopped server v and waits for it, asking first when
+// ask is set.
+func (c *connector) start(ctx context.Context, term *Term, u auth.User, v vms.VM, ask bool) (Target, error) {
+	if ask {
+		if !term.PTY {
+			return Target{}, stoppedRefusal(v, CodeNeedsTerminal, ", or connect from a terminal to be asked")
+		}
+		ok, err := term.Confirm(ctx, fmt.Sprintf("Server %q is stopped. Start it?", v.Name))
+		if err != nil {
+			return Target{}, answerRefusal(term, err)
+		}
+		if !ok {
+			return Target{}, &Refusal{Code: CodeCanceled, Message: fmt.Sprintf("server %q was left stopped", v.Name)}
+		}
+	}
+	return c.follow(ctx, term, u, v, ActionStart, func(ctx context.Context) (vms.VM, error) {
+		started, _, err := c.o.Fleet.Start(ctx, v.ID)
+		if errors.Is(err, vms.ErrState) {
+			// Its state changed meanwhile: wait on it if it is on its
+			// way to running anyway.
+			now, gerr := c.o.Fleet.Get(ctx, v.ID)
+			if gerr == nil && slices.Contains([]vms.State{vms.StatePending, vms.StateProvisioning, vms.StateBootstrapping,
+				vms.StateRunning}, now.State) {
+				return now, nil
+			}
+			return vms.VM{}, &Refusal{Code: CodeStartFailed,
+				Message: fmt.Sprintf("server %q can't be started now; check on it with `tidepool info %s`", v.Name, v.ID)}
+		}
+		if err != nil {
+			c.o.Logger.Warn("gateway: starting a server on connect", slog.String("vm", v.ID), slog.String("error", err.Error()))
+			return vms.VM{}, &Refusal{Code: CodeStartFailed,
+				Message: fmt.Sprintf("the gateway couldn't start server %q; try again in a moment", v.Name)}
+		}
+		return started, nil
+	})
+}
+
+// missing is the route to a server the user doesn't have, by
+// connect.on_missing.
+func (c *connector) missing(u auth.User, name string) (Route, error) {
+	mode := c.o.Config().Connect.OnMissing
+	if mode == modeRefuse {
+		return Route{}, &Refusal{Code: CodeNoServer,
+			Message: fmt.Sprintf("you have no server named %q; create it with `tidepool create %s`", name, name)}
+	}
+	return Route{Connect: func(ctx context.Context, term *Term) (Target, error) {
+		return c.create(ctx, term, u, name, mode == modePrompt, mode == modePrompt)
+	}}, nil
+}
+
+// creator is who a create on connect is for: an admin may use any
+// template, and a developer those their permission sets allow.
+func (c *connector) creator(ctx context.Context, u auth.User) (vms.Creator, error) {
+	cr := vms.Creator{UserID: u.ID, Username: u.Username, Perms: permissions.Permissions{Templates: []string{permissions.Any}}}
+	if u.Role != auth.RoleAdmin {
+		var err error
+		if cr.Perms, err = c.o.Permissions(ctx, u.ID); err != nil {
+			return vms.Creator{}, err
+		}
+	}
+	return cr, nil
+}
+
+// create creates the server name (generated when empty) and waits for
+// it. Only a PTY session creates one, so a script's typo makes no
+// server. It asks to confirm when confirm is set and for the region
+// when askRegion is; with several templates the user may use it asks
+// which, and with one it takes it, in its first region unless asked.
+func (c *connector) create(ctx context.Context, term *Term, u auth.User, name string, confirm, askRegion bool) (Target, error) {
+	cr, err := c.creator(ctx, u)
+	if err != nil {
+		return Target{}, err
+	}
+	usable, err := c.o.Templates.Usable(ctx, cr.Perms)
+	if err != nil {
+		return Target{}, err
+	}
+	missing := fmt.Sprintf("you have no server named %q", name)
+	cmd := "tidepool create " + name
+	if name == "" {
+		missing, cmd = "you can't create a server here", "tidepool create"
+	}
+	if len(usable) == 0 {
+		return Target{}, &Refusal{Code: CodeNoTemplate,
+			Message: missing + ", and there is no template you may create one from; ask an admin for access to one"}
+	}
+	if !term.PTY {
+		if len(usable) > 1 {
+			cmd += " --template <template>"
+		}
+		return Target{}, &Refusal{Code: CodeNeedsTerminal,
+			Message: fmt.Sprintf("%s; create it with `%s`, or connect from a terminal to create it as you connect", missing, cmd)}
+	}
+	if confirm {
+		ok, err := term.Confirm(ctx, fmt.Sprintf("You have no server named %q. Create it?", name))
+		if err != nil {
+			return Target{}, answerRefusal(term, err)
+		}
+		if !ok {
+			return Target{}, &Refusal{Code: CodeCanceled, Message: fmt.Sprintf("server %q wasn't created", name)}
+		}
+	}
+	tpl := usable[0]
+	if len(usable) > 1 {
+		names := make([]string, len(usable))
+		for i, t := range usable {
+			names[i] = t.Name
+		}
+		i, err := term.Choose(ctx, "Templates you may create from:", names)
+		if err != nil {
+			return Target{}, answerRefusal(term, err)
+		}
+		tpl = usable[i]
+	}
+	region := ""
+	if regions := tpl.Settings.Regions; askRegion && len(regions) > 1 {
+		i, err := term.Choose(ctx, fmt.Sprintf("Regions of %s:", tpl.Name), regions)
+		if err != nil {
+			return Target{}, answerRefusal(term, err)
+		}
+		region = regions[i]
+	}
+	return c.follow(ctx, term, u, vms.VM{Name: name}, ActionCreate, func(ctx context.Context) (vms.VM, error) {
+		v, _, err := c.o.Fleet.Create(ctx, cr, vms.CreateRequest{Name: name, Template: tpl.ID, Region: region})
+		var ie *vms.InvalidError
+		switch {
+		case errors.As(err, &ie):
+			return vms.VM{}, &Refusal{Code: CodeCreateFailed, Message: "the server can't be created: " + ie.Problem}
+		case errors.Is(err, vms.ErrNameTaken):
+			return vms.VM{}, &Refusal{Code: CodeCreateFailed,
+				Message: fmt.Sprintf("you have a server named %q already; connect again to reach it", name)}
+		case err != nil:
+			c.o.Logger.Warn("gateway: creating a server on connect", slog.String("user", u.Username), slog.String("error", err.Error()))
+			return vms.VM{}, &Refusal{Code: CodeCreateFailed, Message: "the gateway couldn't create the server; try again in a moment"}
+		}
+		return v, nil
+	})
+}
+
+// follow waits for the server v to be running, showing its progress log
+// as it comes, and returns its target. act, when set, starts or creates
+// it first, and only the lines from then on are shown; its context
+// outlives the connection, so a client that leaves as it runs doesn't
+// cut it short. The client leaving, Ctrl-C on a PTY, the server failing
+// or stopping, or WaitTimeout end the wait; the server's own jobs go on.
+func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.VM, action string,
+	act func(context.Context) (vms.VM, error)) (Target, error) {
+	hub := c.o.Fleet.Hub()
+	var id atomic.Pointer[string]
+	id.Store(&v.ID)
+	opts := events.SubscribeOptions{Filter: func(ev events.Event) bool {
+		vm, ok := vms.StreamVM(ev)
+		return ok && vm == *id.Load()
+	}}
+	sub, err := hub.Subscribe(opts)
+	if err != nil {
+		return Target{}, err
+	}
+	defer func() { sub.Close() }()
+
+	var after int64
+	if act != nil {
+		if v.ID != "" {
+			// The log so far is an earlier life's: show what comes now.
+			evs, err := c.o.Fleet.Events(ctx, v.ID)
+			if err != nil {
+				return Target{}, err
+			}
+			for _, e := range evs {
+				after = max(after, e.ID)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return Target{}, err
+		}
+		if v, err = act(context.WithoutCancel(ctx)); err != nil {
+			return Target{}, err
+		}
+		id.Store(&v.ID)
+	}
+	verb := map[string]string{ActionStart: "Starting", ActionCreate: "Creating", ActionWait: "Waiting for"}[action]
+	term.Line("tidepool: %s server %q; its progress log follows.", verb, v.Name)
+
+	printed := map[int64]bool{}
+	show := func(e vms.Event) {
+		if e.ID <= after || printed[e.ID] {
+			return
+		}
+		printed[e.ID] = true
+		term.Line("  %s  %s", e.At.UTC().Format("15:04:05"), progressText(e))
+	}
+	cur := v
+	catchUp := func() error {
+		now, err := c.o.Fleet.Get(ctx, v.ID)
+		if err != nil {
+			return err
+		}
+		cur = now
+		evs, err := c.o.Fleet.Events(ctx, v.ID)
+		for _, e := range evs {
+			show(e)
+		}
+		return err
+	}
+	if err := catchUp(); err != nil {
+		return Target{}, err
+	}
+	deadline := c.o.Clock.NewTimer(c.o.WaitTimeout)
+	defer deadline.Stop()
+	keys := term.keys()
+	canceled := func() error {
+		return &Refusal{Code: CodeCanceled,
+			Message: fmt.Sprintf("stopped waiting; server %q goes on, so connect again once it is running", cur.Name)}
+	}
+	// What was typed after the last answer counts as typed now.
+	if slices.Contains(term.unread(), 0x03) {
+		return Target{}, canceled()
+	}
+	for {
+		if t, done, err := settled(term, u, cur, action); done {
+			return t, err
+		}
+		select {
+		case ev := <-sub.C():
+			switch d := ev.Data.(type) {
+			case vms.Line:
+				show(d.Event)
+			case vms.VM:
+				// The server is read again, so a change that came after
+				// what catchUp read can't take it back.
+				now, err := c.o.Fleet.Get(ctx, d.ID)
+				if err != nil {
+					return Target{}, err
+				}
+				cur = now
+			}
+		case <-sub.Done():
+			// Dropped for falling behind, or the hub closing as the
+			// server stops: read the server again from where it is.
+			if err := ctx.Err(); err != nil {
+				return Target{}, err
+			}
+			next, err := hub.Subscribe(opts)
+			if err != nil {
+				return Target{}, err
+			}
+			sub.Close()
+			sub = next
+			if err := catchUp(); err != nil {
+				return Target{}, err
+			}
+		case <-deadline.C():
+			return Target{}, &Refusal{Code: CodeWaitTimeout, Message: fmt.Sprintf("server %q is still %s after %s; check on it with `tidepool info %s`",
+				cur.Name, cur.State, c.o.WaitTimeout, cur.ID)}
+		case k, ok := <-keys:
+			if !ok {
+				keys = nil
+				continue
+			}
+			// Ctrl-C stops waiting; anything else typed is dropped,
+			// so it doesn't run in the shell later.
+			if slices.Contains(k, 0x03) {
+				return Target{}, canceled()
+			}
+		case <-ctx.Done():
+			return Target{}, ctx.Err()
+		}
+	}
+}
+
+// settled reports whether the wait for v is over: with its target once
+// it is running, or a refusal once it can't get there by itself.
+func settled(term *Term, u auth.User, v vms.VM, action string) (Target, bool, error) {
+	hint := fmt.Sprintf("; see its progress log with `tidepool info %s --events`", v.ID)
+	switch v.State {
+	case vms.StateRunning:
+		term.Line("tidepool: server %q is running; connecting.", v.Name)
+		return target(u, v, action), true, nil
+	case vms.StateFailed:
+		return Target{}, true, failedRefusal(v)
+	case vms.StateStopping, vms.StateStopped:
+		return Target{}, true, &Refusal{Code: CodeNotRunning, Message: fmt.Sprintf("server %q was stopped before it was running%s", v.Name, hint)}
+	case vms.StateTerminating, vms.StateTerminated:
+		return Target{}, true, &Refusal{Code: CodeNotRunning, Message: fmt.Sprintf("server %q was terminated before it was running%s", v.Name, hint)}
+	}
+	return Target{}, false, nil
+}
+
+// progressText is a progress line as `tidepool create` prints it: a
+// bootstrap step's name and status with its detail, or the line's
+// detail, or its kind, safe for a terminal.
+func progressText(e vms.Event) string {
+	s := e.Kind
+	switch {
+	case e.Step != "" && e.Status != "":
+		s = e.Step + " " + e.Status
+		if e.Detail != "" {
+			s += ": " + e.Detail
+		}
+	case e.Detail != "":
+		s = e.Detail
+	}
+	return printable(s)
+}
+
+// printable is s with control characters, which could drive the user's
+// terminal, and format characters such as bidi overrides, which could
+// disguise what it shows, replaced: a server's agent writes progress
+// lines and errors.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(s, "?"))
+}

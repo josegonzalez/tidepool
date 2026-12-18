@@ -63,6 +63,13 @@ func TestConnectHopsWithACertificate(t *testing.T) {
 			if err := s.WindowChange(40, 100); err != nil {
 				t.Fatal(err)
 			}
+			// The gateway forwards requests and data apart, so the input
+			// ending could close the server's session before it reads
+			// the window-change.
+			eventually(t, "the window-change at sshd", func() bool {
+				_, requests, _ := e.sshd.recorded()
+				return slices.Contains(requests, "window-change")
+			})
 		}
 		_, _ = io.WriteString(in, "hello "+kind)
 		_ = in.Close()
@@ -149,6 +156,7 @@ func TestForwardingIsRefused(t *testing.T) {
 func TestRefusals(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	e.setConnect("refuse", "refuse")
 	vera := e.user("vera", auth.RoleDeveloper)
 	key := e.key(vera)
 	e.server(vera, "brave-otter", vms.StateStopped)
@@ -158,28 +166,38 @@ func TestRefusals(t *testing.T) {
 
 	cases := []struct {
 		login, want, code string
+		// menu is set for the menu's route, which needs a session
+		// before it refuses anything.
+		menu bool
 	}{
-		{"vera", "name a server to connect to", CodeNoServerNamed},
-		{"nope", `you have no server named "nope"`, CodeNoServer},
-		{"Not_A_Name", `you have no server named "Not_A_Name"`, CodeNoServer},
-		{strings.Repeat("x", 100), `you have no server named "` + strings.Repeat("x", 64) + `..."`, CodeNoServer},
-		{"bos-server", `you have no server named "bos-server"`, CodeNoServer},
-		{"brave-otter", `server "brave-otter" is stopped; it must be running to connect`, CodeNotRunning},
-		{"offline", `server "offline" is not connected to Tidepool right now`, CodeAgentOffline},
+		{"vera", "name a server to connect to", CodeNoServerNamed, true},
+		{"nope", "you have no server named \"nope\"; create it with `tidepool create nope`", CodeNoServer, false},
+		{"Not_A_Name", `you have no server named "Not_A_Name"`, CodeNoServer, false},
+		{strings.Repeat("x", 100), `you have no server named "` + strings.Repeat("x", 64) + `..."`, CodeNoServer, false},
+		{"bos-server", `you have no server named "bos-server"`, CodeNoServer, false},
+		{"brave-otter", "server \"brave-otter\" is stopped; start it with `tidepool start brave-otter`", CodeNotRunning, false},
+		{"offline", `server "offline" is not connected to Tidepool right now`, CodeAgentOffline, false},
 	}
 	for _, c := range cases {
 		cl := e.mustDial(c.login, key)
 		// A channel other than a session gets the message as its
-		// refusal.
-		if _, err := cl.Dial("tcp", "127.0.0.1:80"); err == nil || !strings.Contains(err.Error(), strings.ReplaceAll(c.want, `"`, `\"`)) {
+		// refusal, or the menu's route refuses it as the proxy does.
+		want := strings.ReplaceAll(c.want, `"`, `\"`)
+		if c.menu {
+			want = forwardingRefused
+		}
+		if _, err := cl.Dial("tcp", "127.0.0.1:80"); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: direct-tcpip = %v", c.login, err)
 		}
 		s, err := cl.NewSession()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
-			t.Errorf("%s: pty-req = %v", c.login, err)
+		// Without a PTY the menu can't be shown.
+		if !c.menu {
+			if err := s.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
+				t.Errorf("%s: pty-req = %v", c.login, err)
+			}
 		}
 		if ok, _ := s.SendRequest("x11-req", true, nil); ok {
 			t.Errorf("%s: x11-req accepted", c.login)

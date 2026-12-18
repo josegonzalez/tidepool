@@ -22,8 +22,10 @@ func (h refreshHandler) ServeStream(_ context.Context, hdr Header, s *Stream) {
 		s.Refuse("not a refresh")
 		return
 	}
-	_ = s.Accept()
+	// The header is counted before the refresh is answered, so a caller
+	// that saw the answer sees it.
 	h.got <- hdr
+	_ = s.Accept()
 }
 
 // flakyRefresh drops the first fail refresh streams without an answer,

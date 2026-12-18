@@ -20,7 +20,10 @@
 //     key and a user with MaxPerUser connections open are refused.
 //  3. Routing: the SSH user name names the server (Resolver). A server
 //     that can't be reached is refused with a message on the first
-//     session, so the user sees why.
+//     session, so the user sees why. A route that needs the user (the
+//     menu, a confirmation) or a wait (a server starting or being
+//     created) runs on the first session before the hop, which then
+//     carries that session's requests to the server.
 //  4. The hop: a fresh key held only in memory, a certificate for it
 //     naming vms.Principal(server, login), and an SSH client connection to the
 //     server's sshd through Dialer.
@@ -93,6 +96,9 @@ type Limits struct {
 	// RefusalTimeout is how long a refused connection is kept open for
 	// the client to open the session the refusal is written to.
 	RefusalTimeout time.Duration
+	// IdleTimeout is how long the menu and the questions of connecting
+	// to a stopped or missing server wait for a keystroke (§7.1.3).
+	IdleTimeout time.Duration
 }
 
 // The default limits.
@@ -110,6 +116,7 @@ const (
 	DefaultLoginGraceTime     = 120 * time.Second
 	DefaultHopTimeout         = 30 * time.Second
 	DefaultRefusalTimeout     = 10 * time.Second
+	DefaultIdleTimeout        = 5 * time.Minute
 )
 
 func (l Limits) withDefaults() Limits {
@@ -137,6 +144,7 @@ func (l Limits) withDefaults() Limits {
 	defDur(&l.LoginGraceTime, DefaultLoginGraceTime)
 	defDur(&l.HopTimeout, DefaultHopTimeout)
 	defDur(&l.RefusalTimeout, DefaultRefusalTimeout)
+	defDur(&l.IdleTimeout, DefaultIdleTimeout)
 	return l
 }
 
