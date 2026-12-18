@@ -37,7 +37,10 @@ const (
 	// before it is dropped.
 	DefaultBuffer = 64
 	// DefaultWindow is how many recent events the hub keeps for resuming.
-	DefaultWindow = 1024
+	// Servers' progress lines share it with activity entries, and a
+	// bootstrap writes a few dozen, so it is sized for hundreds of them
+	// before a client away for a while misses an activity entry.
+	DefaultWindow = 8192
 	// DefaultHeartbeat is how often a stream with nothing to send writes
 	// a comment, so proxies and browsers keep the connection open.
 	DefaultHeartbeat = 25 * time.Second

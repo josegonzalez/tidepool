@@ -2000,6 +2000,74 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/vms/{id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: streamVM
+      tags: [Servers]
+      summary: Stream a server's state and progress log
+      description: |
+        A server's state and progress log (PRD §7.4.1, §13.11) as
+        Server-Sent Events, to a caller who may read the server
+        (`GET /api/vms/{id}`): a `state` event with the server each time
+        its state changes, and a `progress` event with each line added to
+        its progress log, once it is stored. Read the server and its log
+        first, then follow the stream; a line's `id` tells a line already
+        read from a new one.
+
+        The stream resumes, beats and ends as `/api/events` does: each
+        event's `id` is opaque, and a client that reconnects sends the
+        last one in `Last-Event-ID` (or `after`) and gets the events it
+        missed first, or a `reset` event whose data is `{}` when they
+        can't be replayed, after which it reads the server and its log
+        again. The server asks for a 3-second `retry`, writes a
+        `: heartbeat` comment every 25 seconds while there is nothing to
+        send, and ends the stream after an hour, when the client falls too
+        far behind or stops reading, when the access it was opened with is
+        revoked (signing out, a revoked token, a changed role), or when
+        the server shuts down. Its streams count toward the caller's 16
+        open streams, shared with `/api/events`, and the server's 512;
+        more answer `429` or `503` with a `Retry-After` header.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The `id` of the last event received, to resume after.
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: |
+            The event stream. Events are `state` (data: VM), `progress`
+            (data: VMEvent) and `reset` (data: `{}`); comments are
+            heartbeats.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
   /api/templates:
     get:
       operationId: listTemplates

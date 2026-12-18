@@ -437,6 +437,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			r.Use(authSvc.TrackStreams)
 			auditapi.MountStreams(auditOpts)(r)
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
+			vmsapi.MountStreams(vmsapi.StreamOptions{Service: vmSvc})(r)
 			webUI.MountStreams(r)
 			agentbin.Mount(agentBinOpts)(r)
 		},

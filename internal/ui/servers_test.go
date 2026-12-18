@@ -290,8 +290,8 @@ func TestServerPage(t *testing.T) {
 
 	w := s.send(http.MethodGet, page, nil)
 	expectPage(t, w, http.StatusOK, "<title>brave-otter · Tidepool</title>", `<h1 id="server-heading" tabindex="-1">brave-otter</h1>`, `hx-get="/vms/`+v.ID+`" hx-trigger`,
-		`<span class="state state-pending">pending</span>`, "go-dev v1 · fake local · amd64", `sse-connect="/ui/vms/stream?after=`,
-		"vm="+v.ID, `<li class="progress-line progress-active">`, ">Terminate</button>", "Owner</dt><dd>bob</dd>")
+		`<span class="state state-pending">pending</span>`, "go-dev v1 · fake local · amd64", `data-stream="/api/vms/`+v.ID+`/stream?after=`,
+		`hx-trigger="vm-reload"`, `<li class="progress-line progress-active" data-event="1" data-at="`, ">Terminate</button>", "Owner</dt><dd>bob</dd>")
 	lacks(t, w, ">Stop</button>", ">Start</button>", "ready in", `href="/admin/templates/`)
 
 	// The create's job makes it bootstrapping, its agent running.

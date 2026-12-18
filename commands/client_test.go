@@ -131,6 +131,33 @@ func (s *apiSession) do(method, path string, in, out any, want int) {
 	}
 }
 
+// stream opens a stream with the session and returns a channel that
+// gets its whole body once it ends.
+func (s *apiSession) stream(path string) <-chan string {
+	s.t.Helper()
+	req, err := http.NewRequestWithContext(s.t.Context(), http.MethodGet, s.base+path, nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	for _, c := range s.cookies {
+		req.AddCookie(c)
+	}
+	resp, err := newClient(nil).Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		s.t.Fatalf("GET %s = %d", path, resp.StatusCode)
+	}
+	out := make(chan string, 1)
+	go func() {
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(resp.Body)
+		out <- string(data)
+	}()
+	return out
+}
+
 // token creates an API token and writes it to a file, returning the
 // file's path and the token's id.
 func (s *apiSession) token(path, scope string) (string, string) {

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,29 +71,68 @@ func (c *apiCommand) AutocompleteFlags() complete.Flags {
 // when out is not nil. An error response becomes a UserError with the
 // server's message.
 func (c *apiCommand) call(method, path string, in, out any) error {
-	base, err := c.baseURL()
+	return c.callContext(c.commandContext(), method, path, in, out)
+}
+
+// callContext is call bound to ctx rather than the command's context.
+func (c *apiCommand) callContext(ctx context.Context, method, path string, in, out any) error {
+	resp, err := c.send(ctx, method, path, in, "application/json")
 	if err != nil {
 		return err
 	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
+		return unreadable(err)
+	}
+	if out == nil || len(data) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return command.NewUserError("the server's response isn't valid: "+err.Error(), "Check --server names a Tidepool server.")
+	}
+	return nil
+}
+
+// commandContext returns the command's context, which an interrupt
+// cancels.
+func (c *apiCommand) commandContext() context.Context {
+	// A request with a fixed method and path can't fail.
+	req, _ := c.NewRequest(http.MethodGet, "/", nil)
+	return req.Context()
+}
+
+// eventStream is the media type of Server-Sent Events.
+const eventStream = "text/event-stream"
+
+// send sends a request to the API, accepting the media type accept, and
+// returns a successful response for the caller to read and close. An
+// error response becomes a UserError with the server's message. A
+// stream (accept eventStream) has no timeout but ctx's.
+func (c *apiCommand) send(ctx context.Context, method, path string, in any, accept string) (*http.Response, error) {
+	base, err := c.baseURL()
+	if err != nil {
+		return nil, err
+	}
 	token, err := c.readToken()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var body io.Reader
 	if in != nil {
 		data, err := json.Marshal(in)
 		if err != nil {
-			return command.Internal(err)
+			return nil, command.Internal(err)
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := c.NewRequest(method, base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
-		return command.Internal(err)
+		return nil, command.Internal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -103,30 +143,29 @@ func (c *apiCommand) call(method, path string, in, out any) error {
 	// A redirect would carry the token elsewhere; report it instead.
 	noRedirects := *client
 	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if accept == eventStream {
+		noRedirects.Timeout = 0
+	}
 	resp, err := noRedirects.Do(req)
 	if err != nil {
-		return command.NewUserError("can't reach the server: "+err.Error(), "Check --server.")
+		ue := command.NewUserError("can't reach the server: "+err.Error(), "Check --server.")
+		ue.Err = &netError{err: err}
+		return nil, ue
+	}
+	if resp.StatusCode < 300 {
+		return resp, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
-	if err != nil {
-		return command.NewUserError("can't read the server's response: "+err.Error(), "")
-	}
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return command.NewUserError(fmt.Sprintf("the server answered %d %s, redirecting to %q, which the CLI doesn't follow",
+	if resp.StatusCode < 400 {
+		return nil, command.NewUserError(fmt.Sprintf("the server answered %d %s, redirecting to %q, which the CLI doesn't follow",
 			resp.StatusCode, http.StatusText(resp.StatusCode), resp.Header.Get("Location")),
 			"Pass the URL the server should be reached at as --server.")
 	}
-	if resp.StatusCode >= 300 {
-		return apiError(resp.StatusCode, data)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
+		return nil, unreadable(err)
 	}
-	if out == nil || len(data) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return command.NewUserError("the server's response isn't valid: "+err.Error(), "Check --server names a Tidepool server.")
-	}
-	return nil
+	return nil, apiError(resp.StatusCode, data)
 }
 
 // baseURL returns --server without a trailing slash.
@@ -184,7 +223,9 @@ func (c *apiCommand) readToken() (string, error) {
 func apiError(status int, data []byte) error {
 	var e gen.Error
 	if err := json.Unmarshal(data, &e); err != nil || e.Error.Code == "" {
-		return command.NewUserError(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)), "Check --server names a Tidepool server.")
+		ue := command.NewUserError(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)), "Check --server names a Tidepool server.")
+		ue.Err = &apiStatus{Status: status}
+		return ue
 	}
 	msg := e.Error.Message
 	if e.Error.Details != nil {
@@ -209,6 +250,21 @@ func apiError(status int, data []byte) error {
 	ue.Err = &apiStatus{Status: status, Code: e.Error.Code}
 	return ue
 }
+
+// unreadable is the error for a response that was cut off.
+func unreadable(err error) error {
+	ue := command.NewUserError("can't read the server's response: "+err.Error(), "")
+	ue.Err = &netError{err: err}
+	return ue
+}
+
+// netError is a failure to reach the server or read its answer, under
+// the UserError send or call returns.
+type netError struct{ err error }
+
+func (e *netError) Error() string { return e.err.Error() }
+
+func (e *netError) Unwrap() error { return e.err }
 
 // apiStatus is the status and code of an error response, under the
 // UserError apiError returns.

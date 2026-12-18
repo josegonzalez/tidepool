@@ -272,9 +272,7 @@ func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error
 		if lines == MaxRunLines {
 			return s.eventTx(ctx, tx, id, eventBootstrap, "the bootstrap wrote too many lines; the rest are dropped")
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO vm_events (vm_id, at, kind, detail, step, status) VALUES (?, ?, ?, ?, ?, ?)`,
-			id, s.clock.Now().UTC(), EventStep, detail, r.Step, r.Status)
-		return err
+		return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Detail: detail, Step: r.Step, Status: r.Status})
 	})
 }
 

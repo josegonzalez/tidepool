@@ -3380,6 +3380,15 @@ type ListVMsParams struct {
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// StreamVMParams defines parameters for StreamVM.
+type StreamVMParams struct {
+	// After The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
+	After *string `form:"after,omitempty" json:"after,omitempty"`
+
+	// LastEventID The `id` of the last event received, to resume after.
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
+}
+
 // AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.
 type AgentIdentityTokenJSONRequestBody = AgentIdentityTokenRequest
 

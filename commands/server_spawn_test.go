@@ -83,6 +83,9 @@ templates:
 
 	var created gen.VMAction
 	admin.do(http.MethodPost, "/api/vms", gen.VMCreate{}, &created, http.StatusAccepted)
+	// The server's stream carries its progress live, and ends when the
+	// session that opened it signs out.
+	streamed := admin.stream("/api/vms/" + created.Vm.Id + "/stream")
 	wait := func(state gen.VMState) gen.VM {
 		t.Helper()
 		var v gen.VM
@@ -158,4 +161,12 @@ templates:
 	// Terminating it destroys the instance and revokes the agent.
 	admin.do(http.MethodDelete, "/api/vms/"+created.Vm.Id, nil, &created, http.StatusAccepted)
 	wait("terminated")
+
+	admin.do(http.MethodDelete, "/api/session", nil, nil, http.StatusNoContent)
+	body := <-streamed
+	for _, want := range []string{`"status":"succeeded","step":"sshd"`, "event: state\ndata: {", `"state":"running"`, `"state":"terminated"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the stream lacks %s: %s", want, body)
+		}
+	}
 }

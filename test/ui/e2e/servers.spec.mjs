@@ -4,7 +4,7 @@
 // servers. Each test's member has a template of their own (servers.mjs).
 import { test } from "../join.mjs";
 import { expect, attempt, swapPanel } from "../fixtures.mjs";
-import { serverMember, createServer, waitForState, agentConnected } from "../servers.mjs";
+import { serverMember, createServer, waitForState, agentConnected, reportStep } from "../servers.mjs";
 
 // state is the detail page's state in its header.
 const state = (page) => page.locator(".server-title .state");
@@ -194,4 +194,78 @@ test("servers are their owner's, and every server is an admin's", async ({ page,
   await page.goto("/vms/" + vm.id);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(vm.name);
   await expect(page.getByRole("button", { name: "Terminate" })).toBeVisible();
+});
+
+test("the progress log appends lines live", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page } = member;
+  const vm = await createServer(member, { name: attempt("live-otter") });
+  await waitForState(member, vm.id, "bootstrapping");
+  const stream = page.waitForResponse((res) => res.url().includes(`/api/vms/${vm.id}/stream`));
+  await page.goto("/vms/" + vm.id);
+  await stream;
+  const log = page.locator(".progress-log");
+  const lines = log.locator("li");
+  await expect(page.locator(".progress-active")).toContainText("bootstrapping");
+  const n = await lines.count();
+  // A mark on the log shows it isn't swapped for a new one.
+  await log.evaluate((el) => el.setAttribute("data-kept", "yes"));
+  const terminate = page.getByRole("button", { name: "Terminate" });
+  await terminate.focus();
+
+  // The agent's first reading of its plan and a step's line are
+  // appended; the lines before the last are done and say how long until
+  // the next, and the status region says the last.
+  await reportStep(request, vm.id, "sshd", "started");
+  await expect(lines).toHaveCount(n + 2);
+  await expect(lines.nth(n).locator(".progress-text")).toHaveText("the agent connected and is bootstrapping the server");
+  await expect(lines.nth(n + 1)).toHaveClass(/progress-active/);
+  await expect(lines.nth(n + 1).locator(".progress-text")).toHaveText("sshd started");
+  for (const i of [n - 1, n]) {
+    await expect(lines.nth(i)).toHaveClass(/progress-done/);
+    await expect(lines.nth(i)).toContainText(/\d+s/);
+  }
+  await expect(page.locator("#vm-status")).toHaveText("sshd started");
+
+  // A retried attempt is marked as failed, and a long error is said
+  // briefly: its first line, cut short.
+  const detail = "x".repeat(300) + "\nthe rest of stderr";
+  await reportStep(request, vm.id, "sshd", "retrying", detail);
+  await expect(lines).toHaveCount(n + 3);
+  await expect(lines.nth(n + 2)).toHaveClass(/progress-failed/);
+  await expect(lines.nth(n + 2).locator(".visually-hidden")).toHaveText("Failed:");
+  const said = await page.locator("#vm-status").textContent();
+  expect(said.endsWith("…")).toBe(true);
+  expect(Array.from(said)).toHaveLength(160);
+  expect(said).not.toContain("the rest of stderr");
+
+  // Nothing was reloaded, and the focus stayed.
+  await expect(log).toHaveAttribute("data-kept", "yes");
+  await expect(terminate).toBeFocused();
+
+  // A state change reloads the panel, keeping every line once.
+  await agentConnected(request, vm.id);
+  await expect(state(page)).toHaveText("running");
+  await expect(log.locator("li", { hasText: "sshd started" })).toHaveCount(1);
+  await expect(page.locator("#vm-status")).toHaveText(new RegExp(`^${vm.name} is running\\.`));
+  await expect(terminate).toBeFocused();
+
+  // A line that comes after one with a higher id goes in its place, once.
+  const last = Number(await lines.last().getAttribute("data-event"));
+  const at = new Date().toISOString();
+  await page.evaluate(
+    ([last, at]) => {
+      for (const id of [last + 20, last + 10, last + 10]) {
+        appendLine({ id, at, kind: "provision", detail: "line " + (id - last) });
+      }
+    },
+    [last, at],
+  );
+  const tail = log.locator("li").filter({ hasText: /line \d+/ });
+  await expect(tail).toHaveCount(2);
+  await expect(tail.nth(0).locator(".progress-text")).toHaveText("line 10");
+  await expect(tail.nth(1).locator(".progress-text")).toHaveText("line 20");
+  await expect(log.locator(`li[data-event="${last}"] .progress-after`)).toHaveCount(1);
+  await expect(tail.nth(0).locator(".progress-after")).toHaveCount(1);
+  await expect(tail.nth(1).locator(".progress-after")).toHaveCount(0);
 });

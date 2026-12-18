@@ -195,11 +195,7 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	}
 	out := gen.VMEventList{Items: make([]gen.VMEvent, len(evs))}
 	for i, e := range evs {
-		out.Items[i] = gen.VMEvent{Id: e.ID, At: e.At, Kind: e.Kind, Detail: e.Detail}
-		if e.Step != "" {
-			step, status := gen.BootstrapStep(e.Step), gen.BootstrapStatus(e.Status)
-			out.Items[i].Step, out.Items[i].Status = &step, &status
-		}
+		out.Items[i] = EventJSON(e)
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 }

@@ -58,10 +58,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	// The pure-Go SQLite driver, registered as "sqlite".
@@ -91,6 +94,14 @@ type Store struct {
 	db    *sql.DB
 	rdb   *sql.DB
 	clock clock.Clock
+
+	// hooks holds the functions AfterCommit registered, by the write
+	// transaction they wait for; a transaction Tx runs has an entry.
+	hooksMu sync.Mutex
+	hooks   map[*sql.Tx][]func()
+	// publishMu is held from just before a write transaction commits
+	// until its hooks have run, so hooks run in commit order.
+	publishMu sync.Mutex
 }
 
 // Option changes how Open opens a Store.
@@ -243,8 +254,83 @@ func (s *Store) ReadDB() *sql.DB { return s.rdb }
 // returns nil and rolls back otherwise: when fn returns an error, panics
 // (the panic continues) or exits its goroutine. fn must use tx for every
 // statement; calling DB or Tx inside it hangs.
+//
+// Functions AfterCommit registers for tx run, in order, once it commits,
+// before Tx returns; when it rolls back they don't run. Hooks of
+// different transactions run in the order the transactions committed:
+// Tx holds a lock from just before the commit until its hooks have run,
+// so a later transaction's hooks wait for an earlier one's.
 func (s *Store) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return inTx(ctx, s.db, fn)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: beginning transaction: %w", err)
+	}
+	s.hooksMu.Lock()
+	if s.hooks == nil {
+		s.hooks = map[*sql.Tx][]func(){}
+	}
+	s.hooks[tx] = nil
+	s.hooksMu.Unlock()
+	// A flag rather than recover, so a panic keeps its stack and
+	// runtime.Goexit (t.Fatal in a callback) rolls back too.
+	committing := false
+	defer func() {
+		if !committing {
+			s.takeHooks(tx)
+			_ = tx.Rollback()
+		}
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	committing = true
+	hooks := s.takeHooks(tx)
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: committing transaction: %w", err)
+	}
+	for _, h := range hooks {
+		runHook(h)
+	}
+	return nil
+}
+
+// takeHooks removes and returns the hooks registered for tx.
+func (s *Store) takeHooks(tx *sql.Tx) []func() {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	hooks := s.hooks[tx]
+	delete(s.hooks, tx)
+	return hooks
+}
+
+// runHook runs h, logging a panic rather than letting it skip the hooks
+// after it: the transaction has committed, so its caller can't undo it.
+func runHook(h func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("store: after-commit hook panicked", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	h()
+}
+
+// AfterCommit runs fn once tx, a transaction Tx runs, commits, as for
+// publishing what it wrote; when tx rolls back fn never runs. fn runs on
+// the goroutine that called Tx, after the commit, holding the lock that
+// keeps hooks in commit order, so it must be quick and must not start
+// another transaction, which would wait for that lock forever. A panic in
+// fn is logged and the later hooks still run. AfterCommit panics for a
+// transaction Tx isn't running, which is a programming error.
+func (s *Store) AfterCommit(tx *sql.Tx, fn func()) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	hooks, ok := s.hooks[tx]
+	if !ok {
+		panic("store: AfterCommit outside a transaction of Tx")
+	}
+	s.hooks[tx] = append(hooks, fn)
 }
 
 // ReadTx runs fn in a read-only transaction on the read pool, so every
