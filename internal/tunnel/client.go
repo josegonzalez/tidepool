@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -194,7 +195,8 @@ func (c *Client) Close() error {
 }
 
 // Serve accepts the streams the control server opens, at most
-// MaxStreams at once, and hands each to h until the tunnel ends.
+// MaxStreams open at once and MaxHandlers handled at once, and hands
+// each to h until the tunnel ends.
 func (c *Client) Serve(ctx context.Context, h StreamHandler) {
 	// The streams' handlers end with the tunnel.
 	ctx, cancel := context.WithCancel(ctx)
@@ -207,6 +209,11 @@ func (c *Client) Serve(ctx context.Context, h StreamHandler) {
 		}
 	}()
 	open := make(slots, MaxStreams)
+	// A stream's handler slot is held as long as its handler runs,
+	// which can outlast its open slot, so the handlers, their local
+	// connections and descriptors stay bounded however the control
+	// server ends its streams.
+	handlers := make(slots, MaxHandlers)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -214,19 +221,24 @@ func (c *Client) Serve(ctx context.Context, h StreamHandler) {
 		if err != nil {
 			return
 		}
-		s := &Stream{Conn: st}
-		if !open.take() {
-			s.Refuse("the agent has as many streams open as it may")
-			_ = st.Close()
+		if !handlers.take() {
+			refuseFull(st)
 			continue
 		}
+		if !open.take() {
+			handlers.give()
+			refuseFull(st)
+			continue
+		}
+		conn := &streamConn{Conn: st, release: sync.OnceFunc(open.give)}
+		s := &Stream{Conn: conn}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer open.give()
-			defer func() { _ = st.Close() }()
+			defer handlers.give()
+			defer func() { _ = conn.Close() }()
 			var hdr Header
-			if err := readHeader(st, &hdr); err != nil {
+			if err := readHeader(conn, &hdr); err != nil {
 				c.log.Warn("tunnel: reading a stream's header", slog.String("error", err.Error()))
 				return
 			}
@@ -236,6 +248,56 @@ func (c *Client) Serve(ctx context.Context, h StreamHandler) {
 			}
 		}()
 	}
+}
+
+// refuseFull refuses a stream the agent has no room for, and closes it.
+func refuseFull(st net.Conn) {
+	(&Stream{Conn: st}).Refuse("the agent has as many streams open as it may")
+	_ = st.Close()
+}
+
+// streamConn is the agent's side of a stream the control server opened,
+// holding one of Serve's slots. The control server gives its own slot
+// back once the agent's close reaches it, or closeTimeout after its own
+// close, so the agent gives its slot back before it sends its close, and
+// as soon as it sees the stream end from the control server's side: it
+// never holds a slot the control server counts free, and a dial at the
+// limit right after a close isn't refused (#165).
+type streamConn struct {
+	net.Conn
+	release func()
+}
+
+// Read reads the stream, giving the slot back once the control server's
+// side has ended.
+func (c *streamConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if ended(err) {
+		c.release()
+	}
+	return n, err
+}
+
+// Write writes the stream, giving the slot back once it can't carry
+// more, as when it was reset.
+func (c *streamConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if ended(err) {
+		c.release()
+	}
+	return n, err
+}
+
+// Close gives the slot back, then sends the agent's close.
+func (c *streamConn) Close() error {
+	c.release()
+	return c.Conn.Close()
+}
+
+// ended reports whether err ends a stream: any error but a deadline's.
+func ended(err error) bool {
+	var ne net.Error
+	return err != nil && (!errors.As(err, &ne) || !ne.Timeout())
 }
 
 // LoopbackDialer serves dial streams by connecting to the port on the

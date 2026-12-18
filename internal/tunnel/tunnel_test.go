@@ -649,20 +649,168 @@ func TestTunnelLimitsServerStreams(t *testing.T) {
 	// slot comes back once its end reaches the server.
 	waitDone(t, ended, "the agent's side of the closed stream")
 	waitSlot(t, tn)
-	// The agent gives its own slot back just after it closes the stream
-	// (#165), so a dial at once can still find the agent full, and the refused
-	// dial holds the tunnel's slot until the agent's refusal ends it.
-	var err error
-	eventually(t, func() bool {
-		var conn net.Conn
-		if conn, err = tn.Dial(t.Context(), 22); err == nil {
-			_ = conn.Close()
-		}
-		return !errors.Is(err, ErrRefused) && !errors.Is(err, ErrTooManyStreams)
-	})
+	// The agent gave its own slot back as it saw the stream end, before
+	// its end was sent (#165).
+	conn, err := tn.Dial(t.Context(), 22)
 	if err != nil {
-		t.Errorf("Dial after a close = %v", err)
+		t.Fatalf("Dial after a close = %v", err)
 	}
+	// The streams end, on both sides, before the tunnel does: yamux's
+	// readers spin on a closing session until it reaches their stream,
+	// which on one CPU under the race detector takes seconds.
+	for _, c := range append(conns[1:], conn) {
+		_ = c.Close()
+	}
+	// Each slot found free is held, so the next wait is for another.
+	for range MaxStreams {
+		waitSlot(t, tn)
+		tn.slots <- struct{}{}
+	}
+}
+
+// TestDialAfterTheAgentsCloseIsServed fills the tunnel with streams
+// whose handlers close their side first and keep running after, as a
+// handler may before it returns. Each time one closes, the control
+// server reads its end and closes too, and a dial at the limit as soon
+// as the slot is back is served, never refused by the agent (#165).
+func TestDialAfterTheAgentsCloseIsServed(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	ready := make(chan closer, MaxStreams)
+	go c.Serve(t.Context(), closingHandler{ready})
+	tn := e.waitTunnel(t, "vm1")
+	conns := map[int]net.Conn{}
+	closers := map[int]chan struct{}{}
+	dial := func(port int) error {
+		conn, err := tn.Dial(t.Context(), port)
+		if err != nil {
+			return err
+		}
+		conns[port] = conn
+		cl := <-ready
+		closers[cl.port] = cl.close
+		return nil
+	}
+	for port := 1; port <= MaxStreams; port++ {
+		if err := dial(port); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for port := 1; port <= 16; port++ {
+		close(closers[port])
+		conn := conns[port]
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			t.Fatalf("reading the agent's end of stream %d: %v", port, err)
+		}
+		_ = conn.Close()
+		waitSlot(t, tn)
+		if err := dial(MaxStreams + port); err != nil {
+			t.Fatalf("dial at the limit after the agent closed stream %d = %v", port, err)
+		}
+	}
+}
+
+// TestClientCapsLiveHandlers has a control server half-close each
+// stream once the agent accepts it and open the next, to a local
+// service that ignores the end: each stream's open slot comes back,
+// but its handler runs on, and the agent handles at most MaxHandlers at
+// once, refusing the rest as it refuses past MaxStreams.
+func TestClientCapsLiveHandlers(t *testing.T) {
+	t.Parallel()
+	agentSide, serverSide := net.Pipe()
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	asess, _ := yamux.Client(agentSide, muxConfig(log))
+	ssess, _ := yamux.Server(serverSide, muxConfig(log))
+	c := &Client{sess: asess, cancel: func() {}, log: log}
+	t.Cleanup(func() { _ = c.Close(); _ = ssess.Close() })
+	var mu sync.Mutex
+	live, peak := 0, 0
+	ended := make(chan struct{})
+	served := make(chan struct{})
+	go func() {
+		c.Serve(t.Context(), eofIgnoringHandler{ended: ended, live: func(d int) {
+			mu.Lock()
+			defer mu.Unlock()
+			live += d
+			peak = max(peak, live)
+		}})
+		close(served)
+	}()
+	accepted, refused := 0, 0
+	for range MaxHandlers + MaxStreams {
+		st, err := ssess.OpenStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply Reply
+		if err := writeFrame(st, Header{Type: TypeDial, Port: 22}, MaxHeader); err != nil {
+			t.Fatal(err)
+		}
+		if err := readFrame(st, &reply, MaxHeader); err != nil {
+			t.Fatal(err)
+		}
+		_ = st.Close()
+		if !reply.OK {
+			if !strings.Contains(reply.Error, "as many streams") {
+				t.Fatalf("reply = %+v", reply)
+			}
+			refused++
+			continue
+		}
+		accepted++
+		// The handler has read the end, so its open slot is back.
+		waitDone(t, ended, "the handler reading the stream's end")
+	}
+	mu.Lock()
+	gotLive, gotPeak := live, peak
+	mu.Unlock()
+	if accepted != MaxHandlers || refused != MaxStreams || gotLive != MaxHandlers || gotPeak != MaxHandlers {
+		t.Errorf("accepted %d, refused %d, live %d, at most %d; want %d handlers", accepted, refused, gotLive, gotPeak, MaxHandlers)
+	}
+	_ = ssess.Close()
+	waitDone(t, served, "Serve")
+}
+
+// eofIgnoringHandler accepts every stream and reads it to its end, then
+// holds on until the tunnel ends, as a local service that ignores the
+// end would, counting itself in live.
+type eofIgnoringHandler struct {
+	ended chan<- struct{}
+	live  func(int)
+}
+
+func (h eofIgnoringHandler) ServeStream(ctx context.Context, _ Header, s *Stream) {
+	h.live(1)
+	defer h.live(-1)
+	_ = s.Accept()
+	_, _ = io.Copy(io.Discard, s)
+	h.ended <- struct{}{}
+	<-ctx.Done()
+}
+
+// closer is a closingHandler's stream, by the port its header named,
+// and the channel that closes it.
+type closer struct {
+	port  int
+	close chan struct{}
+}
+
+// closingHandler accepts every stream, hands its closer to ready, and
+// once told closes its side, then holds on until the tunnel ends.
+type closingHandler struct{ ready chan<- closer }
+
+func (h closingHandler) ServeStream(ctx context.Context, hdr Header, s *Stream) {
+	_ = s.Accept()
+	cl := closer{port: hdr.Port, close: make(chan struct{})}
+	h.ready <- cl
+	select {
+	case <-cl.close:
+	case <-ctx.Done():
+	}
+	_ = s.Close()
+	<-ctx.Done()
 }
 
 // waitSlot waits for one of tn's stream slots to be free.
@@ -996,6 +1144,58 @@ func TestClientRefusesExtraStreams(t *testing.T) {
 	var reply Reply
 	if err := readFrame(st, &reply, MaxHeader); err != nil || reply.OK || !strings.Contains(reply.Error, "as many streams") {
 		t.Errorf("reply = %+v, %v", reply, err)
+	}
+}
+
+// TestStreamConnGivesItsSlotBack checks when the agent's side of a
+// stream gives its slot back: not at a deadline, but at the control
+// server's end, at a write that fails, and at its own close, before the
+// close is sent, and only once.
+func TestStreamConnGivesItsSlotBack(t *testing.T) {
+	t.Parallel()
+	newConn := func() (*streamConn, net.Conn, slots) {
+		open := make(slots, 1)
+		open.take()
+		a, b := net.Pipe()
+		t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+		return &streamConn{Conn: a, release: sync.OnceFunc(open.give)}, b, open
+	}
+	held := func(open slots) bool { return len(open) == 1 }
+
+	c, peer, open := newConn()
+	_ = c.SetReadDeadline(time.Now())
+	if _, err := c.Read(make([]byte, 1)); err == nil || !held(open) {
+		t.Errorf("a read past its deadline = %v, slot held %v", err, held(open))
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	_ = peer.Close()
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) || held(open) {
+		t.Errorf("a read at the peer's end = %v, slot held %v", err, held(open))
+	}
+
+	c, peer, open = newConn()
+	_ = peer.Close()
+	if _, err := c.Write([]byte("x")); err == nil || held(open) {
+		t.Errorf("a write after the peer's end = %v, slot held %v", err, held(open))
+	}
+
+	// The slot is back before the close reaches the peer.
+	c, peer, open = newConn()
+	heldAtClose := make(chan bool, 1)
+	go func() {
+		_, _ = io.Copy(io.Discard, peer)
+		heldAtClose <- held(open)
+	}()
+	if _, err := c.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	_ = c.Close()
+	if <-heldAtClose {
+		t.Error("the close arrived before the slot was back")
+	}
+	if len(open) != 0 {
+		t.Errorf("slots taken after two closes = %d", len(open))
 	}
 }
 

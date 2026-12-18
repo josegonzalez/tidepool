@@ -44,6 +44,14 @@ const (
 	// MaxStreams is how many streams the control server may have open
 	// through one tunnel at once; the agent refuses more.
 	MaxStreams = 64
+	// MaxHandlers is how many streams the agent handles at once. A
+	// stream's open slot comes back once either side has ended it, but
+	// its handler can run on, as when the local service holds its
+	// connection open, so this bounds the handlers, their local
+	// connections and descriptors; a control server that keeps to
+	// MaxStreams reaches it only when handlers are stuck on their local
+	// side.
+	MaxHandlers = 2 * MaxStreams
 	// MaxAgentStreams is how many streams the agent may open in a
 	// tunnel: its control stream. Another ends the tunnel.
 	MaxAgentStreams = 1
