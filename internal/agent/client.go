@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -93,9 +92,7 @@ func responseError(resp *http.Response, data []byte) error {
 	if json.Unmarshal(data, &body) == nil {
 		e.Code, e.Message = body.Error.Code, body.Error.Message
 	}
-	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-		e.RetryAfter = time.Duration(s) * time.Second
-	}
+	e.RetryAfter = tunnel.RetryAfter(resp.Header)
 	return e
 }
 

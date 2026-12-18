@@ -2814,8 +2814,12 @@ paths:
         certificate after a renewal. An agent has one tunnel: a newer one
         closes the one before. A missing certificate answers
         `401 certificate_required`, a revoked, expired or unknown one
-        `401 invalid_certificate`, and a request that isn't a WebSocket
-        handshake a plain-text `400`, `405` or `426`. The answer names
+        `401 invalid_certificate`, an agent that holds its 4 connections
+        `429 too_many_connections`, an agent that opens tunnels faster
+        than 5 at once and one more each 10 seconds
+        `429 tunnel_rate_limited`, with the seconds until its next in
+        `Retry-After`, before the WebSocket opens, and a request that
+        isn't a WebSocket handshake a plain-text `400`, `405` or `426`. The answer names
         the control server's version in `Tidepool-Version`, and an agent
         of another version upgrades itself (§7.6.4). Served on the agent
         listener.

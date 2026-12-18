@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -50,7 +51,8 @@ type MessageType struct {
 var ErrProtocol = errors.New("tunnel: the agent broke the protocol")
 
 // The control stream's rate: a burst of messageBurst messages, the hello
-// included, and one more each messageEvery. An agent that sends faster
+// included, and one more each messageEvery, per agent across its
+// tunnels, so reconnecting doesn't refill it. An agent that sends faster
 // closes its tunnel, so it can't flood the control server or the
 // progress log.
 const (
@@ -148,10 +150,6 @@ type HandlerOptions struct {
 	// Bootstrap progress and heartbeats are here (M5.3), host keys come
 	// with M6.9.
 	Messages map[string]MessageType
-	// MessageBurst and MessageEvery override the control stream's rate,
-	// messageBurst and messageEvery, for tests.
-	MessageBurst int
-	MessageEvery time.Duration
 	// IssuedFrom returns the address a certificate was issued to, by
 	// serial, or "" when it isn't known.
 	IssuedFrom func(ctx context.Context, serial string) (string, error)
@@ -183,16 +181,20 @@ func Handler(o HandlerOptions) http.Handler {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	if o.MessageBurst <= 0 {
-		o.MessageBurst = messageBurst
-	}
-	if o.MessageEvery <= 0 {
-		o.MessageEvery = messageEvery
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agent, serial, ok := o.Agent(r)
 		if !ok {
 			server.WriteError(w, http.StatusUnauthorized, "certificate_required", "Present the agent's client certificate.")
+			return
+		}
+		// An agent opening tunnels faster than it may is refused before
+		// anything of the tunnel, its hello or the database, happens.
+		if ok, wait := o.Hub.allowOpen(agent); !ok {
+			o.Logger.Info("tunnel: refused, the agent opens tunnels faster than it may", slog.String("agent", agent.String()),
+				slog.String("serial", serial), slog.String("retry_after", wait.String()))
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
+			server.WriteError(w, http.StatusTooManyRequests, "tunnel_rate_limited",
+				"The agent opens tunnels faster than it may; try again after Retry-After.")
 			return
 		}
 		cert := r.TLS.VerifiedChains[0][0]
@@ -235,6 +237,7 @@ func Handler(o HandlerOptions) http.Handler {
 				log.Info("tunnel: the certificate was refused as the tunnel opened", slog.String("error", err.Error()))
 				return false
 			}
+			o.recordHeld(r.Context(), agent, log)
 			o.auditAddress(r.Context(), t, old, replaced, log)
 			log.Info("tunnel: open")
 			o.helloSaid(r.Context(), agent, serial, h, log)
@@ -243,8 +246,8 @@ func Handler(o HandlerOptions) http.Handler {
 			}
 			return true
 		}
-		limit := &bucket{burst: float64(o.MessageBurst), every: o.MessageEvery, now: time.Now}
-		serveAgentStreams(ctx, t, controlRules{handlers: o.Messages, hello: hello, limit: limit}, log)
+		allow := func() bool { return o.Hub.allowMessage(agent) }
+		serveAgentStreams(ctx, t, controlRules{handlers: o.Messages, hello: hello, allow: allow}, log)
 		// serveAgentStreams has waited for hello, which set unregister.
 		unregister()
 		<-t.Done()
@@ -260,21 +263,13 @@ func (o HandlerOptions) auditAddress(ctx context.Context, t, old *Tunnel, replac
 	if o.Recorder == nil || t.Addr == "" || (o.Hub != nil && o.Hub.seenFrom(t.Serial, t.Addr)) {
 		return
 	}
-	details := map[string]any{"agent": t.Agent.String(), "client_ip": t.Addr}
 	record := func(action string, extra map[string]any) bool {
-		d := map[string]any{}
-		for k, v := range details {
-			d[k] = v
-		}
+		d := map[string]any{"agent": t.Agent.String(), "client_ip": t.Addr}
 		for k, v := range extra {
 			d[k] = v
 		}
-		if err := o.Recorder.Record(ctx, audit.Entry{Action: action, Target: audit.Target{Type: "agent_cert", ID: t.Serial},
-			Details: d}); err != nil {
-			log.Error("tunnel: auditing the tunnel's address", slog.String("error", err.Error()))
-			return false
-		}
-		return true
+		return o.audit(ctx, t.Agent, [3]string{t.Serial, action, t.Addr},
+			audit.Entry{Action: action, Target: audit.Target{Type: "agent_cert", ID: t.Serial}, Details: d}, log)
 	}
 	ok := true
 	if replaced && old.Addr != "" && old.Addr != t.Addr {
@@ -290,11 +285,64 @@ func (o HandlerOptions) auditAddress(ctx context.Context, t, old *Tunnel, replac
 			ok = record("agent_tunnel.address_change", map[string]any{"issued_ip": issued}) && ok
 		}
 	}
-	// The pair counts as seen only once its audit is recorded, so a
-	// failure is tried again at the next tunnel.
+	// The pair counts as seen only once its audits are recorded or held,
+	// so a failure is tried again at the next tunnel.
 	if ok && o.Hub != nil {
 		o.Hub.markSeen(t.Serial, t.Addr)
 	}
+}
+
+// audit records e, one of the audits agent's tunnels write, named by
+// key, within the agent's budget for them, so a reconnect loop can't
+// write audit rows without bound. An audit over the budget is held, once
+// per key, and recorded by the agent's next tunnel with budget
+// (recordHeld). A recorded audit counts the agent's audits still held
+// in its details (suppressed). It reports whether e was recorded or
+// held.
+func (o HandlerOptions) audit(ctx context.Context, agent pki.Identity, key [3]string, e audit.Entry, log *slog.Logger) bool {
+	if o.Hub == nil {
+		return o.record(ctx, e, 0, log)
+	}
+	if !o.Hub.allowAudit(agent) {
+		if !o.Hub.holdAudit(agent, key, e) {
+			log.Warn("tunnel: the agent's tunnels wrote as many audits as they may, and as many are held; not recording one",
+				slog.String("action", e.Action))
+			return false
+		}
+		log.Warn("tunnel: the agent's tunnels wrote as many audits as they may; holding one for a later tunnel",
+			slog.String("action", e.Action))
+		return true
+	}
+	return o.record(ctx, e, o.Hub.held.count(agent), log)
+}
+
+// recordHeld records the audits held for agent, oldest first, as far as
+// its budget allows, each at the time it happened.
+func (o HandlerOptions) recordHeld(ctx context.Context, agent pki.Identity, log *slog.Logger) {
+	if o.Recorder == nil {
+		return
+	}
+	for {
+		h, rest, ok := o.Hub.nextHeld(agent)
+		if !ok {
+			return
+		}
+		if !o.record(ctx, h.entry, rest, log) {
+			return
+		}
+	}
+}
+
+// record records e, counting the suppressed audits still held.
+func (o HandlerOptions) record(ctx context.Context, e audit.Entry, suppressed int, log *slog.Logger) bool {
+	if suppressed > 0 {
+		e.Details["suppressed"] = suppressed
+	}
+	if err := o.Recorder.Record(ctx, e); err != nil {
+		log.Error("tunnel: auditing the tunnel", slog.String("action", e.Action), slog.String("error", err.Error()))
+		return false
+	}
+	return true
 }
 
 // helloSaid logs an agent whose version differs from the control
@@ -315,11 +363,16 @@ func (o HandlerOptions) helloSaid(ctx context.Context, agent pki.Identity, seria
 		return
 	}
 	// A failure's entry is written in the background, which logs a
-	// write that fails, so Record returns nil for it.
-	_ = o.Recorder.Record(ctx, audit.Entry{Action: "agent.upgrade_failed", Outcome: audit.OutcomeFailure,
+	// write that fails, so Record returns nil for it. One over the
+	// agent's budget is held for a later tunnel, or, when as many are
+	// held as may be, forgotten, so a later tunnel audits it.
+	key := [3]string{serial, "agent.upgrade_failed", clip(h.UpgradeTarget) + "\x00" + clip(h.UpgradeError)}
+	if !o.audit(ctx, agent, key, audit.Entry{Action: "agent.upgrade_failed", Outcome: audit.OutcomeFailure,
 		Target: audit.Target{Type: agent.Kind, ID: agent.ID},
 		Details: map[string]any{"agent": agent.String(), "version": clip(h.Version), "target_version": clip(h.UpgradeTarget),
-			"arch": clip(h.Arch), "error": clip(h.UpgradeError)}})
+			"arch": clip(h.Arch), "error": clip(h.UpgradeError)}}, log) && o.Hub != nil {
+		o.Hub.forgetFailure(serial, clip(h.UpgradeTarget), clip(h.UpgradeError))
+	}
 }
 
 // serveAgentStreams accepts the one stream the agent opens, its control
@@ -363,7 +416,9 @@ func serveAgentStreams(ctx context.Context, t *Tunnel, c controlRules, log *slog
 type controlRules struct {
 	handlers map[string]MessageType
 	hello    func(Hello) bool
-	limit    *bucket
+	// allow takes one of the agent's control messages, across its
+	// tunnels.
+	allow func() bool
 }
 
 // serveControl reads the agent's control messages until the stream
@@ -380,7 +435,7 @@ func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, c contro
 			}
 			return ""
 		}
-		if !c.limit.take() {
+		if !c.allow() {
 			return "the agent sent control messages faster than it may"
 		}
 		switch {
@@ -415,29 +470,4 @@ func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, c contro
 			log.Warn("tunnel: handling a control message failed", slog.String("type", m.Type), slog.String("error", clip(err.Error())))
 		}
 	}
-}
-
-// bucket is a token bucket: burst tokens, one more each every.
-type bucket struct {
-	burst  float64
-	every  time.Duration
-	now    func() time.Time
-	tokens float64
-	last   time.Time
-}
-
-// take takes a token, or reports false when none is left.
-func (b *bucket) take() bool {
-	now := b.now()
-	if b.last.IsZero() {
-		b.tokens = b.burst
-	} else {
-		b.tokens = min(b.burst, b.tokens+float64(now.Sub(b.last))/float64(b.every))
-	}
-	b.last = now
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
 }

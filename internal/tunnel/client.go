@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,15 +19,24 @@ import (
 )
 
 // StatusError is the control server's refusal of the tunnel's request,
-// such as 401 for a refused certificate or 429 when the agent holds as
-// many connections as it may.
+// such as 401 for a refused certificate, or 429 when the agent holds as
+// many connections as it may or opens tunnels faster than it may
+// (tunnel_rate_limited).
 type StatusError struct {
 	Status int
 	Code   string
+	// Message is the answer's message, cut to maxLogged bytes.
+	Message string
+	// RetryAfter is the answer's Retry-After, or 0.
+	RetryAfter time.Duration
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("tunnel: the control server answered %d %s", e.Status, e.Code)
+	msg := fmt.Sprintf("tunnel: the control server answered %d %s", e.Status, e.Code)
+	if e.Message != "" {
+		msg += ": " + e.Message
+	}
+	return msg
 }
 
 // StreamHandler serves a stream the control server opened: it answers
@@ -131,18 +141,32 @@ const (
 // redirect, so its certificate and token go only to the agent listener.
 func NoRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// MaxRetryAfter bounds a Retry-After the agent honors.
+const MaxRetryAfter = time.Hour
+
+// RetryAfter reads an answer's Retry-After of whole seconds, at most
+// MaxRetryAfter, or 0 when it has none.
+func RetryAfter(h http.Header) time.Duration {
+	s, err := strconv.Atoi(h.Get("Retry-After"))
+	if err != nil || s <= 0 {
+		return 0
+	}
+	return time.Duration(min(s, int(MaxRetryAfter/time.Second))) * time.Second
+}
+
 // statusError reads the control server's refusal.
 func statusError(resp *http.Response) error {
-	e := &StatusError{Status: resp.StatusCode}
+	e := &StatusError{Status: resp.StatusCode, RetryAfter: RetryAfter(resp.Header)}
 	if resp.Body != nil {
 		var body struct {
 			Error struct {
-				Code string `json:"code"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
 			} `json:"error"`
 		}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		if json.Unmarshal(data, &body) == nil {
-			e.Code = body.Error.Code
+			e.Code, e.Message = clip(body.Error.Code), clip(body.Error.Message)
 		}
 	}
 	return e
