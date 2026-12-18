@@ -62,6 +62,7 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M6.6 session limits and forwarding policy** (§7.11.4, §7.11.6).
 - **M6.7 direct SSH and mosh through the agent** (§7.12, §7.13.4).
 - **M6.8 Docker end-to-end suite**: create, connect, record, stop on idle, recreate with volumes.
+- **M6.9 gateway host key checks for servers** (§7.11.7, §13.2): the agent reports its sshd host keys at bootstrap and on change, Tidepool pins them, and the gateway verifies the key of every server it connects to. Done when a connection to a server presenting an unpinned key is refused, audited and shown on "Needs attention" until an admin accepts the key, and a key change the agent reports is accepted with an audit entry.
 
 ## M7 - lifecycle policy
 
@@ -87,6 +88,7 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M9.2 recording search** (§7.30.1).
 - **M9.3 export bundles and legal hold** (§7.30.3, §7.30.4).
 - **M9.4 live view, join approvals and silent watching** (§7.17.2).
+- **M9.5 recording retention per template and host profile** (§7.16, §7.2, §7.25.1): `recording_retention` on templates and host profiles, the `retention.recordings.floor` minimums, and the values stored with each recording. Done when a recording follows the retention of the template or profile it was made under, a value below the floor is refused, and legal hold still stops every deletion.
 
 ## M10 - previews, secrets, setup and jobs
 
@@ -106,6 +108,10 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M11.5 health and deregistration** (§7.35.10, §7.35.11).
 - **M11.6 hosts and access UI** (§14.7 to §14.9).
 - **M11.7 registered hosts end-to-end suite.**
+- **M11.8 gateway host key checks for hosts** (§7.11.7, §7.35.1, §13.13, §14.6): agent-reported keys pinned at enrollment, pasted or first-use keys for agentless hosts, mismatches blocked, audited, alerted and shown on "Needs attention". Done when an agentless host with a pasted key connects, a changed key blocks it until an admin accepts the new key or deregisters it, and a first-use key waits for an admin.
+- **M11.9 agent relays** (§7.35.12, §7.6, §7.10, §14.7): relay hosts, relay selectors on hosts and profiles, forwarding only to assigned addresses, relay health on the hosts list. Done when an agentless host in a network the control server can't reach is connected to and recorded through a relay agent, a host whose relay is down is shown unreachable, and a relay refuses any address that isn't assigned to it.
+- **M11.10 cloud host discovery** (§7.3.1, §7.35.13, §7.25.1, §14.12): the provider `discover` mode, discovery sources in the database and the configuration file, scheduled runs, gone hosts and their grace period. Done when a source registers matching instances as agentless hosts with mapped labels, marks vanished ones gone and deregisters them after the grace, and audits every run, addition and removal.
+- **M11.11 injected credentials for agentless hosts** (§7.19.5, §7.35.2, §7.35.3, §8.7.2): the profile's login to secret ref mapping, fetched by the gateway for each login and held in memory only. Done when a login to a host that doesn't trust the CA succeeds with a credential from the secret store, the audit entry names the ref and no log, recording or response holds the value, and the UI marks the profile and its hosts.
 
 ## M12 - integrations, backups and examples
 
@@ -115,3 +121,4 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M12.4 Incus example and e2e job.**
 - **M12.5 OrbStack examples** (local, remote Mac, Docker).
 - **M12.6 user documentation and local quick start** (§15).
+- **M12.7 external KMS for keys** (§8.7.3, §7.25.1, §15.7): `keys.kms` for AWS KMS, GCP KMS, Azure Key Vault and Vault Transit, wrapped key files, and `tidepool keys wrap` and `unwrap`. Done when a server started with `keys.kms` runs from files that hold only wrapped keys, refuses plain ones, and a restore works with the KMS and the wrapped files alone.

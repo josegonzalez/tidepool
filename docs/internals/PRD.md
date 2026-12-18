@@ -185,7 +185,7 @@ Admins define templates; developers pick one. A template holds:
 | Pause        | pausing allowed, longest pause, whether a pause holds the lifetime timer (§7.8)                        |
 | Storage      | home storage mode and its settings (§7.9), second-server home behavior (§7.9.3), data volume default size and mount path, data volume expiry (§7.29), snapshot schedule (§7.29), persistence excludes |
 | Networking   | network mode (`private` or `public`), direct SSH/mosh allowed, reachability (`tunnel` or `private_network`) (§7.10) |
-| Sessions     | recording policy (`off`, `output`, `output_input`) (§7.15), max session duration, idle-session disconnect (§7.11.6) |
+| Sessions     | recording policy (`off`, `output`, `output_input`) (§7.15), max session duration, idle-session disconnect (§7.11.6), recording retention (§7.16) |
 | Previews     | preview access policy (owner's choice, or forced `private` or `public`), rate limit (§7.18)            |
 | Agent        | offline grace and offline action (§7.6.6), provider retry limit (§7.34.1)                              |
 | Pool         | warm pool mode (`off`, `fixed`, `schedule`), size or schedule, max age (§7.5)                          |
@@ -195,7 +195,7 @@ Admins define templates; developers pick one. A template holds:
 
 Any field left unset inherits from the global defaults block (§7.28). Templates are edited in the template editor (§14.5), which validates the template against its provider (for example, refusing block home storage on a provider that has no volumes; this comes with providers, §7.3) and offers a **test provision** button that creates, bootstraps and terminates a throwaway server and shows its progress log (this comes with servers).
 
-A template's fields are the template-only fields (`description`, `provider`, `image`, `size`, `arch`, `regions`, `provider_options`, `agent_install` (`prebaked` or `cloud_init`), `setup_script` (at most 64 KiB), `home_seed` (`mode` `files` or `volume`, `snapshot`, `user_snapshots`), `devcontainers` and `connect.on_stopped`) and every key of the defaults block (§7.25.1), with the same names and rules. Without a value from the template or the defaults, `arch` is `amd64`, `agent_install` `cloud_init`, `home_seed.mode` `files` and `connect.on_stopped` the global `connect.on_stopped`; `provider` must be set. A volume home seed needs `home.mode` `block` and a snapshot or user snapshots. Template secret refs (§7.19), home files (§7.9.2.1), network mount scripts and the pool's size and schedule (§7.5) come with those features. `provider` must name a provider the configuration declares (§7.3), without regard to case: a template naming another has that problem, so it can't be created or published, and a declared template naming one is listed with the problem, can't be used, and is logged at startup and in a reload's warnings. Validation against what the provider supports (§7.3.1) comes with servers.
+A template's fields are the template-only fields (`description`, `provider`, `image`, `size`, `arch`, `regions`, `provider_options`, `agent_install` (`prebaked` or `cloud_init`), `setup_script` (at most 64 KiB), `home_seed` (`mode` `files` or `volume`, `snapshot`, `user_snapshots`), `devcontainers`, `connect.on_stopped` and `recording_retention` (§7.16)) and every key of the defaults block (§7.25.1), with the same names and rules. Each value of `recording_retention` left unset is the global one of `retention.recordings` (§7.25.1). Without a value from the template or the defaults, `arch` is `amd64`, `agent_install` `cloud_init`, `home_seed.mode` `files` and `connect.on_stopped` the global `connect.on_stopped`; `provider` must be set. A volume home seed needs `home.mode` `block` and a snapshot or user snapshots. Template secret refs (§7.19), home files (§7.9.2.1), network mount scripts and the pool's size and schedule (§7.5) come with those features. `provider` must name a provider the configuration declares (§7.3), without regard to case: a template naming another has that problem, so it can't be created or published, and a declared template naming one is listed with the problem, can't be used, and is logged at startup and in a reload's warnings. Validation against what the provider supports (§7.3.1) comes with servers.
 
 `provider_options` are choices a provider defines for its templates, such as the Docker example's runtime (§7.3.5): a mapping of at most 32 names, each 1-128 letters, digits and `_` not starting with a digit (the rule for environment variable names), to values of 1-256 characters without control characters or leading and trailing spaces. Tidepool checks only that shape and versions the options with the template; they reach the provider as `template.provider_options` in its request (§7.3.1), and the provider checks the names and values itself, refusing those it doesn't know with an error. The options are one field: a version that changes any of them changes `provider_options`, and one that leaves them unset inherits none. A provider's operator settings decide which values a template may choose, so a template editor, who isn't the operator, can't pick something the operator didn't allow.
 
@@ -221,6 +221,7 @@ An executable invoked as a subprocess, in the shape of Logpond's archive script 
 | `destroy`  | Destroy an instance.                                                |
 | `status`   | Report an instance's state.                                         |
 | `list`     | List instances with the installation label (for reconciliation).    |
+| `discover` | List cloud instances with their address, tags and, where the cloud offers it, host key, for discovery sources (§7.35.13). |
 | `volume-create`, `volume-attach`, `volume-detach`, `volume-delete`, `volume-resize` | Manage volumes. |
 | `snapshot-create`, `snapshot-delete`, `volume-from-snapshot` | Manage snapshots.     |
 | `regions`, `sizes` | Report what the template editor may offer.                  |
@@ -343,10 +344,12 @@ The agent is the same Go binary as the server, run as `tidepool agent`. It is bu
 - Show termination notices in open sessions (§7.22).
 - Run jobs and collect their artifacts (§7.31).
 - Push home directories in sync storage mode (§7.9.5).
+- Forward the gateway's connections to the agentless hosts assigned to it, when an admin has marked its host as a relay (§7.35.12).
+- Report its sshd host keys, at bootstrap or enrollment and when they change (§7.11.7).
 
 #### 7.6.2 Tunnel
 
-In `tunnel` mode the agent opens an outbound connection to the control server over TLS with its client certificate, and keeps it open, reconnecting with backoff. The gateway reaches the server's sshd and preview ports through this tunnel. Because the connection is outbound, a server needs no open ingress port. In `private_network` mode there is no tunnel and the gateway connects to the server's private address (§7.10).
+In `tunnel` mode the agent opens an outbound connection to the control server over TLS with its client certificate, and keeps it open, reconnecting with backoff. The gateway reaches the server's sshd and preview ports through this tunnel. Because the connection is outbound, a server needs no open ingress port. In `private_network` mode there is no tunnel and the gateway connects to the server's private address (§7.10). The tunnel of an agent that is a relay also carries the gateway's connections to agentless hosts (§7.35.12).
 
 #### 7.6.3 Activity reports
 
@@ -483,7 +486,7 @@ Each template sets:
 
 - **Network mode.** `private`: no ingress ports are open, though the server may still have a public IP for outbound traffic. `public`: ingress allowed per the provider's firewall settings in the template.
 - **Direct access.** Whether direct SSH and mosh to the server are allowed (§7.12, §7.13.4). Direct access needs ingress, so it implies `public` for those ports.
-- **Reachability.** How the gateway reaches the server: `tunnel` (the agent's outbound tunnel, §7.6.2) or `private_network` (a VPC or WireGuard network shared with the control server, where the gateway connects to the server's private address). For Docker servers on the control server's own host, `private_network` is a Docker network shared with the Tidepool container (§7.3.5).
+- **Reachability.** How the gateway reaches the server: `tunnel` (the agent's outbound tunnel, §7.6.2) or `private_network` (a VPC or WireGuard network shared with the control server, where the gateway connects to the server's private address). For Docker servers on the control server's own host, `private_network` is a Docker network shared with the Tidepool container (§7.3.5). Registered agentless hosts have no template: the gateway connects to their address directly, or through a relay agent's tunnel when the host or its profile names a relay selector (§7.35.12).
 
 ### 7.11 SSH gateway
 
@@ -508,6 +511,8 @@ Registered hosts (§7.35) are addressed the same way: `ssh deploy+db-1@gateway` 
 
 Users authenticate with SSH public keys they have uploaded (§7.26.2). The gateway then connects to the server's sshd with a certificate signed by Tidepool's internal SSH CA, valid for 1 hour, naming the user as its principal. Servers trust the CA through user-data (`TrustedUserCAKeys`), so users' own keys are written to a server only when its template allows direct SSH (§7.12).
 
+The gateway also verifies the machine it connects to: it checks the SSH host key every server and registered host presents against the keys Tidepool has pinned for it, and refuses a key that doesn't match (§7.11.7).
+
 #### 7.11.4 Channels
 
 - **Shell and exec** sessions are proxied and recorded per the template's policy (§7.15).
@@ -523,6 +528,16 @@ IDEs that connect over SSH (VS Code Remote-SSH, JetBrains Gateway) work through 
 - At most 20 concurrent sessions per user, across all servers (global default).
 - A session ends after the template's max session duration (default 24 hours), with a warning shown in the session first.
 - A template can set an idle-session disconnect: a session with no input for that long is closed. Off by default. This is separate from the server's idle timer.
+
+#### 7.11.7 Host key checks
+
+The gateway pins and verifies the SSH host key of every server and registered host it connects to, so a connection that reaches the wrong machine, or a machine whose sshd has been replaced, is refused before the gateway presents a certificate or a credential. A machine can have several pinned keys (one per algorithm, or old and new during a rotation); a presented key must equal one of them.
+
+- **Servers and agent-enrolled hosts.** The agent reports its sshd host keys over its authenticated tunnel (or its mTLS heartbeat in `private_network` mode) at bootstrap or enrollment, and Tidepool pins them. The report at bootstrap or enrollment replaces any keys pinned before. A later report that differs, for example after sshd's keys were regenerated, is accepted automatically and replaces the pinned keys, with an audit entry (`host_key.update`, naming the old and new fingerprints).
+- **Agentless hosts.** An admin pastes the host key, or a `known_hosts` line, when registering the host (§7.35.1); a discovered host takes the key its cloud reports, when it reports one (§7.35.13). Without a key, the first connection the gateway makes records the key the machine presents as **pending** and goes no further. An admin sees its fingerprint and accepts it (audited, `host_key.accept`), and the UI recommends pasting the key at registration instead, since a key accepted on first use can't be told from an attacker's.
+- **A key that doesn't match** blocks every connection to that machine (sessions, jobs and health checks stop at the key check), is audited (`host_key.mismatch`, with the presented fingerprint), alerts admins (§7.22) and appears on "Needs attention" (§14.6), with the pinned and presented fingerprints, until an admin accepts the new key (audited) or deregisters the host (§7.35.11). A presented key is held as a record of the mismatch and pinned only when accepted. Mismatches of agent-run machines are accepted by an admin the same way; the automatic acceptance above applies only to what the machine's own agent reports.
+
+> **⚖ Trade-off.** Accepting the host keys an agent reports without an admin's decision, and accepting an agentless host's key on first use, both trust the first thing seen. We allow them because requiring an admin to verify every key by hand would stop servers from being usable the minute they boot, and agentless hosts from being registered by anyone who does not have the key to paste. The first is bounded by the agent's authenticated tunnel, and the second is audited and the UI recommends pasting the key.
 
 ### 7.12 Direct SSH
 
@@ -585,6 +600,10 @@ Recordings are written under `/data/recordings` as sessions run, and follow the 
 - **Rehydrate** an archived recording for playback; rehydrated copies are deleted again after the local retention.
 - **Legal hold** exempts a recording from every deletion (§7.30.4).
 
+**Per template and profile.** The three values (archive after, delete the local copy after, delete from the archive after) are the global ones of `retention.recordings` (§7.25.1) unless a template (§7.2) or a host profile (§7.35.2) sets its own `recording_retention` (`archive_after`, `local` and `archive`, each unset one inheriting the global value). When a session starts recording, the values of its template or profile at that moment are stored with the recording (§10.1), and those are the values that apply to it, whatever the template or profile or the global values say later: publishing a new version changes the recordings made after it. A rehydrated copy follows the stored local value.
+
+**Floor.** `retention.recordings.floor` sets minimums for the local and archive deletions (`local` and `archive`, unset by default so there is none). A template or profile that sets a value below the floor is refused with `400`, naming the key (a declared one is listed with the problem, like any other, §7.2). The floor is also applied when a deletion is due, so a recording is never deleted earlier than the floor as it is then, even when it was recorded under shorter values or the floor was raised afterwards. Legal hold still wins over every value and the floor.
+
 > **⚖ Trade-off.** Recordings are the one kind of state that does not live in the database (§7.33), so recordings that have not been archived yet exist only on the control server's disk. We accept this because recordings are by far the largest thing Tidepool keeps and grow with every byte of terminal output: in SQLite they would grow the database by orders of magnitude, send every byte through continuous replication (§7.33.2) and into every snapshot, and make archiving a delete-and-vacuum of a large database. As files they are plain asciicast that plays without Tidepool. The archive delay is configurable for operators who want recordings off the host sooner.
 
 **Disk full.** Tidepool keeps a free-space reserve on the control server's disk (`retention.recordings.disk_reserve`, default 5GB). Below it, new sessions are refused with a message saying why, and admins are alerted (§7.22). Sessions already running keep recording until 1GB is free, and then end with a message in the session. Tidepool never deletes recordings ahead of their retention to make room.
@@ -624,7 +643,7 @@ For each preview the owner chooses **private** (signed-in users with access to t
 
 #### 7.19.1 Principle
 
-Tidepool never holds secret values. It keeps only where secrets are and how they map onto a server; the agent fetches the values straight from the secret store during bootstrap and on each start.
+Tidepool never holds secret values. It keeps only where secrets are and how they map onto a server; the agent fetches the values straight from the secret store during bootstrap and on each start. There are two opt-in exceptions: stored credentials for secret stores that can't federate (§7.19.4) and credentials the gateway injects for agentless hosts (§7.19.5), which it holds in memory for one login only.
 
 #### 7.19.2 Model
 
@@ -644,6 +663,19 @@ Tidepool is an OIDC issuer. For each server it signs a short-lived identity toke
 For a backend that cannot accept a federated token, an admin can opt in to a stored credential for that store. This breaks the principle of §7.19.1 for that store, and the admin UI marks such stores.
 
 > **⚖ Trade-off.** A stored credential makes Tidepool a holder of a secret that can read other secrets. We allow it, opt-in and per store, because some teams' secret stores offer nothing else, and refusing would push those teams to put secrets in dotfiles.
+
+#### 7.19.5 Injected credentials for agentless hosts
+
+Some agentless hosts (§7.35.1) can't trust Tidepool's SSH CA, so the gateway can't log in to them with a certificate. For those, a host profile can opt in to **injected credentials** (§7.35.2), for mapped logins only (§7.35.3):
+
+- The profile maps each login it covers to a secret ref (§7.19.2) that holds a private key or a password, and says which. A login the profile doesn't map still uses a certificate.
+- For each session, the gateway fetches the secret from the ref's store with Tidepool's own identity, the OIDC identity token of §7.19.3, whose claims name the user, the host profile and the host so the store's policy can scope access, and logs in to the host with it.
+- The user never sees it. It is held in memory only for that login and cleared once the login completes; it is never stored, logged or shown, not in the database, the recording, the audit log or an API response.
+- The session's audit entry names the ref used, not the value.
+
+The admin UI marks profiles that use injected credentials, and the hosts that use those profiles, the way it marks stores with a stored credential (§7.19.4).
+
+> **⚖ Trade-off.** Injected credentials bend the principle of §7.19.1: for the length of a login the control server holds a secret value, so a compromised control server can fetch and use the credentials of every profile that uses them. We allow it, opt-in per profile and for mapped logins only, because a host that can't trust the CA leaves only a shared key or password, and the alternative is each user holding and typing that secret, which is far worse: they see it, copy it, and keep it after they lose access. With injection the secret stays in the store, is fetched under Tidepool's identity and never reaches a user, and every use is audited by user and ref.
 
 ### 7.20 Dotfiles, setup hooks and devcontainers
 
@@ -768,6 +800,14 @@ opentofu:
   state_key_file: ""           # empty is <data_dir>/keys/tofu-state.key; or TIDEPOOL_TOFU_STATE_KEY
   cancel_grace: 2m             # how long a cancelled or timed-out call may finish writing its state (§7.3.2)
 
+keys:
+  kms:                         # wrap the keys in <data_dir>/keys with an external KMS (§8.7.3); none unless a provider is set
+    provider: ""               # "" (plain key files) | aws | gcp | azure | vault
+    aws: { key_id: "", region: "" }
+    gcp: { key_name: "" }      # projects/.../locations/.../keyRings/.../cryptoKeys/...
+    azure: { vault_url: "", key_name: "" }
+    vault: { address: "", mount: transit, key_name: "" }
+
 connect:
   on_missing: prompt           # create | prompt | refuse
   on_stopped: create           # create | prompt | refuse
@@ -833,6 +873,9 @@ host_defaults:                 # the defaults every host profile inherits (§7.3
   breakglass: false
   grant_expiry: end            # end | continue
 
+discovery:
+  gone_grace: 24h              # how long a discovered host that disappeared stays before it is deregistered (§7.35.13)
+
 permission_sets: []            # read-only sets that win over the database's (§7.26.4), such as:
 # - name: viewer
 #   description: Watch sessions
@@ -863,8 +906,18 @@ providers: []                  # the providers templates name (§7.3), such as:
 #   env: { TF_VAR_do_token: "..." }
 providers_allowed_env: []      # credential and endpoint variables providers in the database may set, such as [AWS_ACCESS_KEY_ID]
 
+discovery_sources: []          # read-only discovery sources that win over the database's (§7.35.13), such as:
+# - name: aws-legacy
+#   provider: aws              # a provider whose script supports the discover mode (§7.3.1)
+#   region: us-east-1          # optional; the region the provider lists
+#   filter: { Role: legacy }   # instance tags to match: key and value, or "*" for any value
+#   profile: legacy            # the host profile discovered hosts get (§7.35.2)
+#   labels: { env: Environment, team: Team }  # host label: instance tag it is taken from
+#   relay: { site: dc1 }       # optional relay selector (§7.35.12)
+#   schedule: 1h               # an interval or a five-field cron expression; unset is 1h
+
 retention:
-  recordings: { archive_after: 7d, local: 30d, archive: 1y, disk_reserve: 5GB }
+  recordings: { archive_after: 7d, local: 30d, archive: 1y, disk_reserve: 5GB, floor: { local: off, archive: off } }  # templates and host profiles may override the three times (§7.16); the floor can't be undercut
   audit: 1y
   activity: 90d                # the activity feed (§7.24)
   offboarded_volumes: 30d
@@ -872,9 +925,11 @@ retention:
 
 Providers, templates, secret stores and permission sets are managed in the admin UI and API and stored in the database; they can also be declared in YAML, in which case the YAML version wins and the UI shows it as read-only, following Logpond's config-wins rule (Logpond §7.4.2). For permission sets, `permission_sets` is a list of sets with a `name`, an optional `description` and a `permissions` document (§7.26.4); `TIDEPOOL_PERMISSION_SETS` takes the same list as JSON. A declared set's id is `config:` followed by its name in lower case. The API and CLI refuse to change or delete it (`409 config_managed`), a database set of the same name (without regard to case) is hidden behind it and its assignments get the declared permissions, and no new database set can take a declared name. The list reloads with SIGHUP: an assignment of a set the file no longer declares stays in the database but grants nothing until the set comes back, and can still be removed. A reload that adds, removes or changes a declared set ends the open event streams of the users it reaches (and of those reached by the database set of that name), and one that sets or unsets `auth.proxy.groups_header` ends those of users with proxy memberships. Templates follow the same rule (§7.2); a reload's result and log list warnings, such as a template name a declared permission set gives that no template has. Providers follow the same rule: they are declared in the file (`providers`, or `TIDEPOOL_PROVIDERS` as a JSON array), where they reload with SIGHUP, or managed in the admin pages, the API and the CLI (`tidepool providers create`, `edit` and `delete`) and stored in the `providers` table. A declared provider's id is `config:` followed by its name in lower case; the API refuses to change or delete it (`409 config_managed`), it hides a database provider of the same name (which can then only be deleted), and no new database provider can take its name. A database provider's name and type (`script` or `opentofu`) are set when it is made; its script or module must be in the scripts folder (§7.3.1, §7.3.2). Changing a hidden provider is refused with a message naming the declared provider and saying the hidden one can only be deleted. Deleting a database provider a template names is refused with `409 provider_in_use`, listing the templates; deleting it also deletes its stored state blobs, which are keyed by its id, so a provider made again with the same name starts with none. Every write is audited, with the names of the variables set, removed and cleared but never their values. A database provider can set only the variables the configuration file lists in `providers_allowed_env` (`TIDEPOOL_PROVIDERS_ALLOWED_ENV`, comma-separated; empty by default, so none), checked when it is saved and again at every call; removing a variable is always allowed. The list is meant for credential and endpoint names only, such as `AWS_ACCESS_KEY_ID` or `DOCKER_HOST`. Whatever it says, a database provider can't set a variable whose value a shell, loader, interpreter or tool a script runs reads as code, a program, flags or a place to load settings from, and the file can't list one. These are matched without regard to case: names ending in `_OPTS`, `_OPTIONS`, `_RSH`, `_COMMAND`, `ASKPASS`, `FLAGS`, `_CONFIG`, `_CONFIG_FILE`, `CONFIG_HOME`, `PATH`, `_HOME` or `DIR`; names starting with `BASH_`, `LD_`, `DYLD_`, `OPENSSL_`, `TF_` (but not `TF_VAR_` and `TF_TOKEN_`, OpenTofu's input variables and registry tokens), `CGO_`, `GO` (but not `GOOGLE_`), `ERL_`, `DOTNET_`, `CORECLR_`, `NPM_CONFIG_`, `PYTHON`, `PERL`, `RUBY`, `GEM_`, `GIT_`, `LUA_` or `PHP_INI_`; and `ENV`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `IFS`, `GLOBIGNORE`, `PROMPT_COMMAND`, `CLASSPATH`, `CC`, `CXX`, `PAGER`, `MANPAGER`, `EDITOR`, `VISUAL`, `BROWSER`, `SHELL`, `LESSOPEN`, `LESSCLOSE`, `ZDOTDIR`, `KUBECONFIG`, `NODE_TLS_REJECT_UNAUTHORIZED`, `GLIBC_TUNABLES`, `XDG_DATA_DIRS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and a few others, so only a declared provider can set a proxy. This list is best effort, not a guarantee, and an endpoint variable the file allows (such as `DOCKER_HOST` or `AWS_ENDPOINT_URL`) can still send a script's credentials to a server of the admin's choosing. A value can't contain a NUL character or be longer than 128 KiB. `pass_env` is for declared providers only. A database provider's `env` is stored encrypted with AES-256-GCM, bound to its id, under a key in `/data/keys/provider-env.key` that the server makes on its first start (mode 0600) and refuses to use if group or others can read it; a provider without variables stores none. The server refuses to start when the key file is missing but database providers have variables sealed with it, and names the file and how to recover; it makes a new key only when none are. A provider whose `env` can't be opened with the key still lists, without its variables, and can't be called; saving it replaces its `env` with what the save sets, audited as `env_reset`, and it can be deleted. Choosing another script or module for a database provider clears its variables' values, which must be entered again, so a value isn't handed to a script it wasn't meant for. A template's provider can be a declared or a database provider. A provider's name is 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit, and unique without regard to case. Its `env` values are secret: they print and log as `***`, and the API, CLI and admin page never show them, only each variable's name and whether it has a value, and can set, replace or remove a variable. `env` and `pass_env` can't name `HOME`, `TMPDIR`, a `TIDEPOOL_` variable, the variables Tidepool sets for OpenTofu (§7.3.2: `TF_DATA_DIR`, `TF_PLUGIN_CACHE_DIR`, `TF_ENCRYPTION`, `TF_IN_AUTOMATION`, `TF_INPUT`, `TF_CLI_CONFIG_FILE` and `TF_HTTP_*`) or `TF_CLI_ARGS*`, for providers of either type.
 
+Discovery sources (§7.35.13) follow the same rule. They are declared in the file (`discovery_sources`, or `TIDEPOOL_DISCOVERY_SOURCES` as a JSON array), where they reload with SIGHUP, or managed in the admin pages, the API and the CLI (`tidepool discovery-sources list`, `show`, `create`, `edit`, `delete` and `run`) and stored in the `discovery_sources` table. A declared source's id is `config:` followed by its name in lower case; the API refuses to change or delete it (`409 config_managed`), it hides a database source of the same name (which can then only be deleted), and no new database source can take its name. A declared source naming a provider or a host profile the configuration or the database doesn't have has that problem: it is logged at startup and in a reload's warnings, listed with the problem and not run. A source's name is 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit, and unique without regard to case.
+
 #### 7.25.2 Reloadable and non-reloadable
 
-Everything except the listen addresses (`server.http_listen`, `server.metrics_listen` and `server.ssh_listen`), the data directory and the UDP port range reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
+Everything except the listen addresses (`server.http_listen`, `server.metrics_listen` and `server.ssh_listen`), the data directory, the UDP port range and `keys.kms` reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
 
 ### 7.26 Authentication and roles
 
@@ -1072,8 +1127,8 @@ Tidepool also gives audited SSH access to long-lived servers it did not create: 
 
 #### 7.35.1 Enrollment
 
-- **With the agent (default).** An admin, or a user with the enroll-hosts permission (§7.26.4), creates a host join token in the UI or with `tidepool hosts enroll-token`, choosing the host profile (§7.35.2) and initial labels (§7.35.7), within the profiles and labels their permission allows. On the host, `tidepool agent enroll --token ...` (or the one-line install script the UI shows) exchanges the token for an mTLS certificate (§7.4.4), opens the tunnel (§7.6.2), and configures sshd to trust Tidepool's SSH CA. The host then reports activity and records direct sessions like an ephemeral server's agent.
-- **Agentless.** For hosts where installing software is not allowed, an admin adds Tidepool's SSH CA public key to the host's `TrustedUserCAKeys` and registers the host's address and profile in the UI. The gateway connects to the address directly (so the control server must be able to reach it). Agentless hosts have no tunnel, no host-side recording, no account creation and no enforcement by Tidepool: only sessions through the gateway are recorded, and the host's other ways in are the operator's to close.
+- **With the agent (default).** An admin, or a user with the enroll-hosts permission (§7.26.4), creates a host join token in the UI or with `tidepool hosts enroll-token`, choosing the host profile (§7.35.2) and initial labels (§7.35.8), within the profiles and labels their permission allows. On the host, `tidepool agent enroll --token ...` (or the one-line install script the UI shows) exchanges the token for an mTLS certificate (§7.4.4), opens the tunnel (§7.6.2), and configures sshd to trust Tidepool's SSH CA. The host then reports activity and records direct sessions like an ephemeral server's agent, and reports its sshd host keys, which Tidepool pins (§7.11.7). An admin can mark an agent-enrolled host as a relay for agentless hosts (§7.35.12).
+- **Agentless.** For hosts where installing software is not allowed, an admin adds Tidepool's SSH CA public key to the host's `TrustedUserCAKeys` (or, for a host that can't trust the CA, has its profile inject credentials, §7.19.5) and registers the host's address and profile in the UI, pasting the host's SSH host key or a `known_hosts` line for it, or leaving the key to be accepted on first connection (§7.11.7). The gateway connects to the address directly, so the control server must be able to reach it, or through a relay: an agent-enrolled host an admin marked as a relay, chosen by the label selector on the host or on its profile (§7.35.12), which reaches hosts in private networks the control server can't. Cloud instances can also be registered as agentless hosts automatically by discovery sources (§7.35.13). Agentless hosts have no tunnel, no host-side recording, no account creation and no enforcement by Tidepool: only sessions through the gateway are recorded, and the host's other ways in are the operator's to close.
 
 > **⚖ Trade-off.** An agentless host is only as audited as the operator makes it: Tidepool records what goes through the gateway, but cannot stop or see logins that bypass it. We offer agentless mode anyway because some hosts cannot run extra software, and gateway-recorded access to them is better than none. The hosts list marks agentless hosts, so nobody mistakes them for enforced ones.
 
@@ -1098,6 +1153,9 @@ A host profile is the registered-host counterpart of a template: admin-defined, 
 | Session limits         | max session duration, idle-session disconnect (§7.11.6)                  | as global defaults              |
 | Previews               | access policy and rate limit (§7.18)                                     | as global defaults              |
 | Secrets                | secret refs fetched onto the host (§7.19)                                | none                            |
+| Injected credentials   | agentless hosts only: for each mapped login, a secret ref (§7.19) holding a private key or a password, which the gateway uses to log in instead of a certificate (§7.19.5) | none (off)                      |
+| Relay selector         | agentless hosts only: labels that choose the relay agent that reaches the host (§7.35.12); a host's own selector wins | none (direct)                   |
+| Recording retention    | archive after, delete local copy after, delete from archive after (§7.16) | the global `retention.recordings` |
 | Jobs                   | whether jobs may run on hosts with this profile, max job runtime         | as global defaults              |
 
 Publishing a new profile version applies to the profile's hosts at once, because there is nothing to recreate. Changing a host's profile is an audited admin action.
@@ -1108,7 +1166,7 @@ Publishing a new profile version applies to the profile's hosts at once, because
 - **Created accounts.** The agent creates each user's own account on first login, with the user's stable UID and GID (§7.9.2). Homes on registered hosts are local to the host; they are not seeded or synced.
 - **Sudo.** For created accounts, the profile says whether sudo is possible, and each grant (standing or JIT) says whether this user gets it. The agent manages a sudoers drop-in for the accounts it created, adding and removing entries as grants start and end.
 
-Agentless hosts support mapped logins only.
+Agentless hosts support mapped logins only. For an agentless host whose profile injects credentials, the gateway logs in to a mapped login with the secret the profile maps to it instead of a certificate (§7.19.5); the principal rules, grants and audit are unchanged.
 
 #### 7.35.4 Enforcement
 
@@ -1135,11 +1193,12 @@ A profile can allow break-glass. A user with the break-glass permission then gra
 
 #### 7.35.8 Labels
 
-A host's labels come from three places:
+A host's labels come from four places:
 
 - **Enrollment:** labels carried by the join token.
 - **The UI and API:** admins edit any host's labels; enrollers edit labels within their permission's scope.
 - **The agent:** facts about the host, such as its OS, architecture and hostname, which are read-only in the UI and updated by the agent.
+- **Discovery:** for a discovered host (§7.35.13), the labels its source maps from the instance's tags, which each discovery run sets and which are read-only in the UI.
 
 Access, approvals and enrollment scopes all match on labels.
 
@@ -1157,11 +1216,46 @@ Access, approvals and enrollment scopes all match on labels.
 
 #### 7.35.10 Health
 
-Agent-enrolled hosts report heartbeats. A host whose agent stops reporting is shown as unreachable on the hosts list; Tidepool never stops or changes a registered host because of it. Agentless hosts are checked by the gateway with a connection attempt on a schedule and shown as reachable or not.
+Agent-enrolled hosts report heartbeats. A host whose agent stops reporting is shown as unreachable on the hosts list; Tidepool never stops or changes a registered host because of it. Agentless hosts are checked by the gateway with a connection attempt on a schedule, through their relay when they have one, and shown as reachable or not. A host whose host key doesn't match shows as "key changed" and is not connected to (§7.11.7). A host whose relay is down, or that has a relay selector no healthy relay matches, is unreachable, and says why.
 
 #### 7.35.11 Deregistration
 
-An admin (or an enroller within scope) deregisters a host. Tidepool revokes the agent's certificate, ends open sessions, and revokes grants on the host. If the agent is reachable, it removes Tidepool's CA trust and sshd changes, the sudoers drop-in, and the accounts it created; their homes are kept unless the admin chooses to remove them. The host's recordings and audit history are kept under normal retention.
+An admin (or an enroller within scope) deregisters a host. Deregistering a relay host leaves the hosts assigned to it unreachable until another relay matches them (§7.35.12). Tidepool revokes the agent's certificate, ends open sessions, and revokes grants on the host. If the agent is reachable, it removes Tidepool's CA trust and sshd changes, the sudoers drop-in, and the accounts it created; their homes are kept unless the admin chooses to remove them. The host's recordings and audit history are kept under normal retention.
+
+#### 7.35.12 Relays
+
+An admin can mark an agent-enrolled host as a **relay** (an audited action, `host.relay_enable` and `host.relay_disable`). A relay lets the gateway reach agentless hosts in private networks the control server can't reach.
+
+- **Choosing a relay.** An agentless host has a **relay selector**, a set of labels, on the host itself or on its profile (§7.35.2); the host's own wins. The relay is a relay host whose labels (§7.35.8) include every label of the selector, as permission sets match labels (§7.26.4). Without a selector, the gateway connects directly. When several relays match, the gateway uses the healthy one that comes first by name, and the next if its connection fails.
+- **How it works.** The gateway asks the relay agent, over the relay's tunnel (§7.6.2), to open a TCP connection to the agentless host's address and port, and runs its SSH connection to the host through it. The SSH session is still end to end between the gateway and the host, so the relay sees only encrypted traffic and the host's key is verified as always (§7.11.7).
+- **Not an open proxy.** The relay forwards only to the addresses of the agentless hosts that select it, as the control server tells it. A request for any other address or port is refused, and the relay takes requests only from the control server over its tunnel. Only SSH connections are relayed: mosh (UDP) and previews are not offered for a relayed host.
+- **Recording** stays on the gateway and is unchanged: a relayed session is recorded as any gateway session is.
+- **Health.** The hosts list shows each relayed host's relay and the relay's health (§7.35.10). A host whose relay is down, or that no healthy relay matches, is unreachable and says why. Unmarking a relay, deregistering it or changing its labels so that it no longer matches leaves its hosts unreachable until another relay matches them; the UI lists the hosts affected before it applies the change.
+- **Audit.** Marking and unmarking a relay, and changing a host's or a profile's relay selector, are audited, naming the hosts they affect.
+
+#### 7.35.13 Discovery
+
+An admin defines **discovery sources** that find cloud instances and register them as agentless hosts. Each source has:
+
+| Field          | Meaning                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------- |
+| Provider       | A provider (§7.3) whose script supports the `discover` mode. OpenTofu module providers don't support it. |
+| Tag filter     | The instance tags to match, each a key and a value or `*` for any value.                      |
+| Host profile   | The profile (§7.35.2) discovered hosts get.                                                   |
+| Label mapping  | Which host label comes from which instance tag, such as `env` from the tag `Environment`.     |
+| Relay selector | Optional. The selector discovered hosts get, to reach instances through a relay (§7.35.12).   |
+| Schedule       | How often to run: an interval or a five-field cron expression (default `1h`).                 |
+
+- **Calling the provider.** Each run calls the provider's `discover` mode (§7.3.1) with the source's filter and region, as a durable job (§7.34.2). The result's `instances` each hold `instance_id`, `name`, `addresses` (`public` and `private` lists), `tags` and, where the cloud offers it, `host_keys` (public keys in `authorized_keys` form). Tidepool applies the tag filter again to what it gets back. A run that fails changes nothing, so a failed run never removes hosts.
+- **Registering.** Tidepool registers each matching instance as an agentless host of the source's profile, with the labels its mapping produces (and its relay selector), using the private address if there is one and the public one otherwise. The host is named after the instance's name, or its id when it has none, and a name another host already has gets the first 6 characters of the instance id added. A source never takes over a host it didn't register: an instance whose address another host already has is skipped and reported in the run. Later runs update the address and the mapped labels.
+- **Host keys.** A discovered host follows the host key rules (§7.11.7): the key the provider reports is pinned, and without one the first key the host presents waits for an admin to accept it. A key the provider later reports that differs is a mismatch like any other, and an admin accepts it.
+- **Gone hosts.** An instance a successful run no longer finds is marked gone: the host is unreachable and shown as gone, and deregistered (§7.35.11) once `discovery.gone_grace` (§7.25.1, default 24 hours) has passed. An instance that comes back within the grace is registered as it was.
+- **Deleting a source** keeps the hosts it registered, which become ordinary agentless hosts.
+- **Audit.** Every run (`discovery.run`, with the counts found, added, updated and removed and any error), every host it adds (`discovery.add`) and every host marked gone or deregistered (`discovery.gone`, `discovery.remove`) is audited, by `system`. Admins see each source's last run and a "Run now" button, and runs that fail count against the provider's health (§7.3.4).
+
+Sources are managed in the admin pages (§14.11), the API (§13.13) and the CLI, or declared in the configuration file, where they win (§7.25.1).
+
+> **⚖ Trade-off.** Labels decide who can reach a host (§7.35.8), and labels mapped from cloud tags mean anyone who can tag an instance in the cloud account can move it between access scopes. We allow it, and register discovered hosts automatically, because keeping a fleet that changes hourly in step by hand is the work discovery is for. Admins limit the risk with the tag filter, the profile (which can require just-in-time access) and by mapping only labels that don't widen access, and every addition is audited.
 
 ## 8. Non-functional requirements
 
@@ -1218,22 +1312,38 @@ When the control server is down, servers keep running. Gateway, mosh and web ter
 | OIDC identity token                | Agent             | Short-lived                      | Secret store access (§7.19.3)               |
 | OpenTofu state key                 | Control server    | Long-lived, outside the database | State encryption (§7.33.1)                  |
 | OpenTofu state credentials         | One module run    | The run                          | The run's own state, on loopback (§7.33.1)  |
+| Pinned SSH host keys               | Servers and hosts | Until changed or accepted        | The gateway verifies the machine it connects to (§7.11.7) |
+| Injected login credential          | Agentless host login | One login, in memory only     | Gateway login to a host that can't trust the CA (§7.19.5) |
 
 #### 8.7.2 Threat model
 
 - **A leaked join token** can be used once, within 15 minutes, and only to join as the server it was issued for.
 - **A compromised server** holds its own agent certificate, its users' homes and data, and its secrets. It cannot reach other servers through Tidepool, cannot sign SSH certificates, and its certificate is revoked when it is terminated.
 - **A user with root on a server** can defeat direct-session recording and read anything on that server, including other users' homes on a shared server. Gateway recordings are unaffected (§7.6.5). Templates that must contain this turn off direct access and sharing.
-- **A compromised control server** can reach every server and every provider credential, but not secret values, except those of stores with a stored credential (§7.19.4).
+- **A compromised control server** can reach every server and every provider credential, but not secret values, except those of stores with a stored credential (§7.19.4) and the credentials of host profiles that inject them (§7.19.5), which it can fetch for the logins they map.
+- **A copied disk or backup of `/data/keys`**, when `keys.kms` is set (§8.7.3), holds only wrapped keys that can't be used without access to the KMS key.
 - **A leaked database backup** does not include the OpenTofu state key (§7.33.1) or the provider env key, so it holds database providers' variable names and values only encrypted (§7.25.1); passwords are argon2id hashes, and API tokens are stored hashed.
 - **Public previews** expose a server port to anyone with the link, limited by rate limits; templates can forbid them (§7.18.2).
 - **Non-isolated OrbStack machines** can read the Mac's filesystem (§7.9.6).
 - **Agentless hosts** are audited only for sessions through the gateway; other ways in are the operator's to close (§7.35.1).
+- **A machine that presents the wrong SSH host key** is refused and reported; the gateway never presents a certificate or a credential to it (§7.11.7). Keys accepted on first use, or reported by an agent, are trusted as first seen.
+- **A compromised relay** can drop or delay connections and see which agentless hosts the gateway connects to, but cannot read or alter the SSH sessions, which are end to end, or forward to an address the control server did not assign to it (§7.35.12).
+- **Discovered hosts** take their labels from cloud tags, so whoever can tag instances in the cloud account can affect who reaches them (§7.35.13).
 - **Standing grants** on registered hosts are a standing risk if a user's account is compromised; profiles can require just-in-time access for every session (§7.35.5).
 - **Break-glass** bypasses approval; it is alerted, recorded and reviewed (§7.35.7).
 - **A compromised registered host** can see what its users do on it, but holds only its own agent certificate; gateway certificates are signed per login and expire after 1 hour.
 - **The control server's Docker socket**, when the Docker provider uses it, is root on the control server (§7.3.5); privileged Docker servers are root on their host.
 - **Silent admin watching** is invisible to the session owner but always audited (§7.17.2).
+
+#### 8.7.3 External KMS for keys
+
+By default the keys in `/data/keys` are plain files (mode 0600). An operator can set `keys.kms` (§7.25.1) to wrap them with an external key management service, so that a copied disk or backup holds no usable keys. The supported services are AWS KMS, GCP KMS, Azure Key Vault and Vault Transit.
+
+- **Which keys.** The provider env key (§7.25.1), the OpenTofu state key (§7.33.1), the SSH CA, the TLS CA, the OIDC signing key and the gateway host key. `TIDEPOOL_TOFU_STATE_KEY` is still read from the environment and is not wrapped.
+- **On disk.** Each key file holds only the wrapped key, with the service and the KMS key it was wrapped under. The server unwraps the keys at startup and keeps them in memory only. Keys it creates later, such as on a first start, are written wrapped.
+- **Access.** The server reaches the service with the credentials its environment gives it (an instance role, workload identity, `VAULT_TOKEN` or the service's usual variables); `keys.kms` names the key and the service, never a credential. The server refuses to start, naming the file, when `keys.kms` is set and a key file is still plain, when a file is wrapped and `keys.kms` isn't set or names another KMS key, or when the service can't be reached after retrying for a minute.
+- **Commands.** `tidepool keys wrap` wraps the existing key files in place and `tidepool keys unwrap` writes them back as plain files. Both read the configuration, run with the server stopped, and need access to the service. Moving to another KMS key is an unwrap followed by a wrap.
+- **Restore.** Restoring wrapped keys needs access to the same KMS key, in place of the key files being present untouched (§15.7). Losing the KMS key loses the wrapped keys.
 
 ### 8.8 Accessibility
 
@@ -1271,9 +1381,10 @@ One Go binary, `tidepool`, runs as the control server (`tidepool server`), the a
 Subsystems of the control server:
 
 - **HTTP server**: web UI, JSON API, SSE and WebSocket streams, previews, the OIDC issuer and the agent endpoints. The OpenTofu state backend listens on a loopback port of its own (§7.33.1).
-- **SSH gateway** and **mosh manager** (§7.11, §7.13), sharing one SSH hop and recorder.
+- **SSH gateway** and **mosh manager** (§7.11, §7.13), sharing one SSH hop and recorder. The hop checks host keys (§7.11.7) and reaches agentless hosts directly or through a relay agent's tunnel (§7.35.12).
 - **Lifecycle manager**: idle and lifetime timers, pauses, warnings, pool sizing and recycling, quota checks.
 - **Provider runner**: runs scripts and `tofu` with per-run state credentials.
+- **Discovery runner**: runs discovery sources on their schedules as jobs and registers, updates and removes the hosts they find (§7.35.13).
 - **Reconciler**: provider listing and orphan detection (§7.1.4).
 - **Job queue**: durable jobs for provisioning, cleanup, archive and indexing, in the database, claimed under a renewed lease so a restart picks up what a crash left running (§7.34).
 - **Recording store**: recordings on disk, indexing, archive and rehydrate.
@@ -1282,7 +1393,7 @@ On-disk layout:
 
 - `/data/tidepool.db` - the database
 - `/data/tidepool.yml` - configuration
-- `/data/keys/` - gateway host key, SSH CA, TLS CA, OIDC signing key, OpenTofu state key
+- `/data/keys/` - gateway host key, SSH CA, TLS CA, OIDC signing key, OpenTofu state key and provider env key; wrapped by an external KMS when `keys.kms` is set (§8.7.3)
 - `/data/recordings/` - local recordings, including rehydrated ones
 - `/data/providers/` - provider scripts and modules, and per-run working directories
 - `/data/agent/` - agent binaries served to servers
@@ -1348,6 +1459,7 @@ CREATE TABLE snapshots (id TEXT PRIMARY KEY, volume_id TEXT NOT NULL, provider_s
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, user_id TEXT NOT NULL,  -- target: vm | host
   login TEXT, grant_id TEXT,
+  relay_host_id TEXT, credential_ref_id TEXT,  -- the relay a session went through (§7.35.12); the secret ref a login used, never its value (§7.19.5)
   kind TEXT NOT NULL,                 -- ssh | mosh | web | direct_ssh | direct_mosh | job | exec | sftp
   path TEXT NOT NULL,                 -- gateway | direct
   started_at TIMESTAMP NOT NULL, ended_at TIMESTAMP, end_reason TEXT,
@@ -1358,14 +1470,15 @@ CREATE TABLE recordings (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, policy TEXT NOT NULL,
   state TEXT NOT NULL,                -- recording | local | archived | rehydrated | deleted
   local_path TEXT, archive_ref TEXT, size_bytes INTEGER, sha256 TEXT,
-  legal_hold INTEGER NOT NULL DEFAULT 0, indexed_at TIMESTAMP
+  legal_hold INTEGER NOT NULL DEFAULT 0, indexed_at TIMESTAMP,
+  archive_after INTEGER, local_retention INTEGER, archive_retention INTEGER  -- seconds; the values that applied when the session started (§7.16)
 );
 CREATE VIRTUAL TABLE recording_text USING fts5 (recording_id UNINDEXED, output, commands);
 
 CREATE TABLE previews (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, port INTEGER NOT NULL, protocol TEXT NOT NULL, subdomain TEXT UNIQUE NOT NULL, access TEXT NOT NULL, rate_rps INTEGER, rate_burst INTEGER);
 
 CREATE TABLE secret_stores (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, type TEXT NOT NULL, config TEXT NOT NULL, stored_credential INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE secret_refs (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, store_id TEXT NOT NULL, remote_path TEXT NOT NULL, target_kind TEXT NOT NULL, target TEXT NOT NULL);
+CREATE TABLE secret_refs (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, store_id TEXT NOT NULL, remote_path TEXT NOT NULL, target_kind TEXT NOT NULL, target TEXT NOT NULL);  -- owner_kind: template | user | host_profile; target_kind: env | file | gateway (a login's credential, held by the gateway for one login and never written, §7.19.5)
 
 CREATE TABLE permission_sets (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE, description TEXT, permissions TEXT NOT NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL);
 CREATE TABLE subject_permission_sets (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, PRIMARY KEY (subject_kind, subject_id, permission_set_id));  -- user | group; the set id may be config:<name>
@@ -1380,15 +1493,18 @@ CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL,
 CREATE TABLE run_jobs (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL, command TEXT NOT NULL, artifact_path TEXT, keep_on_failure INTEGER NOT NULL, exit_code INTEGER, started_at TIMESTAMP, ended_at TIMESTAMP);
 CREATE TABLE provider_state (resource_key TEXT NOT NULL, kind TEXT NOT NULL, state BLOB, lock_id TEXT, lock_info TEXT, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (resource_key, kind));  -- resource_key: <provider id>/<resource>; kind: script (a script's blob) | tofu (the http backend's state and lock) | tofu-inputs (a module's last inputs, §7.33.1)
 
-CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, profile_id TEXT NOT NULL, mode TEXT NOT NULL, address TEXT, state TEXT NOT NULL, agent_last_seen_at TIMESTAMP, agent_cert_serial TEXT, enrolled_by TEXT NOT NULL, enrolled_at TIMESTAMP NOT NULL, deregistered_at TIMESTAMP);  -- mode: agent | agentless
-CREATE TABLE host_labels (host_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (host_id, key));  -- source: enrollment | ui | agent
-CREATE TABLE host_profiles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, current_version INTEGER NOT NULL);
+CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, profile_id TEXT NOT NULL, mode TEXT NOT NULL, address TEXT, state TEXT NOT NULL, agent_last_seen_at TIMESTAMP, agent_cert_serial TEXT, enrolled_by TEXT NOT NULL, enrolled_at TIMESTAMP NOT NULL, deregistered_at TIMESTAMP, relay INTEGER NOT NULL DEFAULT 0, relay_selector TEXT, discovery_source_id TEXT, discovery_ref TEXT, gone_at TIMESTAMP);  -- mode: agent | agentless; relay: an agent host an admin marked as a relay (§7.35.12); relay_selector: an agentless host's own selector, JSON labels (null inherits the profile's); discovery_source_id, discovery_ref (the instance id), gone_at: a discovered host (§7.35.13)
+CREATE TABLE host_labels (host_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (host_id, key));  -- source: enrollment | ui | agent | discovery
+CREATE TABLE host_profiles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, current_version INTEGER NOT NULL);  -- a version's spec also holds relay_selector, injected_credentials and recording_retention (§7.35.2)
 CREATE TABLE host_profile_versions (profile_id TEXT NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, published_by TEXT NOT NULL, published_at TIMESTAMP NOT NULL, PRIMARY KEY (profile_id, version));
 CREATE TABLE host_join_tokens (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, profile_id TEXT NOT NULL, labels TEXT NOT NULL, created_by TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_by_host_id TEXT);
 CREATE TABLE access_requests (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id TEXT, label_selector TEXT, login TEXT NOT NULL, sudo INTEGER NOT NULL, reason TEXT NOT NULL, duration_seconds INTEGER NOT NULL, state TEXT NOT NULL, created_at TIMESTAMP NOT NULL, decided_at TIMESTAMP);  -- state: pending | approved | denied | cancelled | expired
 CREATE TABLE access_approvals (request_id TEXT NOT NULL, approver_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, at TIMESTAMP NOT NULL, PRIMARY KEY (request_id, approver_id));
 CREATE TABLE access_grants (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id TEXT, label_selector TEXT, login TEXT NOT NULL, sudo INTEGER NOT NULL, source TEXT NOT NULL, request_id TEXT, starts_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, revoked_at TIMESTAMP);  -- source: jit | breakglass
 CREATE TABLE breakglass_reviews (grant_id TEXT PRIMARY KEY, reviewer_id TEXT, outcome TEXT, notes TEXT, completed_at TIMESTAMP);
+CREATE TABLE host_keys (id TEXT PRIMARY KEY, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, algorithm TEXT NOT NULL, public_key TEXT NOT NULL, fingerprint TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL, seen_at TIMESTAMP NOT NULL, decided_by TEXT, decided_at TIMESTAMP, UNIQUE (target_kind, target_id, fingerprint));  -- target: vm | host; source: agent | pasted | provider | first_use; state: pinned | pending (first key seen, awaiting an admin) | changed (presented and not matching, §7.11.7) | retired; decided_by: an admin, or agent
+CREATE TABLE discovery_sources (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE, provider_id TEXT NOT NULL, region TEXT, filter TEXT NOT NULL, profile_id TEXT NOT NULL, label_map TEXT NOT NULL, relay_selector TEXT, schedule TEXT NOT NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL);  -- database sources only (§7.25.1); filter, label_map and relay_selector are JSON
+CREATE TABLE discovery_runs (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, started_at TIMESTAMP NOT NULL, finished_at TIMESTAMP, state TEXT NOT NULL, found INTEGER, added INTEGER, updated INTEGER, gone INTEGER, removed INTEGER, error TEXT);  -- state: running | succeeded | failed; a declared source's id is config:<name>
 
 CREATE TABLE web_sessions (...);    -- as Logpond
 CREATE TABLE activity_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TIMESTAMP NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, actor_id TEXT, actor_name TEXT NOT NULL, owner_id TEXT, target_type TEXT, target_id TEXT, target_name TEXT, summary TEXT NOT NULL);  -- the activity feed (§7.24); kind: lifecycle | session | job
@@ -1458,6 +1574,8 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 | `PUT /api/vms/{id}/grants/{kind}/{id}` | Share with a user or group (`kind` is `user` or `group`) under a permission set. `DELETE` to unshare. |
 | `POST /api/vms/{id}/home/apply`        | Re-apply the caller's home files and archive (§7.9.2.1). Returns the files that would be overwritten unless `confirm` is set. |
 | `POST /api/vms/{id}/dotfiles/run`      | Re-run the owner's dotfiles.                               |
+| `GET /api/vms/{id}/host-keys`          | The server's pinned SSH host keys and any pending or changed key (§7.11.7). |
+| `POST /api/admin/vms/{id}/host-keys/{key_id}/accept` | Admin: accept a presented key as pinned (audited). |
 
 ### 13.3 Volumes and snapshots
 
@@ -1505,7 +1623,7 @@ Tokens and access (§7.26.3 to §7.26.5): `POST /api/me/tokens` (`{"name", "scop
 
 ### 13.8 Admin
 
-`/api/admin/templates` (list, create, publish a version with `apply_policy_to_running`, test provision), `/api/admin/providers`, `/api/admin/secret-stores`, `/api/admin/permission-sets`, `/api/admin/groups`, `/api/admin/templates/{id}/home-files`, `/api/admin/quotas`, `/api/admin/pools`, `/api/admin/needs-attention` (orphans and stuck cleanups, with `adopt`, `destroy`, `remove` and `relink` actions), `/api/admin/audit`, `POST /api/admin/reload`.
+`/api/admin/templates` (list, create, publish a version with `apply_policy_to_running`, test provision), `/api/admin/providers`, `/api/admin/discovery-sources` (§13.13), `/api/admin/secret-stores`, `/api/admin/permission-sets`, `/api/admin/groups`, `/api/admin/templates/{id}/home-files`, `/api/admin/quotas`, `/api/admin/pools`, `/api/admin/needs-attention` (orphans and stuck cleanups, with `adopt`, `destroy`, `remove` and `relink` actions, and host keys that changed or await acceptance, §7.11.7, with an `accept` action), `/api/admin/audit`, `POST /api/admin/reload`.
 
 Groups and permission sets (§7.26.4, §7.26.5): `GET/POST /api/admin/groups`, `GET/PATCH/DELETE /api/admin/groups/{id}` (`GET` answers the members and sets; `PATCH` takes `name`, `description` and `proxy_group`, `""` unlinking), `PUT/DELETE /api/admin/groups/{id}/members/{user_id}`, `PUT/DELETE /api/admin/groups/{id}/permission-sets/{set_id}`, `GET/POST /api/admin/permission-sets` and `GET/PATCH/DELETE /api/admin/permission-sets/{id}` (sets declared in the configuration are listed first, read-only; a database set hidden by one is listed with `hidden_by_config`). Neither list is paginated.
 
@@ -1542,7 +1660,7 @@ Each event has an opaque `id`. A client that reconnects sends the last one in `L
 | `POST /agent/join`                               | join token    | Exchange for an mTLS certificate.               |
 | `POST /agent/renew`                              | mTLS          | Renew the certificate.                          |
 | `GET /agent/tunnel` (WebSocket)                  | mTLS          | The tunnel (§7.6.2).                            |
-| `POST /agent/heartbeat`                          | mTLS          | Activity, health, version.                      |
+| `POST /agent/heartbeat`                          | mTLS          | Activity, health, version, sshd host keys (§7.11.7). |
 | `POST /agent/recordings/{session}`               | mTLS          | Upload direct-session recordings.               |
 | `POST /agent/identity-token`                     | mTLS          | Get an OIDC identity token for secret stores.   |
 | `GET /.well-known/openid-configuration`, `/oidc/jwks` | none     | OIDC discovery for secret stores.               |
@@ -1553,7 +1671,7 @@ Each event has an opaque `id`. A client that reconnects sends the last one in `L
 | Method and path                                   | Purpose                                                         |
 | ------------------------------------------------- | --------------------------------------------------------------- |
 | `GET /api/hosts`, `GET /api/hosts/{id}`           | List and show hosts the caller can see, with labels, profile, mode, health and the caller's grants. |
-| `POST /api/hosts`                                 | Register an agentless host: name, address, profile, labels.     |
+| `POST /api/hosts`                                 | Register an agentless host: name, address, profile, labels, and optionally a host key or `known_hosts` line (`host_key`) and a relay selector (`relay_selector`). |
 | `PATCH /api/hosts/{id}/labels`                    | Edit enrollment and UI labels (agent labels are read-only).     |
 | `POST /api/hosts/{id}/deregister`                 | Deregister and clean up (§7.35.11).                             |
 | `POST /api/host-join-tokens`                      | Create a host join token: profile, labels.                      |
@@ -1564,6 +1682,16 @@ Each event has an opaque `id`. A client that reconnects sends the last one in `L
 | `GET /api/admin/breakglass-reviews`, `POST .../{id}` | List and complete reviews.                                   |
 | `/api/admin/host-profiles`                        | List, create, publish versions.                                 |
 | `POST /agent/enroll`                              | Host join token in exchange for an mTLS certificate.            |
+| `GET /api/hosts/{id}/host-keys`                   | The host's pinned SSH host keys and any pending or changed key, with fingerprints (§7.11.7). |
+| `POST /api/hosts/{id}/host-keys`                  | Admin: pin a pasted host key or `known_hosts` line.             |
+| `POST /api/admin/hosts/{id}/host-keys/{key_id}/accept` | Admin: accept a pending or changed key as pinned (audited).  |
+| `PATCH /api/admin/hosts/{id}`                     | Admin: change an agentless host's profile, address or relay selector (audited). |
+| `PUT/DELETE /api/admin/hosts/{id}/relay`          | Admin: mark an agent-enrolled host as a relay, or unmark it. `DELETE` and `PATCH` answer the hosts left unreachable unless `confirm` is set (§7.35.12). |
+| `GET/POST /api/admin/discovery-sources`           | List and create discovery sources (§7.35.13); declared ones are listed first, read-only. |
+| `GET/PATCH/DELETE /api/admin/discovery-sources/{id}` | Show, change or delete one (`409 config_managed` for a declared source). |
+| `POST /api/admin/discovery-sources/{id}/run`      | Run a source now. `GET .../runs` lists its runs with their counts and errors. |
+
+A host's response includes its host key state (`pinned`, `pending` or `changed`), and for an agentless host its relay and the relay's health, its source when discovered, and whether it is gone. Profiles' `injected_credentials` list the login and ref names and never a value.
 
 ### 13.14 Health and metrics
 
@@ -1668,6 +1796,7 @@ For a live session the timeline is replaced by "Live", with Watch and Join (read
 │ Home seed  [files ▾]  Home files (4) [Edit]   [ ] users may seed from snapshots│
 │ Network    [private ▾] direct access [ ] reachability [tunnel ▾]         │
 │ Recording  [output ▾]  ⚠ output+input also captures typed secrets         │
+│            Retention archive [7d] local [30d] archive [1y]  (floor 90d)  │
 │ Previews   access [owner's choice ▾] rate [100/s burst 200]              │
 │ Pool       [schedule ▾] weekdays 08-18: 3, otherwise 0; max age [24h]    │
 │ ...                                                                      │
@@ -1696,9 +1825,11 @@ Every field shows the value in effect. A field the current version doesn't set i
 │ jose          2 / 3    120/200G  -       $48                              │
 │ lee           1 / 3    80/200G   -       $310                             │
 ├──────────────────────────────────────────────────────────────────────────┤
-│ Needs attention (3)                                                      │
+│ Needs attention (5)                                                      │
 │ orphan droplet 3829 (labels: vm 7a2c, terminated)   [Adopt] [Destroy]    │
 │ break-glass review: lee on db-1 (2026-12-15 03:12)  [Review]             │
+│ host key changed: legacy-9  SHA256:Qx1… → SHA256:7bV…  [Accept] [Deregister]│
+│ host key to accept: web-12 (discovered)  SHA256:k3F…   [Accept]          │
 │ cleanup: detach vol-91 failing 3h                   [Retry] [Details]    │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -1715,10 +1846,14 @@ Every field shows the value in effect. A field the current version doesn't set i
 │                                                                  [Connect ▾]│
 │ legacy-9 env=prod team=billing     legacy     agentless  ✓       [Request]│
 │ ci-2     env=ci                    default    agent      ⚠ unreachable    │
+│ edge-1   env=prod site=dc1         dc-legacy  agentless  ⚠ key changed     │
+│ edge-2   env=prod site=dc1         dc-legacy  agentless  ⚠ relay down      │
+│                                    ↳ via dc1-relay (⚠ injected credentials) │
+│ dc1-relay site=dc1                 default    agent ⇄ relay  ✓  2 hosts   │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Agentless hosts are marked as such everywhere they appear. "Enroll host" shows a join token and the one-line install command for the profiles and labels the user may enroll.
+Agentless hosts are marked as such everywhere they appear, with the relay they use and its health, a mark for hosts that use injected credentials (as stores with a stored credential are marked, §7.19.4), and "discovered" and "gone" for hosts of a discovery source. A relay shows how many hosts are assigned to it. "Register host" (agentless) asks for the address, the profile and the host key to paste, and recommends pasting over accepting the key on first connection. "Enroll host" shows a join token and the one-line install command for the profiles and labels the user may enroll.
 
 ### 14.8 Access requests (`GET /access`)
 
@@ -1753,6 +1888,9 @@ Users with the break-glass permission on a profile that allows it see a "Break g
 │ JIT          max [8h]  approvers [✓ admins ✓ label approvers]  needs [2 ▾]│
 │ Break-glass  [✓] allowed  (alerts admins; review required)               │
 │ On expiry    [end session ▾] (warn at 5m and 1m)                          │
+│ Relay        agentless hosts reach through hosts labelled [site=dc1]     │
+│ Credentials  ⚠ inject for logins: [deploy → ref db-deploy-key (key) ▾] [+]│
+│ Recording    retention archive [7d] local [30d] archive [1y]             │
 │ Previews, secrets, jobs, session limits ...                              │
 │ Fields marked ↺ inherit from host defaults.                              │
 └──────────────────────────────────────────────────────────────────────────┘
@@ -1802,6 +1940,22 @@ Each tab is its own page: Profile (`/account`: display name, email, and the user
 
 A sidebar lists Users, Invites, Groups, Permission sets, Templates (the template pages of §14.5, which share the sidebar) and Audit log, with the current page highlighted, and the page sits beside it; the fleet and the other admin pages of §7.24 join the sidebar with their features. Users (`/admin/users`) lists everyone by name, a page at a time, and each user's page shows their account, role and state (neither the admin's own account nor the last enabled admin can be demoted or disabled), groups, assigned and inherited permission sets with what they allow, API tokens (creating a `read` or `vm_control` token for them, shown once, and revoking), and their SSH keys, which an admin can remove (those added while the account was linked to a proxy identity, since unlinked, are marked with a hint to review them). Invites (`/admin/invites`) makes an invite for a role (admin only for an admin by stored role), lasting 1 to 30 days (7 by default), shows its link once with a Copy button, and lists and revokes the pending ones. Groups (`/admin/groups`) lists and makes groups; a group's page edits its name, description and proxy link, adds members by username and removes them, assigns and unassigns permission sets, and deletes it. Permission sets (`/admin/permission-sets`) lists the sets, the configuration file's first, and makes one; a set's page is its editor (templates as a checkbox each, by name, plus any template, where a deleted template the set gives is shown unchecked, granting nothing, and a hidden one the set gives stays checked; grantable sets as names separated by commas; server actions and the other flags as checkboxes; recordings as choices; and host logins, access approvals and host enrollment as YAML or JSON), who it is assigned to with assign and unassign, and delete. A set the configuration file declares is shown read-only, and a database set it hides can only be deleted. The audit log (`/admin/audit`) searches with the query language and a UTC range, newest first, with each entry's details on demand and older entries a page at a time, exports the search as CSV, and purges it: a count of the matching entries first, then the reason, "purge" typed to confirm and that count, as the API's dry run and `expected_count`. Forms behave as on the account pages (§14.10). Below tablet width the sidebar becomes a menu button above the page that opens the links; on phones form rows stack and each table row becomes a card of its own.
 
+### 14.12 Discovery sources (`GET /admin/discovery-sources`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Discovery sources                                          [New source]  │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Source      Provider  Filter          Profile  Schedule  Last run         │
+│ aws-legacy  aws       Role=legacy     legacy   1h        12:00 ✓ 14 found │
+│             +2 −0 (1 gone)  Labels env←Environment team←Team  via site=dc1│
+│ gcp-batch   gcp       team=data       default  6h        06:00 ⚠ failed   │
+│ (declared in the configuration file: read-only)         [Run now] [Edit]  │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+The page lists the sources, the configuration file's first and read-only, with each one's last run, its counts and any error, and a run history on the source's page. A source's form takes the provider (among those that support discovery), the tag filter, the host profile, the label mapping, the optional relay selector and the schedule.
+
 ## 15. Deployment
 
 ### 15.1 Overview
@@ -1848,10 +2002,10 @@ Pull the new image and restart the container. On `docker stop` (SIGTERM) the ser
 Back up:
 
 1. the database, which replication and snapshots (§7.33.2) already send to the archive backend;
-2. the `/data/keys` directory, which holds the OpenTofu state key, the provider env key (`provider-env.key`), the SSH CA, the TLS CA, the OIDC signing key and the gateway host key, and is not in the database (§7.33.1). Back it up apart from the database: a backup that holds both gives away the providers' variables. Without `provider-env.key`, a database whose providers have variables won't start; if the key is lost, make a new one (`openssl rand -base64 32`, saved as `provider-env.key` with mode 0600) and enter each provider's variables again. Without `tofu-state.key` (or `TIDEPOOL_TOFU_STATE_KEY`), a database with encrypted OpenTofu states won't start, and the states can't be read without it, so what those servers' modules made has to be removed at the cloud by hand;
+2. the `/data/keys` directory, which holds the OpenTofu state key, the provider env key (`provider-env.key`), the SSH CA, the TLS CA, the OIDC signing key and the gateway host key, and is not in the database (§7.33.1). Back it up apart from the database: a backup that holds both gives away the providers' variables. With `keys.kms` set (§8.7.3) the directory holds only wrapped keys, so it can be backed up with the database, and restoring needs access to the same KMS key; take care that the KMS key is not deleted, since the wrapped keys can't be opened without it, or run `tidepool keys unwrap` to go back to key files. Without `provider-env.key`, a database whose providers have variables won't start; if the key is lost, make a new one (`openssl rand -base64 32`, saved as `provider-env.key` with mode 0600) and enter each provider's variables again. Without `tofu-state.key` (or `TIDEPOOL_TOFU_STATE_KEY`), a database with encrypted OpenTofu states won't start, and the states can't be read without it, so what those servers' modules made has to be removed at the cloud by hand;
 3. recordings not yet archived, if losing them would matter (§7.16).
 
-To restore, put the keys back under `/data/keys`, restore the database from the latest replica or snapshot, and start Tidepool. Reconciliation (§7.1.4) then reports any difference between the restored database and the providers.
+To restore, put the keys back under `/data/keys` (with `keys.kms`, give the new server the same configuration and access to the KMS key), restore the database from the latest replica or snapshot, and start Tidepool. Reconciliation (§7.1.4) then reports any difference between the restored database and the providers.
 
 ### 15.8 Local quick start
 
@@ -1884,6 +2038,9 @@ Two ways to run all of Tidepool on one machine, for trying it out and for develo
 - **Silent, audited admin watching** of live sessions (§7.17.2).
 - **Agentless hosts allowed**, audited only through the gateway (§7.35.1).
 - **Break-glass allowed per profile**, alerted and reviewed rather than prevented (§7.35.7).
+- **Host keys accepted on first use, and agent-reported key changes accepted automatically**, rather than verified by an admin each time (§7.11.7).
+- **Credentials injected by the gateway** for agentless hosts that can't trust the CA, bending the no-secrets principle for one login at a time (§7.19.5).
+- **Labels from cloud tags** register and place discovered hosts automatically (§7.35.13).
 
 ## 17. Open questions
 

@@ -57,6 +57,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M6.6 session limits and forwarding policy
 - [ ] M6.7 direct SSH and mosh through the agent
 - [ ] M6.8 Docker end-to-end suite
+- [ ] M6.9 gateway host key checks for servers
 
 ## M7 - lifecycle policy
 
@@ -82,6 +83,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M9.2 recording search
 - [ ] M9.3 export bundles and legal hold
 - [ ] M9.4 live view, join approvals and silent watching
+- [ ] M9.5 recording retention per template and host profile
 
 ## M10 - previews, secrets, setup and jobs
 
@@ -101,6 +103,10 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M11.5 health and deregistration
 - [ ] M11.6 hosts and access UI
 - [ ] M11.7 registered hosts end-to-end suite
+- [ ] M11.8 gateway host key checks for hosts
+- [ ] M11.9 agent relays
+- [ ] M11.10 cloud host discovery
+- [ ] M11.11 injected credentials for agentless hosts
 
 ## M12 - integrations, backups and examples
 
@@ -110,3 +116,4 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M12.4 Incus example and e2e job
 - [ ] M12.5 OrbStack examples
 - [ ] M12.6 user documentation and local quick start
+- [ ] M12.7 external KMS for keys
