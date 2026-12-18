@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +60,8 @@ type env struct {
 	binary  http.Handler
 	// failRenew answers renewals 500, as a server that fails does.
 	failRenew bool
+	// renewals are the times, on the clock, the server got renewals.
+	renewals []time.Time
 	// planStatus and plan answer GET /agent/bootstrap: 404
 	// unknown_server when planStatus is 0, as for an agent of no server.
 	planStatus int
@@ -107,6 +110,9 @@ func (e *env) failRenewals(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
 		fail := e.failRenew
+		if r.URL.Path == "/agent/renew" {
+			e.renewals = append(e.renewals, e.clock.Now())
+		}
 		e.mu.Unlock()
 		if fail && r.URL.Path == "/agent/renew" {
 			server.WriteError(w, http.StatusInternalServerError, "internal_error", "failed")
@@ -156,6 +162,13 @@ func (e *env) serveBinaries(t *testing.T, version string, signer crypto.Signer, 
 	e.version, e.binary = version, r
 	e.mu.Unlock()
 	return st
+}
+
+// renewedAt returns the times the server got renewals.
+func (e *env) renewedAt() []time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.renewals)
 }
 
 func (e *env) setFailRenew(v bool) {

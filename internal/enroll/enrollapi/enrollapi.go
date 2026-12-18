@@ -3,7 +3,8 @@
 // /agent/renew, which takes the agent's client certificate. Their access
 // rules are in internal/auth's route policy, checked by auth.AgentGate
 // with the Authenticator here. Refused join tokens count against the
-// client's address, as refused invite tokens do.
+// client's address, as refused invite tokens do, and renewals count
+// against the agent's identity.
 package enrollapi
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/josegonzalez/tidepool/internal/agentlimit"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
@@ -27,8 +29,16 @@ import (
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
-// maxBody bounds a request body: a token and a certificate request.
-const maxBody = 16 << 10
+const (
+	// maxBody bounds a request body: a token and a certificate request.
+	maxBody = 16 << 10
+	// RenewBurst and RenewEvery bound an agent's renewals, by the
+	// identity its certificate names: 3 at once, then one more each
+	// hour (§7.4.4). The agent renews every 12 hours, and a few retries
+	// after failures the server answered fit in the burst.
+	RenewBurst = 3
+	RenewEvery = time.Hour
+)
 
 // Options configures the routes.
 type Options struct {
@@ -67,7 +77,8 @@ func Authenticator(svc *enroll.Service) auth.AgentAuthenticator {
 // Mount returns the function that adds the routes, for
 // server.Options.MountAgent.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, log: o.Logger, clock: o.Clock, limit: auth.NewClientLimiter()}
+	a := &api{svc: o.Service, log: o.Logger, clock: o.Clock, limit: auth.NewClientLimiter(),
+		renews: agentlimit.New(RenewBurst, RenewEvery, agentlimit.MaxAgents)}
 	if a.log == nil {
 		a.log = slog.Default()
 	}
@@ -85,6 +96,8 @@ type api struct {
 	log   *slog.Logger
 	clock clock.Clock
 	limit *auth.ClientLimiter
+	// renews is each agent's renewal budget.
+	renews *agentlimit.Limits
 }
 
 // clientKey is the limiter key of the request's peer: the agent
@@ -137,6 +150,18 @@ func (a *api) join(w http.ResponseWriter, r *http.Request) {
 func (a *api) renew(w http.ResponseWriter, r *http.Request) {
 	// AgentGate's authenticator always sets the agent on this route.
 	agent, _ := AgentFrom(r.Context())
+	// An agent renewing faster than it may is refused before its body is
+	// read and before anything is written, its audit entry included, so
+	// a renewal loop writes nothing.
+	if ok, wait := a.renews.Take(agent.Identity, a.clock.Now()); !ok {
+		audit.Skip(r.Context())
+		a.log.Info("enroll: refused, the agent renews faster than it may", slog.String("agent", agent.Identity.String()),
+			slog.String("serial", agent.Serial), slog.String("retry_after", wait.String()))
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
+		server.WriteError(w, http.StatusTooManyRequests, "renew_rate_limited",
+			"The agent renews its certificate more often than it may; try again after Retry-After.")
+		return
+	}
 	var body gen.AgentRenewRequest
 	if !server.DecodeJSON(w, r, maxBody, &body) {
 		return

@@ -207,6 +207,68 @@ func TestJoinAndRenew(t *testing.T) {
 	}
 }
 
+// TestRenewLoopRefused renews in a loop, each time with the newest
+// certificate as soon as MinRenewInterval allows: past the burst, a
+// renewal is refused with the wait until the next, before its body is
+// read and without writing a certificate or an audit entry, and a new
+// certificate doesn't start the limit over. Once the wait is over, the
+// agent renews again.
+func TestRenewLoopRefused(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	k := newKey(t)
+	resp := e.post(t, e.client(nil), "/agent/join", map[string]string{"token": e.token(t, pki.KindVM, "vm1"), "csr": k.csr})
+	var c gen.AgentCertificate
+	resp.JSON(t, &c)
+	for i := range enrollapi.RenewBurst {
+		e.clock.Advance(enroll.MinRenewInterval)
+		next := newKey(t)
+		resp := e.post(t, e.client(k.tls(t, c)), "/agent/renew", map[string]string{"csr": next.csr})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("renewal %d = %d %s", i+1, resp.StatusCode, resp.Body)
+		}
+		resp.JSON(t, &c)
+		k = next
+	}
+	before := e.count(t, `SELECT count(*) FROM agent_certs`) + e.count(t, `SELECT count(*) FROM audit_events`)
+	e.clock.Advance(enroll.MinRenewInterval)
+	agent := e.client(k.tls(t, c))
+	// A body that isn't JSON isn't read: the refusal comes first.
+	resp = e.post(t, agent, "/agent/renew", "nope")
+	// Three tokens taken a minute apart, and a minute more: 0.05 of one
+	// is there, so 57 minutes are left.
+	if resp.StatusCode != http.StatusTooManyRequests || code(t, resp) != "renew_rate_limited" ||
+		resp.Header.Get("Retry-After") != "3420" || !resp.Close {
+		t.Fatalf("renewal past the burst = %d %s %v", resp.StatusCode, resp.Body, resp.Header)
+	}
+	if after := e.count(t, `SELECT count(*) FROM agent_certs`) + e.count(t, `SELECT count(*) FROM audit_events`); after != before {
+		t.Errorf("a refused renewal wrote %d rows", after-before)
+	}
+	if !strings.Contains(e.logs.String(), "the agent renews faster than it may") {
+		t.Errorf("the refusal wasn't logged:\n%s", e.logs.String())
+	}
+	e.clock.Advance(3419 * time.Second)
+	if resp := e.post(t, agent, "/agent/renew", map[string]string{"csr": newKey(t).csr}); resp.StatusCode != http.StatusTooManyRequests ||
+		resp.Header.Get("Retry-After") != "1" {
+		t.Fatalf("renewal a second early = %d %v", resp.StatusCode, resp.Header)
+	}
+	e.clock.Advance(time.Second)
+	if resp := e.post(t, agent, "/agent/renew", map[string]string{"csr": newKey(t).csr}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("renewal after the wait = %d %s", resp.StatusCode, resp.Body)
+	}
+}
+
+// count runs a query of one number.
+func (e *env) count(t *testing.T, q string) int {
+	t.Helper()
+	e.rec.Flush()
+	var n int
+	if err := e.st.ReadDB().QueryRowContext(t.Context(), q).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func TestJoinRefusals(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

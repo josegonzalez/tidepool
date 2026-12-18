@@ -132,13 +132,17 @@ func TestRunLogsPurgeFailures(t *testing.T) {
 		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 	e.failOn(t, "DELETE", "join_tokens")
 	e.vmToken(t, "vm1")
+	// Moved before Run starts, so the one tick fires at the time the
+	// purge reads: a tick on the way of a longer move would fire, and
+	// the purge could read the time, before the clock reaches its end.
+	e.clock.Advance(enroll.Retention)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { svc.Run(ctx); close(done) }()
 	if err := e.clock.BlockUntil(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	e.clock.Advance(enroll.Retention + time.Hour)
+	e.clock.Advance(time.Hour)
 	if err := logs.WaitFor(t.Context(), "purging expired tokens"); err != nil {
 		t.Fatal(err)
 	}

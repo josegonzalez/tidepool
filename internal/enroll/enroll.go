@@ -11,8 +11,9 @@
 // from the TLS CA naming the server, valid for pki.AgentCertLifetime.
 // The agent renews at half that with Renew, which only the agent's
 // newest certificate may do and which revokes the certificate it
-// replaces. Every certificate is a row of agent_certs, and Authenticate
-// checks it on every request of the agent listener, so revoking one
+// replaces; enrollapi limits how often an agent renews. Every
+// certificate is a row of agent_certs, and Authenticate checks it on
+// every request of the agent listener, so revoking one
 // (RevokeAgent, when a server is terminated or a host deregistered)
 // takes effect at once; there is no CRL, since the control server is
 // the only party that checks the certificates.
@@ -55,6 +56,13 @@ const (
 	// Retention is how long expired tokens and certificates are kept,
 	// for the record, before Purge deletes them.
 	Retention = 30 * 24 * time.Hour
+	// RenewedRetention is how long a certificate a renewal replaced is
+	// kept once it expired: nothing checks it any more, and the audit
+	// log keeps its renewal, so it goes sooner than other certificates.
+	RenewedRetention = 24 * time.Hour
+	// purgeableCerts selects the certificates Purge deletes, given the
+	// Retention cutoff, ReasonRenewed and the RenewedRetention cutoff.
+	purgeableCerts = `not_after < ? OR (revoke_reason = ? AND not_after < ?)`
 	// purgeInterval is how often Run purges.
 	purgeInterval = time.Hour
 )
@@ -759,16 +767,64 @@ func (s *Service) revokeAgentTx(ctx context.Context, tx *sql.Tx, id pki.Identity
 }
 
 // Purge deletes join tokens and certificates that expired more than
-// Retention ago.
+// Retention ago, and certificates a renewal replaced that expired more
+// than RenewedRetention ago, so an agent's renewals keep a bounded
+// number of rows. A deleted certificate's join token is carried to the
+// one that replaced it, so the chain walks of RevokeReplacedTx and
+// JoinTokenOfTx still find the token the agent's certificates come from.
 func (s *Service) Purge(ctx context.Context) error {
-	before := s.clock.Now().Add(-Retention).UTC()
+	now := s.clock.Now().UTC()
+	before, renewedBefore := now.Add(-Retention), now.Add(-RenewedRetention)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM join_tokens WHERE expires_at < ?`, before); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM agent_certs WHERE not_after < ?`, before)
+		if err := carryTokens(ctx, tx, before, ReasonRenewed, renewedBefore); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM agent_certs WHERE `+purgeableCerts, before, ReasonRenewed, renewedBefore)
 		return err
 	})
+}
+
+// carryTokens gives the certificate that replaced each purgeable one,
+// oldest first, the join token the replaced one comes from, when
+// it has none of its own, so a chain whose start is deleted keeps its
+// token on the oldest certificate left.
+func carryTokens(ctx context.Context, tx *sql.Tx, args ...any) error {
+	rows, err := tx.QueryContext(ctx, `SELECT serial, coalesce(join_token_id, ''), replaced_by FROM agent_certs
+		WHERE replaced_by IS NOT NULL AND (`+purgeableCerts+`) ORDER BY issued_at, rowid`, args...)
+	if err != nil {
+		return err
+	}
+	type carry struct{ token, to string }
+	var carries []carry
+	// carried is the token each certificate gets from the one it
+	// replaced, so it passes on along a chain deleted in one purge.
+	carried := map[string]string{}
+	for rows.Next() {
+		var serial, token, to string
+		// The columns are TEXT, coalesced or checked not null, so Scan
+		// can't fail.
+		_ = rows.Scan(&serial, &token, &to)
+		if token == "" {
+			token = carried[serial]
+		}
+		if token != "" {
+			carried[to] = token
+			carries = append(carries, carry{token, to})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, c := range carries {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_certs SET join_token_id = ? WHERE serial = ? AND join_token_id IS NULL`,
+			c.token, c.to); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Run purges every hour until ctx ends.
