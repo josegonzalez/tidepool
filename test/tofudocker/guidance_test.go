@@ -1,6 +1,7 @@
 package tofudocker
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +27,11 @@ func readExample(t *testing.T, name string) string {
 var allowable = []string{"TF_VAR_sizes", "TF_VAR_stop_timeout"}
 
 // declaredOnly are the settings the README keeps to declared providers.
-var declaredOnly = []string{"TF_VAR_runtimes", "TF_VAR_networks", "DOCKER_HOST", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
+var declaredOnly = []string{"TF_VAR_runtimes", "TF_VAR_networks", "TF_VAR_helper_image", "DOCKER_HOST", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
+
+// variableFiles are the module's files that declare variables: the
+// root's, and its volume, snapshot and catalog folders'.
+var variableFiles = []string{"variables.tf", "volume/variables.tf", "snapshot/variables.tf", "catalog/main.tf"}
 
 // TestSettingsGuidance checks that every operator variable of the module
 // is documented and is either one the README suggests allowing, which
@@ -34,9 +39,11 @@ var declaredOnly = []string{"TF_VAR_runtimes", "TF_VAR_networks", "DOCKER_HOST",
 func TestSettingsGuidance(t *testing.T) {
 	t.Parallel()
 	var vars []string
-	for _, m := range regexp.MustCompile(`(?m)^variable "([a-z_]+)"`).FindAllStringSubmatch(readExample(t, "variables.tf"), -1) {
-		if !strings.HasPrefix(m[1], "tidepool_") {
-			vars = append(vars, "TF_VAR_"+m[1])
+	for _, f := range variableFiles {
+		for _, m := range regexp.MustCompile(`(?m)^variable "([a-z_]+)"`).FindAllStringSubmatch(readExample(t, f), -1) {
+			if v := "TF_VAR_" + m[1]; !strings.HasPrefix(m[1], "tidepool_") && !slices.Contains(vars, v) {
+				vars = append(vars, v)
+			}
 		}
 	}
 	var known []string
@@ -108,8 +115,61 @@ func TestContract(t *testing.T) {
 			t.Errorf("%s configures a backend", f)
 		}
 	}
-	lock := readExample(t, ".terraform.lock.hcl")
-	if !strings.Contains(lock, `provider "registry.opentofu.org/kreuzwerker/docker"`) {
-		t.Errorf("the lock file doesn't pin kreuzwerker/docker: %s", lock)
+	for _, f := range []string{".terraform.lock.hcl", "volume/.terraform.lock.hcl", "snapshot/.terraform.lock.hcl"} {
+		if lock := readExample(t, f); !strings.Contains(lock, `provider "registry.opentofu.org/kreuzwerker/docker"`) {
+			t.Errorf("%s doesn't pin kreuzwerker/docker: %s", f, lock)
+		}
+	}
+}
+
+// TestVolumeContract checks the module's tidepool.json lists the modes
+// its volume, snapshot and catalog folders support, as the Docker script
+// does, and that each folder declares the contract's inputs and outputs
+// and no backend (PRD §7.3.2).
+func TestVolumeContract(t *testing.T) {
+	t.Parallel()
+	var m struct {
+		Modes []string `json:"modes"`
+	}
+	if err := json.Unmarshal([]byte(readExample(t, "tidepool.json")), &m); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(m.Modes)
+	want := []string{"regions", "sizes", "snapshot-create", "snapshot-delete", "volume-create", "volume-delete", "volume-from-snapshot"}
+	if !slices.Equal(m.Modes, want) {
+		t.Errorf("tidepool.json lists %v, want %v", m.Modes, want)
+	}
+	folders := []struct {
+		dir             string
+		inputs, outputs []string
+	}{
+		{"volume", []string{"tidepool_volume", "tidepool_region", "tidepool_labels", "tidepool_template", "tidepool_provider_options", "tidepool_snapshot_id", "tidepool_instance_id"}, []string{"volume_id"}},
+		{"snapshot", []string{"tidepool_volume", "tidepool_region", "tidepool_labels"}, []string{"snapshot_id"}},
+		{"catalog", []string{"tidepool_region"}, []string{"regions", "sizes"}},
+	}
+	for _, f := range folders {
+		entries, err := os.ReadDir(filepath.Join("..", "..", "examples", "providers", "opentofu-docker", f.dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := ""
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".tf") {
+				all += readExample(t, filepath.Join(f.dir, e.Name()))
+			}
+		}
+		for _, name := range f.inputs {
+			if !strings.Contains(all, `variable "`+name+`" {`) {
+				t.Errorf("%s doesn't declare %s", f.dir, name)
+			}
+		}
+		for _, name := range f.outputs {
+			if !strings.Contains(all, `output "`+name+`" {`) {
+				t.Errorf("%s has no %s output", f.dir, name)
+			}
+		}
+		if regexp.MustCompile(`(?m)^\s*(backend|cloud)\s*("|\{)`).MatchString(all) {
+			t.Errorf("%s configures a backend", f.dir)
+		}
 	}
 }

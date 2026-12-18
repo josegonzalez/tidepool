@@ -296,12 +296,20 @@ func TestFakeFailures(t *testing.T) {
 func TestFakeRefusals(t *testing.T) {
 	t.Parallel()
 	f := fake(t, nil, "ok", nil)
+	// A module without tidepool.json supports none of the optional modes.
+	f.r.decl.Module.Path = bareModule(t)
 	for _, m := range []providers.Mode{providers.ModeVolumeCreate, providers.ModeSnapshotCreate, providers.ModeRegions, providers.ModeSizes} {
 		pe := mustFail(t, f.r, req(m), providers.KindUnsupported)
 		if !errors.Is(pe, providers.ErrUnsupported) || pe.Degrades() {
 			t.Errorf("%s: %v", m, pe)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(f.dir, "calls")); !os.IsNotExist(err) {
+		t.Errorf("OpenTofu ran for an unsupported mode: %v", err)
+	}
+	// A mode that isn't one.
+	_ = mustFail(t, f.r, req("nope"), providers.KindUnsupported)
+	f.r.decl.Module.Path = testModule(t)
 	noResource := createReq()
 	noResource.Resource = ""
 	_ = mustFail(t, f.r, noResource, providers.KindStart)

@@ -54,17 +54,19 @@ run = "shellcheck scripts/*.sh examples/providers/*/*.sh test/bats/*.bats test/i
 [tasks."lint:tofu"]
 description = "Check the OpenTofu example modules with tofu fmt and tofu validate"
 # init downloads each module's providers (into TF_PLUGIN_CACHE_DIR when
-# set) and must not change its committed lock file.
+# set) and must not change its committed lock file. A module's volume,
+# snapshot and catalog folders are root modules of their own.
 run = '''
 set -eu
 tofu fmt -check -diff -recursive examples/providers
 data=$(mktemp -d)
 trap 'rm -rf "$data"' EXIT
-for m in examples/providers/*/; do
-  if [ -z "$(find "$m" -maxdepth 1 -name '*.tf')" ]; then continue; fi
+for m in examples/providers/*/ examples/providers/*/volume/ examples/providers/*/snapshot/ examples/providers/*/catalog/; do
+  if [ ! -d "$m" ] || [ -z "$(find "$m" -maxdepth 1 -name '*.tf')" ]; then continue; fi
   echo "tofu validate $m"
-  TF_DATA_DIR="$data/$(basename "$m")" tofu -chdir="$m" init -backend=false -input=false -no-color -lockfile=readonly >/dev/null
-  TF_DATA_DIR="$data/$(basename "$m")" tofu -chdir="$m" validate -no-color
+  d="$data/$(printf '%s' "$m" | tr / _)"
+  TF_DATA_DIR="$d" tofu -chdir="$m" init -backend=false -input=false -no-color -lockfile=readonly >/dev/null
+  TF_DATA_DIR="$d" tofu -chdir="$m" validate -no-color
 done
 '''
 

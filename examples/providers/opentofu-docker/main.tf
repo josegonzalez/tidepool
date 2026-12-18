@@ -34,10 +34,29 @@ locals {
     if !can(regex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$", k)) || startswith(k, "tidepool.docker.") ||
     length(v) > 256 || can(regex(local.control, v))
   ]
+  # A volume with an id is a named volume the volume folder made
+  # (tpv- and 16 hex digits, so it can't name a host path); one without
+  # is scratch space removed with the container.
+  volume_re = "^tpv-[0-9a-f]{16}$"
   bad_volumes = [
     for i, v in var.tidepool_volumes : i
-    if v.id != "" || !can(regex(local.path_re, v.mount_path)) || can(regex("(^|/)\\.\\.?(/|$)", v.mount_path))
+    if(v.id != "" && !can(regex(local.volume_re, v.id))) || !can(regex(local.path_re, v.mount_path)) || can(regex("(^|/)\\.\\.?(/|$)", v.mount_path))
   ]
+  named_volumes = toset([for v in var.tidepool_volumes : v.id if v.id != ""])
+}
+
+# Checks each named volume exists, and is a volume this module made (its
+# tidepool.docker.kind label is volume), before the container is made,
+# since Docker would make an empty one in its place. The format fails the
+# inspect for any other volume. It runs the Docker CLI with no shell,
+# once. That the volume is the caller's is the Service's to check.
+resource "terraform_data" "volume_exists" {
+  for_each = length(local.bad_volumes) == 0 ? local.named_volumes : toset([])
+
+  provisioner "local-exec" {
+    interpreter = ["docker", "volume", "inspect", "--format", "{{if eq (index .Labels \"tidepool.docker.kind\") \"volume\"}}{{.Name}}{{else}}{{index .Name 9999}}{{end}}"]
+    command     = each.key
+  }
 }
 
 # The container's name, tpi- and 16 hex digits, picked once.
@@ -89,7 +108,7 @@ resource "docker_image" "this" {
     }
     precondition {
       condition     = length(local.bad_volumes) == 0
-      error_message = "Each volume needs a clean absolute mount_path and no id: this module mounts a scratch volume removed with the container, and existing volumes wait for the volume submodule (#110)."
+      error_message = "Each volume needs a clean absolute mount_path, and an id only of a volume this module's volume folder made (tpv- and 16 hex digits)."
     }
   }
 }
@@ -148,13 +167,16 @@ resource "docker_container" "this" {
   # --network does. No ports are published.
   network_mode = local.network != "" ? local.network : "bridge"
 
-  # Scratch space at each volume's mount path, removed with the container.
+  # Each volume at its mount path: a named volume, which outlives the
+  # container, or scratch space removed with it.
   dynamic "volumes" {
     for_each = var.tidepool_volumes
     content {
+      volume_name    = volumes.value.id != "" ? volumes.value.id : null
       container_path = volumes.value.mount_path
     }
   }
+  depends_on = [terraform_data.volume_exists]
 
   # The user-data, for the agent's bootstrap, written before the
   # container first starts.

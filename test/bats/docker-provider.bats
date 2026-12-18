@@ -28,7 +28,26 @@ fi
 case "$1 ${2:-}" in
 "ps "*) cat "$FAKE/ps" 2>/dev/null || true ;;
 "container inspect") cat "$FAKE/inspect" ;;
-"volume ls") cat "$FAKE/volumes" 2>/dev/null || true ;;
+"volume ls")
+  # Each line of volumes is a name, * for any, and its kind label, by
+  # default the kind its prefix has; the name=^...$ and
+  # label=tidepool.docker.kind= filters keep only those.
+  want= want_name=
+  for a in "$@"; do
+    [[ $a == label=tidepool.docker.kind=* ]] && want=${a#label=tidepool.docker.kind=}
+    if [[ $a == name=^*$ ]]; then
+      want_name=${a#name=^}
+      want_name=${want_name%$}
+    fi
+  done
+  while read -r name kind; do
+    [[ -n $kind ]] || case $name in tps-*) kind=snapshot ;; *) kind=volume ;; esac
+    [[ $name != "*" ]] || name=${want_name:-*}
+    if [[ (-z $want || $want == "$kind") && (-z $want_name || $want_name == "$name") ]]; then
+      echo "$name"
+    fi
+  done < <(cat "$FAKE/volumes" 2>/dev/null || true)
+  ;;
 "create "*) echo 0123456789abcdef ;;
 "cp "*) cp -R "$2" "$FAKE/cp" ;;
 "run "*) cat "$FAKE/run" 2>/dev/null || true ;;
@@ -395,7 +414,7 @@ ID="local:tpi-0123456789abcdef"
   call volume-create '{"template":{"provider_options":{"storage":"bind"}}}'
   [ "$status" -eq 0 ]
   [[ $(result) =~ ^\{\"volume_id\":\"local:tpb-[0-9a-f]{16}\"\}$ ]]
-  grep -q '^run|--rm|--network|none|--label|tidepool.docker.kind=helper|--cap-drop|MKNOD|--cap-drop|SETUID|--cap-drop|SETGID|--mount|type=bind,src=/srv/tidepool,dst=/root-dir|busybox:1.37@sha256:[0-9a-f]*|mkdir|-m|0700|/root-dir/tpb-' "$FAKE/calls"
+  grep -q '^run|--rm|--network|none|--label|tidepool.docker.kind=helper|--cap-drop|ALL|--cap-add|CHOWN|--cap-add|DAC_OVERRIDE|--cap-add|FOWNER|--cap-add|FSETID|--security-opt|no-new-privileges|--pids-limit|64|--memory|256m|--mount|type=bind,src=/srv/tidepool,dst=/root-dir|busybox:1.37@sha256:[0-9a-f]*|mkdir|-m|0700|/root-dir/tpb-' "$FAKE/calls"
 }
 
 @test "a volume that can't be made is a failure" {
@@ -513,6 +532,25 @@ ID="local:tpi-0123456789abcdef"
   [[ $output == *"there is no volume"* ]]
 }
 
+@test "a volume or snapshot counts only with its kind label" {
+  # Volumes of the right names that this script didn't make.
+  printf '%s\n' "tpv-00000000000000aa other" "tps-00000000000000cc volume" >"$FAKE/volumes"
+  inspect running
+  call create '{"template":{"image":"img"},"volumes":[{"id":"local:tpv-00000000000000aa","mount_path":"/home"}]}'
+  [ "$status" -eq 1 ]
+  [[ $output == *"there is no volume local:tpv-00000000000000aa made by this provider"* ]]
+  call snapshot-create '{"volume":{"id":"local:tpv-00000000000000aa"}}'
+  [ "$status" -eq 1 ]
+  [[ $output == *"there is no volume local:tpv-00000000000000aa made by this provider"* ]]
+  call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc"}'
+  [ "$status" -eq 1 ]
+  [[ $output == *"there is no snapshot local:tps-00000000000000cc made by this provider"* ]]
+  # Nothing was made, mounted or archived, and the checks named the kind.
+  run ! grep -q '^create|\|^run|\|^volume|create|' "$FAKE/calls"
+  grep -qxF 'volume|ls|--quiet|--filter|name=^tpv-00000000000000aa$|--filter|label=tidepool.docker.kind=volume' "$FAKE/calls"
+  grep -qxF 'volume|ls|--quiet|--filter|name=^tps-00000000000000cc$|--filter|label=tidepool.docker.kind=snapshot' "$FAKE/calls"
+}
+
 @test "a failed archive leaves no snapshot" {
   echo tpv-00000000000000aa >"$FAKE/volumes"
   export FAKE_FAIL=run
@@ -535,7 +573,8 @@ ID="local:tpi-0123456789abcdef"
 }
 
 @test "a failed restore removes the new volume" {
-  echo tps-00000000000000cc >"$FAKE/volumes"
+  # The snapshot, and the new volume of whatever name.
+  printf '%s\n' tps-00000000000000cc "* volume" >"$FAKE/volumes"
   export FAKE_FAIL=run
   call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc"}'
   [ "$status" -eq 1 ]

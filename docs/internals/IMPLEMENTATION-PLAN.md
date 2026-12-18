@@ -42,6 +42,7 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M4.4 reconciliation and needs attention** (§7.1.4, §7.34.3).
 - **M4.5 Docker provider example** (§7.3.5) with bats tests and an e2e job.
 - **M4.6 OpenTofu Docker example module and e2e job.**
+- **M4.7 OpenTofu volume and snapshot modes** (§7.3.2): the volume, snapshot and catalog folders and `tidepool.json`, in the runner and the OpenTofu Docker example (#110).
 
 ## M5 - agent and server lifecycle basics
 

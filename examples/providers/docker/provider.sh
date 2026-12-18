@@ -446,9 +446,12 @@ helper_run() {
   local image
   image=$(helper_image) || exit 1
   # The helper copies files whose owners and modes come from inside a
-  # server, so it can't make device nodes or change its own ids.
+  # server, so it keeps only the capabilities that needs: it can't make
+  # device nodes, change its own ids or gain privileges, and its processes
+  # and memory are capped.
   local -a args=(run --rm --network none --label "$KIND_LABEL=helper"
-    --cap-drop MKNOD --cap-drop SETUID --cap-drop SETGID)
+    --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID
+    --security-opt no-new-privileges --pids-limit 64 --memory 256m)
   while [[ $# -gt 0 && $1 != -- ]]; do
     args+=("$1")
     shift
@@ -480,12 +483,19 @@ volume_mount() {
   printf '%s' "$spec"
 }
 
-# volume_exists NAME
+# volume_exists NAME: whether the volume or folder exists. A named volume
+# counts only with the kind label this script gives it, volume for tpv-
+# and snapshot for tps-, so an id can't name another volume on the host.
+# That the volume belongs to the caller is Tidepool's to check.
 volume_exists() {
-  local name=$1 out root
+  local name=$1 out root kind=volume
   case "$name" in
   tpv-* | tps-*)
-    out=$(dk volume ls --quiet --filter "name=^${name}\$") || die "listing the volumes failed"
+    if [[ $name == tps-* ]]; then
+      kind=snapshot
+    fi
+    out=$(dk volume ls --quiet --filter "name=^${name}\$" --filter "label=$KIND_LABEL=$kind") ||
+      die "listing the volumes failed"
     [[ -n $out ]]
     ;;
   tpb-*)
@@ -617,7 +627,7 @@ mode_create() {
     fi
     parse_id "volumes[$i].id ($kind)" "$vid" "tpv|tpb"
     [[ $ID_REGION == "$region" ]] || die "volumes[$i] is on $ID_REGION, not $region: volumes stay on their host"
-    volume_exists "$ID_NAME" || die "volumes[$i]: there is no volume $vid"
+    volume_exists "$ID_NAME" || die "volumes[$i]: there is no volume $vid made by this provider"
     spec=$(volume_mount "$ID_NAME" "$mount") || exit 1
     args+=(--mount "$spec")
   done
@@ -761,7 +771,7 @@ mode_volume_delete() {
 mode_snapshot_create() {
   request_volume "tpv|tpb"
   local region=$ID_REGION volume=$ID_NAME snap from
-  volume_exists "$volume" || die "there is no volume $region:$volume"
+  volume_exists "$volume" || die "there is no volume $region:$volume made by this provider"
   load_labels
   snap="tps-$(random_hex)"
   dk volume create ${LABEL_ARGS[@]+"${LABEL_ARGS[@]}"} --label "$KIND_LABEL=snapshot" -- "$snap" >/dev/null ||
@@ -797,7 +807,7 @@ mode_volume_from_snapshot() {
   if [[ -n $wanted && $wanted != "$region" ]]; then
     die "the snapshot is on $region, not $wanted: snapshots stay on their host"
   fi
-  volume_exists "$snap" || die "there is no snapshot $region:$snap"
+  volume_exists "$snap" || die "there is no snapshot $region:$snap made by this provider"
   load_labels
   load_options
   name=$(new_volume) || exit 1
