@@ -2630,6 +2630,10 @@ paths:
         certificate valid for 24 hours. The certificate it renewed is
         revoked at once. Only the agent's newest certificate can renew
         (`409 not_newest`), at most once a minute (`429 renew_too_soon`).
+        An agent may renew 3 times at once and once more each hour,
+        counted by the agent its certificate names; a renewal past that
+        answers `429 renew_rate_limited` with a `Retry-After` of the
+        seconds until the next, before anything is read or written.
         An agent holds at most 4 connections to the agent listener, and
         one address 1024; another answers `429 too_many_connections`.
         A missing certificate answers `401 certificate_required`, and a

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/agentlimit"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/logtest"
@@ -250,53 +251,14 @@ func TestRetryAfterBounded(t *testing.T) {
 func TestHealthyBackoffWithinOpenLimit(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(0, 0)
-	l := newAgentLimits(openBurst, openEvery, maxLimited)
+	l := agentlimit.New(openBurst, openEvery, maxLimited)
 	vm := pki.Identity{Kind: pki.KindVM, ID: "vm1"}
 	d := time.Second
 	for i := range 50 {
-		if ok, _ := l.take(vm, now); !ok {
+		if ok, _ := l.Take(vm, now); !ok {
 			t.Fatalf("open %d, at %s, refused", i+1, now.Sub(time.Unix(0, 0)))
 		}
 		now = now.Add(d / 2)
 		d = min(2*d, time.Minute)
-	}
-}
-
-// TestAgentLimitsBounded fills a limit past its agents: the one closest
-// to refilled makes room, and agents whose budget has refilled are
-// dropped as idle.
-func TestAgentLimitsBounded(t *testing.T) {
-	t.Parallel()
-	now := time.Unix(0, 0)
-	l := newAgentLimits(1, time.Second, 3)
-	vm := func(id string) pki.Identity { return pki.Identity{Kind: pki.KindVM, ID: id} }
-	for i, id := range []string{"a", "b", "c"} {
-		l.take(vm(id), now.Add(time.Duration(i)*100*time.Millisecond))
-	}
-	now = now.Add(300 * time.Millisecond)
-	l.take(vm("d"), now)
-	if l.len() != 3 {
-		t.Fatalf("%d agents held", l.len())
-	}
-	if _, ok := l.m[vm("a")]; ok {
-		t.Error("the agent closest to refilled wasn't the one dropped")
-	}
-	// b is still empty and refused; refilled agents, refused or not, are
-	// dropped at the next prune.
-	if ok, wait := l.take(vm("b"), now); ok || wait != time.Second {
-		t.Errorf("b = %v, %s", ok, wait)
-	}
-	now = now.Add(limitPruneTick)
-	l.take(vm("e"), now)
-	if l.len() != 1 {
-		t.Errorf("%d agents held after they refilled", l.len())
-	}
-	// A full map with refilled agents drops those rather than another.
-	l = newAgentLimits(1, time.Second, 2)
-	l.take(vm("a"), now)
-	l.take(vm("b"), now.Add(2*time.Second))
-	l.take(vm("c"), now.Add(2*time.Second))
-	if _, ok := l.m[vm("b")]; !ok || l.len() != 2 {
-		t.Errorf("held %v", l.m)
 	}
 }

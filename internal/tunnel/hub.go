@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/agentlimit"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -56,7 +57,7 @@ type Registry[S Closer] struct {
 
 	// opens, messages and audits are each agent's budgets, kept across
 	// its tunnels, so reconnecting doesn't refill them (§7.6.2).
-	opens, messages, audits *agentLimits
+	opens, messages, audits *agentlimit.Limits
 	// held holds the audits left out of an agent's budget, for its
 	// next tunnel with budget.
 	held *heldAudits
@@ -80,9 +81,9 @@ func NewRegistry[S Closer](o RegistryOptions) *Registry[S] {
 		h.log = slog.Default()
 	}
 	maxAgents := orDefault(o.MaxLimited, maxLimited)
-	h.opens = newAgentLimits(orDefault(o.OpenBurst, openBurst), orDefault(o.OpenEvery, openEvery), maxAgents)
-	h.messages = newAgentLimits(orDefault(o.MessageBurst, messageBurst), orDefault(o.MessageEvery, messageEvery), maxAgents)
-	h.audits = newAgentLimits(orDefault(o.AuditBurst, auditBurst), orDefault(o.AuditEvery, auditEvery), maxAgents)
+	h.opens = agentlimit.New(orDefault(o.OpenBurst, openBurst), orDefault(o.OpenEvery, openEvery), maxAgents)
+	h.messages = agentlimit.New(orDefault(o.MessageBurst, messageBurst), orDefault(o.MessageEvery, messageEvery), maxAgents)
+	h.audits = agentlimit.New(orDefault(o.AuditBurst, auditBurst), orDefault(o.AuditEvery, auditEvery), maxAgents)
 	h.held = newHeldAudits(maxHeldEach, maxHeld)
 	return h
 }
@@ -98,19 +99,19 @@ func orDefault[T int | time.Duration](v, def T) T {
 // allowOpen takes one of the tunnels agent may open, or reports how
 // long until it may open one.
 func (h *Registry[S]) allowOpen(agent pki.Identity) (bool, time.Duration) {
-	return h.opens.take(agent, h.clock.Now())
+	return h.opens.Take(agent, h.clock.Now())
 }
 
 // allowMessage takes one of the control messages agent may send, across
 // its tunnels.
 func (h *Registry[S]) allowMessage(agent pki.Identity) bool {
-	ok, _ := h.messages.take(agent, h.clock.Now())
+	ok, _ := h.messages.Take(agent, h.clock.Now())
 	return ok
 }
 
 // allowAudit takes one of the audits agent's tunnels may write.
 func (h *Registry[S]) allowAudit(agent pki.Identity) bool {
-	ok, _ := h.audits.take(agent, h.clock.Now())
+	ok, _ := h.audits.Take(agent, h.clock.Now())
 	return ok
 }
 
