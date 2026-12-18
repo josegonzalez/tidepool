@@ -65,6 +65,7 @@ var adminSections = []link{
 	{Label: "Permission sets", Href: adminSetsPage},
 	{Label: "Templates", Href: templatesPage},
 	{Label: "Providers", Href: adminProvidersPage},
+	{Label: "Needs attention", Href: adminNeedsPage},
 	{Label: "Audit log", Href: adminAuditPage},
 }
 
@@ -74,7 +75,7 @@ func (u *UI) newFrame(section, heading string) adminFrame {
 	f := adminFrame{Heading: heading}
 	for _, l := range adminSections {
 		if (l.Href == adminAuditPage && u.audit == nil) || (l.Href == templatesPage && u.templates == nil) ||
-			(l.Href == adminProvidersPage && u.providers == nil) {
+			(l.Href == adminProvidersPage && u.providers == nil) || (l.Href == adminNeedsPage && u.reconcile == nil) {
 			continue
 		}
 		l.Active = l.Href == section
@@ -132,6 +133,10 @@ func (u *UI) mountAdmin(r chi.Router) {
 		r.Post(adminProvidersPage+"/{id}/delete", u.deleteProvider)
 	}
 
+	if u.reconcile != nil {
+		u.mountNeeds(r)
+	}
+
 	if u.audit != nil {
 		r.Get(adminAuditPage, u.auditPage)
 	}
@@ -163,6 +168,9 @@ var (
 // message, or 0 for one the page can't explain.
 func adminError(err error) (int, string) {
 	if status, msg := providerError(err); status != 0 {
+		return status, msg
+	}
+	if status, msg := needsError(err); status != 0 {
 		return status, msg
 	}
 	switch {

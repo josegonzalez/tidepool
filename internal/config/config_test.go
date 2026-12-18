@@ -173,6 +173,7 @@ func TestDefaults(t *testing.T) {
 		"host_defaults.breakglass":                 "false",
 		"host_defaults.grant_expiry":               "end",
 		"discovery.gone_grace":                     "1d",
+		"reconcile.interval":                       "10m",
 		"retention.recordings.archive_after":       "7d",
 		"retention.recordings.local":               "30d",
 		"retention.recordings.archive":             "1y",

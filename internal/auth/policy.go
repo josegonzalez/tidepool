@@ -213,6 +213,22 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/providers/{id}":        ruleAdminBrowser,
 	"POST /admin/providers/{id}/delete": ruleAdminBrowser,
 
+	// Needs attention (PRD §7.1.4, §7.34.3, #33): admins resolve drift,
+	// with an admin-scope token through the API, and from a browser
+	// session on the admin page.
+	"GET /api/admin/needs-attention":               ruleAdmin,
+	"POST /api/admin/needs-attention/check":        ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/adopt":   ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/destroy": ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/remove":  ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/relink":  ruleAdmin,
+	"GET /admin/needs-attention":                   ruleAdmin,
+	"POST /admin/needs-attention/check":            ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/adopt":       ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/destroy":     ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/remove":      ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/relink":      ruleAdminBrowser,
+
 	// The admin pages (#28): admins only, and changing anything also
 	// takes a browser session.
 	"GET /admin":                                                              ruleAdmin,

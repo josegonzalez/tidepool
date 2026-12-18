@@ -35,6 +35,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
@@ -85,6 +86,10 @@ type Options struct {
 	// Permissions returns a developer's effective permissions, for the
 	// templates the new-server form offers.
 	Permissions vmsapi.PermsFunc
+	// Reconcile is the needs attention list the admin page shows.
+	// Without it, or without Templates or Providers, the page isn't
+	// mounted.
+	Reconcile *reconcile.Service
 }
 
 // UI serves the web UI's pages and static files.
@@ -101,6 +106,7 @@ type UI struct {
 	cfg       func() *config.Config
 	vms       *vms.Service
 	perms     vmsapi.PermsFunc
+	reconcile *reconcile.Service
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -116,7 +122,8 @@ func New(o Options) (*UI, error) {
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
-		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions}
+		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
+		reconcile: o.Reconcile}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -131,6 +138,9 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 	}
 	if u.vms != nil && (u.feed == nil || u.templates == nil || u.providers == nil || u.perms == nil) {
 		u.vms = nil
+	}
+	if u.reconcile != nil && (u.templates == nil || u.providers == nil) {
+		u.reconcile = nil
 	}
 	if u.cfg == nil {
 		defaults := config.Default()

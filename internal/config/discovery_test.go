@@ -94,6 +94,17 @@ func TestDiscoveryAndFloorValidation(t *testing.T) {
 	checkProblems(t, problems(t, c), nil)
 }
 
+func TestReconcileValidation(t *testing.T) {
+	t.Parallel()
+	c := validDefault()
+	c.Reconcile.Interval = Duration(30 * time.Second)
+	checkProblems(t, problems(t, c), []string{"reconcile.interval: must be at least 1m, or off"})
+	c.Reconcile.Interval = 0
+	checkProblems(t, problems(t, c), nil)
+	c.Reconcile.Interval = Duration(time.Minute)
+	checkProblems(t, problems(t, c), nil)
+}
+
 func goodSource() DiscoverySource {
 	return DiscoverySource{
 		Name: "aws-legacy", Provider: "aws", Region: "us-east-1", Filter: map[string]string{"Role": "legacy", "Owner": "*"},

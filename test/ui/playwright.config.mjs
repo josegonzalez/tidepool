@@ -108,10 +108,17 @@ export default defineConfig({
       TIDEPOOL_AUTH_PROXY_TRUSTED_PROXIES: "127.0.0.1",
       // Templates must name a declared provider. Its script, provider.sh,
       // makes no instances but answers like one that does, so servers
-      // created in the UI move through their states.
+      // created in the UI move through their states. Its list reports
+      // the instances in UI_LIST_FILE, which the needs attention spec
+      // writes to make drift.
       TIDEPOOL_PROVIDERS_ALLOWED_ENV: "AWS_SECRET_ACCESS_KEY,API_TOKEN",
       TIDEPOOL_PROVIDERS: JSON.stringify([
-        { name: "docker", type: "script", script: { path: path.join(import.meta.dirname, "provider.sh") } },
+        {
+          name: "docker",
+          type: "script",
+          script: { path: path.join(import.meta.dirname, "provider.sh") },
+          env: { UI_LIST_FILE: path.join(process.env.TIDEPOOL_UI_DATA, "ui-list") },
+        },
       ]),
     },
     reuseExistingServer: false,

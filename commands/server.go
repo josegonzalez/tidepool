@@ -45,6 +45,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/providers/tofu"
+	"github.com/josegonzalez/tidepool/internal/reconcile"
+	"github.com/josegonzalez/tidepool/internal/reconcile/reconcileapi"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -285,6 +287,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		New:    newProvider,
 		InUse:  tplSvc.UsingProvider,
 		EnvKey: envKey,
+		// OpenTofu's records are sealed for their resource key, so one a
+		// server takes over is sealed again for the server's.
+		Rekey: tofu.Rekey(stateKey),
 		HealthChanged: func(name string, h providers.Health, err error) {
 			if _, ferr := feed.Record(context.WithoutCancel(ctx), providerHealthEntry(name, h, err)); ferr != nil {
 				logger.Error("activity: recording a provider's health", slog.String("provider", name), slog.String("error", ferr.Error()))
@@ -352,6 +357,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return err
 	}
 	oidcOpts.Lookup = oidcLookup(vmSvc)
+	// Reconciliation (§7.1.4) compares the providers' instances with the
+	// servers at startup and every reconcile.interval, in a job.
+	reconciler := reconcile.New(reconcile.Options{Store: st, Recorder: rec, Queue: queue, Providers: provSvc, VMs: vmSvc,
+		Config: mgr.Current, Clock: c.clock, Logger: logger})
 
 	// The SSH gateway (§7.11) takes users by their keys and hops to
 	// their servers through the agents' tunnels with certificates from
@@ -373,7 +382,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
-		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions})
+		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
+		Reconcile: reconciler})
 	if err != nil {
 		return err
 	}
@@ -423,6 +433,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
+			reconcileapi.Mount(reconcileapi.Options{Service: reconciler})(r)
 			auditapi.Mount(auditOpts)(r)
 			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
@@ -494,6 +505,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { authSvc.Run(runCtx); close(authDone) }()
 	enrollDone := make(chan struct{})
 	go func() { enrollSvc.Run(runCtx); close(enrollDone) }()
+	reconcileDone := make(chan struct{})
+	go func() { reconciler.Run(runCtx); close(reconcileDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -525,6 +538,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-feedDone
 	<-authDone
 	<-enrollDone
+	<-reconcileDone
 	return err
 }
 

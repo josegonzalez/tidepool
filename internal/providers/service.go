@@ -71,9 +71,19 @@ type Options struct {
 	// When empty, a key is made for the Service's life, which suits only
 	// tests: tidepool server always loads the key file.
 	EnvKey []byte
+	// Rekey, when set, gives a stored state row of kind, bound to the
+	// resource key from, as it must be stored under the key to, for
+	// MoveStateTx: a provider type that seals its records with their key
+	// (tofu.Rekey) opens and seals them again. Rows are moved as they
+	// are without it.
+	Rekey  RekeyFunc
 	Clock  clock.Clock
 	Logger *slog.Logger
 }
+
+// RekeyFunc gives a stored state row of kind, kept under the resource
+// key from, as it is to be kept under to.
+type RekeyFunc func(kind, from, to string, data []byte) ([]byte, error)
 
 // Service calls providers by name, keeping their state blobs and their
 // health.
@@ -88,6 +98,7 @@ type Service struct {
 	clock        clock.Clock
 	logger       *slog.Logger
 	envKey       []byte
+	rekey        RekeyFunc
 
 	mu     sync.Mutex
 	health map[string]*healthEntry
@@ -109,7 +120,7 @@ type healthEntry struct {
 // New returns a Service.
 func New(o Options) *Service {
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, inUseFn: o.InUse, newProvider: o.New,
-		degradeAfter: o.DegradeAfter, changed: o.HealthChanged, clock: o.Clock, logger: o.Logger, envKey: o.EnvKey,
+		degradeAfter: o.DegradeAfter, changed: o.HealthChanged, clock: o.Clock, logger: o.Logger, envKey: o.EnvKey, rekey: o.Rekey,
 		health: map[string]*healthEntry{}, locks: keyLocks{m: map[string]*keyLock{}}}
 	switch len(s.envKey) {
 	case 0:
@@ -394,6 +405,19 @@ func (s *Service) Health(name string) Health {
 // KindResponse. Every outcome but a cancelled call updates the
 // provider's health.
 func (s *Service) Call(ctx context.Context, name, resource string, req Request) (Response, error) {
+	return s.call(ctx, name, resource, req, nil)
+}
+
+// CallChecked is Call with check run once the resource is held, right
+// before the provider is called: an error from it is returned without
+// calling the provider. A caller checks there what a holder of the
+// resource (LockState) may change, such as whether a server took the
+// instance over.
+func (s *Service) CallChecked(ctx context.Context, name, resource string, req Request, check func(context.Context) error) (Response, error) {
+	return s.call(ctx, name, resource, req, check)
+}
+
+func (s *Service) call(ctx context.Context, name, resource string, req Request, check func(context.Context) error) (Response, error) {
 	if !req.Mode.Valid() {
 		return Response{}, fmt.Errorf("%w: %q", ErrInvalidMode, req.Mode)
 	}
@@ -428,6 +452,11 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 			return Response{}, err
 		}
 		req.State = state
+	}
+	if check != nil {
+		if err := check(ctx); err != nil {
+			return Response{}, err
+		}
 	}
 	p, err := s.newProvider(d)
 	if err != nil {
@@ -572,6 +601,87 @@ func (s *Service) DeleteState(ctx context.Context, name, resource string) error 
 	defer unlock()
 	_, err = s.st.DB().ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ?`, key)
 	return err
+}
+
+// LockState holds the named provider's resources, as a call does, until
+// the returned unlock: calls for them, and DeleteState, wait meanwhile.
+// They are locked in a fixed order, so two holders can't deadlock.
+func (s *Service) LockState(ctx context.Context, name string, resources ...string) (func(), error) {
+	id, err := s.providerID(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(resources))
+	for _, r := range resources {
+		// "" names no resource, and calls without one hold nothing.
+		if r != "" {
+			keys = append(keys, stateKey(id, r))
+		}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	var unlocks []func()
+	unlock := func() {
+		for _, u := range slices.Backward(unlocks) {
+			u()
+		}
+	}
+	for _, k := range keys {
+		u, err := s.locks.lock(ctx, k)
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		unlocks = append(unlocks, u)
+	}
+	return unlock, nil
+}
+
+// MoveStateTx, in tx, replaces the stored state of every kind of the
+// provider's resource to with from's, for when a server takes over an
+// instance whose state another resource holds. from's state is gone
+// after; to's is dropped even when from has none, as it was another
+// instance's. Each row is re-keyed (Options.Rekey) for its new key. The
+// caller holds both resources (LockState).
+func (s *Service) MoveStateTx(ctx context.Context, tx *sql.Tx, providerID, from, to string) error {
+	if from == to {
+		return nil
+	}
+	fromKey, toKey := stateKey(providerID, from), stateKey(providerID, to)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ?`, toKey); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kind, state FROM provider_state WHERE resource_key = ?`, fromKey)
+	if err != nil {
+		return err
+	}
+	type moved struct {
+		kind  string
+		state []byte
+	}
+	var all []moved
+	for rows.Next() {
+		var m moved
+		// The columns are the table's, so Scan can't fail.
+		_ = rows.Scan(&m.kind, &m.state)
+		all = append(all, m)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, m := range all {
+		state := m.state
+		if s.rekey != nil && state != nil {
+			if state, err = s.rekey(m.kind, fromKey, toKey, state); err != nil {
+				return fmt.Errorf("providers: moving the %s state of %s: %w", m.kind, fromKey, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE provider_state SET resource_key = ?, state = ? WHERE resource_key = ? AND kind = ?`,
+			toKey, state, fromKey, m.kind); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) loadState(ctx context.Context, key string) (json.RawMessage, error) {

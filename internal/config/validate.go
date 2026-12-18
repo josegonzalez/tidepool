@@ -111,6 +111,7 @@ func (c *Config) Validate() error {
 	c.Quotas.validate(ch)
 	c.HostDefaults.validate(ch)
 	c.Discovery.validate(ch)
+	c.Reconcile.validate(ch)
 	c.Retention.validate(ch)
 	c.PermissionSets.validate(ch)
 	c.Providers.validate(ch)

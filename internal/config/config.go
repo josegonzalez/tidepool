@@ -47,6 +47,9 @@ type Config struct {
 	// Discovery holds the settings every discovery source shares
 	// (§7.35.13).
 	Discovery Discovery `yaml:"discovery" secret:"false"`
+	// Reconcile holds how often provider resources are compared with
+	// the servers (§7.1.4).
+	Reconcile Reconcile `yaml:"reconcile" secret:"false"`
 	Retention Retention `yaml:"retention" secret:"false"`
 	// PermissionSets are permission sets declared in the file (§7.26.4),
 	// which win over a database set of the same name.
@@ -417,6 +420,22 @@ type HostDefaults struct {
 	GrantExpiry       string   `yaml:"grant_expiry"`
 }
 
+// Reconcile holds how often reconciliation runs (§7.1.4).
+type Reconcile struct {
+	// Interval is the time between checks, at least a minute; "off" (0)
+	// checks only at startup and when an admin asks.
+	Interval Duration `yaml:"interval"`
+}
+
+// MinReconcileInterval is the shortest reconcile.interval.
+const MinReconcileInterval = time.Minute
+
+func (r Reconcile) validate(ch *checker) {
+	if r.Interval != 0 && r.Interval.Std() < MinReconcileInterval {
+		ch.add("reconcile.interval", "must be at least 1m, or off")
+	}
+}
+
 // Retention holds how long things are kept (§7.16, §7.24, §7.26.2,
 // §7.27).
 type Retention struct {
@@ -523,6 +542,7 @@ func Default() *Config {
 			GrantExpiry:       "end",
 		},
 		Discovery: Discovery{GoneGrace: Duration(Day)},
+		Reconcile: Reconcile{Interval: Duration(10 * time.Minute)},
 		Retention: Retention{
 			Recordings: RecordingRetention{
 				ArchiveAfter: Duration(7 * Day),
