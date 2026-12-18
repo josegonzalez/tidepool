@@ -80,56 +80,85 @@ func TestMessageBudgetCarriesAcrossTunnels(t *testing.T) {
 	eventually(t, func() bool {
 		return strings.Contains(e.logs.String(), "the agent sent control messages faster than it may")
 	})
-	// A second later one more is allowed.
-	clk.Advance(messageEvery)
+	// Two seconds later two more are allowed: the hello and a note.
+	clk.Advance(2 * messageEvery)
 	c3 := e.dial(t, "vm1", 10)
-	e.waitTunnel(t, "vm1")
-	select {
-	case <-c3.Done():
+	third := e.waitTunnel(t, "vm1")
+	if err := c3.Send("note", json.RawMessage(`3`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-e.messages; got != "vm1 3" {
+		t.Errorf("message %q", got)
+	}
+	if _, ok := e.hub.Get(third.Agent); !ok {
 		t.Error("the tunnel closed with a refilled budget")
-	case <-time.After(50 * time.Millisecond):
 	}
 }
 
-// TestTunnelAuditsBudgeted lets the agent's tunnels write one audit
-// each auditEvery: a tunnel that would write two writes one, and the
-// other, not marked as seen, is written by a later tunnel with the
-// count of those left out.
-func TestTunnelAuditsBudgeted(t *testing.T) {
+// TestTunnelAuditsHeld lets the agent's tunnels write one audit each
+// auditEvery. Audits past it are held, even a replace whose address a
+// later tunnel comes from again, and later tunnels record them oldest
+// first as the budget allows, each counting those still held.
+func TestTunnelAuditsHeld(t *testing.T) {
 	t.Parallel()
-	clk := clock.NewFake(time.Now())
+	start := time.Now().Truncate(time.Second)
+	clk := clock.NewFake(start)
 	e := newTEnvWith(t, RegistryOptions{Clock: clk, AuditBurst: 1})
 	e.mu.Lock()
-	e.ips = []string{"192.0.2.1", "198.51.100.2", "198.51.100.2"}
+	e.ips = []string{"192.0.2.1", "198.51.100.2", "198.51.100.3", "198.51.100.3", "198.51.100.3", "198.51.100.3"}
 	e.issued = "192.0.2.1"
 	e.mu.Unlock()
-	opened := func(n int) {
-		eventually(t, func() bool { return strings.Count(e.logs.String(), `"tunnel: open"`) >= n })
+	opens := 0
+	open := func() {
+		t.Helper()
+		opens++
+		e.dial(t, "vm1", 10)
+		eventually(t, func() bool { return strings.Count(e.logs.String(), `"tunnel: open"`) >= opens })
 	}
-	e.dial(t, "vm1", 10)
-	opened(1)
-	e.dial(t, "vm1", 10)
-	opened(2)
-	got := e.audited(t)
-	if len(got) != 1 || !strings.HasPrefix(got[0], "agent_tunnel.replace ") {
+	open()
+	// From .2: the replace takes the budget, the address change is held.
+	open()
+	// From .3: both are held.
+	open()
+	if got := e.audited(t); len(got) != 1 || !strings.HasPrefix(got[0], `agent_tunnel.replace {"agent":"vm:vm1","client_ip":"198.51.100.2"`) {
 		t.Fatalf("audits = %v", got)
 	}
-	if !strings.Contains(e.logs.String(), "as many audits as they may") {
-		t.Error("the audit left out isn't logged")
+	if n := e.hub.held.count(pki.Identity{Kind: pki.KindVM, ID: "vm1"}); n != 3 {
+		t.Errorf("%d held", n)
 	}
-	clk.Advance(auditEvery)
-	e.dial(t, "vm1", 10)
-	opened(3)
-	got = e.audited(t)
-	if len(got) != 2 || got[1] != `agent_tunnel.address_change {"agent":"vm:vm1","client_ip":"198.51.100.2","issued_ip":"192.0.2.1","suppressed":1}` {
-		t.Errorf("audits = %v", got)
+	want := []string{
+		`agent_tunnel.address_change {"agent":"vm:vm1","client_ip":"198.51.100.2","issued_ip":"192.0.2.1","suppressed":2}`,
+		`agent_tunnel.replace {"agent":"vm:vm1","client_ip":"198.51.100.3","previous_ip":"198.51.100.2","replaces":"10","suppressed":1}`,
+		`agent_tunnel.address_change {"agent":"vm:vm1","client_ip":"198.51.100.3","issued_ip":"192.0.2.1"}`,
+	}
+	// Each later tunnel from .3, the pair already seen, records one.
+	for i, w := range want {
+		clk.Advance(auditEvery)
+		open()
+		got := e.audited(t)
+		if len(got) != i+2 || got[i+1] != w {
+			t.Fatalf("audits = %v, want %s", got, w)
+		}
+	}
+	if !strings.Contains(e.logs.String(), "holding one for a later tunnel") {
+		t.Error("the held audits aren't logged")
+	}
+	// Each held audit is recorded at the time it happened, on the hub's
+	// clock, before the first one, which the recorder's clock dated.
+	var early int
+	if err := e.st.ReadDB().QueryRowContext(t.Context(),
+		`SELECT count(*) FROM audit_events WHERE at < (SELECT at FROM audit_events ORDER BY id LIMIT 1)`).Scan(&early); err != nil {
+		t.Fatal(err)
+	}
+	if early != len(want) {
+		t.Errorf("%d held audits dated when they happened", early)
 	}
 }
 
-// TestUpgradeFailureAuditBudgeted reports failed upgrades past the
-// agent's audit budget: the one left out is forgotten, so it is audited
-// once there is budget again.
-func TestUpgradeFailureAuditBudgeted(t *testing.T) {
+// TestUpgradeFailureAuditHeld reports failed upgrades past the agent's
+// audit budget: one is held for a later tunnel, and one that can't be
+// held is forgotten, so it is audited again when reported again.
+func TestUpgradeFailureAuditHeld(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewFake(time.Now())
 	st := storetest.New(t)
@@ -141,21 +170,75 @@ func TestUpgradeFailureAuditBudgeted(t *testing.T) {
 	say := func(msg string) {
 		o.helloSaid(t.Context(), vm, "ab", Hello{UpgradeTarget: "2", UpgradeError: msg}, log)
 	}
+	o.Hub.held = newHeldAudits(1, 1)
 	say("first")
 	say("second")
-	if !o.Hub.newFailure("ab", "2", "second") {
-		t.Error("the failure left out is remembered")
+	say("third")
+	if o.Hub.newFailure("ab", "2", "second") {
+		t.Error("the held failure is forgotten")
 	}
-	o.Hub.forgetFailure("ab", "2", "second")
+	if !o.Hub.newFailure("ab", "2", "third") {
+		t.Error("the failure that couldn't be held is remembered")
+	}
+	if !strings.Contains(logs.String(), "as many are held; not recording one") {
+		t.Error("the failure that couldn't be held isn't logged")
+	}
 	clk.Advance(auditEvery)
-	say("second")
-	rec.Flush()
-	var n int
-	if err := st.ReadDB().QueryRowContext(t.Context(), `SELECT count(*) FROM audit_events WHERE action = 'agent.upgrade_failed'`).Scan(&n); err != nil {
-		t.Fatal(err)
+	o.recordHeld(t.Context(), vm, log)
+	if n := o.Hub.held.count(vm); n != 0 {
+		t.Errorf("%d still held", n)
 	}
-	if n != 2 {
-		t.Errorf("%d failures audited", n)
+	// Without a recorder nothing is recorded.
+	HandlerOptions{Hub: o.Hub}.recordHeld(t.Context(), vm, log)
+}
+
+// TestHeldAuditsBounded holds each audit once, at most each per agent
+// and all in all.
+func TestHeldAuditsBounded(t *testing.T) {
+	t.Parallel()
+	p := newHeldAudits(2, 3)
+	vm := func(id string) pki.Identity { return pki.Identity{Kind: pki.KindVM, ID: id} }
+	a := func(k string) heldAudit { return heldAudit{key: [3]string{k}} }
+	for _, k := range []string{"x", "x", "y"} {
+		if !p.hold(vm("a"), a(k)) {
+			t.Errorf("%s isn't held", k)
+		}
+	}
+	if p.hold(vm("a"), a("z")) {
+		t.Error("an agent holds more than each")
+	}
+	if !p.hold(vm("b"), a("x")) || p.hold(vm("c"), a("x")) {
+		t.Error("the hub holds more than all")
+	}
+	if p.count(vm("a")) != 2 {
+		t.Errorf("a holds %d", p.count(vm("a")))
+	}
+	yes := func() bool { return true }
+	if _, _, ok := p.next(vm("a"), func() bool { return false }); ok {
+		t.Error("next without budget took one")
+	}
+	if h, rest, ok := p.next(vm("a"), yes); !ok || h.key[0] != "x" || rest != 1 {
+		t.Errorf("next = %v %d %v", h, rest, ok)
+	}
+	p.next(vm("a"), yes)
+	if _, rest, ok := p.next(vm("a"), yes); ok || rest != 0 {
+		t.Error("next took from none")
+	}
+	if !p.hold(vm("c"), a("x")) {
+		t.Error("a taken audit's room isn't given back")
+	}
+}
+
+// TestRetryAfterBounded reads a refusal's Retry-After: whole seconds,
+// at most MaxRetryAfter, and none for one that isn't a positive number.
+func TestRetryAfterBounded(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]time.Duration{"7": 7 * time.Second, "99999": MaxRetryAfter, "0": 0, "soon": 0, "": 0} {
+		var se *StatusError
+		err := statusError(&http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {v}}})
+		if !errors.As(err, &se) || se.RetryAfter != want {
+			t.Errorf("Retry-After %q = %v, want %s", v, err, want)
+		}
 	}
 }
 
@@ -171,7 +254,7 @@ func TestHealthyBackoffWithinOpenLimit(t *testing.T) {
 	vm := pki.Identity{Kind: pki.KindVM, ID: "vm1"}
 	d := time.Second
 	for i := range 50 {
-		if ok, _, _ := l.take(vm, now); !ok {
+		if ok, _ := l.take(vm, now); !ok {
 			t.Fatalf("open %d, at %s, refused", i+1, now.Sub(time.Unix(0, 0)))
 		}
 		now = now.Add(d / 2)
@@ -198,21 +281,15 @@ func TestAgentLimitsBounded(t *testing.T) {
 	if _, ok := l.m[vm("a")]; ok {
 		t.Error("the agent closest to refilled wasn't the one dropped")
 	}
-	// b is still empty and refused; a refilled agent is dropped at the
-	// next prune, but one refused is kept, for its count of refusals,
-	// for skippedFor.
-	if ok, wait, _ := l.take(vm("b"), now); ok || wait != time.Second {
+	// b is still empty and refused; refilled agents, refused or not, are
+	// dropped at the next prune.
+	if ok, wait := l.take(vm("b"), now); ok || wait != time.Second {
 		t.Errorf("b = %v, %s", ok, wait)
 	}
 	now = now.Add(limitPruneTick)
 	l.take(vm("e"), now)
-	if _, ok := l.m[vm("b")]; !ok || l.len() != 2 {
-		t.Errorf("held after they refilled: %v", l.m)
-	}
-	now = now.Add(skippedFor)
-	l.take(vm("f"), now)
 	if l.len() != 1 {
-		t.Errorf("%d agents held a day later", l.len())
+		t.Errorf("%d agents held after they refilled", l.len())
 	}
 	// A full map with refilled agents drops those rather than another.
 	l = newAgentLimits(1, time.Second, 2)
@@ -221,13 +298,5 @@ func TestAgentLimitsBounded(t *testing.T) {
 	l.take(vm("c"), now.Add(2*time.Second))
 	if _, ok := l.m[vm("b")]; !ok || l.len() != 2 {
 		t.Errorf("held %v", l.m)
-	}
-	// A refused agent's count of refusals is returned with its next token.
-	l = newAgentLimits(1, time.Second, 2)
-	l.take(vm("a"), now)
-	l.take(vm("a"), now)
-	l.take(vm("a"), now)
-	if ok, _, skipped := l.take(vm("a"), now.Add(time.Second)); !ok || skipped != 2 {
-		t.Errorf("take = %v, %d skipped", ok, skipped)
 	}
 }

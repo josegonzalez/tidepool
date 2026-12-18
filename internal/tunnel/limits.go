@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
@@ -28,9 +29,10 @@ const (
 	// limitPruneTick is how often the agents whose budget has refilled
 	// are dropped.
 	limitPruneTick = time.Minute
-	// skippedFor is how long an agent's refilled budget is kept for its
-	// count of refusals, which the next audit recorded carries.
-	skippedFor = 24 * time.Hour
+	// maxHeldEach and maxHeld bound the audits held for a later tunnel,
+	// per agent and in all.
+	maxHeldEach = 32
+	maxHeld     = 4096
 )
 
 // bucket is a token bucket: burst tokens, one more each every.
@@ -39,9 +41,6 @@ type bucket struct {
 	every  time.Duration
 	tokens float64
 	last   time.Time
-	// skipped counts what was refused since the last token taken, for
-	// the audits' suppressed count.
-	skipped int
 }
 
 // refill brings the tokens up to now.
@@ -60,7 +59,6 @@ func (b *bucket) refill(now time.Time) {
 func (b *bucket) take(now time.Time) bool {
 	b.refill(now)
 	if b.tokens < 1 {
-		b.skipped++
 		return false
 	}
 	b.tokens--
@@ -101,18 +99,16 @@ func newAgentLimits(burst int, every time.Duration, maxAgents int) *agentLimits 
 	return &agentLimits{burst: float64(burst), every: every, max: maxAgents, m: map[pki.Identity]*bucket{}}
 }
 
-// take takes one of agent's tokens. It reports whether it got one, how
-// long until the next is there when it didn't, and how many were refused
-// since the last one taken when it did.
-func (l *agentLimits) take(agent pki.Identity, now time.Time) (ok bool, wait time.Duration, skipped int) {
+// take takes one of agent's tokens. It reports whether it got one, and
+// how long until the next is there when it didn't.
+func (l *agentLimits) take(agent pki.Identity, now time.Time) (ok bool, wait time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b := l.get(agent, now)
 	if !b.take(now) {
-		return false, b.wait(now), 0
+		return false, b.wait(now)
 	}
-	skipped, b.skipped = b.skipped, 0
-	return true, 0, skipped
+	return true, 0
 }
 
 // get returns agent's bucket, making it. l.mu is held.
@@ -136,11 +132,10 @@ func (l *agentLimits) get(agent pki.Identity, now time.Time) *bucket {
 }
 
 // prune drops the buckets that have refilled: they are the same as new
-// ones, but for a count of refusals, which is kept for skippedFor after
-// the last refusal.
+// ones.
 func (l *agentLimits) prune(now time.Time) {
 	for k, b := range l.m {
-		if b.level(now) >= l.burst && (b.skipped == 0 || now.Sub(b.last) >= skippedFor) {
+		if b.level(now) >= l.burst {
 			delete(l.m, k)
 		}
 	}
@@ -163,4 +158,71 @@ func (l *agentLimits) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.m)
+}
+
+// heldAudit is an audit an agent's tunnel couldn't record within the
+// agent's budget, held for a later tunnel with the time it happened.
+// key names it, so the same one is held once however often it is left
+// out.
+type heldAudit struct {
+	key   [3]string
+	entry audit.Entry
+}
+
+// heldAudits holds the audits left out, per agent, oldest first, at
+// most maxHeldEach for an agent and maxHeld in all.
+type heldAudits struct {
+	mu   sync.Mutex
+	m    map[pki.Identity][]heldAudit
+	n    int
+	each int
+	all  int
+}
+
+func newHeldAudits(each, all int) *heldAudits {
+	return &heldAudits{m: map[pki.Identity][]heldAudit{}, each: each, all: all}
+}
+
+// hold holds a for agent, and reports whether it is held: false when as
+// many are held as may be.
+func (p *heldAudits) hold(agent pki.Identity, a heldAudit) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, h := range p.m[agent] {
+		if h.key == a.key {
+			return true
+		}
+	}
+	if len(p.m[agent]) >= p.each || p.n >= p.all {
+		return false
+	}
+	p.m[agent] = append(p.m[agent], a)
+	p.n++
+	return true
+}
+
+// next takes agent's oldest held audit when allow, asked only when there
+// is one, lets it, and returns it with how many are still held.
+func (p *heldAudits) next(agent pki.Identity, allow func() bool) (heldAudit, int, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	held := p.m[agent]
+	if len(held) == 0 || !allow() {
+		return heldAudit{}, len(held), false
+	}
+	h := held[0]
+	p.n--
+	if len(held) == 1 {
+		delete(p.m, agent)
+	} else {
+		p.m[agent] = held[1:]
+	}
+	return h, len(held) - 1, true
+}
+
+// count returns how many audits are held for agent.
+func (p *heldAudits) count(agent pki.Identity) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.m[agent])
 }

@@ -237,6 +237,7 @@ func Handler(o HandlerOptions) http.Handler {
 				log.Info("tunnel: the certificate was refused as the tunnel opened", slog.String("error", err.Error()))
 				return false
 			}
+			o.recordHeld(r.Context(), agent, log)
 			o.auditAddress(r.Context(), t, old, replaced, log)
 			log.Info("tunnel: open")
 			o.helloSaid(r.Context(), agent, serial, h, log)
@@ -267,7 +268,8 @@ func (o HandlerOptions) auditAddress(ctx context.Context, t, old *Tunnel, replac
 		for k, v := range extra {
 			d[k] = v
 		}
-		return o.audit(ctx, t.Agent, audit.Entry{Action: action, Target: audit.Target{Type: "agent_cert", ID: t.Serial}, Details: d}, log)
+		return o.audit(ctx, t.Agent, [3]string{t.Serial, action, t.Addr},
+			audit.Entry{Action: action, Target: audit.Target{Type: "agent_cert", ID: t.Serial}, Details: d}, log)
 	}
 	ok := true
 	if replaced && old.Addr != "" && old.Addr != t.Addr {
@@ -283,28 +285,58 @@ func (o HandlerOptions) auditAddress(ctx context.Context, t, old *Tunnel, replac
 			ok = record("agent_tunnel.address_change", map[string]any{"issued_ip": issued}) && ok
 		}
 	}
-	// The pair counts as seen only once its audit is recorded, so a
-	// failure is tried again at the next tunnel.
+	// The pair counts as seen only once its audits are recorded or held,
+	// so a failure is tried again at the next tunnel.
 	if ok && o.Hub != nil {
 		o.Hub.markSeen(t.Serial, t.Addr)
 	}
 }
 
-// audit records e, one of the audits agent's tunnels write, within the
-// agent's budget for them, so a reconnect loop can't write audit rows
-// without bound. An audit over the budget is logged and not recorded,
-// and the next one recorded counts it in its details (suppressed). It
-// reports whether e was recorded.
-func (o HandlerOptions) audit(ctx context.Context, agent pki.Identity, e audit.Entry, log *slog.Logger) bool {
-	if o.Hub != nil {
-		ok, skipped := o.Hub.allowAudit(agent)
-		if !ok {
-			log.Warn("tunnel: the agent's tunnels wrote as many audits as they may; not recording one", slog.String("action", e.Action))
+// audit records e, one of the audits agent's tunnels write, named by
+// key, within the agent's budget for them, so a reconnect loop can't
+// write audit rows without bound. An audit over the budget is held, once
+// per key, and recorded by the agent's next tunnel with budget
+// (recordHeld). A recorded audit counts the agent's audits still held
+// in its details (suppressed). It reports whether e was recorded or
+// held.
+func (o HandlerOptions) audit(ctx context.Context, agent pki.Identity, key [3]string, e audit.Entry, log *slog.Logger) bool {
+	if o.Hub == nil {
+		return o.record(ctx, e, 0, log)
+	}
+	if !o.Hub.allowAudit(agent) {
+		if !o.Hub.holdAudit(agent, key, e) {
+			log.Warn("tunnel: the agent's tunnels wrote as many audits as they may, and as many are held; not recording one",
+				slog.String("action", e.Action))
 			return false
 		}
-		if skipped > 0 {
-			e.Details["suppressed"] = skipped
+		log.Warn("tunnel: the agent's tunnels wrote as many audits as they may; holding one for a later tunnel",
+			slog.String("action", e.Action))
+		return true
+	}
+	return o.record(ctx, e, o.Hub.held.count(agent), log)
+}
+
+// recordHeld records the audits held for agent, oldest first, as far as
+// its budget allows, each at the time it happened.
+func (o HandlerOptions) recordHeld(ctx context.Context, agent pki.Identity, log *slog.Logger) {
+	if o.Recorder == nil {
+		return
+	}
+	for {
+		h, rest, ok := o.Hub.nextHeld(agent)
+		if !ok {
+			return
 		}
+		if !o.record(ctx, h.entry, rest, log) {
+			return
+		}
+	}
+}
+
+// record records e, counting the suppressed audits still held.
+func (o HandlerOptions) record(ctx context.Context, e audit.Entry, suppressed int, log *slog.Logger) bool {
+	if suppressed > 0 {
+		e.Details["suppressed"] = suppressed
 	}
 	if err := o.Recorder.Record(ctx, e); err != nil {
 		log.Error("tunnel: auditing the tunnel", slog.String("action", e.Action), slog.String("error", err.Error()))
@@ -332,8 +364,10 @@ func (o HandlerOptions) helloSaid(ctx context.Context, agent pki.Identity, seria
 	}
 	// A failure's entry is written in the background, which logs a
 	// write that fails, so Record returns nil for it. One over the
-	// agent's budget is forgotten, so a later tunnel audits it.
-	if !o.audit(ctx, agent, audit.Entry{Action: "agent.upgrade_failed", Outcome: audit.OutcomeFailure,
+	// agent's budget is held for a later tunnel, or, when as many are
+	// held as may be, forgotten, so a later tunnel audits it.
+	key := [3]string{serial, "agent.upgrade_failed", clip(h.UpgradeTarget) + "\x00" + clip(h.UpgradeError)}
+	if !o.audit(ctx, agent, key, audit.Entry{Action: "agent.upgrade_failed", Outcome: audit.OutcomeFailure,
 		Target: audit.Target{Type: agent.Kind, ID: agent.ID},
 		Details: map[string]any{"agent": agent.String(), "version": clip(h.Version), "target_version": clip(h.UpgradeTarget),
 			"arch": clip(h.Arch), "error": clip(h.UpgradeError)}}, log) && o.Hub != nil {

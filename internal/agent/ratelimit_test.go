@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +10,17 @@ import (
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
+
+// TestAPIRetryAfterBounded caps a huge Retry-After on the agent's API
+// answers as on its tunnel's, rather than overflowing.
+func TestAPIRetryAfterBounded(t *testing.T) {
+	t.Parallel()
+	err := responseError(&http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"99999"}}}, nil)
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.RetryAfter != tunnel.MaxRetryAfter {
+		t.Errorf("responseError = %v", err)
+	}
+}
 
 // closeAndWait closes the agent's tunnel last, waits for the agent to
 // log the wait it takes, want, and to sleep on its clock, then moves the

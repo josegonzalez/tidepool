@@ -141,15 +141,22 @@ const (
 // redirect, so its certificate and token go only to the agent listener.
 func NoRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// maxRetryAfter bounds a Retry-After the agent honors, in seconds.
-const maxRetryAfter = 3600
+// MaxRetryAfter bounds a Retry-After the agent honors.
+const MaxRetryAfter = time.Hour
+
+// RetryAfter reads an answer's Retry-After of whole seconds, at most
+// MaxRetryAfter, or 0 when it has none.
+func RetryAfter(h http.Header) time.Duration {
+	s, err := strconv.Atoi(h.Get("Retry-After"))
+	if err != nil || s <= 0 {
+		return 0
+	}
+	return time.Duration(min(s, int(MaxRetryAfter/time.Second))) * time.Second
+}
 
 // statusError reads the control server's refusal.
 func statusError(resp *http.Response) error {
-	e := &StatusError{Status: resp.StatusCode}
-	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-		e.RetryAfter = time.Duration(min(s, maxRetryAfter)) * time.Second
-	}
+	e := &StatusError{Status: resp.StatusCode, RetryAfter: RetryAfter(resp.Header)}
 	if resp.Body != nil {
 		var body struct {
 			Error struct {
