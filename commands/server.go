@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -33,6 +34,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
+	"github.com/josegonzalez/tidepool/internal/oidc"
+	"github.com/josegonzalez/tidepool/internal/oidc/oidcapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
@@ -285,6 +288,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return err
 	}
 	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger})
+	// The OIDC issuer (§7.19.3) is server.public_url, read per request.
+	// Servers' owners and templates come with the spawn flow (#39), and
+	// secret stores' audiences with #68; until both are wired no agent
+	// gets a token (404 unknown_server).
+	issuer, err := oidc.New(oidc.Options{Key: keyring.OIDCSigner(), Recorder: rec, Clock: c.clock,
+		Issuer: func() string { return mgr.Current().Server.PublicURL }})
+	if err != nil {
+		return err
+	}
+	warnHTTPIssuer(logger, "", cfg.Server.PublicURL)
+	oidcOpts := oidcapi.Options{Issuer: issuer, Logger: logger, Clock: c.clock}
 	// A valid configuration's agent endpoint always has a host, which is
 	// all AgentTLSConfig needs.
 	agentTLS, _ := keyring.AgentTLSConfig(cfg.Server.AgentEndpoint().Hostname())
@@ -348,6 +362,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			auditapi.Mount(auditOpts)(r)
+			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
 				uiTest.routes(feed, c.clock)(r)
 			}
@@ -371,7 +386,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			}),
 			authSvc.AgentGate(enrollapi.Authenticator(enrollSvc)),
 		},
-		MountAgent: enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock}),
+		MountAgent: func(r chi.Router) {
+			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
+			oidcapi.MountAgent(oidcOpts)(r)
+		},
 	})
 
 	if c.routesHook != nil {
@@ -383,6 +401,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	go server.ReloadOnSignal(runCtx, hup, reloadNotifier{mgr: mgr, after: func(old, next *config.Config) []string {
+		warnHTTPIssuer(logger, old.Server.PublicURL, next.Server.PublicURL)
 		authSvc.ConfigReloaded(runCtx, old, next)
 		provSvc.ConfigReloaded(old, next)
 		return afterReload(runCtx, tplSvc, authSvc)
@@ -476,6 +495,18 @@ func (r reloadNotifier) Reload() (config.ReloadResult, error) {
 // and returns the warnings of the reload: template names the declared
 // permission sets give that no template has, and a failure to store the
 // templates, which leaves the previous versions in effect.
+// warnHTTPIssuer warns when public_url, the OIDC issuer, becomes an
+// http URL: at startup (old is empty) or on a reload that changes it.
+// AWS, GCP and Azure accept identity tokens only from https issuers.
+func warnHTTPIssuer(logger *slog.Logger, old, next string) {
+	if old == next {
+		return
+	}
+	if u, err := url.Parse(next); err == nil && u.Scheme == "http" {
+		logger.Warn("oidc: server.public_url is http, and AWS, GCP and Azure accept identity tokens only from an https issuer")
+	}
+}
+
 func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Service) []string {
 	var warnings []string
 	if _, err := tpl.SyncConfig(ctx); err != nil {

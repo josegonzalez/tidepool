@@ -29,7 +29,7 @@ import (
 // it gets back.
 func TestServerAgentJoin(t *testing.T) {
 	t.Parallel()
-	st := newServerTest(t, "server:\n  http_listen: \":8181\"\n  metrics_listen: \"off\"\n  agent_listen: \"127.0.0.1:8443\"\n")
+	st := newServerTest(t, "server:\n  public_url: \"http://localhost:8181\"\n  http_listen: \":8181\"\n  metrics_listen: \"off\"\n  agent_listen: \"127.0.0.1:8443\"\n")
 	token := "tpj_" + strings.Repeat("ab", 32)
 	sum := sha256.Sum256([]byte(token))
 	now := st.cmd.clock.Now().UTC()
@@ -102,5 +102,30 @@ func TestServerAgentJoin(t *testing.T) {
 	_ = pr.Body.Close()
 	if pr.StatusCode == http.StatusOK {
 		t.Error("the main listener served /agent/join")
+	}
+
+	// The OIDC issuer is public_url, warned about for being http, and
+	// the identity-token route is on the agent listener, where it knows
+	// no server until #39.
+	var d gen.OIDCDiscovery
+	r = st.get("http://" + st.addr(":8181") + "/.well-known/openid-configuration")
+	r.JSON(t, &d)
+	if r.StatusCode != http.StatusOK || d.Issuer != "http://localhost:8181" {
+		t.Errorf("discovery = %d %+v", r.StatusCode, d)
+	}
+	if !strings.Contains(st.logs.String(), "accept identity tokens only from an https issuer") {
+		t.Error("no warning about an http issuer")
+	}
+	b2, _ := pem.Decode([]byte(c.Certificate))
+	agent := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13,
+		ServerName: "localhost", Time: fake.Now, Certificates: []tls.Certificate{{Certificate: [][]byte{b2.Bytes}, PrivateKey: k}}}}}
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+st.addr("127.0.0.1:8443")+"/agent/identity-token",
+		strings.NewReader(`{"store": "vault"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp = apitest.New(t).Send(t, agent, req)
+	var e gen.Error
+	resp.JSON(t, &e)
+	if resp.StatusCode != http.StatusNotFound || e.Error.Code != "unknown_server" {
+		t.Errorf("identity-token = %d %s", resp.StatusCode, resp.Body)
 	}
 }

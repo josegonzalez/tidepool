@@ -104,7 +104,10 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 		case !s.allowed(w, r, p, rule):
 			return
 		}
-		if p != nil {
+		// Public routes don't slide the session: their responses, such as
+		// static files and the OIDC documents, may be cached publicly
+		// and must not carry the session cookie.
+		if p != nil && !rule.Public {
 			s.slide(w, r, p)
 		}
 		next.ServeHTTP(w, r)

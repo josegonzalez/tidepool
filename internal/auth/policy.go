@@ -238,6 +238,13 @@ var DefaultRules = map[string]Rule{
 	// everything else the agent's certificate.
 	"POST /agent/join":  {JoinToken: true},
 	"POST /agent/renew": {Agent: true},
+
+	// The OIDC issuer (§7.19.3, #41): secret stores fetch the discovery
+	// document and the keys without credentials, and agents get their
+	// identity tokens with their certificates.
+	"GET /.well-known/openid-configuration": rulePublic,
+	"GET /oidc/jwks":                        rulePublic,
+	"POST /agent/identity-token":            {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

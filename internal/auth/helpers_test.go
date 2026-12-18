@@ -83,6 +83,7 @@ func (e *env) routes() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	r.Get("/open", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "open") })
 	r.Get("/static/*", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "static") })
+	r.Get("/oidc/jwks", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"keys":[]}`) })
 	r.Get(LoginPage, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "login") })
 	r.Get("/page", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "page") })
 	r.Get("/api/me", func(w http.ResponseWriter, r *http.Request) {

@@ -528,3 +528,22 @@ func (r *recorder) Header() http.Header {
 }
 func (r *recorder) Write(b []byte) (int, error) { return len(b), nil }
 func (r *recorder) WriteHeader(c int)           { r.code = c }
+
+// TestPublicRoutesDontSlide checks a signed-in request to a public
+// route, whose response may be cached publicly, carries no session
+// cookie, while other routes still slide the session.
+func TestPublicRoutesDontSlide(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	b, _ := e.signedIn("vera", RoleDeveloper)
+	e.clock.Advance(2 * time.Minute)
+	for _, path := range []string{"/oidc/jwks", "/static/app.css"} {
+		w := b.do(http.MethodGet, path, "")
+		if w.Code != http.StatusOK || w.Header().Get("Set-Cookie") != "" {
+			t.Errorf("%s = %d, Set-Cookie %q", path, w.Code, w.Header().Get("Set-Cookie"))
+		}
+	}
+	if w := b.do(http.MethodGet, "/api/me", ""); w.Header().Get("Set-Cookie") == "" {
+		t.Error("a signed-in route didn't slide the session")
+	}
+}
