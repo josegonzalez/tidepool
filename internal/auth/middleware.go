@@ -97,7 +97,8 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			return
 		case route == "":
 			// No route matches: the router answers 404 or 405.
-		case !ruled:
+		case !ruled || rule.agentRule():
+			// An agent route is served only by the agent listener.
 			s.noRule(w, r, route)
 			return
 		case !s.allowed(w, r, p, rule):

@@ -130,6 +130,17 @@ func (s Server) validate(ch *checker) {
 		}
 	}
 	validListen(ch, "server.ssh_listen", s.SSHListen)
+	validListen(ch, "server.agent_listen", s.AgentListen)
+	for _, o := range []struct{ key, addr string }{
+		{"server.http_listen", s.HTTPListen}, {"server.metrics_listen", s.MetricsListen}, {"server.ssh_listen", s.SSHListen},
+	} {
+		if (o.key != "server.metrics_listen" || s.MetricsEnabled()) && listensOverlap(s.AgentListen, o.addr) {
+			ch.add("server.agent_listen", "must not share a port with %s (%q); got %q", o.key, o.addr, s.AgentListen)
+		}
+	}
+	if s.AgentURL != "" && !validAgentURL(s.AgentURL) {
+		ch.add("server.agent_url", `must be an https URL with a host and nothing after it but "/"`)
+	}
 	if r := s.MoshUDPPorts; r.Low < 1 || r.High > 65535 || r.Low > r.High {
 		ch.add("server.mosh_udp_ports", "must be low-high with ports from 1 to 65535; got %d-%d", r.Low, r.High)
 	}
@@ -177,6 +188,14 @@ func validHTTPURL(s string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
 		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.User == nil &&
 		!strings.Contains(u.EscapedPath(), "@")
+}
+
+// validAgentURL reports whether s is an https URL with a host and no
+// user, path, query or fragment.
+func validAgentURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == ""
 }
 
 func (u Users) validate(ch *checker) {

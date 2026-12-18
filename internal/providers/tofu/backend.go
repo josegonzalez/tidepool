@@ -165,7 +165,7 @@ func (b *Backend) listen() error {
 		return fmt.Errorf("tofu: listening for the state backend: %w", err)
 	}
 	b.base = "http://" + ln.Addr().String()
-	limited := &limitListener{Listener: ln, slots: make(chan struct{}, MaxConns)}
+	limited := newLimitListener(ln, MaxConns)
 	b.ln = limited
 	srv := &http.Server{Handler: http.HandlerFunc(b.serve), ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: backendReadTimeout, WriteTimeout: backendWriteTimeout, IdleTimeout: backendIdleTimeout,
@@ -436,14 +436,30 @@ func ClearLocks(ctx context.Context, st *store.Store) error {
 
 // limitListener accepts at most cap(slots) connections at once, as
 // golang.org/x/net/netutil's LimitListener does: Accept waits for a
-// connection to close before it takes another.
+// connection to close before it takes another, or for Close.
 type limitListener struct {
 	net.Listener
-	slots chan struct{}
+	slots     chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newLimitListener(ln net.Listener, n int) *limitListener {
+	return &limitListener{Listener: ln, slots: make(chan struct{}, n), done: make(chan struct{})}
+}
+
+// Close closes the listener and ends an Accept waiting for a slot.
+func (l *limitListener) Close() error {
+	l.closeOnce.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
-	l.slots <- struct{}{}
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	c, err := l.Listener.Accept()
 	if err != nil {
 		<-l.slots

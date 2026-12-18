@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -353,13 +352,7 @@ func (s *Service) clientIP(r *http.Request) string {
 // clientKey is the client address for the rate limiter: an IPv6 address
 // by its /64, since a host normally controls a whole /64.
 func (s *Service) clientKey(r *http.Request) string {
-	ip := s.clientIP(r)
-	a, err := netip.ParseAddr(ip)
-	if err != nil || !a.Is6() {
-		return ip
-	}
-	p, _ := a.Prefix(64)
-	return p.String()
+	return ClientKey(s.clientIP(r))
 }
 
 // ipRule reports whether the per-client sign-in limit applies. With

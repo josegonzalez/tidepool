@@ -62,6 +62,13 @@ tags:
     description: Users, invites, their tokens and permission sets, for admins (PRD §7.26.2 to §7.26.4), and accepting an invite.
   - name: Templates
     description: The templates a user may make servers from (PRD §7.2, §7.26.4).
+  - name: Agent
+    description: |
+      The agents' endpoints (PRD §13.12). They are served on their own
+      address, `server.agent_listen` (`server.agent_url`), over TLS that
+      Tidepool ends itself with a certificate from its TLS CA, which
+      user-data carries; a proxy must not end TLS in front of it. Every
+      endpoint but joining needs the agent's mTLS client certificate.
 
 paths:
   /healthz:
@@ -2292,6 +2299,118 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /agent/join:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentJoin
+      tags: [Agent]
+      summary: Exchange a join token for the agent's certificate
+      description: |
+        A server's agent sends its one-use join token (valid for 15
+        minutes) and a certificate request for a key it made (ECDSA P-256
+        or P-384, or Ed25519), and gets a client certificate from the TLS
+        CA naming the server (`vm:<id>`, URI `tidepool://vm/<id>`), valid
+        for 24 hours, with the CA's certificate. The agent renews it at
+        `renew_after`, half its lifetime, with `/agent/renew`. Joining
+        again revokes the server's earlier certificates. A token that is
+        unknown, used, revoked or expired answers `401 invalid_token`
+        without saying which, and a host's join token `409 token_kind`.
+        After 5 refused tokens from one address, it waits a minute,
+        doubling up to 15 minutes (`429 rate_limited`). Served on the
+        agent listener; needs no client certificate, and the connection
+        is closed after the response.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentJoinRequest"
+      responses:
+        "200":
+          description: The agent's certificate.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentCertificate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /agent/renew:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentRenew
+      tags: [Agent]
+      summary: Renew the agent's certificate
+      description: |
+        With its current certificate as the TLS client certificate, the
+        agent sends a certificate request for a new key and gets a new
+        certificate valid for 24 hours. The certificate it renewed is
+        revoked at once. Only the agent's newest certificate can renew
+        (`409 not_newest`), at most once a minute (`429 renew_too_soon`).
+        An agent holds at most 4 connections to the agent listener, and
+        one address 1024; another answers `429 too_many_connections`.
+        A missing certificate answers `401 certificate_required`, and a
+        revoked, expired or unknown one `401 invalid_certificate`: the
+        agent then needs a new join token. Served on the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentRenewRequest"
+      responses:
+        "200":
+          description: The agent's new certificate.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentCertificate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2538,6 +2657,63 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    AgentJoinRequest:
+      type: object
+      required: [token, csr]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          description: The join token, `tpj_` and 64 hex digits.
+        csr:
+          type: string
+          description: A PEM `CERTIFICATE REQUEST` for the agent's key. Only its key is used.
+    AgentRenewRequest:
+      type: object
+      required: [csr]
+      additionalProperties: false
+      properties:
+        csr:
+          type: string
+          description: A PEM `CERTIFICATE REQUEST` for the agent's new key. Only its key is used.
+    AgentIdentity:
+      type: object
+      required: [kind, id]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [vm, host]
+          x-enum-varnames: [AgentKindVM, AgentKindHost]
+        id:
+          type: string
+          description: The server's or host's id.
+    AgentCertificate:
+      type: object
+      required: [agent, serial, certificate, ca, not_before, not_after, renew_after]
+      additionalProperties: false
+      properties:
+        agent:
+          $ref: "#/components/schemas/AgentIdentity"
+        serial:
+          type: string
+          description: The certificate's serial number in hex.
+        certificate:
+          type: string
+          description: The client certificate, PEM.
+        ca:
+          type: string
+          description: The TLS CA's certificate, PEM, which also signs the agent listener's certificate.
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+        renew_after:
+          type: string
+          format: date-time
+          description: When to renew, half the certificate's lifetime.
     Error:
       type: object
       description: The body of every error response.

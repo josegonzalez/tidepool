@@ -46,6 +46,24 @@ func (e ActivityKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentIdentityKind.
+const (
+	AgentKindHost AgentIdentityKind = "host"
+	AgentKindVM   AgentIdentityKind = "vm"
+)
+
+// Valid indicates whether the value is a known member of the AgentIdentityKind enum.
+func (e AgentIdentityKind) Valid() bool {
+	switch e {
+	case AgentKindHost:
+		return true
+	case AgentKindVM:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditActorKind.
 const (
 	AuditActorKindAgent     AuditActorKind = "agent"
@@ -1211,6 +1229,50 @@ type ActivityTarget struct {
 
 	// Type Example: vm
 	Type *string `json:"type,omitempty"`
+}
+
+// AgentCertificate defines model for AgentCertificate.
+type AgentCertificate struct {
+	Agent AgentIdentity `json:"agent"`
+
+	// Ca The TLS CA's certificate, PEM, which also signs the agent listener's certificate.
+	Ca string `json:"ca"`
+
+	// Certificate The client certificate, PEM.
+	Certificate string    `json:"certificate"`
+	NotAfter    time.Time `json:"not_after"`
+	NotBefore   time.Time `json:"not_before"`
+
+	// RenewAfter When to renew, half the certificate's lifetime.
+	RenewAfter time.Time `json:"renew_after"`
+
+	// Serial The certificate's serial number in hex.
+	Serial string `json:"serial"`
+}
+
+// AgentIdentity defines model for AgentIdentity.
+type AgentIdentity struct {
+	// Id The server's or host's id.
+	Id   string            `json:"id"`
+	Kind AgentIdentityKind `json:"kind"`
+}
+
+// AgentIdentityKind defines model for AgentIdentity.Kind.
+type AgentIdentityKind string
+
+// AgentJoinRequest defines model for AgentJoinRequest.
+type AgentJoinRequest struct {
+	// Csr A PEM `CERTIFICATE REQUEST` for the agent's key. Only its key is used.
+	Csr string `json:"csr"`
+
+	// Token The join token, `tpj_` and 64 hex digits.
+	Token string `json:"token"`
+}
+
+// AgentRenewRequest defines model for AgentRenewRequest.
+type AgentRenewRequest struct {
+	// Csr A PEM `CERTIFICATE REQUEST` for the agent's new key. Only its key is used.
+	Csr string `json:"csr"`
 }
 
 // AuditActor defines model for AuditActor.
@@ -2783,6 +2845,12 @@ type ListUsersParams struct {
 	// Limit The most items to return.
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// AgentJoinJSONRequestBody defines body for AgentJoin for application/json ContentType.
+type AgentJoinJSONRequestBody = AgentJoinRequest
+
+// AgentRenewJSONRequestBody defines body for AgentRenew for application/json ContentType.
+type AgentRenewJSONRequestBody = AgentRenewRequest
 
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest

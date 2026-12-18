@@ -23,6 +23,12 @@ if (!process.env.TIDEPOOL_UI_SSH_PORT) {
   // gets a free port of its own so it never clashes with anything.
   process.env.TIDEPOOL_UI_SSH_PORT = String(await freePort([Number(process.env.TIDEPOOL_UI_PORT)]));
 }
+if (!process.env.TIDEPOOL_UI_AGENT_PORT) {
+  // The agent listener (server.agent_listen) gets a free port too.
+  process.env.TIDEPOOL_UI_AGENT_PORT = String(
+    await freePort([Number(process.env.TIDEPOOL_UI_PORT), Number(process.env.TIDEPOOL_UI_SSH_PORT)]),
+  );
+}
 if (!process.env.TIDEPOOL_UI_DATA) {
   process.env.TIDEPOOL_UI_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "tidepool-ui-"));
   // An empty configuration file, so nothing outside the run is read.
@@ -91,6 +97,7 @@ export default defineConfig({
       TIDEPOOL_SERVER_HTTP_LISTEN: `127.0.0.1:${port}`,
       TIDEPOOL_SERVER_METRICS_LISTEN: "off",
       TIDEPOOL_SERVER_SSH_LISTEN: `127.0.0.1:${process.env.TIDEPOOL_UI_SSH_PORT}`,
+      TIDEPOOL_SERVER_AGENT_LISTEN: `127.0.0.1:${process.env.TIDEPOOL_UI_AGENT_PORT}`,
       // The admin signs in with this password first and must change it;
       // see e2e/auth.setup.mjs.
       TIDEPOOL_AUTH_BOOTSTRAP_ADMIN: `admin:${temporaryPassword}`,

@@ -54,7 +54,7 @@ func newServerTest(t *testing.T, yaml string) *serverTest {
 		logs:    &logtest.Buffer{},
 		addrs:   map[string]string{},
 		hup:     make(chan chan<- os.Signal, 1),
-		listens: make(chan string, 2),
+		listens: make(chan string, 4),
 	}
 	st.writeConfig(yaml)
 	st.cmd = &ServerCommand{
@@ -338,6 +338,10 @@ func TestServerMetricsOff(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	// The agent listener comes after the HTTP one.
+	if addr := <-st.listens; addr != ":8443" {
+		t.Errorf("listened on %q second", addr)
+	}
 	if len(st.listens) != 0 || strings.Contains(st.logs.String(), `"listener":"metrics"`) {
 		t.Error("metrics were served with metrics_listen off")
 	}
@@ -437,6 +441,18 @@ func TestServerStartupErrors(t *testing.T) {
 		{"http listen fails", func(st *serverTest) {
 			st.cmd.listen = func(string, string) (net.Listener, error) { return nil, errors.New("address in use") }
 		}, "listening on server.http_listen: address in use"},
+		{"agent listen fails", func(st *serverTest) {
+			real := st.cmd.listen
+			st.cmd.listen = func(network, addr string) (net.Listener, error) {
+				if addr == ":8443" {
+					return nil, errors.New("address in use")
+				}
+				return real(network, addr)
+			}
+		}, "listening on server.agent_listen: address in use"},
+		{"ssh ca missing while in use", func(st *serverTest) {
+			st.exec(`INSERT INTO pki_keys (name, fingerprint, created_at) VALUES ('ssh-ca.key', 'ab', 0)`)
+		}, "ssh-ca.key is missing"},
 		{"metrics listen fails", func(st *serverTest) {
 			real := st.cmd.listen
 			st.cmd.listen = func(network, addr string) (net.Listener, error) {

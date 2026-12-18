@@ -103,9 +103,9 @@ func TestServer(t *testing.T) {
 	t.Parallel()
 	bin := buildTidepool(t)
 	dir := t.TempDir()
-	httpAddr, metricsAddr := freePort(t), freePort(t)
+	httpAddr, metricsAddr, agentAddr := freePort(t), freePort(t), freePort(t)
 	config := filepath.Join(dir, "tidepool.yml")
-	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  ssh_listen: \":2222\"\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", httpAddr, metricsAddr, filepath.Join(dir, "data"))
+	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  agent_listen: %q\n  ssh_listen: \":2222\"\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", httpAddr, metricsAddr, agentAddr, filepath.Join(dir, "data"))
 	if err := os.WriteFile(config, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 
-	// Wait for both listeners from the JSON log on stdout, for at most 30
+	// Wait for the three listeners from the JSON log on stdout, for at most 30
 	// seconds, so a server that hangs fails with its logs.
 	type scanResult struct {
 		logs string
@@ -134,7 +134,7 @@ func TestServer(t *testing.T) {
 		lines := bufio.NewScanner(stdout)
 		listening := 0
 		var logs strings.Builder
-		for listening < 2 && lines.Scan() {
+		for listening < 3 && lines.Scan() {
 			logs.WriteString(lines.Text() + "\n")
 			var entry struct {
 				Msg string `json:"msg"`
@@ -148,7 +148,7 @@ func TestServer(t *testing.T) {
 			}
 		}
 		var err error
-		if listening < 2 {
+		if listening < 3 {
 			err = fmt.Errorf("the server stopped before listening")
 		}
 		started <- scanResult{logs.String(), err}
@@ -174,6 +174,7 @@ func TestServer(t *testing.T) {
 	}
 
 	signIn(t, "http://"+httpAddr)
+	checkAgentListener(t, agentAddr, filepath.Join(dir, "data", "keys"))
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

@@ -50,6 +50,9 @@ func (h *harness) router(t *testing.T) http.Handler {
 	})
 	r.Patch("/things/{id}", func(w http.ResponseWriter, req *http.Request) {
 		ctx := WithActor(req.Context(), Actor{Kind: KindUser, ID: "u1", Name: "vera"})
+		if !InWriteRequest(ctx) {
+			t.Error("InWriteRequest = false in a write request")
+		}
 		Annotate(ctx, "thing.rename", Target{Type: "thing", ID: chi.URLParam(req, "id")}, map[string]any{"via": "api"})
 		SetChange(ctx, map[string]any{"name": "a", "password": "x"}, map[string]any{"name": "b", "password": "y"})
 		if got := RequestFrom(ctx); got.ClientIP != "203.0.113.5" || got.ID != "rid-1" {
@@ -78,6 +81,9 @@ func (h *harness) router(t *testing.T) http.Handler {
 	})
 	r.Post("/panic", func(w http.ResponseWriter, req *http.Request) { panic("boom") })
 	r.Get("/read", func(w http.ResponseWriter, req *http.Request) {
+		if InWriteRequest(req.Context()) {
+			t.Error("InWriteRequest = true in a read")
+		}
 		if got := RequestFrom(req.Context()); got.ClientIP != "203.0.113.5" || got.Pattern != "GET /read" {
 			t.Error("a read has no request info")
 		}

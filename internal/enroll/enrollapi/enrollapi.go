@@ -1,0 +1,189 @@
+// Package enrollapi serves the agent listener's enrollment endpoints
+// (PRD §13.12): POST /agent/join, which takes a join token, and POST
+// /agent/renew, which takes the agent's client certificate. Their access
+// rules are in internal/auth's route policy, checked by auth.AgentGate
+// with the Authenticator here. Refused join tokens count against the
+// client's address, as refused invite tokens do.
+package enrollapi
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/server"
+)
+
+// maxBody bounds a request body: a token and a certificate request.
+const maxBody = 16 << 10
+
+// Options configures the routes.
+type Options struct {
+	Service *enroll.Service
+	Logger  *slog.Logger
+	Clock   clock.Clock
+}
+
+type agentKey struct{}
+
+// AgentFrom returns the agent the request's certificate names, set by
+// Authenticator.
+func AgentFrom(ctx context.Context) (enroll.Agent, bool) {
+	a, ok := ctx.Value(agentKey{}).(enroll.Agent)
+	return a, ok
+}
+
+// Authenticator checks an agent's certificate with the service, for
+// auth.AgentGate, and puts the agent in the request's context and as
+// its audit actor.
+func Authenticator(svc *enroll.Service) auth.AgentAuthenticator {
+	return func(r *http.Request, c *x509.Certificate) (*http.Request, error) {
+		a, err := svc.Authenticate(r.Context(), c)
+		if errors.Is(err, enroll.ErrCertInvalid) {
+			return nil, auth.ErrAgentRefused
+		}
+		if err != nil {
+			return nil, err
+		}
+		ctx := context.WithValue(r.Context(), agentKey{}, a)
+		ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindAgent, ID: a.Identity.ID, Name: a.Identity.String()})
+		return r.WithContext(ctx), nil
+	}
+}
+
+// Mount returns the function that adds the routes, for
+// server.Options.MountAgent.
+func Mount(o Options) func(chi.Router) {
+	a := &api{svc: o.Service, log: o.Logger, clock: o.Clock, limit: auth.NewClientLimiter()}
+	if a.log == nil {
+		a.log = slog.Default()
+	}
+	if a.clock == nil {
+		a.clock = clock.New()
+	}
+	return func(r chi.Router) {
+		r.Post("/agent/join", a.join)
+		r.Post("/agent/renew", a.renew)
+	}
+}
+
+type api struct {
+	svc   *enroll.Service
+	log   *slog.Logger
+	clock clock.Clock
+	limit *auth.ClientLimiter
+}
+
+// clientKey is the limiter key of the request's peer: the agent
+// listener has no proxy in front.
+func clientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return auth.ClientKey(host)
+}
+
+// rateLimited answers a client that has had too many join tokens
+// refused.
+func rateLimited(w http.ResponseWriter, r *http.Request, wait time.Duration) {
+	audit.Annotate(r.Context(), "join_token.use", audit.Target{Type: "join_token"}, map[string]any{"reason": "rate_limited"})
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)))
+	server.WriteError(w, http.StatusTooManyRequests, "rate_limited", "Too many join tokens from this address were refused; try again later.")
+}
+
+func (a *api) join(w http.ResponseWriter, r *http.Request) {
+	key := clientKey(r)
+	if wait := a.limit.Wait(key, a.clock.Now()); wait > 0 {
+		rateLimited(w, r, wait)
+		return
+	}
+	var body gen.AgentJoinRequest
+	if !server.DecodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	csr, ok := parseCSR(w, body.Csr)
+	if !ok {
+		return
+	}
+	e, err := a.svc.Join(r.Context(), body.Token, csr)
+	switch {
+	case errors.Is(err, enroll.ErrTokenInvalid):
+		a.limit.Fail(key, a.clock.Now())
+		server.WriteError(w, http.StatusUnauthorized, "invalid_token", "The join token is unknown, used, revoked or expired.")
+	case errors.Is(err, enroll.ErrTokenKind):
+		server.WriteError(w, http.StatusConflict, "token_kind", "This join token is for a host; hosts enroll with `tidepool agent enroll`.")
+	case err != nil:
+		a.fail(w, r, err)
+	default:
+		a.limit.Success(key)
+		server.WriteJSON(w, http.StatusOK, certificate(e.Identity, e.Cert, e.CAPEM))
+	}
+}
+
+func (a *api) renew(w http.ResponseWriter, r *http.Request) {
+	// AgentGate's authenticator always sets the agent on this route.
+	agent, _ := AgentFrom(r.Context())
+	var body gen.AgentRenewRequest
+	if !server.DecodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	csr, ok := parseCSR(w, body.Csr)
+	if !ok {
+		return
+	}
+	c, err := a.svc.Renew(r.Context(), agent, csr)
+	switch {
+	case errors.Is(err, enroll.ErrCertInvalid):
+		server.WriteError(w, http.StatusUnauthorized, "invalid_certificate", "The certificate was revoked; join again with a new join token.")
+	case errors.Is(err, enroll.ErrNotNewest):
+		server.WriteError(w, http.StatusConflict, "not_newest", "Only the agent's newest certificate can renew.")
+	case errors.Is(err, enroll.ErrTooSoon):
+		w.Header().Set("Retry-After", "60")
+		server.WriteError(w, http.StatusTooManyRequests, "renew_too_soon", "The certificate was issued less than a minute ago.")
+	case err != nil:
+		a.fail(w, r, err)
+	default:
+		server.WriteJSON(w, http.StatusOK, certificate(agent.Identity, c, a.svc.CAPEM()))
+	}
+}
+
+func parseCSR(w http.ResponseWriter, s string) (*x509.CertificateRequest, bool) {
+	csr, err := pki.ParseCSR([]byte(s))
+	if err != nil {
+		server.WriteError(w, http.StatusBadRequest, "invalid_csr", err.Error())
+		return nil, false
+	}
+	return csr, true
+}
+
+func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
+	a.log.Error("enroll: a request failed", slog.String("error", err.Error()),
+		slog.String("request_id", server.RequestID(r.Context())))
+	server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+}
+
+func certificate(id pki.Identity, c pki.AgentCert, ca []byte) gen.AgentCertificate {
+	return gen.AgentCertificate{
+		Agent:       gen.AgentIdentity{Kind: gen.AgentIdentityKind(id.Kind), Id: id.ID},
+		Serial:      c.Serial,
+		Certificate: string(c.PEM),
+		Ca:          string(ca),
+		NotBefore:   c.NotBefore,
+		NotAfter:    c.NotAfter,
+		RenewAfter:  c.NotAfter.Add(-pki.AgentCertLifetime / 2),
+	}
+}

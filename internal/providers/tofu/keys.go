@@ -83,7 +83,7 @@ func LoadStateKey(o config.OpenTofu, dataDir string, encrypted bool) ([]byte, er
 		}
 		return key, nil
 	}
-	return providers.LoadKey(providers.KeyFile{Path: o.StateKeyPath(dataDir), Name: "OpenTofu state key",
+	return providers.LoadKey(providers.KeyFile{Path: o.StateKeyPath(dataDir), Name: "OpenTofu state key", SharedDir: o.StateKeyFile != "",
 		Missing: "stored OpenTofu states are encrypted with it. Restore the file from a backup of /data/keys; " +
 			"without it the states can't be read"}, encrypted, o.StateEncryption)
 }

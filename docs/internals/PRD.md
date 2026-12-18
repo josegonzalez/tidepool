@@ -309,7 +309,11 @@ Set per template:
 
 #### 7.4.4 Join token and agent identity
 
-The join token is valid once, for 15 minutes. The agent exchanges it for an mTLS client certificate issued by Tidepool's internal CA, valid for 24 hours and renewed by the agent at half its lifetime. The certificate names the server id. Terminating a server revokes its certificate. A join token that expires before use leaves the server in `bootstrapping` until the step times out, and the server becomes `failed`.
+The join token is valid once, for 15 minutes, and is stored only as its SHA-256. The agent makes its own key (ECDSA P-256 or P-384, or Ed25519) and exchanges the token and a certificate request for it for an mTLS client certificate issued by Tidepool's internal TLS CA, valid for 24 hours and renewed by the agent at half its lifetime. The certificate names the server id, as its common name `vm:<id>` and its URI SAN `tidepool://vm/<id>`, so its private key never leaves the server. Renewing takes the current certificate and a new certificate request, is open only to the agent's newest certificate and at most once a minute, and revokes the certificate it replaces at once. Joining again, as after a certificate expired while the server was stopped (§7.4.5), revokes the server's earlier certificates. Terminating a server revokes its certificate. Tidepool is the only party that checks these certificates, so there is no CRL: every request on the agent listener checks the presented certificate against the certificates Tidepool issued (`agent_certs`, §10.1), and a revoked one stops working at once. Creating, using and revoking join tokens, and issuing, renewing and revoking certificates, are audited, refusals included. A join token that expires before use leaves the server in `bootstrapping` until the step times out, and the server becomes `failed`.
+
+The agent endpoints (§13.12) are served on an address of their own, `server.agent_listen` (port 8443 by default), where Tidepool ends TLS itself with a certificate from its TLS CA, made at startup for the host of `server.agent_url` (by default `public_url`'s host on that port) and made again at half its 30-day lifetime. Agents reach it at `server.agent_url` and trust the TLS CA's certificate, which user-data carries (§7.4.1). The operator must not end TLS for that port at a proxy, since the agents' client certificates have to reach Tidepool (§15.5). Changing `public_url` or `server.agent_url` needs a restart, like the listen addresses (§7.25.2), since the listener's certificate is made for the host at startup. The listener takes TLS 1.3 and HTTP/1.1 only, gives the TLS handshake and request headers 5 seconds and a request 30 seconds to send its headers and body, and holds at most 4096 connections at once. A connection counts as an agent's only once the agent gate has accepted its certificate, checked against `agent_certs`, on an agent route; until then, and for joins, revoked certificates and connections without one, it is unverified. Unverified connections have a budget of their own: at most 256 at once, the oldest closed when a new one arrives with the budget full, and 8 from one address (an IPv6 address by its /64), more from that address closed at once. An agent holds at most 4 connections (its tunnel and a few while it renews) and one address at most 1024 agents' connections, for agents behind one NAT; another request is answered `429 too_many_connections`. A request without a verified client certificate, and every refused request, closes its connection after the response. After 5 refused join tokens from one address, joins from it wait a minute, doubling up to 15 minutes, as invite acceptance does (§7.26.1); a token's format and its hash are checked before any write. Unlike sign-in and invite acceptance, this limiter doesn't fail closed: when it holds 10,000 blocked addresses, a new one takes the place of the one closest to unblocking, since join tokens are 256-bit random values no number of guesses finds, and failing closed would turn away every agent.
+
+An agent whose certificate expired, as while its server was stopped, must join without presenting it: the listener verifies a presented client certificate during the TLS handshake, so an expired one fails the handshake before the request is read. The agent drops its expired certificate and joins with a new token.
 
 #### 7.4.5 Stop, start and terminate
 
@@ -765,6 +769,8 @@ server:
   http_listen: ":8080"
   metrics_listen: "127.0.0.1:9464"  # GET /metrics only; "off" serves no metrics
   ssh_listen: ":22"
+  agent_listen: ":8443"        # the agent endpoints, with TLS Tidepool ends itself (§7.4.4)
+  agent_url: ""                # https URL agents reach agent_listen at; empty is public_url's host on agent_listen's port
   mosh_udp_ports: "60000-61000"
   time_zone: UTC
 
@@ -929,7 +935,7 @@ Discovery sources (§7.35.13) follow the same rule. They are declared in the fil
 
 #### 7.25.2 Reloadable and non-reloadable
 
-Everything except the listen addresses (`server.http_listen`, `server.metrics_listen` and `server.ssh_listen`), the data directory, the UDP port range and `keys.kms` reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
+Everything except the listen addresses (`server.http_listen`, `server.metrics_listen`, `server.ssh_listen` and `server.agent_listen`), `server.agent_url` and, while `server.agent_url` is empty, `server.public_url` for the agent listener's certificate (§7.4.4), the data directory, the UDP port range and `keys.kms` reloads on `SIGHUP` or `POST /api/admin/reload`. Reloads never change running servers' templates (§7.28). A reload whose file or environment is invalid changes nothing and returns the errors. Otherwise it applies the reloadable changes, keeps the running value of the others, and reports which keys were applied and which need a restart.
 
 ### 7.26 Authentication and roles
 
@@ -1305,6 +1311,8 @@ When the control server is down, servers keep running. Gateway, mosh and web ter
 | User SSH key                       | Users             | Until removed                    | Gateway auth; direct SSH where allowed      |
 | Gateway SSH host key               | Gateway           | Long-lived, in `/data/keys`      | Users verify the gateway                    |
 | Internal SSH CA                    | Control server    | Long-lived, in `/data/keys`      | Signs gateway-to-server certificates        |
+| Internal TLS CA                    | Control server    | 10-year root, in `/data/keys`    | Signs agent certificates and the agent listener's |
+| OIDC signing key                   | Control server    | Long-lived, in `/data/keys`      | Signs OIDC identity tokens (§7.19.3)        |
 | Gateway-to-server SSH certificate  | Gateway           | 1 hour                           | Gateway logs in to the server's sshd        |
 | Join token                         | New server        | One use, 15 minutes              | Agent's first contact (§7.4.4)              |
 | Host join token                    | Registered host   | One use, 15 minutes              | Host enrollment (§7.35.1)                   |
@@ -1380,7 +1388,7 @@ One Go binary, `tidepool`, runs as the control server (`tidepool server`), the a
 
 Subsystems of the control server:
 
-- **HTTP server**: web UI, JSON API, SSE and WebSocket streams, previews, the OIDC issuer and the agent endpoints. The OpenTofu state backend listens on a loopback port of its own (§7.33.1).
+- **HTTP server**: web UI, JSON API, SSE and WebSocket streams, previews, the OIDC issuer and the agent endpoints, which have a listener of their own whose TLS Tidepool ends with its TLS CA (§7.4.4). The OpenTofu state backend listens on a loopback port of its own (§7.33.1).
 - **SSH gateway** and **mosh manager** (§7.11, §7.13), sharing one SSH hop and recorder. The hop checks host keys (§7.11.7) and reaches agentless hosts directly or through a relay agent's tunnel (§7.35.12).
 - **Lifecycle manager**: idle and lifetime timers, pauses, warnings, pool sizing and recycling, quota checks.
 - **Provider runner**: runs scripts and `tofu` with per-run state credentials.
@@ -1393,7 +1401,7 @@ On-disk layout:
 
 - `/data/tidepool.db` - the database
 - `/data/tidepool.yml` - configuration
-- `/data/keys/` - gateway host key, SSH CA, TLS CA, OIDC signing key, OpenTofu state key and provider env key; wrapped by an external KMS when `keys.kms` is set (§8.7.3)
+- `/data/keys/` - gateway host key, SSH CA (`ssh-ca.key`, Ed25519), TLS CA (`tls-ca.key`, an ECDSA P-256 key with its self-signed root), OIDC signing key (`oidc-signing.key`, RSA 3072 for RS256), OpenTofu state key and provider env key; wrapped by an external KMS when `keys.kms` is set (§8.7.3). The SSH CA, TLS CA and OIDC key are made on the first start, with mode 0600, in a directory of mode 0700; key files are read without following symbolic links and refused, like the provider env key and the OpenTofu state key, when they are not regular files, when group or others can read or write them, or when another user owns them or the directory or others can write to the directory (a state key in its own `opentofu.state_key_file`, such as a mounted secret, may be reached through symbolic links, which are resolved once before the file they lead to is checked, and its directory isn't checked); and the fingerprint of each is recorded in the database (`pki_keys`); the server refuses to start, naming the file, when one of them is missing or holds another key than the one recorded, rather than make a new one nothing issued before would match
 - `/data/recordings/` - local recordings, including rehydrated ones
 - `/data/providers/` - provider scripts and modules, and per-run working directories
 - `/data/agent/` - agent binaries served to servers
@@ -1438,7 +1446,7 @@ CREATE TABLE vms (
   pool_state TEXT,                    -- null | ready | claimed
   is_job INTEGER NOT NULL DEFAULT 0,
   running_since TIMESTAMP, last_activity_at TIMESTAMP,
-  agent_last_seen_at TIMESTAMP, agent_cert_serial TEXT,
+  agent_last_seen_at TIMESTAMP,
   error TEXT, created_at TIMESTAMP NOT NULL, terminated_at TIMESTAMP,
   UNIQUE (owner_id, name, terminated_at)
 );
@@ -1493,11 +1501,13 @@ CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL,
 CREATE TABLE run_jobs (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL, command TEXT NOT NULL, artifact_path TEXT, keep_on_failure INTEGER NOT NULL, exit_code INTEGER, started_at TIMESTAMP, ended_at TIMESTAMP);
 CREATE TABLE provider_state (resource_key TEXT NOT NULL, kind TEXT NOT NULL, state BLOB, lock_id TEXT, lock_info TEXT, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (resource_key, kind));  -- resource_key: <provider id>/<resource>; kind: script (a script's blob) | tofu (the http backend's state and lock) | tofu-inputs (a module's last inputs, §7.33.1)
 
-CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, profile_id TEXT NOT NULL, mode TEXT NOT NULL, address TEXT, state TEXT NOT NULL, agent_last_seen_at TIMESTAMP, agent_cert_serial TEXT, enrolled_by TEXT NOT NULL, enrolled_at TIMESTAMP NOT NULL, deregistered_at TIMESTAMP, relay INTEGER NOT NULL DEFAULT 0, relay_selector TEXT, discovery_source_id TEXT, discovery_ref TEXT, gone_at TIMESTAMP);  -- mode: agent | agentless; relay: an agent host an admin marked as a relay (§7.35.12); relay_selector: an agentless host's own selector, JSON labels (null inherits the profile's); discovery_source_id, discovery_ref (the instance id), gone_at: a discovered host (§7.35.13)
+CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, profile_id TEXT NOT NULL, mode TEXT NOT NULL, address TEXT, state TEXT NOT NULL, agent_last_seen_at TIMESTAMP, enrolled_by TEXT NOT NULL, enrolled_at TIMESTAMP NOT NULL, deregistered_at TIMESTAMP, relay INTEGER NOT NULL DEFAULT 0, relay_selector TEXT, discovery_source_id TEXT, discovery_ref TEXT, gone_at TIMESTAMP);  -- mode: agent | agentless; relay: an agent host an admin marked as a relay (§7.35.12); relay_selector: an agentless host's own selector, JSON labels (null inherits the profile's); discovery_source_id, discovery_ref (the instance id), gone_at: a discovered host (§7.35.13)
 CREATE TABLE host_labels (host_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (host_id, key));  -- source: enrollment | ui | agent | discovery
 CREATE TABLE host_profiles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, current_version INTEGER NOT NULL);  -- a version's spec also holds relay_selector, injected_credentials and recording_retention (§7.35.2)
 CREATE TABLE host_profile_versions (profile_id TEXT NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, published_by TEXT NOT NULL, published_at TIMESTAMP NOT NULL, PRIMARY KEY (profile_id, version));
-CREATE TABLE host_join_tokens (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, profile_id TEXT NOT NULL, labels TEXT NOT NULL, created_by TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_by_host_id TEXT);
+CREATE TABLE join_tokens (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, target_id TEXT, profile_id TEXT, labels TEXT, created_by TEXT NOT NULL, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, used_by TEXT, revoked_at TIMESTAMP);  -- servers' and hosts' join tokens (§7.4.4, §7.35.1); kind: vm (target_id the server) | host (profile_id and labels, JSON); token_hash: SHA-256; used_by: vm:<id> or host:<id>
+CREATE TABLE agent_certs (serial TEXT PRIMARY KEY, agent_kind TEXT NOT NULL, agent_id TEXT NOT NULL, join_token_id TEXT, not_before TIMESTAMP NOT NULL, not_after TIMESTAMP NOT NULL, issued_at TIMESTAMP NOT NULL, revoked_at TIMESTAMP, revoke_reason TEXT, replaced_by TEXT);  -- every agent certificate issued (§7.4.4), checked on each agent request; revoke_reason: renewed | rejoined | terminated | deregistered
+CREATE TABLE pki_keys (name TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, created_at TIMESTAMP NOT NULL);  -- the SHA-256 fingerprints of the keys in /data/keys (§9), never the keys
 CREATE TABLE access_requests (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id TEXT, label_selector TEXT, login TEXT NOT NULL, sudo INTEGER NOT NULL, reason TEXT NOT NULL, duration_seconds INTEGER NOT NULL, state TEXT NOT NULL, created_at TIMESTAMP NOT NULL, decided_at TIMESTAMP);  -- state: pending | approved | denied | cancelled | expired
 CREATE TABLE access_approvals (request_id TEXT NOT NULL, approver_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT, at TIMESTAMP NOT NULL, PRIMARY KEY (request_id, approver_id));
 CREATE TABLE access_grants (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, host_id TEXT, label_selector TEXT, login TEXT NOT NULL, sudo INTEGER NOT NULL, source TEXT NOT NULL, request_id TEXT, starts_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, revoked_at TIMESTAMP);  -- source: jit | breakglass
@@ -1654,11 +1664,13 @@ Each event has an opaque `id`. A client that reconnects sends the last one in `L
 
 ### 13.12 Agent, OIDC and state backend endpoints
 
+The `/agent/join`, `/agent/renew`, `/agent/tunnel`, `/agent/heartbeat`, `/agent/recordings` and `/agent/identity-token` endpoints, and `/agent/enroll` (§13.13), are served on the agent listener (`server.agent_listen`, §7.4.4), not on `server.http_listen`; `/agent/download` and the OIDC discovery endpoints are on the main listener, since cloud-init and secret stores reach them without the agent's CA.
+
 | Method and path                                  | Auth          | Purpose                                         |
 | ------------------------------------------------ | ------------- | ----------------------------------------------- |
 | `GET /agent/download?arch=`                      | none          | Agent binary for cloud-init install.            |
-| `POST /agent/join`                               | join token    | Exchange for an mTLS certificate.               |
-| `POST /agent/renew`                              | mTLS          | Renew the certificate.                          |
+| `POST /agent/join`                               | join token    | Exchange a server's join token and a certificate request for an mTLS certificate (§7.4.4). |
+| `POST /agent/renew`                              | mTLS          | Renew the certificate with a new certificate request; revokes the one renewed (§7.4.4). |
 | `GET /agent/tunnel` (WebSocket)                  | mTLS          | The tunnel (§7.6.2).                            |
 | `POST /agent/heartbeat`                          | mTLS          | Activity, health, version, sshd host keys (§7.11.7). |
 | `POST /agent/recordings/{session}`               | mTLS          | Upload direct-session recordings.               |
@@ -1987,11 +1999,11 @@ The gateway listens on port 22 by default (`TIDEPOOL_SERVER_SSH_LISTEN`), so use
 
 ### 15.4 Network and firewall
 
-Open the gateway's SSH port (TCP), the mosh range (UDP 60000-61000 by default), and HTTPS. In `private_network` reachability, the control server must also be on the providers' private networks.
+Open the gateway's SSH port (TCP), the mosh range (UDP 60000-61000 by default), HTTPS, and the agent listener's port (`server.agent_listen`, TCP 8443 by default) to the servers and hosts whose agents join. In `private_network` reachability, the control server must also be on the providers' private networks.
 
 ### 15.5 TLS
 
-TLS for the UI, the API and previews is the operator's: either give Tidepool a certificate for the public URL and a wildcard certificate for the preview domain, or put a reverse proxy in front that ends TLS and forwards to Tidepool's HTTP port, with a wildcard DNS record for the preview domain pointing at it. Tidepool does not request certificates itself.
+TLS for the UI, the API and previews is the operator's: either give Tidepool a certificate for the public URL and a wildcard certificate for the preview domain, or put a reverse proxy in front that ends TLS and forwards to Tidepool's HTTP port, with a wildcard DNS record for the preview domain pointing at it. Tidepool does not request certificates itself. The agent listener is different: Tidepool always ends its TLS, with a certificate from its own TLS CA, because agents authenticate with client certificates (§7.4.4). A proxy in front of that port must pass the TCP connection through untouched (TLS passthrough), never end TLS.
 
 ### 15.6 Upgrading
 
