@@ -574,6 +574,57 @@ func (s *Service) DeleteState(ctx context.Context, name, resource string) error 
 	return err
 }
 
+// LockState holds the named provider's resources, as a call does, until
+// the returned unlock: calls for them, and DeleteState, wait meanwhile.
+// They are locked in a fixed order, so two holders can't deadlock.
+func (s *Service) LockState(ctx context.Context, name string, resources ...string) (func(), error) {
+	id, err := s.providerID(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(resources))
+	for _, r := range resources {
+		// "" names no resource, and calls without one hold nothing.
+		if r != "" {
+			keys = append(keys, stateKey(id, r))
+		}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	var unlocks []func()
+	unlock := func() {
+		for _, u := range slices.Backward(unlocks) {
+			u()
+		}
+	}
+	for _, k := range keys {
+		u, err := s.locks.lock(ctx, k)
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		unlocks = append(unlocks, u)
+	}
+	return unlock, nil
+}
+
+// MoveStateTx, in tx, replaces the stored state of every kind of the
+// provider's resource to with from's, for when a server takes over an
+// instance whose state another resource holds. from's state is gone
+// after; to's is dropped even when from has none, as it was another
+// instance's. The caller holds both resources (LockState).
+func MoveStateTx(ctx context.Context, tx *sql.Tx, providerID, from, to string) error {
+	if from == to {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ?`, stateKey(providerID, to)); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE provider_state SET resource_key = ? WHERE resource_key = ?`,
+		stateKey(providerID, to), stateKey(providerID, from))
+	return err
+}
+
 func (s *Service) loadState(ctx context.Context, key string) (json.RawMessage, error) {
 	var state []byte
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT state FROM provider_state WHERE resource_key = ? AND kind = ?`,

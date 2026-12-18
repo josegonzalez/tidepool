@@ -29,6 +29,7 @@
 package reconcile
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -81,7 +82,17 @@ var (
 	ErrKind = errors.New("reconcile: the action doesn't fit the item")
 	// ErrBusy means a destroy of the item is already under way.
 	ErrBusy = errors.New("reconcile: the item is being destroyed")
+	// ErrNoInstance means the orphan resource has no instance id to
+	// destroy it by: a create that never reported one. It leaves the
+	// list once the provider lists it with an id, or not at all.
+	ErrNoInstance = errors.New("reconcile: the instance has no id")
+	// ErrRecorded means a server records the instance now, as it was
+	// adopted or re-linked meanwhile.
+	ErrRecorded = errors.New("reconcile: a server records the instance")
 )
+
+// ListLimit is the most items List returns; Count gives them all.
+const ListLimit = 500
 
 // Item is one piece of drift in the needs attention list.
 type Item struct {
@@ -323,11 +334,16 @@ func compare(installation, providerID string, started time.Time, instances []pro
 	live := map[string]bool{}
 	settled := func(r row) bool { return r.updated.Before(started) }
 	for _, inst := range instances {
-		if inst.State == providers.StateGone || inst.Labels[vms.LabelInstallation] != installation {
+		if inst.State == providers.StateGone {
 			continue
 		}
+		// An instance the provider lists is no server's orphan row, even
+		// when its labels were stripped or changed.
 		if inst.InstanceID != "" {
 			live[inst.InstanceID] = true
+		}
+		if inst.Labels[vms.LabelInstallation] != installation {
+			continue
 		}
 		// The installation label is there, so the labels aren't nil.
 		labels, _ := json.Marshal(inst.Labels)
@@ -504,7 +520,7 @@ const kindOrder = `CASE kind WHEN 'orphan_resource' THEN 0 WHEN 'orphan_row' THE
 // first, and each provider's last check, by name.
 func (s *Service) List(ctx context.Context) ([]Item, []CheckResult, error) {
 	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT `+itemColumns+` FROM needs_attention
-		ORDER BY `+kindOrder+`, first_seen_at, provider_id, instance_id, vm_id`)
+		ORDER BY `+kindOrder+`, first_seen_at, provider_id, instance_id, vm_id LIMIT ?`, ListLimit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reconcile: listing: %w", err)
 	}
@@ -523,6 +539,14 @@ func (s *Service) List(ctx context.Context) ([]Item, []CheckResult, error) {
 	}
 	checks, err := s.checks(ctx)
 	return items, checks, err
+}
+
+// Count returns how many items there are, which List may show only the
+// first ListLimit of.
+func (s *Service) Count(ctx context.Context) (int, error) {
+	var n int
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM needs_attention`).Scan(&n)
+	return n, err
 }
 
 func (s *Service) checks(ctx context.Context) ([]CheckResult, error) {
@@ -635,20 +659,29 @@ func (s *Service) Relink(ctx context.Context, id, instanceID string) (vms.VM, er
 	if err != nil {
 		return vms.VM{}, err
 	}
-	var other string
+	var otherID string
 	err = s.st.ReadDB().QueryRowContext(ctx, `SELECT id FROM needs_attention WHERE kind = ? AND provider_id = ? AND instance_id = ?
-		AND instance_id != '' ORDER BY first_seen_at LIMIT 1`, OrphanResource, it.ProviderID, instanceID).Scan(&other)
+		AND instance_id != '' ORDER BY first_seen_at LIMIT 1`, OrphanResource, it.ProviderID, instanceID).Scan(&otherID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return vms.VM{}, &vms.InvalidError{Field: "instance_id", Problem: "isn't an orphan instance of the server's provider"}
 	}
 	if err != nil {
 		return vms.VM{}, err
 	}
-	v, err := s.vms.Relink(ctx, it.VMID, instanceID)
+	other, err := s.Get(ctx, otherID)
 	if err != nil {
 		return vms.VM{}, err
 	}
-	s.remove(ctx, it.ID, other)
+	// A destroy under way would take the instance from the server; one
+	// queued after this is refused once the server records it.
+	if other.Destroying() {
+		return vms.VM{}, ErrBusy
+	}
+	v, err := s.vms.Relink(ctx, it.VMID, instanceID, other.Labels[vms.LabelVM])
+	if err != nil {
+		return vms.VM{}, err
+	}
+	s.remove(ctx, it.ID, other.ID)
 	return v, nil
 }
 
@@ -671,8 +704,14 @@ func (s *Service) Destroy(ctx context.Context, id string) (jobs.Job, error) {
 	if it.Destroying() {
 		return jobs.Job{}, ErrBusy
 	}
+	if it.InstanceID == "" {
+		return jobs.Job{}, ErrNoInstance
+	}
 	var job jobs.Job
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if recorded, err := s.recorded(ctx, tx, it.ProviderID, it.InstanceID); err != nil || recorded {
+			return cmp.Or(err, ErrRecorded)
+		}
 		var err error
 		job, _, err = s.queue.EnqueueTx(ctx, tx, KindDestroy, destroyPayload{ItemID: it.ID, ProviderID: it.ProviderID,
 			InstanceID: it.InstanceID, VMID: it.VMID}, jobs.DedupeKey(it.ProviderID+"/"+it.InstanceID+"/"+it.VMID))
@@ -695,6 +734,21 @@ func (s *Service) Destroy(ctx context.Context, id string) (jobs.Job, error) {
 	}
 	return job, nil
 }
+
+// recorded reports whether a server that isn't terminated records the
+// provider's instance.
+func (s *Service) recorded(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, providerID, instanceID string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM vms WHERE provider_id = ? AND instance_id = ? AND state != 'terminated'`,
+		providerID, instanceID).Scan(&n)
+	return n > 0, err
+}
+
+// errRecorded is a destroy refused because a server records the
+// instance now.
+var errRecorded = jobs.Permanent(jobs.Safe(errors.New("a server records the instance now, so it isn't destroyed")))
 
 // errStillThere is a destroy whose instance the provider still lists.
 var errStillThere = jobs.Safe(errors.New("the provider still reports the instance after destroying it"))
@@ -722,11 +776,23 @@ func (s *Service) runDestroy(ctx context.Context, job jobs.Job) error {
 		case err != nil:
 			return err
 		default:
-			region = v.Region
+			// The label can name any server, so its region is taken only
+			// from one of the instance's own provider.
+			if v.ProviderID == p.ProviderID {
+				region = v.Region
+			}
 			if v.State == vms.StateTerminated {
 				res = "vm:" + p.VMID
 			}
 		}
+	}
+	// The instance may have been adopted or re-linked since the destroy
+	// was asked for; it is a server's then, and stays.
+	if recorded, err := s.recorded(ctx, s.st.ReadDB(), p.ProviderID, p.InstanceID); err != nil {
+		return err
+	} else if recorded {
+		s.remove(ctx, p.ItemID)
+		return errRecorded
 	}
 	base := providers.Request{InstanceID: p.InstanceID, Region: region}
 	req := base

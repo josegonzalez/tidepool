@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -25,8 +26,19 @@ const adminNeedsPage = "/admin/needs-attention"
 // needsView is the needs attention page.
 type needsView struct {
 	adminFrame
-	Items  []needsRow
+	Items []needsRow
+	// Total counts every item; Items holds the first reconcile.ListLimit.
+	Total  int
 	Checks []needsCheck
+	// Relinks are the orphan instances of each provider an orphan row can
+	// be re-linked to, by provider id, for one datalist each.
+	Relinks []needsRelinks
+}
+
+// needsRelinks are a provider's orphan instances.
+type needsRelinks struct {
+	ProviderID string
+	Instances  []string
 }
 
 // needsRow is an item of the list.
@@ -44,10 +56,12 @@ type needsRow struct {
 	// last one failed, with DestroyError.
 	Destroying, DestroyFailed bool
 	DestroyError              string
-	// Templates are those that can adopt it, and Relinks the orphan
-	// instances of its provider an orphan row can be re-linked to.
-	Templates []string
-	Relinks   []string
+	// Templates are those that can adopt it. ProviderID names the
+	// datalist of the orphan instances an orphan row can be re-linked
+	// to, and CanRelink says there are any.
+	Templates  []string
+	ProviderID string
+	CanRelink  bool
 }
 
 // timeText is a time as the page shows it, in UTC to the minute.
@@ -108,9 +122,16 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 			orphans[it.ProviderID] = append(orphans[it.ProviderID], it.InstanceID)
 		}
 	}
-	v := &needsView{adminFrame: u.newFrame(adminNeedsPage, "Needs attention")}
+	total, err := u.reconcile.Count(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v := &needsView{adminFrame: u.newFrame(adminNeedsPage, "Needs attention"), Total: total}
+	for _, id := range slices.Sorted(maps.Keys(orphans)) {
+		v.Relinks = append(v.Relinks, needsRelinks{ProviderID: id, Instances: orphans[id]})
+	}
 	for _, it := range items {
-		row := needsRow{ID: it.ID, Kind: string(it.Kind), Provider: it.ProviderName, Instance: it.InstanceID,
+		row := needsRow{ID: it.ID, Kind: string(it.Kind), Provider: it.ProviderName, ProviderID: it.ProviderID, Instance: it.InstanceID,
 			State: it.InstanceState, VMID: it.VMID, Labels: labelsText(it.Labels), FirstSeen: timeOf(it.FirstSeen),
 			Destroying: it.Destroying()}
 		if row.Provider == "" {
@@ -126,7 +147,7 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 		case reconcile.OrphanResource:
 			row.Templates = byProvider[it.ProviderID]
 		case reconcile.OrphanRow:
-			row.Relinks = orphans[it.ProviderID]
+			row.CanRelink = len(orphans[it.ProviderID]) > 0
 		}
 		v.Items = append(v.Items, row)
 	}
@@ -220,6 +241,12 @@ func needsError(err error) (int, string) {
 		return http.StatusConflict, "That action doesn't resolve this kind of item."
 	case errors.Is(err, reconcile.ErrBusy):
 		return http.StatusConflict, "The instance is being destroyed."
+	case errors.Is(err, reconcile.ErrNoInstance):
+		return http.StatusConflict, "The instance has no id to destroy it by. It leaves the list once the provider lists it with one."
+	case errors.Is(err, reconcile.ErrRecorded):
+		return http.StatusConflict, "A server records the instance now."
+	case errors.Is(err, vms.ErrLabelled):
+		return http.StatusConflict, "The instance is labelled for another server that isn't terminated, so it is that server's."
 	case errors.Is(err, vms.ErrState):
 		return http.StatusConflict, "The server or instance changed since the check. Check again, then decide."
 	case errors.Is(err, vms.ErrNameTaken):

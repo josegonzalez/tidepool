@@ -237,6 +237,9 @@ func TestWriteErr(t *testing.T) {
 		{vms.ErrNotFound, http.StatusNotFound},
 		{reconcile.ErrBusy, http.StatusConflict},
 		{vms.ErrState, http.StatusConflict},
+		{reconcile.ErrNoInstance, http.StatusConflict},
+		{reconcile.ErrRecorded, http.StatusConflict},
+		{vms.ErrLabelled, http.StatusConflict},
 		{errors.New("boom"), http.StatusInternalServerError},
 	} {
 		w := httptest.NewRecorder()

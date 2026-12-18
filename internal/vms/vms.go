@@ -118,6 +118,9 @@ var (
 	ErrNameTaken = errors.New("vms: the name is taken")
 	// ErrState means the server's state doesn't allow the action.
 	ErrState = errors.New("vms: the server's state doesn't allow this")
+	// ErrLabelled means an instance can't be adopted or re-linked as its
+	// tidepool.vm label names a server that isn't terminated.
+	ErrLabelled = errors.New("vms: the instance is labelled for another server")
 	// ErrNoTemplate means the create named no template and the user has
 	// no default.
 	ErrNoTemplate = errors.New("vms: no template")

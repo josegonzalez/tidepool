@@ -1,9 +1,11 @@
 package vms_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
@@ -61,23 +63,155 @@ func TestAdopt(t *testing.T) {
 	if got, err := e.svc.Get(e.ctx, labelID); err != nil || got.Name != "back" {
 		t.Fatalf("get = %+v, %v", got, err)
 	}
-	// The instance, and the name, are taken now.
-	if _, err := e.svc.Adopt(e.ctx, e.adoptReq("again")); !errors.Is(err, vms.ErrState) {
+	// The label names a live server now, so the instance is refused, as
+	// is one labelled for it; without the label, the instance and the
+	// name are taken.
+	if _, err := e.svc.Adopt(e.ctx, e.adoptReq("again")); !errors.Is(err, vms.ErrLabelled) {
 		t.Errorf("second adopt = %v", err)
 	}
+	req = e.adoptReq("again")
+	req.LabelVM = ""
+	if _, err := e.svc.Adopt(e.ctx, req); !errors.Is(err, vms.ErrState) {
+		t.Errorf("adopt of a recorded instance = %v", err)
+	}
 	req = e.adoptReq("back")
-	req.InstanceID = "i-100"
+	req.InstanceID, req.LabelVM = "i-100", "not a server id"
 	if _, err := e.svc.Adopt(e.ctx, req); !errors.Is(err, vms.ErrNameTaken) {
 		t.Errorf("adopt with a taken name = %v", err)
 	}
-	// The label's id is taken, so another adoption gets a new id, and a
-	// stopped instance makes a stopped server.
+	// An instance without a server id label gets a new id, and a stopped
+	// instance makes a stopped server.
 	req = e.adoptReq("other")
-	req.InstanceID, req.Running, req.Owner = "i-101", false, vmstest.Ada
+	req.InstanceID, req.Running, req.Owner, req.LabelVM = "i-101", false, vmstest.Ada, ""
 	v, err = e.svc.Adopt(e.ctx, req)
 	if err != nil || v.ID == labelID || v.State != vms.StateStopped || v.OwnerName != "ada" {
 		t.Fatalf("adopted = %+v, %v", v, err)
 	}
+}
+
+// labelledInstance makes an instance at the Fake labelled for the server
+// id, with its state in that id's resource, and returns its id.
+func (e *env) labelledInstance(id string) string {
+	e.t.Helper()
+	resp, err := e.Providers.Call(e.ctx, "fake", "vm:"+id, providers.Request{Mode: providers.ModeCreate,
+		Labels: map[string]string{vms.LabelInstallation: e.svc.Installation(), vms.LabelVM: id}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var res providers.CreateResult
+	_ = resp.Decode(&res)
+	return res.InstanceID
+}
+
+// works reports whether the Fake stops the instance as the server's
+// resource, which it does only with the instance's own state there.
+func (e *env) works(id, instance string) bool {
+	e.t.Helper()
+	_, err := e.Providers.Call(e.ctx, "fake", "vm:"+id, providers.Request{Mode: providers.ModeStop, InstanceID: instance})
+	return err == nil
+}
+
+func TestAdoptTakesTheLabelsState(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	// The label names a terminated server: the new server gets a new id
+	// and the state that server's resource holds.
+	gone := e.running()
+	e.exec(`UPDATE vms SET state = 'terminated' WHERE id = ?`, gone.ID)
+	req := e.adoptReq("back")
+	req.InstanceID, req.LabelVM = gone.InstanceID, gone.ID
+	v, err := e.svc.Adopt(e.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ID == gone.ID || !e.works(v.ID, gone.InstanceID) {
+		t.Errorf("adopted %+v without the instance's state", v)
+	}
+	if st, _ := e.Providers.State(e.ctx, "fake", "vm:"+gone.ID); st != nil {
+		t.Errorf("state left behind: %s", st)
+	}
+
+	// Two adoptions of one free label: the one that loses finds it taken
+	// after revoking, and is refused rather than failing.
+	free := e.running()
+	e.exec(`DELETE FROM vms WHERE id = ?`, free.ID)
+	other := e.running()
+	e.exec(`CREATE TRIGGER race AFTER UPDATE ON agent_certs BEGIN UPDATE vms SET id = '` + free.ID + `' WHERE id = '` +
+		other.ID + `'; END`)
+	req = e.adoptReq("raced")
+	req.InstanceID, req.LabelVM = "i-77", free.ID
+	if _, err := e.svc.Adopt(e.ctx, req); !errors.Is(err, vms.ErrLabelled) {
+		t.Errorf("raced adopt = %v", err)
+	}
+	e.exec(`DROP TRIGGER race`)
+
+	// Moving the state can fail.
+	e.exec(`UPDATE vms SET state = 'terminated' WHERE id = ?`, free.ID)
+	drop := e.fault("UPDATE ON provider_state", "")
+	req = e.adoptReq("moved")
+	req.InstanceID, req.LabelVM = "i-78", free.ID
+	if _, err := e.svc.Adopt(e.ctx, req); err == nil {
+		t.Error("adopted without moving the state")
+	}
+	drop()
+}
+
+func TestRelinkTakesTheLabelsState(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.running()
+	inst := e.labelledInstance(labelID)
+	if e.works(v.ID, inst) {
+		t.Fatal("the Fake works without the instance's state")
+	}
+	// An instance labelled for a live server is that server's.
+	w := e.running()
+	if _, err := e.svc.Relink(e.ctx, v.ID, "i-55", w.ID); !errors.Is(err, vms.ErrLabelled) {
+		t.Errorf("relink to a live server's instance = %v", err)
+	}
+	drop := e.fault("UPDATE ON provider_state", "")
+	if _, err := e.svc.Relink(e.ctx, v.ID, inst, labelID); err == nil {
+		t.Error("relinked without moving the state")
+	}
+	drop()
+	got, err := e.svc.Relink(e.ctx, v.ID, inst, labelID)
+	if err != nil || got.InstanceID != inst {
+		t.Fatalf("relinked = %+v, %v", got, err)
+	}
+	if !e.works(v.ID, inst) {
+		t.Error("the server didn't take the instance's state")
+	}
+	if st, _ := e.Providers.State(e.ctx, "fake", "vm:"+labelID); st != nil {
+		t.Errorf("state left behind: %s", st)
+	}
+	// An instance labelled for the server itself keeps the server's state.
+	again := e.labelledInstance(w.ID)
+	e.exec(`DELETE FROM provider_state WHERE resource_key LIKE ?`, "%/vm:"+w.ID)
+	if got, err := e.svc.Relink(e.ctx, w.ID, again, w.ID); err != nil || got.InstanceID != again {
+		t.Fatalf("relinked to its own label = %+v, %v", got, err)
+	}
+	// A provider that's gone can't be called.
+	e.exec(`UPDATE vms SET provider_id = 'gone' WHERE id = ?`, w.ID)
+	if _, err := e.svc.Relink(e.ctx, w.ID, "i-56", ""); err == nil {
+		t.Error("relinked at a provider that's gone")
+	}
+	// A held resource makes a cancelled caller give up.
+	unlock, err := e.Providers.LockState(e.ctx, "fake", "vm:"+v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	cancel()
+	if _, err := e.svc.Relink(ctx, v.ID, "i-57", ""); err == nil {
+		t.Error("relinked while the resource was held")
+	}
+	req := e.adoptReq("held")
+	req.InstanceID, req.LabelVM = "i-58", v.ID
+	e.exec(`UPDATE vms SET state = 'terminated' WHERE id = ?`, v.ID)
+	if _, err := e.svc.Adopt(ctx, req); err == nil {
+		t.Error("adopted while the resource was held")
+	}
+	unlock()
 }
 
 func TestAdoptOrphanFaults(t *testing.T) {
@@ -124,24 +258,24 @@ func TestRemoveAndRelink(t *testing.T) {
 	}
 	// Relink checks the instance.
 	var ie *vms.InvalidError
-	if _, err := e.svc.Relink(e.ctx, v.ID, ""); !errors.As(err, &ie) {
+	if _, err := e.svc.Relink(e.ctx, v.ID, "", ""); !errors.As(err, &ie) {
 		t.Errorf("Relink to nothing = %v", err)
 	}
 	w := e.running()
-	if _, err := e.svc.Relink(e.ctx, v.ID, w.InstanceID); !errors.As(err, &ie) {
+	if _, err := e.svc.Relink(e.ctx, v.ID, w.InstanceID, ""); !errors.As(err, &ie) {
 		t.Errorf("Relink to another server's instance = %v", err)
 	}
-	if _, err := e.svc.Relink(e.ctx, "nope", "i-9"); !errors.Is(err, vms.ErrNotFound) {
+	if _, err := e.svc.Relink(e.ctx, "nope", "i-9", ""); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("Relink of no server = %v", err)
 	}
 	for _, event := range []string{"UPDATE ON vms", "INSERT ON vm_events", "INSERT ON audit_events", "INSERT ON activity_events"} {
 		drop := e.fault(event, "")
-		if _, err := e.svc.Relink(e.ctx, v.ID, "i-9"); err == nil {
+		if _, err := e.svc.Relink(e.ctx, v.ID, "i-9", ""); err == nil {
 			t.Errorf("%s: relinked", event)
 		}
 		drop()
 	}
-	got, err := e.svc.Relink(e.ctx, v.ID, "i-9")
+	got, err := e.svc.Relink(e.ctx, v.ID, "i-9", "")
 	if err != nil || got.InstanceID != "i-9" || got.State != vms.StateRunning {
 		t.Fatalf("relinked = %+v, %v", got, err)
 	}
@@ -169,7 +303,7 @@ func TestRemoveAndRelink(t *testing.T) {
 	if _, err := e.svc.RemoveOrphan(e.ctx, w.ID); !errors.Is(err, vms.ErrState) {
 		t.Errorf("second remove = %v", err)
 	}
-	if _, err := e.svc.Relink(e.ctx, w.ID, "i-10"); !errors.Is(err, vms.ErrState) {
+	if _, err := e.svc.Relink(e.ctx, w.ID, "i-10", ""); !errors.Is(err, vms.ErrState) {
 		t.Errorf("relink of a removed server = %v", err)
 	}
 	if _, err := e.svc.RemoveOrphan(e.ctx, "nope"); !errors.Is(err, vms.ErrNotFound) {

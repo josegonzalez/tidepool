@@ -10,9 +10,15 @@
     {{template "account-messages" .}}
     <section class="card" aria-labelledby="needs-heading">
       <div class="card-head">
-        <h2 id="needs-heading">Drift <span class="muted" data-count>({{len .Items}})</span></h2><span class="grow"></span>
+        <h2 id="needs-heading">Drift <span class="muted" data-count>({{.Total}})</span></h2><span class="grow"></span>
         <form method="post" action="/admin/needs-attention/check"><button class="btn btn-small" type="submit">Check now</button></form>
       </div>
+      {{- if lt (len .Items) .Total}}
+      <p class="muted small needs-cut" data-cut>Showing the oldest {{len .Items}} of {{.Total}}. Resolve these to see the rest.</p>
+      {{- end}}
+      {{- range .Relinks}}
+      <datalist id="relinks-{{.ProviderID}}">{{range .Instances}}<option value="{{.}}"></option>{{end}}</datalist>
+      {{- end}}
       {{- if .Items}}
       <table class="rows-table needs-table" role="table">
         <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">What</th><th scope="col" role="columnheader">Provider</th><th scope="col" role="columnheader">First seen</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
@@ -24,6 +30,7 @@
               <span class="chip chip-warn">orphan instance</span>
               <code>{{if .Instance}}{{.Instance}}{{else}}(no id yet){{end}}</code>{{with .State}} <span class="state state-{{.}}">{{.}}</span>{{end}}
               <div class="muted small">{{if .VMName}}labelled for {{.VMName}} (<code>{{.VMID}}</code>), {{.VMState}}{{else if .VMID}}labelled for <code>{{.VMID}}</code>, which no server has{{else}}no server label{{end}}</div>
+              {{- with .Labels}}<div class="muted small needs-labels">labels: <code>{{.}}</code></div>{{end}}
               {{- else if eq .Kind "orphan_row"}}
               <span class="chip chip-danger">instance missing</span>
               <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
@@ -58,18 +65,17 @@
                 </form>
               </details>
               {{- end}}
-              {{- if not .Destroying}}
+              {{- if and .Instance (not .Destroying)}}
               <form method="post" action="/admin/needs-attention/{{.ID}}/destroy" data-confirm="Destroy the instance {{or .Instance "with no id"}} at {{.Provider}}? It can't be undone.">
                 <button class="btn btn-danger btn-small" type="submit">Destroy</button>
               </form>
               {{- end}}
               {{- else if eq .Kind "orphan_row"}}
-              {{- if .Relinks}}
+              {{- if .CanRelink}}
               <form class="needs-relink" method="post" action="/admin/needs-attention/{{.ID}}/relink">
                 <label class="visually-hidden" for="relink-{{.ID}}">Instance</label>
-                <select id="relink-{{.ID}}" name="instance_id">
-                  {{- range .Relinks}}<option value="{{.}}">{{.}}</option>{{end}}
-                </select>
+                <input id="relink-{{.ID}}" type="text" name="instance_id" list="relinks-{{.ProviderID}}" required
+                  spellcheck="false" autocapitalize="none" placeholder="orphan instance id">
                 <button class="btn btn-small" type="submit">Re-link</button>
               </form>
               {{- end}}

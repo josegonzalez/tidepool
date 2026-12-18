@@ -63,6 +63,12 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusConflict, "conflict", "That action doesn't resolve this kind of item.")
 	case errors.Is(err, reconcile.ErrBusy):
 		server.WriteError(w, http.StatusConflict, "conflict", "The instance is being destroyed.")
+	case errors.Is(err, reconcile.ErrNoInstance):
+		server.WriteError(w, http.StatusConflict, "conflict", "The instance has no id to destroy it by; it leaves the list once the provider lists it with one.")
+	case errors.Is(err, reconcile.ErrRecorded):
+		server.WriteError(w, http.StatusConflict, "conflict", "A server records the instance now.")
+	case errors.Is(err, vms.ErrLabelled):
+		server.WriteError(w, http.StatusConflict, "conflict", "The instance is labelled for another server that isn't terminated.")
 	case errors.Is(err, vms.ErrState):
 		server.WriteError(w, http.StatusConflict, "conflict", "The server or instance has changed since the check; reconcile again.")
 	case errors.Is(err, vms.ErrNameTaken):
@@ -105,7 +111,13 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	out := gen.NeedsAttentionList{Items: make([]gen.NeedsAttentionItem, len(items)), Checks: make([]gen.NeedsAttentionCheck, len(checks))}
+	total, err := a.svc.Count(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := gen.NeedsAttentionList{Items: make([]gen.NeedsAttentionItem, len(items)), Total: total,
+		Checks: make([]gen.NeedsAttentionCheck, len(checks))}
 	for i, it := range items {
 		out.Items[i] = ItemJSON(it)
 	}

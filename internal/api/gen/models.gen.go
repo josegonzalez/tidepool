@@ -2127,7 +2127,12 @@ type NeedsAttentionKind string
 // NeedsAttentionList defines model for NeedsAttentionList.
 type NeedsAttentionList struct {
 	Checks []NeedsAttentionCheck `json:"checks"`
-	Items  []NeedsAttentionItem  `json:"items"`
+
+	// Items The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
+	Items []NeedsAttentionItem `json:"items"`
+
+	// Total How many items there are; more than items holds when the list is cut at 500.
+	Total int `json:"total"`
 }
 
 // NeedsAttentionRelink defines model for NeedsAttentionRelink.

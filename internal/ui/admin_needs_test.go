@@ -2,8 +2,10 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,7 +84,7 @@ func TestNeedsAttentionPage(t *testing.T) {
 		"Drift <span class=\"muted\" data-count>(3)</span>", "orphan instance", "<code>"+a+"</code>",
 		"labelled for <code>"+needsGhost+"</code>, which no server has", "instance missing", `<a href="/vms/`+one.ID+`">one</a>`,
 		"state mismatch", "is stopped; this clears once they agree", `<option value="go-dev">go-dev</option>`,
-		`<option value="`+a+`">`+a+`</option>`, "Re-link", "Remove", "Destroy", "listed")
+		`<option value="`+a+`"></option>`, `list="relinks-`, "labels: <code>tidepool.installation=", "Re-link", "Remove", "Destroy", "listed")
 
 	// Mistakes show on the page.
 	expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/"+ids[reconcile.StateMismatch]+"/remove", url.Values{},
@@ -172,5 +174,43 @@ func TestNeedsAttentionNeedsServices(t *testing.T) {
 	}
 	if got := labelsText(map[string]string{"z": "1", "tidepool.vm": "x", "a": "2"}); got != "tidepool.vm=x a=2 z=1" {
 		t.Errorf("labelsText = %q", got)
+	}
+}
+
+func TestNeedsAttentionCutAndNoID(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	pid, err := s.Providers.ID(s.Ctx, "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.Clock.Now()
+	// The first, oldest, has no instance id: it can be adopted or
+	// destroyed only once the provider reports one.
+	for i := range reconcile.ListLimit + 1 {
+		if _, err := s.Store.DB().Exec(`INSERT INTO needs_attention (id, kind, provider_id, instance_id, first_seen_at, last_seen_at)
+			VALUES (?, 'orphan_resource', ?, ?, ?, ?)`, fmt.Sprint("n", i), pid, map[bool]string{true: ""}[i == 0]+
+			map[bool]string{true: fmt.Sprint("i-", i)}[i > 0], now.Add(time.Duration(i)*time.Second), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada")
+	expectPage(t, w, http.StatusOK, `data-count>(501)</span>`, "Showing the oldest 500 of 501.", "(no id yet)")
+	if strings.Contains(w.Body.String(), `action="/admin/needs-attention/n0/destroy"`) ||
+		strings.Contains(w.Body.String(), `action="/admin/needs-attention/n0/adopt"`) {
+		t.Error("an instance without an id can be destroyed or adopted")
+	}
+	expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/n0/destroy", url.Values{}, "X-Test-User", "ada"),
+		http.StatusConflict, "has no id to destroy it by")
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{reconcile.ErrRecorded, "A server records the instance now."},
+		{vms.ErrLabelled, "labelled for another server"},
+	} {
+		if code, msg := needsError(c.err); code != http.StatusConflict || !strings.Contains(msg, c.want) {
+			t.Errorf("needsError(%v) = %d %q", c.err, code, msg)
+		}
 	}
 }

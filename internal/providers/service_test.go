@@ -2,6 +2,7 @@ package providers_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
+	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
 
@@ -25,6 +27,7 @@ type harness struct {
 	fake    *providertest.Fake
 	clock   *clock.Fake
 	log     *logtest.Buffer
+	st      *store.Store
 	mu      sync.Mutex
 	changes []string
 }
@@ -37,9 +40,9 @@ func newHarness(t *testing.T) *harness {
 		{Name: "aws", Type: config.ProviderTypeScript},
 	}
 	h := &harness{fake: &providertest.Fake{Name: "Docker"}, clock: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
-		log: &logtest.Buffer{}}
+		log: &logtest.Buffer{}, st: storetest.New(t)}
 	h.svc = providers.New(providers.Options{
-		Store:  storetest.New(t),
+		Store:  h.st,
 		Config: func() *config.Config { return cfg },
 		New: func(p config.Provider) (providers.Provider, error) {
 			if p.Name == "aws" {
@@ -256,6 +259,76 @@ func TestDeleteState(t *testing.T) {
 	}
 	if state, _ := h.svc.State(ctx, "docker", "vm:1"); state != nil {
 		t.Errorf("state = %s", state)
+	}
+}
+
+func TestMoveState(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	for _, res := range []string{"vm:1", "vm:2"} {
+		if _, err := h.svc.Call(ctx, "docker", res, providers.Request{Mode: providers.ModeCreate}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from, _ := h.svc.State(ctx, "docker", "vm:1")
+	id, _ := h.svc.ID(ctx, "docker")
+	unlock, err := h.svc.LockState(ctx, "docker", "vm:2", "", "vm:1", "vm:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A call for a held resource waits; one that gives up meanwhile is
+	// cancelled.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := h.svc.Call(gone, "docker", "vm:1", providers.Request{Mode: providers.ModeStatus, InstanceID: "i-1"}); err == nil {
+		t.Error("called a held resource")
+	}
+	if _, err := h.svc.LockState(gone, "docker", "vm:0", "vm:1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("LockState while held = %v", err)
+	}
+	err = h.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:1"); err != nil {
+			return err
+		}
+		return providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:2")
+	})
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := h.svc.State(ctx, "docker", "vm:2"); string(st) != string(from) {
+		t.Errorf("moved state = %s, want %s", st, from)
+	}
+	if st, _ := h.svc.State(ctx, "docker", "vm:1"); st != nil {
+		t.Errorf("state left behind: %s", st)
+	}
+	// Moving from a resource with none drops the target's.
+	if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := h.svc.State(ctx, "docker", "vm:2"); st != nil {
+		t.Errorf("state kept: %s", st)
+	}
+	if _, err := h.svc.LockState(ctx, "gcp", "vm:1"); !errors.Is(err, providers.ErrUnknownProvider) {
+		t.Errorf("LockState of an unknown provider = %v", err)
+	}
+	// A failing statement fails the move.
+	for _, res := range []string{"vm:1", "vm:2"} {
+		if _, err := h.svc.Call(ctx, "docker", res, providers.Request{Mode: providers.ModeCreate}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, event := range []string{"DELETE", "UPDATE"} {
+		if _, err := h.st.DB().Exec(`CREATE TRIGGER f BEFORE ` + event + ` ON provider_state BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err == nil {
+			t.Errorf("moved despite a failing %s", event)
+		}
+		if _, err := h.st.DB().Exec(`DROP TRIGGER f`); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

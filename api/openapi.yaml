@@ -4032,13 +4032,19 @@ components:
           description: The provider has no list mode, so nothing is checked for it.
     NeedsAttentionList:
       type: object
-      required: [items, checks]
+      required: [items, total, checks]
       additionalProperties: false
       properties:
         items:
           type: array
+          description: The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
+          maxItems: 500
           items:
             $ref: "#/components/schemas/NeedsAttentionItem"
+        total:
+          type: integer
+          minimum: 0
+          description: How many items there are; more than items holds when the list is cut at 500.
         checks:
           type: array
           items:

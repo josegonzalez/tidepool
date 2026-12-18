@@ -129,6 +129,8 @@ input[type="datetime-local"] {
 }
 .needs-form form .btn { grid-column: 1 / -1; justify-self: end; }
 .needs-relink { display: inline-flex; gap: var(--space-2); }
+.needs-relink input { width: 14em; }
+.needs-cut { margin: 0; padding: var(--space-2) var(--space-4); }
 .needs-error { color: var(--text-danger); }
 
 @media (max-width: 900px) {
@@ -176,5 +178,6 @@ input[type="datetime-local"] {
   .needs-form summary, .needs-actions .btn-small { min-height: var(--touch-target); }
   .needs-form form { grid-template-columns: 1fr; }
   .needs-actions > .needs-relink { display: flex; }
-  .needs-relink select { flex: 1; }
+  .needs-relink input { flex: 1; min-width: 0; width: auto; }
+  .rows-table td.row-actions .needs-relink .btn { flex: none; width: auto; }
 }
