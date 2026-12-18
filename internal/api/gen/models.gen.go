@@ -190,6 +190,51 @@ func (e InviteProblem) Valid() bool {
 	}
 }
 
+// Defines values for JWKAlg.
+const (
+	JWKAlgRS256 JWKAlg = "RS256"
+)
+
+// Valid indicates whether the value is a known member of the JWKAlg enum.
+func (e JWKAlg) Valid() bool {
+	switch e {
+	case JWKAlgRS256:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JWKKty.
+const (
+	JWKKtyRSA JWKKty = "RSA"
+)
+
+// Valid indicates whether the value is a known member of the JWKKty enum.
+func (e JWKKty) Valid() bool {
+	switch e {
+	case JWKKtyRSA:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JWKUse.
+const (
+	JWKUseSig JWKUse = "sig"
+)
+
+// Valid indicates whether the value is a known member of the JWKUse enum.
+func (e JWKUse) Valid() bool {
+	switch e {
+	case JWKUseSig:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemberSource.
 const (
 	MemberSourceLocal MemberSource = "local"
@@ -1260,6 +1305,20 @@ type AgentIdentity struct {
 // AgentIdentityKind defines model for AgentIdentity.Kind.
 type AgentIdentityKind string
 
+// AgentIdentityToken defines model for AgentIdentityToken.
+type AgentIdentityToken struct {
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Token The identity token, a JWT signed RS256.
+	Token string `json:"token"`
+}
+
+// AgentIdentityTokenRequest defines model for AgentIdentityTokenRequest.
+type AgentIdentityTokenRequest struct {
+	// Store The name of the secret store the token is for, at most 128 characters; the token's `aud` is the audience that store's configuration names.
+	Store string `json:"store"`
+}
+
 // AgentJoinRequest defines model for AgentJoinRequest.
 type AgentJoinRequest struct {
 	// Csr A PEM `CERTIFICATE REQUEST` for the agent's key. Only its key is used.
@@ -1607,6 +1666,36 @@ type InviteList struct {
 // another account (`proxy_name_taken`).
 type InviteProblem string
 
+// JWK An RSA public key (RFC 7517, RFC 7518 §6.3).
+type JWK struct {
+	Alg JWKAlg `json:"alg"`
+
+	// E The exponent, base64url without padding.
+	E string `json:"e"`
+
+	// Kid The hex SHA-256 of the key's PKIX public key.
+	Kid string `json:"kid"`
+	Kty JWKKty `json:"kty"`
+
+	// N The modulus, base64url without padding.
+	N   string `json:"n"`
+	Use JWKUse `json:"use"`
+}
+
+// JWKAlg defines model for JWK.Alg.
+type JWKAlg string
+
+// JWKKty defines model for JWK.Kty.
+type JWKKty string
+
+// JWKUse defines model for JWK.Use.
+type JWKUse string
+
+// JWKS defines model for JWKS.
+type JWKS struct {
+	Keys []JWK `json:"keys"`
+}
+
 // JobAccepted defines model for JobAccepted.
 type JobAccepted struct {
 	// JobId The job that carries out the operation.
@@ -1618,6 +1707,16 @@ type Labels map[string]string
 
 // MemberSource `local` members were added by an admin, `proxy` members by the auth proxy's groups header.
 type MemberSource string
+
+// OIDCDiscovery defines model for OIDCDiscovery.
+type OIDCDiscovery struct {
+	ClaimsSupported                  []string `json:"claims_supported"`
+	IdTokenSigningAlgValuesSupported []string `json:"id_token_signing_alg_values_supported"`
+	Issuer                           string   `json:"issuer"`
+	JwksUri                          string   `json:"jwks_uri"`
+	ResponseTypesSupported           []string `json:"response_types_supported"`
+	SubjectTypesSupported            []string `json:"subject_types_supported"`
+}
 
 // Page The pagination fields every list response has besides its items.
 type Page struct {
@@ -2845,6 +2944,9 @@ type ListUsersParams struct {
 	// Limit The most items to return.
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.
+type AgentIdentityTokenJSONRequestBody = AgentIdentityTokenRequest
 
 // AgentJoinJSONRequestBody defines body for AgentJoin for application/json ContentType.
 type AgentJoinJSONRequestBody = AgentJoinRequest

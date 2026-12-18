@@ -8,7 +8,7 @@
 //     for 10 years, key and certificate in one file), which issues the
 //     agents' 24-hour mTLS certificates (§7.4.4) and the agent listener's
 //     own certificate;
-//   - oidc-signing.key, the OIDC issuer's signing key (RSA 2048, RS256),
+//   - oidc-signing.key, the OIDC issuer's signing key (RSA 3072, RS256),
 //     for the identity tokens of §7.19.3.
 //
 // Each key is made on the first start. Its public key's fingerprint is

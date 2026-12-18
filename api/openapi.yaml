@@ -62,6 +62,8 @@ tags:
     description: Users, invites, their tokens and permission sets, for admins (PRD §7.26.2 to §7.26.4), and accepting an invite.
   - name: Templates
     description: The templates a user may make servers from (PRD §7.2, §7.26.4).
+  - name: OIDC
+    description: The OIDC issuer's discovery document and keys, for secret stores (PRD §7.19.3).
   - name: Agent
     description: |
       The agents' endpoints (PRD §13.12). They are served on their own
@@ -2410,6 +2412,130 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+  /agent/identity-token:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentIdentityToken
+      tags: [Agent]
+      summary: Get an OIDC identity token for a secret store
+      description: |
+        With its certificate as the TLS client certificate, a server's
+        agent names the secret store it will present the token to (PRD
+        §7.19.3) and gets a token for that store's audience, signed RS256
+        by Tidepool's OIDC signing key and valid for 10 minutes. Its
+        claims are `iss` (`server.public_url`), `sub` (`vm:<id>`), `aud`
+        (the store's audience), `iat`, `nbf`, `exp`, `jti`, `user` (the
+        owner's username), `template` (the template's name), `vm` (the
+        server's id) and `store` (the store's name). Each token issued is
+        audited, without the token. A host's agent answers `403
+        not_a_server`, a server that doesn't exist or may not get a token
+        `404 unknown_server`, a store that doesn't exist or that the
+        server doesn't use `404 unknown_store` (the server is checked
+        first), and an empty `server.public_url` `503 issuer_unset`. An
+        agent may get 30 tokens a minute; refused requests don't count
+        (`429 rate_limited`). Certificate refusals are as for
+        `/agent/renew`. Served on the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentIdentityTokenRequest"
+      responses:
+        "200":
+          description: The identity token.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentIdentityToken"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: "`server.public_url` is empty, so there is no issuer (`issuer_unset`)."
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /.well-known/openid-configuration:
+    get:
+      operationId: getOIDCDiscovery
+      tags: [OIDC]
+      summary: The OIDC issuer's discovery document
+      description: |
+        The OpenID Provider Metadata secret stores read to find the
+        issuer's keys (PRD §7.19.3). The issuer is `server.public_url`
+        without a trailing slash; a proxy that serves Tidepool under a
+        path must strip it. Cached for an hour. Answers `404` while
+        `server.public_url` is empty.
+      security: []
+      responses:
+        "200":
+          description: The discovery document.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              $ref: "#/components/headers/PublicCache"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCDiscovery"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /oidc/jwks:
+    get:
+      operationId: getOIDCJWKS
+      tags: [OIDC]
+      summary: The keys that sign identity tokens
+      description: |
+        The JSON Web Key Set of the OIDC signing key, each key named by
+        its `kid`, the hex SHA-256 of its public key. While the key is
+        rotated it holds the old and the new key. Cached for an hour.
+        Answers `404` while `server.public_url` is empty.
+      security: []
+      responses:
+        "200":
+          description: The key set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              $ref: "#/components/headers/PublicCache"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JWKS"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
 components:
   securitySchemes:
@@ -2437,6 +2563,18 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9._:/-]{1,128}$"
+    PublicCache:
+      description: "`public, max-age=3600`: shared caches may keep the document an hour."
+      required: true
+      schema:
+        type: string
+        enum: ["public, max-age=3600"]
+    NoStore:
+      description: "`no-store`: the response holds a credential."
+      required: true
+      schema:
+        type: string
+        enum: [no-store]
 
   parameters:
     IDPath:
@@ -2714,6 +2852,90 @@ components:
           type: string
           format: date-time
           description: When to renew, half the certificate's lifetime.
+    AgentIdentityTokenRequest:
+      type: object
+      required: [store]
+      additionalProperties: false
+      properties:
+        store:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The name of the secret store the token is for, at most 128 characters; the token's `aud` is the audience that store's configuration names.
+    AgentIdentityToken:
+      type: object
+      required: [token, expires_at]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          description: The identity token, a JWT signed RS256.
+        expires_at:
+          type: string
+          format: date-time
+    OIDCDiscovery:
+      type: object
+      required: [issuer, jwks_uri, response_types_supported, subject_types_supported, id_token_signing_alg_values_supported, claims_supported]
+      additionalProperties: false
+      properties:
+        issuer:
+          type: string
+          format: uri
+        jwks_uri:
+          type: string
+          format: uri
+        response_types_supported:
+          type: array
+          items:
+            type: string
+        subject_types_supported:
+          type: array
+          items:
+            type: string
+        id_token_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+        claims_supported:
+          type: array
+          items:
+            type: string
+    JWKS:
+      type: object
+      required: [keys]
+      additionalProperties: false
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/JWK"
+    JWK:
+      type: object
+      description: An RSA public key (RFC 7517, RFC 7518 §6.3).
+      required: [kty, use, alg, kid, n, e]
+      additionalProperties: false
+      properties:
+        kty:
+          type: string
+          enum: [RSA]
+          x-enum-varnames: [JWKKtyRSA]
+        use:
+          type: string
+          enum: [sig]
+          x-enum-varnames: [JWKUseSig]
+        alg:
+          type: string
+          enum: [RS256]
+          x-enum-varnames: [JWKAlgRS256]
+        kid:
+          type: string
+          description: The hex SHA-256 of the key's PKIX public key.
+        n:
+          type: string
+          description: The modulus, base64url without padding.
+        e:
+          type: string
+          description: The exponent, base64url without padding.
     Error:
       type: object
       description: The body of every error response.

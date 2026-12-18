@@ -46,7 +46,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M5.3 agent bootstrap, heartbeat and progress log
 - [ ] M5.4 spawn flow and server API and CLI
 - [ ] M5.5 agent download and self-upgrade
-- [ ] M5.6 OIDC issuer
+- [x] M5.6 OIDC issuer
 
 ## M6 - gateway and recording
 
