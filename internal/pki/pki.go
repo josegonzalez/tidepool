@@ -9,7 +9,9 @@
 //     agents' 24-hour mTLS certificates (§7.4.4) and the agent listener's
 //     own certificate;
 //   - oidc-signing.key, the OIDC issuer's signing key (RSA 3072, RS256),
-//     for the identity tokens of §7.19.3.
+//     for the identity tokens of §7.19.3;
+//   - gateway-host.key, the SSH gateway's host key (Ed25519), which users'
+//     clients pin in known_hosts (§7.11.1).
 //
 // Each key is made on the first start. Its public key's fingerprint is
 // then recorded in the pki_keys table, and the server refuses to start
@@ -45,10 +47,12 @@ import (
 
 // The key names in the keys.Source.
 const (
-	SSHCAKey   = "ssh-ca.key"
-	TLSCAKey   = "tls-ca.key"
-	OIDCKey    = "oidc-signing.key"
-	caLifetime = 10 * 365 * 24 * time.Hour
+	SSHCAKey = "ssh-ca.key"
+	TLSCAKey = "tls-ca.key"
+	OIDCKey  = "oidc-signing.key"
+	// GatewayHostKey is the SSH gateway's own host key (§7.11.1).
+	GatewayHostKey = "gateway-host.key"
+	caLifetime     = 10 * 365 * 24 * time.Hour
 	// rsaBits is the OIDC signing key's size.
 	rsaBits = 3072
 )
@@ -65,6 +69,7 @@ type PKI struct {
 	tlsKey *ecdsa.PrivateKey
 	caPEM  []byte
 	oidc   *rsa.PrivateKey
+	host   ssh.Signer
 }
 
 // Options configures Load.
@@ -77,7 +82,7 @@ type Options struct {
 	Clock clock.Clock
 }
 
-// Load reads the three keys, making each that is missing and was never
+// Load reads the four keys, making each that is missing and was never
 // used.
 func Load(ctx context.Context, o Options) (*PKI, error) {
 	if o.Clock == nil {
@@ -92,7 +97,7 @@ func Load(ctx context.Context, o Options) (*PKI, error) {
 		Generate: func() ([]byte, error) {
 			_, k, _ := ed25519.GenerateKey(rand.Reader)
 			return encodeKey(k), nil
-		}}, sshCAPublic)
+		}}, ed25519Public)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +127,18 @@ func Load(ctx context.Context, o Options) (*PKI, error) {
 		return nil, err
 	}
 	p.oidc = oidcKey.(*rsa.PrivateKey)
+
+	hostKey, err := l.load(keys.Spec{Name: GatewayHostKey, Label: "gateway host key",
+		Missing: "users' SSH clients know the gateway by it. " + restore +
+			"; a new key would make every user's SSH client warn that the gateway's host key changed",
+		Generate: func() ([]byte, error) {
+			_, k, _ := ed25519.GenerateKey(rand.Reader)
+			return encodeKey(k), nil
+		}}, ed25519Public)
+	if err != nil {
+		return nil, err
+	}
+	p.host, _ = ssh.NewSignerFromSigner(hostKey.(ed25519.PrivateKey))
 	return p, nil
 }
 
@@ -164,7 +181,7 @@ func randomSerial() *big.Int {
 // an error when the key is of the wrong type.
 type publicCheck func(k any) ([]byte, error)
 
-func sshCAPublic(k any) ([]byte, error) {
+func ed25519Public(k any) ([]byte, error) {
 	e, ok := k.(ed25519.PrivateKey)
 	if !ok {
 		return nil, errors.New("is not an Ed25519 key")
@@ -282,6 +299,9 @@ func (p *PKI) SSHCA() ssh.Signer { return p.sshCA }
 func (p *PKI) SSHCAPublicKey() string {
 	return string(ssh.MarshalAuthorizedKey(p.sshCA.PublicKey()))
 }
+
+// GatewayHostKey returns the SSH gateway's host key.
+func (p *PKI) GatewayHostKey() ssh.Signer { return p.host }
 
 // TLSCA returns the TLS CA's root certificate.
 func (p *PKI) TLSCA() *x509.Certificate { return p.tlsCA }

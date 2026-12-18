@@ -1,0 +1,249 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+)
+
+// session is an authenticated connection: its routing, hop and
+// channels.
+type session struct {
+	srv   *Server
+	c     *conn
+	sconn *ssh.ServerConn
+	chans <-chan ssh.NewChannel
+	user  auth.User
+	keyID string
+	fp    string
+}
+
+// toServer are the session requests a user may make of the server. X11
+// and agent forwarding are left out: the user's agent never reaches the
+// server.
+var toServer = map[string]bool{
+	"pty-req": true, "env": true, "shell": true, "exec": true, "subsystem": true, "window-change": true,
+	"signal": true, "break": true, "keepalive@openssh.com": true,
+}
+
+// toUser are the session requests the server may make of the user.
+var toUser = map[string]bool{
+	"exit-status": true, "exit-signal": true, "eow@openssh.com": true, "keepalive@openssh.com": true,
+}
+
+// forwardingRefused is why channels other than sessions are refused.
+// M6.6 allows port forwarding per permission set (§7.11.4).
+const forwardingRefused = "port forwarding through the Tidepool gateway is not allowed"
+
+// run routes the connection, opens the hop and proxies channels until
+// either side ends.
+func (ss *session) run(ctx context.Context) {
+	s := ss.srv
+	t, err := s.o.Resolve(ctx, ss.user, ss.sconn.User())
+	if err != nil {
+		ss.refuse(ctx, t, ss.refusal(t, err, "the gateway couldn't look up the server; try again in a moment"))
+		return
+	}
+	client, cert, err := s.hop(ctx, ss.c, ss.user, t)
+	if err != nil {
+		ss.refuse(ctx, t, ss.refusal(t, err, fmt.Sprintf("the gateway couldn't connect to server %q; try again in a moment", t.Name)))
+		return
+	}
+	ss.c.onClose(func() { _ = client.Close() })
+	serial := strconv.FormatUint(cert.Serial, 10)
+	s.audit(ctx, ss.c, &ss.user, auditConnect, t, "", map[string]any{
+		"login": t.Login, "key_id": ss.keyID, "key_fingerprint": ss.fp, "cert_serial": serial,
+	})
+	s.log.Info("gateway: connected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
+		slog.String("login", t.Login), slog.String("client_ip", ss.c.ip), slog.String("cert_serial", serial))
+	// The server's side ending, such as its tunnel closing or its
+	// agent's certificate being revoked, ends the user's too.
+	go func() {
+		_ = client.Wait()
+		ss.c.close()
+	}()
+	var wg sync.WaitGroup
+	for nc := range ss.chans {
+		if nc.ChannelType() != "session" {
+			_ = nc.Reject(ssh.Prohibited, forwardingRefused)
+			continue
+		}
+		if int(ss.c.channels.Add(1)) > s.lim.MaxChannels {
+			ss.c.channels.Add(-1)
+			_ = nc.Reject(ssh.ResourceShortage, fmt.Sprintf("at most %d sessions are allowed on one connection", s.lim.MaxChannels))
+			continue
+		}
+		if !s.openChannel(ss.c) {
+			ss.c.channels.Add(-1)
+			_ = nc.Reject(ssh.ResourceShortage, fmt.Sprintf("at most %d sessions are allowed at once over all your connections",
+				s.lim.MaxChannelsPerUser))
+			continue
+		}
+		wg.Go(func() {
+			defer ss.c.channels.Add(-1)
+			defer s.closeChannel(ss.c)
+			proxySession(client, nc)
+		})
+	}
+	ss.c.close()
+	wg.Wait()
+	s.log.Info("gateway: disconnected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
+		slog.String("client_ip", ss.c.ip))
+}
+
+// refusal is err as a Refusal: its own, or one saying what failed, whose
+// cause is logged.
+func (ss *session) refusal(t Target, err error, msg string) *Refusal {
+	r := &Refusal{}
+	if errors.As(err, &r) {
+		return r
+	}
+	ss.srv.log.Warn("gateway: "+msg, slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
+		slog.String("error", err.Error()))
+	return &Refusal{Code: CodeHopFailed, Message: msg}
+}
+
+// refuse audits r and tells the user: on the first session channel, the
+// message on stderr and exit status 1, once the client asks for a shell,
+// a command or a subsystem; other channels are refused with it. The
+// connection ends when the client ends it after reading the refusal, so
+// the client doesn't see the socket reset under its own close, or after
+// RefusalTimeout.
+func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
+	s := ss.srv
+	s.audit(ctx, ss.c, &ss.user, auditRefuse, t, r.Code, map[string]any{"requested": requested(ss.sconn.User()),
+		"key_fingerprint": ss.fp})
+	s.log.Info("gateway: refused", slog.String("user", ss.user.Username), slog.String("code", r.Code),
+		slog.String("client_ip", ss.c.ip))
+	timer := s.clock.AfterFunc(s.lim.RefusalTimeout, ss.c.close)
+	defer timer.Stop()
+	told := false
+channels:
+	for nc := range ss.chans {
+		if told || nc.ChannelType() != "session" {
+			_ = nc.Reject(ssh.Prohibited, r.Message)
+			continue
+		}
+		ch, reqs, err := nc.Accept()
+		if err != nil {
+			return
+		}
+		for req := range reqs {
+			switch req.Type {
+			case "shell", "exec", "subsystem":
+				_ = req.Reply(true, nil)
+				_, _ = io.WriteString(ch.Stderr(), "tidepool: "+r.Message+"\r\n")
+				_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+				_ = ch.Close()
+				go ssh.DiscardRequests(reqs)
+				// Wait for the client to end the connection.
+				told = true
+				continue channels
+			default:
+				_ = req.Reply(req.Type == "pty-req" || req.Type == "env" || req.Type == "window-change", nil)
+			}
+		}
+		return
+	}
+}
+
+// maxRequested is the most bytes of a requested server name audited.
+const maxRequested = 128
+
+// requested is the server name a client asked for, cut to maxRequested
+// bytes for the audit log.
+func requested(name string) string {
+	if len(name) <= maxRequested {
+		return name
+	}
+	return strings.ToValidUTF8(name[:maxRequested], "")
+}
+
+// proxySession proxies one session channel to a session of its own on
+// the server: data both ways, the server's stderr, and the requests
+// toServer and toUser allow.
+func proxySession(client *ssh.Client, nc ssh.NewChannel) {
+	up, upReqs, err := client.OpenChannel("session", nc.ExtraData())
+	if err != nil {
+		reason, msg := ssh.ConnectionFailed, "the server refused the session"
+		var oe *ssh.OpenChannelError
+		if errors.As(err, &oe) {
+			reason, msg = oe.Reason, oe.Message
+		}
+		_ = nc.Reject(reason, msg)
+		return
+	}
+	down, downReqs, err := nc.Accept()
+	if err != nil {
+		_ = up.Close()
+		return
+	}
+	var data sync.WaitGroup
+	data.Go(func() { _, _ = io.Copy(down, up) })
+	data.Go(func() { _, _ = io.Copy(down.Stderr(), up.Stderr()) })
+	// The end of the server's output is passed on once both of its
+	// streams have ended; the channel's EOF can't race a write.
+	go func() {
+		data.Wait()
+		_ = down.CloseWrite()
+	}()
+	go func() {
+		_, _ = io.Copy(up, down)
+		_ = up.CloseWrite()
+	}()
+	// A request from the user holds turn from when it arrives until it
+	// is answered, so an answer the server gave is relayed before the
+	// exit status that followed it, and before the channel closes.
+	var turn sync.Mutex
+	go func() {
+		forward(downReqs, up, toServer, nil, &turn, true)
+		_ = up.Close()
+	}()
+	// The exit status follows the output that came before it. A request
+	// from the server that waits for the user's answer, such as a
+	// keepalive, doesn't hold turn: the user's own requests, queued
+	// ahead of that answer, must keep moving for it to arrive.
+	forward(upReqs, down, toUser, data.Wait, &turn, false)
+	data.Wait()
+	turn.Lock()
+	_ = down.Close()
+	turn.Unlock()
+}
+
+// forward sends the requests allowed names from reqs to dst, with dst's
+// answers, and refuses the rest, each holding turn; one that wants an
+// answer holds it only when holdAnswers is set. before, when set, runs
+// before an exit status or signal is sent on.
+func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool, before func(), turn *sync.Mutex, holdAnswers bool) {
+	for req := range reqs {
+		if !allowed[req.Type] {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			continue
+		}
+		if before != nil && (req.Type == "exit-status" || req.Type == "exit-signal") {
+			before()
+		}
+		hold := holdAnswers || !req.WantReply
+		if hold {
+			turn.Lock()
+		}
+		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
+		if req.WantReply {
+			_ = req.Reply(ok && err == nil, nil)
+		}
+		if hold {
+			turn.Unlock()
+		}
+	}
+}

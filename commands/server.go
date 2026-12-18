@@ -34,6 +34,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
@@ -106,6 +107,9 @@ type ServerCommand struct {
 	clock     clock.Clock
 	// queueHook sees the job queue before it runs, to register kinds.
 	queueHook func(q *jobs.Queue)
+	// sshPort is the port of servers' sshd the gateway dials through
+	// their agents; gateway.SSHPort when zero.
+	sshPort int
 	// hashParams are the password hashing costs; zero means the default.
 	hashParams auth.HashParams
 	// routesHook sees the main router and the agent listener's router
@@ -348,6 +352,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	oidcOpts.Lookup = oidcLookup(vmSvc)
 
+	// The SSH gateway (§7.11) takes users by their keys and hops to
+	// their servers through the agents' tunnels with certificates from
+	// the SSH CA. Disabling a user, deleting a key or unlinking a proxy
+	// identity ends the connections they opened.
+	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
+		Resolve: gateway.ServerResolver(vmSvc), Dial: gateway.TunnelDialer(tunnels, c.sshPort),
+		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Clock: c.clock, Logger: logger})
+	authSvc.OnUserDisabled(gw.UserDisabled)
+	authSvc.OnKeyDeleted(gw.KeyDeleted)
+	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
+
 	// The web UI's templates and static files are embedded; they are
 	// checked here, before the server listens. The feed's routes read as
 	// the signed-in user (feedViewer).
@@ -380,6 +395,15 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return fmt.Errorf("listening on server.agent_listen: %w", err)
 	}
 	ls.AgentTLS = agentTLS
+	sshLn, err := c.listen("tcp", cfg.Server.SSHListen)
+	if err != nil {
+		for _, l := range []net.Listener{ls.HTTP, ls.Metrics, ls.Agent} {
+			if l != nil {
+				_ = l.Close()
+			}
+		}
+		return fmt.Errorf("listening on server.ssh_listen: %w", err)
+	}
 
 	srv := server.New(server.Options{
 		Config:   mgr.Current,
@@ -471,14 +495,30 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
 	logger.Info("job queue started")
+	// The gateway serves beside the HTTP server; its failing stops the
+	// server like the HTTP listeners failing does.
+	gwDone := make(chan error, 1)
+	go func() {
+		gerr := gw.Serve(runCtx, sshLn)
+		if gerr != nil {
+			stop()
+		}
+		gwDone <- gerr
+	}()
 
 	err = srv.Serve(runCtx, ls, ShutdownTimeout)
 	stop()
+	if gerr := <-gwDone; gerr != nil && err == nil {
+		err = gerr
+	}
 	if qerr := <-queueDone; qerr != nil && err == nil {
 		err = fmt.Errorf("job queue: %w", qerr)
 	}
 	logger.Info("job queue stopped")
 	<-auditDone
+	// The gateway's connections, closed as it stopped, may have
+	// queued failures after the recorder's last flush.
+	rec.Flush()
 	<-feedDone
 	<-authDone
 	<-enrollDone
@@ -501,6 +541,9 @@ func (c *ServerCommand) defaults() {
 	}
 	if c.clock == nil {
 		c.clock = clock.New()
+	}
+	if c.sshPort == 0 {
+		c.sshPort = gateway.SSHPort
 	}
 }
 

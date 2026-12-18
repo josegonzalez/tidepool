@@ -266,7 +266,12 @@ func TestLinkInvite(t *testing.T) {
 	// Unlinking ends the proxy streams, not the password session's.
 	proxyStream := e.openStream(jd)
 	sessionStream := e.openStream(pw)
+	unlinked := make(chan string, 1)
+	e.svc.OnProxyUnlinked(func(id string) { unlinked <- id })
 	u, err := e.svc.UnlinkProxy(ctx, jose.ID)
+	if id := <-unlinked; id != jose.ID {
+		t.Errorf("the unlink hook saw %q", id)
+	}
 	if err != nil || u.Linked() || !u.ProxyLinkedAt.IsZero() || u.ProxyLinkedBy != "" || u.UnlinkedProxyName != "JDiaz" ||
 		!u.UnlinkedProxyLinkedAt.Equal(start) || !u.ProxyUnlinkedAt.Equal(start.Add(2*time.Minute)) {
 		t.Fatalf("unlink = %+v, %v", u, err)
@@ -369,6 +374,14 @@ func TestUnlinkCleansUp(t *testing.T) {
 		t.Errorf("tokens = %+v", list)
 	}
 	newKey := e.addKey(ada)
+	// A key added signed in through the proxy goes with the unlink.
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	proxyKey, err := e.svc.AddKey(WithPrincipal(ctx, viaProxy), ada.ID, authorizedKey(t, pub, ""), "proxy")
+	if err != nil || proxyKey.CreatedVia != TokenViaProxy || newKey.CreatedVia != TokenViaSession {
+		t.Fatalf("keys = %+v %+v, %v", proxyKey, newKey, err)
+	}
+	var deleted []string
+	e.svc.OnKeyDeleted(func(userID, keyID string) { deleted = append(deleted, userID+"/"+keyID) })
 
 	bearer := func(value string) int {
 		b := e.browser()
@@ -433,8 +446,12 @@ func TestUnlinkCleansUp(t *testing.T) {
 		t.Errorf("local members after unlinking = %+v", g.Members)
 	}
 	if d := e.lastDetails("user.proxy_unlink", "success"); !strings.Contains(d, `"groups_removed":["platform"]`) ||
-		!strings.Contains(d, `"tokens_revoked":2`) {
+		!strings.Contains(d, `"tokens_revoked":2`) || !strings.Contains(d, `"keys_deleted":1`) {
 		t.Errorf("unlink details = %s", d)
+	}
+	if len(deleted) != 1 || deleted[0] != ada.ID+"/"+proxyKey.ID ||
+		!strings.Contains(e.lastDetails("ssh_key.delete", "success"), `"reason":"proxy_unlink"`) {
+		t.Errorf("deleted keys = %v, %s", deleted, e.lastDetails("ssh_key.delete", "success"))
 	}
 	// The keys added since the link are listed for review, not the
 	// older ones.

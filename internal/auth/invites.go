@@ -744,12 +744,14 @@ func (s *Service) RevokeInvite(ctx context.Context, id string) error {
 // account's, and those it made for others) and the pending invites it
 // made through the proxy, each with a revoke entry, removes the account from the groups the proxy put it in,
 // revokes its pending link invites, and ends its event streams opened
-// through the proxy. Its password sessions and other tokens stay; the
-// SSH keys added while linked are left for an admin to review
-// (KeysAddedWhileLinked).
+// through the proxy, the SSH keys it added through the proxy while the
+// link lasted (OnKeyDeleted), and its gateway connections
+// (OnProxyUnlinked). Its password sessions, other tokens and other keys
+// stay; the keys added while linked in another way are left for an
+// admin to review (KeysAddedWhileLinked).
 func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 	var u User
-	var revoked, groups []string
+	var revoked, groups, keys []string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		if u, err = getUser(ctx, tx, id); err != nil {
@@ -760,6 +762,9 @@ func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 		}
 		before := userView(u)
 		if revoked, err = s.revokeProxyGrants(ctx, tx, u, "proxy_unlink"); err != nil {
+			return err
+		}
+		if keys, err = s.deleteProxyKeys(ctx, tx, u); err != nil {
 			return err
 		}
 		if groups, err = removeProxyMemberships(ctx, tx, u.ID); err != nil {
@@ -774,7 +779,7 @@ func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "user.proxy_unlink", Target: userTarget(u), Before: before,
 			After: userView(u), Details: map[string]any{"proxy_name": u.UnlinkedProxyName, "tokens_revoked": len(revoked),
-				"groups_removed": groups}})
+				"keys_deleted": len(keys), "groups_removed": groups}})
 	})
 	if err != nil {
 		return u, err
@@ -786,7 +791,44 @@ func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 	} else {
 		s.endProxyStreams(u.ID)
 	}
+	for _, k := range keys {
+		s.keyDeleted(u.ID, k)
+	}
+	s.proxyUnlinked(u.ID)
 	return u, nil
+}
+
+// deleteProxyKeys deletes, inside tx, the SSH keys u added through the
+// proxy since its link was made, each with an ssh_key.delete entry, and
+// returns their ids.
+func (s *Service) deleteProxyKeys(ctx context.Context, tx *sql.Tx, u User) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `DELETE FROM ssh_keys WHERE user_id = ? AND created_via = ? AND created_at >= ?
+		RETURNING `+keyColumns, u.ID, TokenViaProxy, u.ProxyLinkedAt)
+	if err != nil {
+		return nil, err
+	}
+	var keys []SSHKey
+	for rows.Next() {
+		k, err := scanKey(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(keys, func(a, b SSHKey) int { return strings.Compare(a.ID, b.ID) })
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "ssh_key.delete", Target: audit.Target{Type: "ssh_key", ID: k.ID, Name: k.Name},
+			Details: map[string]any{"fingerprint": k.Fingerprint, "type": k.Type, "user_id": u.ID, "reason": "proxy_unlink"}}); err != nil {
+			return nil, err
+		}
+		ids = append(ids, k.ID)
+	}
+	return ids, nil
 }
 
 // removeProxyMemberships removes the user from the groups the proxy put

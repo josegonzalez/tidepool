@@ -142,15 +142,23 @@ func TestUserPageProxyLink(t *testing.T) {
 	expectPage(t, admin.send(http.MethodPost, page+"/link-invite", url.Values{"form_id": {"x"}, "expires_in_days": {"7"},
 		"proxy_name": {"jd2"}}), http.StatusConflict, "already linked to a proxy identity")
 
-	// A key added through the proxy while linked.
+	// Keys added while linked: through the proxy, and another way.
 	line, fp := publicKey(t, "added@proxy")
 	expectRedirect(t, jd.send(http.MethodPost, "/account/keys", url.Values{"public_key": {line}}), "/account/keys?added="+url.QueryEscape(fp))
+	laptop, _ := publicKey(t, "added@laptop")
+	if _, err := s.svc.AddKey(context.Background(), jose.ID, laptop, ""); err != nil {
+		t.Fatal(err)
+	}
 
-	// Unlinking: the page then lists the keys added while linked.
+	// Unlinking deletes the key added through the proxy; the page then
+	// lists the other keys added while linked.
 	expectRedirect(t, admin.send(http.MethodPost, page+"/proxy-link/remove", url.Values{}), page+"?saved=unlinked")
 	w = admin.send(http.MethodGet, page+"?saved=unlinked", nil)
 	expectPage(t, w, http.StatusOK, "The account is unlinked", "Not linked.", "Unlinked from the proxy name",
-		"data-keys-since-link", "added while linked", "Remove the key added@proxy")
+		"data-keys-since-link", "added while linked", "Remove the key added@laptop")
+	if strings.Contains(w.Body.String(), "added@proxy") {
+		t.Error("the key added through the proxy stayed")
+	}
 	expectPage(t, jd.send(http.MethodGet, "/account", nil), http.StatusOK)
 	if strings.Contains(jd.send(http.MethodGet, "/account", nil).Body.String(), "data-linked-proxy-name") {
 		t.Error("the proxy account shows a link")

@@ -1,0 +1,445 @@
+package gateway
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"sync"
+	"sync/atomic"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/pki"
+)
+
+// extFingerprint carries the verified key's fingerprint from
+// authentication to the connection, in ssh.Permissions.Extensions.
+const (
+	extFingerprint = "tidepool-key-fingerprint"
+	extUserID      = "tidepool-user-id"
+	extKeyID       = "tidepool-key-id"
+)
+
+// conn is one connection to the gateway.
+type conn struct {
+	srv *Server
+	raw net.Conn
+	ip  string
+	// key is the address as the limiter counts it, net its network (an
+	// IPv4 /24 or IPv6 /48), stallNet the network its stalls count
+	// against (its IPv6 /48, or none for IPv4) and block its IPv6 /32.
+	key      string
+	net      string
+	stallNet string
+	block    string
+	// short is set when the connection was admitted under pressure: it
+	// has KexTimeout for its whole handshake and authentication.
+	short bool
+	// preAuth, userID and keyID are guarded by srv.mu.
+	preAuth bool
+	userID  string
+	keyID   string
+
+	closeOnce sync.Once
+	mu        sync.Mutex
+	closers   []func()
+	channels  atomic.Int32
+}
+
+// onClose adds fn to what close runs, or runs it at once when c is
+// closed.
+func (c *conn) onClose(fn func()) {
+	c.mu.Lock()
+	if c.closers == nil {
+		c.mu.Unlock()
+		fn()
+		return
+	}
+	c.closers = append(c.closers, fn)
+	c.mu.Unlock()
+}
+
+// close closes the connection and what was added with onClose.
+func (c *conn) close() {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		closers := c.closers
+		c.closers = nil
+		c.mu.Unlock()
+		_ = c.raw.Close()
+		for _, fn := range closers {
+			fn()
+		}
+	})
+}
+
+// authState is what the handshake learned about a connection.
+type authState struct {
+	mu sync.Mutex
+	// offered is set once the client offered a public key.
+	offered bool
+	// refused is the user whose verified key was refused, and why.
+	refused     *auth.User
+	refusedCode string
+	// full is set when the user was refused for having MaxPerUser
+	// connections open; the connection then ends at its next request.
+	full bool
+	// failedKey is set once a key the client signed with failed.
+	failedKey bool
+}
+
+// failKey counts a key that the client signed with and that failed.
+func (s *Server) failKey(c *conn, st *authState, fp string) {
+	s.limiter.FailKey(c.key, fp, s.clock.Now())
+	st.mu.Lock()
+	st.failedKey = true
+	st.mu.Unlock()
+}
+
+// kexSigner is the host key, telling when a key exchange used it.
+type kexSigner struct {
+	ssh.AlgorithmSigner
+	signed func()
+}
+
+func (k kexSigner) Sign(r io.Reader, data []byte) (*ssh.Signature, error) {
+	k.signed()
+	return k.AlgorithmSigner.Sign(r, data)
+}
+
+func (k kexSigner) SignWithAlgorithm(r io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
+	k.signed()
+	return k.AlgorithmSigner.SignWithAlgorithm(r, data, algorithm)
+}
+
+// kexMultiSigner is a kexSigner that keeps the algorithms its host key
+// is restricted to.
+type kexMultiSigner struct {
+	kexSigner
+	algorithms []string
+}
+
+func (k kexMultiSigner) Algorithms() []string { return k.algorithms }
+
+// hostKey is the host key for one connection, calling signed when a key
+// exchange uses it.
+func (s *Server) hostKey(signed func()) ssh.Signer {
+	as, _ := s.o.HostKey.(ssh.AlgorithmSigner)
+	k := kexSigner{AlgorithmSigner: as, signed: signed}
+	if ms, ok := s.o.HostKey.(ssh.MultiAlgorithmSigner); ok {
+		return kexMultiSigner{kexSigner: k, algorithms: ms.Algorithms()}
+	}
+	return k
+}
+
+// serverConfig is the ssh.ServerConfig for one connection; kexDone runs
+// when a key exchange signs with the host key.
+func (s *Server) serverConfig(ctx context.Context, c *conn, st *authState, kexDone func()) *ssh.ServerConfig {
+	cfg := &ssh.ServerConfig{
+		MaxAuthTries:  s.lim.MaxAuthTries,
+		ServerVersion: s.o.Version,
+		// Every key but a certificate may be tried, registered or not,
+		// so the answer tells nothing about which keys are registered.
+		// Who the user is is decided only once the client proves it
+		// holds the key (VerifiedPublicKeyCallback).
+		//nolint:gosec // G408: the user is taken only from VerifiedPublicKeyCallback, for the key the client proved it holds
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			st.mu.Lock()
+			st.offered = true
+			full := st.full
+			st.mu.Unlock()
+			if full {
+				// The refusal was shown; the client went on trying.
+				c.close()
+				return nil, errors.New("the user has too many connections")
+			}
+			if _, ok := key.(*ssh.Certificate); ok {
+				return nil, errors.New("certificates aren't accepted")
+			}
+			if s.limiter.KeyWait(c.key, ssh.FingerprintSHA256(key), s.clock.Now()) > 0 {
+				return nil, errors.New("the key failed too often")
+			}
+			return &ssh.Permissions{}, nil
+		},
+		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey, _ *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+			fp := ssh.FingerprintSHA256(key)
+			u, k, err := s.o.Users.UserByKey(ctx, fp)
+			if err != nil {
+				s.failKey(c, st, fp)
+				return nil, errors.New("unknown key")
+			}
+			if u.Disabled() {
+				s.failKey(c, st, fp)
+				st.mu.Lock()
+				st.refused, st.refusedCode = &u, CodeUserDisabled
+				st.mu.Unlock()
+				return nil, errors.New("the user is disabled")
+			}
+			if s.userFull(u.ID) {
+				st.mu.Lock()
+				st.full = true
+				st.mu.Unlock()
+				s.audit(ctx, c, &u, auditRefuse, Target{}, CodeTooMany, map[string]any{"key_fingerprint": fp})
+				return nil, &ssh.BannerError{Err: errors.New("the user has too many connections"),
+					Message: "tidepool: " + s.tooManyMessage() + "\r\n"}
+			}
+			return &ssh.Permissions{Extensions: map[string]string{extFingerprint: fp, extUserID: u.ID, extKeyID: k.ID}}, nil
+		},
+	}
+	cfg.AddHostKey(s.hostKey(kexDone))
+	return cfg
+}
+
+// tooManyMessage tells a user they have MaxPerUser connections open.
+func (s *Server) tooManyMessage() string {
+	return fmt.Sprintf("you have %d connections open through the gateway, the most allowed", s.lim.MaxPerUser)
+}
+
+// handshakeTimer closes a connection whose key exchange doesn't finish
+// within KexTimeout of accepting it, or whose authentication doesn't
+// finish within LoginGraceTime of the key exchange.
+type handshakeTimer struct {
+	s *Server
+	c *conn
+	// timedOut is set when the timer closed the connection, and
+	// kexDone once the key exchange signed with the host key.
+	timedOut atomic.Bool
+	kexDone  atomic.Bool
+	mu       sync.Mutex
+	t        clock.Timer
+	stopped  bool
+}
+
+func (s *Server) startHandshakeTimer(c *conn) *handshakeTimer {
+	h := &handshakeTimer{s: s, c: c}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.t = s.clock.AfterFunc(s.lim.KexTimeout, h.expire)
+	return h
+}
+
+func (h *handshakeTimer) expire() {
+	h.timedOut.Store(true)
+	h.c.close()
+}
+
+// kex gives the connection LoginGraceTime to authenticate once its first
+// key exchange signs with the host key, unless it was admitted under
+// pressure.
+func (h *handshakeTimer) kex() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.kexDone.Swap(true) || h.c.short || h.stopped || !h.t.Stop() {
+		return
+	}
+	h.t = h.s.clock.AfterFunc(h.s.lim.LoginGraceTime, h.expire)
+}
+
+func (h *handshakeTimer) stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopped = true
+	h.t.Stop()
+}
+
+// serveConn runs one connection from handshake to close.
+func (s *Server) serveConn(ctx context.Context, c *conn) {
+	defer s.forget(c)
+	defer c.close()
+
+	// The handshake and authentication must finish in time.
+	timer := s.startHandshakeTimer(c)
+	st := &authState{}
+	sconn, chans, reqs, err := ssh.NewServerConn(c.raw, s.serverConfig(ctx, c, st, timer.kex))
+	timer.stop()
+	st.mu.Lock()
+	offered := st.offered
+	st.mu.Unlock()
+	switch {
+	case err != nil && timer.timedOut.Load() && !offered:
+		// A client that holds a slot until its time runs out without
+		// offering a key counts against its address and network, so
+		// they can't keep the slots taken: a key exchange costs a
+		// client nothing. One that says no at the host key prompt in
+		// time doesn't count, and a user doesn't sit at the prompt for
+		// LoginGraceTime 30 times in 15 minutes.
+		s.limiter.Stall(c.key, c.stallNet, s.clock.Now())
+		s.log.Info("gateway: a connection didn't offer a key in time", slog.String("client_ip", c.ip),
+			slog.Bool("key_exchange_done", timer.kexDone.Load()))
+		return
+	case err != nil:
+		// A connection that ends without authenticating after a key
+		// failed counts once against its address, however many keys
+		// it tried; one that tried keys and then authenticated doesn't.
+		st.mu.Lock()
+		failed := st.failedKey
+		st.mu.Unlock()
+		if failed {
+			s.limiter.FailConn(c.key, s.clock.Now())
+		}
+		if timer.timedOut.Load() {
+			s.log.Info("gateway: a connection didn't authenticate in time", slog.String("client_ip", c.ip))
+			return
+		}
+		s.authFailed(ctx, c, st, err)
+		return
+	}
+	c.onClose(func() { _ = sconn.Close() })
+	go ssh.DiscardRequests(reqs)
+
+	// The connection counts as its user's before the user is read
+	// again, so disabling the user or deleting the key at any time
+	// after closes it.
+	ext := sconn.Permissions.Extensions
+	fp, userID := ext[extFingerprint], ext[extUserID]
+	full := !s.authenticated(c, userID, ext[extKeyID])
+	u, k, err := s.o.Users.UserByKey(ctx, fp)
+	switch {
+	case err != nil || u.ID != userID:
+		// The key was removed since it was verified.
+		s.audit(ctx, c, nil, auditAuthFailure, Target{}, CodeAuthFailed, nil)
+		return
+	case u.Disabled():
+		s.audit(ctx, c, &u, auditRefuse, Target{}, CodeUserDisabled, map[string]any{"key_fingerprint": fp})
+		return
+	case full:
+		// Another connection of the user's authenticated meanwhile.
+		s.audit(ctx, c, &u, auditRefuse, Target{}, CodeTooMany, map[string]any{"key_fingerprint": fp})
+		return
+	}
+	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, keyID: k.ID, fp: fp}
+	if s.o.Allow != nil {
+		if err := s.o.Allow(ctx, u); err != nil {
+			r := &Refusal{}
+			if !errors.As(err, &r) {
+				r = &Refusal{Code: CodeNotAllowed, Message: err.Error()}
+			}
+			ss.refuse(ctx, Target{}, r)
+			return
+		}
+	}
+	ss.run(ctx)
+}
+
+// authFailed audits a connection that didn't authenticate; its failed
+// keys were counted as they failed. A client that never got as far as
+// offering a key, such as a scanner or one whose user said no at the
+// host key prompt, isn't audited, nor is one refused for having too
+// many connections, which was audited then.
+func (s *Server) authFailed(ctx context.Context, c *conn, st *authState, err error) {
+	st.mu.Lock()
+	offered, refused, code, full := st.offered, st.refused, st.refusedCode, st.full
+	st.mu.Unlock()
+	switch {
+	case full:
+	case !offered:
+		s.log.Debug("gateway: a connection ended before authentication", slog.String("client_ip", c.ip),
+			slog.String("error", err.Error()))
+	case refused != nil:
+		s.audit(ctx, c, refused, auditRefuse, Target{}, code, nil)
+	default:
+		s.audit(ctx, c, nil, auditAuthFailure, Target{}, CodeAuthFailed, nil)
+	}
+}
+
+// Audit actions.
+const (
+	auditConnect     = "gateway.connect"
+	auditRefuse      = "gateway.refuse"
+	auditAuthFailure = "gateway.auth_failure"
+)
+
+// audit records one gateway entry; a code makes it a failure. Refusals
+// beyond refusalAudits a minute for one user are only logged.
+func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string, t Target, code string, details map[string]any) {
+	if action == auditRefuse && u != nil && !s.auditRefusal(u.ID) {
+		s.log.Info("gateway: not auditing a refusal; the user was refused too often", slog.String("user", u.Username),
+			slog.String("code", code), slog.String("client_ip", c.ip))
+		return
+	}
+	e := audit.Entry{Action: action, Code: code, Details: details}
+	if code != "" {
+		e.Outcome = audit.OutcomeFailure
+	}
+	if u != nil {
+		e.Actor = &audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username}
+	}
+	if t.Agent.ID != "" {
+		e.Target = audit.Target{Type: t.Agent.Kind, ID: t.Agent.ID, Name: t.Name}
+	}
+	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: c.ip, Pattern: "ssh"})
+	if err := s.o.Recorder.Record(actx, e); err != nil {
+		s.log.Error("gateway: recording an audit entry", slog.String("action", action), slog.String("error", err.Error()))
+	}
+}
+
+// hop opens the connection to t's sshd with a certificate for a key made
+// for this connection alone.
+func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.Client, *ssh.Certificate, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timedOut := atomic.Bool{}
+	timer := s.clock.AfterFunc(s.lim.HopTimeout, func() { timedOut.Store(true); cancel() })
+	defer timer.Stop()
+
+	nc, err := s.o.Dial(ctx, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = nc.Close() })
+	defer stop()
+
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewSignerFromSigner(priv)
+	cert, err := s.o.CA.SignUserCert(pki.UserCertRequest{
+		Key:       key.PublicKey(),
+		Principal: CertPrincipal(t.Agent.ID, t.Login),
+		KeyID:     "tidepool:" + u.Username + ":" + t.Agent.String(),
+		Extensions: map[string]string{
+			// The gateway proxies a session's pty request; nothing
+			// else of sshd's is used.
+			"permit-pty": "",
+		},
+		CriticalOptions: map[string]string{
+			// sshd sees the tunnel's connections come from its own
+			// loopback: the certificate is good for nothing else.
+			"source-address": "127.0.0.1/32,::1/128",
+		},
+	})
+	if err != nil {
+		_ = nc.Close()
+		return nil, nil, err
+	}
+	certSigner, _ := ssh.NewCertSigner(cert, key)
+	hostKey := ssh.InsecureIgnoreHostKey() //nolint:gosec // the tunnel ends at the server's own agent; #119 pins host keys
+	if s.o.HostKeyCallback != nil {
+		hostKey = s.o.HostKeyCallback(t)
+	}
+	cc, chans, reqs, err := ssh.NewClientConn(nc, net.JoinHostPort(t.Name, strconv.Itoa(SSHPort)), &ssh.ClientConfig{
+		User:            t.Login,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		HostKeyCallback: hostKey,
+		ClientVersion:   s.o.Version,
+	})
+	if err != nil {
+		_ = nc.Close()
+		if timedOut.Load() {
+			err = errors.New("the server's sshd didn't answer in time")
+		}
+		return nil, nil, err
+	}
+	// A timeout that fires now closed nc, so the client ends at once.
+	stop()
+	// The client, with no handlers registered, refuses the channels the
+	// server opens and answers its global requests false.
+	return ssh.NewClient(cc, chans, reqs), cert, nil
+}

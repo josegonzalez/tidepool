@@ -19,8 +19,8 @@ if (!process.env.TIDEPOOL_UI_PORT) {
   process.env.TIDEPOOL_UI_PORT = String(await freePort());
 }
 if (!process.env.TIDEPOOL_UI_SSH_PORT) {
-  // ssh_listen can't be turned off; nothing listens on it yet, but it
-  // gets a free port of its own so it never clashes with anything.
+  // The SSH gateway (server.ssh_listen) can't be turned off; it gets a
+  // free port of its own so it never clashes with anything.
   process.env.TIDEPOOL_UI_SSH_PORT = String(await freePort([Number(process.env.TIDEPOOL_UI_PORT)]));
 }
 if (!process.env.TIDEPOOL_UI_AGENT_PORT) {

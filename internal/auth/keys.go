@@ -55,8 +55,18 @@ type SSHKey struct {
 	Type        string
 	Fingerprint string
 	Name        string
-	CreatedAt   time.Time
+	// CreatedVia is how the key was added: TokenViaSession in a password
+	// session, TokenViaProxy signed in through the auth proxy, or
+	// KeyViaUnknown before this was recorded.
+	CreatedVia string
+	CreatedAt  time.Time
 }
+
+// KeyViaUnknown is the CreatedVia of keys added before it was recorded.
+const KeyViaUnknown = "unknown"
+
+// keyColumns are the ssh_keys columns scanKey reads.
+const keyColumns = `id, user_id, public_key, fingerprint, name, created_via, created_at`
 
 // ParsePublicKey checks one public key line in authorized_keys form
 // (type, base64 key and an optional comment, without options) and
@@ -110,7 +120,10 @@ func (s *Service) AddKey(ctx context.Context, userID, text, name string) (SSHKey
 		return SSHKey{}, err
 	}
 	k := SSHKey{ID: newID(), UserID: userID, Type: pub.Type(), Fingerprint: fp, Name: name, CreatedAt: s.clock.Now().UTC(),
-		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}
+		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), CreatedVia: TokenViaSession}
+	if p := FromContext(ctx); p != nil && p.Method == MethodProxy {
+		k.CreatedVia = TokenViaProxy
+	}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ssh_keys WHERE user_id = ?`, userID).Scan(&n); err != nil {
@@ -119,8 +132,8 @@ func (s *Service) AddKey(ctx context.Context, userID, text, name string) (SSHKey
 		if n >= MaxKeysPerUser {
 			return ErrTooManyKeys
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, name, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, k.ID, k.UserID, k.PublicKey, k.Fingerprint, nullString(k.Name), k.CreatedAt)
+		_, err := tx.ExecContext(ctx, `INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, name, created_via, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, k.ID, k.UserID, k.PublicKey, k.Fingerprint, nullString(k.Name), k.CreatedVia, k.CreatedAt)
 		if isUnique(err) {
 			return ErrKeyExists
 		}
@@ -128,7 +141,7 @@ func (s *Service) AddKey(ctx context.Context, userID, text, name string) (SSHKey
 			return err
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "ssh_key.create", Target: audit.Target{Type: "ssh_key", ID: k.ID, Name: k.Name},
-			Details: map[string]any{"fingerprint": k.Fingerprint, "type": k.Type, "user_id": userID}})
+			Details: map[string]any{"fingerprint": k.Fingerprint, "type": k.Type, "user_id": userID, "created_via": k.CreatedVia}})
 	})
 	return k, err
 }
@@ -136,7 +149,7 @@ func (s *Service) AddKey(ctx context.Context, userID, text, name string) (SSHKey
 func scanKey(sc scanner) (SSHKey, error) {
 	var k SSHKey
 	var name sql.NullString
-	if err := sc.Scan(&k.ID, &k.UserID, &k.PublicKey, &k.Fingerprint, &name, &k.CreatedAt); err != nil {
+	if err := sc.Scan(&k.ID, &k.UserID, &k.PublicKey, &k.Fingerprint, &name, &k.CreatedVia, &k.CreatedAt); err != nil {
 		return SSHKey{}, err
 	}
 	k.Name = name.String
@@ -146,7 +159,7 @@ func scanKey(sc scanner) (SSHKey, error) {
 
 // ListKeys returns the user's keys, oldest first.
 func (s *Service) ListKeys(ctx context.Context, userID string) ([]SSHKey, error) {
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT id, user_id, public_key, fingerprint, name, created_at
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT `+keyColumns+`
 		FROM ssh_keys WHERE user_id = ? ORDER BY created_at, rowid`, userID)
 	if err != nil {
 		return nil, err
@@ -163,10 +176,11 @@ func (s *Service) ListKeys(ctx context.Context, userID string) ([]SSHKey, error)
 	return keys, rows.Err()
 }
 
-// DeleteKey removes one of the user's keys, or returns ErrNotFound.
+// DeleteKey removes one of the user's keys, or returns ErrNotFound, and
+// ends the gateway connections it opened (OnKeyDeleted).
 func (s *Service) DeleteKey(ctx context.Context, userID, id string) error {
-	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		k, err := scanKey(tx.QueryRowContext(ctx, `SELECT id, user_id, public_key, fingerprint, name, created_at
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		k, err := scanKey(tx.QueryRowContext(ctx, `SELECT `+keyColumns+`
 			FROM ssh_keys WHERE id = ? AND user_id = ?`, id, userID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -180,4 +194,37 @@ func (s *Service) DeleteKey(ctx context.Context, userID, id string) error {
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "ssh_key.delete", Target: audit.Target{Type: "ssh_key", ID: k.ID, Name: k.Name},
 			Details: map[string]any{"fingerprint": k.Fingerprint, "type": k.Type, "user_id": userID}})
 	})
+	if err == nil {
+		s.keyDeleted(userID, id)
+	}
+	return err
+}
+
+// UserByKey returns the user who registered the key with the SHA256
+// fingerprint, and the key, for the gateway (§7.11.3), or ErrNotFound. A
+// disabled user is returned too; the caller refuses them.
+func (s *Service) UserByKey(ctx context.Context, fingerprint string) (User, SSHKey, error) {
+	k, err := scanKey(s.st.ReadDB().QueryRowContext(ctx, `SELECT `+keyColumns+`
+		FROM ssh_keys WHERE fingerprint = ?`, fingerprint))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, SSHKey{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, SSHKey{}, err
+	}
+	u, err := getUser(ctx, s.st.ReadDB(), k.UserID)
+	if err != nil {
+		return User{}, SSHKey{}, err
+	}
+	return u, k, nil
+}
+
+// ProxySignInStale reports whether u is an account the auth proxy made
+// that hasn't signed in through the proxy within
+// auth.proxy.token_sign_in_window, so its keys don't open gateway
+// connections, as its API tokens don't work (§7.26.3). A window of 0
+// never expires.
+func (s *Service) ProxySignInStale(u User) bool {
+	w := s.cfg().Auth.Proxy.TokenSignInWindow.Std()
+	return w > 0 && u.Source == SourceProxy && s.clock.Now().Sub(u.LastProxySignInAt) >= w
 }

@@ -74,7 +74,7 @@ func TestLoadMakesKeysOnceAndRecordsThem(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	p := e.mustLoad(t)
-	for _, name := range []string{pki.SSHCAKey, pki.TLSCAKey, pki.OIDCKey} {
+	for _, name := range []string{pki.SSHCAKey, pki.TLSCAKey, pki.OIDCKey, pki.GatewayHostKey} {
 		fi, err := os.Stat(filepath.Join(e.dir, name))
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +84,7 @@ func TestLoadMakesKeysOnceAndRecordsThem(t *testing.T) {
 		}
 	}
 	var n int
-	if err := e.st.ReadDB().QueryRowContext(t.Context(), `SELECT count(*) FROM pki_keys`).Scan(&n); err != nil || n != 3 {
+	if err := e.st.ReadDB().QueryRowContext(t.Context(), `SELECT count(*) FROM pki_keys`).Scan(&n); err != nil || n != 4 {
 		t.Fatalf("pki_keys rows = %d, %v", n, err)
 	}
 	if !strings.HasPrefix(p.SSHCAPublicKey(), "ssh-ed25519 ") {
@@ -116,7 +116,7 @@ func TestLoadMakesKeysOnceAndRecordsThem(t *testing.T) {
 
 func TestLoadRefusesMissingKeyInUse(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{pki.SSHCAKey, pki.TLSCAKey, pki.OIDCKey} {
+	for _, name := range []string{pki.SSHCAKey, pki.TLSCAKey, pki.OIDCKey, pki.GatewayHostKey} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
@@ -176,6 +176,7 @@ func TestLoadRefusesBadKeyFiles(t *testing.T) {
 			return append(pemKey(t, ec), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")})...)
 		}, "certificate that can't be read"},
 		{"tls not a ca", pki.TLSCAKey, notCA, "isn't a CA for its key"},
+		{"host not ed25519", pki.GatewayHostKey, func(t *testing.T) []byte { return pemKey(t, ec) }, "is not an Ed25519 key"},
 		{"oidc not rsa", pki.OIDCKey, func(t *testing.T) []byte { return pemKey(t, ed) }, "is not an RSA key"},
 		{"oidc small", pki.OIDCKey, func(t *testing.T) []byte { return pemKey(t, small) }, "is not an RSA key"},
 	}
