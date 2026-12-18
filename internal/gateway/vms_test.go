@@ -28,6 +28,7 @@ func TestConnectorWithServers(t *testing.T) {
 		}, Clock: env.Clock})
 	bob := auth.User{ID: vmstest.Bob, Username: "bob", Role: auth.RoleDeveloper, UID: 10001}
 	ctx := audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindUser, ID: bob.ID, Name: bob.Username})
+	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: "203.0.113.9", Pattern: "ssh"})
 
 	// connect runs the route on a terminal, as the first session does,
 	// bootstrapping the server once it is being made.
@@ -97,8 +98,8 @@ func TestConnectorWithServers(t *testing.T) {
 	}
 	env.Recorder.Flush()
 	var n int
-	if err := env.Store.ReadDB().QueryRow(`SELECT count(*) FROM audit_events WHERE action IN ('vm.create', 'vm.start') AND actor_id = ?`,
-		bob.ID).Scan(&n); err != nil || n != 2 {
-		t.Errorf("audited %d creates and starts by bob, %v", n, err)
+	if err := env.Store.ReadDB().QueryRow(`SELECT count(*) FROM audit_events WHERE action IN ('vm.create', 'vm.start') AND actor_id = ? AND client_ip = ?`,
+		bob.ID, "203.0.113.9").Scan(&n); err != nil || n != 2 {
+		t.Errorf("audited %d creates and starts by bob from his address, %v", n, err)
 	}
 }

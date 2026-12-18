@@ -229,6 +229,97 @@ func TestFirstSession(t *testing.T) {
 	tm2.status()
 }
 
+// TestFirstSessionBounds bounds what a first session may make the
+// gateway hold while its flow runs: its requests' payloads, and the
+// channels the client opens meanwhile.
+func TestFirstSessionBounds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.server(vera, "brave-otter", vms.StateBootstrapping)
+	e.sshd.mu.Lock()
+	e.sshd.rejectPTY = true
+	e.sshd.mu.Unlock()
+
+	c := e.mustDial("brave-otter", key)
+	tm := open(t, c, true)
+	env := func(name string, size int) bool {
+		ok, _ := tm.s.SendRequest("env", true, ssh.Marshal(struct{ Name, Value string }{name, strings.Repeat("x", size)}))
+		return ok
+	}
+	if !env("A", maxEnvBytes/2) || env("B", maxEnvBytes/2) || !env("C", 10) {
+		t.Error("env requests weren't bounded by their bytes")
+	}
+	pty := ssh.Marshal(ptyReq{Term: "xterm", Columns: 80, Rows: 24})
+	if ok, _ := tm.s.SendRequest("pty-req", true, pty); ok {
+		t.Error("a second pty-req was accepted")
+	}
+	if ok, _ := tm.s.SendRequest("window-change", true, []byte("junk")); ok {
+		t.Error("a window-change that doesn't parse was accepted")
+	}
+	if err := tm.s.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { tm.done <- tm.s.Wait() }()
+	tm.expect("Waiting for server")
+	if ok, _ := tm.s.SendRequest("window-change", true, []byte("junk")); ok {
+		t.Error("a window-change that doesn't parse was accepted in the wait")
+	}
+
+	// Channels opened during the wait: forwarding is refused at once,
+	// a few sessions wait for the server and more are refused.
+	if _, err := c.Dial("tcp", "127.0.0.1:80"); err == nil || !strings.Contains(err.Error(), forwardingRefused) {
+		t.Errorf("forwarding in the wait: %v", err)
+	}
+	type opened struct {
+		s   *ssh.Session
+		err error
+	}
+	sessions := make(chan opened, maxQueuedOpen+1)
+	for range maxQueuedOpen + 1 {
+		go func() {
+			s, err := c.NewSession()
+			sessions <- opened{s, err}
+		}()
+	}
+	select {
+	case o := <-sessions:
+		if o.err == nil || !strings.Contains(o.err.Error(), "still connecting your first session") {
+			t.Errorf("a session past the queue: %v", o.err)
+		}
+	case <-t.Context().Done():
+		t.Fatal("no session was refused")
+	}
+	e.servers.boot(vmID)
+	tm.expect("is running; connecting.")
+	tm.expect("tidepool: the server refused a terminal")
+	for range maxQueuedOpen {
+		o := <-sessions
+		if o.err != nil {
+			t.Fatalf("a queued session: %v", o.err)
+		}
+		if out, err := o.s.Output("whoami"); err != nil || string(out) != vms.Login(vera.Username, vera.UID)+"\n" {
+			t.Errorf("a queued session: %q, %v", out, err)
+		}
+	}
+	_ = tm.in.Close()
+	tm.status()
+	_, requests, _ := e.sshd.recorded()
+	if n := strings.Count(strings.Join(requests, " "), "env"); n != 2 {
+		t.Errorf("sshd saw %d env requests: %q", n, requests)
+	}
+
+	// An oversized pty-req is refused.
+	e.servers.setState(vmID, vms.StateBootstrapping, "")
+	tm = open(t, e.mustDial("brave-otter", key), false)
+	big := ssh.Marshal(ptyReq{Term: "xterm", Modes: strings.Repeat("x", maxPTYBytes)})
+	if ok, _ := tm.s.SendRequest("pty-req", true, big); ok {
+		t.Error("an oversized pty-req was accepted")
+	}
+	_ = tm.s.Close()
+}
+
 func TestFirstSessionMissing(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -363,8 +454,87 @@ func TestTerm(t *testing.T) {
 	if _, ok := number("1x"); ok {
 		t.Error("number(1x) ok")
 	}
-	if got := printable("a\x00b\u0085c\xff"); got != "a?b?c?" {
+	if got := printable("a\x00b\u0085c\xff\u202ed\u200be"); got != "a?b?c??d?e" {
 		t.Errorf("printable = %q", got)
+	}
+}
+
+// TestReadLineBounds gives up on an escape sequence that runs long, and
+// counts the idle time from the last keystroke the line took.
+func TestReadLineBounds(t *testing.T) {
+	t.Parallel()
+	r, w := io.Pipe()
+	defer func() { _ = w.Close() }()
+	in := startInput(r)
+	defer in.close()
+	clk := clock.NewFake(start)
+	tm := newTerm(io.Discard, in, true, "xterm", clk, DefaultIdleTimeout)
+	type result struct {
+		line string
+		err  error
+	}
+	read := func() chan result {
+		done := make(chan result, 1)
+		go func() {
+			line, err := tm.ReadLine(t.Context(), "> ")
+			done <- result{line, err}
+		}()
+		if err := clk.BlockUntil(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		return done
+	}
+	write := func(s string) {
+		if _, err := io.WriteString(w, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	done := read()
+	write("\x1b[" + strings.Repeat("1", maxEscape+3) + "\r")
+	if res := <-done; res.err != nil || res.line != "111" {
+		t.Errorf("a long escape sequence = %q, %v", res.line, res.err)
+	}
+
+	// Keystrokes the line ignores don't hold off the idle timeout. Each
+	// write returns once the one before it was taken, so the first two
+	// were read before the clock moves on.
+	done = read()
+	clk.Advance(DefaultIdleTimeout / 2)
+	write("\x1b[A")
+	write("\x7f")
+	write("\x1b[B")
+	clk.Advance(DefaultIdleTimeout / 2)
+	if res := <-done; !errors.Is(res.err, errIdle) {
+		t.Errorf("ignored keystrokes = %q, %v", res.line, res.err)
+	}
+	// Keystrokes it takes do.
+	in.rest = nil
+	done = read()
+	clk.Advance(DefaultIdleTimeout / 2)
+	write("a")
+	write("b")
+	write("c")
+	clk.Advance(DefaultIdleTimeout / 2)
+	write("\r")
+	if res := <-done; res.err != nil || res.line != "abc" {
+		t.Errorf("typed keystrokes = %q, %v", res.line, res.err)
+	}
+}
+
+// TestWaitTypedAhead treats a Ctrl-C typed with the menu's answer as
+// typed during the wait.
+func TestWaitTypedAhead(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	vera := e.user("vera", auth.RoleDeveloper)
+	e.server(vera, "brave-otter", vms.StateBootstrapping)
+	tm := shell(t, e.mustDial("vera", e.key(vera)))
+	tm.expect("brave-otter")
+	tm.send("1\r\x03")
+	tm.expect(`stopped waiting; server "brave-otter" goes on`)
+	if status := tm.status(); status != 1 {
+		t.Errorf("status %d", status)
 	}
 }
 

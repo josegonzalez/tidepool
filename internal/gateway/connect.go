@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -116,25 +117,35 @@ type address struct {
 }
 
 // parseAddress parses requested for the user with the username and
-// login.
+// login. A username may hold a "+", so the user's own names are matched
+// whole before anything is cut, and before a name shaped like an id is
+// taken for one.
 func parseAddress(requested, username, login string) (address, error) {
 	name := requested
-	if prefix, rest, ok := strings.Cut(requested, "+"); ok {
-		if prefix != username && prefix != login {
+	if requested != username && requested != login {
+		if rest, ok := strings.CutPrefix(requested, username+"+"); ok {
+			name = rest
+		} else if rest, ok := strings.CutPrefix(requested, login+"+"); ok {
+			name = rest
+		} else if strings.Contains(requested, "+") {
 			return address{}, &Refusal{Code: CodeNoServer,
 				Message: fmt.Sprintf("no server %s that you can reach; connect to your own as <server> or %s+<server>", shown(requested), username)}
 		}
-		name = rest
 	}
 	switch {
 	case name == "":
 		return address{self: true}, nil
+	case name == username || name == login:
+		a := address{self: true}
+		if vms.ValidName(name) {
+			// A server named for the user is theirs to reach.
+			a.ref = name
+		}
+		return a, nil
 	case vms.ValidID(name):
 		return address{ref: name, id: true}, nil
 	case vms.ValidName(name):
-		return address{ref: name, self: name == username || name == login}, nil
-	case name == username || name == login:
-		return address{self: true}, nil
+		return address{ref: name}, nil
 	}
 	return address{}, &Refusal{Code: CodeNoServer, Message: "you have no server named " + shown(name)}
 }
@@ -207,7 +218,8 @@ func (c *connector) route(ctx context.Context, u auth.User, v vms.VM) (Route, er
 		return Route{Target: t}, failedRefusal(v)
 	}
 	return Route{Target: t}, &Refusal{Code: CodeNotRunning,
-		Message: fmt.Sprintf("server %q is %s; it must be running to connect", v.Name, v.State)}
+		Message: fmt.Sprintf("server %q is %s; it must be running to connect; see its progress log with `tidepool info %s --events`",
+			v.Name, v.State, v.ID)}
 }
 
 // onStopped is connect.on_stopped for the server: its template's, which
@@ -459,6 +471,14 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 	deadline := c.o.Clock.NewTimer(c.o.WaitTimeout)
 	defer deadline.Stop()
 	keys := term.keys()
+	canceled := func() error {
+		return &Refusal{Code: CodeCanceled,
+			Message: fmt.Sprintf("stopped waiting; server %q goes on, so connect again once it is running", cur.Name)}
+	}
+	// What was typed after the last answer counts as typed now.
+	if slices.Contains(term.unread(), 0x03) {
+		return Target{}, canceled()
+	}
 	for {
 		if t, done, err := settled(term, u, cur, action); done {
 			return t, err
@@ -469,10 +489,13 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 			case vms.Line:
 				show(d.Event)
 			case vms.VM:
-				// A change older than what was read is stale.
-				if !d.UpdatedAt.Before(cur.UpdatedAt) {
-					cur = d
+				// The server is read again, so a change that came after
+				// what catchUp read can't take it back.
+				now, err := c.o.Fleet.Get(ctx, d.ID)
+				if err != nil {
+					return Target{}, err
 				}
+				cur = now
 			}
 		case <-sub.Done():
 			// Dropped for falling behind, or the hub closing as the
@@ -500,8 +523,7 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 			// Ctrl-C stops waiting; anything else typed is dropped,
 			// so it doesn't run in the shell later.
 			if slices.Contains(k, 0x03) {
-				return Target{}, &Refusal{Code: CodeCanceled,
-					Message: fmt.Sprintf("stopped waiting; server %q goes on, so connect again once it is running", cur.Name)}
+				return Target{}, canceled()
 			}
 		case <-ctx.Done():
 			return Target{}, ctx.Err()
@@ -545,10 +567,12 @@ func progressText(e vms.Event) string {
 }
 
 // printable is s with control characters, which could drive the user's
-// terminal, replaced: a server's agent writes progress lines and errors.
+// terminal, and format characters such as bidi overrides, which could
+// disguise what it shows, replaced: a server's agent writes progress
+// lines and errors.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
 			return '?'
 		}
 		return r

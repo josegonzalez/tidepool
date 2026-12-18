@@ -385,8 +385,10 @@ type testSSHD struct {
 	mu sync.Mutex
 	// rejectSessions makes it refuse sessions.
 	rejectSessions bool
-	// rejectShell makes it refuse shell requests.
+	// rejectShell makes it refuse shell requests, and rejectPTY pty-req
+	// requests.
 	rejectShell bool
+	rejectPTY   bool
 	certs       []*ssh.Certificate
 	requests    []string
 	channels    []string
@@ -567,7 +569,10 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 				_ = ch.Close()
 			}()
 		case "pty-req", "env", "window-change":
-			_ = req.Reply(true, nil)
+			d.mu.Lock()
+			ok := !d.rejectPTY || req.Type != "pty-req"
+			d.mu.Unlock()
+			_ = req.Reply(ok, nil)
 		default:
 			if req.WantReply {
 				_ = req.Reply(false, nil)

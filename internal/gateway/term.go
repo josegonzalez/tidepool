@@ -15,6 +15,10 @@ import (
 // MaxLine is the most bytes a user types on one line of the menu.
 const MaxLine = 64
 
+// maxEscape is the most bytes of an escape sequence ReadLine skips; a
+// longer one is taken as typed.
+const maxEscape = 16
+
 // Errors ReadLine returns.
 var (
 	// errQuit means the user pressed Ctrl-C, Ctrl-D on an empty line or
@@ -85,11 +89,23 @@ func (t *Term) keys() <-chan []byte {
 	return t.in.data
 }
 
+// unread takes what the user typed that ReadLine didn't read, nil
+// without a PTY.
+func (t *Term) unread() []byte {
+	if t.in == nil {
+		return nil
+	}
+	b := t.in.rest
+	t.in.rest = nil
+	return b
+}
+
 // ReadLine writes prompt and reads one line the user types, echoing it:
 // printable ASCII up to MaxLine bytes, with backspace and Ctrl-U to
 // erase; escape sequences such as arrow keys are ignored. Ctrl-C, or
-// Ctrl-D on an empty line, answers errQuit, no keystroke for the idle
-// timeout errIdle, and the client closing its input errInputClosed.
+// Ctrl-D on an empty line, answers errQuit, nothing typed that the line
+// takes for the idle timeout errIdle, and the client closing its input
+// errInputClosed.
 func (t *Term) ReadLine(ctx context.Context, prompt string) (string, error) {
 	if t.in == nil {
 		return "", errInputClosed
@@ -99,8 +115,9 @@ func (t *Term) ReadLine(ctx context.Context, prompt string) (string, error) {
 	defer timer.Stop()
 	var line []byte
 	// esc is where an escape sequence is: 1 after ESC, 2 inside a CSI
-	// or SS3 sequence until its final byte.
-	esc := 0
+	// or SS3 sequence until its final byte, and escLen how many of its
+	// bytes were skipped.
+	esc, escLen := 0, 0
 	in := t.in
 	for {
 		if len(in.rest) == 0 {
@@ -110,7 +127,6 @@ func (t *Term) ReadLine(ctx context.Context, prompt string) (string, error) {
 					return "", errInputClosed
 				}
 				in.rest = b
-				timer.Reset(t.idle)
 			case <-timer.C():
 				t.write("\r\n")
 				return "", errIdle
@@ -128,14 +144,15 @@ func (t *Term) ReadLine(ctx context.Context, prompt string) (string, error) {
 			}
 			continue
 		case 2:
-			if c >= 0x40 && c <= 0x7e {
+			escLen++
+			if c >= 0x40 && c <= 0x7e || escLen >= maxEscape {
 				esc = 0
 			}
 			continue
 		}
 		switch {
 		case c == 0x1b:
-			esc = 1
+			esc, escLen = 1, 0
 		case c == '\r' || c == '\n':
 			// A terminal sends \r for Enter; a \n right after it is the
 			// same Enter.
@@ -151,13 +168,16 @@ func (t *Term) ReadLine(ctx context.Context, prompt string) (string, error) {
 			if len(line) > 0 {
 				line = line[:len(line)-1]
 				t.write("\b \b")
+				timer.Reset(t.idle)
 			}
 		case c == 0x15:
 			t.write(strings.Repeat("\b \b", len(line)))
 			line = line[:0]
+			timer.Reset(t.idle)
 		case c >= 0x20 && c < 0x7f && len(line) < MaxLine:
 			line = append(line, c)
 			t.write(string(c))
+			timer.Reset(t.idle)
 		}
 	}
 }

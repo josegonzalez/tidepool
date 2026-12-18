@@ -11,9 +11,19 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
-// maxSetup is the most pty-req and env requests kept from a first
-// session for its server.
-const maxSetup = 64
+// What a first session's requests may hold while its flow runs: at most
+// maxSetup env requests of at most maxEnvBytes in all, one pty-req of
+// at most maxPTYBytes, and a window-change of the size RFC 4254 gives
+// it. Anything past them is answered false, so a client can't make the
+// gateway hold its requests' payloads, each up to SSH's packet size,
+// through a long menu or wait.
+const (
+	maxSetup      = 64
+	maxEnvBytes   = 16 << 10
+	maxPTYBytes   = 2 << 10
+	winchBytes    = 16
+	maxQueuedOpen = 4
+)
 
 // first is the client's first session channel, held while a route's
 // connect flow runs on it (Route.Connect): its requests up to its shell,
@@ -32,8 +42,10 @@ type first struct {
 	winch []byte
 	pty   bool
 	term  string
-	in    *input
-	t     *Term
+	// envBytes is how many bytes the kept env requests hold.
+	envBytes int
+	in       *input
+	t        *Term
 
 	stop      chan struct{}
 	watchDone chan struct{}
@@ -123,22 +135,17 @@ func (f *first) readSetup(ctx context.Context, timer clock.Timer) error {
 		}
 		switch req.Type {
 		case "pty-req", "env":
-			ok := len(f.setup) < maxSetup
-			if req.Type == "pty-req" {
-				var p ptyReq
-				if ssh.Unmarshal(req.Payload, &p) == nil {
-					f.pty, f.term = true, p.Term
-				} else {
-					ok = false
-				}
-			}
+			ok := f.keep(req)
 			if ok {
 				f.setup = append(f.setup, req)
 			}
 			_ = req.Reply(ok, nil)
 		case "window-change":
-			f.winch = req.Payload
-			_ = req.Reply(true, nil)
+			ok := len(req.Payload) == winchBytes
+			if ok {
+				f.winch = req.Payload
+			}
+			_ = req.Reply(ok, nil)
 		case "shell", "exec", "subsystem":
 			f.start = req
 			_ = req.Reply(true, nil)
@@ -147,6 +154,30 @@ func (f *first) readSetup(ctx context.Context, timer clock.Timer) error {
 			_ = req.Reply(false, nil)
 		}
 	}
+}
+
+// keep reports whether a pty-req or env request may be kept for the
+// server, within the bounds above, and notes a pty-req's terminal.
+func (f *first) keep(req *ssh.Request) bool {
+	if req.Type == "pty-req" {
+		var p ptyReq
+		if f.pty || len(req.Payload) > maxPTYBytes || ssh.Unmarshal(req.Payload, &p) != nil {
+			return false
+		}
+		f.pty, f.term = true, p.Term
+		return true
+	}
+	n := 0
+	for _, r := range f.setup {
+		if r.Type == "env" {
+			n++
+		}
+	}
+	if n >= maxSetup || f.envBytes+len(req.Payload) > maxEnvBytes {
+		return false
+	}
+	f.envBytes += len(req.Payload)
+	return true
 }
 
 // watch answers the session's requests while the flow runs, keeping the
@@ -159,10 +190,11 @@ func (f *first) watch() {
 			if !ok {
 				return
 			}
-			if req.Type == "window-change" {
+			kept := req.Type == "window-change" && len(req.Payload) == winchBytes
+			if kept {
 				f.winch = req.Payload
 			}
-			_ = req.Reply(req.Type == "window-change", nil)
+			_ = req.Reply(kept, nil)
 		case <-f.stop:
 			return
 		}
@@ -205,7 +237,12 @@ func (f *first) proxy(client *ssh.Client) {
 		return
 	}
 	for _, r := range f.setup {
-		_, _ = up.SendRequest(r.Type, r.WantReply, r.Payload)
+		// The gateway answered these itself; a terminal the server
+		// refuses is told, as the session goes on without one.
+		ok, err := up.SendRequest(r.Type, r.Type == "pty-req" || r.WantReply, r.Payload)
+		if r.Type == "pty-req" && err == nil && !ok {
+			_, _ = io.WriteString(f.ch.Stderr(), "tidepool: the server refused a terminal; the session goes on without one\r\n")
+		}
 	}
 	if f.winch != nil {
 		_, _ = up.SendRequest("window-change", false, f.winch)
@@ -240,11 +277,50 @@ func (ss *session) connect(ctx context.Context, r Route) (Target, error) {
 		return r.Target, err
 	}
 	ss.first = f
+	flowDone := make(chan struct{})
+	defer close(flowDone)
+	ss.chans = ss.hold(ss.chans, flowDone)
 	t, err := r.Connect(ctx, f.t)
 	if err != nil && t.Agent.ID == "" {
 		t = r.Target
 	}
 	return t, err
+}
+
+// hold reads the connection's channels while the connect flow runs, so
+// the client's opens don't stall the connection: other channels are
+// rejected as the proxy does, and up to maxQueuedOpen sessions wait for
+// the server, past which they're rejected. Once flowDone is closed the
+// channels it returns are the connection's, in order.
+func (ss *session) hold(in <-chan ssh.NewChannel, flowDone <-chan struct{}) <-chan ssh.NewChannel {
+	out := make(chan ssh.NewChannel, maxQueuedOpen)
+	gone := make(chan struct{})
+	ss.c.onClose(func() { close(gone) })
+	go func() {
+		defer close(out)
+		for nc := range in {
+			select {
+			case <-flowDone:
+				select {
+				case out <- nc:
+				case <-gone:
+					_ = nc.Reject(ssh.ConnectionFailed, "the connection closed")
+				}
+				continue
+			default:
+			}
+			if nc.ChannelType() != "session" {
+				_ = nc.Reject(ssh.Prohibited, forwardingRefused)
+				continue
+			}
+			select {
+			case out <- nc:
+			default:
+				_ = nc.Reject(ssh.ResourceShortage, "the gateway is still connecting your first session; open more once it's connected")
+			}
+		}
+	}()
+	return out
 }
 
 // claimChannel counts a session channel against MaxChannels and

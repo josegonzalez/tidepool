@@ -162,6 +162,21 @@ func TestAddressForms(t *testing.T) {
 			t.Errorf("%s: stderr %q, status %d", addr, errOut, status)
 		}
 	}
+	// A server that is stopping or terminating is refused with where to
+	// read why.
+	e.serverID(vera, "ssssssssssssssssssssssssss", "slow-fox", vms.StateStopping)
+	e.serverID(vera, "tttttttttttttttttttttttttt", "gone-fox", vms.StateTerminating)
+	for addr, want := range map[string]string{
+		"slow-fox": `server "slow-fox" is stopping; it must be running to connect; see its progress log with ` +
+			"`tidepool info ssssssssssssssssssssssssss --events`",
+		"gone-fox": `server "gone-fox" is terminating; it must be running to connect; see its progress log with ` +
+			"`tidepool info tttttttttttttttttttttttttt --events`",
+	} {
+		_, errOut, status := run(t, e.mustDial(addr, key), "whoami")
+		if status != 1 || !strings.HasPrefix(errOut, "tidepool: "+want) {
+			t.Errorf("%s: stderr %q, status %d", addr, errOut, status)
+		}
+	}
 	// Another user's server, by its id, isn't reachable.
 	bo := e.user("bo", auth.RoleDeveloper)
 	if _, errOut, status := run(t, e.mustDial(vmID, e.key(bo)), "whoami"); status != 1 ||
@@ -200,6 +215,28 @@ func TestAddressParsing(t *testing.T) {
 	// A username that isn't a server name still names the user.
 	if got, err := parseAddress("Jose.D", "Jose.D", "u1"); err != nil || !got.self || got.ref != "" {
 		t.Errorf("Jose.D = %+v, %v", got, err)
+	}
+	// A username may hold a "+": it is matched whole, and cut off whole.
+	plus := []struct {
+		in   string
+		want address
+	}{
+		{"a+b", address{self: true}},
+		{"a+b+", address{self: true}},
+		{"a+b+web", address{ref: "web"}},
+		{"u1+web", address{ref: "web"}},
+	}
+	for _, c := range plus {
+		if got, err := parseAddress(c.in, "a+b", "u1"); err != nil || got != c.want {
+			t.Errorf("%q for a+b = %+v, %v; want %+v", c.in, got, err, c.want)
+		}
+	}
+	if _, err := parseAddress("a+web", "a+b", "u1"); err == nil {
+		t.Error("a+web for a+b was taken")
+	}
+	// A username shaped like an id names the user, not a server by id.
+	if got, err := parseAddress(vmID, vmID, "u1"); err != nil || !got.self || got.id {
+		t.Errorf("%s for itself = %+v, %v", vmID, got, err)
 	}
 }
 
