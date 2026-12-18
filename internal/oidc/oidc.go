@@ -61,9 +61,30 @@ var (
 	ErrAudience = fmt.Errorf("oidc: the audience must be 1-%d printable characters", MaxAudience)
 )
 
+// Keys gives the signing key and the published keys at each use, so a
+// rotated key (§8.7.4) applies at once: pki.PKI.
+type Keys interface {
+	// OIDCSigner is the key that signs tokens now, an RSA key.
+	OIDCSigner() crypto.Signer
+	// OIDCPublicKeys are the keys the JWKS publishes: the signing key,
+	// and during a rotation the key before or after it.
+	OIDCPublicKeys() []*rsa.PublicKey
+}
+
+// staticKeys is one key that signs and is the only one published.
+type staticKeys struct{ k crypto.Signer }
+
+func (s staticKeys) OIDCSigner() crypto.Signer { return s.k }
+func (s staticKeys) OIDCPublicKeys() []*rsa.PublicKey {
+	return []*rsa.PublicKey{s.k.Public().(*rsa.PublicKey)}
+}
+
 // Options configures an Issuer.
 type Options struct {
-	// Key signs the tokens: pki.PKI's OIDCSigner, an RSA key.
+	// Keys gives the signing key and the published keys: pki.PKI. When
+	// nil, Key is the only key.
+	Keys Keys
+	// Key signs the tokens when Keys is nil, an RSA key.
 	Key crypto.Signer
 	// Issuer returns the issuer URL now, normally server.public_url; it
 	// is called per use, so a reloaded public_url applies at once. An
@@ -78,26 +99,26 @@ type Options struct {
 // Issuer signs identity tokens and publishes its keys. It is safe for
 // concurrent use.
 type Issuer struct {
-	key    crypto.Signer
-	kid    string
+	keys   Keys
 	issuer func() string
 	rec    *audit.Recorder
 	clock  clock.Clock
-	jwks   JWKS
 }
 
-// New returns an Issuer for the key, which must be an RSA key.
+// New returns an Issuer for the keys, whose signing key must be an RSA
+// key.
 func New(o Options) (*Issuer, error) {
-	pub, ok := o.Key.Public().(*rsa.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("oidc: the signing key is a %T, not an RSA key", o.Key.Public())
+	keys := o.Keys
+	if keys == nil {
+		keys = staticKeys{o.Key}
 	}
-	i := &Issuer{key: o.Key, issuer: o.Issuer, rec: o.Recorder, clock: o.Clock}
+	if _, ok := keys.OIDCSigner().Public().(*rsa.PublicKey); !ok {
+		return nil, fmt.Errorf("oidc: the signing key is a %T, not an RSA key", keys.OIDCSigner().Public())
+	}
+	i := &Issuer{keys: keys, issuer: o.Issuer, rec: o.Recorder, clock: o.Clock}
 	if i.clock == nil {
 		i.clock = clock.New()
 	}
-	i.kid = KeyID(pub)
-	i.jwks = JWKS{Keys: []JWK{publicJWK(i.kid, pub)}}
 	return i, nil
 }
 
@@ -180,7 +201,11 @@ func publicJWK(kid string, k *rsa.PublicKey) JWK {
 
 // JWKS returns the published keys.
 func (i *Issuer) JWKS() JWKS {
-	return JWKS{Keys: append([]JWK(nil), i.jwks.Keys...)}
+	var out JWKS
+	for _, k := range i.keys.OIDCPublicKeys() {
+		out.Keys = append(out.Keys, publicJWK(KeyID(k), k))
+	}
+	return out
 }
 
 // Request is a token to issue.
@@ -236,7 +261,8 @@ func (i *Issuer) Issue(ctx context.Context, r Request) (Token, error) {
 		return Token{}, ErrAudience
 	}
 	now := i.clock.Now().UTC().Truncate(time.Second)
-	t := Token{ID: rand.Text(), KeyID: i.kid, IssuedAt: now, ExpiresAt: now.Add(TokenLifetime)}
+	key := i.keys.OIDCSigner()
+	t := Token{ID: rand.Text(), KeyID: KeyID(key.Public().(*rsa.PublicKey)), IssuedAt: now, ExpiresAt: now.Add(TokenLifetime)}
 	claims := map[string]any{}
 	for k, v := range r.Claims {
 		if reserved[k] {
@@ -251,7 +277,7 @@ func (i *Issuer) Issue(ctx context.Context, r Request) (Token, error) {
 	claims["nbf"] = now.Unix()
 	claims["exp"] = t.ExpiresAt.Unix()
 	claims["jti"] = t.ID
-	if t.Value, err = i.sign(claims); err != nil {
+	if t.Value, err = sign(key, t.KeyID, claims); err != nil {
 		return Token{}, err
 	}
 	details := map[string]any{}
@@ -267,14 +293,15 @@ func (i *Issuer) Issue(ctx context.Context, r Request) (Token, error) {
 	return t, nil
 }
 
-// sign returns the compact JWS of the claims.
-func (i *Issuer) sign(claims map[string]any) (string, error) {
+// sign returns the compact JWS of the claims, signed by key, whose id is
+// kid.
+func sign(key crypto.Signer, kid string, claims map[string]any) (string, error) {
 	// Maps of strings and numbers always marshal.
-	header, _ := json.Marshal(map[string]string{"alg": Algorithm, "typ": "JWT", "kid": i.kid})
+	header, _ := json.Marshal(map[string]string{"alg": Algorithm, "typ": "JWT", "kid": kid})
 	payload, _ := json.Marshal(claims)
 	input := b64(header) + "." + b64(payload)
 	sum := sha256.Sum256([]byte(input))
-	sig, err := i.key.Sign(rand.Reader, sum[:], crypto.SHA256)
+	sig, err := key.Sign(rand.Reader, sum[:], crypto.SHA256)
 	if err != nil {
 		return "", fmt.Errorf("oidc: signing a token: %w", err)
 	}

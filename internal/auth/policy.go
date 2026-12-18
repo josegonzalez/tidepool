@@ -126,6 +126,11 @@ var DefaultRules = map[string]Rule{
 	"DELETE /api/users/{id}/tokens/{token_id}":               ruleAdmin,
 	"PUT /api/users/{id}/permission-sets/{set_id}":           ruleAdmin,
 	"DELETE /api/users/{id}/permission-sets/{set_id}":        ruleAdmin,
+	"GET /api/admin/keys":                                    ruleAdmin,
+	"POST /api/admin/keys/{name}/rotate":                     ruleAdmin,
+	"POST /api/admin/keys/{name}/activate":                   ruleAdmin,
+	"POST /api/admin/keys/{name}/retire":                     ruleAdmin,
+	"DELETE /api/admin/keys/{name}/next":                     ruleAdmin,
 	"GET /api/admin/groups":                                  ruleAdmin,
 	"POST /api/admin/groups":                                 ruleAdmin,
 	"GET /api/admin/groups/{id}":                             ruleAdmin,
@@ -228,6 +233,13 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/needs-attention/{id}/destroy":     ruleAdminBrowser,
 	"POST /admin/needs-attention/{id}/remove":      ruleAdminBrowser,
 	"POST /admin/needs-attention/{id}/relink":      ruleAdminBrowser,
+
+	// The keys page (§8.7.4, #127).
+	"GET /admin/keys":                  ruleAdmin,
+	"POST /admin/keys/{name}/rotate":   ruleAdminBrowser,
+	"POST /admin/keys/{name}/activate": ruleAdminBrowser,
+	"POST /admin/keys/{name}/retire":   ruleAdminBrowser,
+	"POST /admin/keys/{name}/cancel":   ruleAdminBrowser,
 
 	// The admin pages (#28): admins only, and changing anything also
 	// takes a browser session.

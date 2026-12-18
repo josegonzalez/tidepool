@@ -27,6 +27,9 @@ type Keys struct {
 	// KMS wraps the keys with an external KMS. It needs a restart to
 	// change, since the keys are unwrapped at startup (§7.25.2).
 	KMS KMS `yaml:"kms" restart:"true"`
+	// Rotation holds when each step of a key rotation is allowed
+	// (§8.7.4).
+	Rotation Rotation `yaml:"rotation"`
 }
 
 // KMS names the external key management service and the key in it that
@@ -72,6 +75,7 @@ type KMSVaultKey struct {
 var gcpKeyNameRE = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$`)
 
 func (k Keys) validate(ch *checker) {
+	k.Rotation.validate(ch)
 	m := k.KMS
 	ch.oneOf("keys.kms.provider", m.Provider, KMSProviders...)
 	switch m.Provider {

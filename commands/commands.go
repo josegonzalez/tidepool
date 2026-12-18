@@ -40,6 +40,18 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"terminate": func() (cli.Command, error) {
 			return &TerminateCommand{apiCommand: api()}, nil
 		},
+		"keys activate": func() (cli.Command, error) {
+			return &KeysActivateCommand{apiCommand: api()}, nil
+		},
+		"keys retire-old": func() (cli.Command, error) {
+			return &KeysRetireCommand{apiCommand: api()}, nil
+		},
+		"keys list": func() (cli.Command, error) {
+			return &KeysListCommand{apiCommand: api()}, nil
+		},
+		"keys rotate": func() (cli.Command, error) {
+			return &KeysRotateCommand{apiCommand: api()}, nil
+		},
 		"tokens list": func() (cli.Command, error) {
 			return &TokensListCommand{apiCommand: api()}, nil
 		},

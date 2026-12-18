@@ -129,6 +129,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	logger := slog.New(slog.NewJSONHandler(c.stdout, &slog.HandlerOptions{Level: level}))
 	joinToken := c.joinToken
 	var ca []byte
+	var caFile func() ([]byte, error)
 	if c.userData != "" {
 		if c.url != "" || c.caFile != "" || c.tokenFile != "" {
 			return command.NewUserError("--user-data can't be combined with --agent-url, --ca-file or --join-token-file", "Pass either the user-data or the three flags.")
@@ -139,6 +140,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 		}
 		c.url, ca = cfg.AgentURL, cfg.CAPEM
 		joinToken = userDataToken(c.userData)
+		caFile = userDataCA(c.userData)
 	} else {
 		if c.url == "" || c.caFile == "" {
 			return command.NewUserError("the agent needs --agent-url and --ca-file, or --user-data", "Pass the control server's agent URL and the TLS CA's certificate, as user-data does.")
@@ -147,6 +149,8 @@ func (c *AgentCommand) run(ctx context.Context) error {
 		if ca, err = os.ReadFile(c.caFile); err != nil {
 			return fmt.Errorf("reading the CA certificate: %w", err)
 		}
+		path := c.caFile
+		caFile = func() ([]byte, error) { return os.ReadFile(path) } // #nosec G304 -- the operator names the CA file.
 	}
 	if c.executable == nil {
 		c.executable = executable
@@ -156,7 +160,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	if err != nil {
 		logger.Warn("can't find the agent's binary; it won't upgrade itself", slog.String("error", err.Error()))
 	}
-	opts := agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: joinToken,
+	opts := agent.Options{URL: c.url, CAPEM: ca, CAFile: caFile, StateDir: c.stateDir, JoinToken: joinToken,
 		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial,
 		Executable: exe, Exec: c.exec, RunVersion: c.runVersion, System: c.system}
 	if c.options != nil {
@@ -202,6 +206,19 @@ func userDataToken(path string) func() (string, error) {
 			return "", err
 		}
 		return cfg.JoinToken, nil
+	}
+}
+
+// userDataCA returns the CA certificates of the user-data file at path,
+// read again before each connection, as the token is: a start's fresh
+// user-data may bring a rotated TLS CA's root (§8.7.4).
+func userDataCA(path string) func() ([]byte, error) {
+	return func() ([]byte, error) {
+		cfg, err := readUserData(path)
+		if err != nil {
+			return nil, err
+		}
+		return cfg.CAPEM, nil
 	}
 }
 

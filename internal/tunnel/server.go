@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
@@ -80,6 +81,22 @@ func (t *Tunnel) Done() <-chan struct{} { return t.sess.CloseChan() }
 // Dial opens a stream to port on the agent's loopback, such as sshd's,
 // and returns it once the agent has connected it.
 func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
+	return t.open(ctx, Header{Type: TypeDial, Port: port})
+}
+
+// Refresh tells the agent that the keys it trusts changed, so it reads
+// its plan again (PRD §8.7.4), and returns once it answered.
+func (t *Tunnel) Refresh(ctx context.Context) error {
+	c, err := t.open(ctx, Header{Type: TypeRefresh})
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// open opens a stream with the header and returns it once the agent has
+// answered it.
+func (t *Tunnel) open(ctx context.Context, hdr Header) (net.Conn, error) {
 	if !t.slots.take() {
 		return nil, ErrTooManyStreams
 	}
@@ -93,7 +110,7 @@ func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
 	stop := context.AfterFunc(ctx, c.expire)
 	var reply Reply
-	err = writeFrame(st, Header{Type: TypeDial, Port: port}, MaxHeader)
+	err = writeFrame(st, hdr, MaxHeader)
 	if err == nil {
 		err = readFrame(st, &reply, MaxHeader)
 	}
@@ -123,6 +140,68 @@ type Hub = Registry[*Tunnel]
 
 // NewTunnelHub returns an empty Hub.
 func NewTunnelHub(o RegistryOptions) *Hub { return NewRegistry[*Tunnel](o) }
+
+// refreshAtOnce bounds how many tunnels RefreshAll tells at once.
+const refreshAtOnce = 64
+
+// refreshAttempts bounds the tries RefreshAll gives each agent, and
+// refreshBackoff is the wait before the second, doubling after.
+const (
+	refreshAttempts = 3
+	refreshBackoff  = 5 * time.Second
+)
+
+// RefreshAll tells every agent with an open tunnel that the keys it
+// trusts changed (PRD §8.7.4), and returns once each answered, failed or
+// ctx ended. A refresh that fails is tried again, after a wait on clk
+// that doubles, up to refreshAttempts times while the tunnel is open,
+// and logged at Warn when it never succeeds. An agent that refuses it,
+// as one of a version without refresh streams does, isn't asked again;
+// it, and one that never answered, reads the keys when its next tunnel
+// opens.
+func RefreshAll(ctx context.Context, h *Hub, clk clock.Clock, log *slog.Logger) {
+	sem := make(chan struct{}, refreshAtOnce)
+	var wg sync.WaitGroup
+	for _, t := range h.All() {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			refresh(ctx, h, t, clk, log)
+		})
+	}
+	wg.Wait()
+}
+
+// refresh tells one agent, trying again as RefreshAll says.
+func refresh(ctx context.Context, h *Hub, t *Tunnel, clk clock.Clock, log *slog.Logger) {
+	wait := refreshBackoff
+	for attempt := 1; ; attempt++ {
+		err := t.Refresh(ctx)
+		switch {
+		case err == nil:
+			return
+		case errors.Is(err, ErrRefused):
+			log.Debug("tunnel: an agent refused a refresh", slog.String("agent", t.Agent.String()),
+				slog.String("error", err.Error()))
+			return
+		case attempt == refreshAttempts:
+			log.Warn("tunnel: an agent didn't take a refresh; it reads its keys when its next tunnel opens",
+				slog.String("agent", t.Agent.String()), slog.Int("attempts", attempt), slog.String("error", err.Error()))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-clk.After(wait):
+		}
+		wait *= 2
+		if cur, ok := h.Get(t.Agent); !ok || cur != t {
+			// The tunnel closed; the agent reads its keys when its next
+			// one opens.
+			return
+		}
+	}
+}
 
 // DialAgent opens a stream to port on agent's loopback through its
 // tunnel, for the gateway (§7.11).

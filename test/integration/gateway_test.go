@@ -242,6 +242,39 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "copied.pub")); string(b) != keyring.SSHCAPublicKey() {
 		t.Errorf("sftp copied %q", b)
 	}
+	// A rotated SSH CA (§8.7.4): while the next key is published, sshd
+	// trusts both from one keys file, as the agent writes it, and the
+	// old key still signs; once the new key signs, sshd takes its
+	// certificates without a reload.
+	trust := func() {
+		t.Helper()
+		keys := strings.Join(keyring.SSHCAPublicKeys(), "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "ca.pub"), []byte(keys), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login := func(what string) {
+		t.Helper()
+		out, err := command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "echo", "ok")...).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "ok" {
+			sshdOut, _ := os.ReadFile(sshdLog)
+			t.Fatalf("ssh %s = %v\n%s\nsshd:\n%s", what, err, out, sshdOut)
+		}
+	}
+	if _, err := keyring.Rotate(ctx, pki.SSHCAKey, false); err != nil {
+		t.Fatal(err)
+	}
+	trust()
+	login("while the next SSH CA key is published")
+	if _, err := keyring.Cancel(ctx, pki.SSHCAKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyring.Rotate(ctx, pki.SSHCAKey, true); err != nil {
+		t.Fatal(err)
+	}
+	trust()
+	login("with a new SSH CA key")
+
 	// A refusal is one line on stderr and exit status 1.
 	out, err = command(t, sshBin, append(opts, "-p", gwPort, "nope@"+gwHost, "true")...).CombinedOutput()
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), `tidepool: you have no server named "nope"`) {

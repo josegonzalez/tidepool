@@ -31,7 +31,7 @@ func (e *APIError) Error() string {
 }
 
 // tlsConfig is the agent's TLS configuration for the agent listener:
-// TLS 1.3, trusting only the TLS CA, presenting cert when given.
+// TLS 1.3, trusting only the TLS CA's roots, presenting cert when given.
 func tlsConfig(roots *x509.CertPool, now func() time.Time, cert *tls.Certificate) *tls.Config {
 	c := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Time: now, NextProtos: []string{"http/1.1"}}
 	if cert != nil {
@@ -64,7 +64,7 @@ func (a *Agent) do(ctx context.Context, method, path string, cert *tls.Certifica
 	}
 	// Each request has a connection of its own, which the server closes
 	// for a join, so nothing is pooled.
-	tr := &http.Transport{TLSClientConfig: tlsConfig(a.roots, a.clock.Now, cert), DialContext: a.dial, DisableKeepAlives: true,
+	tr := &http.Transport{TLSClientConfig: tlsConfig(a.trust.pool(), a.clock.Now, cert), DialContext: a.dial, DisableKeepAlives: true,
 		TLSHandshakeTimeout: tunnel.HandshakeTimeout, ResponseHeaderTimeout: tunnel.ResponseTimeout}
 	defer tr.CloseIdleConnections()
 	resp, err := (&http.Client{Transport: tr, CheckRedirect: tunnel.NoRedirects}).Do(req)
@@ -104,6 +104,7 @@ func (a *Agent) join(ctx context.Context, token string) (Identity, error) {
 	if err := a.post(ctx, "/agent/join", nil, gen.AgentJoinRequest{Token: token, Csr: csr}, &c); err != nil {
 		return Identity{}, err
 	}
+	a.trust.save([]byte(c.Ca))
 	return identityFrom(k, []byte(c.Certificate))
 }
 
@@ -115,5 +116,6 @@ func (a *Agent) renew(ctx context.Context, cur Identity) (Identity, error) {
 	if err := a.post(ctx, "/agent/renew", &cur.Cert, gen.AgentRenewRequest{Csr: csr}, &c); err != nil {
 		return Identity{}, err
 	}
+	a.trust.save([]byte(c.Ca))
 	return identityFrom(k, []byte(c.Certificate))
 }

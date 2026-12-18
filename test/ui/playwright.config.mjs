@@ -106,6 +106,9 @@ export default defineConfig({
       // requests without it sign in as before.
       TIDEPOOL_AUTH_PROXY_USER_HEADER: "X-Forwarded-User",
       TIDEPOOL_AUTH_PROXY_TRUSTED_PROXIES: "127.0.0.1",
+      // A rotated SSH CA key may sign at once, so the keys spec can take
+      // the activate step without waiting an hour.
+      TIDEPOOL_KEYS_ROTATION_SSH_CA_PUBLISH: "off",
       // Templates must name a declared provider. Its script, provider.sh,
       // makes no instances but answers like one that does, so servers
       // created in the UI move through their states. Its list reports

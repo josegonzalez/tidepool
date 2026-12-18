@@ -26,6 +26,34 @@ var oidcKey = sync.OnceValue(func() []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 })
 
+// spareOIDCKeys are more OIDC keys, made once per test binary, which
+// Generate hands out for rotations.
+var spareOIDCKeys = sync.OnceValue(func() [][]byte {
+	out := make([][]byte, 3)
+	for i := range out {
+		k, _ := rsa.GenerateKey(rand.Reader, 2048)
+		der, _ := x509.MarshalPKCS8PrivateKey(k)
+		out[i] = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	}
+	return out
+})
+
+// Generate returns generators for pki.Options.Generate that hand out
+// premade OIDC keys, so a test that rotates the OIDC key doesn't make an
+// RSA key of its own: each call gives the next of three keys, round,
+// none of them the one Keys writes.
+func Generate() map[string]func() ([]byte, error) {
+	var mu sync.Mutex
+	n := 0
+	return map[string]func() ([]byte, error){pki.OIDCKey: func() ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		k := spareOIDCKeys()[n%3]
+		n++
+		return k, nil
+	}}
+}
+
 // Keys returns a new keys folder in a temporary directory of the test
 // holding the shared OIDC signing key, for pki.Options.Source.
 func Keys(tb testing.TB) keys.Dir {

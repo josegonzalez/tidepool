@@ -40,6 +40,13 @@ type site struct {
 
 func newSite(t *testing.T) *site {
 	t.Helper()
+	return newSiteWith(t, nil)
+}
+
+// newSiteWith is newSite with the keys page's Keys, when keys isn't
+// nil; keys gets the site's store and clock.
+func newSiteWith(t *testing.T, keys func(*store.Store, *clock.Fake) Keys) *site {
+	t.Helper()
 	s := &site{t: t, cfg: testConfig()}
 	s.cfg.Storage.DataDir = t.TempDir()
 	s.cfg.Auth.BootstrapAdmin = config.BootstrapAdmin{Name: "admin", Password: config.Secret(adminPassword)}
@@ -68,8 +75,12 @@ func newSite(t *testing.T) *site {
 		Config: func() *config.Config { return s.cfg }, InUse: tpl.UsingProvider,
 		New: func(config.Provider) (providers.Provider, error) { return nil, errors.New("not called") }})
 	s.svc, s.clock, s.st, s.rec, s.tpl, s.prov = svc, fake, st, rec, tpl, prov
-	u, err := New(Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Providers: prov, Clock: fake,
-		Config: func() *config.Config { return s.cfg }})
+	o := Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Providers: prov, Clock: fake,
+		Config: func() *config.Config { return s.cfg }}
+	if keys != nil {
+		o.Keys = keys(st, fake)
+	}
+	u, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ type UserCertRequest struct {
 	CriticalOptions map[string]string
 }
 
-// SignUserCert signs a user certificate with the SSH CA, valid for
+// SignUserCert signs a user certificate with the active SSH CA, valid for
 // UserCertLifetime from now (from UserCertSkew before now). The serial is
 // random.
 func (p *PKI) SignUserCert(r UserCertRequest) (*ssh.Certificate, error) {
@@ -57,7 +57,7 @@ func (p *PKI) SignUserCert(r UserCertRequest) (*ssh.Certificate, error) {
 			Extensions:      maps.Clone(r.Extensions),
 		},
 	}
-	if err := c.SignCert(rand.Reader, p.sshCA); err != nil {
+	if err := c.SignCert(rand.Reader, p.SSHCA()); err != nil {
 		return nil, fmt.Errorf("pki: signing a user certificate: %w", err)
 	}
 	return c, nil

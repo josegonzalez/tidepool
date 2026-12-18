@@ -150,7 +150,7 @@ func (e *env) serveBinaries(t *testing.T, version string, signer crypto.Signer, 
 		}
 	}
 	if signer == nil {
-		signer = e.pki.TLSCASigner()
+		signer = e.pki.BinarySigner()
 	}
 	st, err := agentbin.Load(agentbin.Options{Dir: dir, Version: version, Signer: signer, Logger: slog.New(slog.NewJSONHandler(e.logs, nil))})
 	if err != nil {

@@ -492,10 +492,10 @@ func TestServerStartupErrors(t *testing.T) {
 			}
 		}, "gateway: "},
 		{"gateway host key missing while in use", func(st *serverTest) {
-			st.exec(`INSERT INTO pki_keys (name, fingerprint, created_at) VALUES ('gateway-host.key', 'ab', 0)`)
+			st.exec(`INSERT INTO pki_keys (name, generation, file, fingerprint, state, created_at) VALUES ('gateway-host.key', 1, 'gateway-host.key', 'ab', 'active', '2026-12-17 12:00:00+00:00')`)
 		}, "gateway-host.key is missing"},
 		{"ssh ca missing while in use", func(st *serverTest) {
-			st.exec(`INSERT INTO pki_keys (name, fingerprint, created_at) VALUES ('ssh-ca.key', 'ab', 0)`)
+			st.exec(`INSERT INTO pki_keys (name, generation, file, fingerprint, state, created_at) VALUES ('ssh-ca.key', 1, 'ssh-ca.key', 'ab', 'active', '2026-12-17 12:00:00+00:00')`)
 		}, "ssh-ca.key is missing"},
 		{"metrics listen fails", func(st *serverTest) {
 			real := st.cmd.listen

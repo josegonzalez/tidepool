@@ -325,7 +325,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(context.Context) (string, error), time.Duration) {
 	switch step {
 	case gen.Sshd:
-		return func(ctx context.Context) (string, error) { return b.steps.sshd(ctx, p.SshCaKey) }, stepTimeout
+		return func(ctx context.Context) (string, error) { return b.steps.sshd(ctx, sshCAKeys(p)) }, stepTimeout
 	case gen.SetupScript:
 		return func(ctx context.Context) (string, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
 	case gen.Account:
@@ -334,6 +334,36 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	return func(context.Context) (string, error) {
 		return "", fmt.Errorf("the agent doesn't know the step %q", step)
 	}, stepTimeout
+}
+
+// sshCAKeys are the SSH CA keys a plan names: ssh_ca_keys, or the one
+// ssh_ca_key of a control server that doesn't send them.
+func sshCAKeys(p gen.AgentBootstrap) []string {
+	if len(p.SshCaKeys) > 0 {
+		return p.SshCaKeys
+	}
+	if p.SshCaKey == "" {
+		return nil
+	}
+	return []string{p.SshCaKey}
+}
+
+// applyTrust takes the keys a plan says the agent and sshd trust
+// (§8.7.4): the TLS CA bundle, and the SSH CA keys sshd trusts once the
+// sshd step has run.
+func (a *Agent) applyTrust(p gen.AgentBootstrap) {
+	a.trust.save([]byte(p.CaBundle))
+	keys := sshCAKeys(p)
+	if len(keys) == 0 {
+		return
+	}
+	wrote, err := a.boot.steps.syncSSHCA(keys)
+	switch {
+	case err != nil:
+		a.log.Error("agent: writing the SSH CA's keys failed", slog.String("error", err.Error()))
+	case wrote:
+		a.log.Info("agent: the SSH CA's keys sshd trusts changed", slog.Int("keys", len(keys)))
+	}
 }
 
 // keepEnd cuts s to at most n bytes, keeping its end, on a rune's
@@ -379,7 +409,8 @@ func (a *Agent) readPlan(ctx context.Context, id Identity) (gen.AgentBootstrap, 
 // tunnelWork is what the agent does while a tunnel is open, besides its
 // streams: it sends heartbeats, on the defaults until it has its plan,
 // and reads its plan, retrying on its own backoff until it gets it, and
-// hands it to the bootstrap. It ends with ctx.
+// hands it to the bootstrap. It then reads the plan's keys again each
+// time the control server opens a refresh stream. It ends with ctx.
 func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 	plans := make(chan gen.AgentHeartbeatPlan, 1)
 	beating := make(chan struct{})
@@ -395,8 +426,10 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			return
 		}
 		if err == nil {
+			a.applyTrust(p)
 			a.boot.plan(runCtx, p)
 			plans <- p.Heartbeat
+			a.refreshes(ctx, id)
 			return
 		}
 		if ctx.Err() != nil {
@@ -405,5 +438,51 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 		d := wait.Next()
 		a.log.Warn("agent: reading the plan failed; trying again", slog.String("error", err.Error()), slog.String("wait", d.String()))
 		a.sleep(ctx, d)
+	}
+}
+
+// refreshes reads the plan again for its keys each time the control
+// server opens a refresh stream (§8.7.4), until ctx ends. A read that
+// fails is logged; the next tunnel's plan brings the keys.
+func (a *Agent) refreshes(ctx context.Context, id Identity) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.refresh:
+		}
+		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		p, err := a.readPlan(rctx, id)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				a.log.Warn("agent: reading the plan after a refresh failed", slog.String("error", err.Error()))
+			}
+			continue
+		}
+		a.applyTrust(p)
+	}
+}
+
+// refreshStreams serves the control server's refresh streams, which say
+// the keys the agent trusts changed (§8.7.4), and hands every other
+// stream to next.
+type refreshStreams struct {
+	refresh chan struct{}
+	next    tunnel.StreamHandler
+}
+
+// ServeStream implements tunnel.StreamHandler.
+func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
+	if h.Type != tunnel.TypeRefresh {
+		r.next.ServeStream(ctx, h, s)
+		return
+	}
+	if err := s.Accept(); err != nil {
+		return
+	}
+	select {
+	case r.refresh <- struct{}{}:
+	default:
 	}
 }

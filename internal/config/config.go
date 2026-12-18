@@ -485,7 +485,7 @@ func Default() *Config {
 			CancelGrace:     Duration(2 * time.Minute),
 			// StateKeyFile is <data_dir>/keys/tofu-state.key when unset.
 		},
-		Keys:    Keys{KMS: KMS{Vault: KMSVaultKey{Mount: DefaultVaultMount}}},
+		Keys:    Keys{KMS: KMS{Vault: KMSVaultKey{Mount: DefaultVaultMount}}, Rotation: defaultRotation()},
 		Connect: Connect{OnMissing: "prompt", OnStopped: "create"},
 		Auth: Auth{
 			Session: AuthSession{

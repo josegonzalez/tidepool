@@ -270,6 +270,17 @@ func (h *Registry[S]) Get(agent pki.Identity) (S, bool) {
 	return e.sess, true
 }
 
+// All returns the open tunnels.
+func (h *Registry[S]) All() []S {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]S, 0, len(h.byAgent))
+	for _, e := range h.byAgent {
+		out = append(out, e.sess)
+	}
+	return out
+}
+
 // Len returns how many tunnels are open.
 func (h *Registry[S]) Len() int {
 	h.mu.Lock()

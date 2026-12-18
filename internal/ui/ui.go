@@ -90,6 +90,9 @@ type Options struct {
 	// Without it, or without Templates or Providers, the page isn't
 	// mounted.
 	Reconcile *reconcile.Service
+	// Keys is the key rotation the keys page shows (§8.7.4). Without it,
+	// the page isn't mounted.
+	Keys Keys
 }
 
 // UI serves the web UI's pages and static files.
@@ -107,6 +110,7 @@ type UI struct {
 	vms       *vms.Service
 	perms     vmsapi.PermsFunc
 	reconcile *reconcile.Service
+	keys      Keys
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -123,7 +127,7 @@ func New(o Options) (*UI, error) {
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile}
+		reconcile: o.Reconcile, keys: o.Keys}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}

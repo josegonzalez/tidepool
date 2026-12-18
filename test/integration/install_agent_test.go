@@ -56,7 +56,8 @@ func TestInstallScript(t *testing.T) {
 		}
 	}
 	key, caPEM := testCA(t)
-	otherKey, _ := testCA(t)
+	otherKey, otherPEM := testCA(t)
+	_, thirdPEM := testCA(t)
 	binary := []byte("#!/bin/sh\necho agent\n")
 	sum := sha256.Sum256(binary)
 	sign := func(k *ecdsa.PrivateKey, arch string) string {
@@ -112,6 +113,10 @@ func TestInstallScript(t *testing.T) {
 	}
 	script := write("install-agent.sh", []byte(vms.InstallScript), 0o700)
 	ca := write("ca.pem", caPEM, 0o644)
+	// During a TLS CA rotation ca.pem holds two roots (§8.7.4): a binary
+	// signed by either installs, and one signed by neither doesn't.
+	caSecondSigns := write("ca-two.pem", append(append([]byte{}, otherPEM...), caPEM...), 0o644)
+	caNoneSigns := write("ca-none.pem", append(append([]byte{}, otherPEM...), thirdPEM...), 0o644)
 	trust := write("server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644)
 	// systemctl records its calls instead of starting anything.
 	bin := filepath.Join(dir, "bin")
@@ -121,23 +126,29 @@ func TestInstallScript(t *testing.T) {
 	write("bin/systemctl", []byte("#!/bin/sh\necho \"$*\" >> \"$SYSTEMCTL_LOG\"\n"), 0o755)
 
 	for _, tc := range []struct {
-		name, url, want string
+		name, url, want, ca string
 	}{
-		{"good", srv.URL + "/good/agent/download?arch=arm64", ""},
-		{"busy at first", srv.URL + "/busy/agent/download?arch=arm64", ""},
-		{"a bad hash", srv.URL + "/bad-hash/agent/download?arch=arm64", "SHA-256"},
-		{"a bad signature", srv.URL + "/bad-signature/agent/download?arch=arm64", "signature"},
-		{"another arch's signature", srv.URL + "/other-arch/agent/download?arch=arm64", "signature"},
-		{"no version", srv.URL + "/no-version/agent/download?arch=arm64", "version"},
-		{"a redirect to http", srv.URL + "/to-http/agent/download?arch=arm64", "Protocol"},
-		{"an http URL", plain.URL + "/agent/download?arch=arm64", "Protocol"},
+		{"good", srv.URL + "/good/agent/download?arch=arm64", "", ""},
+		{"busy at first", srv.URL + "/busy/agent/download?arch=arm64", "", ""},
+		{"a bad hash", srv.URL + "/bad-hash/agent/download?arch=arm64", "SHA-256", ""},
+		{"a bad signature", srv.URL + "/bad-signature/agent/download?arch=arm64", "signature", ""},
+		{"another arch's signature", srv.URL + "/other-arch/agent/download?arch=arm64", "signature", ""},
+		{"no version", srv.URL + "/no-version/agent/download?arch=arm64", "version", ""},
+		{"a redirect to http", srv.URL + "/to-http/agent/download?arch=arm64", "Protocol", ""},
+		{"an http URL", plain.URL + "/agent/download?arch=arm64", "Protocol", ""},
+		{"two roots, the second signing", srv.URL + "/good/agent/download?arch=arm64", "", caSecondSigns},
+		{"two roots, neither signing", srv.URL + "/good/agent/download?arch=arm64", "signature", caNoneSigns},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			out := t.TempDir()
 			dest := filepath.Join(out, "tidepool")
 			log := filepath.Join(out, "systemctl.log")
-			cmd := exec.Command("sh", script, tc.url, "arm64", ca, dest)
+			caFile := ca
+			if tc.ca != "" {
+				caFile = tc.ca
+			}
+			cmd := exec.Command("sh", script, tc.url, "arm64", caFile, dest)
 			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"CURL_CA_BUNDLE="+trust, "SYSTEMCTL_LOG="+log)
 			var stderr bytes.Buffer
