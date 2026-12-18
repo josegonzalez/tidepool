@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,29 @@ func TestSpan(t *testing.T) {
 	} {
 		if got := span(d); got != want {
 			t.Errorf("span(%s) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestAnnounced(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", maxAnnounced+10)
+	for text, want := range map[string]string{
+		"running":                         "running",
+		"  bootstrapping \n":              "bootstrapping",
+		"create: exit 1\nout of capacity": "create: exit 1…",
+		long:                              strings.Repeat("é", maxAnnounced-1) + "…",
+		long + "\nmore":                   strings.Repeat("é", maxAnnounced-1) + "…",
+		// A first line of exactly maxAnnounced characters with more after
+		// it is shortened too, so the ellipsis fits.
+		strings.Repeat("a", maxAnnounced) + "\nmore": strings.Repeat("a", maxAnnounced-1) + "…",
+		strings.Repeat("a", maxAnnounced):            strings.Repeat("a", maxAnnounced),
+	} {
+		if n := len([]rune(announced(text))); n > maxAnnounced {
+			t.Errorf("announced(%q) has %d characters", text, n)
+		}
+		if got := announced(text); got != want {
+			t.Errorf("announced(%q) = %q, want %q", text, got, want)
 		}
 	}
 }

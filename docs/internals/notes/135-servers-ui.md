@@ -12,10 +12,14 @@ The list is a table card in the fleet page's style with a state filter that incl
 
 Live updates use the activity feed's hub: `/ui/vms/stream` sends an event when a lifecycle entry about a server the caller sees is recorded, and the cards, the list and the detail page reload what they show. State changes are therefore live; a progress line that comes without an activity entry shows at the next state change or reload, until the server stream of §13.11 arrives (#139).
 
+Follow-ups in #144 settle what the PRD left open about focus and refusals. When an action's new state leaves out the pressed button, focus moves to the server's name. A refused action carries the action in the query (`refused=start`, `stop` or `terminate`) and the message is worded from it, not from the current state, so a later reload doesn't say a now-allowed action isn't allowed; a refused card action goes back home with `refused` and `vm`, and the home page says it above the cards. The message stays through live reloads until the next action. The status region announces only the first line of the last progress line, cut to 160 characters. The cards' live reload is refused with `401` when nobody is signed in, as the feed's is, so the cards stay rather than show none.
+
 The browser tests' declared provider now runs `test/ui/provider.sh`, which makes no instances but answers like a provider that does, and the uitest build has `POST /test/vms/{id}/agent`, which stands in for an agent's tunnel opening.
 
-PRD sections updated: §7.1.2, §7.24, §14.2, §14.3 and a new §14.13. `docs/internals/ui-layout.md` records the list and form choices.
+PRD sections updated: §7.1.2, §7.24, §14.2, §14.3 and a new §14.13, and §14.2 and §14.3 again for #144. `docs/internals/ui-layout.md` records the list and form choices.
 
 ## Why
 
 The user chose the list's table, its filters and paging, and the cards' Stop and Start (2026-12-18); the lead chose to leave out fields and sections whose features don't exist rather than show them disabled, the progress log's marks, and reloading on the activity hub over a per-server stream for now, with the fully live log filed as #139. Moving the access checks into `vmsapi` keeps a single authorization path for the API and the UI.
+
+The #144 follow-ups came from the re-review of #140: focus that fell to the page, a false empty state when signed out, a long stderr read aloud, and a refusal message that could go stale.

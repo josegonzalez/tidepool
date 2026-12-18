@@ -13,10 +13,11 @@ import (
 )
 
 // homeView is the activity page: the user's server cards, then the
-// feed.
+// feed. Refused says a card's action was refused.
 type homeView struct {
-	Cards *cardsView
-	Feed  *feedView
+	Refused string
+	Cards   *cardsView
+	Feed    *feedView
 }
 
 // home serves the activity page (PRD §14.2): the user's server cards,
@@ -27,7 +28,15 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "HX-Request, HX-Target")
 	fragment := r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == feedTarget
 	if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == cardsTarget {
-		// The cards reload on their own, without the feed.
+		// The cards reload on their own, without the feed. Signed out,
+		// as when the session ended while the page was open, they are
+		// refused as the feed is, so htmx keeps the cards shown rather
+		// than swap in an empty list.
+		if auth.FromContext(r.Context()) == nil {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			http.Error(w, "Sign in to see servers.", http.StatusUnauthorized)
+			return
+		}
 		cards, err := u.serverCards(r)
 		if err != nil {
 			u.logger.Error("reading the server cards", slog.String("error", err.Error()))
@@ -77,7 +86,7 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
 		return
 	}
-	u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: &homeView{Cards: cards, Feed: feed}})
+	u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: &homeView{Refused: u.homeRefusal(r), Cards: cards, Feed: feed}})
 }
 
 // renderPage fills in what every page shares (the theme and the account

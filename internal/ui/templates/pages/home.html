@@ -1,13 +1,17 @@
 {{/* The activity page (PRD §14.2, activity layout B in
      docs/internals/ui-layout.md): the user's server cards first
      (partials/servers.html), then the activity feed
-     (partials/activity.html). */}}
+     (partials/activity.html). A card's action that was refused says so
+     above the cards. */}}
 {{define "head" -}}
 <script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
 {{end}}
 
 {{define "content" -}}
 {{with .Page -}}
+{{- with .Refused}}
+<p id="home-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
+{{- end}}
 {{template "server-cards" .Cards}}
 {{template "activity" .Feed}}
 {{- end}}

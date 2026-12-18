@@ -192,9 +192,9 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(serversPage+"/new", u.newServerPage)
 			r.Post(serversPage, u.createServer)
 			r.Get(serversPage+"/{id}", u.serverPage)
-			r.Post(serversPage+"/{id}/start", u.serverAction((*vms.Service).Start))
-			r.Post(serversPage+"/{id}/stop", u.serverAction((*vms.Service).Stop))
-			r.Post(serversPage+"/{id}/terminate", u.serverAction((*vms.Service).Terminate))
+			r.Post(serversPage+"/{id}/start", u.serverAction("start", (*vms.Service).Start))
+			r.Post(serversPage+"/{id}/stop", u.serverAction("stop", (*vms.Service).Stop))
+			r.Post(serversPage+"/{id}/terminate", u.serverAction("terminate", (*vms.Service).Terminate))
 		}
 	})
 }
