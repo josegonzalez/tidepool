@@ -23,6 +23,7 @@ func init() {
 		"POST /test/activity":       {},
 		"POST /test/activity/seed":  {},
 		"POST /test/vms/{id}/agent": {},
+		"POST /test/vms/{id}/step":  {},
 	}}
 }
 
@@ -51,6 +52,9 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //   - POST /test/vms/{id}/agent tells the server that the server's agent
 //     connected, as its tunnel opening would, so a bootstrapping server
 //     becomes running without an instance.
+//   - POST /test/vms/{id}/step reports a bootstrap step of the server's
+//     run, from the form values step, status and detail, as its agent
+//     would: a progress line that changes no state.
 func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(chi.Router) {
 	var seed sync.Once
 	return func(r chi.Router) {
@@ -84,6 +88,19 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(c
 			p, err := svc.Plan(r.Context(), id, "")
 			if err == nil {
 				err = svc.Bootstrapped(r.Context(), id, vms.Result{Run: p.Run, OK: true})
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/vms/{id}/step", func(w http.ResponseWriter, r *http.Request) {
+			id := chi.URLParam(r, "id")
+			p, err := svc.Plan(r.Context(), id, "")
+			if err == nil {
+				err = svc.ReportStep(r.Context(), id, vms.StepReport{Run: p.Run, Step: r.FormValue("step"),
+					Status: r.FormValue("status"), Detail: r.FormValue("detail")})
 			}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -55,3 +55,10 @@ export async function agentConnected(request, id) {
   const answer = await request.post(`/test/vms/${id}/agent`);
   expect(answer.status()).toBe(204);
 }
+
+// reportStep reports a bootstrap step of the server's run, as an admin
+// (the uitest build's hook): a progress line that changes no state.
+export async function reportStep(request, id, step, status, detail = "") {
+  const answer = await request.post(`/test/vms/${id}/step`, { form: { step, status, detail } });
+  expect(answer.status()).toBe(204);
+}

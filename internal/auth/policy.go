@@ -184,6 +184,7 @@ var DefaultRules = map[string]Rule{
 	"POST /api/vms/{id}/start": {Scope: ScopeVMControl},
 	"POST /api/vms/{id}/stop":  {Scope: ScopeVMControl},
 	"GET /api/vms/{id}/events": {},
+	"GET /api/vms/{id}/stream": {},
 	// The servers pages (#135): reading them is like reading the API's,
 	// and acting takes a browser session, as the account pages do; the
 	// handlers check whose servers they are with the API's rules.

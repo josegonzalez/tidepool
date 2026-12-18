@@ -3,8 +3,10 @@
      actions the state allows, then the progress log in the main column
      and the details in the side column. Sessions, previews, storage,
      timers, sharing and the Connect buttons join with their features.
-     The panel reloads itself when the server changes, from the live
-     stream it opens, and the actions swap it with the answer. Its
+     The page follows the server's stream (GET /api/vms/{id}/stream,
+     05-servers.js): a progress line is appended to the log, and a
+     state change or a reset reloads the panel; the actions swap it
+     with the answer. Its
      controls have ids so htmx keeps their focus, and after a reload the
      status region outside it says the state and the log's last line
      (05-servers.js). A refused action's message stays through live
@@ -12,18 +14,15 @@
      the new state leaves out, focus moves to the heading. On phones
      the side column moves under the header and the actions become a
      two-by-two grid. */}}
-{{define "head" -}}
-<script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
-{{end}}
-
 {{define "content" -}}
 {{with .Page -}}
 {{- $vm := .VM}}
 <p id="vm-status" class="visually-hidden" role="status" data-said="{{.Announce}}"></p>
-<div id="vm-panel" class="server-panel" data-panel data-state="{{$vm.State}}"{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
-  {{- if .StreamURL}}
-  <div hidden hx-get="{{.ReloadURL}}" hx-trigger="sse:activity, sse:reset" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML"></div>
-  {{- end}}
+{{- with .StreamURL}}
+<div id="vm-live" hidden data-stream="{{.}}"></div>
+{{- end}}
+<div id="vm-panel" class="server-panel" data-panel data-state="{{$vm.State}}">
+  <div hidden data-reload hx-get="{{.ReloadURL}}" hx-trigger="vm-reload" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML"></div>
   <span hidden data-announce>{{.Announce}}</span>
   <section class="server-head" aria-labelledby="server-heading">
     <div class="server-title">
@@ -64,11 +63,11 @@
         <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
         <ol class="progress-log">
           {{- range .Progress}}
-          <li class="progress-line progress-{{.Mark}}">
+          <li class="progress-line progress-{{.Mark}}" data-event="{{.ID}}" data-at="{{.ISO}}">
             <span class="progress-mark" aria-hidden="true">{{if eq .Mark "done"}}✓{{else if eq .Mark "failed"}}✗{{end}}</span>
             <span class="visually-hidden">{{if eq .Mark "done"}}Done:{{else if eq .Mark "failed"}}Failed:{{else}}In progress:{{end}}</span>
             <span class="progress-text">{{.Text}}</span>
-            {{- with .After}} <span class="muted">{{.}}</span>{{end}}
+            {{- with .After}} <span class="muted progress-after">{{.}}</span>{{end}}
             <time class="muted progress-time" datetime="{{.ISO}}" data-local="seconds">{{.Time}}</time>
           </li>
           {{- end}}

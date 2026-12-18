@@ -46,6 +46,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -171,6 +172,36 @@ type Event struct {
 	Detail string
 	Step   string
 	Status string
+}
+
+// The types of the events the service publishes on the activity feed's
+// hub once their transaction commits, for a server's stream (§13.11).
+// They are the stream's SSE event names.
+const (
+	// StreamProgress is a line added to a server's progress log; its
+	// data is a Line.
+	StreamProgress = "progress"
+	// StreamState is a server whose state changed; its data is the VM.
+	StreamState = "state"
+)
+
+// Line is a line of a server's progress log, as StreamProgress
+// publishes it.
+type Line struct {
+	VMID  string
+	Event Event
+}
+
+// StreamVM returns the id of the server a hub event of the service is
+// about, and whether it is one: a StreamProgress or StreamState event.
+func StreamVM(ev events.Event) (string, bool) {
+	switch d := ev.Data.(type) {
+	case Line:
+		return d.VMID, ev.Type == StreamProgress
+	case VM:
+		return d.ID, ev.Type == StreamState
+	}
+	return "", false
 }
 
 // Options configures a Service.
@@ -434,6 +465,10 @@ func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
 	}
 	return out, rows.Err()
 }
+
+// Hub returns the hub the service publishes its servers' progress and
+// state on (StreamProgress, StreamState): the activity feed's.
+func (s *Service) Hub() *events.Hub { return s.feed.Hub() }
 
 // Events returns the server's events, oldest first.
 func (s *Service) Events(ctx context.Context, id string) ([]Event, error) {

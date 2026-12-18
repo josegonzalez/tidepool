@@ -842,6 +842,127 @@ func TestTx(t *testing.T) {
 	}
 }
 
+func TestAfterCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := mustOpen(t, tempPath(t), withMigrations(testSchema))
+	var ran []string
+
+	// The hooks run in order once the transaction commits, and see what
+	// it wrote.
+	if err := s.Tx(ctx, func(tx *sql.Tx) error {
+		s.AfterCommit(tx, func() {
+			ran = append(ran, fmt.Sprintf("first %d", count(t, s.ReadDB(), `SELECT COUNT(*) FROM kv WHERE k = 'hooked'`)))
+		})
+		s.AfterCommit(tx, func() { ran = append(ran, "second") })
+		if len(ran) != 0 {
+			t.Error("a hook ran before the commit")
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO kv (k, v) VALUES ('hooked', 1)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ran, []string{"first 1", "second"}) {
+		t.Errorf("hooks ran %q", ran)
+	}
+
+	// A rollback, a failed commit and a panic run none.
+	ran = nil
+	errStop := errors.New("stop")
+	_ = s.Tx(ctx, func(tx *sql.Tx) error {
+		s.AfterCommit(tx, func() { ran = append(ran, "rolled back") })
+		return errStop
+	})
+	_ = s.Tx(ctx, func(tx *sql.Tx) error {
+		s.AfterCommit(tx, func() { ran = append(ran, "failed commit") })
+		if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO ref (id, k) VALUES (1, 'missing')`)
+		return err
+	})
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.Tx(ctx, func(tx *sql.Tx) error {
+			s.AfterCommit(tx, func() { ran = append(ran, "panicked") })
+			panic("panic in tx")
+		})
+	}()
+	if len(ran) != 0 {
+		t.Errorf("hooks of transactions that didn't commit ran: %q", ran)
+	}
+	s.hooksMu.Lock()
+	left := len(s.hooks)
+	s.hooksMu.Unlock()
+	if left != 0 {
+		t.Errorf("%d transactions' hooks were kept", left)
+	}
+
+	// A hook that panics doesn't skip the hooks after it, and the
+	// transaction still reports its commit.
+	ran = nil
+	if err := s.Tx(ctx, func(tx *sql.Tx) error {
+		s.AfterCommit(tx, func() { panic("hook") })
+		s.AfterCommit(tx, func() { ran = append(ran, "after the panic") })
+		return nil
+	}); err != nil {
+		t.Fatalf("Tx after a panicking hook: %v", err)
+	}
+	if !slices.Equal(ran, []string{"after the panic"}) {
+		t.Errorf("hooks after a panic ran %q", ran)
+	}
+
+	// Hooks of transactions run in commit order: a transaction that
+	// commits while an earlier one's hooks run waits for them.
+	var mu sync.Mutex
+	var order []string
+	note := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, s)
+	}
+	inFirst, release, secondDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		<-inFirst
+		defer close(secondDone)
+		if err := s.Tx(ctx, func(tx *sql.Tx) error {
+			s.AfterCommit(tx, func() { note("second") })
+			close(release)
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := s.Tx(ctx, func(tx *sql.Tx) error {
+		s.AfterCommit(tx, func() {
+			close(inFirst)
+			<-release
+			note("first")
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-secondDone
+	if !slices.Equal(order, []string{"first", "second"}) {
+		t.Errorf("hooks ran in order %q", order)
+	}
+
+	// A transaction Tx isn't running is a programming error.
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("AfterCommit outside Tx didn't panic")
+			}
+		}()
+		_ = s.ReadTx(ctx, func(tx *sql.Tx) error {
+			s.AfterCommit(tx, func() {})
+			return nil
+		})
+	}()
+}
+
 func TestReadTx(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

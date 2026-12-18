@@ -163,9 +163,29 @@ func (s *Service) entry(ctx context.Context, v VM, action, summary string) activ
 
 // eventTx adds a line to the server's progress log.
 func (s *Service) eventTx(ctx context.Context, tx *sql.Tx, id, kind, detail string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO vm_events (vm_id, at, kind, detail) VALUES (?, ?, ?, ?)`,
-		id, s.clock.Now().UTC(), kind, detail)
-	return err
+	return s.lineTx(ctx, tx, id, Event{Kind: kind, Detail: detail})
+}
+
+// lineTx adds e, stamped now, to the server's progress log, and
+// publishes it on the hub once tx commits (StreamProgress). tx must be
+// one the store's Tx runs, as feed.Tx's is.
+func (s *Service) lineTx(ctx context.Context, tx *sql.Tx, id string, e Event) error {
+	e.At = s.clock.Now().UTC()
+	res, err := tx.ExecContext(ctx, `INSERT INTO vm_events (vm_id, at, kind, detail, step, status) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, e.At, e.Kind, e.Detail, nullStr(e.Step), nullStr(e.Status))
+	if err != nil {
+		return err
+	}
+	// SQLite always has the row's id.
+	e.ID, _ = res.LastInsertId()
+	s.publishTx(tx, StreamProgress, Line{VMID: id, Event: e})
+	return nil
+}
+
+// publishTx publishes data on the hub once tx commits.
+func (s *Service) publishTx(tx *sql.Tx, typ string, data any) {
+	hub := s.feed.Hub()
+	s.st.AfterCommit(tx, func() { hub.Publish(typ, data) })
 }
 
 // transition moves the server from one of the states in from to to, in
@@ -237,6 +257,7 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 		return VM{}, err
 	}
 	v.State, v.UpdatedAt, v.Error = to, now, errMsg
+	s.publishTx(tx, StreamState, v)
 	return v, nil
 }
 

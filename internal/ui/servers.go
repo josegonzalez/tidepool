@@ -27,8 +27,10 @@ import (
 // progress log, and the home page's server cards. Every page reads and
 // acts through vms.Service with vmsapi's access rules, the API's own, so
 // a server the caller can't see is missing here as it is there. The
-// pages reload their servers when a lifecycle entry about one arrives on
-// the activity hub (/ui/vms/stream).
+// list and the cards reload their servers when a lifecycle entry about
+// one arrives on the activity hub (/ui/vms/stream); the detail page
+// follows the server's own stream (GET /api/vms/{id}/stream), appending
+// its progress lines and reloading on a state change.
 
 // serversPage is the servers list.
 const serversPage = "/vms"
@@ -313,6 +315,8 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 
 // progressLine is one line of the progress log.
 type progressLine struct {
+	// ID is the line's id, which tells the page's live lines it has.
+	ID int64
 	// Mark is done, failed or active.
 	Mark string
 	Text string
@@ -381,7 +385,7 @@ func progress(evs []vms.Event, state vms.State) ([]progressLine, string) {
 	stopped := false
 	for i, e := range evs {
 		at := e.At.UTC()
-		l := progressLine{Mark: "done", Text: e.Detail, Time: at.Format("15:04:05"), ISO: at.Format(time.RFC3339)}
+		l := progressLine{ID: e.ID, Mark: "done", Text: e.Detail, Time: at.Format("15:04:05"), ISO: at.Format(time.RFC3339)}
 		if l.Text == "" {
 			l.Text = e.Kind
 		}
@@ -432,8 +436,10 @@ func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, curs
 		u.serversFailed(w, r, err)
 		return
 	}
+	// The page follows the server's own stream from where its log was
+	// read, appending the lines that come after.
 	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: refusedMessage("The server", refused),
-		StreamURL: streamURL(url.Values{"vm": {v.ID}}, cursor)}
+		StreamURL: "/api/vms/" + url.PathEscape(v.ID) + "/stream?" + url.Values{events.AfterParam: {cursor}}.Encode()}
 	d.ReloadURL = d.VM.Href
 	if d.Error != "" {
 		d.ReloadURL += "?" + url.Values{refusedParam: {refused}}.Encode()
