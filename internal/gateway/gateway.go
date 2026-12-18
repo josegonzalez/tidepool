@@ -388,6 +388,10 @@ func (s *Server) authenticated(c *conn, userID, keyID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.leavePreAuthLocked(c)
+	if c.gone {
+		// c closed already; it must not count again.
+		return true
+	}
 	if len(s.byUser[userID]) >= s.lim.MaxPerUser {
 		return false
 	}
@@ -460,10 +464,11 @@ func (s *Server) leavePreAuthLocked(c *conn) {
 	}
 }
 
-// forget drops c once it has ended.
+// forget drops c once it has closed.
 func (s *Server) forget(c *conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c.gone = true
 	s.leavePreAuthLocked(c)
 	delete(s.conns, c)
 	if m := s.byUser[c.userID]; m != nil {

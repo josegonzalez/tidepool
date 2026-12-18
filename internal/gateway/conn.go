@@ -45,10 +45,12 @@ type conn struct {
 	// short is set when the connection was admitted under pressure: it
 	// has KexTimeout for its whole handshake and authentication.
 	short bool
-	// preAuth, userID and keyID are guarded by srv.mu.
+	// preAuth, userID, keyID and gone are guarded by srv.mu. gone is
+	// set once the connection stopped counting against the limits.
 	preAuth bool
 	userID  string
 	keyID   string
+	gone    bool
 
 	closeOnce sync.Once
 	mu        sync.Mutex
@@ -96,6 +98,9 @@ type authState struct {
 	full bool
 	// failedKey is set once a key the client signed with failed.
 	failedKey bool
+	// closed is set when a key's lookup was cut short by the
+	// connection closing; the key isn't held against anyone.
+	closed bool
 }
 
 // failKey counts a key that the client signed with and that failed.
@@ -174,6 +179,14 @@ func (s *Server) serverConfig(ctx context.Context, c *conn, st *authState, kexDo
 		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey, _ *ssh.Permissions, _ string) (*ssh.Permissions, error) {
 			fp := ssh.FingerprintSHA256(key)
 			u, k, err := s.o.Users.UserByKey(ctx, fp)
+			if err != nil && ctx.Err() != nil {
+				// The connection closed, as its handshake ran out of
+				// time, while the key was looked up.
+				st.mu.Lock()
+				st.closed = true
+				st.mu.Unlock()
+				return nil, errors.New("the connection closed")
+			}
 			if err != nil {
 				s.failKey(c, st, fp)
 				return nil, errors.New("unknown key")
@@ -254,8 +267,17 @@ func (h *handshakeTimer) stop() {
 
 // serveConn runs one connection from handshake to close.
 func (s *Server) serveConn(ctx context.Context, c *conn) {
-	defer s.forget(c)
+	// The connection stops counting against the limits as soon as it
+	// closes, even while its hop is still being given up.
+	c.onClose(func() { s.forget(c) })
 	defer c.close()
+	// Closing the connection, by its handshake running out of time, its
+	// client leaving, its user being disabled or the gateway stopping,
+	// cancels what it waits for: looking its user up, routing and the
+	// hop.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c.onClose(cancel)
 
 	// The handshake and authentication must finish in time.
 	timer := s.startHandshakeTimer(c)
@@ -296,6 +318,12 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	}
 	c.onClose(func() { _ = sconn.Close() })
 	go ssh.DiscardRequests(reqs)
+	// The client leaving closes the connection at once, whatever it is
+	// waiting for, such as its hop; closing it ends Wait.
+	go func() {
+		_ = sconn.Wait()
+		c.close()
+	}()
 
 	// The connection counts as its user's before the user is read
 	// again, so disabling the user or deleting the key at any time
@@ -305,6 +333,9 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	full := !s.authenticated(c, userID, ext[extKeyID])
 	u, k, err := s.o.Users.UserByKey(ctx, fp)
 	switch {
+	case err != nil && ctx.Err() != nil:
+		s.auditClosed(ctx, c, &auth.User{ID: userID}, Target{}, sconn.User(), fp)
+		return
 	case err != nil || u.ID != userID:
 		// The key was removed since it was verified.
 		s.audit(ctx, c, nil, auditAuthFailure, Target{}, CodeAuthFailed, nil)
@@ -318,10 +349,19 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 		return
 	}
 	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, keyID: k.ID, fp: fp}
+	if ctx.Err() != nil {
+		ss.closed(ctx, Target{})
+		return
+	}
 	if s.o.Allow != nil {
 		if err := s.o.Allow(ctx, u); err != nil {
 			r := &Refusal{}
-			if !errors.As(err, &r) {
+			switch {
+			case errors.As(err, &r):
+			case ctx.Err() != nil:
+				ss.closed(ctx, Target{})
+				return
+			default:
 				r = &Refusal{Code: CodeNotAllowed, Message: err.Error()}
 			}
 			ss.refuse(ctx, Target{}, r)
@@ -338,11 +378,11 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 // many connections, which was audited then.
 func (s *Server) authFailed(ctx context.Context, c *conn, st *authState, err error) {
 	st.mu.Lock()
-	offered, refused, code, full := st.offered, st.refused, st.refusedCode, st.full
+	offered, refused, code, full, closed := st.offered, st.refused, st.refusedCode, st.full, st.closed
 	st.mu.Unlock()
 	switch {
 	case full:
-	case !offered:
+	case !offered, closed:
 		s.log.Debug("gateway: a connection ended before authentication", slog.String("client_ip", c.ip),
 			slog.String("error", err.Error()))
 	case refused != nil:
@@ -350,6 +390,15 @@ func (s *Server) authFailed(ctx context.Context, c *conn, st *authState, err err
 	default:
 		s.audit(ctx, c, nil, auditAuthFailure, Target{}, CodeAuthFailed, nil)
 	}
+}
+
+// auditClosed audits a connection that closed after authenticating and
+// before its hop opened, once, as a refusal: there is no one left to
+// tell. u has only its ID when the user couldn't be read again.
+func (s *Server) auditClosed(ctx context.Context, c *conn, u *auth.User, t Target, name, fp string) {
+	s.audit(ctx, c, u, auditRefuse, t, CodeConnectionClosed, map[string]any{"requested": requested(name), "key_fingerprint": fp})
+	s.log.Info("gateway: the connection closed before its hop opened", slog.String("user_id", u.ID),
+		slog.String("client_ip", c.ip))
 }
 
 // Audit actions.
@@ -432,9 +481,15 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		ClientVersion:   s.o.Version,
 	})
 	if err != nil {
+		closedByCtx := !stop()
 		_ = nc.Close()
-		if timedOut.Load() {
+		switch {
+		case timedOut.Load():
 			err = errors.New("the server's sshd didn't answer in time")
+		case closedByCtx:
+			// The connection closing closed nc under the handshake,
+			// which failed for it.
+			err = errors.Join(ctx.Err(), err)
 		}
 		return nil, nil, err
 	}

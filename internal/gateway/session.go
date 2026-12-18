@@ -50,14 +50,16 @@ func (ss *session) run(ctx context.Context) {
 	s := ss.srv
 	t, err := s.o.Resolve(ctx, ss.user, ss.sconn.User())
 	if err != nil {
-		ss.refuse(ctx, t, ss.refusal(t, err, "the gateway couldn't look up the server; try again in a moment"))
+		ss.fail(ctx, t, err, "the gateway couldn't look up the server; try again in a moment")
 		return
 	}
 	client, cert, err := s.hop(ctx, ss.c, ss.user, t)
 	if err != nil {
-		ss.refuse(ctx, t, ss.refusal(t, err, fmt.Sprintf("the gateway couldn't connect to server %q; try again in a moment", t.Name)))
+		ss.fail(ctx, t, err, fmt.Sprintf("the gateway couldn't connect to server %q; try again in a moment", t.Name))
 		return
 	}
+	// A hop that opened just as the connection closed is closed here at
+	// once.
 	ss.c.onClose(func() { _ = client.Close() })
 	serial := strconv.FormatUint(cert.Serial, 10)
 	s.audit(ctx, ss.c, &ss.user, auditConnect, t, "", map[string]any{
@@ -98,6 +100,30 @@ func (ss *session) run(ctx context.Context) {
 	wg.Wait()
 	s.log.Info("gateway: disconnected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
 		slog.String("client_ip", ss.c.ip))
+}
+
+// fail refuses the connection for err, which routing or the hop
+// returned, or audits it as closed when it closed meanwhile, which
+// canceled them. A Refusal of their own is kept.
+func (ss *session) fail(ctx context.Context, t Target, err error, msg string) {
+	r := &Refusal{}
+	if !errors.As(err, &r) && ctx.Err() != nil {
+		if !errors.Is(err, context.Canceled) {
+			// A failure of its own that came as the connection closed,
+			// such as a host key that doesn't match.
+			ss.srv.log.Warn("gateway: "+msg, slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
+				slog.String("error", err.Error()))
+		}
+		ss.closed(ctx, t)
+		return
+	}
+	ss.refuse(ctx, t, ss.refusal(t, err, msg))
+}
+
+// closed audits the session's connection as closed before its hop
+// opened.
+func (ss *session) closed(ctx context.Context, t Target) {
+	ss.srv.auditClosed(ctx, ss.c, &ss.user, t, ss.sconn.User(), ss.fp)
 }
 
 // refusal is err as a Refusal: its own, or one saying what failed, whose
