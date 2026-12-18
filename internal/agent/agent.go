@@ -242,6 +242,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		if errors.As(err, &ae) && ae.RetryAfter > wait {
 			wait = ae.RetryAfter
 		}
+		// A tunnel refused as opened too often says when to try again.
+		var se *tunnel.StatusError
+		if errors.As(err, &se) && se.RetryAfter > wait {
+			wait = se.RetryAfter
+		}
 		a.log.Warn("agent: can't reach the control server; trying again", slog.String("error", err.Error()),
 			slog.String("wait", wait.String()))
 		a.sleep(ctx, wait)

@@ -12,6 +12,8 @@ An agent has one tunnel, and a newer one closes the one before. The tunnel is a 
 
 The control server records the address each tunnel comes from and audits `agent_tunnel.replace` when a tunnel replaces one from another address, and `agent_tunnel.address_change` when a tunnel comes from another address than its certificate was issued to. Tunnels are closed in the background, and all at once at shutdown, since each close waits for the WebSocket's closing handshake.
 
+#145 later limited tunnel opens per agent (5 at once, then one each 10 seconds, refused with `429 tunnel_rate_limited` and a `Retry-After` before the WebSocket opens), moved the control message budget from each tunnel to the agent across its tunnels, and put the tunnels' audits on a budget per agent (10 at once, then one each 6 minutes); see `145-tunnel-open-limits.md`.
+
 Each agent certificate now keeps the client address it was issued to (`agent_certs.client_ip`, migration 0010), and a renewal from another address than the one that got the certificate it replaces is audited as `agent_cert.address_change`.
 
 Two direct dependencies were added: `github.com/coder/websocket` (ISC) and `github.com/hashicorp/yamux` (MPL-2.0).

@@ -99,11 +99,18 @@ type tenv struct {
 // certificate, as the agent listener does.
 func newTEnv(t *testing.T) *tenv {
 	t.Helper()
+	return newTEnvWith(t, RegistryOptions{})
+}
+
+// newTEnvWith is newTEnv with the hub's options, its logger aside.
+func newTEnvWith(t *testing.T, ro RegistryOptions) *tenv {
+	t.Helper()
 	e := &tenv{ca: newCA(t), logs: &logtest.Buffer{}, messages: make(chan string, 16), opened: make(chan string, 16),
 		st: storetest.New(t)}
 	log := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	e.rec = audit.New(audit.Options{Store: e.st, Logger: log})
-	e.hub = NewTunnelHub(RegistryOptions{Logger: log})
+	ro.Logger = log
+	e.hub = NewTunnelHub(ro)
 	h := Handler(HandlerOptions{
 		Hub: e.hub,
 		Agent: func(r *http.Request) (pki.Identity, string, bool) {

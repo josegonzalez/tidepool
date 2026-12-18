@@ -18,6 +18,18 @@ type Closer interface {
 type RegistryOptions struct {
 	Clock  clock.Clock
 	Logger *slog.Logger
+	// OpenBurst and OpenEvery override the tunnels an agent may open,
+	// openBurst and openEvery; MessageBurst and MessageEvery its control
+	// messages, messageBurst and messageEvery; AuditBurst and AuditEvery
+	// its tunnels' audits, auditBurst and auditEvery; and MaxLimited the
+	// agents each limit holds, maxLimited. For tests.
+	OpenBurst    int
+	OpenEvery    time.Duration
+	MessageBurst int
+	MessageEvery time.Duration
+	AuditBurst   int
+	AuditEvery   time.Duration
+	MaxLimited   int
 }
 
 // Registry holds the control server's open tunnels, one per agent. A tunnel
@@ -40,6 +52,10 @@ type Registry[S Closer] struct {
 	// certificate serial, target version and error, so each is audited
 	// once.
 	failures map[[3]string]bool
+
+	// opens, messages and audits are each agent's budgets, kept across
+	// its tunnels, so reconnecting doesn't refill them (§7.6.2).
+	opens, messages, audits *agentLimits
 }
 
 type hubEntry[S Closer] struct {
@@ -59,7 +75,40 @@ func NewRegistry[S Closer](o RegistryOptions) *Registry[S] {
 	if h.log == nil {
 		h.log = slog.Default()
 	}
+	maxAgents := orDefault(o.MaxLimited, maxLimited)
+	h.opens = newAgentLimits(orDefault(o.OpenBurst, openBurst), orDefault(o.OpenEvery, openEvery), maxAgents)
+	h.messages = newAgentLimits(orDefault(o.MessageBurst, messageBurst), orDefault(o.MessageEvery, messageEvery), maxAgents)
+	h.audits = newAgentLimits(orDefault(o.AuditBurst, auditBurst), orDefault(o.AuditEvery, auditEvery), maxAgents)
 	return h
+}
+
+// orDefault is v, or def when v isn't positive.
+func orDefault[T int | time.Duration](v, def T) T {
+	if v <= 0 {
+		return def
+	}
+	return v
+}
+
+// allowOpen takes one of the tunnels agent may open, or reports how
+// long until it may open one.
+func (h *Registry[S]) allowOpen(agent pki.Identity) (bool, time.Duration) {
+	ok, wait, _ := h.opens.take(agent, h.clock.Now())
+	return ok, wait
+}
+
+// allowMessage takes one of the control messages agent may send, across
+// its tunnels.
+func (h *Registry[S]) allowMessage(agent pki.Identity) bool {
+	ok, _, _ := h.messages.take(agent, h.clock.Now())
+	return ok
+}
+
+// allowAudit takes one of the audits agent's tunnels may write, and
+// returns how many were refused since the last one.
+func (h *Registry[S]) allowAudit(agent pki.Identity) (bool, int) {
+	ok, _, skipped := h.audits.take(agent, h.clock.Now())
+	return ok, skipped
 }
 
 // Register holds sess as agent's tunnel, opened with the certificate
@@ -179,6 +228,14 @@ func (h *Registry[S]) newFailure(serial, target, err string) bool {
 	}
 	h.failures[k] = true
 	return true
+}
+
+// forgetFailure forgets a failed upgrade newFailure recorded, as when
+// its audit wasn't written, so it is audited again.
+func (h *Registry[S]) forgetFailure(serial, target, err string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.failures, [3]string{serial, target, err})
 }
 
 // Get returns agent's tunnel, when it has one open.

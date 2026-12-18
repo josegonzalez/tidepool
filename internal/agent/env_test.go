@@ -168,6 +168,13 @@ func (e *env) setFailRenew(v bool) {
 // certificates' validity against it on both sides.
 func newEnv(t *testing.T, limits server.AgentLimits) *env {
 	t.Helper()
+	return newEnvWith(t, limits, tunnel.RegistryOptions{})
+}
+
+// newEnvWith is newEnv with the hub's options, its clock and logger
+// aside.
+func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptions) *env {
+	t.Helper()
 	e := &env{st: storetest.New(t), clock: clock.NewFake(time.Now().Truncate(time.Second)), logs: &logtest.Buffer{},
 		agentLg: &logtest.Buffer{}}
 	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
@@ -177,7 +184,8 @@ func newEnv(t *testing.T, limits server.AgentLimits) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.hub = tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: e.clock, Logger: logger})
+	ro.Clock, ro.Logger = e.clock, logger
+	e.hub = tunnel.NewTunnelHub(ro)
 	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: e.pki, Clock: e.clock, Logger: logger, Revoked: e.hub.Revoked})
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },
