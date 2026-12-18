@@ -72,9 +72,12 @@ func (o Options) labelsFor(vm string) map[string]string {
 // that makes real instances.
 func RunWith(t *testing.T, newProvider Factory, o Options) {
 	o = o.withDefaults()
-	t.Run("lifecycle", func(t *testing.T) { o.lifecycle(t, newProvider(t)) })
-	t.Run("other modes", func(t *testing.T) { o.otherModes(t, newProvider(t)) })
-	t.Run("cancelled", func(t *testing.T) { cancelled(t, newProvider(t)) })
+	// Each subtest has its own provider, and its instances their own
+	// labels and resources, so they run side by side: against a real
+	// provider, each takes a while.
+	t.Run("lifecycle", func(t *testing.T) { t.Parallel(); o.lifecycle(t, newProvider(t)) })
+	t.Run("other modes", func(t *testing.T) { t.Parallel(); o.otherModes(t, newProvider(t)) })
+	t.Run("cancelled", func(t *testing.T) { t.Parallel(); cancelled(t, newProvider(t)) })
 }
 
 // Labels are the labels the suite puts on its instances.

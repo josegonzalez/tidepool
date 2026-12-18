@@ -18,8 +18,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
-	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -91,7 +91,7 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Providers = providers.New(providers.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock,
 		New: func(config.Provider) (providers.Provider, error) { return p, nil }})
 	e.Templates = templates.New(templates.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock})
-	e.PKI, err = pki.Load(tb.Context(), pki.Options{Source: keys.Dir(tb.TempDir()), Store: e.Store, Clock: e.Clock})
+	e.PKI, err = pki.Load(tb.Context(), pki.Options{Source: pkitest.Keys(tb), Store: e.Store, Clock: e.Clock})
 	check(tb, err)
 	e.Enroll = enroll.New(enroll.Options{Store: e.Store, Recorder: e.Recorder, PKI: e.PKI, Clock: e.Clock})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,

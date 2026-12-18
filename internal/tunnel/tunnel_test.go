@@ -697,7 +697,16 @@ func TestClientRefusesUnservedAndExtraStreams(t *testing.T) {
 func TestClientStreamHeaderErrors(t *testing.T) {
 	t.Parallel()
 	e := newTEnv(t)
-	c := e.dial(t, "vm1", 10)
+	// The client logs the refused header; the server's log never has it.
+	clientLogs := &logtest.Buffer{}
+	c, err := Dial(t.Context(), DialOptions{URL: e.url, Hello: Hello{Version: "1.2.3"},
+		Logger: slog.New(slog.NewJSONHandler(clientLogs, nil)),
+		TLS: &tls.Config{RootCAs: e.ca.pool, MinVersion: tls.VersionTLS13,
+			Certificates: []tls.Certificate{e.ca.issue(t, 10, "vm1", false)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
 	go c.Serve(t.Context(), LoopbackDialer{})
 	tn := e.waitTunnel(t, "vm1")
 	// A header too large is refused before it is read.
@@ -710,7 +719,10 @@ func TestClientStreamHeaderErrors(t *testing.T) {
 		t.Error("a stream with a header too large stayed open")
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(e.logs.String(), "reading a stream") && time.Now().Before(deadline) {
+	for !strings.Contains(clientLogs.String(), "reading a stream's header") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the client didn't log the refused header:\n%s", clientLogs.String())
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }

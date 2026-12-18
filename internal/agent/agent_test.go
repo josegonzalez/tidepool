@@ -170,7 +170,13 @@ func TestAgentJoinRefusedBacksOff(t *testing.T) {
 		t.Errorf("the refused token was sent %d times", n)
 	}
 	e.newToken(t)
-	e.advanceUntil(t, "a join with the new token", time.Minute, func() bool { return e.hub.Len() == 1 })
+	// One move of the longest backoff wakes the agent. Moving the clock
+	// on while it joins could take the new token past its TTL.
+	if err := e.clock.BlockUntil(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(time.Minute)
+	eventually(t, "a join with the new token", func() bool { return e.hub.Len() == 1 })
 }
 
 func TestRunStopsDuringWait(t *testing.T) {

@@ -112,7 +112,7 @@ func (s *apiSession) do(method, path string, in, out any, want int) {
 	for _, c := range s.cookies {
 		req.AddCookie(c)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newClient(nil).Do(req)
 	if err != nil {
 		s.t.Fatal(err)
 	}

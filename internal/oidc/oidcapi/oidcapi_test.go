@@ -35,11 +35,11 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
-	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/oidc"
 	"github.com/josegonzalez/tidepool/internal/oidc/oidcapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
@@ -121,7 +121,7 @@ func newEnv(t *testing.T, servers, withStores bool) *env {
 	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
 	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock, Logger: logger})
 	var err error
-	e.pki, err = pki.Load(t.Context(), pki.Options{Source: keys.Dir(t.TempDir()), Store: e.st, Clock: e.clock})
+	e.pki, err = pki.Load(t.Context(), pki.Options{Source: pkitest.Keys(t), Store: e.st, Clock: e.clock})
 	if err != nil {
 		t.Fatal(err)
 	}

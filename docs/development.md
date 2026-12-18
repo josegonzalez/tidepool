@@ -47,6 +47,10 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 
 Tests use the standard library's `testing` package only, with no assertion or mocking libraries; prefer real in-memory or temp-dir implementations to mocks. A test starts with `t.Parallel()` unless it changes something the whole process shares, such as a package variable or an environment variable with `t.Setenv`.
 
+Tests that load the PKI with `pki.Load` give it `pkitest.Keys(t)` from `internal/pki/pkitest` as the source: a keys folder already holding an OIDC signing key shared by the test binary, since making an RSA 3072 key for each test is slow. `pki.Load` still makes the SSH and TLS CAs, dated by the test's clock.
+
+`mise run test:bats` runs the tests side by side when GNU `parallel` is installed, as it is on CI's runners; each test works in its own `BATS_TEST_TMPDIR`.
+
 Code that reads the time or waits on timers takes an `internal/clock.Clock`. Production code uses `clock.New()`, and tests use `clock.NewFake(start)`, move time with `Advance` or `Set`, and use `BlockUntil` to know the code under test has started waiting. Tests never sleep to wait for a timer.
 
 ## The coverage gate
@@ -61,7 +65,7 @@ New code comes with tests that keep its package, and the total, at or above the 
 
 Inside a `Tx` or `ReadTx` callback, use the `*sql.Tx` it passes for every statement. Calling `DB`, or starting another `Tx`, inside a `Tx` waits forever for the connection the transaction holds, and `ReadDB` inside a `Tx` doesn't see the transaction's uncommitted writes. Calling `ReadDB`, or starting another `ReadTx`, inside a `ReadTx` takes a second connection from the pool of four, so enough of them at once wait for each other forever.
 
-Tests that need a database call `storetest.New(t)` from `internal/store/storetest`, which opens a new file in the test's temporary directory with every migration applied and closes it when the test ends.
+Tests that need a database call `storetest.New(t)` from `internal/store/storetest`, which opens a new file in the test's temporary directory with every migration applied and closes it when the test ends. The file is a copy of a database migrated once per test binary, since applying every migration to each test's file is slow under the race detector.
 
 ### Adding a migration
 
@@ -69,7 +73,7 @@ The whole schema lives in one directory, `internal/store/migrations/`, embedded 
 
 1. Name the file `NNNN_name.sql`, with the next unused four-digit version and a lowercase, underscore-separated name, such as `0007_audit_events.sql`. Versions start at `0001`, and two files can't share one.
 2. Write plain SQLite statements, as many as the change needs, including triggers. The file runs in one transaction with foreign key enforcement off, and commits only if `PRAGMA foreign_key_check` then finds no violation that wasn't there before it ran (an older orphan row doesn't block it), so a table rebuild (create the new table, copy the rows, drop the old one, rename) is safe.
-3. Run the tests: every `store.Open` and `storetest.New` applies it.
+3. Run the tests: every `store.Open` applies it, and so does the database `storetest.New` copies.
 
 `store.Open` applies the migrations the database doesn't have yet, in version order, and records each in `schema_migrations`, so restarting applies nothing new. It refuses to start, with an error that says what to do, when the database has a migration newer than any the binary knows (it was used by a newer release), or when the recorded migrations don't match the binary's. So once a migration is on `main`, never edit, rename or delete it: change the schema with a new one. When two pull requests pick the same number, the second one's tests fail after it rebases (two files with one version), and it renumbers its file.
 
@@ -215,7 +219,7 @@ The version is set at build time with `-ldflags "-X main.Version=<version>"`. Wi
 
 ## Continuous integration
 
-The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`. Its `ui` job runs `mise run ui:vendor:check` and `mise run test:ui`, with the vendored tarballs, the npm cache and Playwright's Chromium cached by the lockfiles that pin them, and uploads the test results and screenshots when it fails.
+The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`. Its `docker-provider` job runs `mise run test:docker` and `mise run test:tofu-docker` side by side against the runner's Docker. Its `ui` job runs `mise run ui:vendor:check` and `mise run test:ui`, with the vendored tarballs, the npm cache and Playwright's Chromium cached by the lockfiles that pin them, and uploads the test results and screenshots when it fails.
 
 Workflow actions are pinned to full commit SHAs, with the version they were released as in a comment. Workflow checkouts don't keep their git credentials (`persist-credentials: false`), and the workflow can only read the repository. The mise version used by `jdx/mise-action` is pinned with the SHA-256 of its linux-x64 binary; bump both together. Workflows set `MISE_LOCKED`, so they only install the downloads and checksums in `mise.lock`. The Go build and golangci-lint caches are saved by runs on `main` under a key with their commit and job, and every run restores its job's newest one.
 

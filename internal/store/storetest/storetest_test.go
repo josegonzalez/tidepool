@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -64,12 +65,72 @@ func run(tb *fakeTB, fn func(testing.TB)) {
 	<-done
 }
 
-func TestNewOpenFails(t *testing.T) {
+func TestNewCopyFails(t *testing.T) {
 	t.Parallel()
 	tb := &fakeTB{TB: t, dir: filepath.Join(t.TempDir(), "missing")}
 	run(tb, func(tb testing.TB) { New(tb) })
+	if !strings.Contains(tb.fatal, "storetest: copying the template database") {
+		t.Errorf("Fatalf message = %q", tb.fatal)
+	}
+}
+
+func TestNewOpenFails(t *testing.T) {
+	t.Parallel()
+	// The store refuses a path with '#'.
+	dir := filepath.Join(t.TempDir(), "a#b")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tb := &fakeTB{TB: t, dir: dir}
+	run(tb, func(tb testing.TB) { New(tb) })
 	if !strings.Contains(tb.fatal, "storetest: opening database") {
 		t.Errorf("Fatalf message = %q", tb.fatal)
+	}
+}
+
+func TestNewTemplateFails(t *testing.T) {
+	t.Parallel()
+	tb := &fakeTB{TB: t, dir: t.TempDir()}
+	run(tb, func(tb testing.TB) {
+		open(tb, func() ([]byte, error) { return nil, errors.New("disk on fire") })
+	})
+	if !strings.Contains(tb.fatal, "storetest: migrating the template database: disk on fire") {
+		t.Errorf("Fatalf message = %q", tb.fatal)
+	}
+}
+
+func TestTemplate(t *testing.T) {
+	t.Parallel()
+	data, err := template()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The schema is in the file itself, not left in a write-ahead log.
+	if !bytes.Contains(data, []byte("schema_migrations")) {
+		t.Error("the template file has no schema")
+	}
+	// Each call copies the file, so tests don't share a database.
+	a, b := New(t), New(t)
+	if _, err := a.DB().Exec(`CREATE TABLE only_in_a (x INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := b.ReadDB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'only_in_a'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("the second database sees the first's table: %d %v", n, err)
+	}
+}
+
+func TestNewTemplateErrors(t *testing.T) {
+	t.Parallel()
+	if _, err := newTemplate(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("a missing parent folder made a template")
+	}
+	parent := filepath.Join(t.TempDir(), "a#b")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newTemplate(parent); err == nil {
+		t.Error("a path the store refuses made a template")
 	}
 }
 

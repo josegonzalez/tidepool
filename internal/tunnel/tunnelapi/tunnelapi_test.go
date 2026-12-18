@@ -21,8 +21,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
-	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
@@ -37,7 +37,7 @@ func TestMount(t *testing.T) {
 	st := storetest.New(t)
 	clk := clock.NewFake(time.Now().Truncate(time.Second))
 	rec := audit.New(audit.Options{Store: st, Clock: clk})
-	p, err := pki.Load(t.Context(), pki.Options{Source: keys.Dir(t.TempDir()), Store: st, Clock: clk})
+	p, err := pki.Load(t.Context(), pki.Options{Source: pkitest.Keys(t), Store: st, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,16 +120,11 @@ func TestMount(t *testing.T) {
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	waitLen := func(n int) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for hub.Len() != n && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	waitLen(1)
+	// Without a hello the upgraded connection never becomes a tunnel.
 	_ = resp.Body.Close()
-	waitLen(0)
+	if n := hub.Len(); n != 0 {
+		t.Errorf("hub holds %d tunnels after an upgrade without a hello", n)
+	}
 
 	c, err := tunnel.Dial(t.Context(), tunnel.DialOptions{URL: url, TLS: tlsCfg(&cert)})
 	if err != nil {
