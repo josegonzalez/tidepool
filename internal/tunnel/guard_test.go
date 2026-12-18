@@ -359,14 +359,14 @@ func TestExpireAfterCloseKeepsTheDrain(t *testing.T) {
 	s := make(slots, 1)
 	s.take()
 	var expired atomic.Int32
-	c := &slotConn{Conn: deadlineConn{Conn: a, expired: &expired}, slots: s}
+	c := newSlotConn(deadlineConn{Conn: a, expired: &expired}, s)
 	_ = c.Close()
 	c.expire()
 	if expired.Load() != 0 {
 		t.Error("expire cut a draining stream's deadline short")
 	}
 	// Before Close, expire sets the deadline.
-	c2 := &slotConn{Conn: deadlineConn{Conn: a, expired: &expired}}
+	c2 := newSlotConn(deadlineConn{Conn: a, expired: &expired}, nil)
 	c2.expire()
 	if expired.Load() != 1 {
 		t.Error("expire didn't end an open stream")
