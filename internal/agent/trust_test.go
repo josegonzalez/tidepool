@@ -77,7 +77,7 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 	}
 	setPlan()
 	e.clock.Advance(pki.AgentCertLifetime/2 - time.Hour)
-	second := e.tunnelSerial(t, first)
+	e.tunnelSerial(t, first)
 	id, err := loadIdentity(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +94,21 @@ func TestAgentTakesRotatedKeys(t *testing.T) {
 	if len(certificates(e.pki.TLSCAPEM())) != 1 {
 		t.Fatal("the old TLS CA isn't retired")
 	}
+	// The clock's advance made the renewal due, so it may have been
+	// answered before the retirement, with both roots: the plan now names
+	// only the new one, and the tunnel the agent opens next comes after
+	// the retirement.
+	setPlan()
+	before, ok := e.hub.Get(vm1)
+	if ok {
+		_ = before.Close()
+	}
 	e.advanceUntil(t, "a tunnel after the retirement", time.Minute, func() bool {
 		tn, ok := e.hub.Get(vm1)
-		return ok && tn.Serial != second
+		return ok && tn != before
 	})
+	// As the control server's OnChange does after each rotation step.
+	tunnel.RefreshAll(t.Context(), e.hub, e.clock, slog.Default())
 	// The agent stops trusting the retired root, though its CA file, the
 	// user-data's, still names it.
 	eventually(t, "the retired root dropped", func() bool {
