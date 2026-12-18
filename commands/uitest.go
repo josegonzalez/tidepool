@@ -12,6 +12,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // The browser tests (test/ui) build the binary with the uitest tag, which
@@ -19,8 +20,9 @@ import (
 func init() {
 	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, rules: map[string]auth.Rule{
 		// Any signed-in browser test may publish entries.
-		"POST /test/activity":      {},
-		"POST /test/activity/seed": {},
+		"POST /test/activity":       {},
+		"POST /test/activity/seed":  {},
+		"POST /test/vms/{id}/agent": {},
 	}}
 }
 
@@ -46,7 +48,10 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //     owner.
 //   - POST /test/activity/seed records the entries of the PRD's activity
 //     sketch, owned by u-jose, once per process, for screenshots.
-func uiTestRoutes(feed *activity.Feed, clk clock.Clock) func(chi.Router) {
+//   - POST /test/vms/{id}/agent tells the server that the server's agent
+//     connected, as its tunnel opening would, so a bootstrapping server
+//     becomes running without an instance.
+func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(chi.Router) {
 	var seed sync.Once
 	return func(r chi.Router) {
 		r.Post("/test/activity", func(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +73,13 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock) func(chi.Router) {
 			var err error
 			seed.Do(func() { err = seedActivity(r, feed, clk) })
 			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/vms/{id}/agent", func(w http.ResponseWriter, r *http.Request) {
+			if err := svc.AgentConnected(r.Context(), chi.URLParam(r, "id")); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

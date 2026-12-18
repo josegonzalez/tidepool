@@ -1,0 +1,555 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
+)
+
+// The servers pages (PRD §7.1, §14.2, §14.3, ui-layout.md): the list,
+// the new-server form, a server's detail page with its actions and
+// progress log, and the home page's server cards. Every page reads and
+// acts through vms.Service with vmsapi's access rules, the API's own, so
+// a server the caller can't see is missing here as it is there. The
+// pages reload their servers when a lifecycle entry about one arrives on
+// the activity hub (/ui/vms/stream).
+
+// serversPage is the servers list.
+const serversPage = "/vms"
+
+// cardsTarget is the id of the home page's cards; an htmx request for
+// "/" that targets it gets the cards alone.
+const cardsTarget = "server-cards"
+
+// Page sizes: the list's, as the API's default (§13.1), and the most
+// cards the home page shows.
+const (
+	serversPageSize = 50
+	maxCards        = 12
+)
+
+// serverView is a server as the pages show it.
+type serverView struct {
+	ID, Name, Href     string
+	State              string
+	Owner              string
+	Template           string
+	TemplateVersion    int
+	TemplateHref       string
+	Provider, Region   string
+	Arch               string
+	Error              string
+	InstanceID         string
+	Public, Private    string
+	Created            dateText
+	CreatedAt          string
+	Since              string
+	CanStart, CanStop  bool
+	CanTerminate       bool
+	Transitional, Gone bool
+}
+
+// transitional are the states a server passes through on its own.
+var transitional = []vms.State{vms.StatePending, vms.StateProvisioning, vms.StateBootstrapping, vms.StateStopping,
+	vms.StateTerminating}
+
+// viewServer returns v as the pages show it at now; admin links its
+// template to the editor.
+func viewServer(v vms.VM, now time.Time, admin bool) serverView {
+	s := serverView{ID: v.ID, Name: v.Name, Href: serversPage + "/" + v.ID, State: string(v.State), Owner: v.OwnerName,
+		Template: v.TemplateName, TemplateVersion: v.TemplateVersion, Region: v.Region, Arch: v.Arch, Error: v.Error,
+		InstanceID: v.InstanceID, Public: strings.Join(v.Addresses.Public, ", "), Private: strings.Join(v.Addresses.Private, ", "),
+		Created: dateOf(v.CreatedAt), CreatedAt: v.CreatedAt.UTC().Format("Jan 2, 2006 15:04 UTC"),
+		CanStart:     v.State == vms.StateStopped,
+		CanStop:      v.State == vms.StateRunning || v.State == vms.StateBootstrapping,
+		CanTerminate: v.State != vms.StateTerminating && v.State != vms.StateTerminated,
+		Transitional: slices.Contains(transitional, v.State),
+		Gone:         v.State == vms.StateTerminated,
+	}
+	if admin {
+		s.TemplateHref = templatesPage + "/" + v.TemplateID
+	}
+	if v.State == vms.StateStopped {
+		s.Since = "stopped " + ago(v.UpdatedAt, now)
+	}
+	return s
+}
+
+// actsAsAdmin reports whether the request's principal reaches every
+// server.
+func actsAsAdmin(r *http.Request) bool { return auth.FromContext(r.Context()).ActsAsAdmin() }
+
+// streamURL returns the live stream that tells a page its servers
+// changed: one server's, or with mine the caller's own, from cursor. The
+// cursor is read before the servers are, so a change recorded meanwhile
+// is replayed and reloads the page.
+func streamURL(query url.Values, cursor string) string {
+	query.Set(events.AfterParam, cursor)
+	return "/ui/vms/stream?" + query.Encode()
+}
+
+// --- the list -------------------------------------------------------------
+
+// serversListView is the servers list page.
+type serversListView struct {
+	Servers []serverView
+	// Admin shows the whose-servers filter, and All the owner column.
+	Admin     bool
+	WhoOpts   []option
+	StateOpts []option
+	All       bool
+	// Filtered is a list narrowed to one state.
+	Filtered bool
+	// MoreURL loads the next page, or is "" on the last one.
+	MoreURL string
+	// Columns is the table's column count.
+	Columns   int
+	StreamURL string
+	ReloadURL string
+}
+
+// maxServersShown is the most servers a reload of the list shows, to
+// keep the rows "Load more" added.
+const maxServersShown = 500
+
+func (u *UI) serversList(w http.ResponseWriter, r *http.Request) {
+	cursor := u.feed.Hub().Cursor()
+	p := auth.FromContext(r.Context())
+	q := r.URL.Query()
+	size := serversPageSize
+	if shown, err := strconv.Atoi(q.Get("shown")); err == nil && shown > size {
+		size = min(shown, maxServersShown)
+	}
+	f := vms.Filter{State: vms.State(q.Get("state")), Limit: size + 1}
+	if f.State != "" && !f.State.Valid() {
+		f.State = ""
+	}
+	if before, err := strconv.ParseInt(q.Get("before"), 10, 64); err == nil && before > 0 {
+		f.Before = before
+	}
+	v := &serversListView{Admin: p.ActsAsAdmin(), Filtered: f.State != ""}
+	vmsapi.Narrow(p, &f)
+	v.All = v.Admin && q.Get("who") == activity.WhoAll
+	if v.Admin && !v.All {
+		f.OwnerID = p.User.ID
+	}
+	list, err := u.vms.List(r.Context(), f)
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	// filters selects the list's filters, for the next page and a
+	// reload.
+	filters := url.Values{}
+	if f.State != "" {
+		filters.Set("state", string(f.State))
+	}
+	if v.All {
+		filters.Set("who", activity.WhoAll)
+	}
+	now := u.clock.Now()
+	for i, s := range list {
+		if i == size {
+			next := url.Values{"before": {strconv.FormatInt(list[i-1].Seq, 10)}}
+			for k, vs := range filters {
+				next[k] = vs
+			}
+			v.MoreURL = serversPage + "?" + next.Encode()
+			break
+		}
+		v.Servers = append(v.Servers, viewServer(s, now, v.Admin))
+	}
+	v.WhoOpts = []option{{Value: activity.WhoMine, Label: "Mine", Selected: !v.All}, {Value: activity.WhoAll, Label: "All", Selected: v.All}}
+	v.StateOpts = []option{{Value: "", Label: "All but terminated", Selected: f.State == ""}}
+	for _, s := range vms.States {
+		v.StateOpts = append(v.StateOpts, option{Value: string(s), Label: stateLabel(s), Selected: f.State == s})
+	}
+	stream := url.Values{}
+	if !v.All {
+		stream.Set("mine", "1")
+	}
+	v.StreamURL = streamURL(stream, cursor)
+	v.Columns = 5
+	if v.All {
+		v.Columns = 6
+	}
+	v.ReloadURL = serversPage
+	if len(filters) > 0 {
+		v.ReloadURL += "?" + filters.Encode()
+	}
+	u.renderPage(w, r, "servers", pageData{Title: "Servers", Nav: nav("Servers"), Page: v})
+}
+
+// stateLabel names a state in the list's filter.
+func stateLabel(s vms.State) string {
+	return strings.ToUpper(string(s[:1])) + string(s[1:])
+}
+
+// --- the new-server form --------------------------------------------------
+
+// newServerView is the new-server form.
+type newServerView struct {
+	Name      string
+	Templates []option
+	Regions   []option
+	// Blocked says why the caller can't create a server here.
+	Blocked string
+	Error   string
+	// Field names the field the error is about.
+	Field string
+}
+
+// newServerForm returns the form with the templates the caller may use
+// and the regions of the one picked, or of the first.
+func (u *UI) newServerForm(r *http.Request, name, template, region string) (*newServerView, error) {
+	ctx := r.Context()
+	v := &newServerView{Name: name}
+	c, err := vmsapi.CreatorFor(ctx, auth.FromContext(ctx), u.perms)
+	if errors.Is(err, vmsapi.ErrCreateLimited) {
+		v.Blocked = "An API token limited to servers can't create one. Sign in through the browser to create a server."
+		return v, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	usable, err := u.templates.Usable(ctx, c.Perms)
+	if err != nil {
+		return nil, err
+	}
+	if len(usable) == 0 {
+		v.Blocked = "You may use no templates yet. Ask an admin to give you a permission set with one."
+		return v, nil
+	}
+	picked := usable[0]
+	for _, t := range usable {
+		if t.ID == template || t.Name == template {
+			picked = t
+		}
+	}
+	for _, t := range usable {
+		v.Templates = append(v.Templates, option{Value: t.ID, Label: t.Name, Selected: t.ID == picked.ID})
+	}
+	for i, reg := range picked.Settings.Regions {
+		v.Regions = append(v.Regions, option{Value: reg, Label: reg, Selected: reg == region || (region == "" && i == 0)})
+	}
+	return v, nil
+}
+
+func (u *UI) newServerPage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	v, err := u.newServerForm(r, q.Get("name"), q.Get("template"), q.Get("region"))
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	u.renderPage(w, r, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: v})
+}
+
+// createError returns a refused create as the form shows it: the
+// status, the field it is about and the message, or a 0 status for a
+// failure it can't explain.
+func createError(err error) (status int, field, msg string) {
+	if ie, ok := errors.AsType[*vms.InvalidError](err); ok {
+		return http.StatusBadRequest, ie.Field, "The " + ie.Field + " is not valid: " + ie.Problem + "."
+	}
+	switch {
+	case errors.Is(err, vms.ErrNameTaken):
+		return http.StatusConflict, "name", "You already have a server with that name. Choose another, or leave it empty for a generated one."
+	case errors.Is(err, vms.ErrNoTemplate):
+		return http.StatusBadRequest, "template", "Choose a template."
+	case errors.Is(err, vmsapi.ErrCreateLimited):
+		return http.StatusForbidden, "", "An API token limited to servers can't create one."
+	}
+	return 0, "", ""
+}
+
+func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
+	if fp := parseForm(w, r, maxFormBody); fp != nil {
+		http.Error(w, fp.msg, fp.status)
+		return
+	}
+	ctx := r.Context()
+	name, template, region := strings.TrimSpace(r.PostForm.Get("name")), r.PostForm.Get("template"), r.PostForm.Get("region")
+	c, err := vmsapi.CreatorFor(ctx, auth.FromContext(ctx), u.perms)
+	var v vms.VM
+	if err == nil {
+		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region})
+	}
+	if err != nil {
+		status, field, msg := createError(err)
+		if status == 0 {
+			u.serversFailed(w, r, err)
+			return
+		}
+		form, ferr := u.newServerForm(r, name, template, region)
+		if ferr != nil {
+			u.serversFailed(w, r, ferr)
+			return
+		}
+		form.Error, form.Field = msg, field
+		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
+		return
+	}
+	seeOther(w, serversPage+"/"+v.ID)
+}
+
+// --- the detail page ------------------------------------------------------
+
+// progressLine is one line of the progress log.
+type progressLine struct {
+	// Mark is done, failed or active.
+	Mark string
+	Text string
+	// After is how long until the next line; Time is the line's time.
+	After string
+	Time  string
+	ISO   string
+}
+
+// serverDetailView is a server's detail page.
+type serverDetailView struct {
+	VM       serverView
+	Progress []progressLine
+	// Announce is what the page's status region says after a reload:
+	// the state and the progress log's last line.
+	Announce  string
+	ReadyIn   string
+	StreamURL string
+	Error     string
+}
+
+// span writes a duration as the progress log shows it: 38s, 2m 5s, 1h 2m.
+func span(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return strconv.Itoa(int(d/time.Second)) + "s"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + "m " + strconv.Itoa(int(d%time.Minute/time.Second)) + "s"
+	}
+	return strconv.Itoa(int(d/time.Hour)) + "h " + strconv.Itoa(int(d%time.Hour/time.Minute)) + "m"
+}
+
+// progress returns the log's lines for a server now in state, and how
+// long its last start took to reach running when it is running: from
+// its create, or from the start after its last stop.
+func progress(evs []vms.Event, state vms.State) ([]progressLine, string) {
+	out := make([]progressLine, len(evs))
+	var runFrom time.Time
+	var readyIn string
+	stopped := false
+	for i, e := range evs {
+		at := e.At.UTC()
+		l := progressLine{Mark: "done", Text: e.Detail, Time: at.Format("15:04:05"), ISO: at.Format(time.RFC3339)}
+		if l.Text == "" {
+			l.Text = e.Kind
+		}
+		if e.Kind == "error" {
+			l.Mark = "failed"
+		}
+		if e.Kind == "state" {
+			switch s := vms.State(strings.SplitN(e.Detail, ":", 2)[0]); {
+			case s == vms.StateFailed:
+				l.Mark = "failed"
+			case s == vms.StatePending, s == vms.StateBootstrapping && stopped:
+				runFrom, stopped = e.At, false
+			case s == vms.StateStopped:
+				stopped = true
+			case s == vms.StateRunning && !runFrom.IsZero():
+				readyIn = span(e.At.Sub(runFrom))
+			}
+		}
+		if i+1 < len(evs) {
+			l.After = span(evs[i+1].At.Sub(e.At))
+		} else if l.Mark == "done" && slices.Contains(transitional, state) {
+			l.Mark = "active"
+		}
+		out[i] = l
+	}
+	if state != vms.StateRunning {
+		readyIn = ""
+	}
+	return out, readyIn
+}
+
+// serverDetail renders a server's detail page with status and err's
+// message.
+func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, cursor string, status int, msg string) {
+	evs, err := u.vms.Events(r.Context(), v.ID)
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: msg,
+		StreamURL: streamURL(url.Values{"vm": {v.ID}}, cursor)}
+	d.VM.Provider = v.ProviderID
+	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
+		d.VM.Provider = info.Name
+	}
+	d.Progress, d.ReadyIn = progress(evs, v.State)
+	d.Announce = v.Name + " is " + string(v.State) + "."
+	if n := len(d.Progress); n > 0 {
+		d.Announce += " " + d.Progress[n-1].Text
+	}
+	u.renderStatus(w, r, status, "server", pageData{Title: v.Name, Nav: nav("Servers"), Page: d})
+}
+
+func (u *UI) serverPage(w http.ResponseWriter, r *http.Request) {
+	cursor := u.feed.Hub().Cursor()
+	v, err := vmsapi.Visible(r.Context(), u.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	msg := ""
+	if r.URL.Query().Get("refused") != "" {
+		msg = refusedMessage(v)
+	}
+	u.serverDetail(w, r, v, cursor, http.StatusOK, msg)
+}
+
+// refusedMessage says why an action on v was refused.
+func refusedMessage(v vms.VM) string {
+	return "The server is " + string(v.State) + " now, which doesn't allow that."
+}
+
+// serverAction returns the handler of a server action: it acts through
+// the service with the API's access rules, then goes back to the page
+// the form's back field names (the home page or the server's). When the
+// state doesn't allow it, an htmx form gets the server's page with why,
+// and a plain one is sent to that page with refused set, so a reload
+// doesn't post again.
+func (u *UI) serverAction(do func(s *vms.Service, ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if fp := parseForm(w, r, maxFormBody); fp != nil {
+			http.Error(w, fp.msg, fp.status)
+			return
+		}
+		ctx := r.Context()
+		v, err := vmsapi.Visible(ctx, u.vms, auth.FromContext(ctx), chi.URLParam(r, "id"))
+		if err != nil {
+			u.serversFailed(w, r, err)
+			return
+		}
+		if _, _, err := do(u.vms, ctx, v.ID); err != nil {
+			if !errors.Is(err, vms.ErrState) {
+				u.serversFailed(w, r, err)
+				return
+			}
+			if r.Header.Get("HX-Request") != "true" {
+				seeOther(w, serversPage+"/"+v.ID+"?refused=1")
+				return
+			}
+			cursor := u.feed.Hub().Cursor()
+			if cur, gerr := u.vms.Get(ctx, v.ID); gerr == nil {
+				v = cur
+			}
+			u.serverDetail(w, r, v, cursor, http.StatusConflict, refusedMessage(v))
+			return
+		}
+		if r.PostForm.Get("back") == "home" {
+			seeOther(w, "/")
+			return
+		}
+		seeOther(w, serversPage+"/"+v.ID)
+	}
+}
+
+// --- the home page's cards ------------------------------------------------
+
+// cardsView is the home page's server cards.
+type cardsView struct {
+	SignedIn  bool
+	Cards     []serverView
+	Count     int
+	StreamURL string
+}
+
+// serverCards returns the signed-in user's own servers, newest first,
+// for the home page.
+func (u *UI) serverCards(r *http.Request) (*cardsView, error) {
+	p := auth.FromContext(r.Context())
+	if u.vms == nil || p == nil {
+		return &cardsView{}, nil
+	}
+	cursor := u.feed.Hub().Cursor()
+	f := vms.Filter{}
+	vmsapi.Narrow(p, &f)
+	f.OwnerID = p.User.ID
+	list, err := u.vms.List(r.Context(), f)
+	if err != nil {
+		return nil, err
+	}
+	c := &cardsView{SignedIn: true, Count: len(list), StreamURL: streamURL(url.Values{"mine": {"1"}}, cursor)}
+	now := u.clock.Now()
+	for i, v := range list {
+		if i == maxCards {
+			break
+		}
+		c.Cards = append(c.Cards, viewServer(v, now, false))
+	}
+	return c, nil
+}
+
+// --- the live stream ------------------------------------------------------
+
+// serversStream serves GET /ui/vms/stream: an empty vm event whenever a
+// lifecycle entry about a server the caller sees is recorded, so a page
+// reloads its servers. vm limits it to one server, and mine to the
+// caller's own.
+func (u *UI) serversStream(w http.ResponseWriter, r *http.Request) {
+	p := auth.FromContext(r.Context())
+	if p == nil {
+		http.Error(w, "Sign in to see servers.", http.StatusUnauthorized)
+		return
+	}
+	q := r.URL.Query()
+	id, mine := q.Get("vm"), q.Get("mine") != ""
+	u.feed.Hub().Serve(w, r, events.StreamOptions{
+		Key: activity.StreamKey(activity.Viewer{ID: p.User.ID}, u.clientIP(r)),
+		Filter: func(ev events.Event) bool {
+			e, ok := ev.Data.(activity.Entry)
+			if !ok || ev.Type != activity.EventType || e.Kind != activity.KindLifecycle || e.TargetType != "vm" || e.TargetID == "" {
+				return false
+			}
+			if (id != "" && e.TargetID != id) || (mine && e.OwnerID != p.User.ID) {
+				return false
+			}
+			return vmsapi.Sees(p, vms.VM{ID: e.TargetID, OwnerID: e.OwnerID})
+		},
+		Render: func(ev events.Event) ([]byte, error) {
+			return []byte(ev.Data.(activity.Entry).TargetID), nil
+		},
+	})
+}
+
+// --- failures -------------------------------------------------------------
+
+// serversFailed answers a servers page that couldn't be served: 404 for
+// a server the caller can't see, and 500 otherwise.
+func (u *UI) serversFailed(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, vms.ErrNotFound) {
+		u.renderStatus(w, r, http.StatusNotFound, "server-missing", pageData{Title: "No such server", Nav: nav("Servers")})
+		return
+	}
+	u.logger.Error("ui: a servers page failed", slog.String("error", err.Error()),
+		slog.String("request_id", server.RequestID(r.Context())))
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
+}

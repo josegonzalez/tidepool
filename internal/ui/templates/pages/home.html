@@ -1,26 +1,14 @@
 {{/* The activity page (PRD §14.2, activity layout B in
-     docs/internals/ui-layout.md): the user's servers first, then the
-     activity feed (partials/activity.html). Until servers (M5.4) exist,
-     the cards show their empty state. */}}
+     docs/internals/ui-layout.md): the user's server cards first
+     (partials/servers.html), then the activity feed
+     (partials/activity.html). */}}
 {{define "head" -}}
 <script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
 {{end}}
 
 {{define "content" -}}
-<section class="servers" aria-labelledby="servers-heading">
-  <div class="section-head">
-    <h1 id="servers-heading">My servers</h1>
-    <span class="muted quota">No servers yet</span>
-    <span class="grow"></span>
-    <a class="btn show-all" href="/vms">Show all servers</a>
-  </div>
-  <div class="server-grid">
-    <div class="card empty-card" data-empty="servers">
-      <p class="empty-title">You have no servers</p>
-      <p class="muted">Start one from a template. Your servers show up here with their state, timers and a Connect button.</p>
-    </div>
-    <a class="new-server-tile" href="/vms/new">+ New server from a template</a>
-  </div>
-</section>
-{{with .Page}}{{template "activity" .}}{{end}}
+{{with .Page -}}
+{{template "server-cards" .Cards}}
+{{template "activity" .Feed}}
+{{- end}}
 {{- end}}

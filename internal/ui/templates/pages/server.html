@@ -1,0 +1,101 @@
+{{/* A server's detail page (PRD §14.3, server detail layout B in
+     docs/internals/ui-layout.md): the header with the state and the
+     actions the state allows, then the progress log in the main column
+     and the details in the side column. Sessions, previews, storage,
+     timers, sharing and the Connect buttons join with their features.
+     The panel reloads itself when the server changes, from the live
+     stream it opens, and the actions swap it with the answer. Its
+     controls have ids so htmx keeps their focus, and after a reload the
+     status region outside it says the state and the log's last line
+     (05-servers.js). On phones
+     the side column moves under the header and the actions become a
+     two-by-two grid. */}}
+{{define "head" -}}
+<script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+{{- $vm := .VM}}
+<p id="vm-status" class="visually-hidden" role="status" data-said="{{.Announce}}"></p>
+<div id="vm-panel" class="server-panel" data-panel data-state="{{$vm.State}}"{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
+  {{- if .StreamURL}}
+  <div hidden hx-get="{{$vm.Href}}" hx-trigger="sse:activity, sse:reset" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML"></div>
+  {{- end}}
+  <span hidden data-announce>{{.Announce}}</span>
+  <section class="server-head" aria-labelledby="server-heading">
+    <div class="server-title">
+      <h1 id="server-heading">{{$vm.Name}}</h1>
+      {{template "state" $vm.State}}
+      <span class="muted server-meta">{{$vm.Template}} v{{$vm.TemplateVersion}} · {{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}} · {{$vm.Arch}}</span>
+    </div>
+    {{- if or $vm.CanStart $vm.CanStop $vm.CanTerminate}}
+    <div class="server-actions">
+      {{- if $vm.CanStart}}
+      <form method="post" action="{{$vm.Href}}/start" hx-post="{{$vm.Href}}/start" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+        <button id="vm-start" class="btn" type="submit">Start</button>
+      </form>
+      {{- end}}
+      {{- if $vm.CanStop}}
+      <form method="post" action="{{$vm.Href}}/stop" hx-post="{{$vm.Href}}/stop" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+        <button id="vm-stop" class="btn" type="submit">Stop</button>
+      </form>
+      {{- end}}
+      {{- if $vm.CanTerminate}}
+      <form method="post" action="{{$vm.Href}}/terminate" hx-post="{{$vm.Href}}/terminate" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
+            hx-confirm="Terminate {{$vm.Name}}? This destroys the server and its disk.">
+        <button id="vm-terminate" class="btn btn-danger" type="submit">Terminate</button>
+      </form>
+      {{- end}}
+    </div>
+    {{- end}}
+  </section>
+  {{- with .Error}}
+  <p class="form-error" role="alert" tabindex="-1">{{.}}</p>
+  {{- end}}
+  {{- if and (eq $vm.State "failed") $vm.Error}}
+  <p class="server-failure">Failed: {{$vm.Error}}</p>
+  {{- end}}
+  <div class="server-columns">
+    <div class="server-main">
+      <section class="card" aria-labelledby="progress-heading">
+        <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
+        <ol class="progress-log">
+          {{- range .Progress}}
+          <li class="progress-line progress-{{.Mark}}">
+            <span class="progress-mark" aria-hidden="true">{{if eq .Mark "done"}}✓{{else if eq .Mark "failed"}}✗{{end}}</span>
+            <span class="visually-hidden">{{if eq .Mark "done"}}Done:{{else if eq .Mark "failed"}}Failed:{{else}}In progress:{{end}}</span>
+            <span class="progress-text">{{.Text}}</span>
+            {{- with .After}} <span class="muted">{{.}}</span>{{end}}
+            <time class="muted progress-time" datetime="{{.ISO}}" data-local="seconds">{{.Time}}</time>
+          </li>
+          {{- end}}
+        </ol>
+      </section>
+    </div>
+    <aside class="server-side">
+      <section class="card side-card" aria-labelledby="details-heading">
+        <h2 id="details-heading" class="caption">Details</h2>
+        <dl class="details">
+          <dt class="muted">Owner</dt><dd>{{$vm.Owner}}</dd>
+          <dt class="muted">Template</dt><dd>{{if $vm.TemplateHref}}<a id="vm-template" href="{{$vm.TemplateHref}}">{{$vm.Template}} v{{$vm.TemplateVersion}}</a>{{else}}{{$vm.Template}} v{{$vm.TemplateVersion}}{{end}}</dd>
+          <dt class="muted">Provider</dt><dd>{{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}}</dd>
+          <dt class="muted">Arch</dt><dd>{{$vm.Arch}}</dd>
+          <dt class="muted">Created</dt><dd><time datetime="{{$vm.Created.ISO}}">{{$vm.CreatedAt}}</time></dd>
+          {{- with $vm.InstanceID}}
+          <dt class="muted">Instance</dt><dd class="mono wrap">{{.}}</dd>
+          {{- end}}
+          {{- with $vm.Public}}
+          <dt class="muted">Public</dt><dd class="mono wrap">{{.}}</dd>
+          {{- end}}
+          {{- with $vm.Private}}
+          <dt class="muted">Private</dt><dd class="mono wrap">{{.}}</dd>
+          {{- end}}
+          <dt class="muted">ID</dt><dd class="mono wrap">{{$vm.ID}}</dd>
+        </dl>
+      </section>
+    </aside>
+  </div>
+</div>
+{{- end}}
+{{- end}}

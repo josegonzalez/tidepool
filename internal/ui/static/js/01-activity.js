@@ -40,8 +40,15 @@ document.addEventListener("htmx:sseBeforeMessage", (event) => {
 });
 
 // Entry times are rendered in UTC; show them in the browser's time zone,
-// with the day when it isn't today.
+// with the day when it isn't today, and the seconds when data-local is
+// "seconds", as in a server's progress log.
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const secondsFormat = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 function localizeTimes(root) {
@@ -51,7 +58,7 @@ function localizeTimes(root) {
     if (Number.isNaN(at.getTime())) {
       return;
     }
-    let text = timeFormat.format(at);
+    let text = (el.getAttribute("data-local") === "seconds" ? secondsFormat : timeFormat).format(at);
     if (at.toDateString() !== today) {
       text = dayFormat.format(at) + " " + text;
     }

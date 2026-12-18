@@ -126,9 +126,15 @@ document.addEventListener("htmx:sendError", (event) => {
 });
 
 // After a form's answer is swapped in, move focus to its notice or error
-// so screen readers announce it and keyboard users start from it.
+// so screen readers announce it and keyboard users start from it. A
+// panel that reloads itself from a live stream keeps the focus where it
+// was.
 document.addEventListener("htmx:afterSettle", (event) => {
   if (!event.detail.elt.matches("[data-panel]") && !event.target.matches("[data-panel]")) {
+    return;
+  }
+  const config = event.detail.requestConfig;
+  if (!config || !config.elt || !config.elt.closest("[data-swap-errors]")) {
     return;
   }
   const message = document.querySelector("[data-panel] > .notice, [data-panel] > .form-error");

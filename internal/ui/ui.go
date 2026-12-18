@@ -36,6 +36,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/templates"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 )
 
 //go:embed templates static
@@ -75,6 +77,14 @@ type Options struct {
 	// Config returns the configuration in effect, for invite links on
 	// server.public_url. Nil uses the defaults.
 	Config func() *config.Config
+	// VMs are the servers the servers pages and the home page's cards
+	// show. Without them, or without Feed, Templates, Providers or
+	// Permissions, the pages aren't mounted and the cards show their
+	// empty state.
+	VMs *vms.Service
+	// Permissions returns a developer's effective permissions, for the
+	// templates the new-server form offers.
+	Permissions vmsapi.PermsFunc
 }
 
 // UI serves the web UI's pages and static files.
@@ -89,6 +99,8 @@ type UI struct {
 	providers *providers.Service
 	audit     *audit.Recorder
 	cfg       func() *config.Config
+	vms       *vms.Service
+	perms     vmsapi.PermsFunc
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -104,7 +116,7 @@ func New(o Options) (*UI, error) {
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
-		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config}
+		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -116,6 +128,9 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 	}
 	if u.clock == nil {
 		u.clock = clock.New()
+	}
+	if u.vms != nil && (u.feed == nil || u.templates == nil || u.providers == nil || u.perms == nil) {
+		u.vms = nil
 	}
 	if u.cfg == nil {
 		defaults := config.Default()
@@ -172,16 +187,28 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(templatesPage+"/{id}", u.saveTemplate)
 			r.Post(templatesPage+"/{id}/delete", u.deleteTemplate)
 		}
+		if u.vms != nil {
+			r.Get(serversPage, u.serversList)
+			r.Get(serversPage+"/new", u.newServerPage)
+			r.Post(serversPage, u.createServer)
+			r.Get(serversPage+"/{id}", u.serverPage)
+			r.Post(serversPage+"/{id}/start", u.serverAction((*vms.Service).Start))
+			r.Post(serversPage+"/{id}/stop", u.serverAction((*vms.Service).Stop))
+			r.Post(serversPage+"/{id}/terminate", u.serverAction((*vms.Service).Terminate))
+		}
 	})
 }
 
 // MountStreams adds the UI's long-lived routes to r, behind
-// SecurityHeaders: the activity feed's live stream. Use it as
+// SecurityHeaders: the activity feed's and the servers' live streams. Use it as
 // server.Options.MountStreams, or call it from one.
 func (u *UI) MountStreams(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(SecurityHeaders)
 		r.Get("/ui/activity/stream", u.activityStream)
+		if u.vms != nil {
+			r.Get("/ui/vms/stream", u.serversStream)
+		}
 		u.mountAdminStreams(r)
 	})
 }

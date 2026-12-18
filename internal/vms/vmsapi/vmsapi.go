@@ -19,7 +19,6 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/jobs"
-	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -39,12 +38,12 @@ type Options struct {
 	Service *vms.Service
 	// Permissions returns a user's effective permissions, for the
 	// templates a developer may use. Required.
-	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
+	Permissions PermsFunc
 }
 
 type api struct {
 	svc   *vms.Service
-	perms func(ctx context.Context, userID string) (permissions.Permissions, error)
+	perms PermsFunc
 }
 
 // Mount returns the function that adds the routes to a router, for
@@ -115,23 +114,10 @@ func VMJSON(v vms.VM) gen.VM {
 	return out
 }
 
-// sees reports whether the principal may see and act on the server: its
-// owner, or an admin acting as one (§13.2).
-func sees(p *auth.Principal, v vms.VM) bool {
-	return p.AllowsServer(v.ID) && (p.ActsAsAdmin() || v.OwnerID == p.User.ID)
-}
-
 // visible returns the server named by the route, when the caller sees
 // it.
 func (a *api) visible(r *http.Request) (vms.VM, error) {
-	v, err := a.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err != nil {
-		return vms.VM{}, err
-	}
-	if !sees(auth.FromContext(r.Context()), v) {
-		return vms.VM{}, vms.ErrNotFound
-	}
-	return v, nil
+	return Visible(r.Context(), a.svc, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
@@ -160,12 +146,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = n
 	}
-	if !p.ActsAsAdmin() {
-		f.OwnerID = p.User.ID
-	}
-	if p.Method == auth.MethodToken && len(p.Servers) > 0 {
-		f.IDs = p.Servers
-	}
+	Narrow(p, &f)
 	limit := f.Limit
 	f.Limit++
 	list, err := a.svc.List(r.Context(), f)
@@ -234,7 +215,7 @@ func deref(s *string) string {
 
 func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
-	if p.Method == auth.MethodToken && len(p.Servers) > 0 {
+	if !CanCreate(p) {
 		server.WriteError(w, http.StatusForbidden, "forbidden", "A token limited to servers can't create one.")
 		return
 	}
@@ -249,16 +230,12 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, &vms.InvalidError{Field: f, Problem: "isn't supported yet"})
 		return
 	}
-	perms := permissions.Permissions{Templates: []string{permissions.Any}}
-	if !p.IsAdmin() {
-		var err error
-		if perms, err = a.perms(r.Context(), p.User.ID); err != nil {
-			writeErr(w, err)
-			return
-		}
+	c, err := CreatorFor(r.Context(), p, a.perms)
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
-	v, job, err := a.svc.Create(r.Context(), vms.Creator{UserID: p.User.ID, Username: p.User.Username, Perms: perms},
-		vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template), Region: deref(body.Region)})
+	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template), Region: deref(body.Region)})
 	if err != nil {
 		writeErr(w, err)
 		return

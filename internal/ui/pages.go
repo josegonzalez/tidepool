@@ -12,13 +12,32 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 )
 
-// home serves the activity page (PRD §14.2): the server cards' empty
-// state until servers exist (M5.4), then the activity feed. An htmx
-// request that targets the feed (its filters, or a reload after the live
-// stream reset) gets the feed's section alone.
+// homeView is the activity page: the user's server cards, then the
+// feed.
+type homeView struct {
+	Cards *cardsView
+	Feed  *feedView
+}
+
+// home serves the activity page (PRD §14.2): the user's server cards,
+// then the activity feed. An htmx request that targets the feed (its
+// filters, or a reload after the live stream reset) gets the feed's
+// section alone.
 func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "HX-Request, HX-Target")
 	fragment := r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == feedTarget
+	if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == cardsTarget {
+		// The cards reload on their own, without the feed.
+		cards, err := u.serverCards(r)
+		if err != nil {
+			u.logger.Error("reading the server cards", slog.String("error", err.Error()))
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
+			return
+		}
+		u.renderFragment(w, "server-cards", cards)
+		return
+	}
 	v, err := u.viewerFn(r)
 	if err != nil {
 		if fragment || !errors.Is(err, activity.ErrUnauthenticated) {
@@ -27,7 +46,8 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 		}
 		// Nobody is signed in: the page shows a sign-in prompt in place
 		// of the feed.
-		u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: &feedView{SignedOut: true}})
+		u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"),
+			Page: &homeView{Cards: &cardsView{}, Feed: &feedView{SignedOut: true}}})
 		return
 	}
 	f, err := feedFilter(r, v)
@@ -50,7 +70,14 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 		u.renderFragment(w, "activity", feed)
 		return
 	}
-	u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: feed})
+	cards, err := u.serverCards(r)
+	if err != nil {
+		u.logger.Error("reading the server cards", slog.String("error", err.Error()))
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
+		return
+	}
+	u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: &homeView{Cards: cards, Feed: feed}})
 }
 
 // renderPage fills in what every page shares (the theme and the account
