@@ -168,3 +168,16 @@ func TestNormalizeLeavesTheInputAlone(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckLabels(t *testing.T) {
+	t.Parallel()
+	if err := CheckLabels("relay", map[string]string{"site": "dc1", "env": Any}); err != nil {
+		t.Errorf("valid selector: %v", err)
+	}
+	if err := CheckLabels("relay", map[string]string{"Site": "dc1"}); err == nil || !strings.HasPrefix(err.Error(), "relay ") {
+		t.Errorf("upper-case key: %v", err)
+	}
+	if !ValidLabelKey("team") || ValidLabelKey("Team") || ValidLabelKey("") {
+		t.Error("ValidLabelKey")
+	}
+}

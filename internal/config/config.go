@@ -7,7 +7,8 @@
 //
 //	env      on a field with yaml:"-", the environment variable (without
 //	         the prefix) it is read from, such as TOFU_STATE_KEY
-//	restart  "true" marks a field a reload cannot change (PRD §7.25.2)
+//	restart  "true" marks a field, or a block and everything under it, that
+//	         a reload cannot change (PRD §7.25.2)
 //	secret   what the redacted view shows (see secret.go)
 package config
 
@@ -28,18 +29,23 @@ const DefaultPath = "/data/tidepool.yml"
 
 // Config is Tidepool's configuration.
 type Config struct {
-	Server       Server           `yaml:"server" secret:"false"`
-	Users        Users            `yaml:"users" secret:"false"`
-	Storage      Storage          `yaml:"storage"`
-	Archive      Archive          `yaml:"archive" secret:"false"`
-	Backup       Backup           `yaml:"backup" secret:"false"`
-	OpenTofu     OpenTofu         `yaml:"opentofu"`
+	Server   Server   `yaml:"server" secret:"false"`
+	Users    Users    `yaml:"users" secret:"false"`
+	Storage  Storage  `yaml:"storage"`
+	Archive  Archive  `yaml:"archive" secret:"false"`
+	Backup   Backup   `yaml:"backup" secret:"false"`
+	OpenTofu OpenTofu `yaml:"opentofu"`
+	// Keys holds how the keys in <data_dir>/keys are kept (§8.7.3).
+	Keys         Keys             `yaml:"keys" secret:"false"`
 	Connect      Connect          `yaml:"connect" secret:"false"`
 	Auth         Auth             `yaml:"auth"`
 	Defaults     TemplateDefaults `yaml:"defaults" secret:"false"`
 	Quotas       Quotas           `yaml:"quotas" secret:"false"`
 	HostDefaults HostDefaults     `yaml:"host_defaults" secret:"false"`
-	Retention    Retention        `yaml:"retention" secret:"false"`
+	// Discovery holds the settings every discovery source shares
+	// (§7.35.13).
+	Discovery Discovery `yaml:"discovery" secret:"false"`
+	Retention Retention `yaml:"retention" secret:"false"`
 	// PermissionSets are permission sets declared in the file (§7.26.4),
 	// which win over a database set of the same name.
 	PermissionSets PermissionSets `yaml:"permission_sets" secret:"false"`
@@ -56,6 +62,9 @@ type Config struct {
 	// refused even here (DangerousEnv), as best effort, and an endpoint or
 	// proxy variable it allows can still redirect a script's credentials.
 	ProvidersAllowedEnv []string `yaml:"providers_allowed_env" secret:"false"`
+	// DiscoverySources are discovery sources declared in the file
+	// (§7.35.13), which win over a database source of the same name.
+	DiscoverySources DiscoverySources `yaml:"discovery_sources" secret:"false"`
 	// The notifications block (email and webhooks, §7.32) comes with
 	// M12.1; until then the key is refused like any unknown key.
 }
@@ -393,6 +402,16 @@ type RecordingRetention struct {
 	Local        Duration `yaml:"local"`
 	Archive      Duration `yaml:"archive"`
 	DiskReserve  Size     `yaml:"disk_reserve"`
+	// Floor is the least a template or host profile may set the local
+	// and archive deletions to (§7.16).
+	Floor RecordingFloor `yaml:"floor"`
+}
+
+// RecordingFloor holds the minimum recording retention times; 0 (off)
+// sets no minimum.
+type RecordingFloor struct {
+	Local   Duration `yaml:"local"`
+	Archive Duration `yaml:"archive"`
 }
 
 // Default returns the configuration with every default from PRD §7.25.1.
@@ -415,6 +434,7 @@ func Default() *Config {
 			CancelGrace:     Duration(2 * time.Minute),
 			// StateKeyFile is <data_dir>/keys/tofu-state.key when unset.
 		},
+		Keys:    Keys{KMS: KMS{Vault: KMSVaultKey{Mount: DefaultVaultMount}}},
 		Connect: Connect{OnMissing: "prompt", OnStopped: "create"},
 		Auth: Auth{
 			Session: AuthSession{
@@ -470,6 +490,7 @@ func Default() *Config {
 			ApprovalsRequired: 1,
 			GrantExpiry:       "end",
 		},
+		Discovery: Discovery{GoneGrace: Duration(Day)},
 		Retention: Retention{
 			Recordings: RecordingRetention{
 				ArchiveAfter: Duration(7 * Day),
@@ -570,6 +591,10 @@ func (c *Config) finish() {
 	if c.ProvidersAllowedEnv == nil {
 		c.ProvidersAllowedEnv = []string{}
 	}
+	if c.DiscoverySources == nil {
+		c.DiscoverySources = DiscoverySources{}
+	}
+	c.DiscoverySources.finish()
 	if c.Auth.Proxy.TrustedProxies == nil {
 		c.Auth.Proxy.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)
 		return

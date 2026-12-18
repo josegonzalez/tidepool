@@ -8,7 +8,8 @@ import (
 
 // Reload (PRD §7.25.2). Everything reloads on SIGHUP or
 // POST /api/admin/reload except the fields tagged restart:"true": the
-// listen addresses, the data directory and the mosh UDP port range. A
+// listen addresses, the data directory, the mosh UDP port range and
+// keys.kms (a block tagged restart covers every field under it). A
 // reload applies the fields that may change and keeps the running value
 // of the others, reporting them as needing a restart.
 
@@ -66,15 +67,15 @@ func (m *Manager) Reload() (ReloadResult, error) {
 		return ReloadResult{}, err
 	}
 	var res ReloadResult
-	merge(reflect.ValueOf(m.current.Load()).Elem(), reflect.ValueOf(next).Elem(), "", &res)
+	merge(reflect.ValueOf(m.current.Load()).Elem(), reflect.ValueOf(next).Elem(), "", false, &res)
 	m.current.Store(next)
 	return res, nil
 }
 
 // merge compares cur and next field by field, recording each change in
 // res and putting cur's value back into next for fields that need a
-// restart.
-func merge(cur, next reflect.Value, path string, res *ReloadResult) {
+// restart. restart is true under a block tagged restart:"true".
+func merge(cur, next reflect.Value, path string, restart bool, res *ReloadResult) {
 	t := cur.Type()
 	for i := range t.NumField() {
 		f := t.Field(i)
@@ -88,15 +89,16 @@ func merge(cur, next reflect.Value, path string, res *ReloadResult) {
 			continue
 		}
 		cv, nv := cur.Field(i), next.Field(i)
+		fieldRestart := restart || f.Tag.Get("restart") == "true"
 		if f.Type.Kind() == reflect.Struct && !isText(f.Type) {
-			merge(cv, nv, p, res)
+			merge(cv, nv, p, fieldRestart, res)
 			continue
 		}
 		if reflect.DeepEqual(cv.Interface(), nv.Interface()) ||
 			(cv.Kind() == reflect.Slice && cv.Len() == 0 && nv.Len() == 0) {
 			continue
 		}
-		if f.Tag.Get("restart") == "true" {
+		if fieldRestart {
 			nv.Set(cv)
 			res.NeedsRestart = append(res.NeedsRestart, p)
 			continue
