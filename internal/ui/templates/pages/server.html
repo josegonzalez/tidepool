@@ -7,7 +7,9 @@
      stream it opens, and the actions swap it with the answer. Its
      controls have ids so htmx keeps their focus, and after a reload the
      status region outside it says the state and the log's last line
-     (05-servers.js). On phones
+     (05-servers.js). A refused action's message stays through live
+     reloads until the next action, and after an action whose button
+     the new state leaves out, focus moves to the heading. On phones
      the side column moves under the header and the actions become a
      two-by-two grid. */}}
 {{define "head" -}}
@@ -20,12 +22,12 @@
 <p id="vm-status" class="visually-hidden" role="status" data-said="{{.Announce}}"></p>
 <div id="vm-panel" class="server-panel" data-panel data-state="{{$vm.State}}"{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
   {{- if .StreamURL}}
-  <div hidden hx-get="{{$vm.Href}}" hx-trigger="sse:activity, sse:reset" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML"></div>
+  <div hidden hx-get="{{.ReloadURL}}" hx-trigger="sse:activity, sse:reset" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML"></div>
   {{- end}}
   <span hidden data-announce>{{.Announce}}</span>
   <section class="server-head" aria-labelledby="server-heading">
     <div class="server-title">
-      <h1 id="server-heading">{{$vm.Name}}</h1>
+      <h1 id="server-heading" tabindex="-1">{{$vm.Name}}</h1>
       {{template "state" $vm.State}}
       <span class="muted server-meta">{{$vm.Template}} v{{$vm.TemplateVersion}} · {{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}} · {{$vm.Arch}}</span>
     </div>
@@ -51,7 +53,7 @@
     {{- end}}
   </section>
   {{- with .Error}}
-  <p class="form-error" role="alert" tabindex="-1">{{.}}</p>
+  <p id="vm-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
   {{- end}}
   {{- if and (eq $vm.State "failed") $vm.Error}}
   <p class="server-failure">Failed: {{$vm.Error}}</p>

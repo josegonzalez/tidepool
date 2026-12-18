@@ -289,7 +289,7 @@ func TestServerPage(t *testing.T) {
 	page := "/vms/" + v.ID
 
 	w := s.send(http.MethodGet, page, nil)
-	expectPage(t, w, http.StatusOK, "<title>brave-otter · Tidepool</title>", `<h1 id="server-heading">brave-otter</h1>`,
+	expectPage(t, w, http.StatusOK, "<title>brave-otter · Tidepool</title>", `<h1 id="server-heading" tabindex="-1">brave-otter</h1>`, `hx-get="/vms/`+v.ID+`" hx-trigger`,
 		`<span class="state state-pending">pending</span>`, "go-dev v1 · fake local · amd64", `sse-connect="/ui/vms/stream?after=`,
 		"vm="+v.ID, `<li class="progress-line progress-active">`, ">Terminate</button>", "Owner</dt><dd>bob</dd>")
 	lacks(t, w, ">Stop</button>", ">Start</button>", "ready in", `href="/admin/templates/`)
@@ -324,6 +324,15 @@ func TestServerPageFailed(t *testing.T) {
 	}
 	w := s.send(http.MethodGet, "/vms/"+v.ID, nil)
 	expectPage(t, w, http.StatusOK, "state-failed", "Failed: ", "progress-failed", "✗", ">Terminate</button>")
+
+	// The status region says only the first line of a provider's error,
+	// not its stderr.
+	if _, err := s.Store.DB().Exec(`INSERT INTO vm_events (vm_id, at, kind, detail) VALUES (?, ?, 'error', ?)`,
+		v.ID, vmstest.Start.Add(time.Second), "create: exit 1\n"+strings.Repeat("stderr\n", 500)); err != nil {
+		t.Fatal(err)
+	}
+	w = s.send(http.MethodGet, "/vms/"+v.ID, nil)
+	expectPage(t, w, http.StatusOK, `<span hidden data-announce>brave-otter is failed. create: exit 1…</span>`, "stderr\nstderr")
 }
 
 func TestServerActions(t *testing.T) {
@@ -338,16 +347,44 @@ func TestServerActions(t *testing.T) {
 	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, "state-stopped", ">Start</button>")
 	// A second stop finds it stopped: the page says so, in the answer to
 	// htmx's form, or after a redirect for a plain one.
+	// The message names the refused action, and a live reload keeps it
+	// until the next action.
+	refused := `<p id="vm-error" class="form-error" role="alert" tabindex="-1">The server couldn&#39;t be stopped in the state it was in.</p>`
+	keeps := `hx-get="` + page + `?refused=stop"`
 	expectPage(t, s.send(http.MethodPost, page+"/stop", url.Values{}, "HX-Request", "true"), http.StatusConflict,
-		"The server is stopped now, which doesn&#39;t allow that.", ">Start</button>")
-	expectRedirect(t, s.send(http.MethodPost, page+"/stop", url.Values{"back": {"home"}}), page+"?refused=1")
-	expectPage(t, s.send(http.MethodGet, page+"?refused=1", nil), http.StatusOK,
-		"The server is stopped now, which doesn&#39;t allow that.")
+		refused, keeps, ">Start</button>")
+	expectRedirect(t, s.send(http.MethodPost, page+"/stop", url.Values{}), page+"?refused=stop")
+	expectPage(t, s.send(http.MethodGet, page+"?refused=stop", nil), http.StatusOK, refused, keeps)
+	// Started since, the page still says what was refused, not that the
+	// state doesn't allow what it now does.
+	w := s.send(http.MethodGet, page+"?refused=start", nil)
+	expectPage(t, w, http.StatusOK, "The server couldn&#39;t be started in the state it was in.")
+	w = s.send(http.MethodGet, page+"?refused=nonsense", nil)
+	expectPage(t, w, http.StatusOK, `hx-get="`+page+`" hx-trigger`)
+	lacks(t, w, `id="vm-error"`)
+	// A card's refused action goes back home, which says so.
+	home := "/?refused=stop&vm=" + v.ID
+	expectRedirect(t, s.send(http.MethodPost, page+"/stop", url.Values{"back": {"home"}}), home)
+	expectPage(t, s.send(http.MethodGet, home, nil), http.StatusOK,
+		`<p id="home-error" class="form-error" role="alert" tabindex="-1">brave-otter couldn&#39;t be stopped in the state it was in.</p>`)
+	// Nobody signed in, a server that doesn't exist or that the caller
+	// can't see, and an action that isn't one say nothing, nor the name.
+	hidden := s.create("ada", "hidden-heron")
+	for _, w := range []*httptest.ResponseRecorder{
+		s.send(http.MethodGet, home, nil, "X-Test-User", "nobody"),
+		s.send(http.MethodGet, "/?refused=stop&vm=nope", nil),
+		s.send(http.MethodGet, "/?refused=nonsense&vm="+v.ID, nil),
+		s.send(http.MethodGet, "/?refused=stop&vm="+hidden.ID, nil),
+		s.send(http.MethodGet, home, nil, "X-Test-Servers", hidden.ID),
+	} {
+		expectPage(t, w, http.StatusOK)
+		lacks(t, w, `id="home-error"`, "hidden-heron", "couldn&#39;t be")
+	}
 	// From the home page's card, it goes back home.
 	expectRedirect(t, s.send(http.MethodPost, page+"/start", url.Values{"back": {"home"}}), "/")
 	expectRedirect(t, s.send(http.MethodPost, page+"/terminate", url.Values{}), page)
 	s.RunAll()
-	w := s.send(http.MethodGet, page, nil)
+	w = s.send(http.MethodGet, page, nil)
 	expectPage(t, w, http.StatusOK, "state-terminated")
 	lacks(t, w, "server-actions", "progress-active")
 
@@ -408,6 +445,12 @@ func TestServerCards(t *testing.T) {
 	w = s.send(http.MethodGet, "/", nil, "HX-Request", "true", "HX-Target", cardsTarget)
 	expectPage(t, w, http.StatusOK, `<section id="server-cards"`, `id="cards-all"`, `id="cards-new"`, `id="card-`)
 	lacks(t, w, "<html", `id="activity"`)
+
+	// Signed out, as when the session ended while the page was open, the
+	// cards' reload is refused rather than answered with no servers.
+	w = s.send(http.MethodGet, "/", nil, "HX-Request", "true", "HX-Target", cardsTarget, "X-Test-User", "nobody")
+	expectPage(t, w, http.StatusUnauthorized, "Sign in to see servers.")
+	lacks(t, w, "No servers yet")
 }
 
 func TestServerCardsFail(t *testing.T) {

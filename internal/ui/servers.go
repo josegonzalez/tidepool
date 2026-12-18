@@ -327,11 +327,36 @@ type serverDetailView struct {
 	VM       serverView
 	Progress []progressLine
 	// Announce is what the page's status region says after a reload:
-	// the state and the progress log's last line.
+	// the state and the first line of the progress log's last line.
 	Announce  string
 	ReadyIn   string
 	StreamURL string
+	// ReloadURL is what a live reload gets: the page, with the refused
+	// action while its message shows, so the message stays until the
+	// next action.
+	ReloadURL string
 	Error     string
+}
+
+// maxAnnounced is the most characters of a progress line the status
+// region says.
+const maxAnnounced = 160
+
+// announced returns a progress line as the status region says it: its
+// first line, cut to maxAnnounced characters, so a provider's error
+// doesn't read its whole stderr aloud.
+func announced(text string) string {
+	line, _, cut := strings.Cut(strings.TrimSpace(text), "\n")
+	line = strings.TrimSpace(line)
+	r := []rune(line)
+	if !cut && len(r) <= maxAnnounced {
+		return line
+	}
+	// The ellipsis takes the last of the maxAnnounced characters.
+	if len(r) > maxAnnounced-1 {
+		line = strings.TrimSpace(string(r[:maxAnnounced-1]))
+	}
+	return line + "…"
 }
 
 // span writes a duration as the progress log shows it: 38s, 2m 5s, 1h 2m.
@@ -399,16 +424,20 @@ func progress(evs []vms.Event, state vms.State) ([]progressLine, string) {
 	return out, readyIn
 }
 
-// serverDetail renders a server's detail page with status and err's
-// message.
-func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, cursor string, status int, msg string) {
+// serverDetail renders a server's detail page with status, saying that
+// the refused action ("" for none) was refused.
+func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, cursor string, status int, refused string) {
 	evs, err := u.vms.Events(r.Context(), v.ID)
 	if err != nil {
 		u.serversFailed(w, r, err)
 		return
 	}
-	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: msg,
+	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: refusedMessage("The server", refused),
 		StreamURL: streamURL(url.Values{"vm": {v.ID}}, cursor)}
+	d.ReloadURL = d.VM.Href
+	if d.Error != "" {
+		d.ReloadURL += "?" + url.Values{refusedParam: {refused}}.Encode()
+	}
 	d.VM.Provider = v.ProviderID
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name
@@ -416,7 +445,7 @@ func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, curs
 	d.Progress, d.ReadyIn = progress(evs, v.State)
 	d.Announce = v.Name + " is " + string(v.State) + "."
 	if n := len(d.Progress); n > 0 {
-		d.Announce += " " + d.Progress[n-1].Text
+		d.Announce += " " + announced(d.Progress[n-1].Text)
 	}
 	u.renderStatus(w, r, status, "server", pageData{Title: v.Name, Nav: nav("Servers"), Page: d})
 }
@@ -428,25 +457,35 @@ func (u *UI) serverPage(w http.ResponseWriter, r *http.Request) {
 		u.serversFailed(w, r, err)
 		return
 	}
-	msg := ""
-	if r.URL.Query().Get("refused") != "" {
-		msg = refusedMessage(v)
-	}
-	u.serverDetail(w, r, v, cursor, http.StatusOK, msg)
+	u.serverDetail(w, r, v, cursor, http.StatusOK, r.URL.Query().Get(refusedParam))
 }
 
-// refusedMessage says why an action on v was refused.
-func refusedMessage(v vms.VM) string {
-	return "The server is " + string(v.State) + " now, which doesn't allow that."
+// refusedParam names, in a page's query, the server action that was
+// refused, so the page says so: refused=start|stop|terminate.
+const refusedParam = "refused"
+
+// refusedDone are the server actions as a refusal says them.
+var refusedDone = map[string]string{"start": "started", "stop": "stopped", "terminate": "terminated"}
+
+// refusedMessage says that subject (the server, or its name) couldn't
+// take the action, or is "" for an action that isn't one. It names the
+// action, not the state, so a later reload of the page doesn't word it
+// from a state that now allows it.
+func refusedMessage(subject, action string) string {
+	done, ok := refusedDone[action]
+	if !ok {
+		return ""
+	}
+	return subject + " couldn't be " + done + " in the state it was in."
 }
 
 // serverAction returns the handler of a server action: it acts through
 // the service with the API's access rules, then goes back to the page
 // the form's back field names (the home page or the server's). When the
 // state doesn't allow it, an htmx form gets the server's page with why,
-// and a plain one is sent to that page with refused set, so a reload
-// doesn't post again.
-func (u *UI) serverAction(do func(s *vms.Service, ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
+// and a plain one is sent back with the refused action in the query, so
+// a reload doesn't post again.
+func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if fp := parseForm(w, r, maxFormBody); fp != nil {
 			http.Error(w, fp.msg, fp.status)
@@ -464,14 +503,20 @@ func (u *UI) serverAction(do func(s *vms.Service, ctx context.Context, id string
 				return
 			}
 			if r.Header.Get("HX-Request") != "true" {
-				seeOther(w, serversPage+"/"+v.ID+"?refused=1")
+				back := url.Values{refusedParam: {action}}
+				target := serversPage + "/" + v.ID
+				if r.PostForm.Get("back") == "home" {
+					back.Set("vm", v.ID)
+					target = "/"
+				}
+				seeOther(w, target+"?"+back.Encode())
 				return
 			}
 			cursor := u.feed.Hub().Cursor()
 			if cur, gerr := u.vms.Get(ctx, v.ID); gerr == nil {
 				v = cur
 			}
-			u.serverDetail(w, r, v, cursor, http.StatusConflict, refusedMessage(v))
+			u.serverDetail(w, r, v, cursor, http.StatusConflict, action)
 			return
 		}
 		if r.PostForm.Get("back") == "home" {
@@ -516,6 +561,22 @@ func (u *UI) serverCards(r *http.Request) (*cardsView, error) {
 		c.Cards = append(c.Cards, viewServer(v, now, false))
 	}
 	return c, nil
+}
+
+// homeRefusal says which server's card on the home page couldn't take
+// which action, from the query a refused card's form comes back with
+// (refused and vm), or is "".
+func (u *UI) homeRefusal(r *http.Request) string {
+	q := r.URL.Query()
+	p := auth.FromContext(r.Context())
+	if u.vms == nil || p == nil || q.Get(refusedParam) == "" {
+		return ""
+	}
+	v, err := vmsapi.Visible(r.Context(), u.vms, p, q.Get("vm"))
+	if err != nil {
+		return ""
+	}
+	return refusedMessage(v.Name, q.Get(refusedParam))
 }
 
 // --- the live stream ------------------------------------------------------

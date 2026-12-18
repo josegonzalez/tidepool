@@ -1825,7 +1825,7 @@ A host's response includes its host key state (`pinned`, `pending` or `changed`)
 
 Your servers come first as cards, with quota use and a tile to start a new server; the feed sits below, filtered by whose activity and by kind (sessions, lifecycle, jobs). Entries arrive live. On phones the cards become a sideways strip above the feed.
 
-The cards are the user's own servers that aren't terminated, newest first, at most 12, with "Show all servers" opening the list (§14.13). Until quotas arrive (M7.4) the line beside the heading counts the servers ("3 servers"), and until Connect and Pause arrive a running card offers Stop and a stopped one Start, with how long ago it stopped.
+The cards are the user's own servers that aren't terminated, newest first, at most 12, with "Show all servers" opening the list (§14.13). Until quotas arrive (M7.4) the line beside the heading counts the servers ("3 servers"), and until Connect and Pause arrive a running card offers Stop and a stopped one Start, with how long ago it stopped. A card's action the server's state doesn't allow comes back to this page, which says above the cards which action on which server was refused. The cards reload live; when the session has ended meanwhile, the reload is refused and the cards stay as they were rather than show none.
 
 ### 14.3 Server detail (`GET /vms/{id}`)
 
@@ -1852,6 +1852,8 @@ The cards are the user's own servers that aren't terminated, newest first, at mo
 One page rather than tabs: sessions, previews, storage and the live progress log stack in the main column, and timers, details and sharing sit in a side column. "More connect options" offers the copyable `mosh` command and the ssh_config snippet. On phones the side column moves under the header and the actions become a two-by-two grid.
 
 Each section and button joins the page with its feature; until then the page has the header with Stop (running or bootstrapping), Start (stopped) and Terminate (any state but terminating and terminated, confirmed first), a failed server's error, the progress log, and the details (owner, template, provider, region, arch, created, instance, addresses and id). The progress log is one line per event: a check for a line that has a later one, a cross for a failed one, a pulsing dot on the last line while the server is in a transitional state, the time until the next line, and "ready in" once running, from the create or from the start after the last stop. A server the caller can't see answers `404`, as in the API.
+
+When an action's new state leaves out the pressed button, focus moves to the server's name. An action the state doesn't allow says which action was refused (`?refused=start`, `stop` or `terminate` after a plain form), and the message stays through live reloads until the next action. After a live reload a status region announces the state and the first line of the progress log's last line, cut to 160 characters, so a provider's error isn't read out with its whole output.
 
 ### 14.4 Session player and live view (`GET /sessions/{id}`)
 

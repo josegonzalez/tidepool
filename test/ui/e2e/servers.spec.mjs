@@ -38,12 +38,16 @@ test("creating a server and following it through its life", async ({ join, reque
   await expect(page.locator("[data-ready]")).toHaveText(/^ready in \d+/);
   await expect(page.locator(".progress-active")).toHaveCount(0);
 
-  // Stop, then start again.
+  // Stop, then start again. The new state leaves out the pressed
+  // button, so focus moves to the heading rather than the page.
+  const heading = page.getByRole("heading", { level: 1 });
   await swapPanel(page, page.getByRole("button", { name: "Stop" }));
   await expect(state(page)).toHaveText(/stopping|stopped/);
+  await expect(heading).toBeFocused();
   await expect(state(page)).toHaveText("stopped", { timeout: 20_000 });
   await swapPanel(page, page.getByRole("button", { name: "Start" }));
   await expect(state(page)).toHaveText("bootstrapping");
+  await expect(heading).toBeFocused();
   // A live reload keeps the focus, and the status region says what
   // changed.
   await page.getByRole("button", { name: "Terminate" }).focus();
@@ -87,6 +91,7 @@ test("creating a server and following it through its life", async ({ join, reque
   });
   await swapPanel(page, page.getByRole("button", { name: "Terminate" }));
   expect(terminates).toHaveLength(1);
+  await expect(heading).toBeFocused();
   await expect(state(page)).toHaveText("terminated", { timeout: 20_000 });
   await expect(page.locator(".server-actions")).toHaveCount(0);
 
@@ -96,6 +101,54 @@ test("creating a server and following it through its life", async ({ join, reque
   await page.getByLabel("State", { exact: true }).selectOption("terminated");
   await expect(page).toHaveURL(/state=terminated/);
   await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+});
+
+test("the cards stay when the session ends", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page, context } = member;
+  member.allowStatus(401);
+  const vm = await createServer(member, { name: attempt("still-wren") });
+  await waitForState(member, vm.id, "bootstrapping");
+  const stream = page.waitForResponse((res) => res.url().includes("/ui/vms/stream"));
+  await page.goto("/");
+  await stream;
+  const card = page.getByRole("article", { name: vm.name });
+  await expect(card).toContainText("bootstrapping");
+
+  // The session ends while the stream stays open; the next change's
+  // reload is refused, and the cards stay as they were.
+  await context.clearCookies();
+  const reload = page.waitForResponse((res) => res.request().headers()["hx-target"] === "server-cards");
+  await agentConnected(request, vm.id);
+  expect((await reload).status()).toBe(401);
+  await expect(card).toContainText("bootstrapping");
+  await expect(page.locator("#server-cards [data-count]")).toHaveText("1 server");
+});
+
+test("a refusal's message stays and focus stays on the page", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page } = member;
+  const vm = await createServer(member, { name: attempt("calm-heron") });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  await waitForState(member, vm.id, "running");
+
+  // A refused card action comes home, which starts on its message.
+  await page.goto(`/?refused=start&vm=${vm.id}`);
+  await expect(page.locator("#home-error")).toBeFocused();
+  await expect(page.locator("#home-error")).toHaveText(`${vm.name} couldn't be started in the state it was in.`);
+
+  // On the server's page the message stays through a live reload, and
+  // when the reload removes the focused button, focus moves to the
+  // heading.
+  await page.goto(`/vms/${vm.id}?refused=start`);
+  await page.getByRole("button", { name: "Stop" }).focus();
+  const stopped = await member.context.request.post(`/api/vms/${vm.id}/stop`);
+  expect(stopped.status()).toBe(202);
+  await expect(state(page)).toHaveText(/stopping|stopped/);
+  await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveText("The server couldn't be started in the state it was in.");
 });
 
 test("a refused create keeps the form", async ({ join, request }) => {
