@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -30,8 +31,32 @@ var (
 	ErrRefused = errors.New("tunnel: the agent refused the stream")
 )
 
-// MessageHandler handles one type of control message from an agent.
+// MessageHandler handles one type of control message from an agent. An
+// error that wraps ErrProtocol means the agent broke the protocol, as
+// with a body that isn't the type's, and closes the tunnel; any other is
+// logged.
 type MessageHandler func(ctx context.Context, agent pki.Identity, body json.RawMessage) error
+
+// MessageType registers a type of control message.
+type MessageType struct {
+	Handle MessageHandler
+	// MaxBody bounds the message's body in bytes; a larger one closes
+	// the tunnel. MaxMessage when zero.
+	MaxBody int
+}
+
+// ErrProtocol is what a MessageHandler wraps when the agent broke the
+// protocol, which closes the tunnel.
+var ErrProtocol = errors.New("tunnel: the agent broke the protocol")
+
+// The control stream's rate: a burst of messageBurst messages, the hello
+// included, and one more each messageEvery. An agent that sends faster
+// closes its tunnel, so it can't flood the control server or the
+// progress log.
+const (
+	messageBurst = 16
+	messageEvery = time.Second
+)
 
 // Tunnel is an agent's open tunnel, on the control server's side.
 type Tunnel struct {
@@ -119,8 +144,14 @@ type HandlerOptions struct {
 	// still closes it.
 	Check func(ctx context.Context, c *x509.Certificate) error
 	// Messages handles control messages by type; a message of another
-	// type ends the tunnel. M5.3 adds heartbeats here, M6.9 host keys.
-	Messages map[string]MessageHandler
+	// type, or one larger than its type allows, ends the tunnel.
+	// Bootstrap progress and heartbeats are here (M5.3), host keys come
+	// with M6.9.
+	Messages map[string]MessageType
+	// MessageBurst and MessageEvery override the control stream's rate,
+	// messageBurst and messageEvery, for tests.
+	MessageBurst int
+	MessageEvery time.Duration
 	// IssuedFrom returns the address a certificate was issued to, by
 	// serial, or "" when it isn't known.
 	IssuedFrom func(ctx context.Context, serial string) (string, error)
@@ -133,10 +164,10 @@ type HandlerOptions struct {
 	// Version is the control server's version: an agent whose hello
 	// names another is logged, as it is about to upgrade (§7.6.4).
 	Version string
-	// Opened, when set, is told about each tunnel once it is open and
-	// dialable, after the agent's hello, so its server can be marked
-	// running (§7.1.1).
-	Opened func(ctx context.Context, agent pki.Identity)
+	// Opened, when set, is told about each tunnel and the agent's hello
+	// once the tunnel is open and dialable, so the agent's version and
+	// when it was seen are recorded.
+	Opened func(ctx context.Context, agent pki.Identity, h Hello)
 	Logger *slog.Logger
 }
 
@@ -151,6 +182,12 @@ func Handler(o HandlerOptions) http.Handler {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
+	}
+	if o.MessageBurst <= 0 {
+		o.MessageBurst = messageBurst
+	}
+	if o.MessageEvery <= 0 {
+		o.MessageEvery = messageEvery
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agent, serial, ok := o.Agent(r)
@@ -202,11 +239,12 @@ func Handler(o HandlerOptions) http.Handler {
 			log.Info("tunnel: open")
 			o.helloSaid(r.Context(), agent, serial, h, log)
 			if o.Opened != nil {
-				o.Opened(ctx, agent)
+				o.Opened(ctx, agent, h)
 			}
 			return true
 		}
-		serveAgentStreams(ctx, t, o.Messages, hello, log)
+		limit := &bucket{burst: float64(o.MessageBurst), every: o.MessageEvery, now: time.Now}
+		serveAgentStreams(ctx, t, controlRules{handlers: o.Messages, hello: hello, limit: limit}, log)
 		// serveAgentStreams has waited for hello, which set unregister.
 		unregister()
 		<-t.Done()
@@ -290,7 +328,7 @@ func (o HandlerOptions) helloSaid(ctx context.Context, agent pki.Identity, seria
 // second stream or a stream that isn't a control stream, breaks the
 // protocol and ends the whole tunnel: closing only the stream would
 // leave it in the session, buffering, for closeTimeout.
-func serveAgentStreams(ctx context.Context, t *Tunnel, handlers map[string]MessageHandler, hello func(Hello) bool, log *slog.Logger) {
+func serveAgentStreams(ctx context.Context, t *Tunnel, c controlRules, log *slog.Logger) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for n := 0; ; n++ {
@@ -313,18 +351,27 @@ func serveAgentStreams(ctx context.Context, t *Tunnel, handlers map[string]Messa
 				log.Warn("tunnel: the agent's stream isn't a control stream; closing the tunnel", slog.String("type", clip(h.Type)))
 				return
 			}
-			if why := serveControl(ctx, st, t.Agent, handlers, hello, log); why != "" {
+			if why := serveControl(ctx, st, t.Agent, c, log); why != "" {
 				log.Warn("tunnel: " + why + "; closing the tunnel")
 			}
 		}()
 	}
 }
 
+// controlRules is what serveControl needs: the handlers, the hello's, and
+// the stream's rate.
+type controlRules struct {
+	handlers map[string]MessageType
+	hello    func(Hello) bool
+	limit    *bucket
+}
+
 // serveControl reads the agent's control messages until the stream
 // ends or the agent breaks the protocol, and says how it did: the first
 // message must be the one hello, after which hello must accept the
-// tunnel, and every other one of a type handlers knows.
-func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers map[string]MessageHandler, hello func(Hello) bool, log *slog.Logger) string {
+// tunnel, and every other one of a type handlers knows, within its
+// size, at the stream's rate, and that its handler takes.
+func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, c controlRules, log *slog.Logger) string {
 	for n := 0; ; n++ {
 		var m Message
 		if err := readFrame(st, &m, MaxMessage); err != nil {
@@ -333,6 +380,9 @@ func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers
 			}
 			return ""
 		}
+		if !c.limit.take() {
+			return "the agent sent control messages faster than it may"
+		}
 		switch {
 		case n == 0 && m.Type != MessageHello:
 			return "the agent's first message isn't a hello"
@@ -340,20 +390,54 @@ func serveControl(ctx context.Context, st net.Conn, agent pki.Identity, handlers
 			var h Hello
 			_ = json.Unmarshal(m.Body, &h)
 			log.Info("tunnel: the agent said hello", slog.String("version", clip(h.Version)), slog.String("arch", clip(h.Arch)))
-			if !hello(h) {
+			if !c.hello(h) {
 				return ""
 			}
 			continue
 		case m.Type == MessageHello:
 			return "the agent said hello again"
 		}
-		handle, ok := handlers[m.Type]
-		if !ok {
+		mt, ok := c.handlers[m.Type]
+		if !ok || mt.Handle == nil {
 			log.Warn("tunnel: a control message of an unknown type", slog.String("type", clip(m.Type)))
 			return "the agent sent a message of an unknown type"
 		}
-		if err := handle(ctx, agent, m.Body); err != nil {
+		if limit := cmp.Or(mt.MaxBody, MaxMessage); len(m.Body) > limit {
+			log.Warn("tunnel: a control message is larger than its type allows", slog.String("type", m.Type),
+				slog.Int("size", len(m.Body)), slog.Int("limit", limit))
+			return "the agent sent a control message too large for its type"
+		}
+		if err := mt.Handle(ctx, agent, m.Body); err != nil {
+			if errors.Is(err, ErrProtocol) {
+				log.Warn("tunnel: a control message broke the protocol", slog.String("type", m.Type), slog.String("error", clip(err.Error())))
+				return "the agent sent a control message its type refuses"
+			}
 			log.Warn("tunnel: handling a control message failed", slog.String("type", m.Type), slog.String("error", clip(err.Error())))
 		}
 	}
+}
+
+// bucket is a token bucket: burst tokens, one more each every.
+type bucket struct {
+	burst  float64
+	every  time.Duration
+	now    func() time.Time
+	tokens float64
+	last   time.Time
+}
+
+// take takes a token, or reports false when none is left.
+func (b *bucket) take() bool {
+	now := b.now()
+	if b.last.IsZero() {
+		b.tokens = b.burst
+	} else {
+		b.tokens = min(b.burst, b.tokens+float64(now.Sub(b.last))/float64(b.every))
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }

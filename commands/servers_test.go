@@ -103,7 +103,7 @@ func TestServersCLI(t *testing.T) {
 	if out := ok(t, "info", "brave-otter"); !strings.Contains(out, "State:        bootstrapping") || !strings.Contains(out, "Owner:        bob") {
 		t.Errorf("show = %q", out)
 	}
-	if out := ok(t, "info", "brave-otter", "--events"); !strings.Contains(out, "state      provisioning") {
+	if out := ok(t, "info", "brave-otter", "--events"); !strings.Contains(out, "state                provisioning") {
 		t.Errorf("show --events = %q", out)
 	}
 	if out := ok(t, "info", "brave-otter", "--events", "--json"); !strings.Contains(out, `"events"`) {

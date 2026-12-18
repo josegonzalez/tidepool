@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -116,14 +117,19 @@ func newTEnv(t *testing.T) *tenv {
 			defer e.mu.Unlock()
 			return e.refuse
 		},
-		Messages: map[string]MessageHandler{
-			"note": func(_ context.Context, agent pki.Identity, body json.RawMessage) error {
+		Messages: map[string]MessageType{
+			"note": {Handle: func(_ context.Context, agent pki.Identity, body json.RawMessage) error {
 				e.messages <- agent.ID + " " + string(body)
 				return nil
-			},
-			"fail": func(context.Context, pki.Identity, json.RawMessage) error {
+			}},
+			"fail": {Handle: func(context.Context, pki.Identity, json.RawMessage) error {
 				return errors.New("handler failed " + strings.Repeat("x", 500))
-			},
+			}},
+			"small": {MaxBody: 8, Handle: func(context.Context, pki.Identity, json.RawMessage) error { return nil }},
+			"refuse": {Handle: func(context.Context, pki.Identity, json.RawMessage) error {
+				return fmt.Errorf("bad body: %w", ErrProtocol)
+			}},
+			"nil": {},
 		},
 		IssuedFrom: func(context.Context, string) (string, error) {
 			e.mu.Lock()
@@ -133,7 +139,7 @@ func newTEnv(t *testing.T) *tenv {
 		Recorder:     e.rec,
 		HelloTimeout: time.Second,
 		Version:      "2.0.0",
-		Opened: func(_ context.Context, agent pki.Identity) {
+		Opened: func(_ context.Context, agent pki.Identity, _ Hello) {
 			select {
 			case e.opened <- agent.ID:
 			default:
@@ -283,8 +289,13 @@ func TestTunnelControlMessages(t *testing.T) {
 	if err := c.Send("note", json.RawMessage(`"`+strings.Repeat("x", MaxMessage)+`"`)); !errors.Is(err, errTooLarge) {
 		t.Errorf("Send(too large) = %v", err)
 	}
-	// A message of an unknown type ends the tunnel.
-	if err := c.Send(strings.Repeat("u", 1000), nil); err != nil {
+	// A message of an unknown type ends the tunnel. Its own Send may
+	// report the end: once the frame is written, yamux waits for the
+	// write's result and the session's shutdown together, and when the
+	// server's close arrives first it may return ErrSessionShutdown. The
+	// server logs the unknown type before it closes, so the log check
+	// below shows the message arrived either way.
+	if err := c.Send(strings.Repeat("u", 1000), nil); err != nil && !errors.Is(err, yamux.ErrSessionShutdown) {
 		t.Fatal(err)
 	}
 	waitDone(t, c.Done(), "a tunnel with an unknown message")
@@ -389,6 +400,26 @@ func TestAgentProtocolViolationsCloseTheTunnel(t *testing.T) {
 		"bad message": func(t *testing.T, _ *tenv, sess *yamux.Session) {
 			st := control(t, sess)
 			_, _ = st.Write([]byte{0, 1, '{'})
+		},
+		"message too large for its type": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st := control(t, sess)
+			_ = writeFrame(st, Message{Type: "small", Body: json.RawMessage(`"0123456789"`)}, MaxMessage)
+		},
+		"message its handler refuses": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st := control(t, sess)
+			_ = writeFrame(st, Message{Type: "refuse"}, MaxMessage)
+		},
+		"type without a handler": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st := control(t, sess)
+			_ = writeFrame(st, Message{Type: "nil"}, MaxMessage)
+		},
+		"message flood": func(t *testing.T, _ *tenv, sess *yamux.Session) {
+			st := control(t, sess)
+			for range messageBurst {
+				if err := writeFrame(st, Message{Type: "small", Body: json.RawMessage(`1`)}, MaxMessage); err != nil {
+					return
+				}
+			}
 		},
 		"control stream closed": func(t *testing.T, _ *tenv, sess *yamux.Session) {
 			_ = control(t, sess).Close()

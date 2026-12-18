@@ -13,6 +13,8 @@ import (
 
 	"github.com/josegonzalez/cli-skeleton/command"
 
+	"github.com/josegonzalez/tidepool/internal/agent"
+	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 )
@@ -20,7 +22,8 @@ import (
 // TestServerSpawnReachesRunning runs `tidepool server` with a script
 // provider and `tidepool agent --user-data` with the user-data the
 // provider was given: the server goes from pending to bootstrapping as
-// the create job runs, and to running once the agent's tunnel opens.
+// the create job runs, and to running once the agent bootstrapped it on
+// a fake machine, each step in the progress log.
 func TestServerSpawnReachesRunning(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -60,6 +63,7 @@ templates:
     provider: sh
     image: tidepool-go
     regions: [local]
+    setup_script: "echo hello"
 `)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -111,8 +115,10 @@ templates:
 		t.Fatal(err)
 	}
 	agentAddr := st.addr("127.0.0.1:8443")
+	machine := agenttest.New(t)
 	ac := &AgentCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "1.2.3"),
 		userData: userData, stateDir: filepath.Join(dir, "state"), stdout: &logtest.Buffer{}, clock: st.cmd.clock,
+		system: agent.HostSystem{Root: machine.Root, Command: machine.Run, Kill: machine.Kill},
 		dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, agentAddr)
 		}}
@@ -124,8 +130,29 @@ templates:
 	if err := <-adone; err != nil {
 		t.Errorf("agent = %v", err)
 	}
-	if v.RunningSince == nil || !strings.Contains(st.logs.String(), "tunnel: open") {
+	if v.RunningSince == nil || !strings.Contains(st.logs.String(), "tunnel: open") || v.AgentLastSeenAt == nil ||
+		stringValue(v.AgentVersion) != "1.2.3" {
 		t.Errorf("running = %+v", v)
+	}
+	// The owner's account, its principal and sudo are on the machine,
+	// and each step is in the progress log.
+	if got := machine.Read(agent.PrincipalsDir + "/ada"); got != "tidepool:"+v.Id+":ada\n" {
+		t.Errorf("principals = %q", got)
+	}
+	if got := machine.Read(agent.SudoersFile); got != "ada ALL=(ALL) NOPASSWD:ALL\n" {
+		t.Errorf("sudoers = %q", got)
+	}
+	var evs gen.VMEventList
+	admin.do(http.MethodGet, "/api/vms/"+created.Vm.Id+"/events", nil, &evs, http.StatusOK)
+	var steps []string
+	for _, e := range evs.Items {
+		if e.Kind == "step" {
+			steps = append(steps, string(*e.Step)+" "+string(*e.Status))
+		}
+	}
+	if want := []string{"sshd started", "sshd succeeded", "setup_script started", "setup_script succeeded", "account started",
+		"account succeeded"}; strings.Join(steps, ",") != strings.Join(want, ",") {
+		t.Errorf("steps = %v", steps)
 	}
 
 	// Terminating it destroys the instance and revokes the agent.

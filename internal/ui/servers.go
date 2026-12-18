@@ -363,6 +363,17 @@ func progress(evs []vms.Event, state vms.State) ([]progressLine, string) {
 		if e.Kind == "error" {
 			l.Mark = "failed"
 		}
+		// A bootstrap step's line names the step and its status before
+		// its detail; an attempt that failed is marked as an error is.
+		if e.Kind == vms.EventStep && e.Step != "" {
+			l.Text = e.Step + " " + e.Status
+			if e.Detail != "" {
+				l.Text += ": " + e.Detail
+			}
+			if e.Status == vms.StatusFailed || e.Status == vms.StatusRetrying {
+				l.Mark = "failed"
+			}
+		}
 		if e.Kind == "state" {
 			switch s := vms.State(strings.SplitN(e.Detail, ":", 2)[0]); {
 			case s == vms.StateFailed:

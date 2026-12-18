@@ -24,14 +24,14 @@ type Options struct {
 	Service *enroll.Service
 	Hub     *tunnel.Hub
 	// Messages handles the agents' control messages by type.
-	Messages map[string]tunnel.MessageHandler
+	Messages map[string]tunnel.MessageType
 	// Version is the control server's version (§7.6.4).
 	Version string
 	// Recorder audits tunnels from unexpected addresses and failed
 	// upgrades.
 	Recorder *audit.Recorder
 	// Opened is told about each tunnel once the agent has said hello.
-	Opened func(ctx context.Context, agent pki.Identity)
+	Opened func(ctx context.Context, agent pki.Identity, h tunnel.Hello)
 	Logger *slog.Logger
 }
 

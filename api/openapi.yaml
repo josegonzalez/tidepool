@@ -2838,6 +2838,53 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /agent/bootstrap:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    get:
+      operationId: agentBootstrap
+      tags: [Agent]
+      summary: Read what the server's agent runs
+      description: |
+        With its certificate as the TLS client certificate, a server's
+        agent reads its bootstrap steps and heartbeat settings after each
+        tunnel hello (PRD §7.4.1). While the server is provisioning or
+        bootstrapping the answer names a bootstrap run, made the first
+        time the agent asks and kept until the server leaves those
+        states; the agent reports each step's progress and the run's end
+        over its tunnel's control stream (`step` and `bootstrap`
+        messages), and the server becomes running when the run succeeds.
+        A host's agent answers `403 not_a_server`, a server that doesn't
+        exist, is terminating or is terminated `404 unknown_server`.
+        Certificate refusals are as for `/agent/renew`. Served on the
+        agent listener.
+      security: []
+      responses:
+        "200":
+          description: The plan.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentBootstrap"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /agent/download:
     get:
       operationId: agentDownload
@@ -3274,6 +3321,17 @@ components:
         terminated_at:
           type: string
           format: date-time
+        agent_last_seen_at:
+          type: string
+          format: date-time
+          description: When the server's agent last opened its tunnel or sent a heartbeat.
+        last_activity_at:
+          type: string
+          format: date-time
+          description: When a heartbeat last showed activity by one of the template's activity signals (PRD §7.7.1).
+        agent_version:
+          type: string
+          description: The version the agent's last tunnel named.
     VMPage:
       type: object
       required: [items]
@@ -3332,9 +3390,25 @@ components:
           format: date-time
         kind:
           type: string
-          description: "`state` (a new state), `provision`, `start`, `terminate` or `error`."
+          description: >-
+            `state` (a new state), `provision`, `start`, `terminate`, `error`, `bootstrap` (the bootstrap as a
+            whole) or `step` (a bootstrap step, naming `step` and `status`).
         detail:
           type: string
+          description: >-
+            What happened. A step's detail is what the agent reported, such as the end of a script's output: at most
+            4 KiB, without control characters but newlines and tabs.
+        step:
+          $ref: "#/components/schemas/BootstrapStep"
+        status:
+          $ref: "#/components/schemas/BootstrapStatus"
+    BootstrapStep:
+      type: string
+      description: A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+      enum: [sshd, setup_script, account]
+    BootstrapStatus:
+      type: string
+      enum: [started, succeeded, retrying, failed]
     VMEventList:
       type: object
       required: [items]
@@ -3410,6 +3484,128 @@ components:
           minLength: 1
           maxLength: 128
           description: The name of the secret store the token is for, at most 128 characters; the token's `aud` is the audience that store's configuration names.
+    AgentBootstrap:
+      type: object
+      required: [bootstrap, steps, account, ssh_ca_key, setup_script, attempts, backoff_seconds, heartbeat]
+      additionalProperties: false
+      description: What the server's agent runs (PRD §7.4.1, §7.6.3).
+      properties:
+        bootstrap:
+          type: boolean
+          description: Whether the agent bootstraps the server now, which it does while the server is provisioning or bootstrapping.
+        run:
+          type: string
+          description: The bootstrap run, which the agent's reports name; set when `bootstrap` is.
+        steps:
+          type: array
+          description: The steps to run, in order; empty when `bootstrap` isn't set.
+          items:
+            $ref: "#/components/schemas/BootstrapStep"
+        account:
+          $ref: "#/components/schemas/AgentAccount"
+        ssh_ca_key:
+          type: string
+          description: The SSH CA's public key in authorized_keys form, which sshd trusts (`TrustedUserCAKeys`).
+        setup_script:
+          type: string
+          description: The template's setup script, run as root once per server.
+        attempts:
+          type: integer
+          minimum: 1
+          description: How many times a step is tried (PRD §7.34.1).
+        backoff_seconds:
+          type: integer
+          minimum: 0
+          description: The wait after a step's first failed attempt, doubling after each, in seconds rounded up.
+        heartbeat:
+          $ref: "#/components/schemas/AgentHeartbeatPlan"
+    AgentAccount:
+      type: object
+      required: [login, uid, gid, principal, sudo]
+      additionalProperties: false
+      properties:
+        login:
+          type: string
+          description: The account's name, which Tidepool decides.
+        uid:
+          type: integer
+        gid:
+          type: integer
+        principal:
+          type: string
+          description: The SSH certificate principal that logs in as the account, `tidepool:<server id>:<login>`.
+        sudo:
+          type: boolean
+          description: The account gets passwordless sudo.
+    AgentHeartbeatPlan:
+      type: object
+      required: [interval_seconds, signals, cpu_percent, window_seconds, processes]
+      additionalProperties: false
+      properties:
+        interval_seconds:
+          type: integer
+        signals:
+          type: array
+          items:
+            type: string
+            enum: [sessions, input, agent_load, previews]
+        cpu_percent:
+          type: integer
+        window_seconds:
+          type: integer
+        processes:
+          type: array
+          items:
+            type: string
+    AgentStepMessage:
+      type: object
+      description: >-
+        The control stream's `step` message (PRD §7.6.2): a step's progress, for the progress log. At most 8 KiB.
+      required: [run, step, status]
+      properties:
+        run:
+          type: string
+        step:
+          $ref: "#/components/schemas/BootstrapStep"
+        status:
+          $ref: "#/components/schemas/BootstrapStatus"
+        detail:
+          type: string
+    AgentBootstrapMessage:
+      type: object
+      description: >-
+        The control stream's `bootstrap` message: the run ended, and the server is running, or failed at `step`.
+        At most 2 KiB.
+      required: [run, ok]
+      properties:
+        run:
+          type: string
+        ok:
+          type: boolean
+        step:
+          $ref: "#/components/schemas/BootstrapStep"
+        error:
+          type: string
+    AgentHeartbeatMessage:
+      type: object
+      description: The control stream's `heartbeat` message (PRD §7.6.3), every 30 seconds. At most 4 KiB.
+      required: [sessions]
+      properties:
+        sessions:
+          type: integer
+          description: How many sessions are open on the server.
+        input_at:
+          type: string
+          format: date-time
+          description: When a session last had input or output.
+        cpu_percent:
+          type: number
+          description: The CPU's use over the template's window.
+        processes:
+          type: array
+          description: The template's processes that are running.
+          items:
+            type: string
     AgentIdentityToken:
       type: object
       required: [token, expires_at]
@@ -4569,6 +4765,9 @@ components:
           $ref: "#/components/schemas/TemplateHomeSeed"
         devcontainers:
           type: boolean
+        sudo:
+          type: boolean
+          description: The server's owner gets passwordless sudo; true unless the template turns it off.
         connect:
           type: object
           additionalProperties: false
@@ -4751,7 +4950,7 @@ components:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_seed,
-            devcontainers, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:

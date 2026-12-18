@@ -342,11 +342,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 
 	// Servers (§7.1, §7.4) are created, started, stopped and terminated
 	// by jobs on the queue (§9), which runs beside the HTTP server once
-	// it listens. Their agents' tunnels opening make them running, and
-	// the OIDC issuer names their owners and templates.
+	// it listens. Their agents' bootstraps make them running, and the
+	// OIDC issuer names their owners and templates.
 	queue := jobs.New(st, jobs.Options{Clock: c.clock, Logger: logger, ShutdownTimeout: JobsShutdownTimeout})
 	vmSvc, err := vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
-		Templates: tplSvc, Enroll: enrollSvc, Config: mgr.Current, Clock: c.clock, Logger: logger})
+		Templates: tplSvc, Enroll: enrollSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey(), Clock: c.clock,
+		Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -452,10 +453,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		MountAgent: func(r chi.Router) {
 			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
 			oidcapi.MountAgent(oidcOpts)(r)
+			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger})(r)
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
-				Opened: agentOpened(vmSvc, logger)})(r)
+				Messages: vmsapi.AgentMessages(vmSvc), Opened: vmsapi.AgentOpened(vmSvc, logger)})(r)
 			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
 		},
 	})
@@ -659,18 +661,6 @@ func oidcLookup(svc *vms.Service) oidcapi.Lookup {
 			return oidcapi.Server{}, err
 		}
 		return oidcapi.Server{ID: id, User: o.Username, Template: o.Template}, nil
-	}
-}
-
-// agentOpened marks a server running once its agent's tunnel is open.
-func agentOpened(svc *vms.Service, logger *slog.Logger) func(ctx context.Context, agent pki.Identity) {
-	return func(ctx context.Context, agent pki.Identity) {
-		if agent.Kind != pki.KindVM {
-			return
-		}
-		if err := svc.AgentConnected(context.WithoutCancel(ctx), agent.ID); err != nil {
-			logger.Error("vms: marking a server running", slog.String("vm", agent.ID), slog.String("error", err.Error()))
-		}
 	}
 }
 

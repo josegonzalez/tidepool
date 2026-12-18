@@ -216,6 +216,11 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 		q += `, running_since = NULL`
 		v.RunningSince = time.Time{}
 	}
+	if to != StateProvisioning && to != StateBootstrapping {
+		// The bootstrap run ends with the states it runs in, so a start
+		// makes a new one and a stale report counts for nothing.
+		q += `, bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL`
+	}
 	if to == StateTerminated {
 		q += `, terminated_at = ?`
 		args = append(args, now)
@@ -302,47 +307,4 @@ func (s *Service) cancelPending(ctx context.Context, id, keep string) error {
 		}
 	}
 	return nil
-}
-
-// eventAgent is the progress log's line for an agent that connected
-// while its server's create ran, which then marks the server running.
-const eventAgent = "agent"
-
-// AgentConnected marks a bootstrapping server running once its agent's
-// tunnel is open (§7.6.2). While the server is provisioning it notes the
-// connection, so the create marks it running when it returns. A server
-// in another state is left as it is, without a write: a read finds that
-// out first, and the write transaction reads the state again, so a create
-// that returns in between is seen.
-func (s *Service) AgentConnected(ctx context.Context, id string) error {
-	v, err := s.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if v.State != StateBootstrapping && v.State != StateProvisioning {
-		return nil
-	}
-	if s.agentRead != nil {
-		s.agentRead()
-	}
-	ctx = audit.WithActor(ctx, audit.System)
-	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
-		cur, err := get(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		switch cur.State {
-		case StateBootstrapping:
-			if cur, err = s.setStateTx(ctx, tx, cur, StateRunning, ""); err != nil {
-				return err
-			}
-			return record(s.entry(ctx, cur, "vm.running", "running  "+cur.TemplateName+fmt.Sprintf(" v%d", cur.TemplateVersion)))
-		case StateProvisioning:
-			return s.eventTx(ctx, tx, id, eventAgent, "the agent connected while the create ran")
-		}
-		return nil
-	})
 }

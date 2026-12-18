@@ -1,0 +1,298 @@
+package vmsapi_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/josegonzalez/tidepool/internal/api/apitest"
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
+)
+
+// agentEnv serves GET /agent/bootstrap on the agent listener as
+// commands/server.go does, behind the audit log and the agent gate, over
+// real TLS.
+type agentEnv struct {
+	*vmstest.Env
+	url  string
+	api  *apitest.Validator
+	logs *logtest.Buffer
+}
+
+func newAgentEnv(t *testing.T) *agentEnv {
+	t.Helper()
+	e := &agentEnv{Env: vmstest.New(t, nil), api: apitest.New(t), logs: &logtest.Buffer{}}
+	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
+	cfg := config.Default()
+	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.Store, Recorder: e.Recorder, Config: func() *config.Config { return cfg },
+		Clock: e.Clock, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(server.Options{Config: func() *config.Config { return cfg }, Logger: logger, Clock: e.Clock,
+		Registry: prometheus.NewRegistry(),
+		AgentMiddleware: []func(http.Handler) http.Handler{
+			e.Recorder.Middleware(audit.MiddlewareOptions{
+				ClientIP:  func(r *http.Request) string { return server.ClientIP(r, config.AuthProxy{}) },
+				RequestID: server.RequestID,
+			}),
+			authSvc.AgentGate(enrollapi.Authenticator(e.Enroll)),
+		},
+		MountAgent: func(r chi.Router) { vmsapi.MountAgent(vmsapi.AgentOptions{Service: e.Service, Logger: logger})(r) },
+	})
+	ts := httptest.NewUnstartedServer(srv.AgentHandler())
+	tlsCfg, err := e.PKI.AgentTLSConfig("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Listener = tls.NewListener(ts.Listener, tlsCfg)
+	ts.Start()
+	t.Cleanup(ts.Close)
+	e.url = strings.Replace(ts.URL, "http://", "https://", 1)
+	return e
+}
+
+func agentKey(t *testing.T) (*ecdsa.PrivateKey, *x509.CertificateRequest) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, k)
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, csr
+}
+
+func (e *agentEnv) client(k *ecdsa.PrivateKey, certPEM []byte) *http.Client {
+	b, _ := pem.Decode(certPEM)
+	cfg := &tls.Config{RootCAs: e.PKI.CertPool(), MinVersion: tls.VersionTLS13, Time: e.Clock.Now,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{b.Bytes}, PrivateKey: k}}}
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
+}
+
+// agent joins as the server and returns a client with its certificate.
+func (e *agentEnv) agent(t *testing.T, id string) *http.Client {
+	t.Helper()
+	tok, _, err := e.Enroll.CreateToken(audit.WithActor(context.Background(), audit.System), enroll.NewToken{Kind: pki.KindVM, TargetID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, csr := agentKey(t)
+	en, err := e.Enroll.Join(t.Context(), tok, csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.client(k, en.Cert.PEM)
+}
+
+func (e *agentEnv) bootstrap(t *testing.T, c *http.Client) apitest.Response {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, e.url+"/agent/bootstrap", nil)
+	return e.api.Send(t, c, req)
+}
+
+func (e *agentEnv) server(t *testing.T) vms.VM {
+	t.Helper()
+	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(job)
+	return v
+}
+
+func TestAgentBootstrapRoute(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	v := e.server(t)
+	resp := e.bootstrap(t, e.agent(t, v.ID))
+	var p gen.AgentBootstrap
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &p) != nil || !p.Bootstrap || p.Run == nil ||
+		p.Account.Login != "ada" || p.Account.Principal != "tidepool:"+v.ID+":ada" || !p.Account.Sudo || len(p.Steps) != 2 ||
+		p.Heartbeat.IntervalSeconds != 30 || len(p.Heartbeat.Signals) != 4 || p.Attempts != 5 || p.BackoffSeconds != 15 ||
+		resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("bootstrap = %d %s", resp.StatusCode, resp.Body)
+	}
+	// A server that is gone has no plan.
+	if _, _, err := e.Service.Terminate(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	w := e.server(t)
+	c := e.agent(t, w.ID)
+	e.Store.DB().Exec(`UPDATE vms SET state = 'terminating' WHERE id = ?`, w.ID) //nolint:errcheck
+	if resp := e.bootstrap(t, c); resp.StatusCode != http.StatusNotFound || !strings.Contains(string(resp.Body), "unknown_server") {
+		t.Errorf("terminating = %d %s", resp.StatusCode, resp.Body)
+	}
+	// A broken store answers 500.
+	x := e.server(t)
+	cx := e.agent(t, x.ID)
+	e.Store.DB().Exec(`UPDATE vms SET template_version = 99 WHERE id = ?`, x.ID) //nolint:errcheck
+	if resp := e.bootstrap(t, cx); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("broken = %d %s", resp.StatusCode, resp.Body)
+	}
+	// A host's agent isn't a server's.
+	k, csr := agentKey(t)
+	hc, err := e.PKI.IssueAgent(pki.Identity{Kind: pki.KindHost, ID: "h1"}, csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.DB().Exec(`INSERT INTO agent_certs (serial, agent_kind, agent_id, not_before, not_after, issued_at)
+		VALUES (?, 'host', 'h1', ?, ?, ?)`, hc.Serial, hc.NotBefore, hc.NotAfter, e.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if resp := e.bootstrap(t, e.client(k, hc.PEM)); resp.StatusCode != http.StatusForbidden || !strings.Contains(string(resp.Body), "not_a_server") {
+		t.Errorf("host = %d %s", resp.StatusCode, resp.Body)
+	}
+}
+
+// TestPlanJSONRoundsUp: a wait of part of a second is sent as a whole
+// second, not none.
+func TestPlanJSONRoundsUp(t *testing.T) {
+	t.Parallel()
+	p := vmsapi.PlanJSON(vms.Plan{Backoff: 1500 * time.Millisecond, Heartbeat: vms.HeartbeatPlan{Interval: 30 * time.Second,
+		Window: 100 * time.Millisecond}})
+	if p.BackoffSeconds != 2 || p.Heartbeat.IntervalSeconds != 30 || p.Heartbeat.WindowSeconds != 1 {
+		t.Errorf("plan = %+v", p)
+	}
+}
+
+func TestAgentMessages(t *testing.T) {
+	t.Parallel()
+	e := vmstest.New(t, nil)
+	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(job)
+	p, err := e.Service.Plan(t.Context(), v.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := vmsapi.AgentMessages(e.Service)
+	for typ, limit := range map[string]int{tunnel.MessageStep: tunnel.MaxStepBody, tunnel.MessageBootstrap: tunnel.MaxBootstrapBody,
+		tunnel.MessageHeartbeat: tunnel.MaxHeartbeatBody} {
+		if msgs[typ].MaxBody != limit {
+			t.Errorf("%s's limit = %d", typ, msgs[typ].MaxBody)
+		}
+	}
+	vm := pki.Identity{Kind: pki.KindVM, ID: v.ID}
+	send := func(agent pki.Identity, typ string, body any) error {
+		b, _ := json.Marshal(body)
+		return msgs[typ].Handle(t.Context(), agent, b)
+	}
+	detail := "ok"
+	if err := send(vm, tunnel.MessageStep, gen.AgentStepMessage{Run: *ptr(p.Run), Step: gen.Sshd, Status: gen.BootstrapStatusSucceeded,
+		Detail: &detail}); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := e.Service.Events(t.Context(), v.ID)
+	if last := evs[len(evs)-1]; last.Step != "sshd" || last.Status != "succeeded" || last.Detail != "ok" {
+		t.Errorf("last event = %+v", last)
+	}
+	// A bad body, an unknown step, and a host's message break the
+	// protocol.
+	for name, err := range map[string]error{
+		"bad body":     msgs[tunnel.MessageStep].Handle(t.Context(), vm, json.RawMessage(`[1]`)),
+		"unknown step": send(vm, tunnel.MessageStep, map[string]string{"run": p.Run, "step": "rm", "status": "started"}),
+		"host":         send(pki.Identity{Kind: pki.KindHost, ID: "h1"}, tunnel.MessageHeartbeat, gen.AgentHeartbeatMessage{}),
+	} {
+		if !errors.Is(err, tunnel.ErrProtocol) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+	// Unknown fields are ignored.
+	if err := send(vm, tunnel.MessageHeartbeat, map[string]any{"sessions": 1, "later": true}); err != nil {
+		t.Error(err)
+	}
+	at := e.Clock.Now()
+	cpu := float32(1)
+	e.Clock.Advance(20e9)
+	if err := send(vm, tunnel.MessageHeartbeat, gen.AgentHeartbeatMessage{Sessions: 0, InputAt: &at, CpuPercent: &cpu,
+		Processes: &[]string{"make"}}); err != nil {
+		t.Error(err)
+	}
+	got, _ := e.Service.Get(t.Context(), v.ID)
+	if got.LastActivityAt.IsZero() || got.AgentLastSeenAt.IsZero() {
+		t.Errorf("after heartbeats: %+v", got)
+	}
+	// The bootstrap's end makes the server running; a failure names
+	// its step.
+	if err := send(vm, tunnel.MessageBootstrap, gen.AgentBootstrapMessage{Run: p.Run, Ok: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.Service.Get(t.Context(), v.ID); got.State != vms.StateRunning {
+		t.Errorf("state = %s", got.State)
+	}
+	w, wjob, _ := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{})
+	e.RunOK(wjob)
+	wp, _ := e.Service.Plan(t.Context(), w.ID, "")
+	step, msg := gen.Account, "useradd failed"
+	if err := send(pki.Identity{Kind: pki.KindVM, ID: w.ID}, tunnel.MessageBootstrap,
+		gen.AgentBootstrapMessage{Run: wp.Run, Step: &step, Error: &msg}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.Service.Get(t.Context(), w.ID); got.State != vms.StateFailed || got.Error != "the bootstrap step account failed: useradd failed" {
+		t.Errorf("failed = %s %q", got.State, got.Error)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestAgentOpened(t *testing.T) {
+	t.Parallel()
+	e := vmstest.New(t, nil)
+	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(job)
+	logs := &logtest.Buffer{}
+	opened := vmsapi.AgentOpened(e.Service, slog.New(slog.NewJSONHandler(logs, nil)))
+	opened(t.Context(), pki.Identity{Kind: pki.KindHost, ID: v.ID}, tunnel.Hello{Version: "9"})
+	if got, _ := e.Service.Get(t.Context(), v.ID); got.AgentVersion != "" {
+		t.Errorf("a host's tunnel recorded %q", got.AgentVersion)
+	}
+	opened(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, tunnel.Hello{Version: "1.2.3"})
+	if got, _ := e.Service.Get(t.Context(), v.ID); got.AgentVersion != "1.2.3" || got.State != vms.StateBootstrapping {
+		t.Errorf("after its tunnel: %+v", got)
+	}
+	if _, err := e.Store.DB().Exec(`DROP TABLE vms`); err != nil {
+		t.Fatal(err)
+	}
+	opened(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, tunnel.Hello{Version: "1.2.3"})
+	if !strings.Contains(logs.String(), "recording a server's agent") {
+		t.Errorf("logs = %s", logs)
+	}
+}

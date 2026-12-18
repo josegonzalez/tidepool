@@ -406,15 +406,6 @@ func TestAuditFailureIsLogged(t *testing.T) {
 
 func TestHelpers(t *testing.T) {
 	t.Parallel()
-	for in, want := range map[string]string{"vera": "vera", "jose_d-2": "jose_d-2", "Vera": "u10001", "root": "u10001",
-		"jose@example.com": "u10001", strings.Repeat("a", 33): "u10001", "1abc": "u10001", "u10005": "u10001", "u10001": "u10001", "u2b": "u2b"} {
-		if got := Login(in, 10001); got != want {
-			t.Errorf("Login(%q) = %q, want %q", in, got, want)
-		}
-	}
-	if got := CertPrincipal("abc", "vera"); got != "tidepool:abc:vera" {
-		t.Errorf("CertPrincipal = %q", got)
-	}
 	if got := (&Refusal{Message: "no"}).Error(); got != "gateway: no" {
 		t.Errorf("Refusal.Error = %q", got)
 	}

@@ -83,7 +83,7 @@ func ServerResolver(svc Servers) Resolver {
 		// ssh sends the local user name when none is given: name the
 		// form to use rather than a server that doesn't exist.
 		noServer := &Refusal{Code: CodeNoServerNamed, Message: "name a server to connect to, as in ssh <server>@<gateway>"}
-		if requested != "" && requested != u.Username && requested != Login(u.Username, u.UID) {
+		if requested != "" && requested != u.Username && requested != vms.Login(u.Username, u.UID) {
 			noServer = &Refusal{Code: CodeNoServer, Message: "you have no server named " + shown(requested)}
 		}
 		if !vms.ValidName(requested) {
@@ -97,7 +97,7 @@ func ServerResolver(svc Servers) Resolver {
 			return Target{}, noServer
 		}
 		v := list[0]
-		t := Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: Login(u.Username, u.UID)}
+		t := Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: vms.Login(u.Username, u.UID)}
 		if v.State != vms.StateRunning {
 			return t, &Refusal{Code: CodeNotRunning,
 				Message: fmt.Sprintf("server %q is %s; it must be running to connect", v.Name, v.State)}

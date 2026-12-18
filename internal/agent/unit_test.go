@@ -429,6 +429,16 @@ func TestStateDirMadePrivate(t *testing.T) {
 	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
 		t.Errorf("state directory mode = %v", fi.Mode().Perm())
 	}
+	// Command output files an earlier agent left are removed; the rest
+	// stays.
+	_ = os.WriteFile(filepath.Join(dir, "command-123.out"), []byte("x"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "keep"), []byte("x"), 0o600)
+	if _, err := New(Options{URL: "https://x", CAPEM: ca, StateDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 || left[0].Name() != "keep" {
+		t.Errorf("state directory holds %v", left)
+	}
 	file := filepath.Join(dir, "file")
 	_ = os.WriteFile(file, nil, 0o600)
 	if _, err := New(Options{URL: "https://x", CAPEM: ca, StateDir: file}); err == nil {

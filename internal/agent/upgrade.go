@@ -324,12 +324,18 @@ func (a *Agent) helloSent(h tunnel.Hello) {
 }
 
 // trialFault rolls back a binary on trial when err, the control
-// server's answer to its tunnel, points at the agent, and reports
-// whether it tried.
-func (a *Agent) trialFault(err error) bool {
+// server's answer to its tunnel, points at the agent, once the bootstrap
+// under way ends, and reports whether it tried.
+func (a *Agent) trialFault(ctx context.Context, err error) bool {
 	if a.up.pending == nil || !agentFault(err) {
 		return false
 	}
+	// The bootstrap under way ends first, and none starts, as for an
+	// upgrade.
+	if !a.boot.claimWhenIdle(ctx) {
+		return false
+	}
+	defer a.boot.release()
 	a.rollback(fmt.Errorf("the upgraded agent's tunnel failed: %w", err))
 	return true
 }

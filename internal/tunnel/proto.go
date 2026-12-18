@@ -109,6 +109,19 @@ type Message struct {
 // MessageHello is the agent's first message.
 const MessageHello = "hello"
 
+// The agent's other messages (PRD §7.4.1, §7.6.3), whose bodies are the
+// API's AgentStepMessage, AgentBootstrapMessage and AgentHeartbeatMessage,
+// and the largest body of each.
+const (
+	MessageStep      = "step"
+	MessageBootstrap = "bootstrap"
+	MessageHeartbeat = "heartbeat"
+
+	MaxStepBody      = 8 << 10
+	MaxBootstrapBody = 2 << 10
+	MaxHeartbeatBody = 4 << 10
+)
+
 // Hello is MessageHello's body: the agent's version and architecture,
 // and the last upgrade it couldn't make or rolled back, if any, with the
 // version it tried to upgrade to (PRD §7.6.4).

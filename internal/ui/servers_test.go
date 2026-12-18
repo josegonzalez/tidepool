@@ -125,7 +125,7 @@ func (s *vmSite) create(owner, name string) vms.VM {
 func (s *vmSite) running(v vms.VM) {
 	s.t.Helper()
 	s.RunAll()
-	if err := s.Service.AgentConnected(s.Ctx, v.ID); err != nil {
+	if err := s.Bootstrap(v.ID); err != nil {
 		s.t.Fatal(err)
 	}
 }

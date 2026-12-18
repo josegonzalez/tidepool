@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -87,6 +88,11 @@ type Options struct {
 	// RunVersion runs `path version` and returns what it printed, to
 	// check a new binary before it is installed; exec's when nil.
 	RunVersion func(ctx context.Context, path string) (string, error)
+
+	// System is the machine the agent bootstraps and reads its activity
+	// from (§7.4.1, §7.6.3); a HostSystem keeping command output in
+	// StateDir when nil.
+	System System
 }
 
 // Agent is a running agent.
@@ -113,6 +119,11 @@ type Agent struct {
 	unsaved bool
 	// up upgrades the agent (§7.6.4).
 	up *upgrader
+	// out sends control messages over the open tunnel, boot runs the
+	// bootstrap and probe reads the activity signals (§7.4.1, §7.6.3).
+	out   *sender
+	boot  *booter
+	probe *probe
 }
 
 const (
@@ -161,11 +172,18 @@ func New(o Options) (*Agent, error) {
 	if o.Arch == "" {
 		o.Arch = runtime.GOARCH
 	}
+	if o.System == nil {
+		o.System = HostSystem{OutputDir: o.StateDir}
+	}
+	a.out = &sender{}
+	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir}, out: a.out, sleep: a.sleep, log: a.log}
+	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.up = newUpgrader(o)
 	a.up.backoff = Backoff{Min: a.backoff.Min, Max: max(a.backoff.Max, maxDownloadWait), Rand: a.backoff.Rand}
 	if err := a.checkStateDir(); err != nil {
 		return nil, err
 	}
+	a.removeOutputs()
 	return a, nil
 }
 
@@ -195,11 +213,22 @@ func (a *Agent) checkStateDir() error {
 	return nil
 }
 
+// removeOutputs removes the command output files an earlier agent left
+// in the state directory, as when it stopped while a command ran; a
+// daemon still writing to one keeps writing to its unlinked file.
+func (a *Agent) removeOutputs() {
+	left, _ := filepath.Glob(filepath.Join(a.dir, "command-*.out"))
+	for _, f := range left {
+		_ = os.Remove(f)
+	}
+}
+
 // Run keeps the agent's identity and tunnel until ctx ends, and returns
 // nil then.
 func (a *Agent) Run(ctx context.Context) error {
 	a.resumeUpgrade()
 	defer a.stopUpgrade()
+	defer a.boot.stop()
 	for ctx.Err() == nil {
 		id, err := a.identity(ctx)
 		if err == nil {
@@ -376,7 +405,7 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 		DialContext: a.dial, Hello: hello, Logger: a.log})
 	cancel()
 	if err != nil {
-		if a.trialFault(err) {
+		if a.trialFault(ctx, err) {
 			return err
 		}
 		var se *tunnel.StatusError
@@ -391,10 +420,16 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	served := make(chan struct{})
 	sctx, stop := context.WithCancel(ctx)
 	go func() { t.Serve(sctx, a.streams); close(served) }()
+	// The bootstrap and heartbeats use the tunnel while it is open.
+	a.out.use(t)
+	worked := make(chan struct{})
+	go func() { a.tunnelWork(sctx, ctx, id); close(worked) }()
 	defer func() {
 		stop()
+		a.out.use(nil)
 		_ = t.Close()
 		<-served
+		<-worked
 	}()
 	a.log.Info("agent: the tunnel is open", slog.String("serial", serial(id)))
 	a.helloSent(hello)
@@ -409,6 +444,9 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	upgradeAt := a.clock.NewTimer(stableAfter)
 	upgradeAt.Stop()
 	defer upgradeAt.Stop()
+	// holding is set while an upgrade waits for the bootstrap, and
+	// unheld says that it may go on.
+	holding, unheld := false, make(chan struct{}, 1)
 	upgrade := func() bool {
 		for ctx.Err() == nil {
 			at, ok := a.upgradeAt(sv)
@@ -419,11 +457,30 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 				upgradeAt.Reset(wait)
 				return false
 			}
-			if a.upgrade(ctx, id, sv, func() {
+			// A new process would kill or orphan the bootstrap under way
+			// and run its steps again, so the upgrade waits until the run
+			// has ended, and no run starts while it is tried.
+			if !a.boot.claim() {
+				if !holding {
+					holding = true
+					a.log.Info("agent: holding the upgrade until the bootstrap ends", slog.String("target", sv))
+					go func() {
+						a.boot.waitIdle(sctx)
+						select {
+						case unheld <- struct{}{}:
+						default:
+						}
+					}()
+				}
+				return false
+			}
+			failed := a.upgrade(ctx, id, sv, func() {
 				stop()
 				_ = t.Close()
 				<-served
-			}) {
+			})
+			a.boot.release()
+			if failed {
 				return true
 			}
 		}
@@ -448,6 +505,11 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 				return nil
 			}
 		case <-upgradeAt.C():
+			if upgrade() {
+				return nil
+			}
+		case <-unheld:
+			holding = false
 			if upgrade() {
 				return nil
 			}

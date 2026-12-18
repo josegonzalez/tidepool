@@ -44,12 +44,25 @@ func tlsConfig(roots *x509.CertPool, now func() time.Time, cert *tls.Certificate
 // post sends body as JSON to the agent listener and decodes the answer
 // into out, presenting cert when given.
 func (a *Agent) post(ctx context.Context, path string, cert *tls.Certificate, body, out any) error {
-	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.url+path, bytes.NewReader(b))
+	return a.do(ctx, http.MethodPost, path, cert, body, out, maxResponse)
+}
+
+// do sends a request to the agent listener, with body as JSON unless it
+// is nil, and decodes the answer, at most limit bytes, into out,
+// presenting cert when given.
+func (a *Agent) do(ctx context.Context, method, path string, cert *tls.Certificate, body, out any, limit int64) error {
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, a.url+path, rd)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	// Each request has a connection of its own, which the server closes
 	// for a join, so nothing is pooled.
 	tr := &http.Transport{TLSClientConfig: tlsConfig(a.roots, a.clock.Now, cert), DialContext: a.dial, DisableKeepAlives: true,
@@ -60,7 +73,7 @@ func (a *Agent) post(ctx context.Context, path string, cert *tls.Certificate, bo
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return err
 	}

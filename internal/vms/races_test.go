@@ -61,42 +61,51 @@ func TestAgentConnectsWhileTheCreateRuns(t *testing.T) {
 	e := newEnv(t)
 	v, job := e.create(vms.CreateRequest{})
 	// Pending: nothing to note, and nothing written.
-	if err := e.svc.AgentConnected(t.Context(), v.ID); err != nil {
+	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(e.eventLog(v.ID), "agent") {
 		t.Errorf("a pending server noted its agent:\n%s", e.eventLog(v.ID))
 	}
-	// The create's first attempt failed after it began provisioning, and
-	// the agent connects before the retry returns.
-	e.fake.FailNext(providers.ModeCreate, errors.New("boom"))
-	if err := e.run(job); err == nil {
-		t.Fatal("the create succeeded")
-	}
-	if err := e.svc.AgentConnected(t.Context(), v.ID); err != nil {
+	// The agent bootstraps the instance before the create returns.
+	hang := e.fake.HangNext()
+	ran := make(chan error, 1)
+	go func() { ran <- e.run(job) }()
+	<-hang.Started
+	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.wantState(v.ID, vms.StateProvisioning)
-	e.runOK(job)
+	// Another success of the same run notes nothing more.
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	hang.Release()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
 	e.wantState(v.ID, vms.StateRunning)
-	if log := e.eventLog(v.ID); !strings.Contains(log, "agent the agent connected while the create ran") {
+	if n := strings.Count(e.eventLog(v.ID), "succeeded while the create ran"); n != 1 {
+		t.Errorf("noted %d times", n)
+	}
+	if log := e.eventLog(v.ID); !strings.Contains(log, "bootstrap the bootstrap succeeded while the create ran") {
 		t.Errorf("progress log:\n%s", log)
 	}
 
 	// Unknown servers are ignored, and a server that can't be read is an
 	// error.
-	if err := e.svc.AgentConnected(t.Context(), "nope"); err != nil {
+	if err := e.svc.Bootstrapped(t.Context(), "nope", vms.Result{OK: true}); err != nil {
 		t.Errorf("unknown server = %v", err)
 	}
 	e.exec(`ALTER TABLE vms RENAME TO vms_away`)
-	if err := e.svc.AgentConnected(t.Context(), v.ID); err == nil {
+	if err := e.Bootstrap(v.ID); err == nil {
 		t.Error("connected without a vms table")
 	}
 	e.exec(`ALTER TABLE vms_away RENAME TO vms`)
 	w, _ := e.create(vms.CreateRequest{})
 	e.exec(`UPDATE vms SET state = 'provisioning' WHERE id = ?`, w.ID)
 	drop := e.fault("INSERT ON vm_events", "")
-	if err := e.svc.AgentConnected(t.Context(), w.ID); err == nil {
+	if err := e.Bootstrap(w.ID); err == nil {
 		t.Error("noted the agent without its progress log")
 	}
 	drop()

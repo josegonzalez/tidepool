@@ -63,6 +63,9 @@ type upgrading struct {
 
 	mu    sync.Mutex
 	execs []execCall
+	// release, when set, holds each of the machine's commands until it
+	// is closed.
+	release chan struct{}
 }
 
 func (u *upgrading) calls() []execCall {
@@ -91,7 +94,7 @@ func (e *env) newUpgrading(t *testing.T, version, dir string) *upgrading {
 	a, err := New(Options{URL: e.url, CAPEM: e.pki.TLSCAPEM(), StateDir: dir, JoinToken: e.joinToken, Version: version,
 		Backoff: Backoff{Min: time.Second, Max: time.Minute, Rand: func() float64 { return 0 }},
 		Clock:   e.clock, Logger: slog.New(slog.NewJSONHandler(u.logs, nil)),
-		Executable: u.exe, Arch: "amd64", Args: []string{"tidepool", "agent"}, RunVersion: fakeVersion,
+		Executable: u.exe, Arch: "amd64", Args: []string{"tidepool", "agent"}, RunVersion: fakeVersion, System: u.machine(t),
 		Exec: func(path string, args, _ []string) error {
 			b, _ := os.ReadFile(path)
 			fi, _ := os.Stat(path)
@@ -453,16 +456,16 @@ func TestTrialFault(t *testing.T) {
 	e := newEnv(t, server.AgentLimits{})
 	dir := t.TempDir()
 	u := e.newUpgrading(t, "2.0.0", dir)
-	if u.trialFault(&tunnel.StatusError{Status: 400}) {
+	if u.trialFault(t.Context(), &tunnel.StatusError{Status: 400}) {
 		t.Fatal("rolled back without a trial")
 	}
 	_ = os.WriteFile(u.exe+".old", []byte(bin("1.0.0")), 0o600)
 	saveState(t, dir, upgradeState{Pending: &pendingUpgrade{From: "1.0.0", To: "2.0.0"}})
 	u.resumeUpgrade()
-	if u.trialFault(context.DeadlineExceeded) {
+	if u.trialFault(t.Context(), context.DeadlineExceeded) {
 		t.Fatal("a timeout rolled back")
 	}
-	if !u.trialFault(&tunnel.StatusError{Status: 400}) {
+	if !u.trialFault(t.Context(), &tunnel.StatusError{Status: 400}) {
 		t.Fatal("a 400 didn't roll back")
 	}
 	if c := u.calls(); len(c) != 1 || c[0].data != bin("1.0.0") {

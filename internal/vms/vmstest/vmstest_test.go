@@ -20,6 +20,17 @@ func TestEnv(t *testing.T) {
 	if got, _ := e.Service.Get(t.Context(), v.ID); got.State != vms.StateBootstrapping {
 		t.Fatalf("state = %s", got.State)
 	}
+	// Bootstrap has the agent's run succeed; a server with no plan is
+	// its error.
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.Service.Get(t.Context(), v.ID); got.State != vms.StateRunning {
+		t.Fatalf("state = %s", got.State)
+	}
+	if err := e.Bootstrap("nope"); err == nil {
+		t.Error("bootstrapped a server that doesn't exist")
+	}
 	if _, _, err := e.Service.Stop(e.Ctx, v.ID); err != nil {
 		t.Fatal(err)
 	}
