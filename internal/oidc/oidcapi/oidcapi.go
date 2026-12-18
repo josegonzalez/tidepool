@@ -77,9 +77,9 @@ type StoreAudience func(ctx context.Context, srv Server, name string) (string, e
 // Options configures the routes.
 type Options struct {
 	Issuer *oidc.Issuer
-	// Lookup finds the server an agent's certificate names. Until the
-	// spawn flow (#39) adds servers to the database, nil knows none, so
-	// every agent is answered 404 unknown_server.
+	// Lookup finds the server an agent's certificate names (tidepool
+	// server sets it from internal/vms). Nil knows none, so every agent
+	// is answered 404 unknown_server.
 	Lookup Lookup
 	// Stores names each secret store's audience. Until secret stores
 	// arrive (#68), nil knows none, so every request is answered 404

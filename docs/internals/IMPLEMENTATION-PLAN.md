@@ -49,7 +49,8 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M5.1 PKI, join tokens and agent enrollment** (§7.4.4, §8.7.1).
 - **M5.2 agent tunnel** (§7.6.2).
 - **M5.3 agent bootstrap, heartbeat and progress log** (§7.4, §7.6).
-- **M5.4 spawn flow and server API and CLI** (§7.1, §7.4, §13.2): create, start, stop, terminate, list, show.
+- **M5.4 spawn flow and server API and CLI** (§7.1, §7.4, §13.2): create, start, stop, terminate, list, info.
+- **M5.4b servers UI** (§7.24, §14.2, §14.3): the servers pages and their Playwright coverage (#135).
 - **M5.5 agent download and self-upgrade** (§7.6.4).
 - **M5.6 OIDC issuer** (§7.19.3).
 

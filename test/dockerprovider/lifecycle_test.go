@@ -1,0 +1,135 @@
+//go:build dockere2e
+
+package dockerprovider
+
+import (
+	"context"
+	"os/exec"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
+)
+
+// TestServerLifecycle runs a server through the servers service, its
+// job queue and the example against real containers: create, the agent
+// connecting, stop, start and terminate. The busybox image runs no
+// agent, so the test reports the agent's tunnel itself. The env's clock
+// is fake: each poll advances it a second, so the queue's retries and
+// timeouts run, ten times faster than real time.
+func TestServerLifecycle(t *testing.T) {
+	t.Parallel()
+	e := vmstest.New(t, newProvider(t, nil))
+	sweep(t, vms.LabelInstallation+"="+e.Service.Installation())
+	arch := runtime.GOARCH
+	if arch != "amd64" && arch != "arm64" {
+		t.Skipf("the example has no image for %s", arch)
+	}
+	e.CreateTemplate("busybox", `{"provider": "fake", "image": "`+image+`", "size": "small", "regions": ["local"], "arch": "`+arch+`"}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- e.Queue.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	v, _, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: "busybox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := func(want vms.State) vms.VM {
+		t.Helper()
+		var got vms.VM
+		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); tick(e) {
+			if got, err = e.Service.Get(t.Context(), v.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got.State == want {
+				return got
+			}
+			if got.State == vms.StateFailed {
+				break
+			}
+		}
+		evs, _ := e.Service.Events(t.Context(), v.ID)
+		t.Fatalf("the server is %s, not %s: %s\nevents: %+v", got.State, want, got.Error, evs)
+		return got
+	}
+	got := wait(vms.StateBootstrapping)
+	name := strings.TrimPrefix(got.InstanceID, "local:")
+	if state := containerState(t, name); state != "running" {
+		t.Fatalf("container %s is %s", name, state)
+	}
+	// The user-data the container was given is what the agent reads.
+	data, err := exec.Command("docker", "exec", name, "cat", "/etc/tidepool/user-data").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := vms.ParseUserData(strings.NewReader(string(data))); err != nil || cfg.JoinToken == "" {
+		t.Fatalf("user-data = %+v, %v", cfg, err)
+	}
+
+	if err := e.Service.AgentConnected(t.Context(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	wait(vms.StateRunning)
+	if _, _, err := e.Service.Stop(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	wait(vms.StateStopped)
+	if state := containerState(t, name); state != "exited" {
+		t.Errorf("stopped container is %s", state)
+	}
+	if _, _, err := e.Service.Start(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The start's job is done once the container runs again.
+	waitFor(t, e, func() bool {
+		active, _ := e.Queue.ActiveForVM(t.Context(), v.ID)
+		return len(active) == 0
+	})
+	if state := containerState(t, name); state != "running" {
+		t.Errorf("started container is %s", state)
+	}
+	if _, _, err := e.Service.Terminate(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	wait(vms.StateTerminated)
+	if out, _ := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "name=^"+name+"$").Output(); strings.TrimSpace(string(out)) != "" {
+		t.Errorf("container %s is still there", name)
+	}
+}
+
+// containerState is the container's state, or "gone".
+func containerState(t *testing.T, name string) string {
+	t.Helper()
+	out, err := exec.Command("docker", "inspect", "--format", "{{.State.Status}}", name).Output()
+	if err != nil {
+		return "gone"
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// waitFor waits, two minutes at most in real time, for cond.
+func waitFor(t *testing.T, e *vmstest.Env, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Minute); !cond(); tick(e) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+	}
+}
+
+// tick waits a tenth of a second and advances the env's clock a second.
+func tick(e *vmstest.Env) {
+	time.Sleep(100 * time.Millisecond)
+	e.Clock.Advance(time.Second)
+}

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -412,7 +413,25 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 			return err
 		}
 		id := pki.Identity{Kind: t.Kind, ID: t.TargetID}
+		srv, err := readServer(ctx, tx, t.TargetID)
+		if err != nil {
+			return err
+		}
+		if srv.gone() {
+			// RevokeServer revokes the token in the transaction that
+			// follows the state change, so this closes the gap between.
+			s.recordFailure(ctx, "join_token.use", tokenTarget(t), "server terminated")
+			return ErrTokenInvalid
+		}
 		ctx := audit.WithActor(ctx, agentActor(id))
+		if ip := audit.RequestFrom(ctx).ClientIP; ip != "" && len(srv.addresses) > 0 && !slices.Contains(srv.addresses, ip) {
+			// Not refused: behind NAT or on a private network the agent
+			// joins from an address its provider doesn't report.
+			if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "agent.join_address_mismatch", Target: tokenTarget(t),
+				Details: map[string]any{"client_ip": ip, "addresses": srv.addresses}}); err != nil {
+				return err
+			}
+		}
 		now := s.clock.Now().UTC()
 		if _, err := tx.ExecContext(ctx, `UPDATE join_tokens SET used_at = ?, used_by = ? WHERE id = ?`, now, id.String(), t.ID); err != nil {
 			return err
@@ -435,6 +454,40 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 	}
 	s.notifyRevoked(revoked)
 	return e, nil
+}
+
+// joiningServer is what Join checks of the server a token is for.
+type joiningServer struct {
+	state string
+	// addresses are the ones its provider reported (§7.4.1), if any.
+	addresses []string
+}
+
+// gone reports whether the server is terminating or terminated, which no
+// agent may join.
+func (j joiningServer) gone() bool { return j.state == "terminating" || j.state == "terminated" }
+
+// readServer reads the server id. A server without a row joins as
+// before, with no addresses to check.
+func readServer(ctx context.Context, q rowQuerier, id string) (joiningServer, error) {
+	var j joiningServer
+	var addrs sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT state, addresses FROM vms WHERE id = ?`, id).Scan(&j.state, &addrs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return joiningServer{}, nil
+	}
+	if err != nil {
+		return joiningServer{}, err
+	}
+	var a struct {
+		Public  []string `json:"public"`
+		Private []string `json:"private"`
+	}
+	// The column holds what the provider returned, checked by the
+	// provider service; anything else counts as no addresses.
+	_ = json.Unmarshal([]byte(addrs.String), &a)
+	j.addresses = append(a.Public, a.Private...)
+	return j, nil
 }
 
 // rowQuerier is a *sql.DB or a *sql.Tx.

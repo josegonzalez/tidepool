@@ -62,6 +62,8 @@ tags:
     description: Users, invites, their tokens and permission sets, for admins (PRD §7.26.2 to §7.26.4), and accepting an invite.
   - name: Templates
     description: The templates a user may make servers from (PRD §7.2, §7.26.4).
+  - name: Servers
+    description: Servers and their lifecycle (PRD §7.1, §7.4, §13.2).
   - name: OIDC
     description: The OIDC issuer's discovery document and keys, for secret stores (PRD §7.19.3).
   - name: Agent
@@ -1747,6 +1749,257 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/vms:
+    get:
+      operationId: listVMs
+      tags: [Servers]
+      summary: List servers
+      description: |
+        The servers the caller can see, newest first: a developer's own,
+        and every server for an admin signed in through the browser or
+        with an `admin`-scope token (PRD §7.26.4, §13.2). An admin's
+        `read` or `vm_control` token sees only the admin's own.
+        Terminated servers are left out unless `state=terminated` asks
+        for them. An API token limited to servers sees only those.
+      parameters:
+        - name: name
+          in: query
+          required: false
+          description: Only the servers with this name.
+          schema:
+            type: string
+        - name: owner
+          in: query
+          required: false
+          description: Only the servers of this owner, by user id or username. A developer sees only their own.
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: Only the servers in this state.
+          schema:
+            $ref: "#/components/schemas/VMState"
+        - name: template
+          in: query
+          required: false
+          description: Only the servers made from this template, by id.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of servers.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createVM
+      tags: [Servers]
+      summary: Create a server
+      description: |
+        Creates a server for the caller (PRD §7.1.2) and enqueues the job
+        that provisions it. Every field is optional: the name is generated
+        (an adjective and an animal), the template is the one template
+        the caller may use when they may use only one, and the region is
+        the template's first. `data_size`, `repo`, `branch`, `preset` and
+        `pause` come with their features and are refused for now. A name
+        the caller already uses answers `409 name_taken`. Needs the
+        `vm_control` scope; a token limited to servers can't create one
+        (`403 forbidden`).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VMCreate"
+      responses:
+        "202":
+          description: The server, pending, and the job that provisions it.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMAction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getVM
+      tags: [Servers]
+      summary: Read a server
+      description: A server the caller can see; any other answers `404`.
+      responses:
+        "200":
+          description: The server.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VM"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: terminateVM
+      tags: [Servers]
+      summary: Terminate a server
+      description: |
+        Terminates a server in any state but `terminating` and
+        `terminated` (PRD §7.4.5): it cancels the server's pending jobs,
+        revokes its join tokens and agent certificates, and enqueues the
+        job that destroys the instance and checks it is gone, which
+        retries until it succeeds. A job already running, such as a
+        create still in the provider, is left to finish first, so the
+        instance it makes is destroyed too. Another state answers `409
+        conflict`. Needs the `vm_control` scope.
+      responses:
+        "202":
+          description: The server, in its new state, and the job that carries the action out.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMAction"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/start:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: startVM
+      tags: [Servers]
+      summary: Start a server
+      description: |
+        Starts a stopped server: it is `bootstrapping` until its agent's
+        tunnel opens again, then `running`. Another state answers
+        `409 conflict`. Needs the `vm_control` scope.
+      responses:
+        "202":
+          description: The server, in its new state, and the job that carries the action out.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMAction"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: stopVM
+      tags: [Servers]
+      summary: Stop a server
+      description: |
+        Stops a `running` or `bootstrapping` server, keeping its disk: it
+        is `stopping`, then `stopped`. Another state answers
+        `409 conflict`. Needs the `vm_control` scope.
+      responses:
+        "202":
+          description: The server, in its new state, and the job that carries the action out.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMAction"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listVMEvents
+      tags: [Servers]
+      summary: Read a server's progress log
+      description: The server's progress log and lifecycle events, oldest first.
+      responses:
+        "200":
+          description: The events.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMEventList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/templates:
     get:
       operationId: listTemplates
@@ -1952,7 +2205,8 @@ paths:
       summary: Delete a template
       description: |
         Deletes a database template and its versions. A declared template
-        answers `409 config_managed`. Admins only.
+        answers `409 config_managed`, and one a server that isn't
+        terminated was made from `409 template_in_use`. Admins only.
       responses:
         "204":
           description: The template was deleted.
@@ -2955,6 +3209,140 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    VMState:
+      type: string
+      description: Where a server is in its life (PRD §7.1.1).
+      enum: [pending, provisioning, bootstrapping, running, stopping, stopped, terminating, terminated, failed]
+    VMAddresses:
+      type: object
+      required: [public, private]
+      properties:
+        public:
+          type: array
+          items:
+            type: string
+        private:
+          type: array
+          items:
+            type: string
+    VM:
+      type: object
+      required: [id, name, owner_id, owner, template_id, template, template_version, provider_id, region, arch, state, addresses, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        owner_id:
+          type: string
+        owner:
+          type: string
+          description: The owner's username.
+        template_id:
+          type: string
+        template:
+          type: string
+          description: The template's name.
+        template_version:
+          type: integer
+        provider_id:
+          type: string
+        region:
+          type: string
+        arch:
+          type: string
+          enum: [amd64, arm64]
+        state:
+          $ref: "#/components/schemas/VMState"
+        instance_id:
+          type: string
+          description: The provider's id of the instance, once it exists.
+        addresses:
+          $ref: "#/components/schemas/VMAddresses"
+        error:
+          type: string
+          description: Why the server failed.
+        running_since:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        terminated_at:
+          type: string
+          format: date-time
+    VMPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VM"
+        next_cursor:
+          type: string
+    VMCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: At most 32 lowercase letters, digits and hyphens, starting with a letter or digit, not ending with a hyphen and not shaped like a server id (26 of `a-z` and `2-7`).
+        template:
+          type: string
+          description: A template's id or name.
+        region:
+          type: string
+        data_size:
+          type: string
+          description: Refused until data volumes arrive.
+        repo:
+          type: string
+          description: Refused until repo clones arrive.
+        branch:
+          type: string
+          description: Refused until repo clones arrive.
+        preset:
+          type: string
+          description: Refused until presets arrive.
+        pause:
+          type: string
+          description: Refused until pauses arrive.
+    VMAction:
+      type: object
+      required: [vm, job_id]
+      properties:
+        vm:
+          $ref: "#/components/schemas/VM"
+        job_id:
+          type: string
+          description: The job that carries the action out.
+    VMEvent:
+      type: object
+      required: [id, at, kind, detail]
+      properties:
+        id:
+          type: integer
+          format: int64
+        at:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          description: "`state` (a new state), `provision`, `start`, `terminate` or `error`."
+        detail:
+          type: string
+    VMEventList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VMEvent"
     AgentJoinRequest:
       type: object
       required: [token, csr]

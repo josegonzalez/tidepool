@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -50,6 +51,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 	"github.com/josegonzalez/tidepool/internal/tunnel/tunnelapi"
 	"github.com/josegonzalez/tidepool/internal/ui"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 )
 
 // ShutdownTimeout is how long the server waits for requests in flight
@@ -302,9 +305,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger,
 		Revoked: tunnels.Revoked})
 	// The OIDC issuer (§7.19.3) is server.public_url, read per request.
-	// Servers' owners and templates come with the spawn flow (#39), and
-	// secret stores' audiences with #68; until both are wired no agent
-	// gets a token (404 unknown_server).
+	// Servers' owners and templates come from the servers (Lookup,
+	// below), and secret stores' audiences with #68; until that is wired
+	// no agent gets a token (404 unknown_store).
 	issuer, err := oidc.New(oidc.Options{Key: keyring.OIDCSigner(), Recorder: rec, Clock: c.clock,
 		Issuer: func() string { return mgr.Current().Server.PublicURL }})
 	if err != nil {
@@ -332,6 +335,18 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	hub := events.New(events.Options{Clock: c.clock})
 	feed = activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
 		Retention: func() time.Duration { return mgr.Current().Retention.Activity.Std() }})
+
+	// Servers (§7.1, §7.4) are created, started, stopped and terminated
+	// by jobs on the queue (§9), which runs beside the HTTP server once
+	// it listens. Their agents' tunnels opening make them running, and
+	// the OIDC issuer names their owners and templates.
+	queue := jobs.New(st, jobs.Options{Clock: c.clock, Logger: logger, ShutdownTimeout: JobsShutdownTimeout})
+	vmSvc, err := vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
+		Templates: tplSvc, Enroll: enrollSvc, Config: mgr.Current, Clock: c.clock, Logger: logger})
+	if err != nil {
+		return err
+	}
+	oidcOpts.Lookup = oidcLookup(vmSvc)
 
 	// The web UI's templates and static files are embedded; they are
 	// checked here, before the server listens. The feed's routes read as
@@ -382,6 +397,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
+			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			auditapi.Mount(auditOpts)(r)
 			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
@@ -414,7 +430,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			oidcapi.MountAgent(oidcOpts)(r)
 		},
 		MountAgentStreams: func(r chi.Router) {
-			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger})(r)
+			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
+				Opened: agentOpened(vmSvc, logger)})(r)
 			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
 		},
 	})
@@ -437,7 +454,6 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// The job queue (§9) runs beside the HTTP server. When runCtx ends it
 	// stops claiming and drains its handlers while Serve shuts down, and
 	// the store closes only after both.
-	queue := jobs.New(st, jobs.Options{Clock: c.clock, Logger: logger, ShutdownTimeout: JobsShutdownTimeout})
 	if c.queueHook != nil {
 		c.queueHook(queue)
 	}
@@ -497,7 +513,7 @@ func feedViewer(r *http.Request) (activity.Viewer, error) {
 	if p == nil {
 		return activity.Viewer{}, activity.ErrUnauthenticated
 	}
-	return activity.Viewer{ID: p.User.ID, Admin: p.IsAdmin()}, nil
+	return activity.Viewer{ID: p.User.ID, Admin: p.ActsAsAdmin()}, nil
 }
 
 // reloadNotifier reloads the configuration through mgr and, when the
@@ -583,6 +599,35 @@ func providerFactory(scripts, modules providers.Factory) providers.Factory {
 			return modules(d)
 		}
 		return scripts(d)
+	}
+}
+
+// oidcLookup is the OIDC issuer's lookup of a server: its owner's
+// username and its template's name, or ErrUnknownServer for one that
+// doesn't exist, is terminating or terminated, or whose owner is
+// disabled.
+func oidcLookup(svc *vms.Service) oidcapi.Lookup {
+	return func(ctx context.Context, id string) (oidcapi.Server, error) {
+		o, err := svc.Lookup(ctx, id)
+		if errors.Is(err, vms.ErrUnknown) {
+			return oidcapi.Server{}, oidcapi.ErrUnknownServer
+		}
+		if err != nil {
+			return oidcapi.Server{}, err
+		}
+		return oidcapi.Server{ID: id, User: o.Username, Template: o.Template}, nil
+	}
+}
+
+// agentOpened marks a server running once its agent's tunnel is open.
+func agentOpened(svc *vms.Service, logger *slog.Logger) func(ctx context.Context, agent pki.Identity) {
+	return func(ctx context.Context, agent pki.Identity) {
+		if agent.Kind != pki.KindVM {
+			return
+		}
+		if err := svc.AgentConnected(context.WithoutCancel(ctx), agent.ID); err != nil {
+			logger.Error("vms: marking a server running", slog.String("vm", agent.ID), slog.String("error", err.Error()))
+		}
 	}
 }
 

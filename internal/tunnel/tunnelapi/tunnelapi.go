@@ -30,7 +30,9 @@ type Options struct {
 	// Recorder audits tunnels from unexpected addresses and failed
 	// upgrades.
 	Recorder *audit.Recorder
-	Logger   *slog.Logger
+	// Opened is told about each tunnel once the agent has said hello.
+	Opened func(ctx context.Context, agent pki.Identity)
+	Logger *slog.Logger
 }
 
 // Mount returns the function that adds the route, for
@@ -50,6 +52,7 @@ func Mount(o Options) func(chi.Router) {
 		Messages:   o.Messages,
 		Recorder:   o.Recorder,
 		Version:    o.Version,
+		Opened:     o.Opened,
 		Logger:     o.Logger,
 	})
 	return func(r chi.Router) { r.Method(http.MethodGet, "/agent/tunnel", h) }

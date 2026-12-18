@@ -247,6 +247,22 @@ func TestPrincipalScope(t *testing.T) {
 	if !(&Principal{Method: MethodToken, Scope: ScopeRead}).AllowsServer("any") {
 		t.Error("an unlimited token")
 	}
+	for _, tc := range []struct {
+		p    *Principal
+		want bool
+	}{
+		{nilP, false},
+		{&Principal{Role: RoleAdmin, Method: MethodSession}, true},
+		{&Principal{Role: RoleAdmin, Method: MethodProxy}, true},
+		{&Principal{Role: RoleAdmin, Method: MethodToken, Scope: ScopeAdmin}, true},
+		{&Principal{Role: RoleAdmin, Method: MethodToken, Scope: ScopeVMControl}, false},
+		{&Principal{Role: RoleAdmin, Method: MethodToken, Scope: ScopeRead}, false},
+		{&Principal{Role: RoleDeveloper, Method: MethodSession}, false},
+	} {
+		if got := tc.p.ActsAsAdmin(); got != tc.want {
+			t.Errorf("ActsAsAdmin(%+v) = %v", tc.p, got)
+		}
+	}
 	for method, want := range map[string]string{http.MethodGet: ScopeRead, http.MethodPost: ScopeAdmin} {
 		if got := (Rule{}).scope(method); got != want {
 			t.Errorf("default scope for %s = %s", method, got)

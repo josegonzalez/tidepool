@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/posener/complete"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/agent"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // DefaultAgentStateDir keeps the agent's key and certificate.
@@ -31,6 +33,7 @@ type AgentCommand struct {
 	caFile    string
 	tokenFile string
 	stateDir  string
+	userData  string
 
 	// Seams for tests; zero values mean the real thing.
 	stdout  io.Writer
@@ -61,6 +64,8 @@ func (c *AgentCommand) Examples() []command.Example {
 	return []command.Example{
 		{Description: "Join the control server and keep the tunnel open, as user-data starts it",
 			Command: fmt.Sprintf("%s %s --agent-url https://tidepool.example.com:8443 --ca-file /etc/tidepool/ca.pem --join-token-file /etc/tidepool/join-token", app, c.Name())},
+		{Description: "Take the agent URL, the CA and the join token from user-data, on a server without cloud-init",
+			Command: fmt.Sprintf("%s %s --user-data /etc/tidepool/user-data", app, c.Name())},
 	}
 }
 
@@ -77,7 +82,8 @@ func (c *AgentCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.caFile, "ca-file", "", "the TLS CA's certificate, PEM, which user-data carries")
 	f.StringVar(&c.tokenFile, "join-token-file", "", "a file holding the join token, read each time the agent joins")
 	f.StringVar(&c.stateDir, "state-dir", DefaultAgentStateDir, "where the agent keeps its key and certificate")
-	for _, name := range []string{"agent-url", "ca-file", "join-token-file", "state-dir"} {
+	f.StringVar(&c.userData, "user-data", "", "a server's user-data, instead of --agent-url, --ca-file and --join-token-file; others must not be able to read it")
+	for _, name := range []string{"agent-url", "ca-file", "join-token-file", "state-dir", "user-data"} {
 		c.EnvFlag(f, name)
 	}
 	return f
@@ -92,6 +98,7 @@ func (c *AgentCommand) AutocompleteFlags() complete.Flags {
 			"--ca-file":         complete.PredictFiles("*.pem"),
 			"--join-token-file": complete.PredictFiles("*"),
 			"--state-dir":       complete.PredictDirs("*"),
+			"--user-data":       complete.PredictFiles("*"),
 		},
 	)
 }
@@ -114,12 +121,26 @@ func (c *AgentCommand) run(ctx context.Context) error {
 		level = slog.LevelDebug
 	}
 	logger := slog.New(slog.NewJSONHandler(c.stdout, &slog.HandlerOptions{Level: level}))
-	if c.url == "" || c.caFile == "" {
-		return command.NewUserError("the agent needs --agent-url and --ca-file", "Pass the control server's agent URL and the TLS CA's certificate, as user-data does.")
-	}
-	ca, err := os.ReadFile(c.caFile)
-	if err != nil {
-		return fmt.Errorf("reading the CA certificate: %w", err)
+	joinToken := c.joinToken
+	var ca []byte
+	if c.userData != "" {
+		if c.url != "" || c.caFile != "" || c.tokenFile != "" {
+			return command.NewUserError("--user-data can't be combined with --agent-url, --ca-file or --join-token-file", "Pass either the user-data or the three flags.")
+		}
+		cfg, err := readUserData(c.userData)
+		if err != nil {
+			return err
+		}
+		c.url, ca = cfg.AgentURL, cfg.CAPEM
+		joinToken = func() (string, error) { return cfg.JoinToken, nil }
+	} else {
+		if c.url == "" || c.caFile == "" {
+			return command.NewUserError("the agent needs --agent-url and --ca-file, or --user-data", "Pass the control server's agent URL and the TLS CA's certificate, as user-data does.")
+		}
+		var err error
+		if ca, err = os.ReadFile(c.caFile); err != nil {
+			return fmt.Errorf("reading the CA certificate: %w", err)
+		}
 	}
 	if c.executable == nil {
 		c.executable = executable
@@ -129,7 +150,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	if err != nil {
 		logger.Warn("can't find the agent's binary; it won't upgrade itself", slog.String("error", err.Error()))
 	}
-	a, err := agent.New(agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: c.joinToken,
+	a, err := agent.New(agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: joinToken,
 		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial,
 		Executable: exe, Exec: c.exec, RunVersion: c.runVersion})
 	if err != nil {
@@ -137,6 +158,49 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	}
 	logger.Info("starting the tidepool agent", slog.String("version", c.Version()), slog.String("agent_url", c.url))
 	return a.Run(ctx)
+}
+
+// readUserData reads the agent's settings from a user-data file, which
+// holds the join token, so it refuses one other users can read.
+func readUserData(path string) (vms.AgentConfig, error) {
+	f, err := os.Open(path) // #nosec G304 -- the operator names the user-data file.
+	if err != nil {
+		return vms.AgentConfig{}, fmt.Errorf("reading user-data: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return vms.AgentConfig{}, fmt.Errorf("reading user-data: %w", err)
+	}
+	if err := checkUserDataFile(path, info, os.Geteuid()); err != nil {
+		return vms.AgentConfig{}, err
+	}
+	cfg, err := vms.ParseUserData(f)
+	if err != nil {
+		return vms.AgentConfig{}, command.NewUserError(err.Error(), "Pass the user-data Tidepool gave the server.")
+	}
+	return cfg, nil
+}
+
+// checkUserDataFile refuses a user-data file that others could read, for
+// its join token, or change, for the agent URL and CA it names: one that
+// anyone can read, that its group or anyone can write, or that is owned
+// by neither root nor euid, the agent's user.
+func checkUserDataFile(path string, info os.FileInfo, euid int) error {
+	mode := info.Mode().Perm()
+	if mode&0o004 != 0 {
+		return command.NewUserError(fmt.Sprintf("%s holds a join token but anyone can read it (mode %04o)", path, mode),
+			"Make it readable by its owner only, with chmod 0600.")
+	}
+	if mode&0o022 != 0 {
+		return command.NewUserError(fmt.Sprintf("%s names the agent's control server but others can change it (mode %04o)", path, mode),
+			"Make it writable by its owner only, with chmod 0600.")
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 && int64(st.Uid) != int64(euid) {
+		return command.NewUserError(fmt.Sprintf("%s is owned by user %d, neither root nor the agent's user", path, st.Uid),
+			"Make root or the agent's user own it, with chown.")
+	}
+	return nil
 }
 
 // joinToken reads the join token file; a missing file or an empty one

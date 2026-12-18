@@ -1,0 +1,175 @@
+// Package vmstest builds a vms.Service for tests: a fresh store, a fake
+// clock, the Fake provider (or another), templates, enrollment and a job
+// queue that isn't running, whose jobs a test runs one attempt at a time
+// with Run.
+package vmstest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/keys"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/providertest"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/templates"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+// Start is where the fake clock starts.
+var Start = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+// Users the store holds: an admin, ada (u1), and a developer, bob (u2).
+const (
+	Ada = "u1"
+	Bob = "u2"
+)
+
+// Env is a Service and what it is made of.
+type Env struct {
+	T         testing.TB
+	Store     *store.Store
+	Clock     *clock.Fake
+	Config    *config.Config
+	Fake      *providertest.Fake
+	Recorder  *audit.Recorder
+	Queue     *jobs.Queue
+	Providers *providers.Service
+	Templates *templates.Service
+	PKI       *pki.PKI
+	Enroll    *enroll.Service
+	Service   *vms.Service
+	// Ctx acts as ada.
+	Ctx context.Context
+	// Template is go-dev, on the Fake, with regions local and remote.
+	Template templates.Template
+}
+
+// check fails the test on an error.
+func check(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+// New returns an Env whose provider, fake, is p, or the Env's Fake when p
+// is nil.
+func New(tb testing.TB, p providers.Provider) *Env {
+	tb.Helper()
+	e := &Env{T: tb, Store: storetest.New(tb), Clock: clock.NewFake(Start), Fake: &providertest.Fake{Name: "fake"}}
+	if p == nil {
+		p = e.Fake
+	}
+	cfg, err := config.LoadWith("", func(string) (string, bool) { return "", false })
+	check(tb, err)
+	cfg.Server.PublicURL = "https://tidepool.example.com"
+	cfg.Providers = config.Providers{{Name: "fake", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/fake.sh"}}}
+	e.Config = cfg
+	conf := func() *config.Config { return e.Config }
+	e.Recorder = audit.New(audit.Options{Store: e.Store, Clock: e.Clock})
+	hub := events.New(events.Options{Clock: e.Clock})
+	tb.Cleanup(hub.Close)
+	feed := activity.New(activity.Options{Store: e.Store, Hub: hub, Clock: e.Clock})
+	e.Queue = jobs.New(e.Store, jobs.Options{Clock: e.Clock})
+	e.Providers = providers.New(providers.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock,
+		New: func(config.Provider) (providers.Provider, error) { return p, nil }})
+	e.Templates = templates.New(templates.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock})
+	e.PKI, err = pki.Load(tb.Context(), pki.Options{Source: keys.Dir(tb.TempDir()), Store: e.Store, Clock: e.Clock})
+	check(tb, err)
+	e.Enroll = enroll.New(enroll.Options{Store: e.Store, Recorder: e.Recorder, PKI: e.PKI, Clock: e.Clock})
+	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
+		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Config: conf, Clock: e.Clock})
+	check(tb, err)
+	for i, u := range []struct{ id, name, role string }{{Ada, "ada", "admin"}, {Bob, "bob", "developer"}} {
+		_, err := e.Store.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
+			VALUES (?, ?, ?, 'builtin', 0, ?, ?, ?)`, u.id, u.name, u.role, 10000+i, 10000+i, Start)
+		check(tb, err)
+	}
+	e.Ctx = audit.WithActor(tb.Context(), audit.Actor{Kind: audit.KindUser, ID: Ada, Name: "ada"})
+	e.Template = e.CreateTemplate("go-dev",
+		`{"provider": "fake", "image": "tidepool-go", "size": "small", "regions": ["local", "remote"], "agent_install": "cloud_init"}`)
+	return e
+}
+
+// CreateTemplate creates a database template from a JSON spec.
+func (e *Env) CreateTemplate(name, spec string) templates.Template {
+	e.T.Helper()
+	sp, err := config.ParseTemplateSpec([]byte(spec))
+	check(e.T, err)
+	tpl, err := e.Templates.Create(e.Ctx, Ada, name, sp)
+	check(e.T, err)
+	return tpl
+}
+
+// Run runs the job's next attempt with its handler and returns its
+// error.
+func (e *Env) Run(job jobs.Job) error {
+	e.T.Helper()
+	failed, err := e.attempt(job.ID)
+	check(e.T, err)
+	return failed
+}
+
+// RunOK runs the job's next attempt and fails the test on an error.
+func (e *Env) RunOK(job jobs.Job) {
+	e.T.Helper()
+	check(e.T, e.Run(job))
+}
+
+// RunAll runs every pending job, oldest first, once.
+func (e *Env) RunAll() {
+	e.T.Helper()
+	check(e.T, e.Drain())
+}
+
+// Drain runs every pending job, oldest first, once, returning the first
+// error. Unlike RunAll it may be called from any goroutine.
+func (e *Env) Drain() error {
+	rows, err := e.Store.ReadDB().Query(`SELECT id FROM jobs WHERE state = 'pending' ORDER BY created_at, rowid`)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		_ = rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	for _, id := range ids {
+		failed, err := e.attempt(id)
+		if err = errors.Join(failed, err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// attempt runs the job's next attempt, returning the handler's error,
+// and marks it succeeded when the handler succeeds, as the queue would,
+// so it is no longer active. err is a failure to read or mark the job.
+func (e *Env) attempt(id string) (failed, err error) {
+	j, err := e.Queue.Get(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	j.Attempts++
+	if failed := e.Service.RunJob(context.Background(), j); failed != nil {
+		return fmt.Errorf("%s: %w", j.Kind, failed), nil
+	}
+	_, err = e.Store.DB().Exec(`UPDATE jobs SET state = 'succeeded' WHERE id = ? AND state IN ('pending', 'running')`, j.ID)
+	return nil, err
+}

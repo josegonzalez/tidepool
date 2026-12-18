@@ -175,6 +175,16 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/templates/{id}":                       ruleAdminBrowser,
 	"POST /admin/templates/{id}/delete":                ruleAdminBrowser,
 
+	// Servers (PRD §7.1, §13.2): reading takes any token, and the
+	// actions vm_control; the handlers check whose servers they are.
+	"GET /api/vms":             {},
+	"POST /api/vms":            {Scope: ScopeVMControl},
+	"GET /api/vms/{id}":        {},
+	"DELETE /api/vms/{id}":     {Scope: ScopeVMControl},
+	"POST /api/vms/{id}/start": {Scope: ScopeVMControl},
+	"POST /api/vms/{id}/stop":  {Scope: ScopeVMControl},
+	"GET /api/vms/{id}/events": {},
+
 	// Providers (PRD §7.3, #31): admins manage them, with an admin-scope
 	// token through the API, and from a browser session on the admin
 	// pages.

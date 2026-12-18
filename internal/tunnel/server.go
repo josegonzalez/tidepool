@@ -133,7 +133,11 @@ type HandlerOptions struct {
 	// Version is the control server's version: an agent whose hello
 	// names another is logged, as it is about to upgrade (§7.6.4).
 	Version string
-	Logger  *slog.Logger
+	// Opened, when set, is told about each tunnel once it is open and
+	// dialable, after the agent's hello, so its server can be marked
+	// running (§7.1.1).
+	Opened func(ctx context.Context, agent pki.Identity)
+	Logger *slog.Logger
 }
 
 // Handler serves GET /agent/tunnel, which auth.AgentGate lets through
@@ -197,6 +201,9 @@ func Handler(o HandlerOptions) http.Handler {
 			o.auditAddress(r.Context(), t, old, replaced, log)
 			log.Info("tunnel: open")
 			o.helloSaid(r.Context(), agent, serial, h, log)
+			if o.Opened != nil {
+				o.Opened(ctx, agent)
+			}
 			return true
 		}
 		serveAgentStreams(ctx, t, o.Messages, hello, log)

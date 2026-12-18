@@ -578,6 +578,8 @@ func (u *UI) failTemplates(w http.ResponseWriter, r *http.Request, err error) {
 		http.Error(w, "There is no such template.", http.StatusNotFound)
 	case errors.Is(err, templates.ErrConfigManaged):
 		http.Error(w, "This template is managed in the configuration file; change it there.", http.StatusConflict)
+	case errors.Is(err, templates.ErrInUse):
+		http.Error(w, "A server uses this template; terminate its servers first.", http.StatusConflict)
 	default:
 		u.logger.Error("ui: the templates pages failed", slog.String("error", err.Error()),
 			slog.String("request_id", server.RequestID(r.Context())))

@@ -160,6 +160,12 @@ func TestStateSavedAfterCancel(t *testing.T) {
 	if st, err := svc.State(context.Background(), "docker", "vm:1"); err != nil || string(st) != `{"done":true}` {
 		t.Errorf("state = %s, %v", st, err)
 	}
+	if id, err := svc.ID(context.Background(), "docker"); err != nil || id != providers.ConfigID("docker") {
+		t.Errorf("ID = %q, %v", id, err)
+	}
+	if _, err := svc.ID(context.Background(), "nope"); !errors.Is(err, providers.ErrUnknownProvider) {
+		t.Errorf("ID of an unknown provider = %v", err)
+	}
 }
 
 func TestHealthForgottenOnReload(t *testing.T) {

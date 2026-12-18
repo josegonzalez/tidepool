@@ -85,6 +85,12 @@ func (p *Principal) ScopeAllows(scope string) bool {
 // IsAdmin reports whether the principal is an admin.
 func (p *Principal) IsAdmin() bool { return p != nil && p.Role == RoleAdmin }
 
+// ActsAsAdmin reports whether the principal reaches other users'
+// servers and their activity: an admin signed in through the browser or
+// the proxy, or with an admin-scope API token. An admin's read or
+// vm_control token reaches only the admin's own (§7.26.3).
+func (p *Principal) ActsAsAdmin() bool { return p.IsAdmin() && p.ScopeAllows(ScopeAdmin) }
+
 // MustChangePassword reports whether the principal signed in with a
 // temporary password that must be changed before anything else.
 func (p *Principal) MustChangePassword() bool {

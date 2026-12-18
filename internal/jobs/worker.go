@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -183,16 +184,18 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 	}
 
 	var (
-		out        []claimed
-		next       time.Time
-		registered []claimed
+		out           []claimed
+		next          time.Time
+		registered    []claimed
+		expiredFailed bool
 	)
 	err := q.store.Tx(ctx, func(tx *sql.Tx) error {
 		now := q.clock.Now().UTC()
 		kindIn := `kind IN (` + placeholders(len(kinds)) + `) AND id NOT IN (` + placeholders(len(mine)) + `)`
 		kindArgs := append(anys(kinds), anys(mine)...)
 
-		if err := q.expire(ctx, tx, now, kindIn, kindArgs); err != nil {
+		var err error
+		if expiredFailed, err = q.expire(ctx, tx, now, kindIn, kindArgs); err != nil {
 			return err
 		}
 
@@ -303,6 +306,14 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 		}
 		return nil, time.Time{}, fmt.Errorf("jobs: %w", err)
 	}
+	if expiredFailed {
+		q.mu.Lock()
+		hooks := slices.Clone(q.onExpire)
+		q.mu.Unlock()
+		for _, fn := range hooks {
+			fn(ctx)
+		}
+	}
 	return out, next, nil
 }
 
@@ -310,19 +321,23 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 // expired: one out of attempts is failed, and one that retries forever
 // goes back to pending after its backoff, so a job that keeps stopping its
 // worker doesn't run back to back. Others are claimed again by the caller.
-func (q *Queue) expire(ctx context.Context, tx *sql.Tx, now time.Time, kindIn string, kindArgs []any) error {
+func (q *Queue) expire(ctx context.Context, tx *sql.Tx, now time.Time, kindIn string, kindArgs []any) (failed bool, err error) {
 	// #nosec G202 -- kindIn holds only placeholders; every value is bound.
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'failed', error = ?,
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'failed', error = ?,
 		lease_token = NULL, lease_expires_at = NULL, lease_expiries = lease_expiries + 1, updated_at = ?, finished_at = ?
 		WHERE state = 'running' AND lease_expires_at <= ? AND max_attempts > 0 AND attempts >= max_attempts
-		AND `+kindIn, append([]any{leaseExpiredMsg, now, now, now}, kindArgs...)...); err != nil {
-		return fmt.Errorf("failing expired jobs: %w", err)
+		AND `+kindIn, append([]any{leaseExpiredMsg, now, now, now}, kindArgs...)...)
+	if err != nil {
+		return false, fmt.Errorf("failing expired jobs: %w", err)
 	}
+	// SQLite always reports the rows an UPDATE changed.
+	n, _ := res.RowsAffected()
+	failed = n > 0
 	// #nosec G202 -- kindIn holds only placeholders; every value is bound.
 	rows, err := tx.QueryContext(ctx, `SELECT id, attempts FROM jobs WHERE state = 'running'
 		AND lease_expires_at <= ? AND max_attempts = 0 AND `+kindIn, append([]any{now}, kindArgs...)...)
 	if err != nil {
-		return fmt.Errorf("finding expired jobs: %w", err)
+		return failed, fmt.Errorf("finding expired jobs: %w", err)
 	}
 	type expiredJob struct {
 		id       string
@@ -333,21 +348,21 @@ func (q *Queue) expire(ctx context.Context, tx *sql.Tx, now time.Time, kindIn st
 		var e expiredJob
 		if err := rows.Scan(&e.id, &e.attempts); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("reading expired jobs: %w", err)
+			return failed, fmt.Errorf("reading expired jobs: %w", err)
 		}
 		expired = append(expired, e)
 	}
 	if err := rows.Close(); err != nil {
-		return fmt.Errorf("reading expired jobs: %w", err)
+		return failed, fmt.Errorf("reading expired jobs: %w", err)
 	}
 	for _, e := range expired {
 		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'pending', next_run_at = ?, error = ?,
 			lease_token = NULL, lease_expires_at = NULL, lease_expiries = lease_expiries + 1, updated_at = ?
 			WHERE id = ?`, now.Add(q.backoff(e.attempts)), leaseExpiredMsg, now, e.id); err != nil {
-			return fmt.Errorf("rescheduling expired job %s: %w", e.id, err)
+			return failed, fmt.Errorf("rescheduling expired job %s: %w", e.id, err)
 		}
 	}
-	return nil
+	return failed, nil
 }
 
 // start runs j's handler on a new goroutine, which sends on done when the

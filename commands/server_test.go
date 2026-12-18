@@ -134,6 +134,13 @@ func TestFeedViewer(t *testing.T) {
 	if v, err := feedViewer(r.WithContext(auth.WithPrincipal(r.Context(), p))); err != nil || v.ID != "u1" || !v.Admin {
 		t.Errorf("viewer = %+v, %v", v, err)
 	}
+	// An admin's token without the admin scope sees only the admin's own.
+	for scope, admin := range map[string]bool{auth.ScopeRead: false, auth.ScopeVMControl: false, auth.ScopeAdmin: true} {
+		tok := &auth.Principal{User: auth.User{ID: "u1"}, Role: auth.RoleAdmin, Method: auth.MethodToken, Scope: scope}
+		if v, err := feedViewer(r.WithContext(auth.WithPrincipal(r.Context(), tok))); err != nil || v.Admin != admin {
+			t.Errorf("%s token's viewer = %+v, %v", scope, v, err)
+		}
+	}
 }
 
 // writeConfig writes the configuration file, with data_dir in the test's
