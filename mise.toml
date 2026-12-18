@@ -51,9 +51,26 @@ run = "golangci-lint run ./..."
 description = "Run shellcheck on the shell scripts and bats tests"
 run = "shellcheck scripts/*.sh examples/providers/*/*.sh test/bats/*.bats test/image/*.sh"
 
+[tasks."lint:tofu"]
+description = "Check the OpenTofu example modules with tofu fmt and tofu validate"
+# init downloads each module's providers (into TF_PLUGIN_CACHE_DIR when
+# set) and must not change its committed lock file.
+run = '''
+set -eu
+tofu fmt -check -diff -recursive examples/providers
+data=$(mktemp -d)
+trap 'rm -rf "$data"' EXIT
+for m in examples/providers/*/; do
+  if [ -z "$(find "$m" -maxdepth 1 -name '*.tf')" ]; then continue; fi
+  echo "tofu validate $m"
+  TF_DATA_DIR="$data/$(basename "$m")" tofu -chdir="$m" init -backend=false -input=false -no-color -lockfile=readonly >/dev/null
+  TF_DATA_DIR="$data/$(basename "$m")" tofu -chdir="$m" validate -no-color
+done
+'''
+
 [tasks.lint]
 description = "Run every linter"
-depends = ["lint:go", "lint:shell"]
+depends = ["lint:go", "lint:shell", "lint:tofu"]
 
 [tasks."test:bats"]
 description = "Run the shell script tests"
@@ -66,6 +83,10 @@ run = "go test -count=1 -tags integration -timeout 30m ./test/integration/..."
 [tasks."test:docker"]
 description = "Run the Docker example provider against the local Docker (build tag dockere2e)"
 run = "go test -count=1 -tags dockere2e -timeout 10m ./test/dockerprovider/..."
+
+[tasks."test:tofu-docker"]
+description = "Run the OpenTofu Docker example module through the OpenTofu runner against the local Docker (build tag tofudockere2e)"
+run = "go test -count=1 -tags tofudockere2e -timeout 10m ./test/tofudocker/..."
 
 [tasks."test:ui"]
 description = "Run the browser tests in test/ui against a freshly built server"

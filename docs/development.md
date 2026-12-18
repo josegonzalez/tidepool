@@ -22,11 +22,12 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run test` | Runs every unit test with the race detector. |
 | `mise run test:quick [packages...]` | Runs the unit tests of the packages given (default `./...`), for example `mise run test:quick ./internal/clock/...`. |
 | `mise run coverage` | Runs every unit test with the race detector and a coverage profile, and fails below 95% in total (see [the coverage gate](#the-coverage-gate)). |
-| `mise run lint` | Runs golangci-lint (`lint:go`) and shellcheck (`lint:shell`) on `scripts/`, `test/bats/` and `test/image/`. |
+| `mise run lint` | Runs golangci-lint (`lint:go`), shellcheck (`lint:shell`) on `scripts/`, `test/bats/` and `test/image/`, and `tofu fmt -check` and `tofu validate` (`lint:tofu`) on the example modules in `examples/providers/`, which downloads their providers from the OpenTofu registry. |
 | `mise run generate` | Regenerates generated code (`go generate ./...`), such as the API models (see [the HTTP API](#the-http-api)). Run it after changing a generator's input, and commit the result. |
 | `mise run test:bats` | Runs the shell script tests in `test/bats/`. |
 | `mise run integration` | Runs the integration tests in `test/integration/` (build tag `integration`). |
 | `mise run test:docker` | Runs the Docker example provider (`examples/providers/docker`) against the local Docker: the conformance suite, both storage modes and snapshots (`test/dockerprovider/`, build tag `dockere2e`). |
+| `mise run test:tofu-docker` | Runs the OpenTofu Docker example module (`examples/providers/opentofu-docker`) through the OpenTofu runner and its encrypted state backend against the local Docker: the conformance suite, stop and start keeping the container, and the operator's limits (`test/tofudocker/`, build tag `tofudockere2e`). Needs `tofu` (`mise install opentofu`). |
 | `mise run test:ui` | Runs the browser tests in `test/ui/` with Playwright and Chromium against a freshly built server (see [the web UI](#the-web-ui)). |
 | `mise run ui:vendor` | Vendors the UI's frontend files at the versions pinned in `internal/ui/package-lock.json` (`scripts/uideps.sh`). |
 | `mise run ui:vendor:check` | Fails unless the vendored UI files match those pins. |
@@ -42,6 +43,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 - **Full**, before opening a pull request and after a rebase that touched shared code: `mise run lint`, `mise run test` and `mise run coverage`, plus `mise run test:bats` when shell scripts changed.
 - **Integration and UI**, when a change touches what they cover: `mise run integration`, and `mise run test:ui` for anything in `internal/ui/`, `test/ui/` or what the pages show.
 - **Docker provider**, for changes to `examples/providers/docker/` or what it relies on: `mise run test:bats` and `mise run test:docker`.
+- **OpenTofu Docker module**, for changes to `examples/providers/opentofu-docker/`, `internal/providers/tofu/` or what they rely on: `mise run lint:tofu` and `mise run test:tofu-docker`.
 
 Tests use the standard library's `testing` package only, with no assertion or mocking libraries; prefer real in-memory or temp-dir implementations to mocks. A test starts with `t.Parallel()` unless it changes something the whole process shares, such as a package variable or an environment variable with `t.Setenv`.
 
@@ -199,7 +201,7 @@ The OpenTofu runner (`internal/providers/tofu`) copies a module into the call's 
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |
 | `internal/ui/` | The web UI: templates, styles, scripts and vendored files (see [the web UI](#the-web-ui)). |
 | `scripts/` | Shell scripts used by tasks and CI, each with bats tests in `test/bats/`. |
-| `examples/providers/` | The example providers (PRD §7.3.3), such as the Docker script in `docker/`, each with its README. |
+| `examples/providers/` | The example providers (PRD §7.3.3), such as the Docker script in `docker/` and the OpenTofu Docker module in `opentofu-docker/`, each with its README. |
 | `test/integration/` | Integration tests that build and run the binary. |
 | `test/ui/` | Browser tests (Playwright) that build and run the binary. |
 | `test/bats/` | bats tests for `scripts/` and the example provider scripts. |
