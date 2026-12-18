@@ -15,13 +15,16 @@ const testVersion = "0.0.0-integration"
 
 // buildTidepool builds cmd/tidepool with testVersion into a temp directory
 // and returns the binary's path.
-func buildTidepool(t *testing.T) string {
+func buildTidepool(t *testing.T) string { return buildVersion(t, testVersion) }
+
+// buildVersion builds cmd/tidepool with version.
+func buildVersion(t *testing.T, version string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "tidepool")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	cmd := exec.Command("go", "build", "-ldflags", "-X main.Version="+testVersion, "-o", bin, "../../cmd/tidepool")
+	cmd := exec.Command("go", "build", "-ldflags", "-X main.Version="+version, "-o", bin, "../../cmd/tidepool")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}

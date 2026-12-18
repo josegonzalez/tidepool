@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -110,8 +111,15 @@ func TestServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The server serves its own binary to agents of this platform, as
+	// the image's for linux.
+	bins := filepath.Join(dir, "agent")
+	_ = os.MkdirAll(filepath.Join(bins, "linux", runtime.GOARCH), 0o755)
+	if err := os.Link(bin, filepath.Join(bins, "linux", runtime.GOARCH, "tidepool")); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(bin, "server")
-	cmd.Env = append(os.Environ(), "TIDEPOOL_CONFIG="+config)
+	cmd.Env = append(os.Environ(), "TIDEPOOL_CONFIG="+config, "TIDEPOOL_AGENT_BINARIES_DIR="+bins)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +185,7 @@ func TestServer(t *testing.T) {
 	signIn(t, "http://"+httpAddr)
 	checkAgentListener(t, agentAddr, filepath.Join(dir, "data", "keys"))
 	checkAgentTunnel(t, bin, agentAddr, filepath.Join(dir, "data"), serverLogs)
+	checkAgentUpgrade(t, buildVersion(t, "0.0.0-old"), agentAddr, filepath.Join(dir, "data"), serverLogs)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

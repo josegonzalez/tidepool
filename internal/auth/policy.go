@@ -247,6 +247,10 @@ var DefaultRules = map[string]Rule{
 	"POST /agent/identity-token":            {Agent: true},
 	// The tunnel (§7.6.2, #37).
 	"GET /agent/tunnel": {Agent: true},
+	// Agent binaries (§7.6.4, #40): cloud-init downloads one without
+	// credentials, and agents upgrade with their certificates.
+	"GET /agent/download": rulePublic,
+	"GET /agent/binary":   {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

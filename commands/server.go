@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/activity/activityapi"
+	"github.com/josegonzalez/tidepool/internal/agentbin"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/audit/auditapi"
 	"github.com/josegonzalez/tidepool/internal/auth"
@@ -65,6 +67,11 @@ const JobsShutdownTimeout = ShutdownTimeout / 2
 
 // databaseFile is the database's name in storage.data_dir (PRD §9).
 const databaseFile = "tidepool.db"
+
+// DefaultAgentBinariesDir holds the agent binaries the image bundles, as
+// linux/<arch>/tidepool (§7.6.4). TIDEPOOL_AGENT_BINARIES_DIR names
+// another, for builds outside the image and tests.
+const DefaultAgentBinariesDir = "/usr/local/lib/tidepool/agent"
 
 // uiTest, when set, holds what only the browser tests use: routes that
 // publish activity entries, and a viewer a test picks with a cookie. It
@@ -308,6 +315,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// A valid configuration's agent endpoint always has a host, which is
 	// all AgentTLSConfig needs.
 	agentTLS, _ := keyring.AgentTLSConfig(cfg.Server.AgentEndpoint().Hostname())
+	agentBins, err := c.agentBinaries(keyring, logger)
+	if err != nil {
+		return err
+	}
+	// GET /agent/download counts downloads by client address, an IPv6
+	// address by its /64, and GET /agent/binary by agent (§7.6.4).
+	agentBinOpts := agentbin.HandlerOptions{Store: agentBins, Logger: logger,
+		Key: func(r *http.Request) string { return auth.ClientKey(server.ClientIP(r, mgr.Current().Auth.Proxy)) }}
 
 	auditOpts := auditapi.Options{Recorder: rec, Clock: c.clock,
 		Authorize: auth.AdminCheck(auditapi.ErrUnauthenticated, auditapi.ErrForbidden)}
@@ -382,10 +397,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			auditapi.MountStreams(auditOpts)(r)
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
 			webUI.MountStreams(r)
+			agentbin.Mount(agentBinOpts)(r)
 		},
 		// The agent listener has no proxy in front, so the client
 		// address is the peer's.
 		AgentMiddleware: []func(http.Handler) http.Handler{
+			agentbin.VersionHeader(c.Version()),
 			rec.Middleware(audit.MiddlewareOptions{
 				ClientIP:  func(r *http.Request) string { return server.ClientIP(r, config.AuthProxy{}) },
 				RequestID: server.RequestID,
@@ -396,7 +413,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
 			oidcapi.MountAgent(oidcOpts)(r)
 		},
-		MountAgentStreams: tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Logger: logger}),
+		MountAgentStreams: func(r chi.Router) {
+			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger})(r)
+			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
+		},
 	})
 
 	if c.routesHook != nil {
@@ -579,4 +599,28 @@ func providerHealthEntry(name string, h providers.Health, err error) activity.En
 		}
 	}
 	return e
+}
+
+// agentBinaries loads the agent binaries the server serves (§7.6.4),
+// signed with the TLS CA's key: the image's, or those in
+// TIDEPOOL_AGENT_BINARIES_DIR, with the server's own executable for its
+// architecture when the folder has none.
+func (c *ServerCommand) agentBinaries(keyring *pki.PKI, logger *slog.Logger) (*agentbin.Store, error) {
+	dir, ok := c.lookupEnv("TIDEPOOL_AGENT_BINARIES_DIR")
+	if !ok || dir == "" {
+		dir = DefaultAgentBinariesDir
+	}
+	o := agentbin.Options{Dir: dir, Version: c.Version(), Signer: keyring.TLSCASigner(), Logger: logger}
+	if runtime.GOOS == "linux" {
+		o.SelfArch = runtime.GOARCH
+		o.Self, _ = os.Executable()
+	}
+	return agentbin.Load(o)
+}
+
+// agentKey is the agent a download of GET /agent/binary counts against;
+// the agent gate lets only an accepted certificate through.
+func agentKey(r *http.Request) string {
+	a, _ := enrollapi.AgentFrom(r.Context())
+	return a.Identity.String()
 }

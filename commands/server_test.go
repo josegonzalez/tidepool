@@ -533,3 +533,21 @@ func TestServerDefaults(t *testing.T) {
 		t.Errorf("ShutdownTimeout %v is not shorter than the grace period %v", ShutdownTimeout, command.DefaultGracePeriod)
 	}
 }
+
+// TestServerAgentBinariesFail refuses to start with an agent binary it
+// can't serve.
+func TestServerAgentBinariesFail(t *testing.T) {
+	t.Parallel()
+	st := newServerTest(t, "")
+	bins := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(bins, "linux", "amd64", "tidepool"), 0o755)
+	st.cmd.lookupEnv = func(k string) (string, bool) {
+		if k == "TIDEPOOL_AGENT_BINARIES_DIR" {
+			return bins, true
+		}
+		return "", false
+	}
+	if err := st.cmd.run(t.Context()); err == nil || !strings.Contains(err.Error(), "agent binaries") {
+		t.Fatalf("run = %v", err)
+	}
+}

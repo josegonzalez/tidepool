@@ -96,6 +96,8 @@ curl http://localhost:8080/healthz
 curl http://127.0.0.1:9464/metrics
 ```
 
+The server serves the agent binaries agents download and upgrade to (PRD §7.6.4) from `/usr/local/lib/tidepool/agent/linux/<arch>/tidepool`, where the image puts them. Outside the image, point `TIDEPOOL_AGENT_BINARIES_DIR` at a folder of the same layout, for example one holding `GOOS=linux` builds of your checkout; on Linux the server also serves its own executable for its architecture.
+
 It also runs the job queue (`internal/jobs`) on the same database; register job kinds on it before it runs. The first SIGINT or SIGTERM stops it: it stops accepting connections and claiming jobs, waits up to `commands.ShutdownTimeout` (8 seconds) for requests in flight while the queue drains its handlers (`commands.JobsShutdownTimeout`, 4 seconds before they are cancelled and 4 more), closes the database and exits 0. Routes added with `server.Options.Mount` get a 60-second request context; event streams and WebSockets go in `Options.MountStreams`, which has none. The agent listener's routes go in `Options.MountAgent`, each with a `JoinToken` or `Agent` rule in `auth.DefaultRules`. SIGHUP reloads the configuration and logs which keys applied and which need a restart (PRD §7.25.2).
 
 ## The HTTP API

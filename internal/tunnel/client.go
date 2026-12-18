@@ -61,17 +61,21 @@ type DialOptions struct {
 	TLS *tls.Config
 	// DialContext makes the TCP connection; a net.Dialer's when nil.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
-	// Version is the agent's version, said in its hello.
-	Version string
-	Logger  *slog.Logger
+	// Hello is the agent's hello: its version, its architecture and its
+	// last failed upgrade.
+	Hello  Hello
+	Logger *slog.Logger
 }
 
 // Client is the agent's open tunnel.
 type Client struct {
-	sess    *yamux.Session
-	control net.Conn
-	cancel  context.CancelFunc
-	log     *slog.Logger
+	// serverVersion is the control server's version, from its answer's
+	// Tidepool-Version header.
+	serverVersion string
+	sess          *yamux.Session
+	control       net.Conn
+	cancel        context.CancelFunc
+	log           *slog.Logger
 
 	mu sync.Mutex // serializes control messages
 }
@@ -98,13 +102,13 @@ func Dial(ctx context.Context, o DialOptions) (*Client, error) {
 	}
 	cctx, cancel := context.WithCancel(context.Background())
 	sess, _ := yamux.Client(websocket.NetConn(cctx, ws, websocket.MessageBinary), muxConfig(log))
-	c := &Client{sess: sess, cancel: cancel, log: log}
+	c := &Client{serverVersion: resp.Header.Get("Tidepool-Version"), sess: sess, cancel: cancel, log: log}
 	c.control, err = sess.OpenStream()
 	if err == nil {
 		err = writeFrame(c.control, Header{Type: TypeControl}, MaxHeader)
 	}
 	if err == nil {
-		b, _ := json.Marshal(Hello{Version: o.Version})
+		b, _ := json.Marshal(o.Hello)
 		err = c.Send(MessageHello, b)
 	}
 	if err != nil {
@@ -150,6 +154,10 @@ func (c *Client) Send(typ string, body json.RawMessage) error {
 	defer c.mu.Unlock()
 	return writeFrame(c.control, Message{Type: typ, Body: body}, MaxMessage)
 }
+
+// ServerVersion is the control server's version, as its answer to the
+// tunnel's request named it, or "" when it didn't (PRD §7.6.4).
+func (c *Client) ServerVersion() string { return c.serverVersion }
 
 // Done is closed when the tunnel has ended.
 func (c *Client) Done() <-chan struct{} { return c.sess.CloseChan() }

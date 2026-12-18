@@ -2561,7 +2561,9 @@ paths:
         closes the one before. A missing certificate answers
         `401 certificate_required`, a revoked, expired or unknown one
         `401 invalid_certificate`, and a request that isn't a WebSocket
-        handshake a plain-text `400`, `405` or `426`. Served on the agent
+        handshake a plain-text `400`, `405` or `426`. The answer names
+        the control server's version in `Tidepool-Version`, and an agent
+        of another version upgrades itself (§7.6.4). Served on the agent
         listener.
       security: []
       responses:
@@ -2570,8 +2572,78 @@ paths:
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
+            Tidepool-Version:
+              description: The control server's version.
+              required: true
+              schema:
+                type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /agent/download:
+    get:
+      operationId: agentDownload
+      tags: [Agent]
+      summary: Download the agent binary
+      description: |
+        The agent binary for Linux on `arch` (`amd64` or `arm64`), of the
+        control server's own version, for the cloud-init install mode
+        (PRD §7.4.3). Needs no credentials. The headers carry the
+        binary's version, its SHA-256 and the TLS CA's signature of
+        them (§7.6.4). One client address (an IPv6 address by its /64)
+        may run 2 downloads at once, and the route 64 (`429
+        too_many_downloads`). An architecture the
+        control server has no binary for answers `404
+        agent_unavailable`, and any other `arch` `400 invalid_arch`.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/AgentArch"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentBinary"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /agent/binary:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    get:
+      operationId: agentBinary
+      tags: [Agent]
+      summary: Download the agent binary to upgrade to
+      description: |
+        As `GET /agent/download`, with the agent's certificate as the TLS
+        client certificate, for an agent upgrading itself to the control
+        server's version (PRD §7.6.4). Its limits are its own: one agent
+        certificate may run 1 download at once, and the route 64 (`429
+        too_many_downloads`). Certificate refusals are as for
+        `/agent/renew`. Served on the agent listener.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/AgentArch"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentBinary"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -2617,6 +2689,14 @@ components:
         enum: [no-store]
 
   parameters:
+    AgentArch:
+      name: arch
+      in: query
+      required: true
+      description: The architecture of the Linux binary.
+      schema:
+        type: string
+        enum: [amd64, arm64]
     IDPath:
       name: id
       in: path
@@ -2729,6 +2809,46 @@ components:
         format: date-time
 
   responses:
+    AgentBinary:
+      description: |
+        The binary. The TLS CA signs, ECDSA with SHA-256, the bytes
+        `tidepool-agent-binary-v1`, a NUL, the architecture, a NUL, the
+        version, a NUL and the binary's SHA-256.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+        Cache-Control:
+          description: "`no-store`: the binary changes with the server's version."
+          required: true
+          schema:
+            type: string
+            enum: [no-store]
+        Content-Length:
+          required: true
+          schema:
+            type: integer
+        Tidepool-Agent-Version:
+          description: The binary's version, the control server's.
+          required: true
+          schema:
+            type: string
+        Tidepool-Agent-Sha256:
+          description: The binary's SHA-256, in hex.
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+        Tidepool-Agent-Signature:
+          description: The TLS CA's signature, ASN.1 DER, in base64.
+          required: true
+          schema:
+            type: string
+            format: byte
+      content:
+        application/octet-stream:
+          schema:
+            type: string
+            format: binary
     BadRequest:
       description: The request is invalid.
       headers:

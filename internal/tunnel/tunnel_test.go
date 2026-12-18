@@ -129,6 +129,7 @@ func newTEnv(t *testing.T) *tenv {
 		},
 		Recorder:     e.rec,
 		HelloTimeout: time.Second,
+		Version:      "2.0.0",
 		Logger:       log,
 	})
 	// As the audit middleware does, the request carries its client
@@ -140,6 +141,7 @@ func newTEnv(t *testing.T) *tenv {
 			ip, e.ips = e.ips[0], e.ips[1:]
 		}
 		e.mu.Unlock()
+		w.Header().Set("Tidepool-Version", "2.0.0")
 		h.ServeHTTP(w, r.WithContext(audit.WithRequest(r.Context(), audit.Request{ClientIP: ip})))
 	})
 	ts := httptest.NewUnstartedServer(withIP)
@@ -170,7 +172,7 @@ func (e *tenv) tryDial(t *testing.T, id string, serial int64) (*Client, error) {
 	if id != "" {
 		cfg.Certificates = []tls.Certificate{e.ca.issue(t, serial, id, false)}
 	}
-	return Dial(t.Context(), DialOptions{URL: e.url, TLS: cfg, Version: "1.2.3"})
+	return Dial(t.Context(), DialOptions{URL: e.url, TLS: cfg, Hello: Hello{Version: "1.2.3"}})
 }
 
 // waitTunnel waits for the hub to hold the agent's tunnel.
@@ -795,4 +797,61 @@ func TestHandlerDefaults(t *testing.T) {
 	o := HandlerOptions{Recorder: audit.New(audit.Options{Store: st})}
 	tn := &Tunnel{Agent: pki.Identity{Kind: pki.KindVM, ID: "vm1"}, Serial: "1", Addr: "192.0.2.1"}
 	o.auditAddress(t.Context(), tn, nil, false, slog.Default())
+}
+
+// TestTunnelHelloReportsUpgrades has an agent of another version say
+// hello with a failed upgrade: the control server names its version,
+// logs the agent's, and audits the failure, its strings cut.
+func TestTunnelHelloReportsUpgrades(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	cfg := &tls.Config{RootCAs: e.ca.pool, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{e.ca.issue(t, 10, "vm1", false)}}
+	c, err := Dial(t.Context(), DialOptions{URL: e.url, TLS: cfg, Hello: Hello{Version: "1.2.3", Arch: "amd64",
+		UpgradeTarget: "2.0.0", UpgradeError: "bad signature " + strings.Repeat("x", 300)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if c.ServerVersion() != "2.0.0" {
+		t.Errorf("ServerVersion = %q", c.ServerVersion())
+	}
+	e.waitTunnel(t, "vm1")
+	eventually(t, func() bool { return len(e.audited(t)) == 1 })
+	got := e.audited(t)[0]
+	if !strings.HasPrefix(got, `agent.upgrade_failed {"agent":"vm:vm1","arch":"amd64","error":"bad signature xxx`) ||
+		!strings.Contains(got, `...","target_version":"2.0.0","version":"1.2.3"}`) {
+		t.Errorf("audit = %s", got)
+	}
+	for _, w := range []string{"the agent runs another version than the control server", "the agent reports a failed upgrade"} {
+		if !strings.Contains(e.logs.String(), w) {
+			t.Errorf("logs have no %q", w)
+		}
+	}
+	// The same failure again is logged and not audited; another one is
+	// audited.
+	for _, msg := range []string{"bad signature " + strings.Repeat("x", 300), "another"} {
+		c, err := Dial(t.Context(), DialOptions{URL: e.url, TLS: cfg, Hello: Hello{Version: "1.2.3", Arch: "amd64",
+			UpgradeTarget: "2.0.0", UpgradeError: msg}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}
+	eventually(t, func() bool { return strings.Count(e.logs.String(), "the agent reports a failed upgrade") == 3 })
+	eventually(t, func() bool { return len(e.audited(t)) == 2 })
+	if got := e.audited(t); len(got) != 2 || !strings.Contains(got[1], `"error":"another"`) {
+		t.Errorf("audits = %v", got)
+	}
+}
+
+// TestHelloSaidWithoutRecorder logs a failed upgrade a control server
+// without a recorder can't audit.
+func TestHelloSaidWithoutRecorder(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	HandlerOptions{}.helloSaid(t.Context(), pki.Identity{Kind: pki.KindVM, ID: "vm1"}, "ab",
+		Hello{Version: "1", UpgradeTarget: "2", UpgradeError: "failed"}, slog.New(slog.NewJSONHandler(logs, nil)))
+	if !strings.Contains(logs.String(), "the agent reports a failed upgrade") {
+		t.Errorf("logs = %s", logs)
+	}
 }

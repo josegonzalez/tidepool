@@ -36,6 +36,10 @@ type Registry[S Closer] struct {
 	// seen holds the certificate serials and addresses tunnels came
 	// from, so each pair is audited once.
 	seen map[[2]string]bool
+	// failures holds the failed upgrades agents reported, by
+	// certificate serial, target version and error, so each is audited
+	// once.
+	failures map[[3]string]bool
 }
 
 type hubEntry[S Closer] struct {
@@ -48,7 +52,7 @@ type hubEntry[S Closer] struct {
 // NewRegistry returns an empty Registry.
 func NewRegistry[S Closer](o RegistryOptions) *Registry[S] {
 	h := &Registry[S]{clock: o.Clock, log: o.Logger, byAgent: map[pki.Identity]*hubEntry[S]{}, bySerial: map[string]*hubEntry[S]{},
-		seen: map[[2]string]bool{}}
+		seen: map[[2]string]bool{}, failures: map[[3]string]bool{}}
 	if h.clock == nil {
 		h.clock = clock.New()
 	}
@@ -158,6 +162,23 @@ func (h *Registry[S]) markSeen(serial, addr string) {
 		clear(h.seen)
 	}
 	h.seen[[2]string{serial, addr}] = true
+}
+
+// newFailure records a failed upgrade the agent with serial reported,
+// and reports whether it is new; past maxSeen, they are forgotten and
+// may be audited again.
+func (h *Registry[S]) newFailure(serial, target, err string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	k := [3]string{serial, target, err}
+	if h.failures[k] {
+		return false
+	}
+	if len(h.failures) >= maxSeen {
+		clear(h.failures)
+	}
+	h.failures[k] = true
+	return true
 }
 
 // Get returns agent's tunnel, when it has one open.

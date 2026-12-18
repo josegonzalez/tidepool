@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/josegonzalez/cli-skeleton/command"
@@ -36,6 +37,13 @@ type AgentCommand struct {
 	clock   clock.Clock
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	backoff agent.Backoff
+	// executable returns the binary an upgrade replaces, "" for none;
+	// the running one when nil.
+	executable func() (string, error)
+	// exec and runVersion stand in for the upgrade's exec and its check
+	// of the new binary.
+	exec       func(path string, args, env []string) error
+	runVersion func(ctx context.Context, path string) (string, error)
 }
 
 // Name returns the command's name.
@@ -113,8 +121,17 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading the CA certificate: %w", err)
 	}
+	if c.executable == nil {
+		c.executable = executable
+	}
+	// The agent upgrades the binary it runs from (§7.6.4).
+	exe, err := c.executable()
+	if err != nil {
+		logger.Warn("can't find the agent's binary; it won't upgrade itself", slog.String("error", err.Error()))
+	}
 	a, err := agent.New(agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: c.joinToken,
-		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial})
+		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial,
+		Executable: exe, Exec: c.exec, RunVersion: c.runVersion})
 	if err != nil {
 		return command.NewUserError(err.Error(), "Check --agent-url and --ca-file.")
 	}
@@ -136,4 +153,14 @@ func (c *AgentCommand) joinToken() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// executable is the running binary, symbolic links resolved, so an
+// upgrade replaces the file itself.
+func executable() (string, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
 }

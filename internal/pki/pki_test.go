@@ -97,6 +97,9 @@ func TestLoadMakesKeysOnceAndRecordsThem(t *testing.T) {
 		t.Errorf("OIDC key is a %T", p.OIDCSigner().Public())
 	}
 	ca := p.TLSCA()
+	if pub, ok := p.TLSCASigner().Public().(*ecdsa.PublicKey); !ok || !pub.Equal(ca.PublicKey) {
+		t.Errorf("TLSCASigner's key %T isn't the CA certificate's", p.TLSCASigner().Public())
+	}
 	if !ca.IsCA || ca.Subject.CommonName != "Tidepool agent CA" || !ca.NotAfter.After(start.Add(9*365*24*time.Hour)) {
 		t.Errorf("TLS CA = %+v", ca.Subject)
 	}
