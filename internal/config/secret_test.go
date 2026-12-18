@@ -147,6 +147,8 @@ var publicKeys = []string{
 	"storage.data_dir", "storage.object_storage.bucket", "storage.object_storage.prefix", "storage.object_storage.region",
 	"archive.backend", "archive.script.path",
 	"opentofu.binary", "opentofu.state_key_file",
+	"keys.kms.provider", "keys.kms.aws.key_id", "keys.kms.aws.region", "keys.kms.gcp.key_name",
+	"keys.kms.azure.key_name", "keys.kms.vault.mount", "keys.kms.vault.key_name",
 	"connect.on_missing", "connect.on_stopped",
 	"auth.bootstrap_admin", "auth.session.secure_cookie",
 	"auth.proxy.user_header", "auth.proxy.groups_header", "auth.proxy.admin_group", "auth.proxy.trusted_proxies",
@@ -240,11 +242,11 @@ func TestRedactedSecrets(t *testing.T) {
 func TestRedactPanicsOnUnknownKind(t *testing.T) {
 	t.Parallel()
 	defer func() {
-		if r := recover(); r == nil || !strings.Contains(r.(string), "map values can't be redacted") {
+		if r := recover(); r == nil || !strings.Contains(r.(string), "chan values can't be redacted") {
 			t.Errorf("recover = %v", r)
 		}
 	}()
-	redactCopy(reflect.ValueOf(map[string]string{}), modeSecret)
+	redactCopy(reflect.ValueOf(make(chan int)), modeSecret)
 }
 
 func TestRedactPanicsOnUnknownTag(t *testing.T) {

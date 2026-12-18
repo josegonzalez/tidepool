@@ -96,6 +96,7 @@ func (c *Config) Validate() error {
 	c.Archive.validate(ch)
 	ch.positive("backup.snapshot_interval", c.Backup.SnapshotInterval)
 	c.OpenTofu.validate(ch)
+	c.Keys.validate(ch)
 	ch.oneOf("connect.on_missing", c.Connect.OnMissing, "create", "prompt", "refuse")
 	ch.oneOf("connect.on_stopped", c.Connect.OnStopped, "create", "prompt", "refuse")
 	c.Auth.validate(ch)
@@ -103,10 +104,12 @@ func (c *Config) Validate() error {
 	c.validateTemplates(ch)
 	c.Quotas.validate(ch)
 	c.HostDefaults.validate(ch)
+	c.Discovery.validate(ch)
 	c.Retention.validate(ch)
 	c.PermissionSets.validate(ch)
 	c.Providers.validate(ch)
 	validateAllowedEnv(ch, c.ProvidersAllowedEnv)
+	c.DiscoverySources.validate(ch)
 	if len(ch.problems) > 0 {
 		return &ValidationError{Problems: ch.problems}
 	}
@@ -384,6 +387,13 @@ func (r Retention) validate(ch *checker) {
 	ch.positive("retention.recordings.archive", r.Recordings.Archive)
 	if r.Recordings.DiskReserve <= 0 {
 		ch.add("retention.recordings.disk_reserve", "must be a size above 0")
+	}
+	// The floor is off (0) or a minimum above 0.
+	if r.Recordings.Floor.Local < 0 {
+		ch.add("retention.recordings.floor.local", "must be off or a duration above 0")
+	}
+	if r.Recordings.Floor.Archive < 0 {
+		ch.add("retention.recordings.floor.archive", "must be off or a duration above 0")
 	}
 	ch.positive("retention.audit", r.Audit)
 	ch.positive("retention.activity", r.Activity)

@@ -83,6 +83,16 @@ func TestReload(t *testing.T) {
 			after:   "auth:\n  session:\n    idle_timeout: 1d\nhost_defaults:\n  breakglass: true\n",
 			applied: []string{"auth.session.idle_timeout", "host_defaults.breakglass"},
 		},
+		{
+			name:         "keys.kms needs a restart, discovery reloads",
+			after:        "keys:\n  kms:\n    provider: vault\n    vault: { address: \"https://vault:8200\", key_name: tidepool }\ndiscovery:\n  gone_grace: 2d\ndiscovery_sources:\n  - { name: a, provider: aws, profile: p }\nretention:\n  recordings: { floor: { local: 7d } }\n",
+			applied:      []string{"discovery.gone_grace", "retention.recordings.floor.local", "discovery_sources"},
+			needsRestart: []string{"keys.kms.provider", "keys.kms.vault.address", "keys.kms.vault.key_name"},
+			check: func(c *Config) bool {
+				return c.Keys.KMS.Provider == "" && c.Keys.KMS.Vault.Address == "" && len(c.DiscoverySources) == 1 &&
+					c.DiscoverySources[0].Schedule == DefaultDiscoverySchedule
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -150,6 +150,15 @@ func ValidTemplateName(s string) bool { return nameRE.MatchString(s) }
 // digit and not ending with a space.
 func ValidSetName(s string) bool { return setNameRE.MatchString(s) }
 
+// CheckLabels checks a label selector as a permission document's labels
+// are checked: at most MaxEntries keys of 1-63 lowercase letters, digits
+// and . _ / -, each with a value of up to 63 letters, digits and . _ -
+// or Any. field names the selector in the error.
+func CheckLabels(field string, l map[string]string) error { return Labels(l).check(field) }
+
+// ValidLabelKey reports whether s can be a label's key.
+func ValidLabelKey(s string) bool { return labelKeyRE.MatchString(s) }
+
 // Error is a document field that breaks a rule.
 type Error struct {
 	Field string

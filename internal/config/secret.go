@@ -217,6 +217,16 @@ func redactCopy(v reflect.Value, mode secretMode) reflect.Value {
 			out.Index(i).Set(redactCopy(v.Index(i), mode))
 		}
 		return out
+	case reflect.Map:
+		// Keys are names and stay; values follow the mode.
+		if v.IsNil() {
+			return reflect.Zero(t)
+		}
+		out := reflect.MakeMapWithSize(t, v.Len())
+		for it := v.MapRange(); it.Next(); {
+			out.SetMapIndex(it.Key(), redactCopy(it.Value(), mode))
+		}
+		return out
 	case reflect.Struct:
 		out := reflect.New(t).Elem()
 		for i := range t.NumField() {
