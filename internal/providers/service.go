@@ -401,7 +401,7 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 	if perr, ok := errors.AsType[*Error](err); ok {
 		// A script that can't be run counts against the provider.
 		perr.Mode = req.Mode
-		s.record(d.Name, req.Mode, perr)
+		s.record(d.Name, req.Mode, perr, "")
 		return Response{}, perr
 	}
 	if err != nil {
@@ -439,7 +439,7 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 			err = &Error{Provider: d.Name, Mode: req.Mode, Kind: KindResponse, Err: cerr}
 		}
 	}
-	s.record(d.Name, req.Mode, err)
+	s.record(d.Name, req.Mode, err, req.Secret)
 	if err != nil {
 		return Response{}, err
 	}
@@ -456,8 +456,9 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 	return resp, nil
 }
 
-// record updates the provider's health with a call's outcome.
-func (s *Service) record(name string, mode Mode, err error) {
+// record updates the provider's health with a call's outcome, keeping
+// secret, when set, out of the error it records.
+func (s *Service) record(name string, mode Mode, err error, secret string) {
 	var perr *Error
 	if err != nil && !errors.As(err, &perr) {
 		// Not the provider's doing, such as a factory error.
@@ -483,6 +484,9 @@ func (s *Service) record(name string, mode Mode, err error) {
 	case perr.Degrades():
 		e.failures++
 		e.lastError = perr.Error()
+		if secret != "" {
+			e.lastError = strings.ReplaceAll(e.lastError, secret, "***")
+		}
 		if e.failures >= s.degradeAfter {
 			e.degraded = true
 		}

@@ -49,7 +49,13 @@ case "$1 ${2:-}" in
   done < <(cat "$FAKE/volumes" 2>/dev/null || true)
   ;;
 "create "*) echo 0123456789abcdef ;;
-"cp "*) cp -R "$2" "$FAKE/cp" ;;
+"cp -")
+  # The archive on stdin is kept, and its files extracted as cp.
+  cat >"$FAKE/cp.tar"
+  mkdir -p "$FAKE/cp.x"
+  tar -C "$FAKE/cp.x" -xf "$FAKE/cp.tar"
+  cp -R "$FAKE/cp.x/tidepool" "$FAKE/cp"
+  ;;
 "run "*) cat "$FAKE/run" 2>/dev/null || true ;;
 esac
 EOF
@@ -90,6 +96,17 @@ inspect() {
 }
 
 ID="local:tpi-0123456789abcdef"
+
+# root_owned: the archive docker cp read holds tidepool/user-data owned by
+# root (uid and gid 0), as GNU tar and bsdtar list it.
+root_owned() {
+  local line
+  line=$(tar --numeric-owner -tvf "$FAKE/cp.tar" | grep 'tidepool/user-data')
+  [[ $line =~ \ 0[/\ ]+0\  ]] || {
+    echo "not root's: $line"
+    return 1
+  }
+}
 
 @test "unsupported modes exit 64" {
   for mode in volume-attach volume-detach volume-resize bogus; do
@@ -193,7 +210,8 @@ ID="local:tpi-0123456789abcdef"
   [[ $create != *"--runtime"* && $create != *"--privileged"* && $create != *"--network"* ]]
   # The user-data is copied in as a file, as it came.
   [ "$(cat "$FAKE/cp/user-data")" = "$(printf '#cloud-config\n$(touch /tmp/pwned) `id`')" ]
-  grep -q '^cp|.*/tidepool|tpi-[0-9a-f]*:/etc/$' "$FAKE/calls"
+  grep -q '^cp|-|tpi-[0-9a-f]*:/etc/$' "$FAKE/calls"
+  root_owned
   grep -q '^start|--|tpi-' "$FAKE/calls"
 }
 
@@ -371,7 +389,8 @@ ID="local:tpi-0123456789abcdef"
   [ "$(stat -c %a "$FAKE/cp/user-data" 2>/dev/null || stat -f %Lp "$FAKE/cp/user-data")" = 600 ]
   # The copy comes before the start, and the call's folder keeps nothing.
   [ "$(grep -n '^cp|' "$FAKE/calls" | cut -d: -f1)" -lt "$(grep -n '^start|' "$FAKE/calls" | cut -d: -f1)" ]
-  grep -q '^cp|.*/tidepool|tpi-0123456789abcdef:/etc/$' "$FAKE/calls"
+  grep -q '^cp|-|tpi-0123456789abcdef:/etc/$' "$FAKE/calls"
+  root_owned
   # Without user-data there is nothing to deliver.
   : >"$FAKE/calls"
   call start "{\"instance_id\":\"$ID\"}"

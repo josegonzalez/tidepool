@@ -83,6 +83,7 @@ func TestServerLifecycle(t *testing.T) {
 	if err != nil || cfg.JoinToken == "" {
 		t.Fatalf("user-data = %+v, %v", cfg, err)
 	}
+	rootOwned(t, name)
 
 	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
@@ -135,6 +136,7 @@ func TestServerLifecycle(t *testing.T) {
 	if err != nil || fresh.JoinToken == cfg.JoinToken {
 		t.Fatalf("user-data after the start = %+v, %v; the create's token was %s", fresh, err, cfg.JoinToken)
 	}
+	rootOwned(t, name)
 	en, err := e.Enroll.Join(t.Context(), fresh.JoinToken, newCSR(t))
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +156,16 @@ func TestServerLifecycle(t *testing.T) {
 	wait(vms.StateTerminated)
 	if out, _ := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "name=^"+name+"$").Output(); strings.TrimSpace(string(out)) != "" {
 		t.Errorf("container %s is still there", name)
+	}
+}
+
+// rootOwned checks the container's user-data is root's, mode 0600, as the
+// agent requires, whichever user ran the script.
+func rootOwned(t *testing.T, name string) {
+	t.Helper()
+	out, err := exec.Command("docker", "exec", name, "stat", "-c", "%u:%g %a", "/etc/tidepool/user-data").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "0:0 600" {
+		t.Errorf("user-data owner and mode = %q, %v; want 0:0 600", out, err)
 	}
 }
 

@@ -653,21 +653,31 @@ mode_create() {
 }
 
 # copy_user_data NAME: copies the request's user-data into the container
-# as /etc/tidepool/user-data (mode 0600), where the agent reads it, and
-# sets DELIVERED to true, or leaves it false when the request has none.
-# The copy is a file in the call's own folder, removed with it.
+# as /etc/tidepool/user-data (root, mode 0600), where the agent reads it,
+# and sets DELIVERED to true, or leaves it false when the request has
+# none. docker cp keeps a copied file's owner, which is the server's user
+# (not root, in the Tidepool image) and which the agent refuses, so it is
+# copied as a tar archive whose entries root owns. The file and the
+# archive are in the call's own folder, removed with it.
 DELIVERED=false
 copy_user_data() {
-  local user_data dir
+  local user_data base dir
   user_data=$(jq -r 'has("user_data") and .user_data != ""' <<<"$REQUEST")
   if [[ $user_data != true ]]; then
     return
   fi
-  dir="$(work_dir)/user-data/tidepool"
+  base="$(work_dir)/user-data"
+  dir="$base/tidepool"
   mkdir -p "$dir"
   jq -j '.user_data' <<<"$REQUEST" >"$dir/user-data"
   chmod 0600 "$dir/user-data"
-  dk cp "$dir" "$1:${USER_DATA_DIR%/*}/" >&2
+  # GNU tar (the Tidepool image's) and bsdtar name the owner apart.
+  if [[ $(tar --version 2>/dev/null) == *"GNU tar"* ]]; then
+    tar -C "$base" --owner=0 --group=0 --numeric-owner -cf "$base/user-data.tar" tidepool
+  else
+    tar -C "$base" --uid 0 --gid 0 --numeric-owner -cf "$base/user-data.tar" tidepool
+  fi
+  dk cp - "$1:${USER_DATA_DIR%/*}/" <"$base/user-data.tar" >&2
   DELIVERED=true
 }
 

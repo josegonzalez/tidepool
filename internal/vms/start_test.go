@@ -164,12 +164,14 @@ func TestStartWithoutDelivery(t *testing.T) {
 	}
 	e.wantState(v.ID, vms.StateRunning)
 
-	// Past it nothing lets the agent connect, and the server says why.
+	// A certificate that would expire as the agent boots counts as gone:
+	// nothing lets the agent connect, and the server says why.
 	e.stop(v.ID)
-	e.clock.Advance(pki.AgentCertLifetime)
+	e.clock.Advance(pki.AgentCertLifetime - 10*time.Minute)
 	e.start(v.ID)
 	got, _ := e.svc.Get(t.Context(), v.ID)
-	if got.State != vms.StateFailed || !strings.Contains(got.Error, "can't deliver a new join token on start") {
+	if got.State != vms.StateFailed || got.Error != "the agent has no valid certificate and its provider can't deliver a new "+
+		"join token on start; terminate the server and create it again" {
 		t.Fatalf("after a long stop: %+v", got)
 	}
 
@@ -215,8 +217,9 @@ type echoing struct{ *providertest.Fake }
 
 func (p echoing) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	if req.Mode == providers.ModeStart {
-		return providers.Response{}, &providers.Error{Provider: "fake", Mode: req.Mode, Kind: providers.KindExit,
-			Err: errors.New("exit " + req.UserData), Stderr: req.UserData}
+		// A response error's text holds the underlying error's.
+		return providers.Response{}, &providers.Error{Provider: "fake", Mode: req.Mode, Kind: providers.KindResponse,
+			Err: errors.New("bad response " + req.UserData), Stderr: req.UserData}
 	}
 	return p.Fake.Call(ctx, req)
 }
@@ -231,14 +234,26 @@ func TestStartKeepsTheTokenOutOfTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _ := e.queue.Get(t.Context(), job.ID)
-	j.Attempts = j.MaxAttempts
-	if err := e.svc.RunJob(t.Context(), j); err == nil {
-		t.Fatal("start succeeded")
-	}
+	e.exec(`UPDATE jobs SET max_attempts = 1 WHERE id = ?`, job.ID)
+	e.runQueue()
+	waitFor(t, func() bool { return e.state(v.ID) == vms.StateFailed })
 	got, _ := e.svc.Get(t.Context(), v.ID)
-	if got.State != vms.StateFailed || strings.Contains(got.Error, "tpj_") {
+	if !strings.Contains(got.Error, "bad response") || strings.Contains(got.Error, "tpj_") {
 		t.Errorf("after the failed start: %+v", got)
+	}
+	// The job's stored error and the provider's health leave it out too.
+	waitFor(t, func() bool { j, _ := e.queue.Get(t.Context(), job.ID); return j.Error != "" })
+	if j, _ := e.queue.Get(t.Context(), job.ID); !strings.Contains(j.Error, "***") || strings.Contains(j.Error, "tpj_") {
+		t.Errorf("job error = %q", j.Error)
+	}
+	infos, err := e.Providers.List(t.Context())
+	if err != nil || len(infos) == 0 {
+		t.Fatalf("providers = %v, %v", infos, err)
+	}
+	for _, in := range infos {
+		if !strings.Contains(in.LastError, "***") || strings.Contains(in.LastError, "tpj_") {
+			t.Errorf("provider %s's last error = %q", in.Name, in.LastError)
+		}
 	}
 	evs, _ := e.svc.Events(t.Context(), v.ID)
 	for _, ev := range evs {
@@ -308,4 +323,50 @@ func TestStartFaults(t *testing.T) {
 	}
 	drop()
 	e.wantState(v.ID, vms.StateRunning)
+}
+
+// TestStartFaultsOnTheLastAttempt checks a start whose own steps fail on
+// its last attempt fails the server, saying which step failed.
+func TestStartFaultsOnTheLastAttempt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, want string
+		breaks     func(e *env, id string) func()
+	}{
+		{"revoking tokens", "the start couldn't make the server's join token", func(e *env, id string) func() {
+			if _, _, err := e.enroll.CreateToken(e.ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: id}); err != nil {
+				e.t.Fatal(err)
+			}
+			return e.fault("UPDATE ON join_tokens", "")
+		}},
+		{"making the token", "the start couldn't make the server's join token", func(e *env, _ string) func() {
+			return e.fault("INSERT ON join_tokens", "")
+		}},
+		{"checking the certificate", "the start couldn't check the agent's certificate", func(e *env, _ string) func() {
+			e.exec(`ALTER TABLE agent_certs RENAME TO agent_certs_away`)
+			return func() { e.exec(`ALTER TABLE agent_certs_away RENAME TO agent_certs`) }
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.fake.NoStartUserData = true
+			v := e.stopped()
+			_, job, err := e.svc.Start(e.ctx, v.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restore := c.breaks(e, v.ID)
+			j, _ := e.queue.Get(t.Context(), job.ID)
+			j.Attempts = j.MaxAttempts
+			if err := e.svc.RunJob(t.Context(), j); err == nil {
+				t.Fatal("the start succeeded")
+			}
+			restore()
+			got, _ := e.svc.Get(t.Context(), v.ID)
+			if got.State != vms.StateFailed || got.Error != c.want {
+				t.Errorf("after the last attempt: %s %q", got.State, got.Error)
+			}
+		})
+	}
 }

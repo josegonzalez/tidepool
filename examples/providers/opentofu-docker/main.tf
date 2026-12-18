@@ -187,9 +187,11 @@ resource "docker_container" "this" {
 # from its standard input (PRD §7.3.5, §7.4.5). A create's user-data, and
 # each start's with a fresh join token, is copied in while the container
 # is stopped, before terraform_data.power starts it, so the agent, PID 1,
-# reads it as it starts. It is never written to a file or kept in the
-# state: the archive is an ephemeral resource's input, which OpenTofu
-# doesn't store, and the variable is sensitive, so no log shows it.
+# reads it as it starts. The module writes no file and keeps nothing in
+# the state: the archive is an ephemeral resource's input, which OpenTofu
+# doesn't store, and the variable is sensitive, so no log shows it. Only
+# the runner's inputs file (mode 0600) in the call's working directory
+# holds it, until the call ends.
 locals {
   # A tar header is ASCII, NULs and octal numbers; its checksum is the sum
   # of its bytes, with the checksum field counted as spaces.

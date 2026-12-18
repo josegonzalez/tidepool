@@ -104,6 +104,10 @@ type Request struct {
 	// State is the state blob the last call for this resource returned,
 	// or null; the Service fills it in.
 	State json.RawMessage `json:"state"`
+	// Secret, when set, is a value the request carries, such as the join
+	// token in its user-data, that the Service keeps out of the error it
+	// records in the provider's health. It isn't sent.
+	Secret string `json:"-"`
 }
 
 // VM is the server a call is for: Tidepool's id for it, its name and

@@ -50,6 +50,9 @@ type AgentCommand struct {
 	// system stands in for the machine the agent bootstraps; the host
 	// when nil.
 	system agent.System
+	// options, when set, is called with the agent's options before it
+	// starts.
+	options func(agent.Options)
 }
 
 // Name returns the command's name.
@@ -153,9 +156,13 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	if err != nil {
 		logger.Warn("can't find the agent's binary; it won't upgrade itself", slog.String("error", err.Error()))
 	}
-	a, err := agent.New(agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: joinToken,
+	opts := agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: joinToken,
 		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial,
-		Executable: exe, Exec: c.exec, RunVersion: c.runVersion, System: c.system})
+		Executable: exe, Exec: c.exec, RunVersion: c.runVersion, System: c.system}
+	if c.options != nil {
+		c.options(opts)
+	}
+	a, err := agent.New(opts)
 	if err != nil {
 		return command.NewUserError(err.Error(), "Check --agent-url and --ca-file.")
 	}

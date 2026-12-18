@@ -100,6 +100,7 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	if err != nil {
 		return providers.Response{}, err
 	}
+	req.Secret = secret
 	resp, err := s.provs.Call(ctx, name, res, req)
 	if err == nil {
 		return resp, nil
@@ -113,6 +114,10 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 		detail += "\n" + stderr
 	}
 	s.event(ctx, v.ID, "error", redact(detail, secret))
+	if secret != "" {
+		// The job stores a Safe error's text, which mustn't hold it.
+		err = &secretError{err: err, secret: secret}
+	}
 	if errors.Is(err, providers.ErrUnsupported) {
 		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
 	}
@@ -168,8 +173,12 @@ func (s *Service) fail(ctx context.Context, v VM, job jobs.Job, in State, err er
 		if se, ok := errors.AsType[*secretError](err); ok {
 			msg = redact(msg, se.secret)
 		}
-	} else if errors.Is(err, errTemplateGone) {
-		msg = errTemplateGone.Error()
+	} else {
+		for _, known := range []error{errTemplateGone, errStartToken, errStartCert} {
+			if errors.Is(err, known) {
+				msg = known.Error()
+			}
+		}
 	}
 	if _, ferr := s.setIf(context.WithoutCancel(ctx), v, in, StateFailed, msg); ferr != nil {
 		s.log.Error("vms: marking a server failed", "vm", v.ID, "error", ferr.Error())
@@ -426,11 +435,11 @@ func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
 		return s.fail(ctx, v, job, StateBootstrapping, jobs.Permanent(jobs.Safe(errTemplateGone)))
 	}
 	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
-		return err
+		return s.fail(ctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartToken, err))
 	}
 	token, _, err := s.enroll.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: v.ID})
 	if err != nil {
-		return err
+		return s.fail(ctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartToken, err))
 	}
 	req := providers.Request{Mode: providers.ModeStart, InstanceID: v.InstanceID, Region: v.Region,
 		UserData: s.userData(v, ver.Settings, token)}
@@ -445,23 +454,32 @@ func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
 	wctx := context.WithoutCancel(ctx)
 	if !res.UserDataDelivered {
 		if err := s.failUnjoinable(wctx, v); err != nil {
-			return err
+			return s.fail(wctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartCert, err))
 		}
 	}
 	return s.stopAgain(wctx, v.ID)
 }
 
+// Errors of a start's own steps, which a last attempt's failure names in
+// the server's error.
+var (
+	errStartToken = errors.New("the start couldn't make the server's join token")
+	errStartCert  = errors.New("the start couldn't check the agent's certificate")
+)
+
 // errCantRejoin is the error of a started server whose agent can't
-// connect again: its certificate expired, or it never had one, and the
-// provider didn't deliver the start's join token.
-const errCantRejoin = "the agent's certificate expired while the server was stopped, and its provider can't deliver a new " +
-	"join token on start; terminate the server and create it again"
+// connect: it has no valid certificate (one that expired while the server
+// was stopped, was revoked, or was never issued), and the provider didn't
+// deliver the start's join token.
+const errCantRejoin = "the agent has no valid certificate and its provider can't deliver a new join token on start; " +
+	"terminate the server and create it again"
 
 // failUnjoinable fails a started server whose provider didn't deliver
-// the start's user-data when its agent holds no valid certificate either,
-// since nothing lets the agent connect (§7.4.5).
+// the start's user-data when its agent holds no certificate valid for the
+// next enroll.TokenTTL either, since nothing lets the agent connect
+// (§7.4.5); the margin covers one that would expire as the agent boots.
 func (s *Service) failUnjoinable(ctx context.Context, v VM) error {
-	ok, err := s.enroll.HasValidCert(ctx, pki.Identity{Kind: pki.KindVM, ID: v.ID})
+	ok, err := s.enroll.HasValidCert(ctx, pki.Identity{Kind: pki.KindVM, ID: v.ID}, enroll.TokenTTL)
 	if err != nil || ok {
 		return err
 	}
