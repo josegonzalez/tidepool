@@ -21,3 +21,24 @@ export const test = base.extend({
 });
 
 export { expect };
+
+// attempt returns name as is on a test's first run, and with the repeat
+// and retry added on later ones, so a retry or a --repeat-each copy never
+// finds the name taken by an earlier attempt against the same server.
+export function attempt(name) {
+  const { repeatEachIndex, retry } = test.info();
+  return name + (repeatEachIndex ? `-${repeatEachIndex}` : "") + (retry ? `-retry${retry}` : "");
+}
+
+// swapPanel clicks button, whose form htmx sends, and waits until the
+// answer has replaced the page's panel ([data-panel]). A message on the
+// page can't tell one save from the next when both say the same thing,
+// and acting on the old panel while the save is in flight is lost: htmx
+// drops a second request from the same form, and the swap undoes what
+// was changed meanwhile.
+export async function swapPanel(page, button) {
+  const panel = await page.locator("[data-panel]").elementHandle();
+  await button.click();
+  await page.waitForFunction((el) => !el.isConnected, panel);
+  await panel.dispose();
+}

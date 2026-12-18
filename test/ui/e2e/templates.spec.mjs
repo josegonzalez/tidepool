@@ -2,11 +2,13 @@
 // changes, resetting a field to inherit, publishing through the dialog,
 // and the warning before leaving with unpublished changes. Screenshots go
 // to test-results/screenshots/.
-import { test, expect } from "../fixtures.mjs";
+import { test, expect, attempt } from "../fixtures.mjs";
 
-// create makes a template named name through the new-template page and
-// leaves the page on its editor.
-async function create(page, name) {
+// create makes a template named name, or name made unique to a retry
+// (attempt), through the new-template page, leaves the page on its editor
+// and returns the name it used.
+async function create(page, base) {
+  const name = attempt(base);
   await page.goto("/admin/templates/new");
   await page.waitForFunction(() => window.Alpine !== undefined);
   await page.getByLabel("Name", { exact: true }).fill(name);
@@ -17,10 +19,11 @@ async function create(page, name) {
   await expect(page).toHaveURL(/\/admin\/templates\/[A-Z0-9]+\?created=1$/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Template: ${name}`);
   await page.waitForFunction(() => window.Alpine !== undefined);
+  return name;
 }
 
 test("creating, editing and publishing a template", async ({ page }) => {
-  await create(page, "go-dev");
+  const name = await create(page, "go-dev");
   await expect(page.getByText("v1 published")).toBeVisible();
   await expect(page.getByRole("status")).toHaveText("Created the template.");
   // Set fields show a reset button; the others the inherit mark.
@@ -48,7 +51,7 @@ test("creating, editing and publishing a template", async ({ page }) => {
   await page.locator('.tf[data-key="regions"]').getByRole("button", { name: "Inherit the global default for regions" }).click();
   await expect(changes).toHaveText("3 unpublished changes");
   await page.getByRole("button", { name: "Publish v2" }).click();
-  const dialog = page.getByRole("dialog", { name: "Publish go-dev v2" });
+  const dialog = page.getByRole("dialog", { name: `Publish ${name} v2` });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("Changed: regions (inherits), idle timeout (3h), recording (output_input)");
   await page.screenshot({ path: "test-results/screenshots/template-publish-light-desktop.png" });
@@ -66,7 +69,7 @@ test("creating, editing and publishing a template", async ({ page }) => {
 
   // The list shows it.
   await page.goto("/admin/templates");
-  await expect(page.getByRole("link", { name: "go-dev" })).toBeVisible();
+  await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
 });
 
 test("setting provider options", async ({ page }) => {
