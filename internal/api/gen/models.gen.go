@@ -322,6 +322,75 @@ func (e MemberSource) Valid() bool {
 	}
 }
 
+// Defines values for NeedsAttentionDestroyState.
+const (
+	NeedsAttentionDestroyStateCancelled NeedsAttentionDestroyState = "cancelled"
+	NeedsAttentionDestroyStateFailed    NeedsAttentionDestroyState = "failed"
+	NeedsAttentionDestroyStatePending   NeedsAttentionDestroyState = "pending"
+	NeedsAttentionDestroyStateRunning   NeedsAttentionDestroyState = "running"
+	NeedsAttentionDestroyStateSucceeded NeedsAttentionDestroyState = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the NeedsAttentionDestroyState enum.
+func (e NeedsAttentionDestroyState) Valid() bool {
+	switch e {
+	case NeedsAttentionDestroyStateCancelled:
+		return true
+	case NeedsAttentionDestroyStateFailed:
+		return true
+	case NeedsAttentionDestroyStatePending:
+		return true
+	case NeedsAttentionDestroyStateRunning:
+		return true
+	case NeedsAttentionDestroyStateSucceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NeedsAttentionItemInstanceState.
+const (
+	NeedsAttentionItemInstanceStatePending NeedsAttentionItemInstanceState = "pending"
+	NeedsAttentionItemInstanceStateRunning NeedsAttentionItemInstanceState = "running"
+	NeedsAttentionItemInstanceStateStopped NeedsAttentionItemInstanceState = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the NeedsAttentionItemInstanceState enum.
+func (e NeedsAttentionItemInstanceState) Valid() bool {
+	switch e {
+	case NeedsAttentionItemInstanceStatePending:
+		return true
+	case NeedsAttentionItemInstanceStateRunning:
+		return true
+	case NeedsAttentionItemInstanceStateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NeedsAttentionKind.
+const (
+	OrphanResource NeedsAttentionKind = "orphan_resource"
+	OrphanRow      NeedsAttentionKind = "orphan_row"
+	StateMismatch  NeedsAttentionKind = "state_mismatch"
+)
+
+// Valid indicates whether the value is a known member of the NeedsAttentionKind enum.
+func (e NeedsAttentionKind) Valid() bool {
+	switch e {
+	case OrphanResource:
+		return true
+	case OrphanRow:
+		return true
+	case StateMismatch:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PermissionSetSource.
 const (
 	PermissionSetSourceConfig   PermissionSetSource = "config"
@@ -1983,6 +2052,89 @@ type Labels map[string]string
 // MemberSource `local` members were added by an admin, `proxy` members by the auth proxy's groups header.
 type MemberSource string
 
+// NeedsAttentionAdopt defines model for NeedsAttentionAdopt.
+type NeedsAttentionAdopt struct {
+	Name string `json:"name"`
+
+	// Owner The owner's username or id.
+	Owner string `json:"owner"`
+
+	// Region One of the template's regions; its first when absent.
+	Region *string `json:"region,omitempty"`
+
+	// Template A template's id or name.
+	Template string `json:"template"`
+}
+
+// NeedsAttentionCheck defines model for NeedsAttentionCheck.
+type NeedsAttentionCheck struct {
+	CheckedAt time.Time `json:"checked_at"`
+
+	// Error Why the provider couldn't be listed; its items are kept from the check before.
+	Error      *string `json:"error,omitempty"`
+	Provider   string  `json:"provider"`
+	ProviderId string  `json:"provider_id"`
+
+	// Unsupported The provider has no list mode, so nothing is checked for it.
+	Unsupported bool `json:"unsupported"`
+}
+
+// NeedsAttentionDestroy defines model for NeedsAttentionDestroy.
+type NeedsAttentionDestroy struct {
+	// Error The job's last error, when it failed an attempt.
+	Error *string                    `json:"error,omitempty"`
+	JobId string                     `json:"job_id"`
+	State NeedsAttentionDestroyState `json:"state"`
+}
+
+// NeedsAttentionDestroyState defines model for NeedsAttentionDestroy.State.
+type NeedsAttentionDestroyState string
+
+// NeedsAttentionItem defines model for NeedsAttentionItem.
+type NeedsAttentionItem struct {
+	Destroy     *NeedsAttentionDestroy `json:"destroy,omitempty"`
+	FirstSeenAt time.Time              `json:"first_seen_at"`
+	Id          string                 `json:"id"`
+
+	// InstanceId The provider's id of the instance, empty for a list entry
+	// whose create never reported one; for an orphan row, the
+	// instance the server records.
+	InstanceId string `json:"instance_id"`
+
+	// InstanceState The state the provider lists the instance in; absent for an orphan row.
+	InstanceState *NeedsAttentionItemInstanceState `json:"instance_state,omitempty"`
+
+	// Kind A kind of drift (PRD §7.1.4).
+	Kind       NeedsAttentionKind `json:"kind"`
+	Labels     map[string]string  `json:"labels"`
+	LastSeenAt time.Time          `json:"last_seen_at"`
+
+	// Provider The provider's name.
+	Provider   string `json:"provider"`
+	ProviderId string `json:"provider_id"`
+	Vm         *VM    `json:"vm,omitempty"`
+
+	// VmId The server the instance's `tidepool.vm` label names, or the orphan row's or mismatched server.
+	VmId *string `json:"vm_id,omitempty"`
+}
+
+// NeedsAttentionItemInstanceState The state the provider lists the instance in; absent for an orphan row.
+type NeedsAttentionItemInstanceState string
+
+// NeedsAttentionKind A kind of drift (PRD §7.1.4).
+type NeedsAttentionKind string
+
+// NeedsAttentionList defines model for NeedsAttentionList.
+type NeedsAttentionList struct {
+	Checks []NeedsAttentionCheck `json:"checks"`
+	Items  []NeedsAttentionItem  `json:"items"`
+}
+
+// NeedsAttentionRelink defines model for NeedsAttentionRelink.
+type NeedsAttentionRelink struct {
+	InstanceId string `json:"instance_id"`
+}
+
 // OIDCDiscovery defines model for OIDCDiscovery.
 type OIDCDiscovery struct {
 	ClaimsSupported                  []string `json:"claims_supported"`
@@ -3406,6 +3558,12 @@ type CreateGroupJSONRequestBody = GroupCreate
 
 // UpdateGroupJSONRequestBody defines body for UpdateGroup for application/json ContentType.
 type UpdateGroupJSONRequestBody = GroupUpdate
+
+// AdoptNeedsAttentionJSONRequestBody defines body for AdoptNeedsAttention for application/json ContentType.
+type AdoptNeedsAttentionJSONRequestBody = NeedsAttentionAdopt
+
+// RelinkNeedsAttentionJSONRequestBody defines body for RelinkNeedsAttention for application/json ContentType.
+type RelinkNeedsAttentionJSONRequestBody = NeedsAttentionRelink
 
 // CreatePermissionSetJSONRequestBody defines body for CreatePermissionSet for application/json ContentType.
 type CreatePermissionSetJSONRequestBody = PermissionSetCreate

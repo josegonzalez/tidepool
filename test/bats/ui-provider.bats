@@ -27,6 +27,23 @@ setup() {
   [ "$output" = '{"result":{"instances":[]}}' ]
 }
 
+@test "list reports the instances in UI_LIST_FILE with the request's installation" {
+  list="$BATS_TEST_TMPDIR/list"
+  printf 'ui-a running vmone\n\nui-b stopped vmtwo\n' >"$list"
+  run --separate-stderr bash -c "printf '{\"labels\":{\"tidepool.installation\":\"inst1\"}}' | UI_LIST_FILE='$list' '$script' list"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"result":{"instances":[{"instance_id":"ui-a","state":"running","labels":{"tidepool.installation":"inst1","tidepool.vm":"vmone"}},{"instance_id":"ui-b","state":"stopped","labels":{"tidepool.installation":"inst1","tidepool.vm":"vmtwo"}}]}}' ]
+}
+
+@test "destroy takes the instance off UI_LIST_FILE" {
+  list="$BATS_TEST_TMPDIR/list"
+  printf 'ui-a running vmone\nui-ab running vmtwo\n' >"$list"
+  run --separate-stderr bash -c "printf '{\"instance_id\":\"ui-a\"}' | UI_LIST_FILE='$list' '$script' destroy"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$list")" = "ui-ab running vmtwo" ]
+}
+
 @test "start says it delivered the user-data" {
   run --separate-stderr bash -c "printf '{}' | '$script' start"
   [ "$status" -eq 0 ]

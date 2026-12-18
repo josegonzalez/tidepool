@@ -36,12 +36,13 @@ test("the sidebar leads to every admin page", async ({ page }) => {
   await expect(page).toHaveURL(/\/admin\/users$/);
   await expect(page).toHaveTitle("Users · Tidepool");
   const sidebar = page.getByRole("navigation", { name: "Admin" });
-  await expect(sidebar.getByRole("link")).toHaveText(["Users", "Invites", "Groups", "Permission sets", "Templates", "Providers", "Audit log"]);
+  await expect(sidebar.getByRole("link")).toHaveText(["Users", "Invites", "Groups", "Permission sets", "Templates", "Providers", "Needs attention", "Audit log"]);
   for (const [label, path, heading] of [
     ["Invites", "/admin/invites", "Invites"],
     ["Groups", "/admin/groups", "Groups"],
     ["Permission sets", "/admin/permission-sets", "Permission sets"],
     ["Providers", "/admin/providers", "Providers"],
+    ["Needs attention", "/admin/needs-attention", "Needs attention"],
     ["Audit log", "/admin/audit", "Audit log"],
     ["Users", "/admin/users", "Users"],
   ]) {

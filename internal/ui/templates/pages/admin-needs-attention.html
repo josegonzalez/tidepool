@@ -1,0 +1,117 @@
+{{/* Admin: the needs attention list (PRD §7.1.4, §7.34.3, §14.6): the
+     drift reconciliation found, with the actions that resolve each item,
+     and each provider's last check. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="needs-heading">
+      <div class="card-head">
+        <h2 id="needs-heading">Drift <span class="muted" data-count>({{len .Items}})</span></h2><span class="grow"></span>
+        <form method="post" action="/admin/needs-attention/check"><button class="btn btn-small" type="submit">Check now</button></form>
+      </div>
+      {{- if .Items}}
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">What</th><th scope="col" role="columnheader">Provider</th><th scope="col" role="columnheader">First seen</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Items}}
+          <tr role="row" data-item="{{.ID}}" data-kind="{{.Kind}}">
+            <td role="cell" data-label="What"><div class="needs-what">
+              {{- if eq .Kind "orphan_resource"}}
+              <span class="chip chip-warn">orphan instance</span>
+              <code>{{if .Instance}}{{.Instance}}{{else}}(no id yet){{end}}</code>{{with .State}} <span class="state state-{{.}}">{{.}}</span>{{end}}
+              <div class="muted small">{{if .VMName}}labelled for {{.VMName}} (<code>{{.VMID}}</code>), {{.VMState}}{{else if .VMID}}labelled for <code>{{.VMID}}</code>, which no server has{{else}}no server label{{end}}</div>
+              {{- else if eq .Kind "orphan_row"}}
+              <span class="chip chip-danger">instance missing</span>
+              <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
+              <div class="muted small">records <code>{{.Instance}}</code>, which the provider no longer lists</div>
+              {{- else}}
+              <span class="chip">state mismatch</span>
+              <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
+              <div class="muted small">its instance <code>{{.Instance}}</code> is {{.State}}; this clears once they agree</div>
+              {{- end}}
+              {{- if .Destroying}}<div class="small" data-destroying>Destroying…</div>{{end}}
+              {{- if .DestroyFailed}}<div class="small needs-error" data-destroy-failed>The last destroy failed{{with .DestroyError}}: {{.}}{{end}}</div>{{end}}
+            </div></td>
+            <td role="cell" data-label="Provider">{{.Provider}}</td>
+            <td role="cell" data-label="First seen"><time datetime="{{.FirstSeen.ISO}}">{{.FirstSeen.Text}}</time></td>
+            <td role="cell" class="row-actions needs-actions">
+              {{- if eq .Kind "orphan_resource"}}
+              {{- if and .Instance (not .Destroying)}}
+              <details class="needs-form" data-action="adopt">
+                <summary class="btn btn-small">Adopt</summary>
+                <form method="post" action="/admin/needs-attention/{{.ID}}/adopt">
+                  <label class="caption" for="owner-{{.ID}}">Owner</label>
+                  <input id="owner-{{.ID}}" type="text" name="owner" required spellcheck="false" autocapitalize="none" placeholder="username">
+                  <label class="caption" for="template-{{.ID}}">Template</label>
+                  <select id="template-{{.ID}}" name="template" required>
+                    {{- range .Templates}}<option value="{{.}}">{{.}}</option>{{else}}<option value="">No template uses this provider</option>{{end}}
+                  </select>
+                  <label class="caption" for="name-{{.ID}}">Name</label>
+                  <input id="name-{{.ID}}" type="text" name="name" required maxlength="32" spellcheck="false" autocapitalize="none">
+                  <label class="caption" for="region-{{.ID}}">Region</label>
+                  <input id="region-{{.ID}}" type="text" name="region" spellcheck="false" autocapitalize="none" placeholder="the template's first">
+                  <button class="btn btn-primary btn-small" type="submit">Adopt instance</button>
+                </form>
+              </details>
+              {{- end}}
+              {{- if not .Destroying}}
+              <form method="post" action="/admin/needs-attention/{{.ID}}/destroy" data-confirm="Destroy the instance {{or .Instance "with no id"}} at {{.Provider}}? It can't be undone.">
+                <button class="btn btn-danger btn-small" type="submit">Destroy</button>
+              </form>
+              {{- end}}
+              {{- else if eq .Kind "orphan_row"}}
+              {{- if .Relinks}}
+              <form class="needs-relink" method="post" action="/admin/needs-attention/{{.ID}}/relink">
+                <label class="visually-hidden" for="relink-{{.ID}}">Instance</label>
+                <select id="relink-{{.ID}}" name="instance_id">
+                  {{- range .Relinks}}<option value="{{.}}">{{.}}</option>{{end}}
+                </select>
+                <button class="btn btn-small" type="submit">Re-link</button>
+              </form>
+              {{- end}}
+              <form method="post" action="/admin/needs-attention/{{.ID}}/remove" data-confirm="Remove {{or .VMName .VMID}}? It is marked terminated without calling its provider.">
+                <button class="btn btn-danger btn-small" type="submit">Remove</button>
+              </form>
+              {{- end}}
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="needs-attention">
+        <p class="empty-title">Nothing needs attention</p>
+        <p class="muted">The providers' instances and the servers agree. Tidepool checks at startup and every reconcile.interval.</p>
+      </div>
+      {{- end}}
+    </section>
+    <section class="card" aria-labelledby="checks-heading">
+      <div class="card-head"><h2 id="checks-heading">Last checks</h2></div>
+      {{- if .Checks}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Provider</th><th scope="col" role="columnheader">Checked</th><th scope="col" role="columnheader">Result</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Checks}}
+          <tr role="row" data-check="{{.Provider}}">
+            <td role="cell" data-label="Provider">{{.Provider}}</td>
+            <td role="cell" data-label="Checked"><time datetime="{{.Checked.ISO}}">{{.Checked.Text}}</time></td>
+            <td role="cell" data-label="Result">{{if .Unsupported}}<span class="muted">has no list mode, so it isn't checked</span>{{else if .Error}}<span class="chip chip-danger" title="{{.Error}}">list failed</span> <span class="muted small">its items are kept from the check before</span>{{else}}<span class="muted">listed</span>{{end}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="checks">
+        <p class="empty-title">Not checked yet</p>
+        <p class="muted">The first check runs at startup.</p>
+      </div>
+      {{- end}}
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

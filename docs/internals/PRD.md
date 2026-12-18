@@ -166,9 +166,12 @@ Admins set this as a global default (`connect.on_missing`, `connect.on_stopped`)
 Every provider resource Tidepool creates carries labels (or tags, where the provider uses that term) with the installation id, the server id and the template id and version: `tidepool.installation`, `tidepool.vm`, `tidepool.template` and `tidepool.template_version`. The installation id is made when Tidepool first starts and kept in the database (`installation`, §10.1). At startup and periodically after, Tidepool lists each provider's resources by installation label and compares them with the database:
 
 - a labeled resource with no row is an **orphan resource**;
-- a row whose resource is gone is an **orphan row**.
+- a row whose resource is gone is an **orphan row**;
+- a running or stopped row whose resource the provider lists in the other of those states is a **state mismatch**.
 
-Both are listed on the admin "Needs attention" page (§14.6), where an admin adopts or destroys each one (§7.34.3). Tidepool never destroys an orphan on its own.
+Each is listed on the admin "Needs attention" page (§14.6), where an admin adopts or destroys an orphan resource and removes or re-links an orphan row (§7.34.3). A state mismatch has no action: it clears once the row and the resource agree, and reconciliation never changes the row. Tidepool never destroys an orphan on its own.
+
+The check is a durable job (`reconcile.check`, one at a time): it is queued at startup, every `reconcile.interval` after (10 minutes unless set, at least 1 minute, `off` for none) and when an admin presses "Check now" (audited, `reconcile.check`). It lists each provider that isn't hidden with the `list` mode (§7.3.1) and compares one provider at a time, so a provider whose list fails keeps its items from the check before and shows the failure, and one without a `list` mode is shown as not checked. A row whose state changed after the list began, a row still being made or destroyed, and a row that has no instance yet are left for the next check, so a server in the middle of a lifecycle step is never listed. A row in `bootstrapping`, `running`, `stopping`, `stopped` or `failed` that records an instance the provider no longer lists is an orphan row. An instance labelled for a live server that records another instance (an extra one, such as a create retried by hand) is an orphan resource too. Items and each provider's last check are kept in the database (`needs_attention` and `reconcile_checks`, §10.1); an item keeps the time it was first seen while it stays on the list. The check does nothing at the provider beyond listing.
 
 #### 7.1.5 User defaults and presets
 
@@ -947,6 +950,9 @@ host_defaults:                 # the defaults every host profile inherits (§7.3
 discovery:
   gone_grace: 24h              # how long a discovered host that disappeared stays before it is deregistered (§7.35.13)
 
+reconcile:
+  interval: 10m                # how often provider resources are compared with the servers (§7.1.4); at least 1m, or off
+
 permission_sets: []            # read-only sets that win over the database's (§7.26.4), such as:
 # - name: viewer
 #   description: Watch sessions
@@ -1186,7 +1192,12 @@ The job queue (§9) keeps these jobs in the database. A job that retries until i
 
 #### 7.34.3 Orphans
 
-Reconciliation (§7.1.4) lists orphan resources and orphan rows on the "Needs attention" page. An admin **adopts** an orphan resource (creating a row for it, under an owner and template they pick) or **destroys** it, and **removes** or **re-links** an orphan row. Nothing is destroyed automatically.
+Reconciliation (§7.1.4) lists orphan resources and orphan rows on the "Needs attention" page. An admin **adopts** an orphan resource (creating a row for it, under an owner and template they pick) or **destroys** it, and **removes** or **re-links** an orphan row. Nothing is destroyed automatically. Each action is audited (`vm.adopt`, `needs_attention.destroy`, `vm.remove`, `vm.relink`).
+
+- **Adopt** takes an owner (an enabled user, by username), a template that uses the instance's provider, a name free for the owner, and a region the template allows (its first when left out). The row is `bootstrapping` for a running instance and `stopped` for a stopped one. It keeps the id of the instance's `tidepool.vm` label when no row has that id, so the label still names it; before it does, every join token and agent certificate issued for that id is revoked, so an agent from another instance (one a restored database remembers, say) can't take the server over, and its own agent has to join afresh: an adopted running server stays `bootstrapping` until it does (a stop and start gives it a new join token, §7.4.4). Otherwise the row gets a new id.
+- **Destroy** runs as a durable job (`reconcile.destroy`) that calls the provider's `destroy` and then `status`, retrying until the provider reports the instance gone; the item shows that the destroy is under way and its last failure, and leaves the list when the job succeeds. An instance labelled for a live server is destroyed by instance id alone, so the live server's provider state is never touched.
+- **Remove** marks the row `terminated` without calling the provider, with an error that says why, cancels its pending jobs and revokes its agent's certificates.
+- **Re-link** points the row at an orphan resource of the same provider (its instance id), clearing the addresses until the provider or agent reports them again; both items leave the list.
 
 #### 7.34.4 Provider outages
 
@@ -1571,6 +1582,8 @@ CREATE TABLE quotas (subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, quota
 CREATE TABLE cost_ledger (vm_id TEXT, volume_id TEXT, period_start TIMESTAMP NOT NULL, period_end TIMESTAMP NOT NULL, estimate_cents INTEGER NOT NULL, billed_to TEXT NOT NULL);  -- user id or 'pool'
 
 CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, vm_id TEXT, payload TEXT NOT NULL, dedupe_key TEXT, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, next_run_at TIMESTAMP NOT NULL, lease_token TEXT, lease_expires_at TIMESTAMP, error TEXT, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, finished_at TIMESTAMP, dismissed_at TIMESTAMP);  -- state: pending | running | succeeded | failed | cancelled; max_attempts 0 retries until success
+CREATE TABLE needs_attention (id TEXT PRIMARY KEY, kind TEXT NOT NULL, provider_id TEXT NOT NULL, instance_id TEXT NOT NULL DEFAULT '', vm_id TEXT NOT NULL DEFAULT '', instance_state TEXT NOT NULL DEFAULT '', labels TEXT NOT NULL DEFAULT '{}', job_id TEXT, first_seen_at TIMESTAMP NOT NULL, last_seen_at TIMESTAMP NOT NULL, UNIQUE (kind, provider_id, instance_id, vm_id));  -- reconciliation's items (§7.1.4); kind: orphan_resource | orphan_row | state_mismatch; job_id: the destroy job
+CREATE TABLE reconcile_checks (provider_id TEXT PRIMARY KEY, checked_at TIMESTAMP NOT NULL, error TEXT NOT NULL DEFAULT '', unsupported INTEGER NOT NULL DEFAULT 0);  -- each provider's last reconciliation check
 CREATE TABLE run_jobs (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, user_id TEXT NOT NULL, command TEXT NOT NULL, artifact_path TEXT, keep_on_failure INTEGER NOT NULL, exit_code INTEGER, started_at TIMESTAMP, ended_at TIMESTAMP);
 CREATE TABLE provider_state (resource_key TEXT NOT NULL, kind TEXT NOT NULL, state BLOB, lock_id TEXT, lock_info TEXT, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (resource_key, kind));  -- resource_key: <provider id>/<resource>; kind: script (a script's blob) | tofu (the http backend's state and lock) | tofu-inputs (a module's last inputs for a server, volume or snapshot, §7.3.2, §7.33.1) | tofu-lock (a kept lock file, resource_key <provider id>/ or <provider id>/lock:<folder>, §7.3.2)
 
@@ -1708,13 +1721,15 @@ Tokens and access (§7.26.3 to §7.26.5): `POST /api/me/tokens` (`{"name", "scop
 
 ### 13.8 Admin
 
-`/api/admin/templates` (list, create, publish a version with `apply_policy_to_running`, test provision), `/api/admin/providers`, `/api/admin/discovery-sources` (§13.13), `/api/admin/secret-stores`, `/api/admin/permission-sets`, `/api/admin/groups`, `/api/admin/templates/{id}/home-files`, `/api/admin/quotas`, `/api/admin/pools`, `/api/admin/needs-attention` (orphans and stuck cleanups, with `adopt`, `destroy`, `remove` and `relink` actions, and host keys that changed or await acceptance, §7.11.7, with an `accept` action), `/api/admin/audit`, `POST /api/admin/reload`.
+`/api/admin/templates` (list, create, publish a version with `apply_policy_to_running`, test provision), `/api/admin/providers`, `/api/admin/discovery-sources` (§13.13), `/api/admin/secret-stores`, `/api/admin/permission-sets`, `/api/admin/groups`, `/api/admin/templates/{id}/home-files`, `/api/admin/quotas`, `/api/admin/pools`, `/api/admin/needs-attention` (orphans and stuck cleanups, with `adopt`, `destroy`, `remove` and `relink` actions, and host keys that changed or await acceptance, §7.11.7, with an `accept` action; see below), `/api/admin/audit`, `POST /api/admin/reload`.
 
 Groups and permission sets (§7.26.4, §7.26.5): `GET/POST /api/admin/groups`, `GET/PATCH/DELETE /api/admin/groups/{id}` (`GET` answers the members and sets; `PATCH` takes `name`, `description` and `proxy_group`, `""` unlinking), `PUT/DELETE /api/admin/groups/{id}/members/{user_id}`, `PUT/DELETE /api/admin/groups/{id}/permission-sets/{set_id}`, `GET/POST /api/admin/permission-sets` and `GET/PATCH/DELETE /api/admin/permission-sets/{id}` (sets declared in the configuration are listed first, read-only; a database set hidden by one is listed with `hidden_by_config`). Neither list is paginated.
 
 Templates (§7.2, §7.28): `GET/POST /api/admin/templates` (`POST` takes `name` and `spec`), `GET/PATCH/DELETE /api/admin/templates/{id}` (`PATCH` renames), `GET/POST /api/admin/templates/{id}/versions` (`POST` publishes `spec` with `apply_policy_to_running` and an optional `base_version`, answering the template, `changed` and `policy_changed`: `201` for a new version, `200` when nothing changed, `409 version_conflict` when `base_version` isn't current) and `GET /api/admin/templates/{id}/versions/{version}`. A template shows its `spec`, its `settings` in effect, the `overridden` keys, its `problems` and whether it is `usable`. Declared templates are listed first. `GET /api/templates` and `GET /api/templates/{id}` show any signed-in user, admins included, a summary of the usable templates their permission sets allow (`404` for any other, §7.28). None of these lists is paginated.
 
 Providers (§7.3, §7.25.1): `GET /api/admin/providers` and `GET /api/admin/providers/{id}` show each provider's id, name, type, source (`config` or `database`), whether a declared provider hides it, script path and timeout, the names of its `env` variables and whether each has a value (never the value), `pass_env` (declared providers only), health (§7.3.4), last failure and unsupported modes. A script provider has a `script` object and an OpenTofu provider a `module` object (`path`, `source` and `timeout`). `POST /api/admin/providers` makes a database provider from a name, a type (`script`, the default, or `opentofu`), a script file name or module folder name in the scripts folder, a timeout and `env`. `PATCH /api/admin/providers/{id}` changes the script or module (which clears the variables' values) and timeout, and takes `env` as a map where a string sets or replaces a variable, `null` removes it, and a variable left out stays. `DELETE /api/admin/providers/{id}` deletes one no template names (`409 provider_in_use` otherwise). `GET /api/admin/providers/scripts` lists the folder, the scripts in it a provider can use and the variables `providers_allowed_env` lets one set; `GET /api/admin/providers/modules` lists the module folders in it the same way. Declared providers answer writes with `409 config_managed`. The API takes admin-scope tokens, so the CLI can manage providers; the admin page's forms need a browser session, like the other admin pages' writes.
+
+Needs attention (§7.1.4, §7.34.3): `GET /api/admin/needs-attention` answers the items (`id`, `kind` - `orphan_resource`, `orphan_row` or `state_mismatch` - the provider, the instance's id, state and labels, the server when there is one, a destroy job's state and error, and when each was first and last seen) and each provider's last check. `POST /api/admin/needs-attention/check` queues a check (`202`). `POST /api/admin/needs-attention/{id}/adopt` takes `owner`, `template`, `name` and `region` and answers the new server (`201`); `POST .../{id}/destroy` queues the destroy job (`202`); `POST .../{id}/remove` answers the removed server; `POST .../{id}/relink` takes `instance_id` and answers the server. These take admin-scope tokens; the page's forms need a browser session.
 
 The audit log (§7.27): `GET /api/admin/audit` (`q`, `from`, `to`, `cursor`, `limit`; a query that doesn't parse answers `400 invalid_query` with `details.column`), `GET /api/admin/audit/export` (CSV, the same filters, `409` while another export runs) and `POST /api/admin/audit/purge` (`application/json` only, otherwise `415`: `{"confirm": "purge", "reason": "...", "q": "...", "from": ..., "to": ..., "dry_run": true}` answers the number that match, and the same body with `"expected_count": n` instead of `dry_run` purges, answering the numbers matched and deleted, or `409` when `n` entries no longer match).
 
@@ -1929,6 +1944,8 @@ Every field shows the value in effect. A field the current version doesn't set i
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+The needs attention list is also a page of its own, `GET /admin/needs-attention`, in the admin sidebar (§14.11). It lists reconciliation's items (§7.1.4) with a "Check now" button: an orphan instance with its state and label, and Adopt (owner, template, name and region) and Destroy (asks first); an orphan row with a link to the server, Re-link (to an orphan instance of the same provider) and Remove (asks first); and a state mismatch with both states and no action. Below it, each provider's last check shows when it ran and whether the list failed or the provider has no `list` mode.
+
 ### 14.7 Hosts (`GET /hosts`)
 
 ```
@@ -2023,8 +2040,8 @@ Each tab is its own page: Profile (`/account`: display name, email, and the user
 │ Permission sets  │ Disabling ends sessions and revokes tokens [Disable]  │
 │ Templates        │                                                       │
 │ Providers        │                                                       │
-│ Audit log        ├───────────────────────────────────────────────────────┤
-│                  │ Groups and permission sets                            │
+│ Needs attention  ├───────────────────────────────────────────────────────┤
+│ Audit log        │ Groups and permission sets                            │
 │                  │ Groups    platform                                    │
 │                  │ Assigned  co-owner [Unassign]   [viewer ▾] [Assign]   │
 │                  ├───────────────────────────────────────────────────────┤

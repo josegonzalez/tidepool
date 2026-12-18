@@ -27,7 +27,10 @@ func testProvidersCLI(t *testing.T, dataDir, veraFile string) {
 	if out := ok(t, "providers", "list", "--json"); !strings.Contains(out, `"health": "healthy"`) {
 		t.Errorf("providers list --json = %q", out)
 	}
-	if out := ok(t, "providers", "show", "DOCKER"); !strings.Contains(out, "Timeout:      10m") || !strings.Contains(out, "Last error:   none") ||
+	// The startup reconciliation lists docker, whose script isn't
+	// there, so its last error is that call's; one failure leaves it
+	// healthy.
+	if out := ok(t, "providers", "show", "DOCKER"); !strings.Contains(out, "Timeout:      10m") || !strings.Contains(out, "Health:       healthy") ||
 		!strings.Contains(out, "Unsupported:  none") || !strings.Contains(out, "Environment:  none") {
 		t.Errorf("providers show = %q", out)
 	}

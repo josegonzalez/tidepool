@@ -200,6 +200,7 @@ The OpenTofu runner (`internal/providers/tofu`) copies a module into the call's 
 | `internal/permissions/` | The permission set document, its validation, and the union and checks over it. |
 | `internal/templates/` | Templates and their versions, merged with the defaults block when read (`config.ResolveTemplate`), the declared templates' sync, and the API in `templatesapi/`. |
 | `internal/providers/` | The provider framework: requests, responses, state blobs and health, with the script runner in `script/`, the OpenTofu runner and its state backend in `tofu/`, the conformance suite and an in-memory `Fake` in `providertest/`, and the admin API in `providersapi/`. |
+| `internal/reconcile/` | Reconciliation (PRD §7.1.4): the periodic check that compares each provider's labelled instances with the servers, the needs attention list and its resolve actions, with the admin API in `reconcileapi/`. |
 | `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
 | `internal/events/` | The in-process publish/subscribe hub and its Server-Sent Events streams. |
 | `internal/activity/` | The activity feed: recording, listing, filters and retention, with `GET /api/events` in `activityapi/`. |

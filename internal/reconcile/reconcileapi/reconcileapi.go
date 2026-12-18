@@ -1,0 +1,174 @@
+// Package reconcileapi serves the needs attention list to admins (PRD
+// §7.1.4, §7.34.3, §13.8) under /api/admin/needs-attention: the drift
+// reconciliation found, each provider's last check, reconciling now,
+// and the actions that resolve an item (adopt, destroy, remove and
+// relink). Request bodies are JSON (415 otherwise) and capped in size;
+// every write is recorded in the audit log by the services.
+package reconcileapi
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/reconcile"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
+)
+
+// MaxBody caps the request bodies.
+const MaxBody = 16 << 10
+
+// Options configures the routes.
+type Options struct {
+	// Service is reconciliation. Required.
+	Service *reconcile.Service
+}
+
+type api struct{ svc *reconcile.Service }
+
+// Mount returns the function that adds the routes to a router, for
+// server.Options.Mount. The routes rely on auth.Service.Middleware for
+// sign-in.
+func Mount(o Options) func(chi.Router) {
+	a := &api{svc: o.Service}
+	return func(r chi.Router) {
+		r.Group(func(r chi.Router) {
+			r.Use(auth.RequireAdmin)
+			r.Get("/api/admin/needs-attention", a.list)
+			r.Post("/api/admin/needs-attention/check", a.check)
+			r.Post("/api/admin/needs-attention/{id}/adopt", a.adopt)
+			r.Post("/api/admin/needs-attention/{id}/destroy", a.destroy)
+			r.Post("/api/admin/needs-attention/{id}/remove", a.remove)
+			r.Post("/api/admin/needs-attention/{id}/relink", a.relink)
+		})
+	}
+}
+
+// writeErr answers err with its status and code.
+func writeErr(w http.ResponseWriter, err error) {
+	if ie, ok := errors.AsType[*vms.InvalidError](err); ok {
+		server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
+			Message: "The " + ie.Field + " is not valid: " + ie.Problem + ".", Details: &map[string]any{"field": ie.Field}}})
+		return
+	}
+	switch {
+	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound):
+		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
+	case errors.Is(err, reconcile.ErrKind):
+		server.WriteError(w, http.StatusConflict, "conflict", "That action doesn't resolve this kind of item.")
+	case errors.Is(err, reconcile.ErrBusy):
+		server.WriteError(w, http.StatusConflict, "conflict", "The instance is being destroyed.")
+	case errors.Is(err, vms.ErrState):
+		server.WriteError(w, http.StatusConflict, "conflict", "The server or instance has changed since the check; reconcile again.")
+	case errors.Is(err, vms.ErrNameTaken):
+		server.WriteError(w, http.StatusConflict, "name_taken", "The owner already has a server with that name.")
+	default:
+		server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+	}
+}
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// ItemJSON is an item as the API shows it.
+func ItemJSON(it reconcile.Item) gen.NeedsAttentionItem {
+	out := gen.NeedsAttentionItem{Id: it.ID, Kind: gen.NeedsAttentionKind(it.Kind), ProviderId: it.ProviderID,
+		Provider: it.ProviderName, InstanceId: it.InstanceID, Labels: it.Labels, VmId: optional(it.VMID),
+		FirstSeenAt: it.FirstSeen, LastSeenAt: it.LastSeen}
+	if it.InstanceState != "" {
+		st := gen.NeedsAttentionItemInstanceState(it.InstanceState)
+		out.InstanceState = &st
+	}
+	if it.VM != nil {
+		v := vmsapi.VMJSON(*it.VM)
+		out.Vm = &v
+	}
+	if it.Destroy != nil {
+		out.Destroy = &gen.NeedsAttentionDestroy{JobId: it.Destroy.ID, State: gen.NeedsAttentionDestroyState(it.Destroy.State),
+			Error: optional(it.Destroy.Error)}
+	}
+	return out
+}
+
+func (a *api) list(w http.ResponseWriter, r *http.Request) {
+	items, checks, err := a.svc.List(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := gen.NeedsAttentionList{Items: make([]gen.NeedsAttentionItem, len(items)), Checks: make([]gen.NeedsAttentionCheck, len(checks))}
+	for i, it := range items {
+		out.Items[i] = ItemJSON(it)
+	}
+	for i, c := range checks {
+		out.Checks[i] = gen.NeedsAttentionCheck{ProviderId: c.ProviderID, Provider: c.ProviderName, CheckedAt: c.CheckedAt,
+			Error: optional(c.Error), Unsupported: c.Unsupported}
+	}
+	server.WriteJSON(w, http.StatusOK, out)
+}
+
+func (a *api) check(w http.ResponseWriter, r *http.Request) {
+	job, err := a.svc.CheckNow(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusAccepted, gen.JobAccepted{JobId: job.ID})
+}
+
+func (a *api) adopt(w http.ResponseWriter, r *http.Request) {
+	var body gen.NeedsAttentionAdopt
+	if !server.DecodeJSON(w, r, MaxBody, &body) {
+		return
+	}
+	in := reconcile.AdoptInput{Owner: body.Owner, Template: body.Template, Name: body.Name}
+	if body.Region != nil {
+		in.Region = *body.Region
+	}
+	v, err := a.svc.Adopt(r.Context(), chi.URLParam(r, "id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusCreated, vmsapi.VMJSON(v))
+}
+
+func (a *api) destroy(w http.ResponseWriter, r *http.Request) {
+	job, err := a.svc.Destroy(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusAccepted, gen.JobAccepted{JobId: job.ID})
+}
+
+func (a *api) remove(w http.ResponseWriter, r *http.Request) {
+	v, err := a.svc.Remove(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, vmsapi.VMJSON(v))
+}
+
+func (a *api) relink(w http.ResponseWriter, r *http.Request) {
+	var body gen.NeedsAttentionRelink
+	if !server.DecodeJSON(w, r, MaxBody, &body) {
+		return
+	}
+	v, err := a.svc.Relink(r.Context(), chi.URLParam(r, "id"), body.InstanceId)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, vmsapi.VMJSON(v))
+}

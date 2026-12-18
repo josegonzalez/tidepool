@@ -106,6 +106,31 @@ input[type="datetime-local"] {
 }
 .purge-count { margin: 0; padding-top: 7px; }
 
+/* Needs attention (§14.6): each item's actions sit at the end of its
+ * row; Adopt opens its form below the button. */
+.needs-table td { vertical-align: top; }
+.needs-what { min-width: 0; overflow-wrap: anywhere; }
+.needs-actions { white-space: nowrap; }
+.needs-actions > form, .needs-actions > details { display: inline-block; vertical-align: top; margin-left: var(--space-2); }
+.needs-form summary { list-style: none; }
+.needs-form summary::-webkit-details-marker { display: none; }
+.needs-form[open] { display: block; margin: var(--space-2) 0 0; }
+.needs-form form {
+  display: grid;
+  grid-template-columns: auto minmax(10em, 16em);
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  background: var(--bg-panel);
+  border-radius: var(--radius-control);
+  text-align: left;
+  white-space: normal;
+}
+.needs-form form .btn { grid-column: 1 / -1; justify-self: end; }
+.needs-relink { display: inline-flex; gap: var(--space-2); }
+.needs-error { color: var(--text-danger); }
+
 @media (max-width: 900px) {
   .admin-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .admin-sidebar { position: static; }
@@ -146,4 +171,10 @@ input[type="datetime-local"] {
   .tag-list .btn-small { min-height: var(--touch-target); }
   .entry-details summary { min-height: var(--touch-target); display: flex; align-items: center; }
   input[type="datetime-local"] { min-height: var(--touch-target); }
+  .needs-actions { white-space: normal; }
+  .needs-actions > form, .needs-actions > details { display: block; margin: var(--space-2) 0 0; }
+  .needs-form summary, .needs-actions .btn-small { min-height: var(--touch-target); }
+  .needs-form form { grid-template-columns: 1fr; }
+  .needs-actions > .needs-relink { display: flex; }
+  .needs-relink select { flex: 1; }
 }

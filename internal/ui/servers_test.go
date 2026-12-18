@@ -18,7 +18,9 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
@@ -33,6 +35,8 @@ type vmSite struct {
 	t *testing.T
 	h http.Handler
 	u *UI
+	// rc is the needs attention list the admin page shows.
+	rc *reconcile.Service
 
 	mu       sync.Mutex
 	perms    permissions.Permissions
@@ -48,12 +52,14 @@ func newVMSite(t *testing.T) *vmSite {
 		}
 		return activity.Viewer{}, activity.ErrUnauthenticated
 	}
+	s.rc = reconcile.New(reconcile.Options{Store: s.Store, Recorder: s.Recorder, Queue: s.Queue, Providers: s.Providers,
+		VMs: s.Service, Config: func() *config.Config { return s.Config }, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	u, err := New(Options{Logger: slog.New(slog.DiscardHandler), Feed: s.Feed, Viewer: viewer, Clock: s.Clock, Templates: s.Templates,
 		Providers: s.Providers, VMs: s.Service, Permissions: func(context.Context, string) (permissions.Permissions, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}})
+		}, Reconcile: s.rc})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +85,9 @@ func newVMSite(t *testing.T) *vmSite {
 	})
 	u.Mount(r)
 	u.MountStreams(r)
+	// The admin pages need sign-in, which this site doesn't have; the
+	// needs attention page is mounted on its own.
+	u.mountNeeds(r)
 	s.h, s.u = r, u
 	return s
 }

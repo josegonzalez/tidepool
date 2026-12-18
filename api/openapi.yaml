@@ -2405,6 +2405,204 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/needs-attention:
+    get:
+      operationId: listNeedsAttention
+      tags: [Admin]
+      summary: List the needs attention items
+      description: |
+        The drift reconciliation found (PRD §7.1.4, §7.34.3): orphan
+        resources (instances with the installation's label that no
+        server records), orphan rows (servers whose instance the
+        provider no longer lists) and state mismatches (a running server
+        whose instance is stopped, or a stopped one whose instance
+        runs), by kind and then oldest first, with each provider's last
+        check. Not paginated. Admins only.
+      responses:
+        "200":
+          description: The items and checks.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NeedsAttentionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/needs-attention/check:
+    post:
+      operationId: checkNeedsAttention
+      tags: [Admin]
+      summary: Reconcile now
+      description: |
+        Queues a reconciliation, or answers the one already pending or
+        running. Admins only.
+      responses:
+        "202":
+          $ref: "#/components/responses/Accepted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/needs-attention/{id}/adopt:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: adoptNeedsAttention
+      tags: [Admin]
+      summary: Adopt an orphan resource
+      description: |
+        Records a server for an orphan resource under the owner,
+        template, name and region given. The template must use the
+        instance's provider. The server keeps the id the instance's
+        `tidepool.vm` label names when no server has it, after every
+        join token and agent certificate issued for that id is revoked;
+        a running instance's server is `bootstrapping` until an agent
+        joins afresh, and a stopped one's is `stopped`. Another kind of
+        item, or one being destroyed, answers `409 conflict`. Admins
+        only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NeedsAttentionAdopt"
+      responses:
+        "201":
+          description: The new server.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VM"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/needs-attention/{id}/destroy:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: destroyNeedsAttention
+      tags: [Admin]
+      summary: Destroy an orphan resource
+      description: |
+        Queues the job that destroys an orphan resource through its
+        provider and checks it is gone, which takes the item off the
+        list. Another kind of item, or one already being destroyed,
+        answers `409 conflict`. Admins only.
+      responses:
+        "202":
+          $ref: "#/components/responses/Accepted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/needs-attention/{id}/remove:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: removeNeedsAttention
+      tags: [Admin]
+      summary: Remove an orphan row
+      description: |
+        Marks an orphan row's server `terminated` without calling its
+        provider, revoking its join tokens and agent certificates and
+        deleting its provider state; the row is kept for the record.
+        Another kind of item, or a server no longer in a state that
+        allows it, answers `409 conflict`. Admins only.
+      responses:
+        "200":
+          description: The removed server.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VM"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/needs-attention/{id}/relink:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: relinkNeedsAttention
+      tags: [Admin]
+      summary: Re-link an orphan row
+      description: |
+        Points an orphan row's server at an orphan resource of its
+        provider, named by its instance id, and takes both items off the
+        list. The server keeps its state. An instance id that isn't an
+        orphan resource of the server's provider answers `400
+        bad_request`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NeedsAttentionRelink"
+      responses:
+        "200":
+          description: The re-linked server.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VM"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/providers:
     get:
       operationId: listProviders
@@ -3756,6 +3954,118 @@ components:
         e:
           type: string
           description: The exponent, base64url without padding.
+    NeedsAttentionKind:
+      type: string
+      description: A kind of drift (PRD §7.1.4).
+      enum: [orphan_resource, orphan_row, state_mismatch]
+    NeedsAttentionDestroy:
+      type: object
+      required: [job_id, state]
+      additionalProperties: false
+      properties:
+        job_id:
+          type: string
+        state:
+          type: string
+          enum: [pending, running, succeeded, failed, cancelled]
+        error:
+          type: string
+          description: The job's last error, when it failed an attempt.
+    NeedsAttentionItem:
+      type: object
+      required: [id, kind, provider_id, provider, instance_id, labels, first_seen_at, last_seen_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/NeedsAttentionKind"
+        provider_id:
+          type: string
+        provider:
+          type: string
+          description: The provider's name.
+        instance_id:
+          type: string
+          description: |
+            The provider's id of the instance, empty for a list entry
+            whose create never reported one; for an orphan row, the
+            instance the server records.
+        instance_state:
+          type: string
+          description: The state the provider lists the instance in; absent for an orphan row.
+          enum: [pending, running, stopped]
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        vm_id:
+          type: string
+          description: The server the instance's `tidepool.vm` label names, or the orphan row's or mismatched server.
+        vm:
+          $ref: "#/components/schemas/VM"
+        destroy:
+          $ref: "#/components/schemas/NeedsAttentionDestroy"
+        first_seen_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+    NeedsAttentionCheck:
+      type: object
+      required: [provider_id, provider, checked_at, unsupported]
+      additionalProperties: false
+      properties:
+        provider_id:
+          type: string
+        provider:
+          type: string
+        checked_at:
+          type: string
+          format: date-time
+        error:
+          type: string
+          description: Why the provider couldn't be listed; its items are kept from the check before.
+        unsupported:
+          type: boolean
+          description: The provider has no list mode, so nothing is checked for it.
+    NeedsAttentionList:
+      type: object
+      required: [items, checks]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NeedsAttentionItem"
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/NeedsAttentionCheck"
+    NeedsAttentionAdopt:
+      type: object
+      required: [owner, template, name]
+      additionalProperties: false
+      properties:
+        owner:
+          type: string
+          description: The owner's username or id.
+        template:
+          type: string
+          description: A template's id or name.
+        name:
+          type: string
+        region:
+          type: string
+          description: One of the template's regions; its first when absent.
+    NeedsAttentionRelink:
+      type: object
+      required: [instance_id]
+      additionalProperties: false
+      properties:
+        instance_id:
+          type: string
     Error:
       type: object
       description: The body of every error response.

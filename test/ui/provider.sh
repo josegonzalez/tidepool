@@ -2,15 +2,26 @@
 # A script provider (PRD §7.3.1) for the browser tests: it makes no
 # instances, and answers each mode as a provider that did would, so
 # servers created in the UI move through their states without a cloud.
-# create returns a random instance id and fixed addresses, status and
-# list report nothing left (so terminate finishes), start says it
-# delivered the user-data with the start's join token (§7.4.5), and
-# every other mode the servers use succeeds with an empty response.
+# create returns a random instance id and fixed addresses, status
+# reports nothing left (so terminate finishes), start says it delivered
+# the user-data with the start's join token (§7.4.5), and every other
+# mode the servers use succeeds with an empty response.
+#
+# list reports the instances in UI_LIST_FILE, when the provider's env
+# sets it and the file exists: one per line, as "<instance id> <state>
+# <server id>", each labelled with the request's installation and that
+# server, so the needs attention spec can make drift. destroy takes the
+# instance off the file.
 set -euo pipefail
 
-# The request on stdin is read and dropped, so Tidepool's write never
-# meets a closed pipe.
-cat >/dev/null
+# The request on stdin is read whole, so Tidepool's write never meets a
+# closed pipe.
+request=$(cat)
+
+# field prints the request's top-level string field named $1.
+field() {
+  printf '%s' "$request" | sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p"
+}
 
 case "${1:-}" in
   create)
@@ -20,12 +31,27 @@ case "${1:-}" in
     printf '{"result":{"state":"gone"}}\n'
     ;;
   list)
-    printf '{"result":{"instances":[]}}\n'
+    instances=""
+    if [[ -n ${UI_LIST_FILE:-} && -f $UI_LIST_FILE ]]; then
+      installation=$(field tidepool.installation)
+      while read -r id state vm; do
+        [[ -n ${id:-} ]] || continue
+        instances+="${instances:+,}{\"instance_id\":\"$id\",\"state\":\"$state\",\"labels\":{\"tidepool.installation\":\"$installation\",\"tidepool.vm\":\"$vm\"}}"
+      done <"$UI_LIST_FILE"
+    fi
+    printf '{"result":{"instances":[%s]}}\n' "$instances"
     ;;
   start)
     printf '{"result":{"user_data_delivered":true}}\n'
     ;;
-  stop | destroy)
+  destroy)
+    id=$(field instance_id)
+    if [[ -n $id && -n ${UI_LIST_FILE:-} && -f $UI_LIST_FILE ]]; then
+      awk -v id="$id" '$1 != id' "$UI_LIST_FILE" >"$UI_LIST_FILE.$$"
+      mv -- "$UI_LIST_FILE.$$" "$UI_LIST_FILE"
+    fi
+    ;;
+  stop)
     ;;
   *)
     exit 64
