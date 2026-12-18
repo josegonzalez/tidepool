@@ -27,7 +27,7 @@ func TestReconnectLoopRefused(t *testing.T) {
 	e := newTEnvWith(t, RegistryOptions{Clock: clk})
 	for i := range openBurst {
 		e.dial(t, "vm1", int64(10+i))
-		<-e.opened
+		e.waitOpened(t)
 	}
 	_, err := e.tryDial(t, "vm1", 20)
 	var se *StatusError
@@ -43,7 +43,7 @@ func TestReconnectLoopRefused(t *testing.T) {
 	}
 	// Another agent has its own limit.
 	e.dial(t, "vm2", 30)
-	<-e.opened
+	e.waitOpened(t)
 	// Each openEvery gives one more.
 	clk.Advance(openEvery / 2)
 	if _, err := e.tryDial(t, "vm1", 21); !errors.As(err, &se) || se.RetryAfter != openEvery/2 {
@@ -51,7 +51,7 @@ func TestReconnectLoopRefused(t *testing.T) {
 	}
 	clk.Advance(openEvery / 2)
 	e.dial(t, "vm1", 22)
-	if got := <-e.opened; got != "vm1" {
+	if got := e.waitOpened(t); got != "vm1" {
 		t.Errorf("opened %s", got)
 	}
 }

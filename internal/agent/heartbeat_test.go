@@ -212,15 +212,20 @@ func TestRunCommand(t *testing.T) {
 	// A command that succeeds but leaves a child running, as a script
 	// starting a daemon, returns at once and succeeds, and the child
 	// keeps running and writing; one that fails still fails.
-	mark := filepath.Join(t.TempDir(), "alive")
-	start = time.Now()
+	// The child writes only once the test opens its gate, after the
+	// command returned: a child on a timer of its own can write before
+	// the output is copied on a loaded machine. It gives up waiting
+	// after 10 seconds, so a command that waited for it fails instead of
+	// hanging.
+	gate, mark := filepath.Join(t.TempDir(), "gate"), filepath.Join(t.TempDir(), "alive")
 	bg := newTail(100)
-	script := "(sleep 0.3; echo late; touch " + mark + ") & echo started"
+	script := "(i=0; while [ ! -e " + gate + " ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done; echo late; touch " +
+		mark + ") & echo started"
 	if err := runCommand(t.Context(), bg, dir, "/bin/sh", "-c", script); err != nil || bg.String() != "started\n" {
-		t.Errorf("a background child failed the command: %v %q", err, bg.String())
+		t.Errorf("a background child failed the command, or the command waited for it: %v %q", err, bg.String())
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Errorf("waited %s for the background child", time.Since(start))
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(mark); err == nil {

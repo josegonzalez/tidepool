@@ -287,6 +287,45 @@ func upgradeDue(a *Agent, sv string) bool {
 	return ok && !at.After(a.clock.Now())
 }
 
+// waitRetrying waits for cond, which the agent's goroutines make true.
+// An attempt that fails, as a connection refused while the server still
+// counts the agent's earlier ones on a loaded machine, has the agent try
+// again after a wait on its clock: once the agent logs one, the clock
+// moves by that wait at each poll, so the retry runs whenever its timer
+// is armed.
+func (u *upgrading) waitRetrying(t *testing.T, e *env, what string, cond func() bool) {
+	t.Helper()
+	var wait time.Duration
+	eventually(t, what, func() bool {
+		if cond() {
+			return true
+		}
+		if waits := retryWaits(u.logs.String()); len(waits) > 0 {
+			wait = waits[len(waits)-1]
+		}
+		if wait > 0 {
+			e.clock.Advance(wait)
+		}
+		return false
+	})
+}
+
+// retryWaits returns the waits of the agent's "trying again" log lines,
+// oldest first.
+func retryWaits(logs string) []time.Duration {
+	var waits []time.Duration
+	for line := range strings.Lines(logs) {
+		var l struct{ Msg, Wait string }
+		if json.Unmarshal([]byte(line), &l) != nil || !strings.HasSuffix(l.Msg, "; trying again") {
+			continue
+		}
+		if d, err := time.ParseDuration(l.Wait); err == nil {
+			waits = append(waits, d)
+		}
+	}
+	return waits
+}
+
 // TestUpgradeRefusals serves binaries the agent must refuse, each
 // failure recorded and reported, and the agent's own binary kept.
 func TestUpgradeRefusals(t *testing.T) {
@@ -319,8 +358,13 @@ func TestUpgradeRefusals(t *testing.T) {
 			e.newToken(t)
 			tc.serve(e)
 			u := e.newUpgrading(t, "1.0.0", t.TempDir())
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("agent logs:\n%s", u.logs.String())
+				}
+			})
 			run(t, u.Agent)
-			eventually(t, "the failure", func() bool {
+			u.waitRetrying(t, e, "the failure", func() bool {
 				st, _ := loadUpgrade(u.dir)
 				return st.Failed != nil && st.Failed.Reported
 			})
