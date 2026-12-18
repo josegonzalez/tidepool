@@ -39,12 +39,15 @@ const (
 
 // Env is a Service and what it is made of.
 type Env struct {
-	T         testing.TB
-	Store     *store.Store
-	Clock     *clock.Fake
-	Config    *config.Config
-	Fake      *providertest.Fake
-	Recorder  *audit.Recorder
+	T        testing.TB
+	Store    *store.Store
+	Clock    *clock.Fake
+	Config   *config.Config
+	Fake     *providertest.Fake
+	Recorder *audit.Recorder
+	// Feed is the activity feed the Service records its lifecycle
+	// entries on.
+	Feed      *activity.Feed
 	Queue     *jobs.Queue
 	Providers *providers.Service
 	Templates *templates.Service
@@ -82,7 +85,8 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Recorder = audit.New(audit.Options{Store: e.Store, Clock: e.Clock})
 	hub := events.New(events.Options{Clock: e.Clock})
 	tb.Cleanup(hub.Close)
-	feed := activity.New(activity.Options{Store: e.Store, Hub: hub, Clock: e.Clock})
+	e.Feed = activity.New(activity.Options{Store: e.Store, Hub: hub, Clock: e.Clock})
+	feed := e.Feed
 	e.Queue = jobs.New(e.Store, jobs.Options{Clock: e.Clock})
 	e.Providers = providers.New(providers.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock,
 		New: func(config.Provider) (providers.Provider, error) { return p, nil }})

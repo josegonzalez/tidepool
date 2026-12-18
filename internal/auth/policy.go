@@ -184,6 +184,17 @@ var DefaultRules = map[string]Rule{
 	"POST /api/vms/{id}/start": {Scope: ScopeVMControl},
 	"POST /api/vms/{id}/stop":  {Scope: ScopeVMControl},
 	"GET /api/vms/{id}/events": {},
+	// The servers pages (#135): reading them is like reading the API's,
+	// and acting takes a browser session, as the account pages do; the
+	// handlers check whose servers they are with the API's rules.
+	"GET /vms":                 ruleRead,
+	"GET /vms/new":             ruleRead,
+	"POST /vms":                ruleBrowser,
+	"GET /vms/{id}":            ruleRead,
+	"POST /vms/{id}/start":     ruleBrowser,
+	"POST /vms/{id}/stop":      ruleBrowser,
+	"POST /vms/{id}/terminate": ruleBrowser,
+	"GET /ui/vms/stream":       ruleRead,
 
 	// Providers (PRD §7.3, #31): admins manage them, with an admin-scope
 	// token through the API, and from a browser session on the admin

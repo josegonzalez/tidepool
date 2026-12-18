@@ -1,0 +1,75 @@
+{{/* The servers list (servers.go): the caller's servers, or for an
+     admin everyone's, newest first, filtered by state, in a table that
+     becomes a card per server on phones. "Load more" replaces its row
+     with the next page's rows. The panel reloads itself when a server
+     it may show changes, from the live stream it opens, keeping the rows
+     shown (05-servers.js); its controls have ids so htmx keeps their
+     focus. */}}
+{{define "head" -}}
+<script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div id="vms-panel" class="account-panel" data-panel{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
+  {{- with .ReloadURL}}
+  <div hidden data-reload-rows hx-get="{{.}}" hx-trigger="sse:activity, sse:reset" hx-target="#vms-panel" hx-select="#vms-panel" hx-swap="outerHTML"></div>
+  {{- end}}
+  <div class="section-head">
+    <h1>Servers</h1>
+    <span class="grow"></span>
+    <form class="activity-filters" action="/vms" method="get" hx-get="/vms" hx-trigger="change" hx-target="#vms-panel" hx-select="#vms-panel" hx-swap="outerHTML" hx-push-url="true">
+      {{- if .Admin}}
+      <select id="vms-who" name="who" aria-label="Whose servers">
+        {{- range .WhoOpts}}
+        <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+      {{- end}}
+      <select id="vms-state" name="state" aria-label="State">
+        {{- range .StateOpts}}
+        <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+      <noscript><button class="btn" type="submit">Filter</button></noscript>
+    </form>
+  </div>
+  <section class="card" aria-label="Servers">
+    {{- if .Servers}}
+    <table class="rows-table servers-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th>{{if .All}}<th scope="col" role="columnheader">Owner</th>{{end}}<th scope="col" role="columnheader">Template</th><th scope="col" role="columnheader">Region</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Created</th></tr></thead>
+      <tbody id="vms-rows" role="rowgroup">
+        {{- template "server-rows" .}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="servers">
+      <p class="empty-title">No servers</p>
+      <p class="muted">{{if or .All .Filtered}}No server matches the filter.{{else}}You have no servers. <a href="/vms/new">Create one</a> from a template.{{end}}</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}
+
+{{define "server-rows" -}}
+{{- $all := .All}}
+{{- range .Servers}}
+<tr role="row">
+  <td role="cell" data-label="Server"><a id="vms-row-{{.ID}}" href="{{.Href}}">{{.Name}}</a></td>
+  {{- if $all}}
+  <td role="cell" data-label="Owner">{{.Owner}}</td>
+  {{- end}}
+  <td role="cell" data-label="Template">{{.Template}} <span class="muted">v{{.TemplateVersion}}</span></td>
+  <td role="cell" data-label="Region">{{.Region}}</td>
+  <td role="cell" data-label="State">{{template "state" .State}}</td>
+  <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
+</tr>
+{{- end}}
+{{- with $more := .MoreURL}}
+<tr role="row" class="rows-more">
+  <td role="cell" colspan="{{$.Columns}}"><button id="vms-more" class="btn" type="button" hx-get="{{$more}}" hx-select="#vms-rows > tr" hx-target="closest tr" hx-swap="outerHTML">Load more</button></td>
+</tr>
+{{- end}}
+{{- end}}

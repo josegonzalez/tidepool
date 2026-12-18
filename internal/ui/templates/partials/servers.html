@@ -1,0 +1,54 @@
+{{/* The servers' shared parts (servers.go): a state as a colored dot
+     and its name, and the home page's server cards (PRD §14.2). */}}
+{{define "state" -}}
+<span class="state state-{{.}}">{{.}}</span>
+{{- end}}
+
+{{/* The home page's cards: the user's servers, newest first, then the
+     new-server tile. The section reloads itself when one of them
+     changes, from the live stream it opens, asking for the cards alone;
+     its links and buttons have ids so htmx keeps their focus. A card's
+     Start and Stop post a plain form and come back to the home page. */}}
+{{define "server-cards" -}}
+<section id="server-cards" class="servers" aria-labelledby="servers-heading"{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
+  {{- if .StreamURL}}
+  <div hidden hx-get="/" hx-trigger="sse:activity, sse:reset" hx-target="#server-cards" hx-select="#server-cards" hx-swap="outerHTML"></div>
+  {{- end}}
+  <div class="section-head">
+    <h1 id="servers-heading">My servers</h1>
+    <span class="muted quota" data-count>{{if .Count}}{{.Count}} server{{if ne .Count 1}}s{{end}}{{else}}No servers yet{{end}}</span>
+    <span class="grow"></span>
+    <a id="cards-all" class="btn show-all" href="/vms">Show all servers</a>
+  </div>
+  <div class="server-grid">
+    {{- range .Cards}}
+    <article class="card server-card" aria-label="{{.Name}}">
+      <div class="server-card-head">
+        <a id="card-{{.ID}}" class="server-card-name" href="{{.Href}}">{{.Name}}</a>
+        {{template "state" .State}}
+      </div>
+      <div class="muted server-card-meta">{{.Template}} · {{.Region}}</div>
+      {{- with .Since}}
+      <div class="chips"><span class="chip">{{.}}</span></div>
+      {{- end}}
+      {{- if or .CanStart (eq .State "running")}}
+      <div class="server-card-actions">
+        {{- if .CanStart}}
+        <form method="post" action="{{.Href}}/start"><input type="hidden" name="back" value="home"><button id="card-start-{{.ID}}" class="btn" type="submit" aria-label="Start {{.Name}}">Start</button></form>
+        {{- end}}
+        {{- if eq .State "running"}}
+        <form method="post" action="{{.Href}}/stop"><input type="hidden" name="back" value="home"><button id="card-stop-{{.ID}}" class="btn" type="submit" aria-label="Stop {{.Name}}">Stop</button></form>
+        {{- end}}
+      </div>
+      {{- end}}
+    </article>
+    {{- else}}
+    <div class="card empty-card" data-empty="servers">
+      <p class="empty-title">You have no servers</p>
+      <p class="muted">Start one from a template. Your servers show up here with their state, timers and a Connect button.</p>
+    </div>
+    {{- end}}
+    <a id="cards-new" class="new-server-tile" href="/vms/new">+ New server from a template</a>
+  </div>
+</section>
+{{- end}}

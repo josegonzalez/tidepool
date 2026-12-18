@@ -1,8 +1,10 @@
 // Screenshots of the home page in both themes at desktop and phone sizes,
-// of the slide-in menu, the account and admin pages and the sign-in page, written to
-// test-results/screenshots/ for reviewing a change (CI keeps them when a
-// run fails).
+// of the slide-in menu, the account, admin and servers pages and the
+// sign-in page, written to test-results/screenshots/ for reviewing a
+// change (CI keeps them when a run fails).
 import { test } from "../join.mjs";
+import { expect } from "../fixtures.mjs";
+import { serverMember, createServer, waitForState, agentConnected } from "../servers.mjs";
 
 const sizes = {
   desktop: { width: 1280, height: 900 },
@@ -98,6 +100,40 @@ for (const theme of ["light", "dark"]) {
         await page.getByRole("button", { name: /Admin\s*Audit log/ }).click();
         await page.getByRole("navigation", { name: "Admin" }).waitFor();
         await page.screenshot({ path: `test-results/screenshots/admin-menu-${theme}-${size}.png` });
+      }
+    });
+  }
+}
+
+// The servers pages, as a new member with three servers: brave-otter
+// running, calm-heron bootstrapping and quick-lynx stopped. The home
+// page with its cards, the list, brave-otter's detail page and the
+// new-server form.
+for (const theme of ["light", "dark"]) {
+  for (const [size, viewport] of Object.entries(sizes)) {
+    test(`screenshot: servers, ${theme}, ${size}`, async ({ join, request }) => {
+      const { member } = await serverMember(join, request, { viewport, theme });
+      const { page } = member;
+      const quick = await createServer(member, { name: "quick-lynx", region: "sfo3" });
+      const calm = await createServer(member, { name: "calm-heron" });
+      const brave = await createServer(member, { name: "brave-otter" });
+      for (const vm of [quick, calm, brave]) {
+        await waitForState(member, vm.id, "bootstrapping");
+      }
+      await agentConnected(request, quick.id);
+      await agentConnected(request, brave.id);
+      await waitForState(member, quick.id, "running");
+      expect((await member.context.request.post(`/api/vms/${quick.id}/stop`)).status()).toBe(202);
+      await waitForState(member, quick.id, "stopped");
+      for (const [name, path] of [
+        ["home", "/"],
+        ["list", "/vms"],
+        ["detail", "/vms/" + brave.id],
+        ["new", "/vms/new"],
+      ]) {
+        await page.goto(path);
+        await page.waitForFunction(() => window.Alpine !== undefined);
+        await page.screenshot({ path: `test-results/screenshots/servers-${name}-${theme}-${size}.png`, fullPage: true });
       }
     });
   }

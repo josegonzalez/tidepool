@@ -1,0 +1,86 @@
+/* The servers pages (PRD §14.2, §14.3, ui-layout.md): the home page's
+ * server cards, the list, and a server's detail page, layout B: the
+ * header with its actions, then the main column and a side column. On
+ * phones the side column moves under the main one and the actions
+ * become a two-by-two grid. */
+.server-card-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.server-card-name { font-weight: 600; font-size: 15px; color: var(--text-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-card-name:hover { color: var(--link); }
+.server-card-meta { font-size: var(--text-sm); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.server-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.rows-more td { text-align: center; }
+
+.server-panel { display: flex; flex-direction: column; gap: var(--space-5); }
+.server-head { display: flex; flex-direction: column; gap: var(--space-3); }
+.server-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.server-title h1 { font-size: 22px; overflow-wrap: anywhere; }
+.server-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.server-panel > .form-error { margin: 0; overflow-wrap: anywhere; }
+.server-failure {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-danger);
+  border-radius: var(--radius-control);
+  color: var(--text-danger);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.server-columns { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: flex-start; }
+.server-main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.server-side { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.side-card { padding: 14px var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
+.side-card h2 { margin: 0; }
+.details {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.details dd { margin: 0; }
+.details .wrap { word-break: break-all; }
+
+/* The progress log: one line per step, a check for a finished one, a
+ * cross for a failed one, and a pulsing dot on the step in progress. A
+ * provider's output keeps its lines. */
+.progress-log {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.9;
+}
+.progress-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-2); }
+.progress-mark { flex: none; width: 1em; text-align: center; }
+.progress-done .progress-mark { color: var(--text-ok); }
+.progress-failed .progress-mark, .progress-failed .progress-text { color: var(--text-danger); }
+.progress-active .progress-mark::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--state-transitional);
+  animation: progress-pulse 1.2s ease-in-out infinite;
+}
+@keyframes progress-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .progress-active .progress-mark::before { animation: none; } }
+.progress-text { overflow-wrap: anywhere; min-width: 0; white-space: pre-wrap; }
+.progress-time { margin-left: auto; }
+
+@media (max-width: 640px) {
+  .server-panel { gap: var(--space-3); }
+  .server-title { gap: var(--space-2) 10px; }
+  .server-title h1 { font-size: 20px; }
+  .server-meta { flex-basis: 100%; font-size: var(--text-sm); }
+  .server-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .server-actions .btn, .server-card-actions .btn { width: 100%; min-height: var(--touch-target); }
+  .server-card-actions form { flex: 1; }
+  .server-columns { gap: var(--space-3); }
+  .progress-log { padding: 10px 14px; }
+}

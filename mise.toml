@@ -49,7 +49,7 @@ run = "golangci-lint run ./..."
 
 [tasks."lint:shell"]
 description = "Run shellcheck on the shell scripts and bats tests"
-run = "shellcheck scripts/*.sh examples/providers/*/*.sh test/bats/*.bats test/image/*.sh internal/vms/*.sh"
+run = "shellcheck scripts/*.sh examples/providers/*/*.sh test/bats/*.bats test/image/*.sh internal/vms/*.sh test/ui/*.sh"
 
 [tasks."lint:tofu"]
 description = "Check the OpenTofu example modules with tofu fmt and tofu validate"

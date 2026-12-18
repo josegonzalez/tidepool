@@ -85,7 +85,7 @@ var uiTest *uiTestHooks
 // uiTestHooks are the browser tests' hooks into the server.
 type uiTestHooks struct {
 	// routes adds the test routes.
-	routes func(feed *activity.Feed, clk clock.Clock) func(chi.Router)
+	routes func(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(chi.Router)
 	// viewer wraps the feed's viewer.
 	viewer func(next activity.ViewerFunc) activity.ViewerFunc
 	// rules are the access rules of the test routes.
@@ -357,7 +357,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
-		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current})
+		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions})
 	if err != nil {
 		return err
 	}
@@ -401,7 +401,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			auditapi.Mount(auditOpts)(r)
 			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
-				uiTest.routes(feed, c.clock)(r)
+				uiTest.routes(feed, c.clock, vmSvc)(r)
 			}
 		},
 		// The audit export and purge can outlast the request timeout, and

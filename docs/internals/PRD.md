@@ -139,7 +139,7 @@ A server becomes `running` when its agent's tunnel opens (§7.6.2); a tunnel tha
 
 A server is created through any of these channels. All of them take the same options and end in the same flow (§7.4).
 
-- **Web UI.** A "New server" button opens a form with name, template, region, data volume size, repo URL and branch, and an optional pause. Submitting opens the server's detail page with the live progress log and a Connect menu (web terminal, SSH and mosh commands, ssh_config for IDEs).
+- **Web UI.** A "New server" button opens a form with name, template, region, data volume size, repo URL and branch, and an optional pause. Submitting opens the server's detail page with the live progress log and a Connect menu (web terminal, SSH and mosh commands, ssh_config for IDEs). For now the form (`GET /vms/new`) takes the name, a template the user may use and one of its regions, as the API does; the other options and the Connect menu come with their features.
 - **CLI.** `tidepool create [name] [--template t] [--region r] [--size 50G] [--repo url] [--branch b] [--preset p] [--connect]`. It streams the progress log; `--connect` opens a shell when the server is ready. For now `create` takes `name`, `--template` and `--region`, prints each new state as the server is provisioned, and returns once it is `bootstrapping` (`--no-wait` returns at once, and `--wait-timeout` bounds the wait); the other options come with their features. `tidepool list`, `info`, `start`, `stop` and `terminate` take a server's name or id; a terminated server, whose name may be in use again, is named by its id.
 - **SSH.** Connecting to a name that does not exist (`ssh brave-otter@gateway`), or choosing "Create" in the interactive menu (§7.11.2). What happens is the connect behavior of §7.1.3.
 - **API.** `POST /api/vms` (§13.2) returns the server and a job id.
@@ -796,7 +796,7 @@ The UI is server-rendered HTML with HTMX and Alpine.js, the stack and rationale 
 - **Hosts.** Registered hosts with labels, profile, mode and health, connect buttons for hosts the user has grants on, and access requests and approvals (§14.7, §14.8).
 - **Admin.** Templates and the template editor (§14.5), host profiles (§14.9), host join tokens, providers, secret stores, warm pools, fleet and quotas (§14.6), users and invites, groups, permission sets, "Needs attention", audit log. The admin pages share a sidebar with a link per page (§14.11), and the top bar's Admin link, shown only to admins, opens the users page.
 
-The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11).
+The activity feed, timers, progress logs and server states update live over Server-Sent Events, and live session views over WebSocket (§13.11). For now the servers pages (the cards, the list and the detail page) reload what they show when a lifecycle entry about one of their servers reaches the activity feed's hub, over `/ui/vms/stream`, so state changes are live; a progress line without such an entry shows at the next state change or reload, until the server stream of §13.11 arrives (#139).
 
 **Activity feed.** The feed has its own table, `activity_events`, rather than reading the audit log: each entry is one line (kind, action, owner, actor, target and a short summary), recorded with the change it describes. Its kinds are `session`, `lifecycle` and `job`. "Mine" shows entries on the user's own servers and jobs, and entries the user caused. "All" shows every entry the user can see: everything for admins, and for developers their own servers and jobs plus the entries they caused, joined by shared servers once sharing (§7.17.1) and groups exist. A signed-in user starts on "Mine". The feed shows 50 entries at a time, newest first, with "Load more" for the next 50, and new entries arrive live at the top. Entries are kept for `retention.activity` (90 days by default) and deleted at startup and hourly in batches. A request nobody is signed in for sees no entries.
 
@@ -1802,6 +1802,8 @@ A host's response includes its host key state (`pinned`, `pending` or `changed`)
 
 Your servers come first as cards, with quota use and a tile to start a new server; the feed sits below, filtered by whose activity and by kind (sessions, lifecycle, jobs). Entries arrive live. On phones the cards become a sideways strip above the feed.
 
+The cards are the user's own servers that aren't terminated, newest first, at most 12, with "Show all servers" opening the list (§14.13). Until quotas arrive (M7.4) the line beside the heading counts the servers ("3 servers"), and until Connect and Pause arrive a running card offers Stop and a stopped one Start, with how long ago it stopped.
+
 ### 14.3 Server detail (`GET /vms/{id}`)
 
 ```
@@ -1825,6 +1827,8 @@ Your servers come first as cards, with quota use and a tile to start a new serve
 ```
 
 One page rather than tabs: sessions, previews, storage and the live progress log stack in the main column, and timers, details and sharing sit in a side column. "More connect options" offers the copyable `mosh` command and the ssh_config snippet. On phones the side column moves under the header and the actions become a two-by-two grid.
+
+Each section and button joins the page with its feature; until then the page has the header with Stop (running or bootstrapping), Start (stopped) and Terminate (any state but terminating and terminated, confirmed first), a failed server's error, the progress log, and the details (owner, template, provider, region, arch, created, instance, addresses and id). The progress log is one line per event: a check for a line that has a later one, a cross for a failed one, a pulsing dot on the last line while the server is in a transitional state, the time until the next line, and "ready in" once running, from the create or from the start after the last stop. A server the caller can't see answers `404`, as in the API.
 
 ### 14.4 Session player and live view (`GET /sessions/{id}`)
 
@@ -2020,6 +2024,22 @@ A sidebar lists Users, Invites, Groups, Permission sets, Templates (the template
 ```
 
 The page lists the sources, the configuration file's first and read-only, with each one's last run, its counts and any error, and a run history on the source's page. A source's form takes the provider (among those that support discovery), the tag filter, the host profile, the label mapping, the optional relay selector and the schedule.
+
+### 14.13 Servers (`GET /vms`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Servers                                   [All ▾] [All but terminated ▾] │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Server       Owner  Template    Region  State           Created          │
+│ brave-otter  jose   go-dev v7   nyc3    ● running       Dec 18, 2026     │
+│ calm-heron   ana    go-dev v7   nyc3    ● bootstrapping Dec 18, 2026     │
+│ quick-lynx   jose   py-gpu v2   sfo3    ● stopped       Dec 17, 2026     │
+│                              [Load more]                                 │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+The servers the caller sees, newest first, 50 at a time with "Load more", in the table style of the fleet page. The state filter leaves terminated servers out unless asked for them. Admins acting as admins get a Mine and All filter, starting on Mine, and the Owner column under All. On phones each row becomes a card of its own.
 
 ## 15. Deployment
 
