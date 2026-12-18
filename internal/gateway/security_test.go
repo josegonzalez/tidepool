@@ -293,9 +293,8 @@ func TestWrongKeysBeforeTheRightOneDontBlock(t *testing.T) {
 			t.Fatalf("connection %d = %v", i, err)
 		}
 		_ = c.Close()
-		// The gateway counts a connection against MaxPerUser until its
-		// hop, which the client doesn't wait for, ends; under load 20
-		// can still be open.
+		// The gateway stops counting a connection once its client
+		// leaves, without waiting for its hop.
 		eventually(t, "the connection to end", func() bool { return e.gw.Conns() == 0 })
 	}
 	if w := e.gw.limiter.AddrWait(auth.ClientKey("127.0.0.1"), netKey("127.0.0.1", 48, 24), e.clock.Now()); w != 0 {

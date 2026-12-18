@@ -58,6 +58,10 @@ const (
 	CodeAuthFailed    = "auth_failed"
 	CodeNoServerNamed = "no_server_named"
 	CodeProxyStale    = "proxy_sign_in_stale"
+	// CodeConnectionClosed is a connection that closed after
+	// authenticating and before its hop opened, such as by its client
+	// leaving; nothing is shown, as no one is left to see it.
+	CodeConnectionClosed = "connection_closed"
 )
 
 // maxShownName bounds a requested name repeated in a message.
