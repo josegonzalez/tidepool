@@ -69,6 +69,7 @@ type Tunnel struct {
 	Addr string
 
 	sess  *yamux.Session
+	mux   *muxConn
 	slots slots
 }
 
@@ -100,11 +101,12 @@ func (t *Tunnel) open(ctx context.Context, hdr Header) (net.Conn, error) {
 	if !t.slots.take() {
 		return nil, ErrTooManyStreams
 	}
-	st, err := t.sess.OpenStream()
+	yst, err := t.sess.OpenStream()
 	if err != nil {
 		t.slots.give()
 		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
 	}
+	st := t.mux.stream(yst)
 	c := newSlotConn(st, t.slots)
 	// The header and the reply are bounded by dialTimeout, and by ctx.
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
@@ -290,10 +292,10 @@ func Handler(o HandlerOptions) http.Handler {
 		}
 		ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 		defer cancel()
-		conn := newFrameGuard(websocket.NetConn(ctx, ws, websocket.MessageBinary), time.Now)
-		sess, _ := yamux.Server(conn, muxConfig(o.Logger))
+		mux := newMuxConn(ctx, ws)
+		sess, _ := yamux.Server(newFrameGuard(mux, time.Now), muxConfig(o.Logger))
 		addr := audit.RequestFrom(r.Context()).ClientIP
-		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, slots: make(slots, MaxStreams)}
+		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, mux: mux, slots: make(slots, MaxStreams)}
 		log := o.Logger.With(slog.String("agent", agent.String()), slog.String("serial", serial), slog.String("client_ip", addr))
 		// The tunnel is dialable, and replaces the agent's earlier one,
 		// only once the agent has said hello, within helloTimeout.
@@ -464,10 +466,11 @@ func serveAgentStreams(ctx context.Context, t *Tunnel, c controlRules, log *slog
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for n := 0; ; n++ {
-		st, err := t.sess.AcceptStream()
+		yst, err := t.sess.AcceptStream()
 		if err != nil {
 			return
 		}
+		st := t.mux.stream(yst)
 		if n >= MaxAgentStreams {
 			log.Warn("tunnel: the agent opened a second stream; closing the tunnel")
 			_ = t.Close()

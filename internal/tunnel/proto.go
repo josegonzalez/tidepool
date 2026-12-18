@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -194,6 +195,137 @@ func readFrame(r io.Reader, v any, limit int) error {
 		return errBadFrame
 	}
 	return nil
+}
+
+// muxConn is a tunnel's connection as its yamux session reads and
+// writes it, and keeps track of the reads and writes blocked on the
+// session's streams. yamux's Session.Close wakes each of those, but
+// ends the streams only once the connection's Close has returned, which
+// waits for the WebSocket's closing handshake, and until then each one
+// wakes again at once, in a loop that holds a CPU (#167). So Close first
+// expires the streams' deadlines, which ends each of those reads and
+// writes, and only then closes the connection; a read or write that
+// starts after it fails at once.
+type muxConn struct {
+	net.Conn
+
+	mu     sync.Mutex
+	closed bool
+	// busy counts the reads and writes in progress on each stream.
+	busy map[*yamux.Stream]int
+}
+
+// newMuxConn returns ws as a session's connection, ending with ctx.
+func newMuxConn(ctx context.Context, ws *websocket.Conn) *muxConn {
+	return newMuxOver(websocket.NetConn(ctx, ws, websocket.MessageBinary))
+}
+
+func newMuxOver(c net.Conn) *muxConn {
+	return &muxConn{Conn: c, busy: map[*yamux.Stream]int{}}
+}
+
+// Close ends the reads and writes on the session's streams, then closes
+// the connection.
+func (c *muxConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	for st := range c.busy {
+		_ = st.SetDeadline(time.Now())
+	}
+	c.mu.Unlock()
+	return c.Conn.Close()
+}
+
+// stream returns st, a stream of the connection's session, as the
+// tunnel uses it: its reads and writes end with the connection.
+func (c *muxConn) stream(st *yamux.Stream) net.Conn { return &muxStream{Stream: st, conn: c} }
+
+// enter counts a read or write on st, expiring st's deadlines when the
+// connection is closed, so the read or write returns at once, and
+// reports whether it is.
+func (c *muxConn) enter(st *yamux.Stream) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		_ = st.SetDeadline(time.Now())
+	}
+	c.busy[st]++
+	return c.closed
+}
+
+// leave ends what enter counted.
+func (c *muxConn) leave(st *yamux.Stream) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.busy[st]--; c.busy[st] == 0 {
+		delete(c.busy, st)
+	}
+}
+
+// isClosed reports whether Close has begun.
+func (c *muxConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// setDeadline sets one of a stream's deadlines to t, or to now once the
+// connection is closed, so a deadline set as it closes doesn't undo
+// Close's.
+func (c *muxConn) setDeadline(set func(time.Time) error, t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		t = time.Now()
+	}
+	return set(t)
+}
+
+// muxStream is a yamux stream whose reads and writes end as its
+// session's connection closes. Once it has, a read returns what the
+// stream still buffers, then io.EOF, as a read of the closed stream
+// would, and a write fails with yamux.ErrStreamClosed.
+type muxStream struct {
+	*yamux.Stream
+	conn *muxConn
+}
+
+func (s *muxStream) Read(b []byte) (int, error) {
+	s.conn.enter(s.Stream)
+	defer s.conn.leave(s.Stream)
+	n, err := s.Stream.Read(b)
+	if errors.Is(err, yamux.ErrTimeout) && s.conn.isClosed() {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (s *muxStream) Write(b []byte) (int, error) {
+	closed := s.conn.enter(s.Stream)
+	defer s.conn.leave(s.Stream)
+	if closed {
+		return 0, yamux.ErrStreamClosed
+	}
+	n, err := s.Stream.Write(b)
+	// A write in progress as the connection closes meets the expired
+	// deadline when it waits for window, or the session's shutdown as it
+	// sends.
+	if (errors.Is(err, yamux.ErrTimeout) || errors.Is(err, yamux.ErrSessionShutdown)) && s.conn.isClosed() {
+		err = yamux.ErrStreamClosed
+	}
+	return n, err
+}
+
+func (s *muxStream) SetDeadline(t time.Time) error {
+	return s.conn.setDeadline(s.Stream.SetDeadline, t)
+}
+
+func (s *muxStream) SetReadDeadline(t time.Time) error {
+	return s.conn.setDeadline(s.Stream.SetReadDeadline, t)
+}
+
+func (s *muxStream) SetWriteDeadline(t time.Time) error {
+	return s.conn.setDeadline(s.Stream.SetWriteDeadline, t)
 }
 
 // muxConfig is a session's configuration, every limit set here.

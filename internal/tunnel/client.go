@@ -84,6 +84,7 @@ type Client struct {
 	// Tidepool-Version header.
 	serverVersion string
 	sess          *yamux.Session
+	mux           *muxConn
 	control       net.Conn
 	cancel        context.CancelFunc
 	log           *slog.Logger
@@ -112,10 +113,12 @@ func Dial(ctx context.Context, o DialOptions) (*Client, error) {
 		return nil, fmt.Errorf("tunnel: connecting: %w", err)
 	}
 	cctx, cancel := context.WithCancel(context.Background())
-	sess, _ := yamux.Client(websocket.NetConn(cctx, ws, websocket.MessageBinary), muxConfig(log))
-	c := &Client{serverVersion: resp.Header.Get("Tidepool-Version"), sess: sess, cancel: cancel, log: log}
-	c.control, err = sess.OpenStream()
+	mux := newMuxConn(cctx, ws)
+	sess, _ := yamux.Client(mux, muxConfig(log))
+	c := &Client{serverVersion: resp.Header.Get("Tidepool-Version"), sess: sess, mux: mux, cancel: cancel, log: log}
+	st, err := sess.OpenStream()
 	if err == nil {
+		c.control = mux.stream(st)
 		err = writeFrame(c.control, Header{Type: TypeControl}, MaxHeader)
 	}
 	if err == nil {
@@ -217,10 +220,11 @@ func (c *Client) Serve(ctx context.Context, h StreamHandler) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
-		st, err := c.sess.AcceptStream()
+		yst, err := c.sess.AcceptStream()
 		if err != nil {
 			return
 		}
+		st := c.mux.stream(yst)
 		if !handlers.take() {
 			refuseFull(st)
 			continue

@@ -721,9 +721,10 @@ func TestClientCapsLiveHandlers(t *testing.T) {
 	t.Parallel()
 	agentSide, serverSide := net.Pipe()
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	asess, _ := yamux.Client(agentSide, muxConfig(log))
+	mux := newMuxOver(agentSide)
+	asess, _ := yamux.Client(mux, muxConfig(log))
 	ssess, _ := yamux.Server(serverSide, muxConfig(log))
-	c := &Client{sess: asess, cancel: func() {}, log: log}
+	c := &Client{sess: asess, mux: mux, cancel: func() {}, log: log}
 	t.Cleanup(func() { _ = c.Close(); _ = ssess.Close() })
 	var mu sync.Mutex
 	live, peak := 0, 0
