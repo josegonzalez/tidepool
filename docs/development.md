@@ -91,7 +91,7 @@ To add a job kind:
 
 ## Running the server
 
-`tidepool server` runs the control server. It reads the configuration file named by `--config` or `TIDEPOOL_CONFIG` (`/data/tidepool.yml` when neither is set, which may be missing) and the `TIDEPOOL_*` variables, creates `storage.data_dir` if needed, opens the database there, and serves the UI and API on `server.http_listen`, the Prometheus metrics on `server.metrics_listen`, and the agent endpoints on `server.agent_listen` (port 8443, over TLS it ends itself with the TLS CA it keeps in `<data_dir>/keys`). It logs JSON to stdout. To run it from a checkout without `/data`:
+`tidepool server` runs the control server. It reads the configuration file named by `--config` or `TIDEPOOL_CONFIG` (`/data/tidepool.yml` when neither is set, which may be missing) and the `TIDEPOOL_*` variables, creates `storage.data_dir` if needed, opens the database there, and serves the UI and API on `server.http_listen`, the Prometheus metrics on `server.metrics_listen`, the agent endpoints on `server.agent_listen` (port 8443, over TLS it ends itself with the TLS CA it keeps in `<data_dir>/keys`), and the SSH gateway on `server.ssh_listen` (port 22 by default, so set another port when not running as root). It logs JSON to stdout. To run it from a checkout without `/data`:
 
 ```shell
 mise run build

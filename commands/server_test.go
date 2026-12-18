@@ -358,6 +358,10 @@ func TestServerMetricsOff(t *testing.T) {
 	if addr := <-st.listens; addr != ":8443" {
 		t.Errorf("listened on %q second", addr)
 	}
+	// The SSH gateway's comes last.
+	if addr := <-st.listens; addr != ":22" {
+		t.Errorf("listened on %q third", addr)
+	}
 	if len(st.listens) != 0 || strings.Contains(st.logs.String(), `"listener":"metrics"`) {
 		t.Error("metrics were served with metrics_listen off")
 	}
@@ -466,6 +470,30 @@ func TestServerStartupErrors(t *testing.T) {
 				return real(network, addr)
 			}
 		}, "listening on server.agent_listen: address in use"},
+		{"ssh listen fails", func(st *serverTest) {
+			real := st.cmd.listen
+			st.cmd.listen = func(network, addr string) (net.Listener, error) {
+				if addr == ":22" {
+					return nil, errors.New("address in use")
+				}
+				return real(network, addr)
+			}
+		}, "listening on server.ssh_listen: address in use"},
+		{"gateway stops serving", func(st *serverTest) {
+			real := st.cmd.listen
+			st.cmd.listen = func(network, addr string) (net.Listener, error) {
+				ln, err := real(network, addr)
+				if addr == ":22" && err == nil {
+					// The gateway's listener fails at its first
+					// Accept, so the server stops with its error.
+					_ = ln.Close()
+				}
+				return ln, err
+			}
+		}, "gateway: "},
+		{"gateway host key missing while in use", func(st *serverTest) {
+			st.exec(`INSERT INTO pki_keys (name, fingerprint, created_at) VALUES ('gateway-host.key', 'ab', 0)`)
+		}, "gateway-host.key is missing"},
 		{"ssh ca missing while in use", func(st *serverTest) {
 			st.exec(`INSERT INTO pki_keys (name, fingerprint, created_at) VALUES ('ssh-ca.key', 'ab', 0)`)
 		}, "ssh-ca.key is missing"},

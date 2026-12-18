@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -250,8 +251,66 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 	if err == nil && disabled {
 		s.endUserStreams(u.ID)
 		s.endTokenStreams(revoked...)
+		s.userDisabled(u.ID)
 	}
 	return u, err
+}
+
+// OnUserDisabled registers fn to be called with a user's id after the
+// user is disabled, so services holding the user's connections, such as
+// the SSH gateway, end them (§7.26.2).
+func (s *Service) OnUserDisabled(fn func(userID string)) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	s.disabledHooks = append(s.disabledHooks, fn)
+}
+
+// OnKeyDeleted registers fn to be called with a user's id and a key's
+// after the key is deleted, so the gateway ends the connections the key
+// opened.
+func (s *Service) OnKeyDeleted(fn func(userID, keyID string)) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	s.keyHooks = append(s.keyHooks, fn)
+}
+
+// OnProxyUnlinked registers fn to be called with a user's id after the
+// account's link to its proxy identity is removed, so the gateway ends
+// the connections whoever held the identity may have opened.
+func (s *Service) OnProxyUnlinked(fn func(userID string)) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	s.unlinkHooks = append(s.unlinkHooks, fn)
+}
+
+// userDisabled calls the OnUserDisabled functions.
+func (s *Service) userDisabled(id string) {
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.disabledHooks)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(id)
+	}
+}
+
+// keyDeleted calls the OnKeyDeleted functions.
+func (s *Service) keyDeleted(userID, keyID string) {
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.keyHooks)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(userID, keyID)
+	}
+}
+
+// proxyUnlinked calls the OnProxyUnlinked functions.
+func (s *Service) proxyUnlinked(id string) {
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.unlinkHooks)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(id)
+	}
 }
 
 // NewUser is an admin's new built-in user.

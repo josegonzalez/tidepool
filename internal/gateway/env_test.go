@@ -1,0 +1,574 @@
+package gateway
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+var start = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+// The test server's id, as the tunnel names its agent.
+const vmID = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// env is a gateway in front of a Go sshd that trusts the SSH CA as
+// TrustedUserCAKeys with AuthorizedPrincipalsFile does, reached through
+// a real agent tunnel.
+type env struct {
+	t       *testing.T
+	ctx     context.Context
+	cancel  context.CancelFunc
+	clock   *clock.Fake
+	st      *store.Store
+	rec     *audit.Recorder
+	cfg     *config.Config
+	auth    *auth.Service
+	keyring *pki.PKI
+	logs    *logtest.Buffer
+	hub     *tunnel.Hub
+	servers *fakeServers
+	sshd    *testSSHD
+	gw      *Server
+	addr    string
+	served  chan error
+	admin   auth.User
+	agent   *tunnel.Client
+}
+
+type envConfig struct {
+	limits  Limits
+	dial    Dialer
+	hostKey func(Target) ssh.HostKeyCallback
+	allow   func(context.Context, auth.User) error
+	sign    Signer
+	users   func(Users) Users
+	// random replaces admit's random numbers; 1, which never drops a
+	// connection, when nil.
+	random func() float64
+}
+
+func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &env{t: t, ctx: ctx, cancel: cancel, clock: clock.NewFake(start), st: storetest.New(t), cfg: config.Default(),
+		logs: &logtest.Buffer{}, servers: &fakeServers{}, served: make(chan error, 1)}
+	t.Cleanup(cancel)
+	log := slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock, Logger: log})
+	var err error
+	e.auth, err = auth.New(ctx, auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return e.cfg },
+		Clock: e.clock, Logger: log, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.keyring, err = pki.Load(ctx, pki.Options{Source: pkitest.Keys(t), Store: e.st, Clock: e.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.admin = e.user("ada", auth.RoleAdmin)
+	e.sshd = newTestSSHD(t, e.keyring.SSHCA().PublicKey(), e.clock)
+	e.hub = tunnel.NewTunnelHub(tunnel.RegistryOptions{Logger: log})
+	e.agent = e.connectAgent(log)
+
+	ec := envConfig{dial: TunnelDialer(e.hub, e.sshd.port)}
+	for _, m := range mods {
+		m(&ec)
+	}
+	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: ServerResolver(e.servers),
+		Dial: ec.dial, HostKeyCallback: ec.hostKey, Recorder: e.rec, Limits: ec.limits, Clock: e.clock, Logger: log}
+	if ec.sign != nil {
+		o.CA = ec.sign
+	}
+	o.Allow = RequireProxySignIn(e.auth.ProxySignInStale)
+	if ec.allow != nil {
+		o.Allow = ec.allow
+	}
+	if ec.users != nil {
+		o.Users = ec.users(e.auth)
+	}
+	e.gw, err = New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.gw.random = func() float64 { return 1 }
+	if ec.random != nil {
+		e.gw.random = ec.random
+	}
+	e.auth.OnUserDisabled(e.gw.UserDisabled)
+	e.auth.OnKeyDeleted(e.gw.KeyDeleted)
+	e.auth.OnProxyUnlinked(e.gw.ProxyUnlinked)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.addr = ln.Addr().String()
+	go func() { e.served <- e.gw.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-e.served; err != nil {
+			t.Errorf("Serve = %v", err)
+		}
+		e.hub.Close()
+	})
+	return e
+}
+
+// user makes a user.
+func (e *env) user(name, role string) auth.User {
+	e.t.Helper()
+	u, err := e.auth.CreateUser(e.ctx, auth.NewUser{Username: name, Role: role, Password: "a temporary password"})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return u
+}
+
+// key registers a new key for u and returns its signer.
+func (e *env) key(u auth.User) ssh.Signer {
+	e.t.Helper()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	k, _ := ssh.NewPublicKey(pub)
+	if _, err := e.auth.AddKey(e.ctx, u.ID, string(ssh.MarshalAuthorizedKey(k)), ""); err != nil {
+		e.t.Fatal(err)
+	}
+	s, _ := ssh.NewSignerFromSigner(priv)
+	return s
+}
+
+// server adds a server of u's.
+func (e *env) server(u auth.User, name string, state vms.State) {
+	e.serverID(u, vmID, name, state)
+}
+
+// serverID adds a server of u's with the id.
+func (e *env) serverID(u auth.User, id, name string, state vms.State) {
+	e.servers.add(vms.VM{ID: id, OwnerID: u.ID, Name: name, State: state})
+}
+
+// dial connects to the gateway as login with signers.
+func (e *env) dial(login string, signers ...ssh.Signer) (*ssh.Client, error) {
+	return ssh.Dial("tcp", e.addr, &ssh.ClientConfig{User: login, Auth: []ssh.AuthMethod{ssh.PublicKeys(signers...)},
+		HostKeyCallback: ssh.FixedHostKey(e.keyring.GatewayHostKey().PublicKey()), Timeout: 5 * time.Second})
+}
+
+// mustDial is dial that fails the test.
+func (e *env) mustDial(login string, signers ...ssh.Signer) *ssh.Client {
+	e.t.Helper()
+	c, err := e.dial(login, signers...)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// run runs cmd in a new session and returns its stdout, stderr and exit
+// status.
+func run(t *testing.T, c *ssh.Client, cmd string) (string, string, int) {
+	t.Helper()
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var out, errOut strings.Builder
+	s.Stdout, s.Stderr = &out, &errOut
+	err = s.Run(cmd)
+	status := 0
+	var ee *ssh.ExitError
+	switch {
+	case errors.As(err, &ee):
+		status = ee.ExitStatus()
+	case err != nil:
+		t.Fatalf("running %q: %v", cmd, err)
+	}
+	return out.String(), errOut.String(), status
+}
+
+// audited returns the audit entries as "action outcome code actor
+// target".
+func (e *env) audited() []string {
+	e.t.Helper()
+	e.rec.Flush()
+	rows, err := e.st.ReadDB().Query(`SELECT action, outcome, coalesce(error_code, ''), actor_name, coalesce(target_id, ''),
+		coalesce(client_ip, ''), coalesce(details, '') FROM audit_events WHERE action LIKE 'gateway.%' ORDER BY id`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var a, o, c, n, tg, ip, d string
+		if err := rows.Scan(&a, &o, &c, &n, &tg, &ip, &d); err != nil {
+			e.t.Fatal(err)
+		}
+		if ip != "127.0.0.1" {
+			e.t.Errorf("%s audited from %q", a, ip)
+		}
+		if strings.Contains(d, "AAAA") || strings.Contains(d, "BEGIN") {
+			e.t.Errorf("%s details hold a key: %s", a, d)
+		}
+		out = append(out, strings.Join([]string{a, o, c, n, tg}, " "))
+	}
+	return out
+}
+
+// waitAudited waits until the distinct audit entries are want, in any
+// order: repeated failures merge, so how many rows they make varies.
+func (e *env) waitAudited(want ...string) {
+	e.t.Helper()
+	slices.Sort(want)
+	var got []string
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got = slices.Compact(slices.Sorted(slices.Values(e.audited())))
+		if slices.Equal(got, want) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !slices.Equal(got, want) {
+		e.t.Errorf("audited %q, want %q", got, want)
+	}
+}
+
+// eventually waits for cond, polling.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// fakeServers is an in-memory server list for ServerResolver.
+type fakeServers struct {
+	mu   sync.Mutex
+	list []vms.VM
+	err  error
+}
+
+func (f *fakeServers) add(v vms.VM) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.list = append(f.list, v)
+}
+
+func (f *fakeServers) List(_ context.Context, flt vms.Filter) ([]vms.VM, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []vms.VM
+	for _, v := range f.list {
+		if v.OwnerID == flt.OwnerID && v.Name == flt.Name && v.State != vms.StateTerminated {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+// connectAgent opens a real tunnel for vmID whose agent serves dial
+// streams on its loopback.
+func (e *env) connectAgent(log *slog.Logger) *tunnel.Client {
+	t := e.t
+	t.Helper()
+	ca := newTLSCA(t)
+	h := tunnel.Handler(tunnel.HandlerOptions{
+		Hub: e.hub,
+		Agent: func(r *http.Request) (pki.Identity, string, bool) {
+			if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+				return pki.Identity{}, "", false
+			}
+			c := r.TLS.VerifiedChains[0][0]
+			return pki.Identity{Kind: pki.KindVM, ID: c.Subject.CommonName}, c.SerialNumber.String(), true
+		},
+		Check:    func(context.Context, *x509.Certificate) error { return nil },
+		Recorder: e.rec,
+		Logger:   log,
+	})
+	ts := httptest.NewUnstartedServer(h)
+	ts.TLS = &tls.Config{Certificates: []tls.Certificate{ca.issue(t, 2, "server", true)}, ClientAuth: tls.VerifyClientCertIfGiven,
+		ClientCAs: ca.pool, MinVersion: tls.VersionTLS13}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	cfg := &tls.Config{RootCAs: ca.pool, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.issue(t, 3, vmID, false)}}
+	c, err := tunnel.Dial(e.ctx, tunnel.DialOptions{URL: ts.URL, TLS: cfg, Hello: tunnel.Hello{Version: "1.0.0"}, Logger: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	go c.Serve(e.ctx, tunnel.LoopbackDialer{})
+	eventually(t, "the tunnel", func() bool { _, ok := e.hub.Get(pki.Identity{Kind: pki.KindVM, ID: vmID}); return ok })
+	return c
+}
+
+// testCA issues the tunnel's TLS certificates.
+type testCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pool *x509.CertPool
+}
+
+func newTLSCA(t *testing.T) *testCA {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(c)
+	return &testCA{cert: c, key: k, pool: pool}
+}
+
+func (ca *testCA) issue(t *testing.T, serial int64, cn string, server bool) tls.Certificate {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	if server {
+		tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	} else {
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, k.Public(), ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}
+}
+
+// testSSHD is a Go sshd configured like a server's: it trusts the SSH CA
+// for user certificates whose principal is tidepool:<server>:<login>, as
+// TrustedUserCAKeys and an AuthorizedPrincipalsFile of that one line do,
+// and enforces their source-address.
+type testSSHD struct {
+	port int
+	ln   net.Listener
+
+	mu sync.Mutex
+	// rejectSessions makes it refuse sessions.
+	rejectSessions bool
+	certs          []*ssh.Certificate
+	requests       []string
+	channels       []string
+	conns          []*ssh.ServerConn
+}
+
+func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
+	t.Helper()
+	d := &testSSHD{}
+	_, hk, _ := ed25519.GenerateKey(rand.Reader)
+	host, _ := ssh.NewSignerFromSigner(hk)
+	checker := &ssh.CertChecker{
+		IsUserAuthority:          func(k ssh.PublicKey) bool { return string(k.Marshal()) == string(ca.Marshal()) },
+		SupportedCriticalOptions: []string{"source-address"},
+		Clock:                    clk.Now,
+	}
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		cert, ok := key.(*ssh.Certificate)
+		if !ok {
+			return nil, errors.New("only certificates")
+		}
+		if !checker.IsUserAuthority(cert.SignatureKey) {
+			return nil, errors.New("not the CA")
+		}
+		if err := checker.CheckCert(CertPrincipal(vmID, conn.User()), cert); err != nil {
+			return nil, err
+		}
+		d.mu.Lock()
+		d.certs = append(d.certs, cert)
+		d.mu.Unlock()
+		return &cert.Permissions, nil
+	}}
+	cfg.AddHostKey(host)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	d.ln = ln
+	d.port = ln.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go d.serve(c, cfg)
+		}
+	}()
+	return d
+}
+
+func (d *testSSHD) serve(c net.Conn, cfg *ssh.ServerConfig) {
+	sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
+	if err != nil {
+		_ = c.Close()
+		return
+	}
+	d.mu.Lock()
+	d.conns = append(d.conns, sc)
+	d.mu.Unlock()
+	// Ask the client something, as OpenSSH's hostkeys-00 does, and
+	// offer it a channel, which it must refuse.
+	go func() {
+		_, _, _ = sc.SendRequest("hostkeys-00@openssh.com", false, nil)
+		if ch, _, err := sc.OpenChannel("forwarded-tcpip", nil); err == nil {
+			d.record(&d.channels, "server opened forwarded-tcpip")
+			_ = ch.Close()
+		}
+	}()
+	go ssh.DiscardRequests(reqs)
+	for nc := range chans {
+		d.record(&d.channels, nc.ChannelType())
+		d.mu.Lock()
+		reject := d.rejectSessions
+		d.mu.Unlock()
+		if nc.ChannelType() != "session" || reject {
+			_ = nc.Reject(ssh.Prohibited, "no sessions here")
+			continue
+		}
+		ch, creqs, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go d.session(sc, ch, creqs)
+	}
+}
+
+func (d *testSSHD) record(list *[]string, s string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	*list = append(*list, s)
+}
+
+func (d *testSSHD) recorded() (certs []*ssh.Certificate, requests, channels []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]*ssh.Certificate(nil), d.certs...), append([]string(nil), d.requests...), append([]string(nil), d.channels...)
+}
+
+// connCount is how many connections the sshd took.
+func (d *testSSHD) connCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.conns)
+}
+
+// newSigner makes a key that belongs to no one.
+func newSigner(t *testing.T) (ssh.PublicKey, ssh.Signer) {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s, _ := ssh.NewSignerFromSigner(priv)
+	return s.PublicKey(), s
+}
+
+// closeAll closes the sshd's connections, as sshd ending does.
+func (d *testSSHD) closeAll() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.conns {
+		_ = c.Close()
+	}
+}
+
+// session runs a tiny shell: exec "whoami" prints the login, "fail"
+// writes to stderr and exits 3, "hang" waits for the channel to close,
+// "keepalive" asks the client for a keepalive and exits once answered;
+// shell and subsystems echo their input.
+func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.Request) {
+	defer func() { _ = ch.Close() }()
+	exit := func(status uint32) {
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+	}
+	for req := range reqs {
+		d.record(&d.requests, req.Type)
+		switch req.Type {
+		case "exec":
+			var cmd struct{ Command string }
+			_ = ssh.Unmarshal(req.Payload, &cmd)
+			_ = req.Reply(true, nil)
+			switch cmd.Command {
+			case "whoami":
+				_, _ = fmt.Fprintln(ch, sc.User())
+				exit(0)
+			case "fail":
+				_, _ = io.WriteString(ch.Stderr(), "boom\n")
+				exit(3)
+			case "hang":
+				_, _ = io.Copy(io.Discard, ch)
+				return
+			case "keepalive":
+				// Ask the user something, and go on reading requests
+				// while the answer comes.
+				go func() {
+					ok, err := ch.SendRequest("keepalive@openssh.com", true, nil)
+					d.record(&d.requests, fmt.Sprintf("keepalive answered %v %v", ok, err))
+					exit(0)
+					_ = ch.Close()
+				}()
+				continue
+			default:
+				exit(127)
+			}
+			return
+		case "shell", "subsystem":
+			_ = req.Reply(true, nil)
+			go func() {
+				_, _ = io.Copy(ch, ch)
+				_ = ch.CloseWrite()
+				exit(0)
+				_ = ch.Close()
+			}()
+		case "pty-req", "env", "window-change":
+			_ = req.Reply(true, nil)
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}

@@ -1,0 +1,379 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+// gatewayVM is the test server's id, as its agent's tunnel names it.
+const gatewayVM = "dddddddddddddddddddddddddd"
+
+// servers is the one test server for gateway.ServerResolver.
+type servers struct{ vm vms.VM }
+
+func (s servers) List(_ context.Context, f vms.Filter) ([]vms.VM, error) {
+	if f.OwnerID == s.vm.OwnerID && f.Name == s.vm.Name {
+		return []vms.VM{s.vm}, nil
+	}
+	return nil, nil
+}
+
+// lookBin finds an OpenSSH binary, skipping the test outside CI when it
+// is missing.
+func lookBin(t *testing.T, name string, dirs ...string) string {
+	t.Helper()
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	for _, d := range dirs {
+		if p := filepath.Join(d, name); fileExists(p) {
+			return p
+		}
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatalf("%s is not installed", name)
+	}
+	t.Skipf("%s is not installed", name)
+	return ""
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// writeKey writes an OpenSSH private key file for k.
+func writeKey(t *testing.T, path string, k ed25519.PrivateKey) {
+	t.Helper()
+	b, err := ssh.MarshalPrivateKey(k, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGatewayToOpenSSH connects the OpenSSH client through the gateway
+// and a real agent tunnel to an OpenSSH sshd that trusts the SSH CA the
+// way a server's does (TrustedUserCAKeys and an AuthorizedPrincipalsFile
+// naming tidepool:<server>:<login>), so the certificate, its principal
+// and its source-address are checked by sshd itself.
+func TestGatewayToOpenSSH(t *testing.T) {
+	t.Parallel()
+	sshdBin := lookBin(t, "sshd", "/usr/sbin")
+	sshBin := lookBin(t, "ssh")
+	sftpBin := lookBin(t, "sftp")
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gateway.Login(me.Username, 10000) != me.Username {
+		t.Skipf("the account %q isn't a login the gateway uses as it is", me.Username)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	dir := t.TempDir()
+	logs := &logBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	// Tidepool's side: the store, users, the PKI and the tunnel hub.
+	st := storetest.New(t)
+	rec := audit.New(audit.Options{Store: st, Logger: log})
+	cfg := config.Default()
+	authSvc, err := auth.New(ctx, auth.Options{Store: st, Recorder: rec, Config: func() *config.Config { return cfg }, Logger: log,
+		HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring, err := pki.Load(ctx, pki.Options{Source: pkitest.Keys(t), Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := authSvc.CreateUser(ctx, auth.NewUser{Username: me.Username, Role: auth.RoleDeveloper, Password: "a temporary password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, userKey, _ := ed25519.GenerateKey(rand.Reader)
+	userPub, _ := ssh.NewPublicKey(userKey.Public())
+	if _, err := authSvc.AddKey(ctx, u.ID, string(ssh.MarshalAuthorizedKey(userPub)), "test"); err != nil {
+		t.Fatal(err)
+	}
+	writeKey(t, filepath.Join(dir, "id_user"), userKey)
+
+	// The server's sshd, configured as #38's bootstrap does.
+	_, hostKey, _ := ed25519.GenerateKey(rand.Reader)
+	writeKey(t, filepath.Join(dir, "ssh_host_ed25519_key"), hostKey)
+	if err := os.WriteFile(filepath.Join(dir, "ca.pub"), []byte(keyring.SSHCAPublicKey()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "principals"), 0o755)
+	principal := gateway.CertPrincipal(gatewayVM, me.Username)
+	if err := os.WriteFile(filepath.Join(dir, "principals", me.Username), []byte(principal+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sshdLog := filepath.Join(dir, "sshd.log")
+	sshdPort := startSSHD(t, sshdBin, dir, sshdLog)
+	_, port, _ := net.SplitHostPort(sshdPort)
+
+	// The agent's tunnel, and its agent serving dial streams.
+	hub := tunnel.NewTunnelHub(tunnel.RegistryOptions{Logger: log})
+	t.Cleanup(hub.Close)
+	ca := newGatewayTLSCA(t)
+	ts := httptest.NewUnstartedServer(tunnel.Handler(tunnel.HandlerOptions{
+		Hub: hub,
+		Agent: func(r *http.Request) (pki.Identity, string, bool) {
+			if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+				return pki.Identity{}, "", false
+			}
+			c := r.TLS.VerifiedChains[0][0]
+			return pki.Identity{Kind: pki.KindVM, ID: c.Subject.CommonName}, c.SerialNumber.String(), true
+		},
+		Check:    func(context.Context, *x509.Certificate) error { return nil },
+		Recorder: rec,
+		Logger:   log,
+	}))
+	ts.TLS = &tls.Config{Certificates: []tls.Certificate{ca.issue(t, 2, "server", true)}, ClientAuth: tls.VerifyClientCertIfGiven,
+		ClientCAs: ca.pool, MinVersion: tls.VersionTLS13}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	agent, err := tunnel.Dial(ctx, tunnel.DialOptions{URL: ts.URL, Logger: log, Hello: tunnel.Hello{Version: "1.0.0"},
+		TLS: &tls.Config{RootCAs: ca.pool, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.issue(t, 3, gatewayVM, false)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Close() })
+	go agent.Serve(ctx, tunnel.LoopbackDialer{})
+
+	// The gateway.
+	sshdPortNum := 0
+	_, _ = fmt.Sscan(port, &sshdPortNum)
+	gw, err := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
+		Resolve: gateway.ServerResolver(servers{vms.VM{ID: gatewayVM, OwnerID: u.ID, Name: "brave-otter", State: vms.StateRunning}}),
+		Dial:    gateway.TunnelDialer(hub, sshdPortNum), Recorder: rec, Logger: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- gw.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("Serve = %v", err)
+		}
+	})
+	gwHost, gwPort, _ := net.SplitHostPort(ln.Addr().String())
+	knownHosts := filepath.Join(dir, "known_hosts")
+	line := "[" + gwHost + "]:" + gwPort + " " + string(ssh.MarshalAuthorizedKey(keyring.GatewayHostKey().PublicKey()))
+	if err := os.WriteFile(knownHosts, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := []string{"-F", "/dev/null", "-o", "UserKnownHostsFile=" + knownHosts, "-o", "StrictHostKeyChecking=yes",
+		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-i", filepath.Join(dir, "id_user")}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, ok := hub.Get(pki.Identity{Kind: pki.KindVM, ID: gatewayVM}); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the agent's tunnel didn't open")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// A command, through the gateway and the tunnel, as the user's login.
+	out, err := command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "echo", "hello from", "$USER")...).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "hello from "+me.Username {
+		sshdOut, _ := os.ReadFile(sshdLog)
+		t.Fatalf("ssh = %v\n%s\nsshd:\n%s\ngateway:\n%s", err, out, sshdOut, logs.String())
+	}
+	// The exit status comes back.
+	err = command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "exit 7")...).Run()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 7 {
+		t.Errorf("exit 7 = %v", err)
+	}
+	// sftp, a subsystem.
+	batch := filepath.Join(dir, "batch")
+	if err := os.WriteFile(batch, []byte("put "+filepath.Join(dir, "ca.pub")+" "+filepath.Join(dir, "copied.pub")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := command(t, sftpBin, append(opts, "-P", gwPort, "-b", batch, "brave-otter@"+gwHost)...).CombinedOutput(); err != nil {
+		t.Errorf("sftp = %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "copied.pub")); string(b) != keyring.SSHCAPublicKey() {
+		t.Errorf("sftp copied %q", b)
+	}
+	// A refusal is one line on stderr and exit status 1.
+	out, err = command(t, sshBin, append(opts, "-p", gwPort, "nope@"+gwHost, "true")...).CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), `tidepool: you have no server named "nope"`) {
+		t.Errorf("refusal = %v %q", err, out)
+	}
+
+	// sshd took the certificate for the principal, from the tunnel's
+	// loopback, never the user's key.
+	sshdOut, _ := os.ReadFile(sshdLog)
+	if !strings.Contains(string(sshdOut), "ED25519-CERT") || !strings.Contains(string(sshdOut), "ID tidepool:"+me.Username+":vm:"+gatewayVM) ||
+		!strings.Contains(string(sshdOut), "from 127.0.0.1") {
+		t.Errorf("sshd's log doesn't show the certificate login:\n%s", sshdOut)
+	}
+	if strings.Contains(string(sshdOut), ssh.FingerprintSHA256(userPub)) {
+		t.Error("the user's key reached sshd")
+	}
+}
+
+// startSSHD starts sshd on a free port with dir's keys, CA and
+// principals, and returns its address. Another process can take the
+// port between freePort and sshd binding it, so it tries a few ports.
+func startSSHD(t *testing.T, bin, dir, logFile string) string {
+	t.Helper()
+	for range 3 {
+		addr := freePort(t)
+		_, port, _ := net.SplitHostPort(addr)
+		config := strings.Join([]string{
+			"Port " + port,
+			"ListenAddress 127.0.0.1",
+			"HostKey " + filepath.Join(dir, "ssh_host_ed25519_key"),
+			"PidFile " + filepath.Join(dir, "sshd.pid"),
+			"TrustedUserCAKeys " + filepath.Join(dir, "ca.pub"),
+			"AuthorizedPrincipalsFile " + filepath.Join(dir, "principals", "%u"),
+			"AuthorizedKeysFile none",
+			"PasswordAuthentication no",
+			"KbdInteractiveAuthentication no",
+			"UsePAM no",
+			"StrictModes no",
+			"Subsystem sftp internal-sftp",
+			"LogLevel VERBOSE",
+		}, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sshd := exec.Command(bin, "-D", "-f", filepath.Join(dir, "sshd_config"), "-E", logFile)
+		if err := sshd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exited := make(chan struct{})
+		go func() {
+			_ = sshd.Wait()
+			close(exited)
+		}()
+		if waitListening(addr, exited) {
+			t.Cleanup(func() {
+				_ = sshd.Process.Kill()
+				<-exited
+			})
+			return addr
+		}
+		_ = sshd.Process.Kill()
+		<-exited
+	}
+	out, _ := os.ReadFile(logFile)
+	t.Fatalf("sshd didn't start:\n%s", out)
+	return ""
+}
+
+// waitListening waits for addr to take connections, and reports whether
+// it did before exited closed or 15 seconds passed.
+func waitListening(addr string, exited <-chan struct{}) bool {
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil {
+			_ = c.Close()
+			return true
+		}
+		select {
+		case <-exited:
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+// command is name with args, ended if it runs longer than 30 seconds.
+func command(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	return exec.CommandContext(ctx, name, args...)
+}
+
+// gatewayTLSCA issues the tunnel's TLS certificates.
+type gatewayTLSCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	pool *x509.CertPool
+}
+
+func newGatewayTLSCA(t *testing.T) *gatewayTLSCA {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(c)
+	return &gatewayTLSCA{cert: c, key: k, pool: pool}
+}
+
+func (ca *gatewayTLSCA) issue(t *testing.T, serial int64, cn string, server bool) tls.Certificate {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	if server {
+		tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	} else {
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, k.Public(), ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}
+}

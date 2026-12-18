@@ -104,9 +104,9 @@ func TestServer(t *testing.T) {
 	t.Parallel()
 	bin := buildTidepool(t)
 	dir := t.TempDir()
-	httpAddr, metricsAddr, agentAddr := freePort(t), freePort(t), freePort(t)
+	httpAddr, metricsAddr, agentAddr, sshAddr := freePort(t), freePort(t), freePort(t), freePort(t)
 	config := filepath.Join(dir, "tidepool.yml")
-	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  agent_listen: %q\n  ssh_listen: \":2222\"\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", httpAddr, metricsAddr, agentAddr, filepath.Join(dir, "data"))
+	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  agent_listen: %q\n  ssh_listen: %q\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", httpAddr, metricsAddr, agentAddr, sshAddr, filepath.Join(dir, "data"))
 	if err := os.WriteFile(config, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}

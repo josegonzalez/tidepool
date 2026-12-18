@@ -141,11 +141,16 @@ func TestProxyLinking(t *testing.T) {
 	if vias["proxy"] != gen.TokenViaProxy || vias["session"] != gen.TokenViaSession {
 		t.Errorf("tokens = %+v", tokens.Items)
 	}
-	// A key added while linked.
-	pub, _, _ := ed25519.GenerateKey(rand.Reader)
-	k, _ := ssh.NewPublicKey(pub)
-	var key gen.SSHKey
-	h.proxied("jd2", "", http.MethodPost, "/api/me/keys", `{"public_key":"`+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))+`"}`).JSON(t, &key)
+	// Keys added while linked, through the proxy and in a password
+	// session.
+	newKey := func() string {
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		k, _ := ssh.NewPublicKey(pub)
+		return `{"public_key":"` + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))) + `"}`
+	}
+	var proxyKey, key gen.SSHKey
+	h.proxied("jd2", "", http.MethodPost, "/api/me/keys", newKey()).JSON(t, &proxyKey)
+	jc.expect(http.MethodPost, "/api/me/keys", newKey(), http.StatusCreated).JSON(t, &key)
 
 	// Unlinking.
 	var u gen.User
@@ -166,7 +171,9 @@ func TestProxyLinking(t *testing.T) {
 		t.Errorf("unlink again = %s", got)
 	}
 	a.expect(http.MethodDelete, "/api/users/nobody/proxy-link", "", http.StatusNotFound)
-	// An admin removes the key.
+	// The key added through the proxy went with the unlink; an admin
+	// removes the other.
+	a.expect(http.MethodDelete, "/api/users/"+joseID+"/keys/"+proxyKey.Id, "", http.StatusNotFound)
 	a.expect(http.MethodDelete, "/api/users/"+joseID+"/keys/"+key.Id, "", http.StatusNoContent)
 	a.expect(http.MethodDelete, "/api/users/"+joseID+"/keys/"+key.Id, "", http.StatusNotFound)
 	jc.expect(http.MethodDelete, "/api/users/"+joseID+"/keys/"+key.Id, "", http.StatusForbidden)

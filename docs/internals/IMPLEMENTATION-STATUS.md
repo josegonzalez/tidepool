@@ -51,7 +51,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M6 - gateway and recording
 
-- [ ] M6.1 SSH gateway and certificate hop
+- [x] M6.1 SSH gateway and certificate hop
 - [ ] M6.2 addressing, interactive menu and connect behavior
 - [ ] M6.3 session recording and playback
 - [ ] M6.4 web terminal

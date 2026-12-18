@@ -1,0 +1,530 @@
+// Package gateway is Tidepool's SSH gateway (PRD §7.11): an SSH server
+// on server.ssh_listen that authenticates users by the public keys they
+// registered (§7.26.2) and hops to their servers' sshd through the
+// agent's tunnel (§7.6.2), logging in with a 1-hour certificate the
+// internal SSH CA signs for one connection (§7.11.3).
+//
+// A connection goes through these steps, each bounded:
+//
+//  1. Admission: a connection over the gateway's cap, over the caps of
+//     connections still authenticating (in total, from its address, its
+//     network or its block), or from an address or network the limiter
+//     holds back is closed at once. Once half the authenticating slots
+//     are taken, new connections are dropped at random, more often as
+//     the rest fill, as OpenSSH's MaxStartups does.
+//  2. Handshake and authentication: the key exchange within KexTimeout
+//     of connecting, then authentication within LoginGraceTime, or
+//     everything within KexTimeout for a connection admitted with half
+//     the authenticating slots taken, with at most MaxAuthTries. Only public keys are accepted; the key a client
+//     proves it holds names the user, and a disabled user, an unknown
+//     key and a user with MaxPerUser connections open are refused.
+//  3. Routing: the SSH user name names the server (Resolver). A server
+//     that can't be reached is refused with a message on the first
+//     session, so the user sees why.
+//  4. The hop: a fresh key held only in memory, a certificate for it
+//     naming CertPrincipal(server, login), and an SSH client connection to the
+//     server's sshd through Dialer.
+//  5. Proxying: session channels (shell, exec, sftp and other
+//     subsystems) are proxied, at most MaxChannels at once on a
+//     connection and MaxChannelsPerUser for a user; X11 forwarding
+//     is refused, and port and agent forwarding are until M6.6, so
+//     neither the user's key nor their agent reaches the server.
+//
+// Connections and refusals are audited (gateway.connect, gateway.refuse
+// and gateway.auth_failure) with key fingerprints and certificate
+// serials, never keys or certificates.
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/pki"
+)
+
+// Limits bound the gateway's work. Zero fields take the defaults below.
+type Limits struct {
+	// MaxConns is the most connections open at once.
+	MaxConns int
+	// MaxPreAuth is the most connections still authenticating at once,
+	// MaxPreAuthPerAddr the most from one address (an IPv6 address
+	// counted by its /64), MaxPreAuthPerNet the most from one network
+	// (an IPv4 /24 or an IPv6 /48) and MaxPreAuthPerBlock the most from
+	// one IPv6 /32.
+	MaxPreAuth         int
+	MaxPreAuthPerAddr  int
+	MaxPreAuthPerNet   int
+	MaxPreAuthPerBlock int
+	// PreAuthDropStart is how many connections may be authenticating
+	// before new ones are dropped at random: none are at
+	// PreAuthDropStart, and every one is at MaxPreAuth, the chance
+	// rising evenly between. Half of MaxPreAuth when zero.
+	PreAuthDropStart int
+	// MaxPerUser is the most connections one user has open at once.
+	MaxPerUser int
+	// MaxChannels is the most channels a connection has open at once,
+	// and MaxChannelsPerUser the most a user has open over all their
+	// connections.
+	MaxChannels        int
+	MaxChannelsPerUser int
+	// MaxAuthTries is ssh.ServerConfig.MaxAuthTries.
+	MaxAuthTries int
+	// KexTimeout bounds the key exchange, from accepting the connection.
+	// LoginGraceTime bounds authentication after it, which includes the
+	// user answering their client's host key prompt, as OpenSSH's
+	// LoginGraceTime does.
+	KexTimeout     time.Duration
+	LoginGraceTime time.Duration
+	// HopTimeout bounds opening the hop: dialing the server and the
+	// handshake with its sshd.
+	HopTimeout time.Duration
+	// RefusalTimeout is how long a refused connection is kept open for
+	// the client to open the session the refusal is written to.
+	RefusalTimeout time.Duration
+}
+
+// The default limits.
+const (
+	DefaultMaxConns           = 4096
+	DefaultMaxPreAuth         = 256
+	DefaultMaxPreAuthPerAddr  = 10
+	DefaultMaxPreAuthPerNet   = 32
+	DefaultMaxPreAuthPerBlock = 64
+	DefaultMaxPerUser         = 20
+	DefaultMaxChannels        = 10
+	DefaultMaxChannelsPerUser = 40
+	DefaultMaxAuthTries       = 6
+	DefaultKexTimeout         = 20 * time.Second
+	DefaultLoginGraceTime     = 120 * time.Second
+	DefaultHopTimeout         = 30 * time.Second
+	DefaultRefusalTimeout     = 10 * time.Second
+)
+
+func (l Limits) withDefaults() Limits {
+	def := func(v *int, d int) {
+		if *v <= 0 {
+			*v = d
+		}
+	}
+	defDur := func(v *time.Duration, d time.Duration) {
+		if *v <= 0 {
+			*v = d
+		}
+	}
+	def(&l.MaxConns, DefaultMaxConns)
+	def(&l.MaxPreAuth, DefaultMaxPreAuth)
+	def(&l.MaxPreAuthPerAddr, DefaultMaxPreAuthPerAddr)
+	def(&l.MaxPreAuthPerNet, DefaultMaxPreAuthPerNet)
+	def(&l.MaxPreAuthPerBlock, DefaultMaxPreAuthPerBlock)
+	def(&l.PreAuthDropStart, l.MaxPreAuth/2)
+	def(&l.MaxPerUser, DefaultMaxPerUser)
+	def(&l.MaxChannels, DefaultMaxChannels)
+	def(&l.MaxChannelsPerUser, DefaultMaxChannelsPerUser)
+	def(&l.MaxAuthTries, DefaultMaxAuthTries)
+	defDur(&l.KexTimeout, DefaultKexTimeout)
+	defDur(&l.LoginGraceTime, DefaultLoginGraceTime)
+	defDur(&l.HopTimeout, DefaultHopTimeout)
+	defDur(&l.RefusalTimeout, DefaultRefusalTimeout)
+	return l
+}
+
+// Users finds the user a public key belongs to (auth.Service).
+type Users interface {
+	UserByKey(ctx context.Context, fingerprint string) (auth.User, auth.SSHKey, error)
+}
+
+// Signer signs the hop's certificates (pki.PKI).
+type Signer interface {
+	SignUserCert(r pki.UserCertRequest) (*ssh.Certificate, error)
+}
+
+// Options configures a Server.
+type Options struct {
+	// HostKey is the gateway's own host key, an ssh.AlgorithmSigner.
+	// Required.
+	HostKey ssh.Signer
+	// CA signs the hop's certificates. Required.
+	CA Signer
+	// Users finds users by key. Required.
+	Users Users
+	// Resolve finds the server a connection asks for. Required.
+	Resolve Resolver
+	// Dial connects to a server's sshd. Required.
+	Dial Dialer
+	// HostKeyCallback returns the check of the host key the server's
+	// sshd presents (§7.11.7, #119); nil accepts any key, as the tunnel
+	// already ends at the server's own agent.
+	HostKeyCallback func(t Target) ssh.HostKeyCallback
+	// Allow, when set, refuses an authenticated user with an error,
+	// whose message the user sees.
+	Allow func(ctx context.Context, u auth.User) error
+	// Recorder audits connections and refusals. Required.
+	Recorder *audit.Recorder
+	// Limiter counts failed keys and stalled connections per address and
+	// network; a new one when nil.
+	Limiter *auth.GatewayLimiter
+	Limits  Limits
+	// Version is the gateway's SSH version string; "SSH-2.0-Tidepool"
+	// when empty.
+	Version string
+	Clock   clock.Clock
+	Logger  *slog.Logger
+}
+
+// Server is the SSH gateway.
+type Server struct {
+	o       Options
+	lim     Limits
+	clock   clock.Clock
+	log     *slog.Logger
+	limiter *auth.GatewayLimiter
+
+	// random returns a number in [0, 1) for admit's random drops.
+	random func() float64
+
+	mu           sync.Mutex
+	closed       bool
+	conns        map[*conn]struct{}
+	preAuth      int
+	perAddr      map[string]int
+	perNet       map[string]int
+	perBlock     map[string]int
+	byUser       map[string]map[*conn]struct{}
+	userChannels map[string]int
+	refusals     map[string]refusalWindow
+	wg           sync.WaitGroup
+	listener     net.Listener
+}
+
+// refusalWindow counts a user's audited refusals in the current minute.
+type refusalWindow struct {
+	start time.Time
+	n     int
+}
+
+// Refusals audited per user per minute; the rest are only logged, so a
+// client retrying in a loop can't fill the audit log.
+const (
+	refusalAudits      = 10
+	refusalAuditWindow = time.Minute
+)
+
+// New returns a Server.
+func New(o Options) (*Server, error) {
+	if o.HostKey == nil || o.CA == nil || o.Users == nil || o.Resolve == nil || o.Dial == nil || o.Recorder == nil {
+		return nil, errors.New("gateway: HostKey, CA, Users, Resolve, Dial and Recorder are required")
+	}
+	if _, ok := o.HostKey.(ssh.AlgorithmSigner); !ok {
+		return nil, errors.New("gateway: HostKey must be an ssh.AlgorithmSigner")
+	}
+	s := &Server{o: o, lim: o.Limits.withDefaults(), clock: o.Clock, log: o.Logger, limiter: o.Limiter, random: rand.Float64,
+		conns: map[*conn]struct{}{}, perAddr: map[string]int{}, perNet: map[string]int{}, perBlock: map[string]int{}, byUser: map[string]map[*conn]struct{}{},
+		userChannels: map[string]int{}, refusals: map[string]refusalWindow{}}
+	if s.clock == nil {
+		s.clock = clock.New()
+	}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.limiter == nil {
+		s.limiter = auth.NewGatewayLimiter()
+	}
+	if s.o.Version == "" {
+		s.o.Version = "SSH-2.0-Tidepool"
+	}
+	return s, nil
+}
+
+// Serve accepts connections on ln until ctx ends, then closes ln and
+// every connection and waits for them. It returns nil after ctx ends,
+// and the listener's error when it fails otherwise.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return errors.New("gateway: the server is closed")
+	}
+	s.listener = ln
+	s.mu.Unlock()
+	stop := context.AfterFunc(ctx, s.shutdown)
+	defer stop()
+	s.log.Info("listening", slog.String("listener", "ssh"), slog.String("addr", ln.Addr().String()))
+
+	var backoff time.Duration
+	for {
+		raw, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				s.shutdown()
+				s.wg.Wait()
+				if ctx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("gateway: %w", err)
+			}
+			// A transient error, such as running out of file
+			// descriptors: wait a little, as net/http does.
+			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+			s.log.Warn("gateway: accepting a connection", slog.String("error", err.Error()), slog.Duration("retry_in", backoff))
+			select {
+			case <-s.clock.After(backoff):
+			case <-ctx.Done():
+			}
+			continue
+		}
+		backoff = 0
+		c, ok := s.admit(raw)
+		if !ok {
+			_ = raw.Close()
+			continue
+		}
+		s.wg.Go(func() { s.serveConn(ctx, c) })
+	}
+}
+
+// shutdown closes the listener and every connection, and refuses new
+// ones.
+func (s *Server) shutdown() {
+	s.mu.Lock()
+	s.closed = true
+	ln := s.listener
+	all := make([]*conn, 0, len(s.conns))
+	for c := range s.conns {
+		all = append(all, c)
+	}
+	s.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	for _, c := range all {
+		c.close()
+	}
+}
+
+// admit counts a new connection against the limits, or refuses it.
+func (s *Server) admit(raw net.Conn) (*conn, bool) {
+	ip := remoteIP(raw.RemoteAddr())
+	key := auth.ClientKey(ip)
+	network, block := netKey(ip, 48, 24), netKey(ip, 32, 24)
+	// Stalls are counted per network for IPv6 only: an IPv4 /24 is often
+	// shared (a carrier's NAT pool, a cloud's range), and its addresses
+	// are scarce enough to count one by one.
+	stallNet := ""
+	if a, err := netip.ParseAddr(ip); err == nil && !a.Unmap().Is4() {
+		stallNet = network
+	}
+	if s.limiter.AddrWait(key, stallNet, s.clock.Now()) > 0 {
+		s.log.Debug("gateway: refusing a connection from an address or network that failed too often",
+			slog.String("client_ip", ip))
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.closed:
+		return nil, false
+	case len(s.conns) >= s.lim.MaxConns, s.preAuth >= s.lim.MaxPreAuth, s.perAddr[key] >= s.lim.MaxPreAuthPerAddr,
+		s.perNet[network] >= s.lim.MaxPreAuthPerNet, s.perBlock[block] >= s.lim.MaxPreAuthPerBlock:
+		s.log.Warn("gateway: refusing a connection over the limits", slog.String("client_ip", ip))
+		return nil, false
+	case s.preAuth >= s.lim.PreAuthDropStart &&
+		s.random() < float64(s.preAuth-s.lim.PreAuthDropStart)/float64(s.lim.MaxPreAuth-s.lim.PreAuthDropStart):
+		s.log.Warn("gateway: dropping a connection while many are authenticating", slog.String("client_ip", ip),
+			slog.Int("authenticating", s.preAuth))
+		return nil, false
+	}
+	// Once half the authenticating slots are taken, a new connection
+	// gets KexTimeout for its whole handshake and authentication.
+	short := s.preAuth >= s.lim.PreAuthDropStart
+	c := &conn{srv: s, raw: raw, ip: ip, key: key, net: network, stallNet: stallNet, block: block, short: short,
+		preAuth: true, closers: []func(){}}
+	s.conns[c] = struct{}{}
+	s.preAuth++
+	s.perAddr[key]++
+	s.perNet[network]++
+	s.perBlock[block]++
+	return c, true
+}
+
+// netKey is the prefix an address is counted in: its IPv6 /v6 or IPv4
+// /v4.
+func netKey(ip string, v6, v4 int) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	bits := v6
+	if a = a.Unmap(); a.Is4() {
+		bits = v4
+	}
+	p, _ := a.Prefix(bits)
+	return p.String()
+}
+
+// userFull reports whether the user has MaxPerUser connections open.
+func (s *Server) userFull(userID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.byUser[userID]) >= s.lim.MaxPerUser
+}
+
+// authenticated moves c, which keyID opened, from the connections still
+// authenticating to its user's, or reports that the user has MaxPerUser
+// open.
+func (s *Server) authenticated(c *conn, userID, keyID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leavePreAuthLocked(c)
+	if len(s.byUser[userID]) >= s.lim.MaxPerUser {
+		return false
+	}
+	if s.byUser[userID] == nil {
+		s.byUser[userID] = map[*conn]struct{}{}
+	}
+	s.byUser[userID][c] = struct{}{}
+	c.userID, c.keyID = userID, keyID
+	return true
+}
+
+// openChannel counts a channel of c's user against MaxChannelsPerUser,
+// or reports that the user has that many open.
+func (s *Server) openChannel(c *conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.userChannels[c.userID] >= s.lim.MaxChannelsPerUser {
+		return false
+	}
+	s.userChannels[c.userID]++
+	return true
+}
+
+// closeChannel stops counting a channel openChannel counted.
+func (s *Server) closeChannel(c *conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.userChannels[c.userID]--; s.userChannels[c.userID] <= 0 {
+		delete(s.userChannels, c.userID)
+	}
+}
+
+// auditRefusal reports whether a refusal of the user may be audited:
+// at most refusalAudits a minute are.
+func (s *Server) auditRefusal(userID string) bool {
+	now := s.clock.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.refusals[userID]
+	if now.Sub(w.start) >= refusalAuditWindow {
+		if len(s.refusals) >= 1024 {
+			for id, o := range s.refusals {
+				if now.Sub(o.start) >= refusalAuditWindow {
+					delete(s.refusals, id)
+				}
+			}
+		}
+		w = refusalWindow{start: now}
+	}
+	w.n++
+	s.refusals[userID] = w
+	return w.n <= refusalAudits
+}
+
+// leavePreAuthLocked stops counting c as authenticating. s.mu is held.
+func (s *Server) leavePreAuthLocked(c *conn) {
+	if !c.preAuth {
+		return
+	}
+	c.preAuth = false
+	s.preAuth--
+	if s.perAddr[c.key]--; s.perAddr[c.key] <= 0 {
+		delete(s.perAddr, c.key)
+	}
+	if s.perNet[c.net]--; s.perNet[c.net] <= 0 {
+		delete(s.perNet, c.net)
+	}
+	if s.perBlock[c.block]--; s.perBlock[c.block] <= 0 {
+		delete(s.perBlock, c.block)
+	}
+}
+
+// forget drops c once it has ended.
+func (s *Server) forget(c *conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leavePreAuthLocked(c)
+	delete(s.conns, c)
+	if m := s.byUser[c.userID]; m != nil {
+		delete(m, c)
+		if len(m) == 0 {
+			delete(s.byUser, c.userID)
+		}
+	}
+}
+
+// UserDisabled closes the user's connections, for
+// auth.Service.OnUserDisabled.
+func (s *Server) UserDisabled(userID string) {
+	s.closeUser(userID, "", "the user was disabled")
+}
+
+// KeyDeleted closes the user's connections the key opened, for
+// auth.Service.OnKeyDeleted.
+func (s *Server) KeyDeleted(userID, keyID string) {
+	s.closeUser(userID, keyID, "the key was deleted")
+}
+
+// ProxyUnlinked closes the user's connections, for
+// auth.Service.OnProxyUnlinked: whoever held the proxy identity may have
+// opened them.
+func (s *Server) ProxyUnlinked(userID string) {
+	s.closeUser(userID, "", "the account was unlinked from its proxy identity")
+}
+
+// closeUser closes the user's connections, only those keyID opened when
+// it is set.
+func (s *Server) closeUser(userID, keyID, why string) {
+	s.mu.Lock()
+	var all []*conn
+	for c := range s.byUser[userID] {
+		if keyID == "" || c.keyID == keyID {
+			all = append(all, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range all {
+		s.log.Info("gateway: closing a connection: "+why, slog.String("user_id", userID), slog.String("client_ip", c.ip))
+		c.close()
+	}
+}
+
+// Conns returns how many connections are open.
+func (s *Server) Conns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
+
+// remoteIP is the host of a connection's remote address.
+func remoteIP(a net.Addr) string {
+	if a == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(a.String())
+	if err != nil {
+		return a.String()
+	}
+	return host
+}
