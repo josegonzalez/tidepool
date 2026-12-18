@@ -245,42 +245,99 @@ func (s slots) give() { <-s }
 // what the agent still sends, until the agent closes its side or
 // closeTimeout passes. Close drains it until then and only then gives
 // the slot back, so the slots bound the streams in the session.
+//
+// A yamux stream must not be read by two goroutines at once: its Read
+// takes the stream's locks in one order once the other side has closed
+// and in the other when it sends a window update, so two readers can
+// deadlock (#148), and a stuck stream keeps its slot. A Read holds
+// reader while it reads, and the drain is one more reader: Close wakes
+// a Read in progress, which then fails with net.ErrClosed, and the
+// drain starts once it has returned.
 type slotConn struct {
 	net.Conn
 	once  sync.Once
 	slots slots
+	// reader is held by the stream's one reader: a Read while it reads,
+	// then the drain, which keeps it for good.
+	reader chan struct{}
+	// closed is closed by Close, under mu so expire sees it in order.
+	closed chan struct{}
+	mu     sync.Mutex
+}
 
-	mu       sync.Mutex
-	draining bool
+func newSlotConn(c net.Conn, s slots) *slotConn {
+	return &slotConn{Conn: c, slots: s, reader: make(chan struct{}, 1), closed: make(chan struct{})}
+}
+
+// Read reads the stream until Close, one reader at a time.
+func (c *slotConn) Read(b []byte) (int, error) {
+	select {
+	case c.reader <- struct{}{}:
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+	defer func() { <-c.reader }()
+	// A Read that wins the reader after Close meets the deadline Close
+	// set: it returns at once, with data already buffered if there is
+	// any, and otherwise with net.ErrClosed.
+	n, err := c.Conn.Read(b)
+	if err != nil && c.isClosed() {
+		err = net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *slotConn) isClosed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
 }
 
 // CloseWrite ends what is written, keeping the stream readable.
 func (c *slotConn) CloseWrite() error { return c.Conn.Close() }
 
 // expire ends the stream's reads and writes now, as when Dial's context
-// ends, unless the stream is already draining: a late expire would end
-// the drain early and give the slot back while yamux still holds the
-// stream.
+// ends, unless the stream is already closed and draining: a late expire
+// would end the drain early and give the slot back while yamux still
+// holds the stream.
 func (c *slotConn) expire() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.draining {
+	if !c.isClosed() {
 		_ = c.SetDeadline(time.Now())
 	}
 }
 
+// Close closes the stream and drains it in the background. A Read in
+// progress, or one waiting for the reader, fails with net.ErrClosed,
+// even when the other side's close arrives first; one that wins the
+// reader just after Close may still return data already buffered.
 func (c *slotConn) Close() error {
-	err := c.Conn.Close()
+	first := false
 	c.once.Do(func() {
+		first = true
 		c.mu.Lock()
-		c.draining = true
-		_ = c.SetReadDeadline(time.Now().Add(closeTimeout))
+		close(c.closed)
+		// Wake a Read in progress; the drain waits for it to return.
+		_ = c.SetReadDeadline(time.Now())
 		c.mu.Unlock()
+	})
+	err := c.Conn.Close()
+	if first {
+		// yamux's own close timer started in Close above, so the drain
+		// doesn't end before yamux drops the stream.
+		deadline := time.Now().Add(closeTimeout)
 		go func() {
 			defer c.slots.give()
+			// The drain keeps the reader for good.
+			c.reader <- struct{}{}
+			_ = c.SetReadDeadline(deadline)
 			_, _ = io.Copy(io.Discard, c.Conn)
 		}()
-	})
+	}
 	return err
 }
 

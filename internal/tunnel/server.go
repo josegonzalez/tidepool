@@ -86,7 +86,7 @@ func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
 		t.slots.give()
 		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
 	}
-	c := &slotConn{Conn: st, slots: t.slots}
+	c := newSlotConn(st, t.slots)
 	// The header and the reply are bounded by dialTimeout, and by ctx.
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
 	stop := context.AfterFunc(ctx, c.expire)

@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -676,7 +677,7 @@ func TestSlotConnHalfClose(t *testing.T) {
 	defer func() { _ = b.Close() }()
 	s := make(slots, 1)
 	s.take()
-	c := &slotConn{Conn: a, slots: s}
+	c := newSlotConn(a, s)
 	_ = c.CloseWrite()
 	if s.take() {
 		t.Fatal("CloseWrite gave the slot back")
@@ -685,6 +686,119 @@ func TestSlotConnHalfClose(t *testing.T) {
 	_ = c.Close()
 	// Once the stream is gone, here at once, the slot comes back.
 	eventually(t, s.take)
+}
+
+// TestSlotConnCloseDuringRead closes a dial stream while another
+// goroutine is reading it, as the gateway closes a session whose SSH
+// transport is still reading: a yamux stream read by two goroutines at
+// once can deadlock (#148), so the read ends before the drain starts,
+// and the slot still waits for the drain.
+func TestSlotConnCloseDuringRead(t *testing.T) {
+	t.Parallel()
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	s := make(slots, 1)
+	s.take()
+	rc := &readCountConn{Conn: a, entered: make(chan struct{}, 4), overlap: make(chan struct{}, 1)}
+	c := newSlotConn(rc, s)
+	read := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		read <- err
+	}()
+	<-rc.entered
+	_ = c.Close()
+	select {
+	case err := <-read:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Errorf("Read during Close = %v", err)
+		}
+	case <-rc.overlap:
+		t.Fatal("the drain read the stream while another Read was in progress")
+	}
+	// The drain is the stream's only reader now.
+	<-rc.entered
+	select {
+	case <-rc.overlap:
+		t.Fatal("two reads at once")
+	default:
+	}
+	if s.take() {
+		t.Fatal("the slot came back before the stream drained")
+	}
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Read after Close = %v", err)
+	}
+	// What the other side still sends is drained, and once it closes,
+	// the slot comes back.
+	if _, err := b.Write([]byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	eventually(t, s.take)
+}
+
+// readCountConn reports each Read as it starts and any Read that starts
+// while another is in progress. Its Close is a half-close, as a yamux
+// stream's.
+type readCountConn struct {
+	net.Conn
+	reading atomic.Int32
+	entered chan struct{}
+	overlap chan struct{}
+}
+
+func (*readCountConn) Close() error { return nil }
+
+func (c *readCountConn) Read(b []byte) (int, error) {
+	if c.reading.Add(1) > 1 {
+		select {
+		case c.overlap <- struct{}{}:
+		default:
+		}
+	}
+	defer c.reading.Add(-1)
+	c.entered <- struct{}{}
+	return c.Conn.Read(b)
+}
+
+// TestDialAgentCloseDuringRead closes a stream through a real tunnel
+// while it is being read: the read ends with net.ErrClosed and the slot
+// comes back once the agent's side has closed.
+func TestDialAgentCloseDuringRead(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), LoopbackDialer{})
+	tn := e.waitTunnel(t, "vm1")
+	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, echoServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoed := make(chan string, 1)
+	read := make(chan error, 1)
+	go func() {
+		buf := make([]byte, len("hello\n"))
+		_, err := io.ReadFull(conn, buf)
+		echoed <- string(buf)
+		if err == nil {
+			// Read again: nothing more comes until Close.
+			_, err = io.Copy(io.Discard, conn)
+		}
+		read <- err
+	}()
+	if _, err := io.WriteString(conn, "hello\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Once the echo has been read, the reader is reading again.
+	if got := <-echoed; got != "hello\n" {
+		t.Fatalf("echo = %q", got)
+	}
+	_ = conn.Close()
+	if err := <-read; !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Read during Close = %v", err)
+	}
+	eventually(t, func() bool { return len(tn.slots) == 0 })
 }
 
 // TestProxyClosesBothOnError fails one direction: Proxy closes both
