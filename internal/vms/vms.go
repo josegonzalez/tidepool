@@ -13,11 +13,14 @@
 //	running | bootstrapping -> stopping -> stopped
 //	stopped -> bootstrapping (start) -> running
 //	any but terminating, terminated -> terminating -> terminated
-//	provisioning, bootstrapping (start), stopping -> failed
+//	provisioning, bootstrapping, stopping -> failed
 //
-// A server becomes running when its agent's tunnel says hello
-// (AgentConnected); the agent's bootstrap steps (M5.3) will come before
-// it. Each create makes the server a join token (enroll.CreateToken) and
+// A server becomes running when its agent's bootstrap succeeds
+// (Bootstrapped): the agent asks for its Plan once its tunnel is open,
+// runs its steps, reporting each to the progress log (ReportStep), and
+// reports the result; a step that fails after its last attempt fails the
+// server. The agent's heartbeats record when it was last seen and active
+// (Heartbeat). Each create makes the server a join token (enroll.CreateToken) and
 // hands it to the instance in its user-data, with the TLS CA and the
 // agent URL (UserData). A terminate revokes the server's tokens and
 // certificates (enroll.RevokeServer), and the enroll service refuses to
@@ -148,14 +151,24 @@ type VM struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	TerminatedAt time.Time
+	// AgentLastSeenAt is when the server's agent last opened its tunnel
+	// or sent a heartbeat, LastActivityAt when a heartbeat last showed
+	// activity (§7.7.1), and AgentVersion the version its last hello
+	// named.
+	AgentLastSeenAt time.Time
+	LastActivityAt  time.Time
+	AgentVersion    string
 }
 
-// Event is one line of a server's progress log and lifecycle.
+// Event is one line of a server's progress log and lifecycle. A
+// bootstrap step's line (EventStep) names the step and its status.
 type Event struct {
 	ID     int64
 	At     time.Time
 	Kind   string
 	Detail string
+	Step   string
+	Status string
 }
 
 // Options configures a Service.
@@ -169,8 +182,11 @@ type Options struct {
 	Enroll    *enroll.Service
 	// Config returns the configuration in effect. Required.
 	Config func() *config.Config
-	Clock  clock.Clock
-	Logger *slog.Logger
+	// SSHCAKey is the SSH CA's public key in authorized_keys form, which
+	// servers' sshd trusts (§7.11.3).
+	SSHCAKey string
+	Clock    clock.Clock
+	Logger   *slog.Logger
 }
 
 // Service manages servers.
@@ -187,7 +203,9 @@ type Service struct {
 	log    *slog.Logger
 	// installation is the installation's id (§7.1.4).
 	installation string
-	// agentRead, when set by a test, runs in AgentConnected between its
+	sshCAKey     string
+	beats        heartbeats
+	// agentRead, when set by a test, runs in Bootstrapped between its
 	// read and its write transaction.
 	agentRead func()
 }
@@ -196,7 +214,7 @@ type Service struct {
 // reads the installation's id, making it on first start.
 func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
-		enroll: o.Enroll, cfg: o.Config, clock: o.Clock, log: o.Logger}
+		enroll: o.Enroll, cfg: o.Config, sshCAKey: o.SSHCAKey, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -292,7 +310,8 @@ func newID() string { return strings.ToLower(rand.Text()) }
 // columns are what scanVM reads, in order.
 const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.template_id, coalesce(t.name, v.template_id),
 	v.template_version, v.provider_id, v.region, v.arch, v.state, coalesce(v.instance_id, ''), coalesce(v.addresses, ''),
-	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at`
+	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at, v.agent_last_seen_at,
+	v.last_activity_at, coalesce(v.agent_version, '')`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -301,16 +320,17 @@ type scanner interface{ Scan(dest ...any) error }
 func scanVM(r scanner) (VM, error) {
 	var v VM
 	var addrs string
-	var running, terminated sql.NullTime
+	var running, terminated, seen, active sql.NullTime
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
-		&v.UpdatedAt, &terminated); err != nil {
+		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion); err != nil {
 		return VM{}, err
 	}
 	if addrs != "" {
 		_ = json.Unmarshal([]byte(addrs), &v.Addresses)
 	}
 	v.RunningSince, v.TerminatedAt = running.Time, terminated.Time
+	v.AgentLastSeenAt, v.LastActivityAt = seen.Time, active.Time
 	return v, nil
 }
 
@@ -415,7 +435,8 @@ func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
 
 // Events returns the server's events, oldest first.
 func (s *Service) Events(ctx context.Context, id string) ([]Event, error) {
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT id, at, kind, coalesce(detail, '') FROM vm_events
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT id, at, kind, coalesce(detail, ''), coalesce(step, ''),
+		coalesce(status, '') FROM vm_events
 		WHERE vm_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("vms: reading the events of %s: %w", id, err)
@@ -425,7 +446,7 @@ func (s *Service) Events(ctx context.Context, id string) ([]Event, error) {
 	for rows.Next() {
 		var e Event
 		// The columns are the table's, so Scan can't fail.
-		_ = rows.Scan(&e.ID, &e.At, &e.Kind, &e.Detail)
+		_ = rows.Scan(&e.ID, &e.At, &e.Kind, &e.Detail, &e.Step, &e.Status)
 		out = append(out, e)
 	}
 	return out, rows.Err()

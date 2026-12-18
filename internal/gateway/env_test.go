@@ -415,7 +415,7 @@ func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
 		if !checker.IsUserAuthority(cert.SignatureKey) {
 			return nil, errors.New("not the CA")
 		}
-		if err := checker.CheckCert(CertPrincipal(vmID, conn.User()), cert); err != nil {
+		if err := checker.CheckCert(vms.Principal(vmID, conn.User()), cert); err != nil {
 			return nil, err
 		}
 		d.mu.Lock()

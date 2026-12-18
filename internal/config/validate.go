@@ -69,6 +69,12 @@ func (c *checker) atLeast(key string, n, lowest int) {
 	}
 }
 
+func (c *checker) atMost(key string, n, highest int) {
+	if n > highest {
+		c.add(key, "must be at most %d; got %d", highest, n)
+	}
+}
+
 func (c *checker) required(key, value string) {
 	if strings.TrimSpace(value) == "" {
 		c.add(key, "must be set")
@@ -359,6 +365,7 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	ch.oneOf(p+"pool.mode", d.Pool.Mode, "off", "fixed", "schedule")
 	ch.positive(p+"pool.max_age", d.Pool.MaxAge)
 	ch.atLeast(p+"retries.attempts", d.Retries.Attempts, 1)
+	ch.atMost(p+"retries.attempts", d.Retries.Attempts, MaxRetryAttempts)
 	ch.positive(p+"retries.initial_backoff", d.Retries.InitialBackoff)
 	ch.positive(p+"jobs.max_runtime", d.Jobs.MaxRuntime)
 }

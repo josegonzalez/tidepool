@@ -49,10 +49,13 @@ type TemplateSettings struct {
 	// AgentInstall is prebaked or cloud_init (§7.4.3).
 	AgentInstall string `yaml:"agent_install"`
 	// SetupScript runs as root on every new server (§7.20.2).
-	SetupScript   string          `yaml:"setup_script"`
-	HomeSeed      HomeSeed        `yaml:"home_seed"`
-	Devcontainers bool            `yaml:"devcontainers"`
-	Connect       TemplateConnect `yaml:"connect"`
+	SetupScript   string   `yaml:"setup_script"`
+	HomeSeed      HomeSeed `yaml:"home_seed"`
+	Devcontainers bool     `yaml:"devcontainers"`
+	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
+	// unless the template turns it off.
+	Sudo    bool            `yaml:"sudo"`
+	Connect TemplateConnect `yaml:"connect"`
 
 	TemplateDefaults `yaml:",inline"`
 }
@@ -220,8 +223,8 @@ func leafKeys(t reflect.Type, prefix string, m map[string]any, out *[]string) {
 }
 
 // TemplateBase is the template every spec is applied to: the defaults
-// block, arch amd64, cloud-init agent install, files home seeding and
-// connect.on_stopped's global value.
+// block, arch amd64, cloud-init agent install, files home seeding, sudo
+// for the owner and connect.on_stopped's global value.
 func (c *Config) TemplateBase() TemplateSettings {
 	d := c.Defaults
 	// The settings must not share lists with the configuration in
@@ -236,6 +239,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 		ProviderOptions:  ProviderOptions{},
 		AgentInstall:     "cloud_init",
 		HomeSeed:         HomeSeed{Mode: "files"},
+		Sudo:             true,
 		Connect:          TemplateConnect{OnStopped: c.Connect.OnStopped},
 		TemplateDefaults: d,
 	}

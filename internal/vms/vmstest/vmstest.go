@@ -6,8 +6,13 @@ package vmstest
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,7 +100,8 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	check(tb, err)
 	e.Enroll = enroll.New(enroll.Options{Store: e.Store, Recorder: e.Recorder, PKI: e.PKI, Clock: e.Clock})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
-		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Config: conf, Clock: e.Clock})
+		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey(),
+		Clock: e.Clock})
 	check(tb, err)
 	for i, u := range []struct{ id, name, role string }{{Ada, "ada", "admin"}, {Bob, "bob", "developer"}} {
 		_, err := e.Store.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
@@ -116,6 +122,67 @@ func (e *Env) CreateTemplate(name, spec string) templates.Template {
 	tpl, err := e.Templates.Create(e.Ctx, Ada, name, sp)
 	check(e.T, err)
 	return tpl
+}
+
+// Bootstrap has the server's agent ask for its plan and report its
+// bootstrap succeeded, as a real agent does once its steps ran. The
+// agent is the one AgentSerial names.
+func (e *Env) Bootstrap(id string) error {
+	p, err := e.Service.Plan(context.Background(), id, e.AgentSerial(id))
+	if err != nil {
+		return err
+	}
+	return e.Service.Bootstrapped(context.Background(), id, vms.Result{Run: p.Run, OK: true})
+}
+
+// AgentSerial is the certificate serial of the server's agent: it joins
+// with the join token of the server's last create on the Fake when that
+// token is unused, and is otherwise the server's newest live
+// certificate, or "" when there is none.
+func (e *Env) AgentSerial(id string) string {
+	if token := e.createToken(id); token != "" {
+		if en, err := e.Enroll.Join(context.Background(), token, newCSR(e.T)); err == nil {
+			return en.Cert.Serial
+		}
+	}
+	var serial string
+	_ = e.Store.DB().QueryRow(`SELECT serial FROM agent_certs WHERE agent_kind = 'vm' AND agent_id = ? AND revoked_at IS NULL
+		ORDER BY issued_at DESC, rowid DESC LIMIT 1`, id).Scan(&serial)
+	return serial
+}
+
+// createToken is the join token in the user-data of the server's last
+// create on the Fake, or "".
+func (e *Env) createToken(id string) string {
+	if e.Fake == nil {
+		return ""
+	}
+	var data string
+	for _, c := range e.Fake.Calls() {
+		if c.Mode == providers.ModeCreate && c.VM != nil && c.VM.ID == id {
+			data = c.UserData
+		}
+	}
+	i := strings.Index(data, "tpj_")
+	if i < 0 {
+		return ""
+	}
+	data = data[i:]
+	if j := strings.IndexAny(data, "\\\"' \n"); j >= 0 {
+		data = data[:j]
+	}
+	return data
+}
+
+// newCSR is a certificate request for a new key.
+func newCSR(t testing.TB) *x509.CertificateRequest {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, k)
+	check(t, err)
+	csr, err := x509.ParseCertificateRequest(der)
+	check(t, err)
+	return csr
 }
 
 // Run runs the job's next attempt with its handler and returns its

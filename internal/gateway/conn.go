@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // extFingerprint carries the verified key's fingerprint from
@@ -402,7 +403,7 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	key, _ := ssh.NewSignerFromSigner(priv)
 	cert, err := s.o.CA.SignUserCert(pki.UserCertRequest{
 		Key:       key.PublicKey(),
-		Principal: CertPrincipal(t.Agent.ID, t.Login),
+		Principal: vms.Principal(t.Agent.ID, t.Login),
 		KeyID:     "tidepool:" + u.Username + ":" + t.Agent.String(),
 		Extensions: map[string]string{
 			// The gateway proxies a session's pty request; nothing

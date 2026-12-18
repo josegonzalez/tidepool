@@ -46,6 +46,30 @@ func (e ActivityKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentHeartbeatPlanSignals.
+const (
+	AgentHeartbeatPlanSignalsAgentLoad AgentHeartbeatPlanSignals = "agent_load"
+	AgentHeartbeatPlanSignalsInput     AgentHeartbeatPlanSignals = "input"
+	AgentHeartbeatPlanSignalsPreviews  AgentHeartbeatPlanSignals = "previews"
+	AgentHeartbeatPlanSignalsSessions  AgentHeartbeatPlanSignals = "sessions"
+)
+
+// Valid indicates whether the value is a known member of the AgentHeartbeatPlanSignals enum.
+func (e AgentHeartbeatPlanSignals) Valid() bool {
+	switch e {
+	case AgentHeartbeatPlanSignalsAgentLoad:
+		return true
+	case AgentHeartbeatPlanSignalsInput:
+		return true
+	case AgentHeartbeatPlanSignalsPreviews:
+		return true
+	case AgentHeartbeatPlanSignalsSessions:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentIdentityKind.
 const (
 	AgentKindHost AgentIdentityKind = "host"
@@ -118,6 +142,51 @@ const (
 func (e AuditPurgeRequestConfirm) Valid() bool {
 	switch e {
 	case Purge:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BootstrapStatus.
+const (
+	BootstrapStatusFailed    BootstrapStatus = "failed"
+	BootstrapStatusRetrying  BootstrapStatus = "retrying"
+	BootstrapStatusStarted   BootstrapStatus = "started"
+	BootstrapStatusSucceeded BootstrapStatus = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the BootstrapStatus enum.
+func (e BootstrapStatus) Valid() bool {
+	switch e {
+	case BootstrapStatusFailed:
+		return true
+	case BootstrapStatusRetrying:
+		return true
+	case BootstrapStatusStarted:
+		return true
+	case BootstrapStatusSucceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BootstrapStep.
+const (
+	Account     BootstrapStep = "account"
+	SetupScript BootstrapStep = "setup_script"
+	Sshd        BootstrapStep = "sshd"
+)
+
+// Valid indicates whether the value is a known member of the BootstrapStep enum.
+func (e BootstrapStep) Valid() bool {
+	switch e {
+	case Account:
+		return true
+	case SetupScript:
+		return true
+	case Sshd:
 		return true
 	default:
 		return false
@@ -1185,37 +1254,37 @@ func (e VMArch) Valid() bool {
 
 // Defines values for VMState.
 const (
-	Bootstrapping VMState = "bootstrapping"
-	Failed        VMState = "failed"
-	Pending       VMState = "pending"
-	Provisioning  VMState = "provisioning"
-	Running       VMState = "running"
-	Stopped       VMState = "stopped"
-	Stopping      VMState = "stopping"
-	Terminated    VMState = "terminated"
-	Terminating   VMState = "terminating"
+	VMStateBootstrapping VMState = "bootstrapping"
+	VMStateFailed        VMState = "failed"
+	VMStatePending       VMState = "pending"
+	VMStateProvisioning  VMState = "provisioning"
+	VMStateRunning       VMState = "running"
+	VMStateStopped       VMState = "stopped"
+	VMStateStopping      VMState = "stopping"
+	VMStateTerminated    VMState = "terminated"
+	VMStateTerminating   VMState = "terminating"
 )
 
 // Valid indicates whether the value is a known member of the VMState enum.
 func (e VMState) Valid() bool {
 	switch e {
-	case Bootstrapping:
+	case VMStateBootstrapping:
 		return true
-	case Failed:
+	case VMStateFailed:
 		return true
-	case Pending:
+	case VMStatePending:
 		return true
-	case Provisioning:
+	case VMStateProvisioning:
 		return true
-	case Running:
+	case VMStateRunning:
 		return true
-	case Stopped:
+	case VMStateStopped:
 		return true
-	case Stopping:
+	case VMStateStopping:
 		return true
-	case Terminated:
+	case VMStateTerminated:
 		return true
-	case Terminating:
+	case VMStateTerminating:
 		return true
 	default:
 		return false
@@ -1387,6 +1456,58 @@ type ActivityTarget struct {
 	Type *string `json:"type,omitempty"`
 }
 
+// AgentAccount defines model for AgentAccount.
+type AgentAccount struct {
+	Gid int `json:"gid"`
+
+	// Login The account's name, which Tidepool decides.
+	Login string `json:"login"`
+
+	// Principal The SSH certificate principal that logs in as the account, `tidepool:<server id>:<login>`.
+	Principal string `json:"principal"`
+
+	// Sudo The account gets passwordless sudo.
+	Sudo bool `json:"sudo"`
+	Uid  int  `json:"uid"`
+}
+
+// AgentBootstrap What the server's agent runs (PRD §7.4.1, §7.6.3).
+type AgentBootstrap struct {
+	Account AgentAccount `json:"account"`
+
+	// Attempts How many times a step is tried (PRD §7.34.1).
+	Attempts int `json:"attempts"`
+
+	// BackoffSeconds The wait after a step's first failed attempt, doubling after each, in seconds rounded up.
+	BackoffSeconds int `json:"backoff_seconds"`
+
+	// Bootstrap Whether the agent bootstraps the server now, which it does while the server is provisioning or bootstrapping.
+	Bootstrap bool               `json:"bootstrap"`
+	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
+
+	// Run The bootstrap run, which the agent's reports name; set when `bootstrap` is.
+	Run *string `json:"run,omitempty"`
+
+	// SetupScript The template's setup script, run as root once per server.
+	SetupScript string `json:"setup_script"`
+
+	// SshCaKey The SSH CA's public key in authorized_keys form, which sshd trusts (`TrustedUserCAKeys`).
+	SshCaKey string `json:"ssh_ca_key"`
+
+	// Steps The steps to run, in order; empty when `bootstrap` isn't set.
+	Steps []BootstrapStep `json:"steps"`
+}
+
+// AgentBootstrapMessage The control stream's `bootstrap` message: the run ended, and the server is running, or failed at `step`. At most 2 KiB.
+type AgentBootstrapMessage struct {
+	Error *string `json:"error,omitempty"`
+	Ok    bool    `json:"ok"`
+	Run   string  `json:"run"`
+
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+	Step *BootstrapStep `json:"step,omitempty"`
+}
+
 // AgentCertificate defines model for AgentCertificate.
 type AgentCertificate struct {
 	Agent AgentIdentity `json:"agent"`
@@ -1405,6 +1526,33 @@ type AgentCertificate struct {
 	// Serial The certificate's serial number in hex.
 	Serial string `json:"serial"`
 }
+
+// AgentHeartbeatMessage The control stream's `heartbeat` message (PRD §7.6.3), every 30 seconds. At most 4 KiB.
+type AgentHeartbeatMessage struct {
+	// CpuPercent The CPU's use over the template's window.
+	CpuPercent *float32 `json:"cpu_percent,omitempty"`
+
+	// InputAt When a session last had input or output.
+	InputAt *time.Time `json:"input_at,omitempty"`
+
+	// Processes The template's processes that are running.
+	Processes *[]string `json:"processes,omitempty"`
+
+	// Sessions How many sessions are open on the server.
+	Sessions int `json:"sessions"`
+}
+
+// AgentHeartbeatPlan defines model for AgentHeartbeatPlan.
+type AgentHeartbeatPlan struct {
+	CpuPercent      int                         `json:"cpu_percent"`
+	IntervalSeconds int                         `json:"interval_seconds"`
+	Processes       []string                    `json:"processes"`
+	Signals         []AgentHeartbeatPlanSignals `json:"signals"`
+	WindowSeconds   int                         `json:"window_seconds"`
+}
+
+// AgentHeartbeatPlanSignals defines model for AgentHeartbeatPlan.Signals.
+type AgentHeartbeatPlanSignals string
 
 // AgentIdentity defines model for AgentIdentity.
 type AgentIdentity struct {
@@ -1443,6 +1591,16 @@ type AgentJoinRequest struct {
 type AgentRenewRequest struct {
 	// Csr A PEM `CERTIFICATE REQUEST` for the agent's new key. Only its key is used.
 	Csr string `json:"csr"`
+}
+
+// AgentStepMessage The control stream's `step` message (PRD §7.6.2): a step's progress, for the progress log. At most 8 KiB.
+type AgentStepMessage struct {
+	Detail *string         `json:"detail,omitempty"`
+	Run    string          `json:"run"`
+	Status BootstrapStatus `json:"status"`
+
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+	Step BootstrapStep `json:"step"`
 }
 
 // AuditActor defines model for AuditActor.
@@ -1569,6 +1727,12 @@ type AuditTarget struct {
 	// Type The kind of object, such as `user`.
 	Type *string `json:"type,omitempty"`
 }
+
+// BootstrapStatus defines model for BootstrapStatus.
+type BootstrapStatus string
+
+// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+type BootstrapStep string
 
 // CheckStatus defines model for CheckStatus.
 type CheckStatus string
@@ -2421,6 +2585,9 @@ type TemplateSettings struct {
 	Snapshots struct {
 		Schedule *string `json:"schedule,omitempty"`
 	} `json:"snapshots"`
+
+	// Sudo The server's owner gets passwordless sudo; true unless the template turns it off.
+	Sudo bool `json:"sudo"`
 	Sync struct {
 		// PushInterval A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		PushInterval *Duration `json:"push_interval,omitempty"`
@@ -2586,6 +2753,9 @@ type TemplateSpec struct {
 	Snapshots *struct {
 		Schedule *string `json:"schedule,omitempty"`
 	} `json:"snapshots,omitempty"`
+
+	// Sudo The server's owner gets passwordless sudo; true unless the template turns it off.
+	Sudo *bool `json:"sudo,omitempty"`
 	Sync *struct {
 		// PushInterval A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		PushInterval *Duration `json:"push_interval,omitempty"`
@@ -2915,8 +3085,14 @@ type UserUpdate struct {
 // VM defines model for VM.
 type VM struct {
 	Addresses VMAddresses `json:"addresses"`
-	Arch      VMArch      `json:"arch"`
-	CreatedAt time.Time   `json:"created_at"`
+
+	// AgentLastSeenAt When the server's agent last opened its tunnel or sent a heartbeat.
+	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
+
+	// AgentVersion The version the agent's last tunnel named.
+	AgentVersion *string   `json:"agent_version,omitempty"`
+	Arch         VMArch    `json:"arch"`
+	CreatedAt    time.Time `json:"created_at"`
 
 	// Error Why the server failed.
 	Error *string `json:"error,omitempty"`
@@ -2924,7 +3100,10 @@ type VM struct {
 
 	// InstanceId The provider's id of the instance, once it exists.
 	InstanceId *string `json:"instance_id,omitempty"`
-	Name       string  `json:"name"`
+
+	// LastActivityAt When a heartbeat last showed activity by one of the template's activity signals (PRD §7.7.1).
+	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
+	Name           string     `json:"name"`
 
 	// Owner The owner's username.
 	Owner        string     `json:"owner"`
@@ -2987,12 +3166,18 @@ type VMCreate struct {
 
 // VMEvent defines model for VMEvent.
 type VMEvent struct {
-	At     time.Time `json:"at"`
-	Detail string    `json:"detail"`
-	Id     int64     `json:"id"`
+	At time.Time `json:"at"`
 
-	// Kind `state` (a new state), `provision`, `start`, `terminate` or `error`.
-	Kind string `json:"kind"`
+	// Detail What happened. A step's detail is what the agent reported, such as the end of a script's output: at most 4 KiB, without control characters but newlines and tabs.
+	Detail string `json:"detail"`
+	Id     int64  `json:"id"`
+
+	// Kind `state` (a new state), `provision`, `start`, `terminate`, `error`, `bootstrap` (the bootstrap as a whole) or `step` (a bootstrap step, naming `step` and `status`).
+	Kind   string           `json:"kind"`
+	Status *BootstrapStatus `json:"status,omitempty"`
+
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+	Step *BootstrapStep `json:"step,omitempty"`
 }
 
 // VMEventList defines model for VMEventList.

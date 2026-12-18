@@ -185,6 +185,7 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Defaults.Pool.Mode = "warm" }, "defaults.pool.mode"},
 		{func(c *Config) { c.Defaults.Pool.MaxAge = 0 }, "defaults.pool.max_age"},
 		{func(c *Config) { c.Defaults.Retries.Attempts = 0 }, "defaults.retries.attempts"},
+		{func(c *Config) { c.Defaults.Retries.Attempts = 21 }, "defaults.retries.attempts"},
 		{func(c *Config) { c.Defaults.Retries.InitialBackoff = 0 }, "defaults.retries.initial_backoff"},
 		{func(c *Config) { c.Defaults.Jobs.MaxRuntime = 0 }, "defaults.jobs.max_runtime"},
 		{func(c *Config) { c.Quotas.ConcurrentVMs.Action = "" }, `quotas.concurrent_vms.action: must be one of warn, block, stop; got ""`},

@@ -1,0 +1,153 @@
+package vmsapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+// AgentOptions configures the agent's route and messages.
+type AgentOptions struct {
+	// Service is servers. Required.
+	Service *vms.Service
+	Logger  *slog.Logger
+}
+
+// MountAgent returns the function that adds GET /agent/bootstrap, for
+// server.Options.MountAgent. Its access rule (an Agent rule) is in
+// internal/auth's route policy, checked by auth.AgentGate.
+func MountAgent(o AgentOptions) func(chi.Router) {
+	log := o.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	return func(r chi.Router) {
+		r.Get("/agent/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			// AgentGate's authenticator always sets the agent on this route.
+			agent, _ := enrollapi.AgentFrom(r.Context())
+			if agent.Identity.Kind != pki.KindVM {
+				server.WriteError(w, http.StatusForbidden, "not_a_server", "Only servers' agents bootstrap.")
+				return
+			}
+			p, err := o.Service.Plan(r.Context(), agent.Identity.ID, agent.Serial)
+			if errors.Is(err, vms.ErrUnknown) {
+				server.WriteError(w, http.StatusNotFound, "unknown_server", "No live server has this agent's id.")
+				return
+			}
+			if err != nil {
+				log.Error("vms: reading an agent's plan", slog.String("vm", agent.Identity.ID), slog.String("error", err.Error()))
+				server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+				return
+			}
+			server.WriteJSON(w, http.StatusOK, PlanJSON(p))
+		})
+	}
+}
+
+// seconds is d in whole seconds, rounded up, so a wait of less than a
+// second isn't none.
+func seconds(d time.Duration) int { return int(math.Ceil(d.Seconds())) }
+
+// PlanJSON is a plan as the agent reads it.
+func PlanJSON(p vms.Plan) gen.AgentBootstrap {
+	out := gen.AgentBootstrap{Bootstrap: p.Bootstrap, Run: optional(p.Run), Steps: make([]gen.BootstrapStep, len(p.Steps)),
+		Account: gen.AgentAccount{Login: p.Account.Login, Uid: p.Account.UID, Gid: p.Account.GID,
+			Principal: p.Account.Principal, Sudo: p.Account.Sudo},
+		SshCaKey: p.CAKey, SetupScript: p.SetupScript, Attempts: p.Attempts, BackoffSeconds: seconds(p.Backoff),
+		Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: seconds(p.Heartbeat.Interval),
+			Signals: make([]gen.AgentHeartbeatPlanSignals, len(p.Heartbeat.Signals)), CpuPercent: p.Heartbeat.CPUPercent,
+			WindowSeconds: seconds(p.Heartbeat.Window), Processes: list(p.Heartbeat.Processes)}}
+	for i, s := range p.Steps {
+		out.Steps[i] = gen.BootstrapStep(s)
+	}
+	for i, s := range p.Heartbeat.Signals {
+		out.Heartbeat.Signals[i] = gen.AgentHeartbeatPlanSignals(s)
+	}
+	return out
+}
+
+// AgentMessages are the control messages of servers' agents: bootstrap
+// steps, the bootstrap's end and heartbeats, each bounded in size. A body
+// that isn't its type's, or names an unknown step or status, breaks the
+// protocol and closes the tunnel. A host's agent sends none of them.
+func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
+	return map[string]tunnel.MessageType{
+		tunnel.MessageStep: {MaxBody: tunnel.MaxStepBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentStepMessage) error {
+			return svc.ReportStep(ctx, id, vms.StepReport{Run: m.Run, Step: string(m.Step), Status: string(m.Status),
+				Detail: deref(m.Detail)})
+		})},
+		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
+			step := ""
+			if m.Step != nil {
+				step = string(*m.Step)
+			}
+			return svc.Bootstrapped(ctx, id, vms.Result{Run: m.Run, OK: m.Ok, Step: step, Error: deref(m.Error)})
+		})},
+		tunnel.MessageHeartbeat: {MaxBody: tunnel.MaxHeartbeatBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentHeartbeatMessage) error {
+			hb := vms.Heartbeat{Sessions: m.Sessions}
+			if m.InputAt != nil {
+				hb.InputAt = *m.InputAt
+			}
+			if m.CpuPercent != nil {
+				hb.CPUPercent = float64(*m.CpuPercent)
+			}
+			if m.Processes != nil {
+				hb.Processes = *m.Processes
+			}
+			return svc.Heartbeat(ctx, id, hb)
+		})},
+	}
+}
+
+// forServer decodes a message's body into T and hands it to fn with the
+// server's id, which comes from the agent's certificate, never from the
+// body. A body that doesn't decode, or that fn finds invalid, is a
+// protocol violation; a host's message is one too. Unknown fields are
+// ignored, as in the hello, so an agent of another version keeps its
+// tunnel until it upgrades.
+func forServer[T any](fn func(ctx context.Context, id string, m T) error) tunnel.MessageHandler {
+	return func(ctx context.Context, agent pki.Identity, body json.RawMessage) error {
+		if agent.Kind != pki.KindVM {
+			return fmt.Errorf("a host's agent sent a server's message: %w", tunnel.ErrProtocol)
+		}
+		var m T
+		dec := json.NewDecoder(bytes.NewReader(body))
+		if err := dec.Decode(&m); err != nil {
+			return fmt.Errorf("the body isn't valid: %w", tunnel.ErrProtocol)
+		}
+		err := fn(ctx, agent.ID, m)
+		if errors.Is(err, vms.ErrBadReport) {
+			return fmt.Errorf("%w: %w", err, tunnel.ErrProtocol)
+		}
+		return err
+	}
+}
+
+// AgentOpened records each server's agent as its tunnel opens: when it
+// was seen and its version.
+func AgentOpened(svc *vms.Service, log *slog.Logger) func(ctx context.Context, agent pki.Identity, h tunnel.Hello) {
+	return func(ctx context.Context, agent pki.Identity, h tunnel.Hello) {
+		if agent.Kind != pki.KindVM {
+			return
+		}
+		if err := svc.AgentConnected(context.WithoutCancel(ctx), agent.ID, h.Version); err != nil {
+			log.Error("vms: recording a server's agent", slog.String("vm", agent.ID), slog.String("error", err.Error()))
+		}
+	}
+}

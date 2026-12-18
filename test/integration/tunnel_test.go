@@ -121,7 +121,7 @@ func agentFiles(t *testing.T, dataDir, id string) (dir, caFile, tokenFile string
 
 // checkAgentTunnel runs `tidepool agent` against the running server: it
 // joins with a join token written into the database and opens its
-// tunnel, which the server logs.
+// tunnel, which the server logs, and reads its bootstrap plan.
 func checkAgentTunnel(t *testing.T, bin, agentAddr, dataDir string, serverLogs *logBuffer) {
 	t.Helper()
 	dir, caFile, tokenFile := agentFiles(t, dataDir, "vm-it")
@@ -139,6 +139,9 @@ func checkAgentTunnel(t *testing.T, bin, agentAddr, dataDir string, serverLogs *
 
 	waitFor(t, agentLogs, "the tunnel is open")
 	waitFor(t, serverLogs, `"msg":"tunnel: open"`)
+	// vm-it is no server's, so it has no bootstrap and leaves the machine
+	// alone.
+	waitFor(t, agentLogs, "the control server has no plan for this agent")
 	fi, err := os.Stat(filepath.Join(dir, "state", "agent.pem"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("agent.pem = %v, %v", fi, err)

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto"
+	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/agentbin"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
@@ -57,6 +59,48 @@ type env struct {
 	binary  http.Handler
 	// failRenew answers renewals 500, as a server that fails does.
 	failRenew bool
+	// planStatus and plan answer GET /agent/bootstrap: 404
+	// unknown_server when planStatus is 0, as for an agent of no server.
+	planStatus int
+	plan       string
+	// messages are the control messages the agents sent, each its type
+	// and body.
+	messages []message
+}
+
+type message struct {
+	typ  string
+	body string
+}
+
+// setPlan sets the answer to GET /agent/bootstrap.
+func (e *env) setPlan(status int, body string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.planStatus, e.plan = status, body
+}
+
+// sent are the messages of type typ the agents sent.
+func (e *env) sent(typ string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []string
+	for _, m := range e.messages {
+		if m.typ == typ {
+			out = append(out, m.body)
+		}
+	}
+	return out
+}
+
+// record keeps messages of type typ.
+func (e *env) record(typ string) tunnel.MessageType {
+	return tunnel.MessageType{MaxBody: tunnel.MaxStepBody, Handle: func(_ context.Context, _ pki.Identity, body json.RawMessage) error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.messages = append(e.messages, message{typ: typ, body: string(body)})
+		return nil
+	}}
 }
 
 func (e *env) failRenewals(next http.Handler) http.Handler {
@@ -154,7 +198,20 @@ func newEnv(t *testing.T, limits server.AgentLimits) *env {
 		},
 		MountAgent: enrollapi.Mount(enrollapi.Options{Service: e.svc, Logger: logger, Clock: e.clock}),
 		MountAgentStreams: func(r chi.Router) {
-			tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger})(r)
+			tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger,
+				Messages: map[string]tunnel.MessageType{tunnel.MessageStep: e.record(tunnel.MessageStep),
+					tunnel.MessageBootstrap: e.record(tunnel.MessageBootstrap), tunnel.MessageHeartbeat: e.record(tunnel.MessageHeartbeat)}})(r)
+			r.Get("/agent/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+				e.mu.Lock()
+				status, body := e.planStatus, e.plan
+				e.mu.Unlock()
+				if status == 0 {
+					server.WriteError(w, http.StatusNotFound, "unknown_server", "none")
+					return
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			})
 			r.Get("/agent/binary", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()
 				h := e.binary
@@ -219,12 +276,20 @@ func (e *env) joinToken() (string, error) {
 	return e.token, nil
 }
 
-// newAgent returns an agent of vm1 keeping its state in dir.
+// newAgent returns an agent of vm1 keeping its state in dir, on a fake
+// machine.
 func (e *env) newAgent(t *testing.T, dir string) *Agent {
+	t.Helper()
+	m := agenttest.New(t)
+	return e.newAgentOn(t, dir, HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill})
+}
+
+// newAgentOn returns an agent of vm1 keeping its state in dir, on sys.
+func (e *env) newAgentOn(t *testing.T, dir string, sys System) *Agent {
 	t.Helper()
 	a, err := New(Options{URL: e.url + "/", CAPEM: e.pki.TLSCAPEM(), StateDir: dir, JoinToken: e.joinToken, Version: "test",
 		Backoff: Backoff{Min: time.Second, Max: time.Minute, Rand: func() float64 { return 0 }},
-		Clock:   e.clock, Logger: slog.New(slog.NewJSONHandler(e.agentLg, nil))})
+		Clock:   e.clock, Logger: slog.New(slog.NewJSONHandler(e.agentLg, nil)), System: sys})
 	if err != nil {
 		t.Fatal(err)
 	}

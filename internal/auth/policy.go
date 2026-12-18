@@ -272,6 +272,9 @@ var DefaultRules = map[string]Rule{
 	// credentials, and agents upgrade with their certificates.
 	"GET /agent/download": rulePublic,
 	"GET /agent/binary":   {Agent: true},
+	// Bootstrap (§7.4.1, #38): an agent reads its steps with its
+	// certificate.
+	"GET /agent/bootstrap": {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

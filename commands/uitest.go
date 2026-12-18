@@ -79,7 +79,13 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service) func(c
 			w.WriteHeader(http.StatusNoContent)
 		})
 		r.Post("/test/vms/{id}/agent", func(w http.ResponseWriter, r *http.Request) {
-			if err := svc.AgentConnected(r.Context(), chi.URLParam(r, "id")); err != nil {
+			// The agent's bootstrap succeeds, as a real agent's would.
+			id := chi.URLParam(r, "id")
+			p, err := svc.Plan(r.Context(), id, "")
+			if err == nil {
+				err = svc.Bootstrapped(r.Context(), id, vms.Result{Run: p.Run, OK: true})
+			}
+			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

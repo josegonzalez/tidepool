@@ -1,0 +1,204 @@
+// Package agenttest is a machine for the agent's bootstrap to set up in
+// tests: a temporary folder with the files and commands of a small Linux
+// image, for an agent.HostSystem rooted there, and Run, which fakes its
+// commands: groupadd and useradd add their lines to /etc/group and
+// /etc/passwd, usermod sets a password in /etc/shadow, ssh-keygen -A
+// makes a host key, sshd -t -f checks its file exists, and the rest
+// succeed, unless a test makes one fail.
+package agenttest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+)
+
+// Machine is the fake machine.
+type Machine struct {
+	// Root is the machine's root folder.
+	Root string
+	t    testing.TB
+
+	mu       sync.Mutex
+	commands []string
+	fail     map[string]error
+	output   map[string]string
+}
+
+// Commands are the image's commands, under /usr/sbin and /usr/bin.
+var Commands = []string{"groupadd", "useradd", "usermod", "sshd", "ssh-keygen", "systemctl", "sudo", "visudo"}
+
+// HostKey is the machine's sshd host key.
+const HostKey = "/etc/ssh/ssh_host_ed25519_key"
+
+// New returns a machine with /etc/passwd, /etc/group and /etc/shadow
+// holding root, an sshd_config that includes its drop-in folder, a host
+// key, /bin/bash and Commands.
+func New(t testing.TB) *Machine {
+	t.Helper()
+	m := &Machine{t: t, fail: map[string]error{}, output: map[string]string{}}
+	m.Root = t.TempDir()
+	m.Write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n")
+	m.Write("/etc/group", "root:x:0:\n")
+	m.Write("/etc/shadow", "root:*:19000:0:99999:7:::\n")
+	m.Write("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication no\n")
+	m.Write(HostKey, "key\n")
+	m.Exec("/bin/bash")
+	for _, c := range Commands {
+		dir := "/usr/sbin"
+		if c == "sudo" || c == "systemctl" {
+			dir = "/usr/bin"
+		}
+		m.Exec(dir + "/" + c)
+	}
+	return m
+}
+
+// Path is p's path on the test's machine.
+func (m *Machine) Path(p string) string { return filepath.Join(m.Root, p) }
+
+// Write writes a file on the machine, making its folders.
+func (m *Machine) Write(p, content string) {
+	m.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(m.Path(p)), 0o755); err != nil { // #nosec G301 -- a test machine's folders.
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(m.Path(p), []byte(content), 0o644); err != nil { // #nosec G306 -- a test's file.
+		m.t.Fatal(err)
+	}
+}
+
+// Exec writes an executable file on the machine.
+func (m *Machine) Exec(p string) {
+	m.t.Helper()
+	m.Write(p, "")
+	if err := os.Chmod(m.Path(p), 0o755); err != nil { // #nosec G302 -- a test's executable.
+		m.t.Fatal(err)
+	}
+}
+
+// RemoveAll removes a file or folder from the machine.
+func (m *Machine) RemoveAll(p string) {
+	m.t.Helper()
+	if err := os.RemoveAll(m.Path(p)); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// Read reads a file on the machine, "" when it doesn't exist.
+func (m *Machine) Read(p string) string {
+	b, _ := os.ReadFile(m.Path(p))
+	return string(b)
+}
+
+// Fail makes the command named name (its base name) fail with err, and
+// print output, until Fail is called again with a nil err.
+func (m *Machine) Fail(name string, err error, output string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		delete(m.fail, name)
+		return
+	}
+	m.fail[name], m.output[name] = err, output
+}
+
+// Ran is the commands run so far, each its base name and arguments
+// joined by spaces.
+func (m *Machine) Ran() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.commands)
+}
+
+// Run fakes a command, as agent.HostSystem's Command.
+func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...string) error {
+	base := filepath.Base(name)
+	m.mu.Lock()
+	m.commands = append(m.commands, strings.Join(append([]string{base}, args...), " "))
+	err, output := m.fail[base], m.output[base]
+	m.mu.Unlock()
+	if output != "" {
+		_, _ = io.WriteString(out, output)
+	}
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// The agent's commands name the account last, after their flags.
+	a := func(i int) string {
+		if i >= 0 && i < len(args) {
+			return args[i]
+		}
+		return ""
+	}
+	login := a(len(args) - 1)
+	switch base {
+	case "groupadd", "addgroup":
+		return m.add("/etc/group", fmt.Sprintf("%s:x:%s:\n", login, a(1)))
+	case "useradd":
+		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(6), a(2), a(8)), login)
+	case "adduser":
+		// adduser names the group; the fake gives the uid as the gid.
+		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(4), a(2), a(8)), login)
+	case "usermod":
+		return m.setPassword(login, a(1))
+	case "ssh-keygen":
+		return os.WriteFile(m.Path(HostKey), []byte("key\n"), 0o600)
+	case "sshd":
+		if i := slices.Index(args, "-f"); i >= 0 {
+			_, err := os.Stat(m.Path(a(i + 1)))
+			return err
+		}
+	}
+	return nil
+}
+
+// addUser adds an account, locked in /etc/shadow as useradd and adduser
+// leave it.
+func (m *Machine) addUser(passwd, login string) error {
+	if err := m.add("/etc/passwd", passwd); err != nil {
+		return err
+	}
+	return m.add("/etc/shadow", login+":!:19000:0:99999:7:::\n")
+}
+
+// setPassword sets an account's password field in /etc/shadow.
+func (m *Machine) setPassword(login, password string) error {
+	lines := strings.Split(m.Read("/etc/shadow"), "\n")
+	for i, l := range lines {
+		if f := strings.SplitN(l, ":", 3); len(f) == 3 && f[0] == login {
+			lines[i] = login + ":" + password + ":" + f[2]
+		}
+	}
+	return os.WriteFile(m.Path("/etc/shadow"), []byte(strings.Join(lines, "\n")), 0o600)
+}
+
+// Kill fakes a signal, as agent.HostSystem's Kill: it is recorded as
+// "kill <signal> <pid>", and fails as Fail("kill") says.
+func (m *Machine) Kill(pid int, sig syscall.Signal) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.commands = append(m.commands, fmt.Sprintf("kill %s %d", sig, pid))
+	return m.fail["kill"]
+}
+
+// add appends a line to a file on the machine.
+func (m *Machine) add(p, line string) error {
+	f, err := os.OpenFile(m.Path(p), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line)
+	return errors.Join(err, f.Close())
+}

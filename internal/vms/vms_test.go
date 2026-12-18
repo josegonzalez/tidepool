@@ -94,7 +94,7 @@ func (e *env) running() vms.VM {
 	e.t.Helper()
 	v, job := e.create(vms.CreateRequest{})
 	e.runOK(job)
-	if err := e.svc.AgentConnected(e.t.Context(), v.ID); err != nil {
+	if err := e.Bootstrap(v.ID); err != nil {
 		e.t.Fatal(err)
 	}
 	e.wantState(v.ID, vms.StateRunning)
@@ -410,7 +410,7 @@ func TestStopAndStart(t *testing.T) {
 	}
 	e.runOK(job)
 	e.wantState(v.ID, vms.StateBootstrapping)
-	if err := e.svc.AgentConnected(t.Context(), v.ID); err != nil {
+	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.wantState(v.ID, vms.StateRunning)
@@ -422,10 +422,10 @@ func TestStopAndStart(t *testing.T) {
 	if _, _, err := e.svc.Start(e.ctx, v.ID); !errors.Is(err, vms.ErrState) {
 		t.Errorf("starting a running server: %v", err)
 	}
-	if err := e.svc.AgentConnected(t.Context(), v.ID); err != nil {
+	if err := e.Bootstrap(v.ID); err != nil {
 		t.Error(err)
 	}
-	if err := e.svc.AgentConnected(t.Context(), "nope"); err != nil {
+	if err := e.svc.Bootstrapped(t.Context(), "nope", vms.Result{OK: true}); err != nil {
 		t.Error(err)
 	}
 }

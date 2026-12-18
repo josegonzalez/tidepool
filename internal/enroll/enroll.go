@@ -65,6 +65,9 @@ const (
 	ReasonRejoined     = "rejoined"
 	ReasonTerminated   = "terminated"
 	ReasonDeregistered = "deregistered"
+	// ReasonReplaced is a server's certificate from an instance a
+	// create retry replaced with a new one.
+	ReasonReplaced = "replaced"
 )
 
 // Errors, each a refusal the API answers with its own code.
@@ -361,6 +364,49 @@ func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs in
 	}
 	s.notifyRevoked(serials)
 	return tokens, len(serials), nil
+}
+
+// RevokeReplacedTx revokes, inside tx, the server's certificates that
+// don't come from the join token tokenID, directly or by renewal (reason
+// replaced), as when a create retry made a new instance with that token
+// and the earlier attempt's instance is no longer the server's. Call the
+// returned func once tx commits.
+func (s *Service) RevokeReplacedTx(ctx context.Context, tx *sql.Tx, id, tokenID string) (func(), error) {
+	serials, err := queryStrings(ctx, tx, `WITH RECURSIVE keep(serial) AS (
+			SELECT serial FROM agent_certs WHERE join_token_id = ?
+			UNION SELECT c.replaced_by FROM agent_certs c JOIN keep k ON c.serial = k.serial WHERE c.replaced_by IS NOT NULL)
+		SELECT serial FROM agent_certs WHERE agent_kind = ? AND agent_id = ? AND revoked_at IS NULL
+			AND serial NOT IN (SELECT serial FROM keep)`, tokenID, pki.KindVM, id)
+	if err != nil {
+		return nil, err
+	}
+	agent := pki.Identity{Kind: pki.KindVM, ID: id}
+	now := s.clock.Now().UTC()
+	for _, serial := range serials {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_certs SET revoked_at = ?, revoke_reason = ? WHERE serial = ?`,
+			now, ReasonReplaced, serial); err != nil {
+			return nil, err
+		}
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "agent_cert.revoke", Target: certTarget(serial),
+			Details: map[string]any{"agent": agent.String(), "reason": ReasonReplaced}}); err != nil {
+			return nil, err
+		}
+	}
+	return func() { s.notifyRevoked(serials) }, nil
+}
+
+// JoinTokenOfTx returns, inside tx, the id of the join token the
+// certificate with serial comes from, directly or through its renewals,
+// or "" when there is none, as for a host's or an unknown certificate.
+func (s *Service) JoinTokenOfTx(ctx context.Context, tx *sql.Tx, serial string) (string, error) {
+	tokens, err := queryStrings(ctx, tx, `WITH RECURSIVE chain(serial, token) AS (
+			SELECT serial, join_token_id FROM agent_certs WHERE serial = ?
+			UNION SELECT c.serial, c.join_token_id FROM agent_certs c JOIN chain ch ON c.replaced_by = ch.serial)
+		SELECT token FROM chain WHERE token IS NOT NULL LIMIT 1`, serial)
+	if err != nil || len(tokens) == 0 {
+		return "", err
+	}
+	return tokens[0], nil
 }
 
 // querier is a *sql.DB or a *sql.Tx.

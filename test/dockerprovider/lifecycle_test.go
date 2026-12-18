@@ -17,8 +17,8 @@ import (
 
 // TestServerLifecycle runs a server through the servers service, its
 // job queue and the example against real containers: create, the agent
-// connecting, stop, start and terminate. The busybox image runs no
-// agent, so the test reports the agent's tunnel itself. The env's clock
+// bootstrapping, stop, start and terminate. The busybox image runs no
+// agent, so the test reports the agent's bootstrap itself. The env's clock
 // is fake: each poll advances it a second, so the queue's retries and
 // timeouts run, ten times faster than real time.
 func TestServerLifecycle(t *testing.T) {
@@ -77,7 +77,7 @@ func TestServerLifecycle(t *testing.T) {
 		t.Fatalf("user-data = %+v, %v", cfg, err)
 	}
 
-	if err := e.Service.AgentConnected(t.Context(), v.ID); err != nil {
+	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
 	wait(vms.StateRunning)

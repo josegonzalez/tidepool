@@ -1,0 +1,217 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// System is the machine the agent sets up (§7.4.1): its files and its
+// commands. Paths are the machine's, absolute.
+type System interface {
+	ReadFile(path string) ([]byte, error)
+	// WriteFile replaces the file at path with data and mode, whole: a
+	// reader sees the old file or the new one.
+	WriteFile(path string, data []byte, mode fs.FileMode) error
+	Remove(path string) error
+	MkdirAll(path string, mode fs.FileMode) error
+	Stat(path string) (fs.FileInfo, error)
+	ReadDir(path string) ([]fs.DirEntry, error)
+	// LookPath finds a command in the system's directories, or reports
+	// fs.ErrNotExist.
+	LookPath(name string) (string, error)
+	// Run runs the command, without a shell, writing what it prints to
+	// out, until it exits or ctx ends.
+	Run(ctx context.Context, out io.Writer, name string, args ...string) error
+	// Signal sends sig to the process pid.
+	Signal(pid int, sig syscall.Signal) error
+}
+
+// HostSystem is the machine the agent runs on, under Root, which is "" in
+// production and a test's directory in tests. Commands run through
+// Command, exec.CommandContext's when nil.
+type HostSystem struct {
+	Root string
+	// OutputDir holds a command's output while it runs, the agent's
+	// state directory; the system's temporary directory when "".
+	OutputDir string
+	// Command runs a command for Run; exec's when nil.
+	Command func(ctx context.Context, out io.Writer, name string, args ...string) error
+	// Kill sends a signal for Signal; syscall.Kill when nil.
+	Kill func(pid int, sig syscall.Signal) error
+}
+
+// path is p under the root.
+func (h HostSystem) path(p string) string { return filepath.Join(h.Root, filepath.Clean("/"+p)) }
+
+func (h HostSystem) ReadFile(p string) ([]byte, error) { return os.ReadFile(h.path(p)) }
+
+func (h HostSystem) Remove(p string) error {
+	err := os.Remove(h.path(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (h HostSystem) MkdirAll(p string, mode fs.FileMode) error { return os.MkdirAll(h.path(p), mode) }
+
+func (h HostSystem) Stat(p string) (fs.FileInfo, error) { return os.Stat(h.path(p)) }
+
+func (h HostSystem) ReadDir(p string) ([]fs.DirEntry, error) { return os.ReadDir(h.path(p)) }
+
+// WriteFile writes a temporary file beside path and renames it into
+// place, so a crash leaves the old file or the new one.
+func (h HostSystem) WriteFile(p string, data []byte, mode fs.FileMode) error {
+	full := h.path(p)
+	f, err := os.CreateTemp(filepath.Dir(full), "."+filepath.Base(full)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	// The file keeps its owner and group, as /etc/shadow's shadow group,
+	// where the agent may give them.
+	if fi, serr := os.Stat(full); err == nil && serr == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_ = f.Chown(int(st.Uid), int(st.Gid))
+		}
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, full)
+}
+
+// binDirs are where LookPath looks, in order.
+var binDirs = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
+// LookPath finds an executable file named name in binDirs; it doesn't
+// follow the agent's own PATH, so what runs doesn't depend on how the
+// agent was started.
+func (h HostSystem) LookPath(name string) (string, error) {
+	for _, d := range binDirs {
+		p := filepath.Join(d, name)
+		if fi, err := os.Stat(h.path(p)); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%s: %w", name, fs.ErrNotExist)
+}
+
+func (h HostSystem) Run(ctx context.Context, out io.Writer, name string, args ...string) error {
+	if h.Command != nil {
+		return h.Command(ctx, out, name, args...)
+	}
+	return runCommand(ctx, out, h.OutputDir, name, args...)
+}
+
+// Signal sends sig to pid with Kill.
+func (h HostSystem) Signal(pid int, sig syscall.Signal) error {
+	if h.Kill != nil {
+		return h.Kill(pid, sig)
+	}
+	return syscall.Kill(pid, sig)
+}
+
+// commandWait is how long a killed command is waited for.
+const commandWait = 5 * time.Second
+
+// outputKeep is how much of a command's output, from its end, is copied
+// to out.
+const outputKeep = 64 << 10
+
+// runCommand runs the command in a process group of its own, which is
+// killed whole when ctx ends, with a plain environment, from /. Its
+// output goes to a file in dir rather than a pipe, so a child it leaves
+// running, as a daemon a setup script starts, neither holds the command
+// up nor dies writing to a closed pipe; the end of the file is copied to
+// out once the command exits, and the file removed (the child keeps
+// writing to it unlinked).
+func runCommand(ctx context.Context, out io.Writer, dir, name string, args ...string) error {
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	f, err := os.CreateTemp(dir, "command-*.out")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the agent's own commands, with arguments, no shell.
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8"}
+	cmd.Stdout, cmd.Stderr = f, f
+	cmd.WaitDelay = commandWait
+	setProcessGroup(cmd)
+	err = cmd.Run()
+	copyTail(out, f.Name())
+	return err
+}
+
+// copyTail copies the end of the file at path, at most outputKeep bytes,
+// to out. A file that can't be read copies nothing.
+func copyTail(out io.Writer, path string) {
+	f, err := os.Open(path) // #nosec G304 -- the agent's own temporary file.
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err == nil && fi.Size() > outputKeep {
+		_, _ = f.Seek(fi.Size()-outputKeep, io.SeekStart)
+	}
+	_, _ = io.Copy(out, io.LimitReader(f, outputKeep))
+}
+
+// tail keeps the last n bytes written to it.
+type tail struct {
+	mu  sync.Mutex
+	n   int
+	buf []byte
+	cut bool
+}
+
+func newTail(n int) *tail { return &tail{n: n} }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.n; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+		t.cut = true
+	}
+	return len(p), nil
+}
+
+// String is what was kept, after a note when earlier output was cut.
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cut {
+		return "...\n" + string(t.buf)
+	}
+	return string(t.buf)
+}

@@ -1,0 +1,556 @@
+package vms
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
+)
+
+// Bootstrap steps (§7.4.1), in the order the agent runs them: sshd trusts
+// Tidepool's SSH CA, the template's setup script runs as root before the
+// user exists (§7.20.2), and the owner's account is made.
+const (
+	StepSSHD        = "sshd"
+	StepSetupScript = "setup_script"
+	StepAccount     = "account"
+)
+
+// Steps lists the steps in order.
+var Steps = []string{StepSSHD, StepSetupScript, StepAccount}
+
+// A step's statuses in the progress log.
+const (
+	StatusStarted   = "started"
+	StatusSucceeded = "succeeded"
+	StatusRetrying  = "retrying"
+	StatusFailed    = "failed"
+)
+
+// Statuses lists the statuses.
+var Statuses = []string{StatusStarted, StatusSucceeded, StatusRetrying, StatusFailed}
+
+// Limits on what the agent reports.
+const (
+	// MaxDetail is the most of a step's detail, such as the end of a
+	// script's output, the progress log keeps: the end of it.
+	MaxDetail = 4 << 10
+	// MaxRunLines is how many lines one bootstrap run may add to the
+	// progress log; the rest are dropped.
+	MaxRunLines = 100
+	// maxError is the most of a failed step's error the server's error
+	// keeps.
+	maxError = 256
+	// HeartbeatInterval is how often the agent sends a heartbeat
+	// (§7.6.3).
+	HeartbeatInterval = 30 * time.Second
+	// minHeartbeat is the least time between two heartbeats of a server
+	// that are recorded; one sooner is dropped.
+	minHeartbeat = 10 * time.Second
+)
+
+// Event kinds of the progress log the bootstrap writes.
+const (
+	// EventStep is a step's line, with Step and Status set.
+	EventStep = "step"
+	// eventBootstrap is a line about the bootstrap as a whole.
+	eventBootstrap = "bootstrap"
+)
+
+// ErrBadReport means the agent's report breaks the rules: an unknown step
+// or status. The tunnel treats it as a protocol violation.
+var ErrBadReport = errors.New("vms: the agent's report isn't valid")
+
+// Plan is what a server's agent runs (§7.4.1, §7.6.3).
+type Plan struct {
+	// Bootstrap is whether the agent bootstraps the server now: it is
+	// provisioning or bootstrapping. Run names the bootstrap, which the
+	// agent's reports must name.
+	Bootstrap bool
+	Run       string
+	// Steps are the steps to run, in order.
+	Steps []string
+	// Account is the owner's account.
+	Account Account
+	// CAKey is the SSH CA's public key, in authorized_keys form.
+	CAKey string
+	// SetupScript is the template's setup script, run once per server.
+	SetupScript string
+	// Attempts and Backoff are the template's retries (§7.34.1).
+	Attempts int
+	Backoff  time.Duration
+	// Heartbeat is what the agent's heartbeats report.
+	Heartbeat HeartbeatPlan
+}
+
+// Account is a user's account on a server.
+type Account struct {
+	Login string
+	UID   int
+	GID   int
+	// Principal is the SSH certificate principal that logs in as Login.
+	Principal string
+	// Sudo gives the account passwordless sudo.
+	Sudo bool
+}
+
+// HeartbeatPlan is what the agent's heartbeats report: the template's
+// activity signals (§7.7.1).
+type HeartbeatPlan struct {
+	Interval   time.Duration
+	Signals    []string
+	CPUPercent int
+	Window     time.Duration
+	Processes  []string
+}
+
+// Plan returns the plan for the server's agent: its steps, the setup
+// script's only when the template has one and the server never
+// bootstrapped before. A server that is
+// provisioning or bootstrapping gets a bootstrap run, made the first time
+// its agent asks and kept until the server leaves those states, so an
+// agent that reconnects carries on with the same run. A server that is
+// terminating or terminated, or doesn't exist, answers ErrUnknown.
+func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
+	var (
+		p            Plan
+		state        State
+		username     string
+		uid, gid     int
+		tplID        string
+		tplVersion   int
+		run          sql.NullString
+		runSteps     string
+		bootstrapped bool
+	)
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, u.username, u.uid, u.gid, v.template_id, v.template_version,
+		v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL FROM vms v
+		JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
+		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Plan{}, ErrUnknown
+	}
+	if err != nil {
+		return Plan{}, fmt.Errorf("vms: reading %s: %w", id, err)
+	}
+	if state == StateTerminating || state == StateTerminated {
+		return Plan{}, ErrUnknown
+	}
+	ver, err := s.tpls.Version(ctx, tplID, tplVersion)
+	if err != nil {
+		return Plan{}, fmt.Errorf("vms: reading the template of %s: %w", id, err)
+	}
+	set := ver.Settings
+	login := Login(username, uid)
+	// sudo follows the template's current version, unlike the rest, so
+	// turning it off takes it away on each server's next start (§7.9.2).
+	// A template that can't be read is an error, never sudo by default.
+	cur, err := s.tpls.Get(ctx, tplID)
+	if err != nil {
+		return Plan{}, fmt.Errorf("vms: reading the template of %s: %w", id, err)
+	}
+	sudo := cur.Settings.Sudo
+	p.Account = Account{Login: login, UID: uid, GID: gid, Principal: Principal(id, login), Sudo: sudo}
+	p.CAKey = s.sshCAKey
+	p.SetupScript = set.SetupScript
+	// A version stored before attempts were capped may hold more.
+	p.Attempts = min(max(set.Retries.Attempts, 1), config.MaxRetryAttempts)
+	p.Backoff = time.Duration(set.Retries.InitialBackoff)
+	p.Heartbeat = HeartbeatPlan{Interval: HeartbeatInterval, Signals: slices.Clone(set.ActivitySignals),
+		CPUPercent: set.AgentLoad.CPUPercent, Window: time.Duration(set.AgentLoad.Window),
+		Processes: slices.Clone(set.AgentLoad.Processes)}
+	// The setup script runs once per server: a server that bootstrapped
+	// before, as one started again, runs the other steps only.
+	for _, step := range Steps {
+		if step != StepSetupScript || (p.SetupScript != "" && !bootstrapped) {
+			p.Steps = append(p.Steps, step)
+		}
+	}
+	if state != StateProvisioning && state != StateBootstrapping {
+		p.Steps = nil
+		return p, nil
+	}
+	// A run keeps the steps it was made with.
+	if run.Valid {
+		p.Bootstrap, p.Run, p.Steps = true, run.String, splitSteps(runSteps)
+		return p, nil
+	}
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		// Another request may have made the run, or the server moved on,
+		// since the read.
+		if err := tx.QueryRowContext(ctx, `SELECT state, bootstrap_run, coalesce(bootstrap_steps, '') FROM vms WHERE id = ?`,
+			id).Scan(&state, &run, &runSteps); err != nil {
+			return err
+		}
+		if state != StateProvisioning && state != StateBootstrapping {
+			return nil
+		}
+		if run.Valid {
+			p.Steps = splitSteps(runSteps)
+		} else {
+			// The run belongs to the instance whose join token the agent's
+			// certificate comes from.
+			token, err := s.enroll.JoinTokenOfTx(ctx, tx, serial)
+			if err != nil {
+				return err
+			}
+			run = sql.NullString{String: newID(), Valid: true}
+			if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrap_run = ?, bootstrap_steps = ?, bootstrap_token = ?,
+				bootstrap_lines = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
+				return err
+			}
+			if err := s.eventTx(ctx, tx, id, eventBootstrap, "the agent connected and is bootstrapping the server"); err != nil {
+				return err
+			}
+		}
+		p.Bootstrap, p.Run = true, run.String
+		return nil
+	})
+	if err != nil {
+		return Plan{}, fmt.Errorf("vms: starting the bootstrap of %s: %w", id, err)
+	}
+	if !p.Bootstrap {
+		p.Steps = nil
+	}
+	return p, nil
+}
+
+// splitSteps is a run's steps as bootstrap_steps holds them.
+func splitSteps(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+// StepReport is the agent's report of a step.
+type StepReport struct {
+	Run    string
+	Step   string
+	Status string
+	Detail string
+}
+
+// ReportStep adds a step's line to the progress log of the server's
+// bootstrap run, its detail made printable and cut to its last
+// MaxDetail bytes. A report for another run, or for a server that
+// isn't provisioning or bootstrapping, is dropped, and so is every line
+// past a run's MaxRunLines. An unknown status, or a step that isn't
+// one of the run's, is ErrBadReport.
+func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error {
+	if !slices.Contains(Steps, r.Step) || !slices.Contains(Statuses, r.Status) {
+		return ErrBadReport
+	}
+	detail := Printable(r.Detail, MaxDetail)
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		ru, ok, err := s.runOf(ctx, tx, id, r.Run)
+		if err != nil || !ok {
+			return err
+		}
+		if !slices.Contains(ru.steps, r.Step) {
+			return ErrBadReport
+		}
+		lines := ru.lines
+		if lines > MaxRunLines {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrap_lines = bootstrap_lines + 1 WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if lines == MaxRunLines {
+			return s.eventTx(ctx, tx, id, eventBootstrap, "the bootstrap wrote too many lines; the rest are dropped")
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO vm_events (vm_id, at, kind, detail, step, status) VALUES (?, ?, ?, ?, ?, ?)`,
+			id, s.clock.Now().UTC(), EventStep, detail, r.Step, r.Status)
+		return err
+	})
+}
+
+// bootstrapRun is the server's current bootstrap run: how many lines it
+// has written and its steps.
+type bootstrapRun struct {
+	lines int
+	steps []string
+}
+
+// runOf returns the server's bootstrap run, and whether run is the
+// server's current one while it is provisioning or bootstrapping.
+func (s *Service) runOf(ctx context.Context, tx *sql.Tx, id, run string) (bootstrapRun, bool, error) {
+	var state State
+	var cur sql.NullString
+	var ru bootstrapRun
+	var steps string
+	err := tx.QueryRowContext(ctx, `SELECT state, bootstrap_run, bootstrap_lines, coalesce(bootstrap_steps, '') FROM vms
+		WHERE id = ?`, id).Scan(&state, &cur, &ru.lines, &steps)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ru, false, nil
+	}
+	if err != nil {
+		return ru, false, err
+	}
+	ru.steps = splitSteps(steps)
+	ok := run != "" && cur.Valid && cur.String == run && (state == StateProvisioning || state == StateBootstrapping)
+	return ru, ok, nil
+}
+
+// Result is the agent's report that its bootstrap run ended.
+type Result struct {
+	Run string
+	OK  bool
+	// Step and Error name the step that failed after its last attempt.
+	Step  string
+	Error string
+}
+
+// Bootstrapped records the end of the server's bootstrap run (§7.4.1).
+// A run that succeeded marks a bootstrapping server running; while the
+// server is still provisioning it is noted, and the create marks it
+// running when it returns. A run that failed marks the server failed,
+// naming the step and the start of its error; a step that isn't one of
+// the run's is ErrBadReport. A result for another run, or for a server in another
+// state, is left as it is without a write: a read finds that out first,
+// and the write transaction reads the state again, so a create that
+// returns in between is seen.
+func (s *Service) Bootstrapped(ctx context.Context, id string, r Result) error {
+	if !r.OK && !slices.Contains(Steps, r.Step) {
+		return ErrBadReport
+	}
+	v, err := s.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if v.State != StateBootstrapping && v.State != StateProvisioning {
+		return nil
+	}
+	if s.agentRead != nil {
+		s.agentRead()
+	}
+	ctx = audit.WithActor(ctx, audit.System)
+	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		ru, ok, err := s.runOf(ctx, tx, id, r.Run)
+		if err != nil || !ok {
+			return err
+		}
+		if !r.OK && !slices.Contains(ru.steps, r.Step) {
+			return ErrBadReport
+		}
+		cur, err := get(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !r.OK {
+			msg := "the bootstrap step " + r.Step + " failed"
+			if e := printableStart(r.Error, maxError); e != "" {
+				msg += ": " + strings.ReplaceAll(e, "\n", " ")
+			}
+			if cur, err = s.setStateTx(ctx, tx, cur, StateFailed, msg); err != nil {
+				return err
+			}
+			return record(s.entry(ctx, cur, "vm.failed", "failed: "+msg))
+		}
+		if cur.State == StateProvisioning {
+			// The create marks the server running when it returns; only
+			// the first success is noted.
+			res, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrapped_at = ? WHERE id = ? AND bootstrapped_at IS NULL`,
+				s.clock.Now().UTC(), id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+			return s.eventTx(ctx, tx, id, eventBootstrap, "the bootstrap succeeded while the create ran")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrapped_at = ? WHERE id = ?`, s.clock.Now().UTC(), id); err != nil {
+			return err
+		}
+		if err := s.eventTx(ctx, tx, id, eventBootstrap, "the bootstrap succeeded"); err != nil {
+			return err
+		}
+		if cur, err = s.setStateTx(ctx, tx, cur, StateRunning, ""); err != nil {
+			return err
+		}
+		return record(s.entry(ctx, cur, "vm.running", "running  "+cur.TemplateName+fmt.Sprintf(" v%d", cur.TemplateVersion)))
+	})
+}
+
+// Heartbeat is the agent's heartbeat (§7.6.3): its activity signals.
+type Heartbeat struct {
+	// Sessions is how many sessions are open on the server.
+	Sessions int
+	// InputAt is when a session last had input or output; zero when
+	// none.
+	InputAt time.Time
+	// CPUPercent is the CPU's use over the template's window.
+	CPUPercent float64
+	// Processes are the template's processes that are running.
+	Processes []string
+}
+
+// heartbeats remembers when each server's last heartbeat was recorded.
+type heartbeats struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// due reports whether a heartbeat of the server at now is recorded:
+// minHeartbeat after the last one.
+func (h *heartbeats) due(id string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.last == nil {
+		h.last = map[string]time.Time{}
+	}
+	if last, ok := h.last[id]; ok && now.Sub(last) < minHeartbeat {
+		return false
+	}
+	// The map holds a server once; a hundred thousand of them are a few
+	// megabytes, and a server stops sending when it is terminated.
+	if len(h.last) > 100_000 {
+		clear(h.last)
+	}
+	h.last[id] = now
+	return true
+}
+
+// Heartbeat records the agent's heartbeat: the server's agent was seen
+// now and, when one of the template's enabled activity signals says so,
+// was active (§7.7.1). A heartbeat sooner than minHeartbeat after the
+// last recorded one is dropped. What a server without heartbeats does is
+// M7's.
+func (s *Service) Heartbeat(ctx context.Context, id string, hb Heartbeat) error {
+	now := s.clock.Now().UTC()
+	if !s.beats.due(id, now) {
+		return nil
+	}
+	var state State
+	var tplID string
+	var tplVersion int
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT state, template_id, template_version FROM vms WHERE id = ?`, id).
+		Scan(&state, &tplID, &tplVersion)
+	if errors.Is(err, sql.ErrNoRows) || state == StateTerminated {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("vms: reading %s: %w", id, err)
+	}
+	active := false
+	if ver, err := s.tpls.Version(ctx, tplID, tplVersion); err == nil {
+		active = activeBy(ver.Settings.ActivitySignals, ver.Settings.AgentLoad.CPUPercent, ver.Settings.AgentLoad.Processes,
+			ver.Settings.IdleTimeout.Std(), hb, now)
+	}
+	q := `UPDATE vms SET agent_last_seen_at = ?`
+	args := []any{now}
+	if active {
+		q += `, last_activity_at = ?`
+		args = append(args, now)
+	}
+	_, err = s.st.DB().ExecContext(ctx, q+` WHERE id = ?`, append(args, id)...)
+	if err != nil {
+		return fmt.Errorf("vms: recording the heartbeat of %s: %w", id, err)
+	}
+	return nil
+}
+
+// activeBy reports whether the heartbeat shows activity by one of the
+// enabled signals: an open session, input within the idle timeout, the
+// CPU above its threshold or a listed process running. Previews are the
+// control server's to see (§7.18).
+func activeBy(signals []string, cpuPercent int, processes []string, idle time.Duration, hb Heartbeat, now time.Time) bool {
+	for _, sig := range signals {
+		switch sig {
+		case "sessions":
+			if hb.Sessions > 0 {
+				return true
+			}
+		case "input":
+			if !hb.InputAt.IsZero() && now.Sub(hb.InputAt) < idle {
+				return true
+			}
+		case "agent_load":
+			if hb.CPUPercent > float64(cpuPercent) {
+				return true
+			}
+			for _, p := range hb.Processes {
+				if slices.Contains(processes, p) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// AgentConnected records that the server's agent opened its tunnel,
+// naming its version: the server is seen now. A server that is
+// terminated, or doesn't exist, is left.
+func (s *Service) AgentConnected(ctx context.Context, id, version string) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET agent_last_seen_at = ?, agent_version = ?
+		WHERE id = ? AND state != 'terminated'`, s.clock.Now().UTC(), nullStr(agentVersion(version)), id)
+	if err != nil {
+		return fmt.Errorf("vms: recording the agent of %s: %w", id, err)
+	}
+	return nil
+}
+
+// versionRE is a version an agent may name.
+var versionRE = regexp.MustCompile(`^[0-9A-Za-z.+_-]{1,64}$`)
+
+// agentVersion is the version a hello named when it is shaped like one,
+// else "": it is shown in lines of its own, which it mustn't forge.
+func agentVersion(v string) string {
+	if versionRE.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+// printableStart is Printable keeping text's start: an error's first
+// words say what failed.
+func printableStart(text string, limit int) string {
+	text = Printable(text, len(text))
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+// Printable makes text an agent sent safe to show and store: valid
+// UTF-8 without control characters but newlines and tabs, cut to its
+// last limit bytes, so a script's output can't move a terminal's cursor
+// or fill the log.
+func Printable(text string, limit int) string {
+	text = strings.ToValidUTF8(text, "�")
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || (!unicode.IsControl(r) && !unicode.Is(unicode.Cf, r)) {
+			return r
+		}
+		return -1
+	}, strings.ReplaceAll(text, "\r\n", "\n"))
+	if len(text) <= limit {
+		return text
+	}
+	cut := len(text) - limit
+	for cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut++
+	}
+	return text[cut:]
+}

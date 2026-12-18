@@ -355,6 +355,10 @@ type Pool struct {
 	MaxAge Duration `yaml:"max_age"`
 }
 
+// MaxRetryAttempts is the most attempts a retry policy may give a call
+// or a step.
+const MaxRetryAttempts = 20
+
 // Retries holds the retry policy for provider calls and bootstrap steps
 // (§7.34.1).
 type Retries struct {

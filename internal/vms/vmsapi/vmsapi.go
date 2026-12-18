@@ -111,6 +111,13 @@ func VMJSON(v vms.VM) gen.VM {
 	if !v.TerminatedAt.IsZero() {
 		out.TerminatedAt = &v.TerminatedAt
 	}
+	if !v.AgentLastSeenAt.IsZero() {
+		out.AgentLastSeenAt = &v.AgentLastSeenAt
+	}
+	if !v.LastActivityAt.IsZero() {
+		out.LastActivityAt = &v.LastActivityAt
+	}
+	out.AgentVersion = optional(v.AgentVersion)
 	return out
 }
 
@@ -189,6 +196,10 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	out := gen.VMEventList{Items: make([]gen.VMEvent, len(evs))}
 	for i, e := range evs {
 		out.Items[i] = gen.VMEvent{Id: e.ID, At: e.At, Kind: e.Kind, Detail: e.Detail}
+		if e.Step != "" {
+			step, status := gen.BootstrapStep(e.Step), gen.BootstrapStatus(e.Status)
+			out.Items[i].Step, out.Items[i].Status = &step, &status
+		}
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 }

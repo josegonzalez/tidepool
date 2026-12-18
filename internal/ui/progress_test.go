@@ -55,4 +55,19 @@ func TestProgress(t *testing.T) {
 	if lines, _ := progress(failed, vms.StateProvisioning); lines[2].Mark != "failed" || lines[2].Text != "create: exit 1\nout of capacity" {
 		t.Errorf("error: %+v", lines)
 	}
+	// A bootstrap step's line names its step and status; a failed or
+	// retried attempt is marked failed.
+	steps := append(evs[:3:3],
+		vms.Event{At: at(40), Kind: vms.EventStep, Step: vms.StepSSHD, Status: vms.StatusStarted},
+		vms.Event{At: at(41), Kind: vms.EventStep, Step: vms.StepSSHD, Status: vms.StatusSucceeded, Detail: "reloaded sshd"},
+		vms.Event{At: at(42), Kind: vms.EventStep, Step: vms.StepAccount, Status: vms.StatusRetrying, Detail: "attempt 1 of 3 failed"},
+		vms.Event{At: at(52), Kind: vms.EventStep, Step: vms.StepAccount, Status: vms.StatusFailed, Detail: "useradd failed"})
+	lines, _ = progress(steps, vms.StateFailed)
+	want := []progressLine{{Mark: "done", Text: "sshd started"}, {Mark: "done", Text: "sshd succeeded: reloaded sshd"},
+		{Mark: "failed", Text: "account retrying: attempt 1 of 3 failed"}, {Mark: "failed", Text: "account failed: useradd failed"}}
+	for i, w := range want {
+		if l := lines[3+i]; l.Mark != w.Mark || l.Text != w.Text {
+			t.Errorf("step line %d = %+v, want %+v", i, l, w)
+		}
+	}
 }

@@ -22,7 +22,7 @@
 //     that can't be reached is refused with a message on the first
 //     session, so the user sees why.
 //  4. The hop: a fresh key held only in memory, a certificate for it
-//     naming CertPrincipal(server, login), and an SSH client connection to the
+//     naming vms.Principal(server, login), and an SSH client connection to the
 //     server's sshd through Dialer.
 //  5. Proxying: session channels (shell, exec, sftp and other
 //     subsystems) are proxied, at most MaxChannels at once on a

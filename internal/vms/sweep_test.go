@@ -3,7 +3,6 @@ package vms_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -20,13 +19,18 @@ func TestAgentConnectsAsTheCreateReturns(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	v, job := e.create(vms.CreateRequest{})
-	e.fake.FailNext(providers.ModeCreate, errors.New("boom"))
-	if err := e.run(job); err == nil {
-		t.Fatal("the create succeeded")
-	}
+	hang := e.fake.HangNext()
+	ran := make(chan error, 1)
+	go func() { ran <- e.run(job) }()
+	<-hang.Started
 	e.wantState(v.ID, vms.StateProvisioning)
-	e.svc.SetAgentRead(func() { e.runOK(job) })
-	if err := e.svc.AgentConnected(t.Context(), v.ID); err != nil {
+	e.svc.SetAgentRead(func() {
+		hang.Release()
+		if err := <-ran; err != nil {
+			t.Error(err)
+		}
+	})
+	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.SetAgentRead(nil)
@@ -40,7 +44,7 @@ func TestAgentConnectsAsTheCreateReturns(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if err := e.svc.AgentConnected(t.Context(), w.ID); err != nil {
+	if err := e.Bootstrap(w.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.SetAgentRead(nil)
@@ -48,20 +52,20 @@ func TestAgentConnectsAsTheCreateReturns(t *testing.T) {
 	// Nor is a running server written to.
 	x := e.running()
 	before := e.eventLog(x.ID)
-	if err := e.svc.AgentConnected(t.Context(), x.ID); err != nil || e.eventLog(x.ID) != before {
+	if err := e.Bootstrap(x.ID); err != nil || e.eventLog(x.ID) != before {
 		t.Errorf("a running server = %v:\n%s", err, e.eventLog(x.ID))
 	}
 	// The write transaction fails as a whole.
 	y, yjob := e.create(vms.CreateRequest{})
 	e.runOK(yjob)
 	e.svc.SetAgentRead(func() { e.exec(`ALTER TABLE vms RENAME TO vms_away`) })
-	if err := e.svc.AgentConnected(t.Context(), y.ID); err == nil {
+	if err := e.Bootstrap(y.ID); err == nil {
 		t.Error("connected without a vms table")
 	}
 	e.svc.SetAgentRead(nil)
 	e.exec(`ALTER TABLE vms_away RENAME TO vms`)
 	drop := e.fault("UPDATE ON vms", "")
-	if err := e.svc.AgentConnected(t.Context(), y.ID); err == nil {
+	if err := e.Bootstrap(y.ID); err == nil {
 		t.Error("marked running without the write")
 	}
 	drop()

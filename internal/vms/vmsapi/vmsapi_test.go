@@ -141,7 +141,7 @@ func TestLifecycle(t *testing.T) {
 	if got.State != "bootstrapping" || got.InstanceId == nil || len(got.Addresses.Private) != 1 {
 		t.Fatalf("after create: %+v", got)
 	}
-	if err := h.Service.AgentConnected(t.Context(), id); err != nil {
+	if err := h.Bootstrap(id); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.get("bob", id); got.State != "running" || got.RunningSince == nil {

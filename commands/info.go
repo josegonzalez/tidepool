@@ -68,12 +68,25 @@ func (c *InfoCommand) Run(args []string) int {
 		if c.events {
 			text += "\nEvents:"
 			for _, e := range evs.Items {
-				text += fmt.Sprintf("\n  %s  %-10s %s", e.At.UTC().Format("2006-01-02T15:04:05Z"), e.Kind, e.Detail)
+				text += "\n" + eventText(e)
 			}
 		}
 		c.Ui.Output(printable(text))
 		return nil
 	})
+}
+
+// eventText is a line of the progress log as `info --events` prints it:
+// a bootstrap step's line names the step and its status, and a detail of
+// several lines, such as a script's output, continues indented, so it
+// can't pass for lines of the log.
+func eventText(e gen.VMEvent) string {
+	what := e.Kind
+	if e.Step != nil && e.Status != nil {
+		what = string(*e.Step) + " " + string(*e.Status)
+	}
+	detail := strings.ReplaceAll(strings.TrimRight(e.Detail, "\n"), "\n", "\n"+strings.Repeat(" ", 36)+"| ")
+	return strings.TrimRight(fmt.Sprintf("  %s  %-20s %s", e.At.UTC().Format("2006-01-02T15:04:05Z"), what, detail), " ")
 }
 
 // serverArgument is a server named by its name or id.
@@ -87,6 +100,12 @@ func vmText(v gen.VM) string {
 		orDash(strings.Join(addrs, ", ")), timeValue(&v.CreatedAt), timeValue(v.RunningSince))
 	if v.TerminatedAt != nil {
 		text += "\nTerminated:   " + timeValue(v.TerminatedAt)
+	}
+	if v.AgentLastSeenAt != nil {
+		text += "\nAgent seen:   " + timeValue(v.AgentLastSeenAt) + " (" + orDash(stringValue(v.AgentVersion)) + ")"
+	}
+	if v.LastActivityAt != nil {
+		text += "\nLast active:  " + timeValue(v.LastActivityAt)
 	}
 	if v.Error != nil {
 		text += "\nError:        " + *v.Error

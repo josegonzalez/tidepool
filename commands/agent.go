@@ -47,6 +47,9 @@ type AgentCommand struct {
 	// of the new binary.
 	exec       func(path string, args, env []string) error
 	runVersion func(ctx context.Context, path string) (string, error)
+	// system stands in for the machine the agent bootstraps; the host
+	// when nil.
+	system agent.System
 }
 
 // Name returns the command's name.
@@ -152,7 +155,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	}
 	a, err := agent.New(agent.Options{URL: c.url, CAPEM: ca, StateDir: c.stateDir, JoinToken: joinToken,
 		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial,
-		Executable: exe, Exec: c.exec, RunVersion: c.runVersion})
+		Executable: exe, Exec: c.exec, RunVersion: c.runVersion, System: c.system})
 	if err != nil {
 		return command.NewUserError(err.Error(), "Check --agent-url and --ca-file.")
 	}

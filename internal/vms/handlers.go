@@ -238,23 +238,32 @@ func (s *Service) runCreate(ctx context.Context, v VM, job jobs.Job) error {
 			return s.fail(ctx, v, job, StateProvisioning, err)
 		}
 	}
+	tokenID := ""
 	if !found {
-		if res, err = s.create(ctx, v, ver.Settings); err != nil {
+		if res, tokenID, err = s.create(ctx, v, ver.Settings); err != nil {
 			return s.fail(ctx, v, job, StateProvisioning, err)
 		}
 	}
-	return s.provisioned(ctx, v, res, found)
+	return s.provisioned(ctx, v, res, tokenID)
 }
 
 // create makes the server's instance with a new join token, which
-// replaces an earlier attempt's.
-func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings) (providers.CreateResult, error) {
+// replaces an earlier attempt's, and returns the token's id. The
+// server's bootstrap is forgotten first, so the new instance bootstraps
+// from the start; an earlier instance's agent certificates are revoked
+// once the new one is recorded (provisioned), since a later attempt may
+// still adopt the earlier instance if this one's call fails.
+func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings) (providers.CreateResult, string, error) {
 	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
-		return providers.CreateResult{}, err
+		return providers.CreateResult{}, "", err
 	}
-	token, _, err := s.enroll.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: v.ID})
+	if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET bootstrapped_at = NULL, bootstrap_run = NULL, bootstrap_steps = NULL,
+		bootstrap_token = NULL, bootstrap_lines = 0 WHERE id = ?`, v.ID); err != nil {
+		return providers.CreateResult{}, "", err
+	}
+	token, tok, err := s.enroll.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: v.ID})
 	if err != nil {
-		return providers.CreateResult{}, err
+		return providers.CreateResult{}, "", err
 	}
 	c := s.cfg()
 	req := providers.Request{Mode: providers.ModeCreate, VM: &providers.VM{ID: v.ID, Name: v.Name, Owner: v.OwnerName},
@@ -265,12 +274,12 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 			JoinToken: token, Install: set.AgentInstall, PublicURL: c.Server.PublicURL, Arch: v.Arch})}
 	resp, err := s.call(ctx, v, req, token)
 	if err != nil {
-		return providers.CreateResult{}, &secretError{err: err, secret: token}
+		return providers.CreateResult{}, "", &secretError{err: err, secret: token}
 	}
 	var res providers.CreateResult
 	// The Service checked the result's shape.
 	_ = resp.Decode(&res)
-	return res, nil
+	return res, tok.ID, nil
 }
 
 // secretError is an error whose text may hold secret, which the server's
@@ -337,17 +346,34 @@ func (s *Service) findInstances(ctx context.Context, v VM) ([]string, error) {
 }
 
 // provisioned records the server's instance and moves it on from
-// provisioning: to running when its agent connected while the create
-// ran, else to bootstrapping.
-func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateResult, adopted bool) error {
+// provisioning: to running when its agent bootstrapped it while the
+// create ran, else to bootstrapping.
+func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateResult, tokenID string) error {
 	addrs, _ := json.Marshal(res.Addresses)
 	wctx := context.WithoutCancel(ctx)
-	return s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+	adopted := tokenID == ""
+	notify := func() {}
+	err := s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		// The instance is recorded whatever the state, so a terminate
 		// that came meanwhile destroys it.
 		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = ?, addresses = ?, updated_at = ? WHERE id = ?`,
 			res.InstanceID, string(addrs), s.clock.Now().UTC(), v.ID); err != nil {
 			return err
+		}
+		// A new instance replaces any an earlier attempt made: that one's
+		// agent is no longer the server's, and a bootstrap it ran while
+		// this create did, after the create forgot the earlier one, isn't
+		// this instance's.
+		if !adopted {
+			if _, err := tx.ExecContext(wctx, `UPDATE vms SET bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL,
+				bootstrap_lines = 0, bootstrapped_at = NULL WHERE id = ? AND (bootstrap_token IS NULL OR bootstrap_token != ?)`,
+				v.ID, tokenID); err != nil {
+				return err
+			}
+			var err error
+			if notify, err = s.enroll.RevokeReplacedTx(wctx, tx, v.ID, tokenID); err != nil {
+				return err
+			}
 		}
 		detail := "instance " + res.InstanceID + " created"
 		if adopted {
@@ -360,13 +386,13 @@ func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateRes
 		if err != nil || cur.State != StateProvisioning {
 			return err
 		}
-		var connected bool
-		if err := tx.QueryRowContext(wctx, `SELECT EXISTS (SELECT 1 FROM vm_events WHERE vm_id = ? AND kind = ?)`,
-			v.ID, eventAgent).Scan(&connected); err != nil {
+		var bootstrapped bool
+		if err := tx.QueryRowContext(wctx, `SELECT bootstrapped_at IS NOT NULL FROM vms WHERE id = ?`, v.ID).
+			Scan(&bootstrapped); err != nil {
 			return err
 		}
 		to := StateBootstrapping
-		if connected {
+		if bootstrapped {
 			to = StateRunning
 		}
 		if cur, err = s.setStateTx(wctx, tx, cur, to, ""); err != nil {
@@ -374,6 +400,11 @@ func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateRes
 		}
 		return record(s.entry(wctx, cur, "vm."+string(to), string(to)))
 	})
+	if err != nil {
+		return err
+	}
+	notify()
+	return nil
 }
 
 // runStart powers the stopped server on.

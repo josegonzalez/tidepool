@@ -102,7 +102,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gateway.Login(me.Username, 10000) != me.Username {
+	if vms.Login(me.Username, 10000) != me.Username {
 		t.Skipf("the account %q isn't a login the gateway uses as it is", me.Username)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -142,7 +142,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.MkdirAll(filepath.Join(dir, "principals"), 0o755)
-	principal := gateway.CertPrincipal(gatewayVM, me.Username)
+	principal := vms.Principal(gatewayVM, me.Username)
 	if err := os.WriteFile(filepath.Join(dir, "principals", me.Username), []byte(principal+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
