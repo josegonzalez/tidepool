@@ -60,9 +60,8 @@ const (
 	agentHandshakeTimeout = 5 * time.Second
 	// agentReadTimeout bounds how long an agent request takes to send
 	// its headers and body, so slow bodies don't hold connections. The
-	// tunnel (M5.2) hijacks its connection and must clear the read
-	// deadline this sets, with SetReadDeadline(time.Time{}), before it
-	// reads from it.
+	// tunnel hijacks its connection and clears the read deadline this
+	// sets (ClearReadDeadline) before it reads from it.
 	agentReadTimeout = 30 * time.Second
 )
 
@@ -294,3 +293,11 @@ func (w *closeOnError) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the connection, as the
 // tunnel's hijack will.
 func (w *closeOnError) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ClearReadDeadline lifts the read deadline the agent listener sets on
+// each request's connection (agentReadTimeout), for a stream that
+// outlives its request, such as the tunnel (§7.6.2). Call it before the
+// connection is hijacked: the deadline stays on the connection after.
+func ClearReadDeadline(w http.ResponseWriter) error {
+	return http.NewResponseController(w).SetReadDeadline(time.Time{})
+}

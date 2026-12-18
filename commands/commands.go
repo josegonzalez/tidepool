@@ -16,6 +16,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"server": func() (cli.Command, error) {
 			return &ServerCommand{Meta: meta}, nil
 		},
+		"agent": func() (cli.Command, error) {
+			return &AgentCommand{Meta: meta}, nil
+		},
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
 		},

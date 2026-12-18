@@ -2536,6 +2536,46 @@ paths:
                 $ref: "#/components/schemas/JWKS"
         "404":
           $ref: "#/components/responses/NotFound"
+  /agent/tunnel:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    get:
+      operationId: agentTunnel
+      tags: [Agent]
+      summary: Open the agent's tunnel
+      description: |
+        A WebSocket (RFC 6455) the agent opens with its certificate as
+        the TLS client certificate and keeps open (PRD §7.6.2). Its binary
+        messages carry a yamux session: the control server opens a stream
+        for each connection the gateway makes through the agent, and the
+        agent opens one control stream for its messages. The tunnel
+        counts against the agent's 4 connections and ends when the
+        certificate it opened with is revoked (renewal, joining again,
+        termination) or expires; the agent then reconnects, with its new
+        certificate after a renewal. An agent has one tunnel: a newer one
+        closes the one before. A missing certificate answers
+        `401 certificate_required`, a revoked, expired or unknown one
+        `401 invalid_certificate`, and a request that isn't a WebSocket
+        handshake a plain-text `400`, `405` or `426`. Served on the agent
+        listener.
+      security: []
+      responses:
+        "101":
+          description: The WebSocket is open and carries the tunnel.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
 components:
   securitySchemes:
