@@ -2175,6 +2175,107 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/vms/{id}/host-keys:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listVMHostKeys
+      tags: [Servers]
+      summary: Read a server's SSH host keys
+      description: |
+        The SSH host keys Tidepool pinned for the server (PRD §7.11.7),
+        then the keys it presented to the gateway that wait for an
+        admin's decision (`pending` when nothing was pinned, `changed`
+        when they didn't match), each oldest first. Fingerprints are
+        SHA256 in OpenSSH's form.
+      responses:
+        "200":
+          description: The keys.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKeyList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/vms/{id}/host-keys/{key_id}/accept:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/HostKeyIDPath"
+    post:
+      operationId: acceptVMHostKey
+      tags: [Admin]
+      summary: Accept a server's host key
+      description: |
+        Pins a key the server presented that waits for a decision, in
+        place of every key pinned before, which are retired (PRD
+        §7.11.7). Audited as `host_key.accept`. A key that isn't
+        waiting answers `409 conflict`. Admins only.
+      responses:
+        "200":
+          description: The pinned key.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/vms/{id}/host-keys/{key_id}/dismiss:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/HostKeyIDPath"
+    post:
+      operationId: dismissVMHostKey
+      tags: [Admin]
+      summary: Dismiss a server's host key
+      description: |
+        Drops a key the server presented that waits for a decision
+        without pinning it (PRD §7.11.7), as one that wasn't the
+        server's. Audited as `host_key.dismiss`; the `host_key.mismatch`
+        entry stays. A key that isn't waiting answers `409 conflict`.
+        Admins only.
+      responses:
+        "200":
+          description: The dismissed key, now `retired`.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/vms/{id}/stream:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -3583,6 +3684,13 @@ components:
       description: The SSH key's id.
       schema:
         type: string
+    HostKeyIDPath:
+      name: key_id
+      in: path
+      required: true
+      description: The host key's id.
+      schema:
+        type: string
     TokenIDPath:
       name: token_id
       in: path
@@ -4285,6 +4393,22 @@ components:
           description: The template's processes that are running.
           items:
             type: string
+    AgentHostKeysMessage:
+      type: object
+      description: |
+        The control stream's `host_keys` message (PRD §7.11.7): the
+        server's sshd host keys, sent once the `sshd` step has run, when
+        each tunnel opens and whenever they change. The set replaces the
+        keys Tidepool pinned for the server. At most 16 KiB.
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          description: The public keys in `authorized_keys` form (Ed25519, ECDSA or RSA), 1 to 16 of them.
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
     AgentIdentityToken:
       type: object
       required: [token, expires_at]
@@ -4437,7 +4561,7 @@ components:
           description: The provider has no list mode, so nothing is checked for it.
     NeedsAttentionList:
       type: object
-      required: [items, total, checks]
+      required: [items, total, checks, host_keys, host_keys_total]
       additionalProperties: false
       properties:
         items:
@@ -4454,6 +4578,84 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/NeedsAttentionCheck"
+        host_keys:
+          type: array
+          description: |
+            The SSH host keys servers presented that wait for an admin to
+            accept or dismiss them (PRD §7.11.7), oldest first; at most
+            500.
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/NeedsAttentionHostKey"
+        host_keys_total:
+          type: integer
+          minimum: 0
+          description: How many host keys wait; more than host_keys holds when the list is cut at 500.
+    HostKey:
+      type: object
+      required: [id, algorithm, public_key, fingerprint, source, state, seen_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        algorithm:
+          type: string
+          description: The key's type, such as `ssh-ed25519`.
+        public_key:
+          type: string
+          description: The key in `authorized_keys` form.
+        fingerprint:
+          type: string
+          description: The key's SHA256 fingerprint in OpenSSH's form.
+        source:
+          type: string
+          enum: [agent, first_use]
+          description: The server's agent reported it, or the server presented it to the gateway.
+        state:
+          type: string
+          enum: [pinned, pending, changed, retired]
+          description: |
+            `pinned` keys pass; `pending` was presented while nothing was
+            pinned and `changed` didn't match the pinned keys, both waiting
+            for an admin; `retired` keys were replaced or dismissed.
+        seen_at:
+          type: string
+          format: date-time
+          description: When it was reported, or last presented.
+        decided_by:
+          type: string
+          description: The admin's user id who accepted or dismissed it, or `agent`.
+        decided_at:
+          type: string
+          format: date-time
+    HostKeyList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostKey"
+    NeedsAttentionHostKey:
+      type: object
+      required: [key, vm_id, vm_name, owner, pinned]
+      additionalProperties: false
+      properties:
+        key:
+          $ref: "#/components/schemas/HostKey"
+        vm_id:
+          type: string
+        vm_name:
+          type: string
+        owner:
+          type: string
+          description: The server owner's username.
+        pinned:
+          type: array
+          description: The fingerprints pinned for the server now.
+          items:
+            type: string
     NeedsAttentionAdopt:
       type: object
       required: [owner, template, name]

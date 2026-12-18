@@ -471,6 +471,12 @@ func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string
 // hop opens the connection to t's sshd with a certificate for a key made
 // for this connection alone.
 func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.Client, *ssh.Certificate, error) {
+	// The server is offered the algorithms of the keys pinned for it
+	// first, so it presents one of them when it has several.
+	algorithms, err := s.o.HostKeys.Algorithms(ctx, t.Agent)
+	if err != nil {
+		return nil, nil, err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timedOut := atomic.Bool{}
@@ -506,20 +512,26 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		return nil, nil, err
 	}
 	certSigner, _ := ssh.NewCertSigner(cert, key)
-	hostKey := ssh.InsecureIgnoreHostKey() //nolint:gosec // the tunnel ends at the server's own agent; #119 pins host keys
-	if s.o.HostKeyCallback != nil {
-		hostKey = s.o.HostKeyCallback(t)
+	// The host key is checked during the key exchange, before the
+	// certificate is offered: a machine that isn't the server never sees
+	// it.
+	hostKey := func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		return hostKeyRefusal(t, s.o.HostKeys.Check(ctx, t.Agent, key))
 	}
 	cc, chans, reqs, err := ssh.NewClientConn(nc, net.JoinHostPort(t.Name, strconv.Itoa(SSHPort)), &ssh.ClientConfig{
-		User:            t.Login,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-		HostKeyCallback: hostKey,
-		ClientVersion:   s.o.Version,
+		User:              t.Login,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		HostKeyCallback:   hostKey,
+		HostKeyAlgorithms: algorithms,
+		ClientVersion:     s.o.Version,
 	})
 	if err != nil {
 		closedByCtx := !stop()
 		_ = nc.Close()
+		r := &Refusal{}
 		switch {
+		case errors.As(err, &r):
+			err = r
 		case timedOut.Load():
 			err = errors.New("the server's sshd didn't answer in time")
 		case closedByCtx:

@@ -211,6 +211,48 @@ func (e CheckStatus) Valid() bool {
 	}
 }
 
+// Defines values for HostKeySource.
+const (
+	Agent    HostKeySource = "agent"
+	FirstUse HostKeySource = "first_use"
+)
+
+// Valid indicates whether the value is a known member of the HostKeySource enum.
+func (e HostKeySource) Valid() bool {
+	switch e {
+	case Agent:
+		return true
+	case FirstUse:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostKeyState.
+const (
+	HostKeyStateChanged HostKeyState = "changed"
+	HostKeyStatePending HostKeyState = "pending"
+	HostKeyStatePinned  HostKeyState = "pinned"
+	HostKeyStateRetired HostKeyState = "retired"
+)
+
+// Valid indicates whether the value is a known member of the HostKeyState enum.
+func (e HostKeyState) Valid() bool {
+	switch e {
+	case HostKeyStateChanged:
+		return true
+	case HostKeyStatePending:
+		return true
+	case HostKeyStatePinned:
+		return true
+	case HostKeyStateRetired:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InviteKind.
 const (
 	InviteKindLink InviteKind = "link"
@@ -1929,6 +1971,15 @@ type AgentHeartbeatPlan struct {
 // AgentHeartbeatPlanSignals defines model for AgentHeartbeatPlan.Signals.
 type AgentHeartbeatPlanSignals string
 
+// AgentHostKeysMessage The control stream's `host_keys` message (PRD §7.11.7): the
+// server's sshd host keys, sent once the `sshd` step has run, when
+// each tunnel opens and whenever they change. The set replaces the
+// keys Tidepool pinned for the server. At most 16 KiB.
+type AgentHostKeysMessage struct {
+	// Keys The public keys in `authorized_keys` form (Ed25519, ECDSA or RSA), 1 to 16 of them.
+	Keys []string `json:"keys"`
+}
+
 // AgentIdentity defines model for AgentIdentity.
 type AgentIdentity struct {
 	// Id The server's or host's id.
@@ -2196,6 +2247,47 @@ type Health struct {
 	Status CheckStatus            `json:"status"`
 }
 
+// HostKey defines model for HostKey.
+type HostKey struct {
+	// Algorithm The key's type, such as `ssh-ed25519`.
+	Algorithm string     `json:"algorithm"`
+	DecidedAt *time.Time `json:"decided_at,omitempty"`
+
+	// DecidedBy The admin's user id who accepted or dismissed it, or `agent`.
+	DecidedBy *string `json:"decided_by,omitempty"`
+
+	// Fingerprint The key's SHA256 fingerprint in OpenSSH's form.
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+
+	// PublicKey The key in `authorized_keys` form.
+	PublicKey string `json:"public_key"`
+
+	// SeenAt When it was reported, or last presented.
+	SeenAt time.Time `json:"seen_at"`
+
+	// Source The server's agent reported it, or the server presented it to the gateway.
+	Source HostKeySource `json:"source"`
+
+	// State `pinned` keys pass; `pending` was presented while nothing was
+	// pinned and `changed` didn't match the pinned keys, both waiting
+	// for an admin; `retired` keys were replaced or dismissed.
+	State HostKeyState `json:"state"`
+}
+
+// HostKeySource The server's agent reported it, or the server presented it to the gateway.
+type HostKeySource string
+
+// HostKeyState `pinned` keys pass; `pending` was presented while nothing was
+// pinned and `changed` didn't match the pinned keys, both waiting
+// for an admin; `retired` keys were replaced or dismissed.
+type HostKeyState string
+
+// HostKeyList defines model for HostKeyList.
+type HostKeyList struct {
+	Items []HostKey `json:"items"`
+}
+
 // Invite defines model for Invite.
 type Invite struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -2396,6 +2488,19 @@ type NeedsAttentionDestroy struct {
 // NeedsAttentionDestroyState defines model for NeedsAttentionDestroy.State.
 type NeedsAttentionDestroyState string
 
+// NeedsAttentionHostKey defines model for NeedsAttentionHostKey.
+type NeedsAttentionHostKey struct {
+	Key HostKey `json:"key"`
+
+	// Owner The server owner's username.
+	Owner string `json:"owner"`
+
+	// Pinned The fingerprints pinned for the server now.
+	Pinned []string `json:"pinned"`
+	VmId   string   `json:"vm_id"`
+	VmName string   `json:"vm_name"`
+}
+
 // NeedsAttentionItem defines model for NeedsAttentionItem.
 type NeedsAttentionItem struct {
 	Destroy     *NeedsAttentionDestroy `json:"destroy,omitempty"`
@@ -2433,6 +2538,14 @@ type NeedsAttentionKind string
 // NeedsAttentionList defines model for NeedsAttentionList.
 type NeedsAttentionList struct {
 	Checks []NeedsAttentionCheck `json:"checks"`
+
+	// HostKeys The SSH host keys servers presented that wait for an admin to
+	// accept or dismiss them (PRD §7.11.7), oldest first; at most
+	// 500.
+	HostKeys []NeedsAttentionHostKey `json:"host_keys"`
+
+	// HostKeysTotal How many host keys wait; more than host_keys holds when the list is cut at 500.
+	HostKeysTotal int `json:"host_keys_total"`
 
 	// Items The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
 	Items []NeedsAttentionItem `json:"items"`
@@ -3805,6 +3918,9 @@ type AuditToParam = time.Time
 
 // Cursor defines model for Cursor.
 type Cursor = string
+
+// HostKeyIDPath defines model for HostKeyIDPath.
+type HostKeyIDPath = string
 
 // IDPath defines model for IDPath.
 type IDPath = string

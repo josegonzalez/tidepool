@@ -153,6 +153,17 @@ type Users interface {
 	UserByKey(ctx context.Context, fingerprint string) (auth.User, auth.SSHKey, error)
 }
 
+// HostKeys pins and checks the host keys of the machines the hop
+// connects to (hostkeys.Service).
+type HostKeys interface {
+	// Algorithms are the host key algorithms to offer the machine's
+	// sshd, in order of preference.
+	Algorithms(ctx context.Context, id pki.Identity) ([]string, error)
+	// Check verifies the key the machine presented, answering a
+	// *hostkeys.Mismatch for one that isn't pinned.
+	Check(ctx context.Context, id pki.Identity, key ssh.PublicKey) error
+}
+
 // Signer signs the hop's certificates (pki.PKI).
 type Signer interface {
 	SignUserCert(r pki.UserCertRequest) (*ssh.Certificate, error)
@@ -171,10 +182,9 @@ type Options struct {
 	Resolve Resolver
 	// Dial connects to a server's sshd. Required.
 	Dial Dialer
-	// HostKeyCallback returns the check of the host key the server's
-	// sshd presents (§7.11.7, #119); nil accepts any key, as the tunnel
-	// already ends at the server's own agent.
-	HostKeyCallback func(t Target) ssh.HostKeyCallback
+	// HostKeys checks the host key the server's sshd presents against
+	// the keys pinned for it (§7.11.7). Required.
+	HostKeys HostKeys
 	// Allow, when set, refuses an authenticated user with an error,
 	// whose message the user sees.
 	Allow func(ctx context.Context, u auth.User) error
@@ -234,8 +244,8 @@ const (
 
 // New returns a Server.
 func New(o Options) (*Server, error) {
-	if o.HostKey == nil || o.CA == nil || o.Users == nil || o.Resolve == nil || o.Dial == nil || o.Recorder == nil {
-		return nil, errors.New("gateway: HostKey, CA, Users, Resolve, Dial and Recorder are required")
+	if o.HostKey == nil || o.CA == nil || o.Users == nil || o.Resolve == nil || o.Dial == nil || o.HostKeys == nil || o.Recorder == nil {
+		return nil, errors.New("gateway: HostKey, CA, Users, Resolve, Dial, HostKeys and Recorder are required")
 	}
 	if _, ok := o.HostKey.(ssh.AlgorithmSigner); !ok {
 		return nil, errors.New("gateway: HostKey must be an ssh.AlgorithmSigner")

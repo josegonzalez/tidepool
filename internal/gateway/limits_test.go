@@ -203,6 +203,26 @@ func TestFailedAuthenticationsBlockTheAddress(t *testing.T) {
 // errSigner fails to sign.
 type errSigner struct{}
 
+// failingKeys is host key checks whose algorithms or check fail.
+type failingKeys struct {
+	HostKeys
+	algorithms, check error
+}
+
+func (f failingKeys) Algorithms(ctx context.Context, id pki.Identity) ([]string, error) {
+	if f.algorithms != nil {
+		return nil, f.algorithms
+	}
+	return f.HostKeys.Algorithms(ctx, id)
+}
+
+func (f failingKeys) Check(ctx context.Context, id pki.Identity, key ssh.PublicKey) error {
+	if f.check != nil {
+		return f.check
+	}
+	return f.HostKeys.Check(ctx, id, key)
+}
+
 func (errSigner) SignUserCert(pki.UserCertRequest) (*ssh.Certificate, error) {
 	return nil, errors.New("the CA is unavailable")
 }
@@ -227,9 +247,12 @@ func TestHopFailures(t *testing.T) {
 			c.dial = func(context.Context, Target) (net.Conn, error) { return nil, errors.New("no route") }
 		}, false},
 		{"signing fails", func(c *envConfig) { c.sign = errSigner{} }, false},
-		{"host key refused", func(c *envConfig) {
-			c.hostKey = func(Target) ssh.HostKeyCallback {
-				return func(string, net.Addr, ssh.PublicKey) error { return errors.New("not pinned") }
+		{"host key check fails", func(c *envConfig) {
+			c.hostKeys = func(k HostKeys) HostKeys { return failingKeys{HostKeys: k, check: errors.New("the database is gone")} }
+		}, false},
+		{"host key algorithms fail", func(c *envConfig) {
+			c.hostKeys = func(k HostKeys) HostKeys {
+				return failingKeys{HostKeys: k, algorithms: errors.New("the database is gone")}
 			}
 		}, false},
 		{"sshd silent", func(c *envConfig) { c.dial = hang }, true},

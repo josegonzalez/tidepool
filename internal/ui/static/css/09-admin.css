@@ -132,6 +132,10 @@ input[type="datetime-local"] {
 .needs-relink input { width: 14em; }
 .needs-cut { margin: 0; padding: var(--space-2) var(--space-4); }
 .needs-error { color: var(--text-danger); }
+/* Host keys (§7.11.7): a fingerprint is long and breaks anywhere. */
+.needs-note { margin: 0; padding: var(--space-2) var(--space-4); }
+.needs-hint { color: var(--text-warn); margin-top: var(--space-1); }
+.fingerprint { overflow-wrap: anywhere; word-break: break-all; }
 
 @media (max-width: 900px) {
   .admin-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }

@@ -20,6 +20,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
@@ -43,6 +44,8 @@ type vmSite struct {
 	// under dataDir.
 	sessions *recording.Service
 	dataDir  string
+	// keys are the servers' host keys the admin page decides on.
+	keys *hostkeys.Service
 
 	mu       sync.Mutex
 	perms    permissions.Permissions
@@ -58,6 +61,7 @@ func newVMSite(t *testing.T) *vmSite {
 		}
 		return activity.Viewer{}, activity.ErrUnauthenticated
 	}
+	s.keys = hostkeys.New(hostkeys.Options{Store: s.Store, Recorder: s.Recorder, Version: "1.0.0", Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	s.rc = reconcile.New(reconcile.Options{Store: s.Store, Recorder: s.Recorder, Queue: s.Queue, Providers: s.Providers,
 		VMs: s.Service, Config: func() *config.Config { return s.Config }, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	s.dataDir = t.TempDir()
@@ -75,7 +79,7 @@ func newVMSite(t *testing.T) *vmSite {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc, Sessions: sessions})
+		}, Reconcile: s.rc, Sessions: sessions, HostKeys: s.keys})
 	if err != nil {
 		t.Fatal(err)
 	}

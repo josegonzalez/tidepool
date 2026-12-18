@@ -61,7 +61,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M6.6 session limits and forwarding policy
 - [ ] M6.7 direct SSH and mosh through the agent
 - [ ] M6.8 Docker end-to-end suite
-- [ ] M6.9 gateway host key checks for servers
+- [x] M6.9 gateway host key checks for servers
 
 ## M7 - lifecycle policy
 

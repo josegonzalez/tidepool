@@ -54,9 +54,19 @@ func TestAdopt(t *testing.T) {
 		t.Error("adopted with a broken template")
 	}
 
+	// Keys pinned for the label's id, as a restored database may hold,
+	// are forgotten when the id is kept.
+	if _, err := e.Store.DB().Exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source,
+		state, seen_at) VALUES ('k', 'vm', ?, 'ssh-ed25519', 'x', 'SHA256:x', 'agent', 'pinned', ?)`, labelID, e.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
 	v, err := e.svc.Adopt(e.ctx, e.adoptReq("back"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var keys int
+	if err := e.Store.ReadDB().QueryRow(`SELECT count(*) FROM host_keys`).Scan(&keys); err != nil || keys != 0 {
+		t.Errorf("host keys after adopting = %d, %v", keys, err)
 	}
 	if v.ID != labelID || v.OwnerID != vmstest.Bob || v.State != vms.StateBootstrapping || v.Region != "local" || v.InstanceID != "i-99" {
 		t.Fatalf("adopted = %+v", v)

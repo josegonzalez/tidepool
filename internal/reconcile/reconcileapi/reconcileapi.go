@@ -14,6 +14,8 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -27,15 +29,21 @@ const MaxBody = 16 << 10
 type Options struct {
 	// Service is reconciliation. Required.
 	Service *reconcile.Service
+	// HostKeys lists the SSH host keys that wait for a decision
+	// (§7.11.7). Required.
+	HostKeys *hostkeys.Service
 }
 
-type api struct{ svc *reconcile.Service }
+type api struct {
+	svc  *reconcile.Service
+	keys *hostkeys.Service
+}
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service}
+	a := &api{svc: o.Service, keys: o.HostKeys}
 	return func(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAdmin)
@@ -124,6 +132,15 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	for i, c := range checks {
 		out.Checks[i] = gen.NeedsAttentionCheck{ProviderId: c.ProviderID, Provider: c.ProviderName, CheckedAt: c.CheckedAt,
 			Error: optional(c.Error), Unsupported: c.Unsupported}
+	}
+	waiting, keysTotal, err := a.keys.Attention(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out.HostKeys, out.HostKeysTotal = make([]gen.NeedsAttentionHostKey, len(waiting)), keysTotal
+	for i, k := range waiting {
+		out.HostKeys[i] = hostkeysapi.WaitingJSON(k)
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 }

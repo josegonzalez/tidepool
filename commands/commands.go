@@ -40,6 +40,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"terminate": func() (cli.Command, error) {
 			return &TerminateCommand{apiCommand: api()}, nil
 		},
+		"host-keys list": func() (cli.Command, error) {
+			return &HostKeysListCommand{apiCommand: api()}, nil
+		},
+		"host-keys accept": func() (cli.Command, error) {
+			return &HostKeysAcceptCommand{apiCommand: api()}, nil
+		},
+		"host-keys dismiss": func() (cli.Command, error) {
+			return &HostKeysDismissCommand{apiCommand: api()}, nil
+		},
 		"keys activate": func() (cli.Command, error) {
 			return &KeysActivateCommand{apiCommand: api()}, nil
 		},

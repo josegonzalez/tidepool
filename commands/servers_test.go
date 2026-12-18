@@ -20,9 +20,12 @@ import (
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -37,11 +40,14 @@ type serversAPI struct {
 	*vmstest.Env
 	url   string
 	drain atomic.Bool
+	// keys are the servers' host keys.
+	keys *hostkeys.Service
 }
 
 func newServersAPI(t *testing.T) *serversAPI {
 	t.Helper()
 	s := &serversAPI{Env: vmstest.New(t, nil)}
+	s.keys = hostkeys.New(hostkeys.Options{Store: s.Store, Recorder: s.Recorder, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	s.drain.Store(true)
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +59,7 @@ func newServersAPI(t *testing.T) *serversAPI {
 				// A job's failure shows in the server's state.
 				_ = s.Drain()
 			}
-			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+			next.ServeHTTP(w, r.WithContext(audit.WithActor(auth.WithPrincipal(r.Context(), p), p.Actor())))
 		})
 	}
 	perms := func(context.Context, string) (permissions.Permissions, error) {
@@ -61,7 +67,10 @@ func newServersAPI(t *testing.T) *serversAPI {
 	}
 	srv := server.New(server.Options{Config: func() *config.Config { return s.Config }, Logger: slog.New(slog.DiscardHandler), Clock: s.Clock,
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
-		Mount:        func(r chi.Router) { vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms})(r) },
+		Mount: func(r chi.Router) {
+			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
+			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)
+		},
 		MountStreams: vmsapi.MountStreams(vmsapi.StreamOptions{Service: s.Service})})
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
