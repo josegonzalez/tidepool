@@ -3,6 +3,7 @@
 // groups and sets with names of its own, so tests running at the same
 // time never touch each other's.
 import crypto from "node:crypto";
+import { swapPanel } from "../fixtures.mjs";
 import { test, expect } from "../join.mjs";
 
 // Forms the server refuses answer with the page and a 4xx status, which
@@ -108,14 +109,16 @@ test("a user's role, state, permission sets and tokens", async ({ page, request,
   await expect(page).toHaveTitle(member.username + " · Tidepool");
   await expect(page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Users" })).toBeVisible();
 
-  // Role.
+  // Role. Both saves say the same thing, so each waits for its own
+  // answer.
+  const saveRole = page.getByRole("button", { name: "Save role" });
   await page.getByLabel(/^Admin can do everything/).check();
-  await page.getByRole("button", { name: "Save role" }).click();
+  await swapPanel(page, saveRole);
   await expect(page.getByRole("status")).toHaveText("The role is saved.");
   await expect(page.getByRole("status")).toBeFocused();
   await expect(page.getByLabel(/^Admin can do everything/)).toBeChecked();
   await page.getByLabel(/^Developer/).check();
-  await page.getByRole("button", { name: "Save role" }).click();
+  await swapPanel(page, saveRole);
   await expect(page.getByRole("status")).toHaveText("The role is saved.");
 
   // Permission sets.

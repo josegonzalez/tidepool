@@ -3,7 +3,7 @@
 // variables, and deleting it. Screenshots go to test-results/screenshots/.
 import fs from "node:fs";
 import path from "node:path";
-import { test, expect } from "../fixtures.mjs";
+import { test, expect, attempt, swapPanel } from "../fixtures.mjs";
 
 // The server's scripts folder; specs put scripts there as an operator
 // would, since browsers never write them.
@@ -29,7 +29,8 @@ async function create(page, name, file) {
 }
 
 test("adding, editing and deleting a provider", async ({ page }) => {
-  await create(page, "e2e-aws", "e2e-aws.sh");
+  const name = attempt("e2e-aws");
+  await create(page, name, "e2e-aws.sh");
   await expect(page.getByRole("status")).toContainText("The provider is made.");
 
   // The new variable's name is one of those providers_allowed_env
@@ -39,30 +40,33 @@ test("adding, editing and deleting a provider", async ({ page }) => {
   await expect(names.locator("option", { hasText: "BASH_ENV" })).toHaveCount(0);
   await names.selectOption("AWS_SECRET_ACCESS_KEY");
   await page.getByLabel("New variable value").fill("s3cret-value");
-  await page.getByRole("button", { name: "Save provider" }).click();
+  const save = page.getByRole("button", { name: "Save provider" });
+  await swapPanel(page, save);
   await expect(page.getByRole("status")).toHaveText("The provider is saved.");
   const row = page.getByRole("row", { name: /AWS_SECRET_ACCESS_KEY/ });
   await expect(row.locator("[data-env-state]")).toHaveText("*** set");
   await expect(page.locator("body")).not.toContainText("s3cret-value");
   await expect(page.getByLabel("New value for AWS_SECRET_ACCESS_KEY")).toHaveValue("");
 
-  // Replacing a value, and removing the variable.
+  // Replacing a value, and removing the variable. Both saves say the
+  // same thing, so each waits for its own answer.
   await page.getByLabel("New value for AWS_SECRET_ACCESS_KEY").fill("another");
-  await page.getByRole("button", { name: "Save provider" }).click();
+  await swapPanel(page, save);
   await expect(page.getByRole("status")).toHaveText("The provider is saved.");
+  await expect(page.getByLabel("New value for AWS_SECRET_ACCESS_KEY")).toHaveValue("");
   await page.getByLabel("Remove AWS_SECRET_ACCESS_KEY").check();
-  await page.getByRole("button", { name: "Save provider" }).click();
+  await swapPanel(page, save);
   await expect(page.getByRole("row", { name: /AWS_SECRET_ACCESS_KEY/ })).toHaveCount(0);
 
   // It's listed, and goes once deleted.
   await page.goto("/admin/providers");
-  await expect(page.getByRole("link", { name: "e2e-aws", exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "e2e-aws", exact: true }).click();
+  await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+  await page.getByRole("link", { name, exact: true }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete provider" }).click();
   await expect(page).toHaveURL(/\/admin\/providers\?deleted=1$/);
   await expect(page.getByRole("status")).toHaveText("The provider is deleted.");
-  await expect(page.getByRole("link", { name: "e2e-aws", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name, exact: true })).toHaveCount(0);
 });
 
 test("the script picker only offers the folder's scripts", async ({ page }) => {
@@ -81,7 +85,7 @@ for (const theme of ["light", "dark"]) {
       await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
       await page.setViewportSize(viewport);
       const name = `shot-${theme}-${size}`;
-      await create(page, name, `${name}.sh`);
+      await create(page, attempt(name), `${name}.sh`);
       await page.getByLabel("New variable name").selectOption("API_TOKEN");
       await page.getByLabel("New variable value").fill("secret");
       await page.getByRole("button", { name: "Save provider" }).click();
@@ -113,8 +117,8 @@ test("adding an OpenTofu provider from a module folder", async ({ page }) => {
   await page.getByLabel("Applies an OpenTofu module").check();
   await expect(page.getByLabel("Script", { exact: true })).toBeHidden();
   const modules = page.getByLabel("Module", { exact: true });
-  await expect(modules.locator("option", { hasText: "e2e-tofu" })).toHaveCount(1);
-  await page.getByLabel("Name", { exact: true }).fill("e2e-tofu");
+  await expect(modules.locator("option", { hasText: /^e2e-tofu$/ })).toHaveCount(1);
+  await page.getByLabel("Name", { exact: true }).fill(attempt("e2e-tofu"));
   await modules.selectOption("e2e-tofu");
   await page.getByRole("button", { name: "Add provider" }).click();
   await expect(page).toHaveURL(/\/admin\/providers\/[A-Z0-9]+\?saved=created$/);
