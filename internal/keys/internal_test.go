@@ -15,6 +15,20 @@ func TestSyncDirMissing(t *testing.T) {
 	}
 }
 
+// TestRemoveSyncFails changes syncDir, so it doesn't run in parallel.
+func TestRemoveSyncFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := Dir(dir).Create("a.key", []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	old := syncDir
+	t.Cleanup(func() { syncDir = old })
+	syncDir = func(string) error { return errors.New("disk gone") }
+	if err := Dir(dir).Remove("a.key"); err == nil || !strings.Contains(err.Error(), "disk gone") {
+		t.Fatalf("Remove = %v", err)
+	}
+}
+
 // TestCreateSyncFails changes syncDir, so it doesn't run in parallel.
 func TestCreateSyncFails(t *testing.T) {
 	old := syncDir

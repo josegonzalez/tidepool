@@ -28,7 +28,7 @@ func TestSSHDStepDropIn(t *testing.T) {
 	t.Parallel()
 	s, m := newSteps(t)
 	m.Write(SSHDConfig, "Include /etc/ssh/sshd_config.d/*.conf\n"+sshdBlockBegin+"\nold\n"+sshdBlockEnd+"\nPort 22\n")
-	out, err := s.sshd(t.Context(), testCAKey)
+	out, err := s.sshd(t.Context(), []string{testCAKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestSSHDStepInConfig(t *testing.T) {
 	m.RemoveAll("/usr/bin/systemctl")
 	m.Write("/run/sshd.pid", "1234\n")
 	for range 2 {
-		out, err := s.sshd(t.Context(), testCAKey)
+		out, err := s.sshd(t.Context(), []string{testCAKey})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,11 +99,11 @@ func TestSSHDStepReload(t *testing.T) {
 func TestSSHDStepFailures(t *testing.T) {
 	t.Parallel()
 	s, m := newSteps(t)
-	if _, err := s.sshd(t.Context(), "not a key"); err == nil || !strings.Contains(err.Error(), "isn't valid") {
+	if _, err := s.sshd(t.Context(), []string{"not a key"}); err == nil || !strings.Contains(err.Error(), "isn't valid") {
 		t.Errorf("bad key: %v", err)
 	}
 	m.Fail("sshd", errors.New("exit status 255"), "line 3: Bad configuration option: Nope\n")
-	_, err := s.sshd(t.Context(), testCAKey)
+	_, err := s.sshd(t.Context(), []string{testCAKey})
 	if err == nil || !strings.Contains(detail(err), "Bad configuration option") {
 		t.Errorf("sshd -t: %v", err)
 	}
@@ -111,17 +111,17 @@ func TestSSHDStepFailures(t *testing.T) {
 	// sshd that isn't installed gets the CA's key only; without sshd
 	// itself the configuration isn't checked.
 	m.RemoveAll("/usr/sbin/sshd")
-	if _, err := s.sshd(t.Context(), testCAKey); err != nil {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err != nil {
 		t.Error(err)
 	}
 	m.RemoveAll(SSHDConfig)
-	if out, err := s.sshd(t.Context(), testCAKey); err != nil || out != "sshd isn't installed; wrote the SSH CA's key only" {
+	if out, err := s.sshd(t.Context(), []string{testCAKey}); err != nil || out != "sshd isn't installed; wrote the SSH CA's key only" {
 		t.Errorf("no sshd = %q %v", out, err)
 	}
 	// Files that can't be written fail the step.
 	m.RemoveAll("/etc/ssh")
 	m.Write("/etc/ssh", "a file")
-	if _, err := s.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("no folder for the principals")
 	}
 	s2, m2 := newSteps(t)
@@ -129,7 +129,7 @@ func TestSSHDStepFailures(t *testing.T) {
 	if err := os.Mkdir(m2.Path(SSHCAFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s2.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s2.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("wrote the CA over a folder")
 	}
 	s3, m3 := newSteps(t)
@@ -137,19 +137,19 @@ func TestSSHDStepFailures(t *testing.T) {
 	if err := os.Mkdir(m3.Path(SSHDConfig), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s3.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s3.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("read a folder as sshd_config")
 	}
 	s4, m4 := newSteps(t)
 	m4.Write("/etc/ssh/sshd_config.d", "a file")
-	if _, err := s4.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s4.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("no folder for the drop-in")
 	}
 	s5, m5 := newSteps(t)
 	if err := os.MkdirAll(m5.Path(SSHDDropIn), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s5.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s5.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("wrote the drop-in over a folder")
 	}
 	s6, m6 := newSteps(t)
@@ -158,7 +158,7 @@ func TestSSHDStepFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(m6.Path("/etc/ssh"), 0o755) })
-	if _, err := s6.sshd(t.Context(), testCAKey); err == nil && os.Geteuid() != 0 {
+	if _, err := s6.sshd(t.Context(), []string{testCAKey}); err == nil && os.Geteuid() != 0 {
 		t.Error("wrote sshd_config in a read-only folder")
 	}
 }

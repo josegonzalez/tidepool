@@ -391,6 +391,51 @@ func (e NeedsAttentionKind) Valid() bool {
 	}
 }
 
+// Defines values for PKIKeyName.
+const (
+	PKIKeyOIDC  PKIKeyName = "oidc"
+	PKIKeySSHCA PKIKeyName = "ssh-ca"
+	PKIKeyTLSCA PKIKeyName = "tls-ca"
+)
+
+// Valid indicates whether the value is a known member of the PKIKeyName enum.
+func (e PKIKeyName) Valid() bool {
+	switch e {
+	case PKIKeyOIDC:
+		return true
+	case PKIKeySSHCA:
+		return true
+	case PKIKeyTLSCA:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PKIKeyState.
+const (
+	PKIKeyActive   PKIKeyState = "active"
+	PKIKeyNext     PKIKeyState = "next"
+	PKIKeyRetired  PKIKeyState = "retired"
+	PKIKeyRetiring PKIKeyState = "retiring"
+)
+
+// Valid indicates whether the value is a known member of the PKIKeyState enum.
+func (e PKIKeyState) Valid() bool {
+	switch e {
+	case PKIKeyActive:
+		return true
+	case PKIKeyNext:
+		return true
+	case PKIKeyRetired:
+		return true
+	case PKIKeyRetiring:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PermissionSetSource.
 const (
 	PermissionSetSourceConfig   PermissionSetSource = "config"
@@ -1396,6 +1441,27 @@ func (e AgentArch) Valid() bool {
 	}
 }
 
+// Defines values for KeyName.
+const (
+	KeyNameOidc  KeyName = "oidc"
+	KeyNameSshCa KeyName = "ssh-ca"
+	KeyNameTlsCa KeyName = "tls-ca"
+)
+
+// Valid indicates whether the value is a known member of the KeyName enum.
+func (e KeyName) Valid() bool {
+	switch e {
+	case KeyNameOidc:
+		return true
+	case KeyNameSshCa:
+		return true
+	case KeyNameTlsCa:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentBinaryParamsArch.
 const (
 	AgentBinaryParamsArchAmd64 AgentBinaryParamsArch = "amd64"
@@ -1426,6 +1492,48 @@ func (e AgentDownloadParamsArch) Valid() bool {
 	case AgentDownloadParamsArchAmd64:
 		return true
 	case AgentDownloadParamsArchArm64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CancelKeyRotationParamsName.
+const (
+	CancelKeyRotationParamsNameOidc  CancelKeyRotationParamsName = "oidc"
+	CancelKeyRotationParamsNameSshCa CancelKeyRotationParamsName = "ssh-ca"
+	CancelKeyRotationParamsNameTlsCa CancelKeyRotationParamsName = "tls-ca"
+)
+
+// Valid indicates whether the value is a known member of the CancelKeyRotationParamsName enum.
+func (e CancelKeyRotationParamsName) Valid() bool {
+	switch e {
+	case CancelKeyRotationParamsNameOidc:
+		return true
+	case CancelKeyRotationParamsNameSshCa:
+		return true
+	case CancelKeyRotationParamsNameTlsCa:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RotateKeyParamsName.
+const (
+	RotateKeyParamsNameOidc  RotateKeyParamsName = "oidc"
+	RotateKeyParamsNameSshCa RotateKeyParamsName = "ssh-ca"
+	RotateKeyParamsNameTlsCa RotateKeyParamsName = "tls-ca"
+)
+
+// Valid indicates whether the value is a known member of the RotateKeyParamsName enum.
+func (e RotateKeyParamsName) Valid() bool {
+	switch e {
+	case RotateKeyParamsNameOidc:
+		return true
+	case RotateKeyParamsNameSshCa:
+		return true
+	case RotateKeyParamsNameTlsCa:
 		return true
 	default:
 		return false
@@ -1551,7 +1659,10 @@ type AgentBootstrap struct {
 	BackoffSeconds int `json:"backoff_seconds"`
 
 	// Bootstrap Whether the agent bootstraps the server now, which it does while the server is provisioning or bootstrapping.
-	Bootstrap bool               `json:"bootstrap"`
+	Bootstrap bool `json:"bootstrap"`
+
+	// CaBundle The TLS CA's trusted roots, PEM, the active one first (PRD §8.7.4); the agent saves them and trusts them with its CA file. Empty when the control server doesn't say.
+	CaBundle  string             `json:"ca_bundle"`
 	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
 
 	// Run The bootstrap run, which the agent's reports name; set when `bootstrap` is.
@@ -1560,8 +1671,11 @@ type AgentBootstrap struct {
 	// SetupScript The template's setup script, run as root once per server.
 	SetupScript string `json:"setup_script"`
 
-	// SshCaKey The SSH CA's public key in authorized_keys form, which sshd trusts (`TrustedUserCAKeys`).
+	// SshCaKey The active SSH CA's public key in authorized_keys form, the first of `ssh_ca_keys`.
 	SshCaKey string `json:"ssh_ca_key"`
+
+	// SshCaKeys The SSH CA's public keys sshd trusts (`TrustedUserCAKeys`), each in authorized_keys form, the active one first and then, during a rotation, the next or retiring one (PRD §8.7.4). The agent writes them each time its tunnel opens and when the control server opens a `refresh` stream.
+	SshCaKeys []string `json:"ssh_ca_keys"`
 
 	// Steps The steps to run, in order; empty when `bootstrap` isn't set.
 	Steps []BootstrapStep `json:"steps"`
@@ -1581,7 +1695,7 @@ type AgentBootstrapMessage struct {
 type AgentCertificate struct {
 	Agent AgentIdentity `json:"agent"`
 
-	// Ca The TLS CA's certificate, PEM, which also signs the agent listener's certificate.
+	// Ca The TLS CA bundle, PEM, the roots the agent trusts, the active one first and then, during a rotation, the next or retiring one (PRD §8.7.4). The agent saves it and trusts it with its CA file.
 	Ca string `json:"ca"`
 
 	// Certificate The client certificate, PEM.
@@ -2148,6 +2262,44 @@ type OIDCDiscovery struct {
 	JwksUri                          string   `json:"jwks_uri"`
 	ResponseTypesSupported           []string `json:"response_types_supported"`
 	SubjectTypesSupported            []string `json:"subject_types_supported"`
+}
+
+// PKIKey One generation of a rotatable key (PRD §8.7.4).
+type PKIKey struct {
+	// ActivateAt When a next key becomes active.
+	ActivateAt  *time.Time `json:"activate_at,omitempty"`
+	ActivatedAt *time.Time `json:"activated_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+
+	// File Its file in the keys directory, deleted once it is retired.
+	File string `json:"file"`
+
+	// Fingerprint The hex SHA-256 of its public key; an OIDC key's `kid`.
+	Fingerprint string     `json:"fingerprint"`
+	Generation  int        `json:"generation"`
+	Name        PKIKeyName `json:"name"`
+
+	// RetireAt When a retiring key is retired.
+	RetireAt  *time.Time  `json:"retire_at,omitempty"`
+	RetiredAt *time.Time  `json:"retired_at,omitempty"`
+	State     PKIKeyState `json:"state"`
+}
+
+// PKIKeyName defines model for PKIKey.Name.
+type PKIKeyName string
+
+// PKIKeyState defines model for PKIKey.State.
+type PKIKeyState string
+
+// PKIKeyList defines model for PKIKeyList.
+type PKIKeyList struct {
+	Keys []PKIKey `json:"keys"`
+}
+
+// PKIKeyRotate defines model for PKIKeyRotate.
+type PKIKeyRotate struct {
+	// Immediate Skip the publish period and retire the old key at once (the SSH CA and the OIDC key only).
+	Immediate *bool `json:"immediate,omitempty"`
 }
 
 // Page The pagination fields every list response has besides its items.
@@ -3378,6 +3530,9 @@ type IDPath = string
 // KeyIDPath defines model for KeyIDPath.
 type KeyIDPath = string
 
+// KeyName defines model for KeyName.
+type KeyName string
+
 // Limit defines model for Limit.
 type Limit = int
 
@@ -3488,6 +3643,12 @@ type ExportAuditEventsParams struct {
 	To *AuditToParam `form:"to,omitempty" json:"to,omitempty"`
 }
 
+// CancelKeyRotationParamsName defines parameters for CancelKeyRotation.
+type CancelKeyRotationParamsName string
+
+// RotateKeyParamsName defines parameters for RotateKey.
+type RotateKeyParamsName string
+
 // StreamEventsParams defines parameters for StreamEvents.
 type StreamEventsParams struct {
 	// Who Whose activity: `mine` (the caller's servers and jobs, and what the
@@ -3563,6 +3724,9 @@ type CreateGroupJSONRequestBody = GroupCreate
 
 // UpdateGroupJSONRequestBody defines body for UpdateGroup for application/json ContentType.
 type UpdateGroupJSONRequestBody = GroupUpdate
+
+// RotateKeyJSONRequestBody defines body for RotateKey for application/json ContentType.
+type RotateKeyJSONRequestBody = PKIKeyRotate
 
 // AdoptNeedsAttentionJSONRequestBody defines body for AdoptNeedsAttention for application/json ContentType.
 type AdoptNeedsAttentionJSONRequestBody = NeedsAttentionAdopt

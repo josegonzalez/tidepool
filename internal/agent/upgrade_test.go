@@ -492,8 +492,7 @@ func TestSessionKeepsTrialOnTLSFailure(t *testing.T) {
 	saveState(t, dir, upgradeState{Pending: &pendingUpgrade{From: "1.0.0", To: "2.0.0"}})
 	u.resumeUpgrade()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	u.roots = x509.NewCertPool()
-	u.roots.AppendCertsFromPEM(certPEM(t, k, e.clock.Now(), time.Hour))
+	u.trust = newTrust(t.TempDir(), certPEM(t, k, e.clock.Now(), time.Hour), nil, u.log)
 	if err := u.session(t.Context(), identityAt(t, e.clock.Now())); err == nil {
 		t.Fatal("session succeeded")
 	}

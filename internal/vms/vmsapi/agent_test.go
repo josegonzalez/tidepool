@@ -66,7 +66,11 @@ func newAgentEnv(t *testing.T) *agentEnv {
 			}),
 			authSvc.AgentGate(enrollapi.Authenticator(e.Enroll)),
 		},
-		MountAgent: func(r chi.Router) { vmsapi.MountAgent(vmsapi.AgentOptions{Service: e.Service, Logger: logger})(r) },
+		MountAgent: func(r chi.Router) {
+			vmsapi.MountAgent(vmsapi.AgentOptions{Service: e.Service, Logger: logger, Trust: func() ([]string, []byte) {
+				return e.PKI.SSHCAPublicKeys(), e.PKI.TLSCAPEM()
+			}})(r)
+		},
 	})
 	ts := httptest.NewUnstartedServer(srv.AgentHandler())
 	tlsCfg, err := e.PKI.AgentTLSConfig("127.0.0.1")
@@ -171,6 +175,41 @@ func TestAgentBootstrapRoute(t *testing.T) {
 	}
 	if resp := e.bootstrap(t, e.client(k, hc.PEM)); resp.StatusCode != http.StatusForbidden || !strings.Contains(string(resp.Body), "not_a_server") {
 		t.Errorf("host = %d %s", resp.StatusCode, resp.Body)
+	}
+}
+
+// TestAgentBootstrapNamesTheTrustedKeys: the plan names the SSH CA's
+// keys and the TLS CA bundle as they are now, so a rotation (§8.7.4)
+// reaches agents with their next plan.
+func TestAgentBootstrapNamesTheTrustedKeys(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	c := e.agent(t, e.server(t).ID)
+	read := func() gen.AgentBootstrap {
+		t.Helper()
+		var p gen.AgentBootstrap
+		if resp := e.bootstrap(t, c); resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &p) != nil {
+			t.Fatalf("bootstrap = %d %s", resp.StatusCode, resp.Body)
+		}
+		return p
+	}
+	p := read()
+	if len(p.SshCaKeys) != 1 || p.SshCaKey != p.SshCaKeys[0] || p.CaBundle != string(e.PKI.TLSCAPEM()) {
+		t.Fatalf("plan before a rotation = %+v", p)
+	}
+	if _, err := e.PKI.Rotate(t.Context(), pki.SSHCAKey, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PKI.Rotate(t.Context(), pki.TLSCAKey, false); err != nil {
+		t.Fatal(err)
+	}
+	p = read()
+	if len(p.SshCaKeys) != 2 || p.SshCaKey != p.SshCaKeys[0] || strings.Count(p.CaBundle, "BEGIN CERTIFICATE") != 2 {
+		t.Errorf("plan during a rotation = %+v", p)
+	}
+	// Without Trust the plan names the service's one key.
+	if got := vmsapi.PlanJSON(vms.Plan{CAKey: "k"}); len(got.SshCaKeys) != 1 || got.SshCaKeys[0] != "k" || got.CaBundle != "" {
+		t.Errorf("PlanJSON = %+v", got)
 	}
 }
 

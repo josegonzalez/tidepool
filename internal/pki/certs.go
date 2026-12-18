@@ -112,7 +112,7 @@ type AgentCert struct {
 }
 
 // IssueAgent signs an mTLS client certificate for the agent, for the key
-// in csr, valid for AgentCertLifetime from now.
+// in csr, valid for AgentCertLifetime from now, with the active TLS CA.
 func (p *PKI) IssueAgent(id Identity, csr *x509.CertificateRequest) (AgentCert, error) {
 	if !id.Valid() {
 		return AgentCert{}, fmt.Errorf("pki: %q is not an agent identity", id.String())
@@ -131,7 +131,8 @@ func (p *PKI) IssueAgent(id Identity, csr *x509.CertificateRequest) (AgentCert, 
 		IsCA:                  false,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, p.tlsCA, csr.PublicKey, p.tlsKey)
+	ca := p.active(TLSCAKey)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.tlsCert, csr.PublicKey, ca.tlsKey)
 	if err != nil {
 		return AgentCert{}, fmt.Errorf("pki: signing the agent's certificate: %w", err)
 	}
@@ -162,7 +163,8 @@ const ServerCertLifetime = 30 * 24 * time.Hour
 
 // IssueServer makes a key and a server certificate for the agent
 // listener, naming host (a DNS name or an IP address), valid for
-// ServerCertLifetime.
+// ServerCertLifetime. The retiring TLS CA issues it while there is one,
+// the active one otherwise (§8.7.4).
 func (p *PKI) IssueServer(host string) (*tls.Certificate, error) {
 	if host == "" {
 		return nil, errors.New("pki: the agent listener's certificate needs a host name")
@@ -185,10 +187,11 @@ func (p *PKI) IssueServer(host string) (*tls.Certificate, error) {
 	} else {
 		tmpl.DNSNames = []string{host}
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, p.tlsCA, k.Public(), p.tlsKey)
+	ca := p.listenerCA()
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.tlsCert, k.Public(), ca.tlsKey)
 	if err != nil {
 		return nil, fmt.Errorf("pki: signing the agent listener's certificate: %w", err)
 	}
 	leaf, _ := x509.ParseCertificate(der)
-	return &tls.Certificate{Certificate: [][]byte{der, p.tlsCA.Raw}, PrivateKey: k, Leaf: leaf}, nil
+	return &tls.Certificate{Certificate: [][]byte{der, ca.tlsCert.Raw}, PrivateKey: k, Leaf: leaf}, nil
 }

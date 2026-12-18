@@ -26,6 +26,11 @@ type AgentOptions struct {
 	// Service is servers. Required.
 	Service *vms.Service
 	Logger  *slog.Logger
+	// Trust returns the SSH CA keys sshd trusts and the TLS CA bundle,
+	// read at each request so a rotation (PRD §8.7.4) applies at once:
+	// pki.PKI's SSHCAPublicKeys and TLSCAPEM. When nil, the plan names
+	// only the service's SSH CA key and no bundle.
+	Trust func() (sshCAKeys []string, caBundle []byte)
 }
 
 // MountAgent returns the function that adds GET /agent/bootstrap, for
@@ -55,7 +60,12 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 				server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 				return
 			}
-			server.WriteJSON(w, http.StatusOK, PlanJSON(p))
+			out := PlanJSON(p)
+			if o.Trust != nil {
+				keys, bundle := o.Trust()
+				out.SshCaKey, out.SshCaKeys, out.CaBundle = keys[0], keys, string(bundle)
+			}
+			server.WriteJSON(w, http.StatusOK, out)
 		})
 	}
 }
@@ -69,7 +79,7 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	out := gen.AgentBootstrap{Bootstrap: p.Bootstrap, Run: optional(p.Run), Steps: make([]gen.BootstrapStep, len(p.Steps)),
 		Account: gen.AgentAccount{Login: p.Account.Login, Uid: p.Account.UID, Gid: p.Account.GID,
 			Principal: p.Account.Principal, Sudo: p.Account.Sudo},
-		SshCaKey: p.CAKey, SetupScript: p.SetupScript, Attempts: p.Attempts, BackoffSeconds: seconds(p.Backoff),
+		SshCaKey: p.CAKey, SshCaKeys: []string{p.CAKey}, SetupScript: p.SetupScript, Attempts: p.Attempts, BackoffSeconds: seconds(p.Backoff),
 		Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: seconds(p.Heartbeat.Interval),
 			Signals: make([]gen.AgentHeartbeatPlanSignals, len(p.Heartbeat.Signals)), CpuPercent: p.Heartbeat.CPUPercent,
 			WindowSeconds: seconds(p.Heartbeat.Window), Processes: list(p.Heartbeat.Processes)}}

@@ -80,6 +80,22 @@ func (t *Tunnel) Done() <-chan struct{} { return t.sess.CloseChan() }
 // Dial opens a stream to port on the agent's loopback, such as sshd's,
 // and returns it once the agent has connected it.
 func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
+	return t.open(ctx, Header{Type: TypeDial, Port: port})
+}
+
+// Refresh tells the agent that the keys it trusts changed, so it reads
+// its plan again (PRD §8.7.4), and returns once it answered.
+func (t *Tunnel) Refresh(ctx context.Context) error {
+	c, err := t.open(ctx, Header{Type: TypeRefresh})
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// open opens a stream with the header and returns it once the agent has
+// answered it.
+func (t *Tunnel) open(ctx context.Context, hdr Header) (net.Conn, error) {
 	if !t.slots.take() {
 		return nil, ErrTooManyStreams
 	}
@@ -93,7 +109,7 @@ func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
 	stop := context.AfterFunc(ctx, c.expire)
 	var reply Reply
-	err = writeFrame(st, Header{Type: TypeDial, Port: port}, MaxHeader)
+	err = writeFrame(st, hdr, MaxHeader)
 	if err == nil {
 		err = readFrame(st, &reply, MaxHeader)
 	}
@@ -123,6 +139,29 @@ type Hub = Registry[*Tunnel]
 
 // NewTunnelHub returns an empty Hub.
 func NewTunnelHub(o RegistryOptions) *Hub { return NewRegistry[*Tunnel](o) }
+
+// refreshAtOnce bounds how many tunnels RefreshAll tells at once.
+const refreshAtOnce = 64
+
+// RefreshAll tells every agent with an open tunnel that the keys it
+// trusts changed (PRD §8.7.4), and returns once each answered, failed or
+// ctx ended. An agent that doesn't answer, as one of a version without
+// refresh streams, reads the keys when its next tunnel opens.
+func RefreshAll(ctx context.Context, h *Hub, log *slog.Logger) {
+	sem := make(chan struct{}, refreshAtOnce)
+	var wg sync.WaitGroup
+	for _, t := range h.All() {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if err := t.Refresh(ctx); err != nil {
+				log.Debug("tunnel: an agent didn't take a refresh", slog.String("agent", t.Agent.String()),
+					slog.String("error", err.Error()))
+			}
+		})
+	}
+	wg.Wait()
+}
 
 // DialAgent opens a stream to port on agent's loopback through its
 // tunnel, for the gateway (§7.11).

@@ -50,9 +50,23 @@ got=$(openssl dgst -sha256 -r "$dir/tidepool" | cut -d' ' -f1)
 printf 'tidepool-agent-binary-v1\000%s\000%s\000' "$arch" "$version" >"$dir/message"
 openssl dgst -sha256 -binary "$dir/tidepool" >>"$dir/message"
 printf '%s' "$signature" | openssl base64 -d -A >"$dir/signature"
-openssl x509 -in "$ca" -pubkey -noout >"$dir/ca.pub"
-openssl dgst -sha256 -verify "$dir/ca.pub" -signature "$dir/signature" "$dir/message" >/dev/null ||
-  fail "the agent's signature isn't the control server's TLS CA's"
+# The CA file is a bundle: during a rotation it holds the old and the
+# new root (§8.7.4), and either may have signed the binary.
+awk -v dir="$dir" '
+  /-----BEGIN CERTIFICATE-----/ { n++; out = dir "/ca." n ".pem" }
+  out != "" { print > out }
+  /-----END CERTIFICATE-----/ { close(out); out = "" }
+' "$ca"
+verified=
+for cert in "$dir"/ca.*.pem; do
+  [ -f "$cert" ] || continue
+  openssl x509 -in "$cert" -pubkey -noout >"$dir/ca.pub" || continue
+  if openssl dgst -sha256 -verify "$dir/ca.pub" -signature "$dir/signature" "$dir/message" >/dev/null 2>&1; then
+    verified=1
+    break
+  fi
+done
+[ -n "$verified" ] || fail "the agent's signature isn't the control server's TLS CA's"
 
 chmod 0755 "$dir/tidepool"
 mv -f "$dir/tidepool" "$dest"

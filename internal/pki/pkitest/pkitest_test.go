@@ -15,6 +15,22 @@ import (
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
 
+func TestGenerate(t *testing.T) {
+	t.Parallel()
+	gen := Generate()[pki.OIDCKey]
+	seen := map[string]bool{}
+	for range 4 {
+		b, err := gen()
+		if err != nil || !strings.Contains(string(b), "PRIVATE KEY") {
+			t.Fatalf("gen = %q, %v", b, err)
+		}
+		seen[string(b)] = true
+	}
+	if len(seen) != 3 {
+		t.Errorf("made %d keys, want the 3 spares in turn", len(seen))
+	}
+}
+
 func TestKeys(t *testing.T) {
 	t.Parallel()
 	a, b := Keys(t), Keys(t)

@@ -31,7 +31,7 @@ func TestSSHDStepChecksTheCandidate(t *testing.T) {
 				m.Write(SSHDDropIn, c.dropIn)
 			}
 			m.Fail("sshd", errors.New("exit status 255"), "line 1: Bad configuration option\n")
-			_, err := s.sshd(t.Context(), testCAKey)
+			_, err := s.sshd(t.Context(), []string{testCAKey})
 			if err == nil || !strings.Contains(err.Error(), "wasn't put in place") || strings.Contains(err.Error(), "Bad configuration") {
 				t.Fatalf("err = %v", err)
 			}
@@ -50,7 +50,7 @@ func TestSSHDStepChecksTheCandidate(t *testing.T) {
 			// Accepted, the new settings stay with sshd_config's mode, and
 			// the candidate checked held them.
 			m.Fail("sshd", nil, "")
-			if _, err := s.sshd(t.Context(), testCAKey); err != nil {
+			if _, err := s.sshd(t.Context(), []string{testCAKey}); err != nil {
 				t.Fatal(err)
 			}
 			if fi, _ := os.Stat(m.Path(SSHDConfig)); fi.Mode().Perm() != 0o600 {
@@ -64,11 +64,11 @@ func TestSSHDStepChecksTheCandidate(t *testing.T) {
 	// A candidate that can't be written or removed fails the step.
 	s, m := newSteps(t)
 	s.sys = failWrite{HostSystem: s.sys.(HostSystem), path: sshdCandidate}
-	if _, err := s.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("checked an unwritten candidate")
 	}
 	s.sys = failRemove{System: s.sys.(failWrite).HostSystem, path: sshdCandidate}
-	if _, err := s.sshd(t.Context(), testCAKey); err == nil || !strings.Contains(err.Error(), "can't remove") {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil || !strings.Contains(err.Error(), "can't remove") {
 		t.Errorf("err = %v", err)
 	}
 	_ = m
@@ -90,7 +90,7 @@ func TestSSHDStepPutsBackTheDropIn(t *testing.T) {
 				}
 			}
 			s.sys = failWrite{HostSystem: s.sys.(HostSystem), path: SSHDConfig}
-			if _, err := s.sshd(t.Context(), testCAKey); err == nil {
+			if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil {
 				t.Error("wrote an unwritable sshd_config")
 			}
 			if got := m.Read(SSHDDropIn); got != old {
@@ -105,7 +105,7 @@ func TestSSHDStepPutsBackTheDropIn(t *testing.T) {
 	s, m := newSteps(t)
 	m.Write(SSHDConfig, "Include /etc/ssh/sshd_config.d/*.conf\n"+sshdBlockBegin+"\nx\n"+sshdBlockEnd+"\n")
 	s.sys = failRemove{System: failWrite{HostSystem: s.sys.(HostSystem), path: SSHDConfig}, path: SSHDDropIn}
-	if _, err := s.sshd(t.Context(), testCAKey); err == nil || !strings.Contains(err.Error(), "putting the old drop-in back failed") {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil || !strings.Contains(err.Error(), "putting the old drop-in back failed") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -116,7 +116,7 @@ func TestSSHDStepMakesHostKeys(t *testing.T) {
 	t.Parallel()
 	s, m := newSteps(t)
 	m.RemoveAll(agenttest.HostKey)
-	if _, err := s.sshd(t.Context(), testCAKey); err != nil {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.Ran(); len(got) < 2 || got[0] != "ssh-keygen -A" || got[1] != "sshd -t -f "+sshdCandidate {
@@ -125,24 +125,24 @@ func TestSSHDStepMakesHostKeys(t *testing.T) {
 	// With keys, none are made.
 	m2 := agenttest.New(t)
 	s2 := steps{sys: HostSystem{Root: m2.Root, Command: m2.Run, Kill: m2.Kill}}
-	if _, err := s2.sshd(t.Context(), testCAKey); err != nil || slices.Contains(m2.Ran(), "ssh-keygen -A") {
+	if _, err := s2.sshd(t.Context(), []string{testCAKey}); err != nil || slices.Contains(m2.Ran(), "ssh-keygen -A") {
 		t.Errorf("ran %q, %v", m2.Ran(), err)
 	}
 	// ssh-keygen that fails fails the step, with its output; without
 	// ssh-keygen, sshd checks as it is.
 	m.RemoveAll(agenttest.HostKey)
 	m.Fail("ssh-keygen", errors.New("exit status 1"), "no entropy\n")
-	_, err := s.sshd(t.Context(), testCAKey)
+	_, err := s.sshd(t.Context(), []string{testCAKey})
 	if msg, out := details(err); err == nil || !strings.HasPrefix(msg, "making sshd's host keys failed") || out != "no entropy\n" {
 		t.Errorf("err = %v, %q", err, out)
 	}
 	m.RemoveAll("/usr/sbin/ssh-keygen")
-	if _, err := s.sshd(t.Context(), testCAKey); err != nil {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err != nil {
 		t.Error(err)
 	}
 	// A folder that can't be listed fails the step.
 	s.sys = failReadDir{s.sys.(HostSystem)}
-	if _, err := s.sshd(t.Context(), testCAKey); err == nil {
+	if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil {
 		t.Error("checked keys it couldn't list")
 	}
 }

@@ -41,6 +41,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/oidc"
 	"github.com/josegonzalez/tidepool/internal/oidc/oidcapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkiapi"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
@@ -304,7 +305,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// one the database shows in use is missing or replaced. Join tokens
 	// and agent certificates (§7.4.4) are exchanged on the agent
 	// listener, whose TLS Tidepool ends itself.
-	keyring, err := pki.Load(ctx, pki.Options{Source: keys.DirIn(dataDir), Store: st, Clock: c.clock})
+	keyring, err := pki.Load(ctx, pki.Options{Source: keys.DirIn(dataDir), Store: st, Clock: c.clock, Recorder: rec,
+		Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -317,7 +319,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Servers' owners and templates come from the servers (Lookup,
 	// below), and secret stores' audiences with #68; until that is wired
 	// no agent gets a token (404 unknown_store).
-	issuer, err := oidc.New(oidc.Options{Key: keyring.OIDCSigner(), Recorder: rec, Clock: c.clock,
+	issuer, err := oidc.New(oidc.Options{Keys: keyring, Recorder: rec, Clock: c.clock,
 		Issuer: func() string { return mgr.Current().Server.PublicURL }})
 	if err != nil {
 		return err
@@ -331,6 +333,20 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A rotation (§8.7.4) re-signs the agent binaries once a new TLS CA
+	// signs, and tells every connected agent to read the keys it trusts
+	// again when the SSH CA's or the TLS CA's change.
+	keyring.OnChange(func(name string) {
+		if name == pki.OIDCKey {
+			return
+		}
+		if name == pki.TLSCAKey {
+			if err := agentBins.Resign(keyring.TLSCASigner()); err != nil {
+				logger.Error("agent binaries: signing with the rotated TLS CA", slog.String("error", err.Error()))
+			}
+		}
+		go tunnel.RefreshAll(context.WithoutCancel(ctx), tunnels, logger)
+	})
 	// GET /agent/download counts downloads by client address, an IPv6
 	// address by its /64, and GET /agent/binary by agent (§7.6.4).
 	agentBinOpts := agentbin.HandlerOptions{Store: agentBins, Logger: logger,
@@ -430,6 +446,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Mount: func(r chi.Router) {
 			webUI.Mount(r)
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
+			pkiapi.Mount(pkiapi.Options{PKI: keyring, Logger: logger})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
@@ -465,7 +482,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		MountAgent: func(r chi.Router) {
 			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
 			oidcapi.MountAgent(oidcOpts)(r)
-			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger})(r)
+			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger, Trust: func() ([]string, []byte) {
+				return keyring.SSHCAPublicKeys(), keyring.TLSCAPEM()
+			}})(r)
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
@@ -507,6 +526,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { enrollSvc.Run(runCtx); close(enrollDone) }()
 	reconcileDone := make(chan struct{})
 	go func() { reconciler.Run(runCtx); close(reconcileDone) }()
+	// Rotations take their steps on time (§8.7.4), those that came due
+	// while the server was stopped first.
+	pkiDone := make(chan struct{})
+	go func() { keyring.Run(runCtx); close(pkiDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -531,6 +554,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		err = fmt.Errorf("job queue: %w", qerr)
 	}
 	logger.Info("job queue stopped")
+	<-pkiDone
 	<-auditDone
 	// The gateway's connections, closed as it stopped, may have
 	// queued failures after the recorder's last flush.

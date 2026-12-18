@@ -1348,6 +1348,110 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/keys:
+    get:
+      operationId: listKeys
+      tags: [Admin]
+      summary: List the rotatable keys
+      description: |
+        Every generation of the SSH CA, the TLS CA and the OIDC signing
+        key, retired ones included, by key and oldest first, with its
+        state and the times of its rotation steps (PRD §8.7.4). Admins
+        only.
+      responses:
+        "200":
+          description: The keys.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PKIKeyList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/keys/{name}/rotate:
+    post:
+      operationId: rotateKey
+      tags: [Admin]
+      summary: Start a key rotation
+      description: |
+        Makes a new generation of the key in `next` state, published
+        beside the active one; the server makes it active once the key's
+        publish period has passed and retires the old one once nothing it
+        issued can still be valid (PRD §8.7.4). `immediate`, for the SSH
+        CA and the OIDC key only, makes the new key active and retires
+        the old one at once, as for a compromised key. A key with a
+        rotation in progress answers `409 rotation_in_progress`, and an
+        immediate TLS CA rotation `400 immediate_not_allowed`. Admins
+        only. The body is JSON, and may be empty.
+      parameters:
+        - $ref: "#/components/parameters/KeyName"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PKIKeyRotate"
+      responses:
+        "201":
+          description: The new key.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PKIKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/keys/{name}/next:
+    delete:
+      operationId: cancelKeyRotation
+      tags: [Admin]
+      summary: Cancel a key rotation
+      description: |
+        Deletes the key's `next` generation before it signs anything
+        (PRD §8.7.4). A key with none answers `404 no_next_key`. Admins
+        only.
+      parameters:
+        - $ref: "#/components/parameters/KeyName"
+      responses:
+        "200":
+          description: The cancelled key.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PKIKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/groups:
     get:
       operationId: listGroups
@@ -3264,6 +3368,14 @@ components:
         enum: [no-store]
 
   parameters:
+    KeyName:
+      name: name
+      in: path
+      required: true
+      description: The key to rotate.
+      schema:
+        type: string
+        enum: [ssh-ca, tls-ca, oidc]
     AgentArch:
       name: arch
       in: query
@@ -3737,7 +3849,7 @@ components:
           description: The client certificate, PEM.
         ca:
           type: string
-          description: The TLS CA's certificate, PEM, which also signs the agent listener's certificate.
+          description: The TLS CA bundle, PEM, the roots the agent trusts, the active one first and then, during a rotation, the next or retiring one (PRD §8.7.4). The agent saves it and trusts it with its CA file.
         not_before:
           type: string
           format: date-time
@@ -3760,7 +3872,7 @@ components:
           description: The name of the secret store the token is for, at most 128 characters; the token's `aud` is the audience that store's configuration names.
     AgentBootstrap:
       type: object
-      required: [bootstrap, steps, account, ssh_ca_key, setup_script, attempts, backoff_seconds, heartbeat]
+      required: [bootstrap, steps, account, ssh_ca_key, ssh_ca_keys, ca_bundle, setup_script, attempts, backoff_seconds, heartbeat]
       additionalProperties: false
       description: What the server's agent runs (PRD §7.4.1, §7.6.3).
       properties:
@@ -3779,7 +3891,17 @@ components:
           $ref: "#/components/schemas/AgentAccount"
         ssh_ca_key:
           type: string
-          description: The SSH CA's public key in authorized_keys form, which sshd trusts (`TrustedUserCAKeys`).
+          description: The active SSH CA's public key in authorized_keys form, the first of `ssh_ca_keys`.
+        ssh_ca_keys:
+          type: array
+          minItems: 1
+          maxItems: 3
+          description: The SSH CA's public keys sshd trusts (`TrustedUserCAKeys`), each in authorized_keys form, the active one first and then, during a rotation, the next or retiring one (PRD §8.7.4). The agent writes them each time its tunnel opens and when the control server opens a `refresh` stream.
+          items:
+            type: string
+        ca_bundle:
+          type: string
+          description: The TLS CA's trusted roots, PEM, the active one first (PRD §8.7.4); the agent saves them and trusts them with its CA file. Empty when the control server doesn't say.
         setup_script:
           type: string
           description: The template's setup script, run as root once per server.
@@ -4972,6 +5094,63 @@ components:
         member_count:
           type: integer
         created_at:
+          type: string
+          format: date-time
+    PKIKeyList:
+      type: object
+      required: [keys]
+      additionalProperties: false
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/PKIKey"
+    PKIKeyRotate:
+      type: object
+      additionalProperties: false
+      properties:
+        immediate:
+          type: boolean
+          description: Skip the publish period and retire the old key at once (the SSH CA and the OIDC key only).
+    PKIKey:
+      type: object
+      required: [name, generation, file, fingerprint, state, created_at]
+      additionalProperties: false
+      description: One generation of a rotatable key (PRD §8.7.4).
+      properties:
+        name:
+          type: string
+          enum: [ssh-ca, tls-ca, oidc]
+          x-enum-varnames: [PKIKeySSHCA, PKIKeyTLSCA, PKIKeyOIDC]
+        generation:
+          type: integer
+          minimum: 1
+        file:
+          type: string
+          description: Its file in the keys directory, deleted once it is retired.
+        fingerprint:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The hex SHA-256 of its public key; an OIDC key's `kid`.
+        state:
+          type: string
+          enum: [next, active, retiring, retired]
+          x-enum-varnames: [PKIKeyNext, PKIKeyActive, PKIKeyRetiring, PKIKeyRetired]
+        created_at:
+          type: string
+          format: date-time
+        activate_at:
+          type: string
+          format: date-time
+          description: When a next key becomes active.
+        activated_at:
+          type: string
+          format: date-time
+        retire_at:
+          type: string
+          format: date-time
+          description: When a retiring key is retired.
+        retired_at:
           type: string
           format: date-time
     GroupList:

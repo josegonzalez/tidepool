@@ -17,7 +17,6 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -51,8 +50,13 @@ type Options struct {
 	// URL is the agent listener's address, server.agent_url, such as
 	// https://tidepool.example.com:8443.
 	URL string
-	// CAPEM is the TLS CA's certificate, the only one the agent trusts.
+	// CAPEM is the CA file's contents: the TLS CA's certificates, which
+	// the agent trusts with the bundle the control server sends.
 	CAPEM []byte
+	// CAFile reads the CA file again, before each connection, so new
+	// roots a start's user-data brings are trusted at once (§8.7.4);
+	// CAPEM is kept when nil.
+	CAFile func() ([]byte, error)
 	// StateDir keeps the agent's key and certificate.
 	StateDir string
 	// JoinToken returns the join token to join with, or "" when there
@@ -98,7 +102,7 @@ type Options struct {
 // Agent is a running agent.
 type Agent struct {
 	url      string
-	roots    *x509.CertPool
+	trust    *trust
 	dir      string
 	token    func() (string, error)
 	streams  tunnel.StreamHandler
@@ -117,6 +121,9 @@ type Agent struct {
 	// failed.
 	cur     *Identity
 	unsaved bool
+	// refresh says the control server opened a refresh stream: the keys
+	// the agent trusts changed (§8.7.4).
+	refresh chan struct{}
 	// up upgrades the agent (§7.6.4).
 	up *upgrader
 	// out sends control messages over the open tunnel, boot runs the
@@ -141,14 +148,13 @@ func New(o Options) (*Agent, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, fmt.Errorf("agent: the control server's agent URL %q must be https://host[:port]", o.URL)
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(o.CAPEM) {
+	if len(certificates(o.CAPEM)) == 0 {
 		return nil, errors.New("agent: the CA certificate holds no PEM certificate")
 	}
 	if o.StateDir == "" {
 		return nil, errors.New("agent: a state directory is needed")
 	}
-	a := &Agent{url: strings.TrimSuffix(u.String(), "/"), roots: roots, dir: o.StateDir, token: o.JoinToken,
+	a := &Agent{url: strings.TrimSuffix(u.String(), "/"), dir: o.StateDir, token: o.JoinToken,
 		streams: o.Streams, version: o.Version, backoff: o.Backoff, clock: o.Clock, log: o.Logger, dial: o.Dial}
 	if a.token == nil {
 		a.token = func() (string, error) { return "", nil }
@@ -156,6 +162,8 @@ func New(o Options) (*Agent, error) {
 	if a.streams == nil {
 		a.streams = tunnel.LoopbackDialer{}
 	}
+	a.refresh = make(chan struct{}, 1)
+	a.streams = refreshStreams{refresh: a.refresh, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}
@@ -166,6 +174,7 @@ func New(o Options) (*Agent, error) {
 	if a.log == nil {
 		a.log = slog.Default()
 	}
+	a.trust = newTrust(o.StateDir, o.CAPEM, o.CAFile, a.log)
 	if a.dial == nil {
 		a.dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
@@ -179,6 +188,7 @@ func New(o Options) (*Agent, error) {
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.up = newUpgrader(o)
+	a.up.keys = a.trust.keys
 	a.up.backoff = Backoff{Min: a.backoff.Min, Max: max(a.backoff.Max, maxDownloadWait), Rand: a.backoff.Rand}
 	if err := a.checkStateDir(); err != nil {
 		return nil, err
@@ -406,7 +416,7 @@ func (a *Agent) renewIfDue(ctx context.Context, id Identity) (Identity, error) {
 func (a *Agent) session(ctx context.Context, id Identity) error {
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	hello := a.hello()
-	t, err := tunnel.Dial(dctx, tunnel.DialOptions{URL: a.url, TLS: tlsConfig(a.roots, a.clock.Now, &id.Cert),
+	t, err := tunnel.Dial(dctx, tunnel.DialOptions{URL: a.url, TLS: tlsConfig(a.trust.pool(), a.clock.Now, &id.Cert),
 		DialContext: a.dial, Hello: hello, Logger: a.log})
 	cancel()
 	if err != nil {

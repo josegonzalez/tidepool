@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
 
 // Arches are the architectures the agent is built for, all Linux (§7.6).
@@ -103,6 +104,7 @@ type Options struct {
 // Store is the binaries found at startup.
 type Store struct {
 	version string
+	mu      sync.RWMutex
 	bins    map[string]Binary
 }
 
@@ -155,15 +157,41 @@ func load(path, arch, version string, signer crypto.Signer) (Binary, error) {
 	}
 	b := Binary{Arch: arch, Version: version, Path: path, Size: n}
 	h.Sum(b.SHA256[:0])
-	d := sha256.Sum256(Message(arch, version, b.SHA256))
-	if b.Signature, err = signer.Sign(rand.Reader, d[:], crypto.SHA256); err != nil {
+	if b.Signature, err = sign(signer, b); err != nil {
 		return Binary{}, fmt.Errorf("agent binaries: signing %s: %w", path, err)
 	}
 	return b, nil
 }
 
+// sign signs a binary's Message.
+func sign(signer crypto.Signer, b Binary) ([]byte, error) {
+	d := sha256.Sum256(Message(b.Arch, b.Version, b.SHA256))
+	return signer.Sign(rand.Reader, d[:], crypto.SHA256)
+}
+
+// Resign signs every binary again with signer, as when a rotated TLS CA
+// becomes active (§8.7.4). On a failure the binaries keep the
+// signatures they had.
+func (s *Store) Resign(signer crypto.Signer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make(map[string]Binary, len(s.bins))
+	for arch, b := range s.bins {
+		sig, err := sign(signer, b)
+		if err != nil {
+			return fmt.Errorf("agent binaries: signing %s again: %w", b.Path, err)
+		}
+		b.Signature = sig
+		next[arch] = b
+	}
+	s.bins = next
+	return nil
+}
+
 // Get returns arch's binary.
 func (s *Store) Get(arch string) (Binary, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	b, ok := s.bins[arch]
 	return b, ok
 }

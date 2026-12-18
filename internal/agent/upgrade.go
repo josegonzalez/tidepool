@@ -5,11 +5,9 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -129,9 +127,11 @@ func skipKey(target, sum string) string {
 
 // upgrader is the agent's upgrade state, used only from Run.
 type upgrader struct {
-	exe        string
-	arch       string
-	ca         *ecdsa.PublicKey
+	exe  string
+	arch string
+	// keys are the trusted TLS CA roots' keys, any of which may sign a
+	// binary (§8.7.4).
+	keys       func() []*ecdsa.PublicKey
 	exec       func(path string, args, env []string) error
 	args       []string
 	runVersion func(ctx context.Context, path string) (string, error)
@@ -151,15 +151,18 @@ type upgrader struct {
 }
 
 // newUpgrader sets up upgrades, which are off without an executable or
-// with a CA whose key isn't ECDSA.
+// with no trusted root whose key is ECDSA; New sets keys.
 func newUpgrader(o Options) *upgrader {
 	u := &upgrader{exe: o.Executable, arch: o.Arch, exec: o.Exec, args: o.Args, runVersion: o.RunVersion,
 		skip: map[string]time.Time{}, same: map[string]bool{}}
-	if b, _ := pem.Decode(o.CAPEM); b != nil {
-		if c, err := x509.ParseCertificate(b.Bytes); err == nil {
-			u.ca, _ = c.PublicKey.(*ecdsa.PublicKey)
+	// The CA file's keys, until New gives the agent's trusted roots.
+	var static []*ecdsa.PublicKey
+	for _, c := range certificates(o.CAPEM) {
+		if k, ok := c.PublicKey.(*ecdsa.PublicKey); ok {
+			static = append(static, k)
 		}
 	}
+	u.keys = func() []*ecdsa.PublicKey { return static }
 	if u.exec == nil {
 		u.exec = execSelf
 	}
@@ -170,6 +173,17 @@ func newUpgrader(o Options) *upgrader {
 		u.runVersion = runVersion
 	}
 	return u
+}
+
+// verify reports whether sig is a trusted root's signature of the
+// binary of version target whose SHA-256 is sum.
+func (u *upgrader) verify(target string, sum [sha256.Size]byte, sig []byte) bool {
+	for _, k := range u.keys() {
+		if agentbin.Verify(k, u.arch, target, sum, sig) {
+			return true
+		}
+	}
+	return false
 }
 
 // execSelf replaces the process with path, every file descriptor but
@@ -204,7 +218,7 @@ func runVersion(ctx context.Context, path string) (string, error) {
 }
 
 // on reports whether the agent can upgrade.
-func (u *upgrader) on() bool { return u.exe != "" && u.ca != nil }
+func (u *upgrader) on() bool { return u.exe != "" && len(u.keys()) > 0 }
 
 // backup is where the running binary is kept during an upgrade.
 func (u *upgrader) backup() string { return u.exe + ".old" }
@@ -493,7 +507,7 @@ func (r *readErrs) Read(p []byte) (int, error) {
 func (a *Agent) download(ctx context.Context, id Identity, target string) (string, string, error) {
 	u := a.up
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, a.url+"/agent/binary?arch="+u.arch, nil)
-	tr := &http.Transport{TLSClientConfig: tlsConfig(a.roots, a.clock.Now, &id.Cert), DialContext: a.dial, DisableKeepAlives: true,
+	tr := &http.Transport{TLSClientConfig: tlsConfig(a.trust.pool(), a.clock.Now, &id.Cert), DialContext: a.dial, DisableKeepAlives: true,
 		TLSHandshakeTimeout: tunnel.HandshakeTimeout, ResponseHeaderTimeout: tunnel.ResponseTimeout}
 	defer tr.CloseIdleConnections()
 	resp, err := (&http.Client{Transport: tr, CheckRedirect: tunnel.NoRedirects}).Do(req)
@@ -523,7 +537,7 @@ func (a *Agent) download(ctx context.Context, id Identity, target string) (strin
 		return "", hexSum, errSkipped
 	}
 	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get(agentbin.HeaderSignature))
-	if err != nil || !agentbin.Verify(u.ca, u.arch, target, [sha256.Size]byte(sum), sig) {
+	if err != nil || !u.verify(target, [sha256.Size]byte(sum), sig) {
 		return "", hexSum, errors.New("the binary's signature doesn't match the control server's CA")
 	}
 	if own, err := hashFile(u.exe); err == nil && bytes.Equal(own, sum) {

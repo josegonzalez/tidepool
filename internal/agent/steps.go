@@ -57,21 +57,65 @@ type steps struct {
 	stateDir string
 }
 
-// sshd makes sshd trust the SSH CA (§7.11.3): the CA's key, the
+// caKeysFile is the TrustedUserCAKeys file of the SSH CA's keys, one per
+// line, after checking each.
+func caKeysFile(caKeys []string) ([]byte, error) {
+	if len(caKeys) == 0 {
+		return nil, errors.New("the control server named no SSH CA key")
+	}
+	var b strings.Builder
+	for _, k := range caKeys {
+		k = strings.TrimSpace(k)
+		if _, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(k)); err != nil || len(rest) != 0 {
+			if err == nil {
+				err = errors.New("it holds more than one line")
+			}
+			return nil, fmt.Errorf("the SSH CA's key isn't valid: %w", err)
+		}
+		b.WriteString(k + "\n")
+	}
+	return []byte(b.String()), nil
+}
+
+// syncSSHCA writes the SSH CA's keys sshd trusts, as a rotation changes
+// them (§8.7.4), when the sshd step made the file and it holds others.
+// sshd reads the file at each login, so it needs no reload. It reports
+// whether it wrote the file.
+func (s steps) syncSSHCA(caKeys []string) (bool, error) {
+	data, err := caKeysFile(caKeys)
+	if err != nil {
+		return false, err
+	}
+	old, err := s.sys.ReadFile(SSHCAFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		// sshd doesn't trust the CA yet; the sshd step writes the keys.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(old, data) {
+		return false, nil
+	}
+	return true, s.sys.WriteFile(SSHCAFile, data, 0o644)
+}
+
+// sshd makes sshd trust the SSH CA (§7.11.3): the CA's keys, the
 // principals folder, the two settings in a drop-in, or at the top of
 // sshd_config when it includes none, and a reload. The settings are
 // checked with sshd -t on a candidate sshd_config before any of them is
 // put in place, after making host keys when the image has none, so
 // sshd can start. sshd_config and the drop-in keep their modes. A
 // machine without sshd gets the files only.
-func (s steps) sshd(ctx context.Context, caKey string) (string, error) {
-	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(caKey)); err != nil {
-		return "", fmt.Errorf("the SSH CA's key isn't valid: %w", err)
+func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
+	data, err := caKeysFile(caKeys)
+	if err != nil {
+		return "", err
 	}
 	if err := s.sys.MkdirAll(PrincipalsDir, 0o755); err != nil {
 		return "", err
 	}
-	if err := s.sys.WriteFile(SSHCAFile, []byte(strings.TrimSpace(caKey)+"\n"), 0o644); err != nil {
+	if err := s.sys.WriteFile(SSHCAFile, data, 0o644); err != nil {
 		return "", err
 	}
 	orig, err := s.sys.ReadFile(SSHDConfig)

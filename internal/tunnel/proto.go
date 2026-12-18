@@ -85,6 +85,10 @@ const (
 	TypeDial = "dial"
 	// TypeControl is the agent's control stream.
 	TypeControl = "control"
+	// TypeRefresh tells the agent that the keys it trusts changed (PRD
+	// §8.7.4): it answers and reads its plan again. It carries nothing
+	// after the header.
+	TypeRefresh = "refresh"
 )
 
 // Header starts every stream.

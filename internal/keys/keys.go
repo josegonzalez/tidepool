@@ -38,6 +38,10 @@ type Source interface {
 	// Describe names where the key is kept, for errors, such as its
 	// path.
 	Describe(name string) string
+	// Remove deletes a key, durably before it returns, as when a
+	// rotated key is retired (PRD §8.7.4). A key that is already gone
+	// is no error.
+	Remove(name string) error
 }
 
 // Dir is the plain-file Source for a directory, normally
@@ -178,6 +182,25 @@ func (d Dir) Create(name string, data []byte) error {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	return nil
+}
+
+// Remove deletes the key file and syncs the directory. A missing file
+// is no error.
+func (d Dir) Remove(name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	if err := CheckDir(string(d)); err != nil {
+		return err
+	}
+	err := os.Remove(d.Describe(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return syncDir(string(d))
 }
 
 // syncDir flushes a directory's entries to disk; a variable so tests can
