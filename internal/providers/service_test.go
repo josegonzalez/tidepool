@@ -288,10 +288,10 @@ func TestMoveState(t *testing.T) {
 		t.Errorf("LockState while held = %v", err)
 	}
 	err = h.st.Tx(ctx, func(tx *sql.Tx) error {
-		if err := providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:1"); err != nil {
+		if err := h.svc.MoveStateTx(ctx, tx, id, "vm:1", "vm:1"); err != nil {
 			return err
 		}
-		return providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:2")
+		return h.svc.MoveStateTx(ctx, tx, id, "vm:1", "vm:2")
 	})
 	unlock()
 	if err != nil {
@@ -304,7 +304,7 @@ func TestMoveState(t *testing.T) {
 		t.Errorf("state left behind: %s", st)
 	}
 	// Moving from a resource with none drops the target's.
-	if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err != nil {
+	if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return h.svc.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := h.svc.State(ctx, "docker", "vm:2"); st != nil {
@@ -319,16 +319,82 @@ func TestMoveState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, event := range []string{"DELETE", "UPDATE"} {
+	for _, event := range []string{"DELETE", "UPDATE", "SELECT"} {
+		if event == "SELECT" {
+			// Reading the rows to move fails.
+			if _, err := h.st.DB().Exec(`ALTER TABLE provider_state RENAME TO ps_away`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.st.DB().Exec(`CREATE TABLE provider_state (resource_key TEXT, kind TEXT)`); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return h.svc.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err == nil {
+				t.Error("moved without reading the state")
+			}
+			continue
+		}
 		if _, err := h.st.DB().Exec(`CREATE TRIGGER f BEFORE ` + event + ` ON provider_state BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
 			t.Fatal(err)
 		}
-		if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return providers.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err == nil {
+		if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return h.svc.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err == nil {
 			t.Errorf("moved despite a failing %s", event)
 		}
 		if _, err := h.st.DB().Exec(`DROP TRIGGER f`); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCallChecked(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	no := errors.New("no")
+	calls := len(h.fake.Calls())
+	if _, err := h.svc.CallChecked(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate},
+		func(context.Context) error { return no }); !errors.Is(err, no) {
+		t.Errorf("CallChecked with a failing check = %v", err)
+	}
+	if len(h.fake.Calls()) != calls {
+		t.Error("the provider was called after the check failed")
+	}
+	if _, err := h.svc.CallChecked(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate},
+		func(context.Context) error { return nil }); err != nil {
+		t.Errorf("CallChecked = %v", err)
+	}
+}
+
+func TestMoveStateRekeys(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	cfg := config.Default()
+	cfg.Providers = config.Providers{{Name: "docker", Type: config.ProviderTypeScript}}
+	fake := &providertest.Fake{Name: "docker"}
+	var seen []string
+	fail := false
+	svc := providers.New(providers.Options{Store: st, Config: func() *config.Config { return cfg },
+		New: func(config.Provider) (providers.Provider, error) { return fake, nil },
+		Rekey: func(kind, from, to string, data []byte) ([]byte, error) {
+			seen = append(seen, kind+" "+from+" "+to)
+			if fail {
+				return nil, errors.New("sealed")
+			}
+			return append([]byte(nil), data...), nil
+		}})
+	ctx := context.Background()
+	if _, err := svc.Call(ctx, "docker", "vm:1", providers.Request{Mode: providers.ModeCreate}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := svc.ID(ctx, "docker")
+	if err := st.Tx(ctx, func(tx *sql.Tx) error { return svc.MoveStateTx(ctx, tx, id, "vm:1", "vm:2") }); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"script " + id + "/vm:1 " + id + "/vm:2"}; !slices.Equal(seen, want) {
+		t.Errorf("rekeyed %q, want %q", seen, want)
+	}
+	fail = true
+	if err := st.Tx(ctx, func(tx *sql.Tx) error { return svc.MoveStateTx(ctx, tx, id, "vm:2", "vm:3") }); err == nil {
+		t.Error("moved a state that couldn't be re-keyed")
 	}
 }
 

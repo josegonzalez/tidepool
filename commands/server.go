@@ -287,6 +287,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		New:    newProvider,
 		InUse:  tplSvc.UsingProvider,
 		EnvKey: envKey,
+		// OpenTofu's records are sealed for their resource key, so one a
+		// server takes over is sealed again for the server's.
+		Rekey: tofu.Rekey(stateKey),
 		HealthChanged: func(name string, h providers.Health, err error) {
 			if _, ferr := feed.Record(context.WithoutCancel(ctx), providerHealthEntry(name, h, err)); ferr != nil {
 				logger.Error("activity: recording a provider's health", slog.String("provider", name), slog.String("error", ferr.Error()))

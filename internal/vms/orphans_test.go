@@ -2,6 +2,7 @@ package vms_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -166,15 +167,15 @@ func TestRelinkTakesTheLabelsState(t *testing.T) {
 	}
 	// An instance labelled for a live server is that server's.
 	w := e.running()
-	if _, err := e.svc.Relink(e.ctx, v.ID, "i-55", w.ID); !errors.Is(err, vms.ErrLabelled) {
+	if _, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: "i-55", LabelVM: w.ID}); !errors.Is(err, vms.ErrLabelled) {
 		t.Errorf("relink to a live server's instance = %v", err)
 	}
 	drop := e.fault("UPDATE ON provider_state", "")
-	if _, err := e.svc.Relink(e.ctx, v.ID, inst, labelID); err == nil {
+	if _, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: inst, LabelVM: labelID}); err == nil {
 		t.Error("relinked without moving the state")
 	}
 	drop()
-	got, err := e.svc.Relink(e.ctx, v.ID, inst, labelID)
+	got, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: inst, LabelVM: labelID})
 	if err != nil || got.InstanceID != inst {
 		t.Fatalf("relinked = %+v, %v", got, err)
 	}
@@ -187,12 +188,12 @@ func TestRelinkTakesTheLabelsState(t *testing.T) {
 	// An instance labelled for the server itself keeps the server's state.
 	again := e.labelledInstance(w.ID)
 	e.exec(`DELETE FROM provider_state WHERE resource_key LIKE ?`, "%/vm:"+w.ID)
-	if got, err := e.svc.Relink(e.ctx, w.ID, again, w.ID); err != nil || got.InstanceID != again {
+	if got, err := e.svc.Relink(e.ctx, w.ID, vms.RelinkRequest{InstanceID: again, LabelVM: w.ID}); err != nil || got.InstanceID != again {
 		t.Fatalf("relinked to its own label = %+v, %v", got, err)
 	}
 	// A provider that's gone can't be called.
 	e.exec(`UPDATE vms SET provider_id = 'gone' WHERE id = ?`, w.ID)
-	if _, err := e.svc.Relink(e.ctx, w.ID, "i-56", ""); err == nil {
+	if _, err := e.svc.Relink(e.ctx, w.ID, vms.RelinkRequest{InstanceID: "i-56", LabelVM: ""}); err == nil {
 		t.Error("relinked at a provider that's gone")
 	}
 	// A held resource makes a cancelled caller give up.
@@ -202,7 +203,7 @@ func TestRelinkTakesTheLabelsState(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	cancel()
-	if _, err := e.svc.Relink(ctx, v.ID, "i-57", ""); err == nil {
+	if _, err := e.svc.Relink(ctx, v.ID, vms.RelinkRequest{InstanceID: "i-57", LabelVM: ""}); err == nil {
 		t.Error("relinked while the resource was held")
 	}
 	req := e.adoptReq("held")
@@ -249,6 +250,25 @@ func TestAdoptOrphanFaults(t *testing.T) {
 	}
 }
 
+func TestGuards(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	no := errors.New("no")
+	guard := func(context.Context, *sql.Tx) error { return no }
+	req := e.adoptReq("guarded")
+	req.Guard = guard
+	if _, err := e.svc.Adopt(e.ctx, req); !errors.Is(err, no) {
+		t.Errorf("guarded Adopt = %v", err)
+	}
+	v := e.running()
+	if _, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: "i-9", Guard: guard}); !errors.Is(err, no) {
+		t.Errorf("guarded Relink = %v", err)
+	}
+	if got, _ := e.svc.Get(e.ctx, v.ID); got.InstanceID != v.InstanceID {
+		t.Errorf("a refused relink changed the instance: %+v", got)
+	}
+}
+
 func TestRemoveAndRelink(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -258,61 +278,66 @@ func TestRemoveAndRelink(t *testing.T) {
 	}
 	// Relink checks the instance.
 	var ie *vms.InvalidError
-	if _, err := e.svc.Relink(e.ctx, v.ID, "", ""); !errors.As(err, &ie) {
+	if _, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: "", LabelVM: ""}); !errors.As(err, &ie) {
 		t.Errorf("Relink to nothing = %v", err)
 	}
 	w := e.running()
-	if _, err := e.svc.Relink(e.ctx, v.ID, w.InstanceID, ""); !errors.As(err, &ie) {
+	if _, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: w.InstanceID, LabelVM: ""}); !errors.As(err, &ie) {
 		t.Errorf("Relink to another server's instance = %v", err)
 	}
-	if _, err := e.svc.Relink(e.ctx, "nope", "i-9", ""); !errors.Is(err, vms.ErrNotFound) {
+	if _, err := e.svc.Relink(e.ctx, "nope", vms.RelinkRequest{InstanceID: "i-9", LabelVM: ""}); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("Relink of no server = %v", err)
 	}
 	for _, event := range []string{"UPDATE ON vms", "INSERT ON vm_events", "INSERT ON audit_events", "INSERT ON activity_events"} {
 		drop := e.fault(event, "")
-		if _, err := e.svc.Relink(e.ctx, v.ID, "i-9", ""); err == nil {
+		if _, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: "i-9", LabelVM: ""}); err == nil {
 			t.Errorf("%s: relinked", event)
 		}
 		drop()
 	}
-	got, err := e.svc.Relink(e.ctx, v.ID, "i-9", "")
+	got, err := e.svc.Relink(e.ctx, v.ID, vms.RelinkRequest{InstanceID: "i-9", LabelVM: ""})
 	if err != nil || got.InstanceID != "i-9" || got.State != vms.StateRunning {
 		t.Fatalf("relinked = %+v, %v", got, err)
 	}
 
 	for _, event := range []string{"UPDATE ON vms", "INSERT ON audit_events", "INSERT ON activity_events"} {
 		drop := e.fault(event, "")
-		if _, err := e.svc.RemoveOrphan(e.ctx, v.ID); err == nil {
+		if _, err := e.svc.RemoveOrphan(e.ctx, v.ID, "i-9"); err == nil {
 			t.Errorf("%s: removed", event)
 		}
 		drop()
 	}
 	drop := e.fault("UPDATE ON agent_certs", "")
-	if _, err := e.svc.RemoveOrphan(e.ctx, v.ID); err == nil {
+	if _, err := e.svc.RemoveOrphan(e.ctx, v.ID, "i-9"); err == nil {
 		t.Error("removed without revoking")
 	}
 	drop()
+	// A server that records another instance than the one it was found
+	// without, as it was re-linked since, is refused.
+	if _, err := e.svc.RemoveOrphan(e.ctx, w.ID, "i-other"); !errors.Is(err, vms.ErrState) {
+		t.Errorf("remove of a re-linked server = %v", err)
+	}
 	// The failure above left it terminated; the next is removed fully.
-	gone, err := e.svc.RemoveOrphan(e.ctx, w.ID)
+	gone, err := e.svc.RemoveOrphan(e.ctx, w.ID, w.InstanceID)
 	if err != nil || gone.State != vms.StateTerminated || gone.Error == "" {
 		t.Fatalf("removed = %+v, %v", gone, err)
 	}
 	if st, _ := e.Providers.State(e.ctx, "fake", "vm:"+w.ID); st != nil {
 		t.Errorf("state kept: %s", st)
 	}
-	if _, err := e.svc.RemoveOrphan(e.ctx, w.ID); !errors.Is(err, vms.ErrState) {
+	if _, err := e.svc.RemoveOrphan(e.ctx, w.ID, w.InstanceID); !errors.Is(err, vms.ErrState) {
 		t.Errorf("second remove = %v", err)
 	}
-	if _, err := e.svc.Relink(e.ctx, w.ID, "i-10", ""); !errors.Is(err, vms.ErrState) {
+	if _, err := e.svc.Relink(e.ctx, w.ID, vms.RelinkRequest{InstanceID: "i-10", LabelVM: ""}); !errors.Is(err, vms.ErrState) {
 		t.Errorf("relink of a removed server = %v", err)
 	}
-	if _, err := e.svc.RemoveOrphan(e.ctx, "nope"); !errors.Is(err, vms.ErrNotFound) {
+	if _, err := e.svc.RemoveOrphan(e.ctx, "nope", ""); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("remove of no server = %v", err)
 	}
 	e.exec(`DELETE FROM provider_state`)
 	u := e.running()
 	e.exec(`CREATE TRIGGER fault BEFORE DELETE ON provider_state BEGIN SELECT RAISE(ABORT, 'injected'); END`)
-	if _, err := e.svc.RemoveOrphan(e.ctx, u.ID); err == nil {
+	if _, err := e.svc.RemoveOrphan(e.ctx, u.ID, u.InstanceID); err == nil {
 		t.Error("removed without deleting the state")
 	}
 }

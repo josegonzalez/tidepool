@@ -55,7 +55,7 @@ func TestResolveAfterServerMoved(t *testing.T) {
 	if _, err := e.svc.Relink(e.Ctx, items[1].ID, other); !errors.Is(err, vms.ErrState) {
 		t.Errorf("Relink = %v", err)
 	}
-	if _, err := e.Service.Relink(e.Ctx, v.ID, "", ""); err == nil {
+	if _, err := e.Service.Relink(e.Ctx, v.ID, vms.RelinkRequest{InstanceID: "", LabelVM: ""}); err == nil {
 		t.Error("relinked to no instance")
 	}
 }
@@ -67,10 +67,10 @@ func TestRelinkTaken(t *testing.T) {
 	w := e.running("two")
 	e.call(v.ID, providers.Request{Mode: providers.ModeDestroy, InstanceID: v.InstanceID})
 	var ie *vms.InvalidError
-	if _, err := e.Service.Relink(e.Ctx, v.ID, w.InstanceID, ""); !errors.As(err, &ie) {
+	if _, err := e.Service.Relink(e.Ctx, v.ID, vms.RelinkRequest{InstanceID: w.InstanceID, LabelVM: ""}); !errors.As(err, &ie) {
 		t.Errorf("Relink to another server's instance = %v", err)
 	}
-	if _, err := e.Service.Relink(e.Ctx, "nope", "x", ""); !errors.Is(err, vms.ErrNotFound) {
+	if _, err := e.Service.Relink(e.Ctx, "nope", vms.RelinkRequest{InstanceID: "x", LabelVM: ""}); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("Relink of no server = %v", err)
 	}
 }

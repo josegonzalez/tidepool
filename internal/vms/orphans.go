@@ -41,6 +41,21 @@ type AdoptRequest struct {
 	Template string
 	Name     string
 	Region   string
+	// Guard, when set, runs in the transaction that records the server,
+	// before it does; an error from it refuses the adoption. The caller
+	// checks there what another transaction may change, such as a
+	// destroy of the instance being asked for.
+	Guard func(ctx context.Context, tx *sql.Tx) error
+}
+
+// RelinkRequest is the instance a server is re-linked to.
+type RelinkRequest struct {
+	// InstanceID is the instance's id at the server's provider, and
+	// LabelVM its tidepool.vm label.
+	InstanceID string
+	LabelVM    string
+	// Guard is as AdoptRequest's.
+	Guard func(ctx context.Context, tx *sql.Tx) error
 }
 
 // adoptStates are the server states an adopted instance's provider state
@@ -143,6 +158,11 @@ func (s *Service) Adopt(ctx context.Context, req AdoptRequest) (VM, error) {
 		if n > 0 {
 			return ErrState
 		}
+		if req.Guard != nil {
+			if err := req.Guard(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if labelled {
 			// Read again: another adoption may have taken the label
 			// since.
@@ -153,7 +173,7 @@ func (s *Service) Adopt(ctx context.Context, req AdoptRequest) (VM, error) {
 			if found && (keep || st != StateTerminated) {
 				return ErrLabelled
 			}
-			if err := providers.MoveStateTx(ctx, tx, v.ProviderID, from, resource(v)); err != nil {
+			if err := s.provs.MoveStateTx(ctx, tx, v.ProviderID, from, resource(v)); err != nil {
 				return err
 			}
 		}
@@ -205,9 +225,13 @@ func OrphanState(st State) bool { return slices.Contains(orphanStates, st) }
 // longer lists, without calling the provider: its pending jobs are
 // cancelled, its join tokens and certificates revoked and its provider
 // state deleted. The row is kept for the record. Audited as vm.remove.
-func (s *Service) RemoveOrphan(ctx context.Context, id string) (VM, error) {
+//
+// instanceID is the instance the server was found without: a server
+// that records another since, as it was re-linked, is refused
+// (ErrState), so its new instance's state stays.
+func (s *Service) RemoveOrphan(ctx context.Context, id, instanceID string) (VM, error) {
 	const reason = "removed: the provider no longer lists its instance"
-	v, err := s.transitionErr(ctx, id, orphanStates, StateTerminated, reason, "vm.remove")
+	v, err := s.transitionErr(ctx, id, instanceID, orphanStates, StateTerminated, reason, "vm.remove")
 	if err != nil {
 		return VM{}, err
 	}
@@ -227,14 +251,14 @@ func (s *Service) RemoveOrphan(ctx context.Context, id string) (VM, error) {
 
 // transitionErr is transition with the error the new state records, and
 // no job.
-func (s *Service) transitionErr(ctx context.Context, id string, from []State, to State, errMsg, action string) (VM, error) {
+func (s *Service) transitionErr(ctx context.Context, id, instanceID string, from []State, to State, errMsg, action string) (VM, error) {
 	var v VM
 	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var err error
 		if v, err = get(ctx, tx, id); err != nil {
 			return err
 		}
-		if !slices.Contains(from, v.State) || v.InstanceID == "" {
+		if !slices.Contains(from, v.State) || v.InstanceID == "" || v.InstanceID != instanceID {
 			return ErrState
 		}
 		if v, err = s.setStateTx(ctx, tx, v, to, errMsg); err != nil {
@@ -257,7 +281,8 @@ func (s *Service) transitionErr(ctx context.Context, id string, from []State, to
 // names a server that isn't terminated, the instance is that server's
 // and Relink refuses (ErrLabelled). Audited as vm.relink, with the
 // instance before and after.
-func (s *Service) Relink(ctx context.Context, id, instanceID, labelVM string) (VM, error) {
+func (s *Service) Relink(ctx context.Context, id string, req RelinkRequest) (VM, error) {
+	instanceID, labelVM := req.InstanceID, req.LabelVM
 	if instanceID == "" {
 		return VM{}, &InvalidError{Field: "instance_id", Problem: "is required"}
 	}
@@ -294,6 +319,11 @@ func (s *Service) Relink(ctx context.Context, id, instanceID, labelVM string) (V
 		if n > 0 {
 			return &InvalidError{Field: "instance_id", Problem: "another server records that instance"}
 		}
+		if req.Guard != nil {
+			if err := req.Guard(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if from != "" {
 			st, found, err := s.labelled(ctx, tx, labelVM)
 			if err != nil {
@@ -302,7 +332,7 @@ func (s *Service) Relink(ctx context.Context, id, instanceID, labelVM string) (V
 			if found && st != StateTerminated {
 				return ErrLabelled
 			}
-			if err := providers.MoveStateTx(ctx, tx, v.ProviderID, from, resource(v)); err != nil {
+			if err := s.provs.MoveStateTx(ctx, tx, v.ProviderID, from, resource(v)); err != nil {
 				return err
 			}
 		}

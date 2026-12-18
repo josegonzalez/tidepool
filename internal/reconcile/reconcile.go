@@ -235,9 +235,9 @@ func (s *Service) runCheck(ctx context.Context, _ jobs.Job) error { return s.Che
 
 // row is what a check reads of a server.
 type row struct {
-	id, provider, instance string
-	state                  vms.State
-	updated                time.Time
+	id, provider, instance, region string
+	state                          vms.State
+	updated                        time.Time
 }
 
 // found is an item a check found, before it is stored.
@@ -300,7 +300,41 @@ func (s *Service) checkProvider(ctx context.Context, in providers.Info) error {
 	if err != nil {
 		return err
 	}
-	return s.store(ctx, in.ID, started, "", false, compare(s.vms.Installation(), in.ID, started, res.Instances, rows))
+	var items []found
+	for _, f := range compare(s.vms.Installation(), in.ID, started, res.Instances, rows) {
+		if f.kind == OrphanRow {
+			var ok bool
+			if f, ok = s.confirm(ctx, in.Name, f, rows[f.vm]); !ok {
+				continue
+			}
+		}
+		items = append(items, f)
+	}
+	return s.store(ctx, in.ID, started, "", false, items)
+}
+
+// confirm asks the provider for the status of an orphan row's instance
+// by its id, as list leaves out an instance whose installation label
+// was stripped: the row is an orphan only when status says the instance
+// is gone. An instance in the state the row disagrees with is a state
+// mismatch; one that agrees, or whose status fails, isn't listed.
+func (s *Service) confirm(ctx context.Context, name string, f found, r row) (found, bool) {
+	resp, err := s.provs.Call(ctx, name, "vm:"+r.id, providers.Request{Mode: providers.ModeStatus, InstanceID: r.instance,
+		Region: r.region})
+	if err != nil {
+		s.log.Warn("reconcile: confirming a server's instance is gone failed", "provider", name, "vm", r.id,
+			"instance", r.instance, "error", err.Error())
+		return f, false
+	}
+	var st providers.StatusResult
+	_ = resp.Decode(&st)
+	switch {
+	case st.State == providers.StateGone:
+		return f, true
+	case mismatch(r.state, st.State):
+		return found{kind: StateMismatch, instance: r.instance, state: st.State, vm: r.id, labels: "{}"}, true
+	}
+	return f, false
 }
 
 // rows reads every server by id, for comparing with providers' lists.
@@ -311,7 +345,7 @@ func (s *Service) rows(ctx context.Context) (map[string]row, error) {
 	}
 	out := make(map[string]row, len(list))
 	for _, v := range list {
-		out[v.ID] = row{id: v.ID, provider: v.ProviderID, instance: v.InstanceID, state: v.State, updated: v.UpdatedAt}
+		out[v.ID] = row{id: v.ID, provider: v.ProviderID, instance: v.InstanceID, region: v.Region, state: v.State, updated: v.UpdatedAt}
 	}
 	return out, nil
 }
@@ -628,7 +662,7 @@ func (s *Service) Adopt(ctx context.Context, id string, in AdoptInput) (vms.VM, 
 	}
 	v, err := s.vms.Adopt(ctx, vms.AdoptRequest{ProviderID: it.ProviderID, InstanceID: it.InstanceID,
 		Running: it.InstanceState != providers.StateStopped, LabelVM: it.Labels[vms.LabelVM], Owner: in.Owner,
-		Template: in.Template, Name: in.Name, Region: in.Region})
+		Template: in.Template, Name: in.Name, Region: in.Region, Guard: noDestroy(it.ID)})
 	if err != nil {
 		return vms.VM{}, err
 	}
@@ -643,7 +677,7 @@ func (s *Service) Remove(ctx context.Context, id string) (vms.VM, error) {
 	if err != nil {
 		return vms.VM{}, err
 	}
-	v, err := s.vms.RemoveOrphan(ctx, it.VMID)
+	v, err := s.vms.RemoveOrphan(ctx, it.VMID, it.InstanceID)
 	if err != nil {
 		return vms.VM{}, err
 	}
@@ -677,12 +711,36 @@ func (s *Service) Relink(ctx context.Context, id, instanceID string) (vms.VM, er
 	if other.Destroying() {
 		return vms.VM{}, ErrBusy
 	}
-	v, err := s.vms.Relink(ctx, it.VMID, instanceID, other.Labels[vms.LabelVM])
+	v, err := s.vms.Relink(ctx, it.VMID, vms.RelinkRequest{InstanceID: instanceID, LabelVM: other.Labels[vms.LabelVM],
+		Guard: noDestroy(other.ID)})
 	if err != nil {
 		return vms.VM{}, err
 	}
 	s.remove(ctx, it.ID, other.ID)
 	return v, nil
+}
+
+// noDestroy refuses, in the transaction that would record the item's
+// instance for a server, when a destroy of it was asked for and hasn't
+// finished. Destroy checks the other way in its own transaction, and
+// write transactions run one at a time, so one of the two always sees
+// the other.
+func noDestroy(itemID string) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		var state sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT j.state FROM needs_attention n LEFT JOIN jobs j ON j.id = n.job_id
+			WHERE n.id = ?`, itemID).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if state.Valid && !jobs.State(state.String).Final() {
+			return ErrBusy
+		}
+		return nil
+	}
 }
 
 // destroyPayload is a destroy job's payload: what to destroy, so the job
@@ -786,18 +844,23 @@ func (s *Service) runDestroy(ctx context.Context, job jobs.Job) error {
 			}
 		}
 	}
-	// The instance may have been adopted or re-linked since the destroy
-	// was asked for; it is a server's then, and stays.
-	if recorded, err := s.recorded(ctx, s.st.ReadDB(), p.ProviderID, p.InstanceID); err != nil {
-		return err
-	} else if recorded {
-		s.remove(ctx, p.ItemID)
-		return errRecorded
-	}
 	base := providers.Request{InstanceID: p.InstanceID, Region: region}
 	req := base
 	req.Mode = providers.ModeDestroy
-	if _, err := s.provs.Call(ctx, in.Name, res, req); err != nil {
+	// The instance may have been adopted or re-linked since the destroy
+	// was asked for; it is a server's then, and stays. This is checked
+	// with the resource held, which adopting and re-linking also hold.
+	_, err = s.provs.CallChecked(ctx, in.Name, res, req, func(ctx context.Context) error {
+		if recorded, err := s.recorded(ctx, s.st.ReadDB(), p.ProviderID, p.InstanceID); err != nil || recorded {
+			return cmp.Or(err, errRecorded)
+		}
+		return nil
+	})
+	if errors.Is(err, errRecorded) {
+		s.remove(ctx, p.ItemID)
+		return err
+	}
+	if err != nil {
 		return providerErr(err)
 	}
 	req = base

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -222,4 +223,22 @@ func hasLabels(have, want map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// Rekey is the providers.RekeyFunc for the state key: a server that
+// takes over another resource's instance (providers.Service.MoveStateTx)
+// gets its record sealed for its own resource key, since a record is
+// bound to the key it is stored under. Other kinds, and records stored
+// unsealed, move as they are.
+func Rekey(stateKey []byte) providers.RekeyFunc {
+	return func(kind, from, to string, data []byte) ([]byte, error) {
+		if kind != StateKindInputs || !strings.HasPrefix(string(data), sealPrefix) {
+			return data, nil
+		}
+		plain, err := unseal(stateKey, from, data)
+		if err != nil {
+			return nil, err
+		}
+		return seal(stateKey, to, plain), nil
+	}
 }

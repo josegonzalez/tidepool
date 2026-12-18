@@ -290,7 +290,7 @@ func TestOrphanRowRemove(t *testing.T) {
 		t.Fatalf("Remove again = %v", err)
 	}
 	// Removing a server no longer in a state that allows it is refused.
-	if _, err := e.Service.RemoveOrphan(e.Ctx, v.ID); !errors.Is(err, vms.ErrState) {
+	if _, err := e.Service.RemoveOrphan(e.Ctx, v.ID, v.InstanceID); !errors.Is(err, vms.ErrState) {
 		t.Fatalf("RemoveOrphan = %v", err)
 	}
 }
