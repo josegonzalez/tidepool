@@ -36,7 +36,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M4.3 OpenTofu runner, state backend and state encryption
 - [ ] M4.4 reconciliation and needs attention
 - [x] M4.5 Docker provider example
-- [ ] M4.6 OpenTofu Docker example module
+- [x] M4.6 OpenTofu Docker example module
 
 ## M5 - agent and server lifecycle basics
 

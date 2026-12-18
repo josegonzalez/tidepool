@@ -3,6 +3,7 @@
 - [Product requirements document](internals/PRD.md) - Tidepool's scope, requirements and design decisions.
 - [Development](development.md) - setting up, tasks, test tiers, the coverage gate and the code layout, for people working on Tidepool.
 - [Docker provider](../examples/providers/docker/README.md) - installing and configuring the Docker example provider: hosts, sizes and the options templates choose.
+- [OpenTofu Docker module](../examples/providers/opentofu-docker/README.md) - installing and configuring the OpenTofu Docker example module: its host, sizes, the options templates choose and what it doesn't support yet.
 
 ## Internals
 

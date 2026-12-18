@@ -69,7 +69,14 @@ jobs:
             echo "generate created files that are not committed" >&2
             exit 1
           fi
-      - name: Lint (golangci-lint and shellcheck)
+      # The OpenTofu provider's tests run the real binary, and fail rather
+      # than skip in CI when it is missing; lint validates the example
+      # modules with it.
+      - name: Install OpenTofu
+        run: mise install opentofu
+      # tofu validate downloads the example modules' providers from the
+      # OpenTofu registry, checked against their committed lock files.
+      - name: Lint (golangci-lint, shellcheck, tofu fmt and tofu validate)
         run: mise run lint
       # Provider scripts are refused when a folder above them, such as
       # /tmp, can be written by other users, so the tests' temporary
@@ -78,10 +85,6 @@ jobs:
         run: |
           mkdir -m 0755 -p "$HOME/tmp"
           echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
-      # The OpenTofu provider's tests run the real binary, and fail rather
-      # than skip in CI when it is missing.
-      - name: Install OpenTofu
-        run: mise install opentofu
       - name: Unit tests with the race detector and the coverage gate
         env:
           COVERAGE_THRESHOLD: "95.0"
@@ -149,7 +152,10 @@ jobs:
 
   # The Docker example provider (examples/providers/docker) against real
   # containers on the runner's Docker: the conformance suite, both storage
-  # modes, snapshots and the operator's limits on provider options.
+  # modes, snapshots and the operator's limits on provider options. Then
+  # the OpenTofu Docker example module (examples/providers/opentofu-docker)
+  # through the OpenTofu runner and its encrypted http state backend, on
+  # the same Docker.
   docker-provider:
     runs-on: ubuntu-latest
     steps:
@@ -182,6 +188,13 @@ jobs:
           echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
       - name: Docker provider against real containers
         run: mise run test:docker
+      # The OpenTofu runner needs the tofu binary. The module's Docker
+      # provider is downloaded from the OpenTofu registry when the tests
+      # run, checked against the module's lock file.
+      - name: Install OpenTofu
+        run: mise install opentofu
+      - name: OpenTofu Docker module against real containers
+        run: mise run test:tofu-docker
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi

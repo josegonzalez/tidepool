@@ -1,0 +1,110 @@
+# OpenTofu Docker module
+
+This folder is Tidepool's OpenTofu Docker example (PRD §7.3.2, §7.3.3), a module provider that runs each server as a container on the operator's Docker host with the [kreuzwerker/docker](https://search.opentofu.org/provider/kreuzwerker/docker) provider. It shows the module contract next to the Docker script example in `../docker`, and it is meant to be read and changed. It isn't compiled into Tidepool.
+
+It needs OpenTofu (`tofu`, which the Tidepool image ships) and the `docker` CLI on the control server, because the Docker provider can start a stopped container but can't stop one, so the module stops it with `docker container stop`. The image ships the CLI too. The first `tofu init` downloads the provider from the OpenTofu registry into the plugin cache (`<data_dir>/provider-cache/tofu`), so the control server needs to reach `registry.opentofu.org` and `github.com` once. The committed `.terraform.lock.hcl` pins version 4.7.0 with checksums for Linux and macOS on amd64 and arm64.
+
+## Installing
+
+Modules live in `<data_dir>/providers` (`/data/providers` in the image), a folder whoever runs the server fills. Tidepool refuses a module with a link or a special file, or with anything, from the module down or from its folder up to `/`, that group or others can write or that isn't owned by the server's user or root. So copy the folder in as root and leave it read-only for everyone else:
+
+```shell
+sudo install -d -o root -g root -m 0755 /var/lib/tidepool/providers/opentofu-docker
+sudo install -o root -g root -m 0644 examples/providers/opentofu-docker/*.tf \
+  examples/providers/opentofu-docker/.terraform.lock.hcl /var/lib/tidepool/providers/opentofu-docker/
+```
+
+Here `/var/lib/tidepool` is the folder mounted at `/data`. Keep `.terraform.lock.hcl`, so every call installs the provider from the plugin cache, checked against its checksums.
+
+OpenTofu runs each call in a folder under `<data_dir>/provider-runs`, which is also its `TMPDIR`, and the Docker provider makes its socket there. A Unix socket's path can be at most 108 bytes on Linux and 104 on macOS, so keep the data folder's path and the provider's name short (`/data` and a name like `docker-tofu` leave plenty of room).
+
+### Declared in the configuration file
+
+```yaml
+providers:
+  - name: docker-tofu
+    type: opentofu
+    module:
+      path: opentofu-docker        # relative to <data_dir>/providers
+    env:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      TF_VAR_runtimes: '["runc", "runsc"]'
+      TF_VAR_networks: '[]'
+      TF_VAR_sizes: '[{name = "small", cpus = 1, memory = 1024}, {name = "large", cpus = 2, memory = 4096}]'
+```
+
+The `TF_VAR_` values are OpenTofu expressions, so lists and objects are written as they would be in HCL.
+
+### Managed in the admin pages
+
+A provider made in the admin pages, the API or the CLI can set only the variables that the configuration file lists in `providers_allowed_env`, and of OpenTofu's own variables only `TF_VAR_*` and `TF_TOKEN_*`. These are the module's settings that are safe to let those admins set:
+
+```yaml
+providers_allowed_env:
+  - TF_VAR_sizes
+  - TF_VAR_stop_timeout
+```
+
+Then create the provider and choose the module's folder:
+
+```shell
+tidepool providers create docker-tofu --type opentofu --module opentofu-docker --env-file docker-tofu.env
+```
+
+`docker-tofu.env` holds the values, one `NAME=value` per line.
+
+`TF_VAR_runtimes` and `TF_VAR_networks` decide what templates may choose, so they belong to declared providers only. An admin who could set them could allow `privileged` or the `host` network, and these limits exist to refuse both. Keep the Docker host to declared providers too, unless the admins who manage providers may have root on the Docker host:
+
+- `DOCKER_HOST` decides which Docker the module drives. It can name the control server's own socket, which is root on that host.
+- `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY` are a `tcp://` host's client TLS. A database provider can't set `DOCKER_CERT_PATH` anyway, because it is a `*PATH` name.
+
+## Docker host
+
+The host comes only from OpenTofu's environment, that is, from the provider's `env` and `pass_env`. The Docker provider and the `docker` CLI read the same variables, and nothing a template sets reaches them:
+
+- `unix:///path/to.sock` is the control server's own Docker through its socket mounted into the Tidepool container (the default, `/var/run/docker.sock`, when `DOCKER_HOST` is unset), or OrbStack's. Mounting the socket gives Tidepool, and anything that compromises it, root on that host. In the container, add the socket's group: `--group-add "$(stat -c %g /var/run/docker.sock)"`.
+- `tcp://host:2376` with client TLS needs `DOCKER_CERT_PATH`, a folder holding `ca.pem`, `cert.pem` and `key.pem`, and `DOCKER_TLS_VERIFY=1`. The Docker provider's `DOCKER_CA_MATERIAL`, `DOCKER_CERT_MATERIAL` and `DOCKER_KEY_MATERIAL` aren't enough, because the CLI that stops containers doesn't read them.
+- `ssh://user@host` runs `ssh`, which reads the server user's own `~/.ssh` (its configuration, `known_hosts` and keys), not the call's `HOME`. Set those up for the user the server runs as, or pass `SSH_AUTH_SOCK` with `pass_env`.
+
+The module has one host, and it doesn't use the server's region. Use one provider per host.
+
+## Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `sizes` | `1cpu-1g`, `2cpu-4g`, `4cpu-8g` | The sizes templates may choose, a list of `{ name, cpus, memory, hourly_cents }`, with `memory` in MiB and `hourly_cents` optional. A template's `size` must be one of them; without one, a server gets the first. With `hourly_cents`, the module reports it as the server's cost estimate. |
+| `runtimes` | `["runc", "runsc"]` | The runtimes templates may choose, among `runc`, `runsc` (gVisor), `sysbox-runc` and `privileged`. The first is used without the option. `privileged` is root on the host. |
+| `networks` | `[]` | The Docker networks templates may join. With none, containers use Docker's bridge and the agent's tunnel. |
+| `stop_timeout` | `10` | Seconds a container has to stop on stop and destroy before it is killed. |
+
+## Template options
+
+A template chooses with its `provider_options` among what the settings allow. Any other option, or a value the settings don't allow, fails the call with a message saying why.
+
+| Option | Values |
+| --- | --- |
+| `runtime` | one of `runtimes` |
+| `network` | one of `networks`; the container joins it in place of Docker's bridge |
+
+For example, in a template: `provider_options: { runtime: runsc }`. The template also sets the `image`, the `size` and the `arch` (`amd64` or `arm64`, the platform pulled).
+
+A template can't choose the host, privileged mode (except as an allowed `runtime`), host networking (except as an allowed `network`), devices, capabilities or host mounts. The module never sets devices, capabilities or bind mounts.
+
+## What it does
+
+- `create` pulls the template's image for its arch (and keeps it when the server goes), and makes and starts a container named `tpi-<16 hex digits>` with the server's labels, the size's limits, the runtime and network, and no published ports. Before the container first starts, it copies the user-data into it as `/etc/tidepool/user-data` (mode 0600) for the agent, which the image runs as PID 1. Each volume gets an anonymous Docker volume at its mount path, removed with the container.
+- `stop` and `start` apply the module again with `tidepool_power` `off` or `on`: the container is stopped with `docker container stop` and kept, filesystem and all, and started again. A container stopped behind Tidepool's back is started at the next apply with the power on, and every `stop` stops the container again, even one started outside Tidepool.
+- `status` refreshes the state and answers `running` or `stopped` by the power, or `gone` once the container no longer exists. A container stopped outside Tidepool keeps being reported as `running` until the next `start`.
+- A server keeps the image it was made from: a tag that moves on the host doesn't replace its container.
+- `destroy` removes the container and its anonymous volumes.
+- `list` is answered by Tidepool from what it keeps, without running the module.
+
+The outputs are `instance_id` (the container's name), `addresses` (no public addresses, and the container's addresses on its networks as private ones) and `cost_estimate`. The user-data input is `sensitive`, and the state, which holds it, is encrypted by Tidepool.
+
+## Not supported yet
+
+The volume and snapshot modes, `regions` and `sizes` are answered as unsupported for every OpenTofu provider until the volume submodule contract is settled (#110). Until then, this module can't use named volumes or bind mounts, a create that names an existing volume (one with an id) is refused, and a server's data lives only in its container and its anonymous volumes. The Docker script example in `../docker` supports all of these modes. A paused container isn't unpaused by `start`.
+
+## Testing
+
+`mise run lint` checks the module with `tofu fmt -check` and `tofu validate`. `mise run test:tofu-docker` runs the conformance suite and more through Tidepool's OpenTofu runner and its encrypted `http` state backend against the local Docker (`test/tofudocker`).
