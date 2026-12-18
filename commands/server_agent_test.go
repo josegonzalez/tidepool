@@ -69,8 +69,7 @@ func TestServerAgentJoin(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
 	fake := st.cmd.clock.(*clock.Fake)
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13,
-		ServerName: "localhost", Time: fake.Now}}}
+	client := newClient(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13, ServerName: "localhost", Time: fake.Now})
 
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, k)
@@ -95,7 +94,7 @@ func TestServerAgentJoin(t *testing.T) {
 	}
 	plain, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+st.addr(":8181")+"/agent/join", bytes.NewReader(body))
 	plain.Header.Set("Content-Type", "application/json")
-	pr, err := http.DefaultClient.Do(plain)
+	pr, err := newClient(nil).Do(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +116,8 @@ func TestServerAgentJoin(t *testing.T) {
 		t.Error("no warning about an http issuer")
 	}
 	b2, _ := pem.Decode([]byte(c.Certificate))
-	agent := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13,
-		ServerName: "localhost", Time: fake.Now, Certificates: []tls.Certificate{{Certificate: [][]byte{b2.Bytes}, PrivateKey: k}}}}}
+	agent := newClient(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13,
+		ServerName: "localhost", Time: fake.Now, Certificates: []tls.Certificate{{Certificate: [][]byte{b2.Bytes}, PrivateKey: k}}})
 	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+st.addr("127.0.0.1:8443")+"/agent/identity-token",
 		strings.NewReader(`{"store": "vault"}`))
 	req.Header.Set("Content-Type", "application/json")

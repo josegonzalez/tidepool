@@ -186,15 +186,15 @@ jobs:
         run: |
           mkdir -m 0755 -p "$HOME/tmp"
           echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
-      - name: Docker provider against real containers
-        run: mise run test:docker
       # The OpenTofu runner needs the tofu binary. The module's Docker
       # provider is downloaded from the OpenTofu registry when the tests
       # run, checked against the module's lock file.
       - name: Install OpenTofu
         run: mise install opentofu
-      - name: OpenTofu Docker module against real containers
-        run: mise run test:tofu-docker
+      # The two suites label what they make apart and mostly wait on
+      # Docker, so they run side by side.
+      - name: Docker provider and OpenTofu Docker module against real containers
+        run: "mise run test:docker ::: test:tofu-docker"
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi

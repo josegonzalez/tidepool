@@ -16,8 +16,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/enroll"
-	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
@@ -40,7 +40,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{st: storetest.New(t), clock: clock.NewFake(start)}
 	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock})
 	var err error
-	e.pki, err = pki.Load(t.Context(), pki.Options{Source: keys.Dir(t.TempDir()), Store: e.st, Clock: e.clock})
+	e.pki, err = pki.Load(t.Context(), pki.Options{Source: pkitest.Keys(t), Store: e.st, Clock: e.clock})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -117,12 +117,8 @@ func TestVolumesAndSnapshots(t *testing.T) {
 		t.Errorf("regions = %v, sizes = %v", regions.Regions, sizes.Sizes)
 	}
 
-	// A volume in use can't be deleted; once its server is gone it can.
-	_, err := s.p.Call(context.Background(), providers.Request{Version: providers.ContractVersion, Provider: "tofu-docker",
-		ProviderID: "p", Resource: "volume:restored", Mode: providers.ModeVolumeDelete, Volume: &providers.Volume{ID: restored.VolumeID}})
-	if err == nil || !volumeExists(restored.VolumeID) {
-		t.Errorf("deleting a mounted volume: err = %v", err)
-	}
+	// TestVolumeInUse deletes a volume a server mounts; here the server
+	// goes first.
 	call(t, s.p, providers.Request{Mode: providers.ModeDestroy, Resource: "vm:2", InstanceID: two.InstanceID}, nil)
 	for _, rq := range []providers.Request{
 		{Mode: providers.ModeVolumeDelete, Resource: "volume:restored", Volume: &providers.Volume{ID: restored.VolumeID}},
@@ -135,6 +131,37 @@ func TestVolumesAndSnapshots(t *testing.T) {
 		if volumeExists(name) {
 			t.Errorf("%s is still there", name)
 		}
+	}
+}
+
+// TestVolumeInUse checks a volume a server mounts can't be deleted, and
+// can once the server is gone. Docker's provider tries the delete for
+// about 30 seconds before it gives up, so this runs beside
+// TestVolumesAndSnapshots rather than inside it.
+func TestVolumeInUse(t *testing.T) {
+	t.Parallel()
+	s := newSetup(t, nil)
+	label := "tidepool.installation=e2e-tofu-volume-in-use"
+	labels := map[string]string{"tidepool.installation": "e2e-tofu-volume-in-use"}
+	sweepVolumes(t, label)
+	sweep(t, label)
+
+	var vol providers.VolumeResult
+	call(t, s.p, providers.Request{Mode: providers.ModeVolumeCreate, Resource: "volume:busy", Region: "local", Labels: labels,
+		Template: template(nil), Volume: &providers.Volume{Kind: "data", SizeBytes: 1 << 30, MountPath: "/workspace"}}, &vol)
+	var server providers.CreateResult
+	call(t, s.p, providers.Request{Mode: providers.ModeCreate, Resource: "vm:1", Region: "local", Labels: labels, Template: template(nil),
+		VM: &providers.VM{ID: "1"}, Volumes: []providers.Volume{{ID: vol.VolumeID, Kind: "data", MountPath: "/workspace"}}}, &server)
+
+	_, err := s.p.Call(context.Background(), providers.Request{Version: providers.ContractVersion, Provider: "tofu-docker",
+		ProviderID: "p", Resource: "volume:busy", Mode: providers.ModeVolumeDelete, Volume: &providers.Volume{ID: vol.VolumeID}})
+	if err == nil || !volumeExists(vol.VolumeID) {
+		t.Errorf("deleting a mounted volume: err = %v", err)
+	}
+	call(t, s.p, providers.Request{Mode: providers.ModeDestroy, Resource: "vm:1", InstanceID: server.InstanceID}, nil)
+	call(t, s.p, providers.Request{Mode: providers.ModeVolumeDelete, Resource: "volume:busy", Volume: &providers.Volume{ID: vol.VolumeID}}, nil)
+	if volumeExists(vol.VolumeID) {
+		t.Errorf("%s is still there", vol.VolumeID)
 	}
 }
 

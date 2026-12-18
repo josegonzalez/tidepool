@@ -26,7 +26,7 @@ func TestServerEventStreams(t *testing.T) {
 
 	// Signed out, the feed's routes refuse: pages redirect to sign-in,
 	// the rest answer 401, and none of them carries the feed.
-	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	noRedirect := &http.Client{Transport: newClient(nil).Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for path, want := range map[string]int{
 		"/":                   http.StatusSeeOther,
 		"/ui/activity":        http.StatusSeeOther,
@@ -155,7 +155,7 @@ func signIn(t *testing.T, base, name, password string) *http.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Jar: jar}
+	client := &http.Client{Transport: newClient(nil).Transport, Jar: jar}
 	body := `{"username":"` + name + `","password":"` + password + `"}`
 	resp, err := client.Post(base+"/api/session", "application/json", strings.NewReader(body))
 	if err != nil {

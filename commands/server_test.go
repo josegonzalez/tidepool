@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -165,7 +166,15 @@ func (st *serverTest) get(url string) apitest.Response {
 	if err != nil {
 		st.t.Fatal(err)
 	}
-	return apitest.New(st.t).Send(st.t, http.DefaultClient, req)
+	return apitest.New(st.t).Send(st.t, newClient(nil), req)
+}
+
+// newClient returns a client that makes each request on a connection of
+// its own, with tlsConfig when it isn't nil. A kept-alive client can
+// leave a connection it dialed and never used, and the server's
+// shutdown waits 5 seconds for one that hasn't sent a request.
+func newClient(tlsConfig *tls.Config) *http.Client {
+	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: tlsConfig}}
 }
 
 // nextListen returns the configured address of the next listener the
@@ -196,7 +205,7 @@ func TestServerRunsReloadsAndStops(t *testing.T) {
 		t.Fatalf("GET /healthz = %d %s", resp.StatusCode, resp.Body)
 	}
 	// The web UI is mounted beside the API, with its security headers.
-	home, err := http.Get("http://" + st.addr(":8181") + "/")
+	home, err := newClient(nil).Get("http://" + st.addr(":8181") + "/")
 	if err != nil {
 		t.Fatal(err)
 	}

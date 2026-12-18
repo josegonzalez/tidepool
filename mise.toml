@@ -76,7 +76,15 @@ depends = ["lint:go", "lint:shell", "lint:tofu"]
 
 [tasks."test:bats"]
 description = "Run the shell script tests"
-run = "bats test/bats"
+# Each test works in its own BATS_TEST_TMPDIR, so they run side by side
+# when GNU parallel, which bats needs for that, is installed.
+run = '''
+if command -v parallel >/dev/null; then
+  bats --jobs "$(getconf _NPROCESSORS_ONLN)" test/bats
+else
+  bats test/bats
+fi
+'''
 
 [tasks.integration]
 description = "Run integration tests against a built binary"
