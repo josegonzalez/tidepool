@@ -1,0 +1,14 @@
+{
+  "modes": [
+    "volume-create",
+    "volume-attach",
+    "volume-detach",
+    "volume-delete",
+    "volume-resize",
+    "snapshot-create",
+    "snapshot-delete",
+    "volume-from-snapshot",
+    "regions",
+    "sizes"
+  ]
+}

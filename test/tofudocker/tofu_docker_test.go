@@ -151,8 +151,12 @@ func template(options map[string]string) *providers.Template {
 
 func TestConforms(t *testing.T) {
 	t.Parallel()
+	// What a failed run leaves, snapshot volumes included, carries the label.
+	sweepVolumes(t, "tidepool.installation=e2e-tofu-conforms")
+	sweep(t, "tidepool.installation=e2e-tofu-conforms")
 	providertest.RunWith(t, func(t *testing.T) providers.Provider { return newSetup(t, nil).p },
-		providertest.Options{Template: template(map[string]string{"runtime": "runc"}), Region: "local"})
+		providertest.Options{Template: template(map[string]string{"runtime": "runc"}), Region: "local",
+			Labels: map[string]string{"tidepool.installation": "e2e-tofu-conforms"}})
 }
 
 // sweep removes, when the test ends, the containers with the label, so a
@@ -437,12 +441,13 @@ func TestRefusesWhatTheOperatorDoesNotAllow(t *testing.T) {
 			t.Errorf("%+v: the log holds a raw escape: %q", c.tpl, pe.Stderr)
 		}
 	}
-	// A volume with an id waits for the volume modes (#110).
+	// A volume id must be one the volume folder made, never a host path:
+	// the runner refuses it before the module runs.
 	_, err := s.p.Call(context.Background(), providers.Request{Version: providers.ContractVersion, Provider: "tofu-docker",
 		ProviderID: "p", Resource: "vm:vol", Mode: providers.ModeCreate, Region: "local", VM: &providers.VM{ID: "vol"},
 		Template: template(nil), Volumes: []providers.Volume{{ID: "/var/run/docker.sock", MountPath: "/home"}}})
-	if pe, ok := errors.AsType[*providers.Error](err); !ok || !strings.Contains(pe.Stderr, "#110") {
-		t.Errorf("a volume with an id: err = %v", err)
+	if pe, ok := errors.AsType[*providers.Error](err); !ok || pe.Kind != providers.KindStart || !strings.Contains(pe.Error(), "isn't one this provider made") {
+		t.Errorf("a volume with a path for an id: err = %v", err)
 	}
 	out := dockerExec(t, "container", "ls", "--all", "--quiet", "--filter", "label=tidepool.installation=e2e-tofu-refused")
 	if strings.TrimSpace(out) != "" {

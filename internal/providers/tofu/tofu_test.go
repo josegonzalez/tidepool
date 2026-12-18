@@ -255,7 +255,7 @@ func TestPluginCache(t *testing.T) {
 	if log := call(); strings.Contains(log, "Detected previously-installed") || !strings.Contains(log, "Installing example.com/test/stub") {
 		t.Fatalf("first init: %s", log)
 	}
-	k, err := loadLock(context.Background(), e.st, "p")
+	k, err := loadLock(context.Background(), e.st, lockKey("p", ""))
 	if err != nil || k == nil || !strings.Contains(k.Lock, `provider "example.com/test/stub"`) {
 		t.Fatalf("kept lock = %+v, %v", k, err)
 	}
@@ -270,7 +270,7 @@ func TestPluginCache(t *testing.T) {
 	if log := call(); strings.Contains(log, "Reusing previous version") {
 		t.Errorf("changed module: %s", log)
 	}
-	k2, err := loadLock(context.Background(), e.st, "p")
+	k2, err := loadLock(context.Background(), e.st, lockKey("p", ""))
 	if err != nil || k2 == nil || k2.Module == k.Module {
 		t.Errorf("kept lock after the change = %+v, %v", k2, err)
 	}

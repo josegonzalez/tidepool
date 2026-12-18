@@ -97,16 +97,20 @@ func template(options map[string]string) *providers.Template {
 
 func TestConforms(t *testing.T) {
 	t.Parallel()
+	sweep(t, "tidepool.installation=e2e-docker-conforms")
 	providertest.RunWith(t, func(t *testing.T) providers.Provider { return newProvider(t, nil) },
-		providertest.Options{Template: template(map[string]string{"runtime": "runc"}), Region: "local"})
+		providertest.Options{Template: template(map[string]string{"runtime": "runc"}), Region: "local",
+			Labels: map[string]string{"tidepool.installation": "e2e-docker-conforms"}})
 }
 
 func TestConformsWithBindStorage(t *testing.T) {
 	t.Parallel()
 	root := bindRoot(t)
+	sweep(t, "tidepool.installation=e2e-docker-conforms-bind")
 	providertest.RunWith(t, func(t *testing.T) providers.Provider {
 		return newProvider(t, map[string]string{"DOCKER_PROVIDER_BIND_ROOT": root})
-	}, providertest.Options{Template: template(map[string]string{"storage": "bind"}), Region: "local"})
+	}, providertest.Options{Template: template(map[string]string{"storage": "bind"}), Region: "local",
+		Labels: map[string]string{"tidepool.installation": "e2e-docker-conforms-bind"}})
 }
 
 // bindRoot is a host folder for bind storage. The helper container

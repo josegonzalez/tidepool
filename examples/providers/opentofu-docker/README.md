@@ -9,12 +9,18 @@ It needs OpenTofu (`tofu`, which the Tidepool image ships) and the `docker` CLI 
 Modules live in `<data_dir>/providers` (`/data/providers` in the image), a folder whoever runs the server fills. Tidepool refuses a module with a link or a special file, or with anything, from the module down or from its folder up to `/`, that group or others can write or that isn't owned by the server's user or root. So copy the folder in as root and leave it read-only for everyone else:
 
 ```shell
-sudo install -d -o root -g root -m 0755 /var/lib/tidepool/providers/opentofu-docker
-sudo install -o root -g root -m 0644 examples/providers/opentofu-docker/*.tf \
-  examples/providers/opentofu-docker/.terraform.lock.hcl /var/lib/tidepool/providers/opentofu-docker/
+dest=/var/lib/tidepool/providers/opentofu-docker
+sudo install -d -o root -g root -m 0755 "$dest" "$dest/volume" "$dest/snapshot" "$dest/catalog"
+cd examples/providers/opentofu-docker
+sudo install -o root -g root -m 0644 *.tf tidepool.json .terraform.lock.hcl "$dest/"
+for d in volume snapshot catalog; do
+  sudo install -o root -g root -m 0644 "$d"/*.tf "$dest/$d/"
+done
+sudo install -o root -g root -m 0644 volume/.terraform.lock.hcl "$dest/volume/"
+sudo install -o root -g root -m 0644 snapshot/.terraform.lock.hcl "$dest/snapshot/"
 ```
 
-Here `/var/lib/tidepool` is the folder mounted at `/data`. Keep `.terraform.lock.hcl`, so every call installs the provider from the plugin cache, checked against its checksums.
+Here `/var/lib/tidepool` is the folder mounted at `/data`. Keep the `.terraform.lock.hcl` files, so every call installs the provider from the plugin cache, checked against its checksums.
 
 OpenTofu runs each call in a folder under `<data_dir>/provider-runs`, and the Docker provider makes its Unix socket in a private folder of the call's own in the server's temporary folder (`TMPDIR`, `/tmp` in the container), so the socket's path stays under the 108-byte (Linux) and 104-byte (macOS) limit whatever `storage.data_dir` is.
 
@@ -57,6 +63,7 @@ tidepool providers create docker-tofu --type opentofu --module opentofu-docker -
 
 - `DOCKER_HOST` decides which Docker the module drives. It can name the control server's own socket, which is root on that host.
 - `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY` are a `tcp://` host's client TLS. A database provider can't set `DOCKER_CERT_PATH` anyway, because it is a `*PATH` name.
+- `TF_VAR_helper_image` is the image snapshots are archived and restored in, with the volumes mounted. An admin who could set it could run any image there.
 
 ## Docker host
 
@@ -76,6 +83,7 @@ The module has one host, and it doesn't use the server's region. Use one provide
 | `runtimes` | `["runc", "runsc"]` | The runtimes templates may choose, among `runc`, `runsc` (gVisor), `sysbox-runc` and `privileged`. The first is used without the option. `privileged` is root on the host. |
 | `networks` | `[]` | The Docker networks templates may join. With none, containers use Docker's bridge and the agent's tunnel. |
 | `stop_timeout` | `10` | Seconds a container has to stop on stop and destroy before it is killed. |
+| `helper_image` | `busybox:1.37` pinned by digest | The image snapshots are archived and restored in, with `tar`, as the Docker script's `DOCKER_PROVIDER_HELPER_IMAGE`. |
 
 ## Template options
 
@@ -92,18 +100,30 @@ A template can't choose the host, privileged mode (except as an allowed `runtime
 
 ## What it does
 
-- `create` pulls the template's image for its arch (and keeps it when the server goes), and makes and starts a container named `tpi-<16 hex digits>` with the server's labels, the size's limits, the runtime and network, and no published ports. Before the container first starts, it copies the user-data into it as `/etc/tidepool/user-data` (mode 0600) for the agent, which the image runs as PID 1. Each volume gets an anonymous Docker volume at its mount path, removed with the container.
+- `create` pulls the template's image for its arch (and keeps it when the server goes), and makes and starts a container named `tpi-<16 hex digits>` with the server's labels, the size's limits, the runtime and network, and no published ports. Before the container first starts, it copies the user-data into it as `/etc/tidepool/user-data` (mode 0600) for the agent, which the image runs as PID 1. A volume spec with an id mounts that named volume, which must exist; one without gets an anonymous Docker volume at its mount path, removed with the container.
 - `stop` and `start` apply the module again with `tidepool_power` `off` or `on`: the container is stopped with `docker container stop` and kept, filesystem and all, and started again. A container stopped behind Tidepool's back is started at the next apply with the power on, and every `stop` stops the container again, even one started outside Tidepool.
 - `status` refreshes the state and answers `running` or `stopped` by the power, or `gone` once the container no longer exists. A container stopped outside Tidepool keeps being reported as `running` until the next `start`.
 - A server keeps the image it was made from: a tag that moves on the host doesn't replace its container.
-- `destroy` removes the container and its anonymous volumes.
+- `destroy` removes the container and its anonymous volumes, and keeps its named volumes.
 - `list` is answered by Tidepool from what it keeps, without running the module.
 
 The outputs are `instance_id` (the container's name), `addresses` (no public addresses, and the container's addresses on its networks as private ones) and `cost_estimate`. The user-data input is `sensitive`, and the state, which holds it, is encrypted by Tidepool.
 
-## Not supported yet
+## Volumes and snapshots
 
-The volume and snapshot modes, `regions` and `sizes` are answered as unsupported for every OpenTofu provider until the volume submodule contract is settled (#110). Until then, this module can't use named volumes or bind mounts, a create that names an existing volume (one with an id) is refused, and a server's data lives only in its container and its anonymous volumes. The Docker script example in `../docker` supports all of these modes. A paused container isn't unpaused by `start`.
+`tidepool.json` lists the modes beyond a server's own that the module supports, and each runs a folder of its own, with a state of its own for each volume and snapshot:
+
+- `volume-create` (the `volume` folder) makes a named Docker volume, `tpv-<16 hex digits>`, with the request's labels. Its id is the volume's name, which a server's volume spec names to mount it.
+- `snapshot-create` (the `snapshot` folder) makes a snapshot volume, `tps-<16 hex digits>`, and archives the volume into it with `tar`, in a throwaway container of `helper_image` with no network, every capability dropped but `CHOWN`, `DAC_OVERRIDE`, `FOWNER` and `FSETID`, `no-new-privileges`, and capped processes and memory, which mounts the two volumes and nothing else.
+- `volume-from-snapshot` makes a new named volume and unpacks the snapshot's archive into it the same way.
+- `volume-delete` and `snapshot-delete` remove the volume. Docker refuses to remove a volume a container still mounts.
+- `regions` and `sizes` (the `catalog` folder) answer the module's one region, `local`, and the names of `sizes`, without keeping any state.
+
+Volume and snapshot ids have to be `tpv-` or `tps-` and 16 hex digits, on a volume whose `tidepool.docker.kind` label is `volume` or `snapshot`, so an id can't name a host path or another volume on the host, and a volume or snapshot that doesn't exist fails the call before Docker would make an empty one in its place. The module checks only shape and kind: that a volume belongs to the calling user is Tidepool's to check. Docker can't add or remove a container's mounts, and its volumes have no size, so `volume-attach`, `volume-detach` and `volume-resize` aren't listed and are answered as unsupported, as the Docker script does: a server's volumes are mounted when it is created.
+
+## Not supported
+
+Bind mounts and the script's `agent` and `storage` options. The Docker script example in `../docker` has them. A paused container isn't unpaused by `start`.
 
 ## Testing
 

@@ -120,10 +120,13 @@ func (v *volumes) Call(ctx context.Context, req providers.Request) (providers.Re
 	case providers.ModeVolumeCreate, providers.ModeVolumeFromSnapshot:
 		v.next++
 		v.calls = append(v.calls, req)
-		return providers.Response{Result: json.RawMessage(fmt.Sprintf(`{"volume_id":"v-%d"}`, v.next))}, nil
+		// A state blob, which later calls about the volume are handed.
+		return providers.Response{Result: json.RawMessage(fmt.Sprintf(`{"volume_id":"v-%d"}`, v.next)),
+			State: providers.StateChange{Set: true, Value: json.RawMessage(fmt.Sprintf(`{"n":%d}`, v.next))}}, nil
 	case providers.ModeSnapshotCreate:
 		v.calls = append(v.calls, req)
-		return providers.Response{Result: json.RawMessage(`{"snapshot_id":"s-1"}`)}, nil
+		return providers.Response{Result: json.RawMessage(`{"snapshot_id":"s-1"}`),
+			State: providers.StateChange{Set: true, Value: json.RawMessage(`{"n":0}`)}}, nil
 	case providers.ModeVolumeDelete, providers.ModeSnapshotDelete:
 		v.calls = append(v.calls, req)
 		return providers.Response{}, nil
@@ -140,7 +143,7 @@ func TestSuiteUsesWhatTheProviderMade(t *testing.T) {
 	}
 	got := map[providers.Mode][]string{}
 	for _, req := range v.Calls() {
-		if req.Region != "east" && req.Mode != providers.ModeRegions {
+		if req.Region != "east" && req.Mode != providers.ModeRegions && req.Mode != providers.ModeDestroy {
 			t.Errorf("%s: region = %q, want east", req.Mode, req.Region)
 		}
 		id := req.SnapshotID
@@ -163,6 +166,42 @@ func TestSuiteUsesWhatTheProviderMade(t *testing.T) {
 		if fmt.Sprint(got[mode]) != fmt.Sprint(ids) {
 			t.Errorf("%s: ids = %v, want %v", mode, got[mode], ids)
 		}
+	}
+}
+
+func TestSuiteNamesVolumeResources(t *testing.T) {
+	t.Parallel()
+	v := &volumes{}
+	if failures := check(otherModes, v); len(failures) > 0 {
+		t.Fatalf("failures = %v", failures)
+	}
+	var got []string
+	for _, req := range v.Calls() {
+		if req.ProviderID != ProviderID {
+			t.Errorf("%s: provider id = %q", req.Mode, req.ProviderID)
+		}
+		got = append(got, string(req.Mode)+" "+req.Resource+" "+string(req.State))
+		if (req.Mode == providers.ModeVolumeAttach || req.Mode == providers.ModeVolumeDetach) && req.InstanceID != "i-1" {
+			t.Errorf("%s: instance = %q, want the suite's server", req.Mode, req.InstanceID)
+		}
+	}
+	want := []string{
+		"volume-create volume:vol-1 ",
+		"create vm:vm-2 ",
+		`volume-attach volume:vol-1 {"n":1}`,
+		`volume-detach volume:vol-1 {"n":1}`,
+		`destroy vm:vm-2 {"instance_id":"i-1"}`,
+		`volume-resize volume:vol-1 {"n":1}`,
+		"snapshot-create snapshot:snap-1 ",
+		"volume-from-snapshot volume:vol-2 ",
+		`snapshot-delete snapshot:snap-1 {"n":0}`,
+		`volume-delete volume:vol-2 {"n":2}`,
+		`volume-delete volume:vol-1 {"n":1}`,
+		"regions  ",
+		"sizes  ",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("calls =\n%q\nwant\n%q", got, want)
 	}
 }
 
@@ -249,11 +288,16 @@ func TestRunWithTemplate(t *testing.T) {
 	t.Parallel()
 	tpl := &providers.Template{Image: "other", Size: "large"}
 	f := &Fake{}
-	RunWith(t, func(*testing.T) providers.Provider { return f }, Options{Template: tpl, Region: "remote"})
+	labels := map[string]string{"tidepool.installation": "mine"}
+	RunWith(t, func(*testing.T) providers.Provider { return f }, Options{Template: tpl, Region: "remote", Labels: labels})
 	for _, req := range f.Calls() {
-		if req.Mode == providers.ModeCreate && (req.Template != tpl || req.Region != "remote") {
+		if req.Mode == providers.ModeCreate && (req.Template != tpl || req.Region != "remote" ||
+			req.Labels["tidepool.installation"] != "mine" || req.Labels["tidepool.vm"] != "vm-1") {
 			t.Errorf("create = %+v", req)
 		}
+	}
+	if len(labels) != 1 {
+		t.Errorf("the suite changed the caller's labels: %v", labels)
 	}
 }
 

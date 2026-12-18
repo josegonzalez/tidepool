@@ -25,7 +25,12 @@ const StateKindInputs = "tofu-inputs"
 
 // record is a resource's last inputs and what they made.
 type record struct {
-	Vars       map[string]any    `json:"vars"`
+	// Folder is the module folder the resource's state is of: "" for a
+	// server, made by the module's root, or volume or snapshot.
+	Folder string         `json:"folder,omitempty"`
+	Vars   map[string]any `json:"vars"`
+	// InstanceID is the id the module answered: the instance's, or the
+	// volume's or snapshot's for those folders.
 	InstanceID string            `json:"instance_id"`
 	Labels     map[string]string `json:"labels"`
 }
@@ -36,8 +41,11 @@ const (
 	powerOff = "off"
 )
 
-// userData is the record's user-data input.
+// userData is the record's user-data input; "" for none.
 func userData(r *record) string {
+	if r == nil {
+		return ""
+	}
 	s, _ := r.Vars["tidepool_user_data"].(string)
 	return s
 }
@@ -55,17 +63,7 @@ func varsFor(req providers.Request) map[string]any {
 	if req.VM != nil {
 		vm["id"], vm["name"], vm["owner"] = req.VM.ID, req.VM.Name, req.VM.Owner
 	}
-	template := map[string]any{}
-	if req.Template != nil {
-		b, _ := json.Marshal(req.Template)
-		_ = json.Unmarshal(b, &template)
-	}
-	// A template's provider options are the module's own settings, a
-	// map of strings, and a variable of their own.
-	options, _ := template["provider_options"].(map[string]any)
-	if options == nil {
-		options = map[string]any{}
-	}
+	template, options := templateVars(req)
 	volumes := req.Volumes
 	if volumes == nil {
 		volumes = []providers.Volume{}
@@ -78,6 +76,23 @@ func varsFor(req providers.Request) map[string]any {
 		"tidepool_volumes":          volumes,
 		"tidepool_power":            powerOn,
 	}
+}
+
+// templateVars returns the tidepool_template and
+// tidepool_provider_options variables of a request.
+func templateVars(req providers.Request) (map[string]any, map[string]any) {
+	template := map[string]any{}
+	if req.Template != nil {
+		b, _ := json.Marshal(req.Template)
+		_ = json.Unmarshal(b, &template)
+	}
+	// A template's provider options are the module's own settings, a
+	// map of strings, and a variable of their own.
+	options, _ := template["provider_options"].(map[string]any)
+	if options == nil {
+		options = map[string]any{}
+	}
+	return template, options
 }
 
 func orEmpty(m map[string]string) map[string]string {
@@ -156,7 +171,8 @@ func listInstances(ctx context.Context, st *store.Store, stateKey []byte, provid
 		if err != nil {
 			return nil, err
 		}
-		if !hasLabels(r.Labels, labels) {
+		// Volumes and snapshots aren't instances.
+		if r.Folder != "" || !hasLabels(r.Labels, labels) {
 			continue
 		}
 		state := providers.StateRunning
@@ -169,6 +185,34 @@ func listInstances(ctx context.Context, st *store.Store, stateKey []byte, provid
 		out = append(out, providers.Instance{InstanceID: r.InstanceID, State: state, Labels: orEmpty(r.Labels)})
 	}
 	return out, rows.Err()
+}
+
+// madeByProvider reports whether id is the id one of the provider's
+// records of the folder holds: a server's instance, or a volume or
+// snapshot the provider's module made.
+func madeByProvider(ctx context.Context, st *store.Store, stateKey []byte, providerID, folder, id string) (bool, error) {
+	prefix := providers.StatePrefix(providerID)
+	rows, err := st.ReadDB().QueryContext(ctx, `SELECT resource_key, state FROM provider_state
+		WHERE kind = ? AND substr(resource_key, 1, ?) = ?`, StateKindInputs, len(prefix), prefix)
+	if err != nil {
+		return false, fmt.Errorf("tofu: reading states: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key string
+		var data []byte
+		if err := rows.Scan(&key, &data); err != nil {
+			return false, err
+		}
+		r, err := decodeRecord(stateKey, key, data)
+		if err != nil {
+			return false, err
+		}
+		if r.Folder == folder && r.InstanceID == id {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func hasLabels(have, want map[string]string) bool {

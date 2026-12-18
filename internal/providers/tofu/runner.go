@@ -10,7 +10,9 @@
 // tidepool_power. Create, start and stop are applies with tidepool_power
 // on or off, status a refresh, and destroy a destroy; list reports the
 // instances of the provider's states. The volume, snapshot, regions and
-// sizes modes aren't supported yet.
+// sizes modes run the module's volume, snapshot and catalog folders, for
+// a module that lists them in its tidepool.json (manifest.go,
+// volumes.go).
 //
 // OpenTofu gets the same environment as a script (internal/providers/
 // script): a fixed PATH, LANG, HOME and TMPDIR set to the working
@@ -128,12 +130,15 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 	}
 	switch req.Mode {
 	case providers.ModeCreate, providers.ModeStart, providers.ModeStop, providers.ModeStatus, providers.ModeDestroy:
-		if req.Resource == "" || req.ProviderID == "" {
-			return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", errors.New("the call names no resource"))
+		if err := checkResource(req, ""); err != nil {
+			return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
 		}
 	case providers.ModeList:
 		return r.list(ctx, req)
 	default:
+		if folderOf(req.Mode) != "" {
+			return r.optional(ctx, req)
+		}
 		return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, script.ExitUnsupported, "", providers.ErrUnsupported)
 	}
 	key := req.StateKey()
@@ -142,7 +147,20 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
 	}
 	switch {
+	case rec != nil && rec.Folder != "":
+		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "",
+			fmt.Errorf("the resource %s is %s, not a server", req.Resource, what(rec.Folder)))
 	case req.Mode == providers.ModeCreate:
+		// A volume a server mounts is one this provider's volume folder
+		// made, never another provider's or a path.
+		for _, v := range req.Volumes {
+			if v.ID == "" {
+				continue
+			}
+			if err := r.mustOwn(ctx, req.ProviderID, folderVolume, v.ID); err != nil {
+				return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
+			}
+		}
 		prev := rec
 		rec = &record{Vars: varsFor(req), Labels: orEmpty(req.Labels)}
 		if prev != nil {
@@ -169,7 +187,12 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 	case providers.ModeStop:
 		rec.Vars["tidepool_power"] = powerOff
 	}
-	return r.run(ctx, req, key, rec)
+	c, err := r.begin(ctx, req, rec)
+	defer c.end()
+	if err != nil {
+		return providers.Response{}, err
+	}
+	return c.apply(key, rec)
 }
 
 func result(v any) providers.Response {
@@ -196,13 +219,24 @@ type call struct {
 	dir        string
 	// socketDir is the plugins' socket folder (PLUGIN_UNIX_SOCKET_DIR).
 	socketDir string
-	module    string
-	vars      string
-	bin       string
-	env       []string
-	log       bytes.Buffer
+	// module is the module's copy, and chdir the folder of it OpenTofu
+	// runs in: module, or its volume, snapshot or catalog folder.
+	module string
+	chdir  string
+	// folder is the folder's name: "" for the module's root.
+	folder string
+	vars   string
+	bin    string
+	env    []string
+	log    bytes.Buffer
+	// ctx is the caller's context, and callCtx it with the provider's
+	// timeout; stop ends the timeout.
+	ctx, callCtx context.Context
+	stop         func()
 	// grace is how long a stopped step has to finish (Options.KillDelay).
 	grace time.Duration
+	// encrypt is opentofu.state_encryption.
+	encrypt bool
 	// redact are the values kept out of the log, each with what replaces
 	// it: the module source's credentials and the user-data's lines.
 	redact []string
@@ -238,7 +272,7 @@ func (c *call) step(ctx context.Context, args ...string) (script.Result, error) 
 
 // stepWith is step with variables added to OpenTofu's environment.
 func (c *call) stepWith(ctx context.Context, extra []string, args ...string) (script.Result, error) {
-	argv := append([]string{"-chdir=" + c.module}, args...)
+	argv := append([]string{"-chdir=" + c.chdir}, args...)
 	res, err := script.Exec(ctx, script.Command{Path: c.bin, Args: argv, Dir: c.dir, Env: append(slices.Clone(c.env), extra...),
 		KillDelay: c.grace, Hurry: c.r.opts.Stopping, HurryDelay: c.r.opts.KillDelay,
 		Clock: c.r.opts.Clock, TailStdout: args[0] != "output", MaxStdout: maxStdout(args[0])})
@@ -274,62 +308,105 @@ func (c *call) logTail() string {
 	return script.TruncatedMarker + string(b[len(b)-providers.MaxStderr:])
 }
 
-// run prepares the working directory and runs the module.
-func (r *Runner) run(ctx context.Context, req providers.Request, key string, rec *record) (providers.Response, error) {
+// begin starts a call: it makes the working directory with the module's
+// copy, fetching a module.source into it, and the plugins' socket
+// folder, and starts the provider's timeout. rec is the record the call
+// applies, if it is known yet, whose user-data is kept out of the log.
+// The call's end must be called, also when begin fails.
+func (r *Runner) begin(ctx context.Context, req providers.Request, rec *record) (*call, error) {
 	o := r.opts.OpenTofu()
-	c := &call{r: r, mode: req.Mode, providerID: req.ProviderID, grace: o.CancelGrace.Std(),
-		redact: redactions(r.decl.Module.Source, userData(rec))}
+	c := &call{r: r, mode: req.Mode, providerID: req.ProviderID, grace: o.CancelGrace.Std(), encrypt: o.StateEncryption,
+		redact: redactions(r.decl.Module.Source, userData(rec)), ctx: ctx, callCtx: ctx, stop: func() {}}
 	if c.grace <= 0 {
 		c.grace = r.opts.KillDelay
 	}
-	encrypt := o.StateEncryption
-	if encrypt && r.opts.Key == nil {
-		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "",
+	if c.encrypt && r.opts.Key == nil && folderOf(req.Mode) != folderCatalog {
+		return c, r.fail(req.Mode, providers.KindStart, 0, "",
 			errors.New("state encryption is on, but the server started without a state key; restart it to load one"))
 	}
 	bin, err := exec.LookPath(o.Binary)
 	if err != nil {
-		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", fmt.Errorf("finding opentofu.binary: %w", err))
+		return c, r.fail(req.Mode, providers.KindStart, 0, "", fmt.Errorf("finding opentofu.binary: %w", err))
 	}
 	c.bin = bin
-	defer c.cleanup()
-	if err := c.prepare(rec); err != nil {
-		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
+	if err := c.prepare(); err != nil {
+		return c, r.fail(req.Mode, providers.KindStart, 0, "", err)
 	}
-	session, end, err := r.opts.Backend.Open(key, encrypt)
-	if err != nil {
-		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
-	}
-	defer end()
-	migrate := false
-	if encrypt {
-		if migrate, err = stateIsPlain(ctx, r.opts.Store, key); err != nil {
-			return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, "", err)
-		}
-	}
-	c.env = r.env(c.dir, c.socketDir, req.Mode, session, EncryptionConfig(r.opts.Key, encrypt, migrate))
+	c.env = r.env(c.dir, c.socketDir, req.Mode, nil, "")
 
 	callCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	timer := r.opts.Clock.AfterFunc(r.decl.Timeout().Std(), func() { cancel(errTimeout) })
-	defer timer.Stop()
+	c.callCtx = callCtx
+	c.stop = func() {
+		timer.Stop()
+		cancel(nil)
+	}
+	if src := r.decl.Module.Source; src != "" {
+		// The module is fetched into the empty copy first, and the
+		// backend added after. The source can hold credentials, so it
+		// reaches OpenTofu through its environment, never its
+		// arguments, where other users of the host could see it.
+		extra := []string{"TF_CLI_ARGS_init=-from-module=" + shellQuote(src)}
+		if err := c.checkWith(extra, "init", "-backend=false", "-input=false", "-no-color"); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+
+// end ends the call's timeout and removes its folders.
+func (c *call) end() {
+	c.stop()
+	c.cleanup()
+}
+
+// apply runs the module folder of rec with its variables and returns the
+// mode's response. key is the state's key, "" for the catalog, which
+// keeps no state and no record.
+func (c *call) apply(key string, rec *record) (providers.Response, error) {
+	r := c.r
+	// The manifest that names the volume, snapshot or catalog folder
+	// checked the module has it.
+	c.folder, c.chdir = rec.Folder, filepath.Join(c.module, rec.Folder)
+	c.vars = filepath.Join(c.dir, "tidepool.tfvars.json")
+	b, _ := json.Marshal(rec.Vars)
+	if err := os.WriteFile(c.vars, b, 0o600); err != nil {
+		return providers.Response{}, r.fail(c.mode, providers.KindStart, 0, "", err)
+	}
+	if key != "" {
+		session, end, err := r.opts.Backend.Open(key, c.encrypt)
+		if err != nil {
+			return providers.Response{}, r.fail(c.mode, providers.KindStart, 0, "", err)
+		}
+		defer end()
+		migrate := false
+		if c.encrypt {
+			if migrate, err = stateIsPlain(c.ctx, r.opts.Store, key); err != nil {
+				return providers.Response{}, r.fail(c.mode, providers.KindStart, 0, "", err)
+			}
+		}
+		c.env = r.env(c.dir, c.socketDir, c.mode, session.Env(), EncryptionConfig(r.opts.Key, c.encrypt, migrate))
+	}
 
 	// What the module did is recorded even when the caller has gone. A
 	// create's inputs are recorded before it runs, so whatever a failed
 	// apply leaves in the state is destroyed with the same inputs.
-	saveCtx := context.WithoutCancel(ctx)
+	saveCtx := context.WithoutCancel(c.ctx)
 	save := func() error {
+		if key == "" {
+			return nil
+		}
 		return saveRecord(saveCtx, r.opts.Store, r.opts.Key, key, rec, r.opts.Clock.Now().UTC())
 	}
-	if req.Mode == providers.ModeCreate {
+	if creates(c.mode) {
 		if err := save(); err != nil {
 			return providers.Response{}, err
 		}
 	}
-	if err := c.steps(callCtx, ctx); err != nil {
+	if err := c.steps(rec.Folder, key != ""); err != nil {
 		return providers.Response{}, err
 	}
-	if req.Mode == providers.ModeDestroy {
+	if destroys(c.mode) {
 		if err := deleteResource(saveCtx, r.opts.Store, key); err != nil {
 			return providers.Response{}, err
 		}
@@ -338,20 +415,36 @@ func (r *Runner) run(ctx context.Context, req providers.Request, key string, rec
 	if err := save(); err != nil {
 		return providers.Response{}, err
 	}
-	outputs, err := c.outputs(callCtx, ctx)
+	outputs, err := c.outputs()
 	if err != nil {
 		return providers.Response{}, err
 	}
-	rec.InstanceID = outputs.InstanceID
+	rec.InstanceID = outputs.id(rec.Folder)
 	if err := save(); err != nil {
 		return providers.Response{}, err
 	}
-	return r.respond(req.Mode, rec, outputs, c.logTail())
+	return r.respond(c.mode, rec, outputs, c.logTail())
 }
 
-// prepare makes the working directory, with the module's copy and the
-// variables file, and the plugins' socket folder.
-func (c *call) prepare(rec *record) error {
+// creates reports whether mode makes a resource, whose inputs are
+// recorded before it runs.
+func creates(mode providers.Mode) bool {
+	switch mode {
+	case providers.ModeCreate, providers.ModeVolumeCreate, providers.ModeVolumeFromSnapshot, providers.ModeSnapshotCreate:
+		return true
+	}
+	return false
+}
+
+// destroys reports whether mode is a destroy, which deletes the
+// resource's state and record.
+func destroys(mode providers.Mode) bool {
+	return mode == providers.ModeDestroy || mode == providers.ModeVolumeDelete || mode == providers.ModeSnapshotDelete
+}
+
+// prepare makes the working directory, with the module's copy, and the
+// plugins' socket folder.
+func (c *call) prepare() error {
 	r := c.r
 	if err := os.MkdirAll(r.opts.CacheDir, 0o700); err != nil {
 		return fmt.Errorf("making the plugin cache: %w", err)
@@ -370,16 +463,14 @@ func (c *call) prepare(rec *record) error {
 		return err
 	}
 	c.module = filepath.Join(c.dir, "module")
+	c.chdir = c.module
 	if r.decl.Module.Path != "" {
 		if err := copyModule(r.decl.Module.Path, c.module, r.decl.Module.Strict); err != nil {
 			return fmt.Errorf("copying the module: %w", err)
 		}
-	} else if err := os.Mkdir(c.module, 0o700); err != nil {
-		return err
+		return nil
 	}
-	c.vars = filepath.Join(c.dir, "tidepool.tfvars.json")
-	b, _ := json.Marshal(rec.Vars)
-	return os.WriteFile(c.vars, b, 0o600)
+	return os.Mkdir(c.module, 0o700)
 }
 
 // socketName is the length of the longest path a provider plugin gives
@@ -417,8 +508,9 @@ func (c *call) cleanup() {
 	}
 }
 
-// env is OpenTofu's whole environment.
-func (r *Runner) env(dir, socketDir string, mode providers.Mode, s Session, encryption string) []string {
+// env is OpenTofu's whole environment. session is the state backend's
+// variables (Session.Env), none for a call without a state.
+func (r *Runner) env(dir, socketDir string, mode providers.Mode, session map[string]string, encryption string) []string {
 	vars := map[string]string{"PATH": script.DefaultPath, "LANG": "C.UTF-8"}
 	for _, name := range r.decl.PassEnv {
 		if v, ok := r.opts.LookupEnv(name); ok {
@@ -447,7 +539,7 @@ func (r *Runner) env(dir, socketDir string, mode providers.Mode, s Session, encr
 			delete(vars, k)
 		}
 	}
-	for k, v := range s.Env() {
+	for k, v := range session {
 		vars[k] = v
 	}
 	out := make([]string, 0, len(vars))
@@ -457,47 +549,42 @@ func (r *Runner) env(dir, socketDir string, mode providers.Mode, s Session, encr
 	return out
 }
 
-// steps runs init and the mode's command. A command that finished its
-// work as the call was cut short has done it, so the call goes on.
-func (c *call) steps(callCtx, ctx context.Context) error {
+// steps runs init and the mode's command in the module copy's folder,
+// with the http backend added when backend is set; without it, OpenTofu
+// keeps its state in the folder, removed with the call. A command that
+// finished its work as the call was cut short has done it, so the call
+// goes on.
+func (c *call) steps(folder string, backend bool) error {
 	flags := []string{"-input=false", "-no-color"}
-	store := context.WithoutCancel(ctx)
+	store := context.WithoutCancel(c.ctx)
 	// A module fetched from module.source gets no kept lock file: the
 	// fetch, into an empty folder, installs its providers by itself.
 	lock := &lockFile{shipped: true}
 	if c.r.decl.Module.Source == "" {
 		var err error
-		if lock, err = placeLock(store, c.r.opts.Store, c.providerID, c.module); err != nil {
+		if lock, err = placeLock(store, c.r.opts.Store, c.providerID, c.module, folder); err != nil {
 			return c.r.fail(c.mode, providers.KindStart, 0, "", err)
 		}
 	}
-	if src := c.r.decl.Module.Source; src != "" {
-		// The module is fetched into the empty copy first, and the
-		// backend added after. The source can hold credentials, so it
-		// reaches OpenTofu through its environment, never its
-		// arguments, where other users of the host could see it.
-		extra := []string{"TF_CLI_ARGS_init=-from-module=" + shellQuote(src)}
-		if err := c.checkWith(callCtx, ctx, extra, append([]string{"init", "-backend=false"}, flags...)); err != nil {
-			return err
+	if backend {
+		if err := addBackend(c.chdir); err != nil {
+			return c.r.fail(c.mode, providers.KindStart, 0, c.logTail(), err)
 		}
 	}
-	if err := addBackend(c.module); err != nil {
-		return c.r.fail(c.mode, providers.KindStart, 0, c.logTail(), err)
-	}
-	if err := c.check(callCtx, ctx, append([]string{"init"}, flags...)); err != nil {
+	if err := c.check(append([]string{"init"}, flags...)...); err != nil {
 		return err
 	}
-	if err := lock.keep(store, c.r.opts.Store, c.providerID, c.module, c.r.opts.Clock.Now().UTC()); err != nil {
+	if err := lock.keep(store, c.r.opts.Store, c.r.opts.Clock.Now().UTC()); err != nil {
 		return c.r.fail(c.mode, providers.KindStart, 0, c.logTail(), err)
 	}
 	varFile := "-var-file=" + c.vars
-	switch c.mode {
-	case providers.ModeDestroy:
-		return c.check(callCtx, ctx, append([]string{"destroy", "-auto-approve", varFile}, flags...))
-	case providers.ModeStatus:
-		return c.check(callCtx, ctx, append([]string{"apply", "-refresh-only", "-auto-approve", varFile}, flags...))
+	switch {
+	case destroys(c.mode):
+		return c.check(append([]string{"destroy", "-auto-approve", varFile}, flags...)...)
+	case c.mode == providers.ModeStatus:
+		return c.check(append([]string{"apply", "-refresh-only", "-auto-approve", varFile}, flags...)...)
 	}
-	return c.check(callCtx, ctx, append([]string{"apply", "-auto-approve", varFile}, flags...))
+	return c.check(append([]string{"apply", "-auto-approve", varFile}, flags...)...)
 }
 
 // shellQuote quotes s as one word for OpenTofu's TF_CLI_ARGS splitting,
@@ -507,19 +594,19 @@ func shellQuote(s string) string {
 }
 
 // check runs a step and turns its failure into a *providers.Error.
-func (c *call) check(callCtx, ctx context.Context, args []string) error {
-	return c.checkWith(callCtx, ctx, nil, args)
+func (c *call) check(args ...string) error {
+	return c.checkWith(nil, args...)
 }
 
-func (c *call) checkWith(callCtx, ctx context.Context, extra, args []string) error {
-	res, err := c.stepWith(callCtx, extra, args...)
+func (c *call) checkWith(extra []string, args ...string) error {
+	res, err := c.stepWith(c.callCtx, extra, args...)
 	if err != nil {
 		return c.r.fail(c.mode, providers.KindStart, 0, c.logTail(), err)
 	}
 	if res.Code == 0 {
 		return nil
 	}
-	return c.r.failed(c.mode, callCtx, ctx, res.Code, c.logTail())
+	return c.r.failed(c.mode, c.callCtx, c.ctx, res.Code, c.logTail())
 }
 
 // failed is the error of a step that exited with code.
@@ -535,19 +622,35 @@ func (r *Runner) failed(mode providers.Mode, callCtx, ctx context.Context, code 
 	return r.fail(mode, providers.KindExit, code, log, fmt.Errorf("exited with status %d", code))
 }
 
-// outputs are the module's outputs the contract names (§7.3.2).
+// outputs are the module's outputs the contract names (§7.3.2): the
+// root's, the volume folder's, the snapshot folder's or the catalog's.
 type outputs struct {
 	InstanceID   string
 	Addresses    providers.Addresses
 	CostEstimate *providers.CostEstimate
+	VolumeID     string
+	SnapshotID   string
+	// Regions and Sizes are nil when the catalog has no such output.
+	Regions, Sizes []string
+}
+
+// id is the id the module folder answers.
+func (o outputs) id(folder string) string {
+	switch folder {
+	case folderVolume:
+		return o.VolumeID
+	case folderSnapshot:
+		return o.SnapshotID
+	}
+	return o.InstanceID
 }
 
 // outputs reads the module's outputs. They are read even when the call
 // was cut short once the module had done its work: reading them is
 // quick, and is given the kill delay.
-func (c *call) outputs(callCtx, ctx context.Context) (outputs, error) {
-	readCtx := callCtx
-	if callCtx.Err() != nil {
+func (c *call) outputs() (outputs, error) {
+	readCtx, ctx := c.callCtx, c.ctx
+	if readCtx.Err() != nil {
 		var cancel context.CancelFunc
 		readCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
 		defer cancel()
@@ -561,15 +664,17 @@ func (c *call) outputs(callCtx, ctx context.Context) (outputs, error) {
 	if res.Code != 0 {
 		return outputs{}, c.r.failed(c.mode, readCtx, ctx, res.Code, c.logTail())
 	}
-	o, err := parseOutputs(res.Stdout, res.StdoutOver)
+	o, err := parseOutputs(res.Stdout, res.StdoutOver, c.folder)
 	if err != nil {
 		return o, c.r.fail(c.mode, providers.KindResponse, 0, c.logTail(), err)
 	}
 	return o, nil
 }
 
-// parseOutputs reads tofu output -json.
-func parseOutputs(out []byte, over bool) (outputs, error) {
+// parseOutputs reads tofu output -json of the module folder: only the
+// outputs the contract names for that folder are read, so a module can
+// have other outputs of any shape (§7.3.2).
+func parseOutputs(out []byte, over bool, folder string) (outputs, error) {
 	var o outputs
 	if over {
 		return o, fmt.Errorf("the module's outputs are over %d bytes", providers.MaxResponse)
@@ -580,16 +685,48 @@ func parseOutputs(out []byte, over bool) (outputs, error) {
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return o, fmt.Errorf("the module's outputs aren't JSON: %w", err)
 	}
-	if v, ok := raw["instance_id"]; ok && string(v.Value) != "null" {
-		if err := json.Unmarshal(v.Value, &o.InstanceID); err != nil {
-			return o, errors.New("the module's instance_id output must be a string")
-		}
+	present := func(name string) (json.RawMessage, bool) {
+		v, ok := raw[name]
+		return v.Value, ok && string(v.Value) != "null"
 	}
-	if v, ok := raw["addresses"]; ok && string(v.Value) != "null" {
-		dec := json.NewDecoder(bytes.NewReader(v.Value))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&o.Addresses); err != nil {
-			return o, fmt.Errorf("the module's addresses output must have public and private lists: %w", err)
+	str := func(name string, to *string) error {
+		if v, ok := present(name); ok && json.Unmarshal(v, to) != nil {
+			return fmt.Errorf("the module's %s output must be a string", name)
+		}
+		return nil
+	}
+	switch folder {
+	case folderCatalog:
+		for name, to := range map[string]*[]string{"regions": &o.Regions, "sizes": &o.Sizes} {
+			if v, ok := present(name); ok {
+				if err := json.Unmarshal(v, to); err != nil || slices.Contains(*to, "") {
+					return o, fmt.Errorf("the module's %s output must be a list of names", name)
+				}
+				if *to == nil {
+					*to = []string{}
+				}
+			}
+		}
+		// The catalog has no cost estimate.
+		return o, nil
+	case folderVolume:
+		if err := str("volume_id", &o.VolumeID); err != nil {
+			return o, err
+		}
+	case folderSnapshot:
+		if err := str("snapshot_id", &o.SnapshotID); err != nil {
+			return o, err
+		}
+	default:
+		if err := str("instance_id", &o.InstanceID); err != nil {
+			return o, err
+		}
+		if v, ok := present("addresses"); ok {
+			dec := json.NewDecoder(bytes.NewReader(v))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&o.Addresses); err != nil {
+				return o, fmt.Errorf("the module's addresses output must have public and private lists: %w", err)
+			}
 		}
 	}
 	if v, ok := raw["cost_estimate"]; ok && string(v.Value) != "null" {
@@ -620,6 +757,26 @@ func (r *Runner) respond(mode providers.Mode, rec *record, o outputs, log string
 			}
 		}
 		resp = result(st)
+	case providers.ModeVolumeCreate, providers.ModeVolumeFromSnapshot:
+		if o.VolumeID == "" {
+			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module's volume folder has no volume_id output"))
+		}
+		resp = result(providers.VolumeResult{VolumeID: o.VolumeID})
+	case providers.ModeSnapshotCreate:
+		if o.SnapshotID == "" {
+			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module's snapshot folder has no snapshot_id output"))
+		}
+		resp = result(providers.SnapshotResult{SnapshotID: o.SnapshotID})
+	case providers.ModeRegions:
+		if o.Regions == nil {
+			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module's catalog folder has no regions output"))
+		}
+		resp = result(providers.RegionsResult{Regions: o.Regions})
+	case providers.ModeSizes:
+		if o.Sizes == nil {
+			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module's catalog folder has no sizes output"))
+		}
+		resp = result(providers.SizesResult{Sizes: o.Sizes})
 	}
 	resp.CostEstimate = o.CostEstimate
 	return resp, nil
