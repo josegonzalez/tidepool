@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -119,9 +118,13 @@ func (e *tenv) rawConn(t *testing.T, id string, serial int64) net.Conn {
 
 // TestPingFloodClosesTheTunnel sends pings without reading the answers,
 // as the reviewer's proof of concept did: the tunnel closes before yamux
-// starts a goroutine for each. Not parallel, so the goroutine count is
-// the test's own.
+// starts a goroutine for each, and nothing of it stays behind. The burst
+// is answered first, so the excess is what closes it. Only once the
+// flood is sent does the agent read again, to finish the WebSocket's
+// closing handshake, which the control server's close waits up to 5
+// seconds for.
 func TestPingFloodClosesTheTunnel(t *testing.T) {
+	t.Parallel()
 	e := newTEnv(t)
 	c := e.rawConn(t, "vm1", 10)
 	// The control stream and its hello, in the stream's first frame.
@@ -132,8 +135,11 @@ func TestPingFloodClosesTheTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	tn := e.waitTunnel(t, "vm1")
-	before := runtime.NumGoroutine()
 	ping := frame(0, framePing, flagSYN, 0, 1, nil)
+	if _, err := c.Write(bytes.Repeat(ping, pingBurst)); err != nil {
+		t.Fatal(err)
+	}
+	readAnswers(t, c, pingBurst)
 	flood := bytes.Repeat(ping, 1000)
 	for range 100 {
 		if _, err := c.Write(flood); err != nil {
@@ -141,11 +147,43 @@ func TestPingFloodClosesTheTunnel(t *testing.T) {
 		}
 	}
 	waitDone(t, tn.Done(), "a tunnel flooded with pings")
-	if n := runtime.NumGoroutine(); n > before+50 {
-		t.Errorf("%d goroutines, %d before the flood", n, before)
+	read := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, c)
+		close(read)
+	}()
+	waitDone(t, read, "the agent's side of a flooded tunnel")
+	// The handler logs the close once its control stream's goroutine has
+	// ended, after unregistering the tunnel.
+	eventually(t, func() bool { return strings.Contains(e.logs.String(), "tunnel: closed") })
+	if _, ok := e.hub.Get(tn.Agent); ok {
+		t.Error("the hub still holds a flooded tunnel")
 	}
-	if !strings.Contains(e.logs.String(), "tunnel: closed") {
-		eventually(t, func() bool { return strings.Contains(e.logs.String(), "tunnel: closed") })
+}
+
+// flagACK marks a yamux ping's answer.
+const flagACK = 2
+
+// readAnswers reads the yamux frames the control server sends on c until
+// n of them are ping answers.
+func readAnswers(t *testing.T, c net.Conn, n int) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
+	hdr := make([]byte, frameHeaderSize)
+	for n > 0 {
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			t.Fatalf("reading the answers, %d to go: %v", n, err)
+		}
+		flags, length := binary.BigEndian.Uint16(hdr[2:4]), binary.BigEndian.Uint32(hdr[8:12])
+		switch {
+		case hdr[1] == framePing && flags&flagACK != 0:
+			n--
+		case hdr[1] == frameData:
+			if _, err := io.CopyN(io.Discard, c, int64(length)); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
