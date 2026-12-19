@@ -119,8 +119,10 @@ func TestTapSeesTheSession(t *testing.T) {
 		t.Errorf("info %+v", tap.info)
 	}
 
-	// The client leaving first.
+	// The client leaving first. Its input stays open, so the server
+	// waits for the channel to close.
 	s, _ := c.NewSession()
+	_, _ = s.StdinPipe()
 	if err := s.Start("hang"); err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +149,7 @@ func TestTapNamesWhoClosedTheConnection(t *testing.T) {
 		e.server(vera, "brave-otter", vms.StateRunning)
 		cl := e.mustDial("brave-otter", key)
 		s, _ := cl.NewSession()
+		_, _ = s.StdinPipe()
 		if err := s.Start("hang"); err != nil {
 			t.Fatal(err)
 		}

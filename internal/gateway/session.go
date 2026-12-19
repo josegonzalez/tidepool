@@ -260,7 +260,6 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// exit status that followed it, and before the channel closes.
 	go func() {
 		forward(downReqs, up, toServer, nil, t.request(true), &t.turn, true)
-		t.first.CompareAndSwap(0, 1)
 		_ = up.Close()
 	}()
 	// The exit status follows the output that came before it. A request
@@ -268,10 +267,14 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
 	forward(upReqs, down, toUser, data.Wait, t.request(false), &t.turn, false)
-	t.first.CompareAndSwap(0, 2)
 	data.Wait()
 	t.turn.Lock()
-	_ = down.Close()
+	// The user's close is answered as it arrives, before anything it
+	// causes reaches the server, so the user's channel being closed
+	// already means the user closed it first.
+	if err := down.Close(); errors.Is(err, io.EOF) {
+		t.userClosed.Store(true)
+	}
 	t.turn.Unlock()
 }
 

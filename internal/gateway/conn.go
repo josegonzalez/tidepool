@@ -90,6 +90,23 @@ func (c *conn) closeBy(who int32) {
 	c.close()
 }
 
+// userConn is the user's connection as the SSH server reads it. A read
+// that fails is the first sign that it ended, before its channels are
+// torn down, so it names the user as having closed it unless someone
+// closed it before.
+type userConn struct {
+	net.Conn
+	c *conn
+}
+
+func (u userConn) Read(p []byte) (int, error) {
+	n, err := u.Conn.Read(p)
+	if err != nil {
+		u.c.closedBy.CompareAndSwap(0, byUser)
+	}
+	return n, err
+}
+
 // close closes the connection and what was added with onClose.
 func (c *conn) close() {
 	c.closeOnce.Do(func() {
@@ -301,7 +318,7 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	// The handshake and authentication must finish in time.
 	timer := s.startHandshakeTimer(c)
 	st := &authState{}
-	sconn, chans, reqs, err := ssh.NewServerConn(c.raw, s.serverConfig(ctx, c, st, timer.kex))
+	sconn, chans, reqs, err := ssh.NewServerConn(userConn{c.raw, c}, s.serverConfig(ctx, c, st, timer.kex))
 	timer.stop()
 	st.mu.Lock()
 	offered := st.offered

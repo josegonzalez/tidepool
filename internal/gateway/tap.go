@@ -90,9 +90,9 @@ type tapped struct {
 	tap      SessionTap
 	down, up ssh.Channel
 	ended    sync.Once
-	// first is the side whose requests ended first: 1 the user's, 2 the
-	// server's.
-	first atomic.Int32
+	// userClosed is set when the user closed their channel before the
+	// gateway did; byTap when the watch ended the session.
+	userClosed, byTap atomic.Bool
 	// turn orders the requests and answers relayed on the user's
 	// channel (bridge).
 	turn sync.Mutex
@@ -108,6 +108,7 @@ const tapMessage = "the gateway couldn't record this session, so it ended"
 // reaches them first.
 func (t *tapped) end(err error) {
 	t.ended.Do(func() {
+		t.byTap.Store(true)
 		t.turn.Lock()
 		defer t.turn.Unlock()
 		msg := tapMessage
@@ -177,7 +178,7 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 // both sides of the channel in either order; otherwise the channel's.
 func (t *tapped) close() {
 	reason := EndTarget
-	if t.first.Load() == 1 {
+	if t.userClosed.Load() && !t.byTap.Load() {
 		reason = EndClient
 	}
 	if ct, ok := t.tap.(connTap); ok {

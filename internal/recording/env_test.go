@@ -466,35 +466,7 @@ func (d *testSSHD) exec(sc *ssh.ServerConn, ch ssh.Channel, command string) {
 		_, _ = io.Copy(ch, ch)
 		exit(ch, 0)
 	case "scp", "sftp", "rsync":
-		switch {
-		case strings.HasSuffix(arg, "/partial"):
-			_, _ = io.WriteString(ch, "C0644 1 x")
-			exit(ch, 0)
-			return
-		case d.swap.Load():
-			_, _ = io.WriteString(ch, "$ ")
-		case name == "sftp":
-			init := make([]byte, 9)
-			if _, err := io.ReadFull(ch, init); err != nil {
-				exit(ch, 1)
-				return
-			}
-			_, _ = ch.Write([]byte{0, 0, 0, 5, 2, 0, 0, 0, 3})
-		case name == "rsync":
-			_, _ = ch.Write([]byte{31, 0, 0, 0})
-		case strings.Contains(arg, "-t"):
-			_, _ = ch.Write([]byte{0})
-		default:
-			// scp -f: the client acknowledges first.
-			ack := make([]byte, 1)
-			if _, err := io.ReadFull(ch, ack); err != nil {
-				exit(ch, 1)
-				return
-			}
-			_, _ = io.WriteString(ch, "C0644 5 notes.txt\nhello\x00")
-		}
-		_, _ = io.Copy(ch, ch)
-		exit(ch, 0)
+		d.transfer(ch, name, arg)
 	case "bytes":
 		var b []byte
 		_, _ = fmt.Sscanf(arg, "%x", &b)
