@@ -59,8 +59,16 @@ func Generate() map[string]func() ([]byte, error) {
 func Keys(tb testing.TB) keys.Dir {
 	tb.Helper()
 	dir := keys.Dir(tb.TempDir())
+	Into(tb, dir)
+	return dir
+}
+
+// Into writes the shared OIDC signing key into dir, making the folder
+// when it doesn't exist, for a test that runs pki.Load on a folder of
+// its own choosing, such as a server's <data_dir>/keys.
+func Into(tb testing.TB, dir keys.Dir) {
+	tb.Helper()
 	if err := dir.Create(pki.OIDCKey, oidcKey()); err != nil {
 		tb.Fatalf("pkitest: writing the OIDC signing key: %v", err)
 	}
-	return dir
 }

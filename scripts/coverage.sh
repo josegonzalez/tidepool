@@ -31,7 +31,11 @@ fi
 raw="$(mktemp)"
 trap 'rm -f "$raw"' EXIT
 
-go test -race -count=1 -covermode=atomic -coverprofile="$raw" "$@"
+# The SQLite engine (modernc.org/sqlite/lib, C translated to Go) is built
+# without the race detector's instrumentation, which made it most of the
+# tests' CPU time. Every other package keeps it; see docs/development.md
+# for why it is only that package.
+go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -count=1 -covermode=atomic -coverprofile="$raw" "$@"
 
 module="$(go list -m)"
 

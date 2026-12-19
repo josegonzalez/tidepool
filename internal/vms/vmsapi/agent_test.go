@@ -53,7 +53,7 @@ func newAgentEnv(t *testing.T) *agentEnv {
 	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.Store, Recorder: e.Recorder, Config: func() *config.Config { return cfg },
-		Clock: e.Clock, Logger: logger})
+		Clock: e.Clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 
@@ -136,12 +137,17 @@ type UI struct {
 
 // New returns the UI built from the embedded templates and static files.
 func New(o Options) (*UI, error) {
-	return build(embedded, o)
+	return newUI(o, embeddedFiles)
 }
 
 // build returns the UI built from fsys, which holds templates/ and
 // static/ like the embedded files.
 func build(fsys fs.FS, o Options) (*UI, error) {
+	return newUI(o, func() (*builtFiles, error) { return loadFiles(fsys) })
+}
+
+// newUI returns the UI with o's options, serving the files load returns.
+func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
@@ -171,6 +177,29 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 		defaults := config.Default()
 		u.cfg = func() *config.Config { return defaults }
 	}
+	files, err := load()
+	if err != nil {
+		return nil, err
+	}
+	u.assets, u.pages = files.assets, files.pages
+	return u, nil
+}
+
+// embeddedFiles are the static files and pages built from the embedded
+// files. They depend on nothing else and never change once built, so
+// they are built once per process and every UI shares them: gzipping the
+// static files is most of the cost of building a UI.
+var embeddedFiles = sync.OnceValues(func() (*builtFiles, error) { return loadFiles(embedded) })
+
+// builtFiles are the static files and parsed pages a UI serves.
+type builtFiles struct {
+	assets *assets
+	pages  *pages
+}
+
+// loadFiles builds the static files and pages from fsys, which holds
+// templates/ and static/ like the embedded files.
+func loadFiles(fsys fs.FS) (*builtFiles, error) {
 	static, err := fs.Sub(fsys, "static")
 	if err != nil {
 		return nil, err
@@ -179,13 +208,14 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u.assets, err = loadAssets(static, templates); err != nil {
+	f := &builtFiles{}
+	if f.assets, err = loadAssets(static, templates); err != nil {
 		return nil, fmt.Errorf("ui: static files: %w", err)
 	}
-	if u.pages, err = loadPages(templates, u.assets.url); err != nil {
+	if f.pages, err = loadPages(templates, f.assets.url); err != nil {
 		return nil, fmt.Errorf("ui: templates: %w", err)
 	}
-	return u, nil
+	return f, nil
 }
 
 // Mount adds the UI's routes to r, all behind SecurityHeaders. Use it as

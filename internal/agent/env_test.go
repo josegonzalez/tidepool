@@ -202,7 +202,7 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: e.pki, Clock: e.clock, Logger: logger, Revoked: e.hub.Revoked})
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },
-		Clock: e.clock, Logger: logger})
+		Clock: e.clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

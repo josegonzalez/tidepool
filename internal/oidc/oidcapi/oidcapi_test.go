@@ -139,7 +139,7 @@ func newEnv(t *testing.T, servers, withStores bool) *env {
 	}
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },
-		Clock: e.clock, Logger: logger})
+		Clock: e.clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

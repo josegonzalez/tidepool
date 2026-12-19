@@ -25,7 +25,8 @@ func TestAfterReloadFailures(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	rec := audit.New(audit.Options{Store: st, Logger: logger})
 	tpl := templates.New(templates.Options{Store: st, Recorder: rec, Config: cfgFn, Logger: logger})
-	authSvc, err := auth.New(ctx, auth.Options{Store: st, Recorder: rec, Config: cfgFn, Logger: logger, Templates: templateRefs(tpl)})
+	authSvc, err := auth.New(ctx, auth.Options{Store: st, Recorder: rec, Config: cfgFn, Logger: logger, Templates: templateRefs(tpl),
+		HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
