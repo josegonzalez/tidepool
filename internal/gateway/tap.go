@@ -111,9 +111,20 @@ type connTap struct {
 // when it doesn't tell them apart.
 func (c connTap) Stderr(p []byte) error {
 	if st, ok := c.SessionTap.(StderrTap); ok {
+		if c.slot != nil {
+			c.slot.output()
+		}
 		return st.Stderr(p)
 	}
 	return c.Output(p)
+}
+
+// Output notes the server's output for the server's idle timer.
+func (c connTap) Output(p []byte) error {
+	if c.slot != nil {
+		c.slot.output()
+	}
+	return c.SessionTap.Output(p)
 }
 
 // tapped is a proxied session channel's watch: the user's channel, the

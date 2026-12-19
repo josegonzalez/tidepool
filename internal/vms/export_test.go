@@ -22,3 +22,13 @@ func (s *Service) SweepLogged(ctx context.Context) { s.sweepLogged(ctx) }
 func (s *Service) RunCreate(ctx context.Context, v VM, job jobs.Job) error {
 	return s.runCreate(ctx, v, job)
 }
+
+// TimerAction runs the action of the server's timer that reason names,
+// with the settings of the server's template version.
+func (s *Service) TimerAction(ctx context.Context, v VM, reason string) (bool, error) {
+	set, err := s.settings(ctx, versions{}, v)
+	if err != nil {
+		return false, err
+	}
+	return s.timerAction(ctx, v.ID, set, reason)
+}

@@ -35,9 +35,7 @@ type step struct {
 	run  func(t *testing.T, s *suite)
 }
 
-// steps is the suite. Later milestones add theirs in place: M7.1 adds
-// stop on idle after "reconnect" (a template with a short idle_timeout,
-// then waiting for the server to stop without a session), and M8.1 adds
+// steps is the suite. Later milestones add theirs in place: M8.1 adds
 // recreate with the same volumes before "terminate" (a file written to
 // the home and data volumes, the server terminated and created again with
 // them, and the file read back).
@@ -49,6 +47,7 @@ var steps = []step{
 	{"stop", stepStop},
 	{"start", stepStart},
 	{"reconnect", stepConnect},
+	{"stop on idle", stepIdle},
 	{"terminate", stepTerminate},
 }
 
@@ -353,4 +352,49 @@ func stepTerminate(t *testing.T, s *suite) {
 	if st := containerState(t, name); st != "gone" {
 		t.Errorf("the terminated server's container is %s, want gone", st)
 	}
+}
+
+// stepIdle creates a second server from the idle template, holds a
+// session open longer than its idle timeout, and then waits for the
+// server to stop on its own once no session is open (§7.7).
+func stepIdle(t *testing.T, s *suite) {
+	idle := &suite{srv: s.srv, api: s.api, ssh: s.ssh}
+	t.Cleanup(func() { idle.cleanup(t) })
+	var created gen.VMAction
+	s.api.do(t, http.MethodPost, "/api/vms", map[string]string{"name": "e2e-idle", "template": idleTemplateName},
+		http.StatusAccepted, &created)
+	idle.vm = created.Vm
+	idle.waitState(t, gen.VMStateRunning, 3*time.Minute)
+	// An open gateway session keeps the server active past its idle
+	// timeout.
+	hold := idleTimeout + 5*time.Second
+	if stdout, stderr, err := s.ssh.run(idle.vm.Name, fmt.Sprintf("sleep %d", int(hold.Seconds()))); err != nil {
+		t.Fatalf("ssh %s: %v\nstdout:\n%s\nstderr:\n%s", idle.vm.Name, err, stdout, stderr)
+	}
+	if v := idle.get(t); v.State != gen.VMStateRunning {
+		t.Fatalf("the server is %s right after a session longer than its idle timeout, want running", v.State)
+	}
+	closed := time.Now()
+	idle.waitState(t, gen.VMStateStopped, 2*time.Minute)
+	if took := time.Since(closed); took < idleTimeout-2*time.Second {
+		t.Errorf("the server stopped %s after its session closed, before its idle timeout of %s", took, idleTimeout)
+	}
+	if st := containerState(t, idle.container(t)); st != "exited" {
+		t.Errorf("the idle server's container is %s, want exited", st)
+	}
+	// The system stopped it for being idle.
+	var page gen.AuditEventPage
+	s.api.do(t, http.MethodGet, "/api/admin/audit?q="+url.QueryEscape("action:vm.stop"), nil, http.StatusOK, &page)
+	found := false
+	for _, e := range page.Items {
+		if e.Target != nil && e.Target.Id != nil && *e.Target.Id == idle.vm.Id {
+			found = e.Actor.Kind == gen.AuditActorKindSystem && e.Details != nil && (*e.Details)["reason"] == "idle"
+			break
+		}
+	}
+	if !found {
+		t.Errorf("no vm.stop audit entry by the system for being idle: %+v", page.Items)
+	}
+	s.api.do(t, http.MethodDelete, "/api/vms/"+idle.vm.Id, nil, http.StatusAccepted, nil)
+	idle.waitState(t, gen.VMStateTerminated, 2*time.Minute)
 }

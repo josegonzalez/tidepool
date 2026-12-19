@@ -98,6 +98,8 @@ type envConfig struct {
 	perms  func(context.Context, string) (permissions.Permissions, error)
 	// jump replaces Options.Jump.
 	jump func(JumpResolver) JumpResolver
+	// activity is Options.Activity.
+	activity Activity
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -156,7 +158,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	}
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
-		Policy: ec.policy, Permissions: ec.perms, Clock: e.clock, Logger: log}
+		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
 	}

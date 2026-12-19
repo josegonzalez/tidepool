@@ -400,7 +400,7 @@ In `tunnel` mode the agent opens an outbound connection to the control server ov
 
 #### 7.6.3 Activity reports
 
-The agent sends a heartbeat over the control stream when its tunnel opens and every 30 seconds after. It always counts the open SSH and mosh sessions, and, as the template enables them, it names when a terminal last had input or output (`input`), and the CPU's use over `agent_load.window` and which of `agent_load.processes` are running (`agent_load`). The control server drops a heartbeat that comes sooner than 10 seconds after the last, records `agent_last_seen_at` on each, and records `last_activity_at` when an enabled signal shows activity (§7.7.1): an open session, input within the idle timeout, the CPU above `agent_load.cpu_percent`, or a listed process. Both, and the agent's version from its hello, are in the server's API (§13.2); a version that isn't 1-64 letters, digits and `. + _ -` is stored as none. Nothing acts on them yet: the idle timer and a missing agent come with M7. Heartbeats over the API (`POST /agent/heartbeat`), for `private_network` servers that have no tunnel, come later.
+The agent sends a heartbeat over the control stream when its tunnel opens and every 30 seconds after. It always counts the open SSH and mosh sessions, and, as the template enables them, it names when a terminal last had input or output (`input`), and the CPU's use over `agent_load.window` and which of `agent_load.processes` are running (`agent_load`). The control server drops a heartbeat that comes sooner than 10 seconds after the last, records `agent_last_seen_at` on each, and records `last_activity_at` when an enabled signal shows activity (§7.7.1): an open session, input within the idle timeout, the CPU above `agent_load.cpu_percent`, or a listed process. It records the heartbeat's time, except when input alone is the activity, when it records the input's own time (never later than the heartbeat), so the idle timer counts from the input; `last_activity_at` never moves back. Both, and the agent's version from its hello, are in the server's API (§13.2); a version that isn't 1-64 letters, digits and `. + _ -` is stored as none. The idle timer reads `last_activity_at` and `agent_last_seen_at` (§7.7); the "agent missing" flag (§7.6.5) comes with M7.6. Heartbeats over the API (`POST /agent/heartbeat`), for `private_network` servers that have no tunnel, come later.
 
 #### 7.6.4 Upgrades
 
@@ -421,7 +421,7 @@ A user with root on a server can stop or change the agent. Gateway sessions are 
 
 #### 7.6.6 Offline behavior
 
-When the agent loses contact with the control server, the server keeps working: direct sessions continue, and the agent buffers activity reports and recordings to upload when it reconnects. The control server does not apply idle actions to a server it cannot reach until the template's offline grace has passed. Each template sets the offline grace (default 6 hours) and the offline action (default: the agent stops the server itself, by powering it off from inside, after the grace). A template can set the offline action to `none`.
+When the agent loses contact with the control server, the server keeps working: direct sessions continue, and the agent buffers activity reports and recordings to upload when it reconnects. The control server does not apply idle actions to a server it cannot reach until the template's offline grace has passed: a running server whose agent hasn't been seen for three heartbeat intervals (90 seconds) can't be reached, and its idle action waits until `agent.offline_grace` has passed since the agent was last seen. Lifetime actions don't wait. The agent's own offline action comes with M7.6. Each template sets the offline grace (default 6 hours) and the offline action (default: the agent stops the server itself, by powering it off from inside, after the grace). A template can set the offline action to `none`.
 
 ### 7.7 Inactivity, lifetime and termination
 
@@ -431,12 +431,14 @@ Each template chooses which of these signals keep a server active:
 
 | Signal         | Counts as active when                                                                                    |
 | -------------- | -------------------------------------------------------------------------------------------------------- |
-| Open sessions  | Any SSH, mosh, web terminal or job session is connected, even with no input.                             |
+| Open sessions  | Any SSH, mosh, web terminal or job session is connected, or a port forward is open, even with no input.  |
 | Recent input   | A session has had input or output within the idle timeout.                                               |
 | Agent load     | The server's 5-minute CPU average is above 10%, or a process on the template's process list is running. |
 | Preview traffic| A request or connection went through one of the server's previews (§7.18).                              |
 
 The defaults enable all four. The idle timer resets on any enabled signal.
+
+The control server sees two sources. The agent's heartbeats (§7.6.3) report the sessions sshd and mosh-server hold, terminal input and output, and the agent load. The gateway reports every session it opens to a server (SSH, web terminal, mosh through the gateway and ProxyJump's) and every port forward: a `direct-tcpip` or `forwarded-tcpip` channel while it is open, and a remote forward (`tcpip-forward`) from when the server answers that it granted it until it is canceled or its connection ends (one asked for without a reply counts for nothing). These count as open sessions while open, and the data each way through a session or a forwarded channel counts as recent input; a session or forward closing counts as activity at that moment, so the idle timer runs from when the last one closed. The gateway's view is kept in memory, since a restart closes every gateway session; it is recorded in `last_activity_at` (§13.2) when the first session or forward to a server opens, at each timer check and as the control server stops, never moving it back. Job sessions and preview traffic count once jobs (§7.31) and previews (§7.18) arrive.
 
 #### 7.7.2 Timers and actions
 
@@ -446,6 +448,10 @@ The defaults enable all four. The idle timer resets on any enabled signal.
 - **Extend:** users with the permission can extend the lifetime of their server within the template's max lifetime rules, or pause it (§7.8).
 
 A stopped server's own timers stop. When a template's idle action is `stop`, its lifetime action still terminates a stopped server whose lifetime passes, if the lifetime action is `terminate`.
+
+The idle timer runs while a server is `running`, from the later of its last activity and when it last became `running`, so each start begins it again. The lifetime counts from the first time the server became `running` (`lifetime_started_at`, §10.1) and keeps counting while it is stopped: when it passes on a stopped server a `terminate` action runs and a `stop` action does nothing. A lifetime action that stopped the server ends that lifetime, and the next start begins a new one; a user's or the idle action's stop doesn't. When both timers have passed, the lifetime action runs. The timers use the template version the server was made from (§7.28).
+
+Tidepool checks the timers at startup, when the earliest one runs and at least every 30 seconds. An action moves the server to `stopping` or `terminating` and enqueues the same `vm.stop` or `vm.terminate` job a user's stop or terminate does, after checking in the same transaction that it is still due, so a session that opened meanwhile holds it. It is audited as `vm.stop` or `vm.terminate` with `system` as the actor and the reason (`idle`, with `idle_timeout`, or `lifetime`, with `max_lifetime`), and shown in the activity feed as `stopping  idle for 1h` or `terminating  reached its lifetime of 1d`. Sessions still open when the server stops or terminates aren't treated specially: the provider's stop ends them, and they end as `target_closed`; the notices before an action come with §7.22. Actions that came due while the control server was down run at its next start; their warnings come with §7.22.
 
 ### 7.8 Pausing auto-termination
 
@@ -1583,6 +1589,7 @@ CREATE TABLE vms (
   pool_state TEXT,                    -- null | ready | claimed
   is_job INTEGER NOT NULL DEFAULT 0,
   running_since TIMESTAMP, last_activity_at TIMESTAMP,
+  lifetime_started_at TIMESTAMP,      -- when the max lifetime began: the first running, until a lifetime action stopped the server (§7.7.2); running and stopped servers that predate it begin a fresh lifetime from the upgrade
   agent_last_seen_at TIMESTAMP, agent_version TEXT,
   bootstrap_run TEXT,                 -- the bootstrap run under way, while provisioning or bootstrapping (§7.4.1)
   bootstrap_steps TEXT,               -- the run's steps, comma-separated; reports of other steps are refused

@@ -367,7 +367,6 @@ func TestHeartbeat(t *testing.T) {
 	}
 	for name, hb := range map[string]vms.Heartbeat{
 		"sessions":  {Sessions: 1},
-		"input":     {InputAt: e.clock.Now()},
 		"cpu":       {CPUPercent: 51},
 		"processes": {Processes: []string{"make"}},
 	} {
@@ -376,6 +375,24 @@ func TestHeartbeat(t *testing.T) {
 		if _, a := seen(); !a.Equal(e.clock.Now()) {
 			t.Errorf("%s: not active", name)
 		}
+	}
+	// Input counts from when it happened, not from the heartbeat, and
+	// never from the future.
+	e.exec(`UPDATE vms SET last_activity_at = NULL WHERE id = ?`, v.ID)
+	typed := e.clock.Now()
+	beat(vms.Heartbeat{InputAt: typed})
+	if _, a := seen(); !a.Equal(typed) {
+		t.Errorf("input: active %v, want %v", a, typed)
+	}
+	beat(vms.Heartbeat{InputAt: e.clock.Now().Add(time.Hour)})
+	if _, a := seen(); !a.Equal(e.clock.Now()) {
+		t.Errorf("future input: active %v, want now %v", a, e.clock.Now())
+	}
+	// An older input doesn't move the last activity back.
+	later := e.clock.Now()
+	beat(vms.Heartbeat{InputAt: typed})
+	if _, a := seen(); !a.Equal(later) {
+		t.Errorf("older input: active %v, want %v", a, later)
 	}
 	// Old input and other processes aren't activity.
 	e.exec(`UPDATE vms SET last_activity_at = NULL WHERE id = ?`, v.ID)

@@ -99,6 +99,20 @@ const (
 // most sessions open (§7.11.6).
 const CodeTooManySessions = "too_many_sessions"
 
+// Activity is told of the sessions to servers, for their idle timers
+// (§7.7.1): every session that holds a SessionSlot, gateway, web terminal
+// and mosh alike. Each SessionOpened is matched by one SessionClosed.
+type Activity interface {
+	SessionOpened(vmID string)
+	SessionClosed(vmID string)
+	// SessionInput is a session's input or output.
+	SessionInput(vmID string)
+}
+
+// activityEvery is how often a slot passes its session's input and
+// output on to Activity at most.
+const activityEvery = time.Second
+
 // SessionSlot is one session counted against its user's session limit,
 // with the timers that end it at its target's longest session and after
 // it was idle too long. Every gateway session holds one, and so must
@@ -111,6 +125,9 @@ type SessionSlot struct {
 	// uncounted is set for a forwarded channel's slot, which has only
 	// the duration timer and doesn't count against the user's sessions.
 	uncounted bool
+	// vm is the server whose idle timer the session counts for, when
+	// the gateway has an Activity.
+	vm string
 
 	mu      sync.Mutex
 	closed  bool
@@ -123,6 +140,8 @@ type SessionSlot struct {
 	last    time.Time
 	timers  []clock.Timer
 	idle    clock.Timer
+	// told is when the slot last passed input or output to Activity.
+	told time.Time
 }
 
 // OpenSession counts a session of u's to t against the per-user session
@@ -164,7 +183,29 @@ func (s *Server) openSession(ctx context.Context, u auth.User, t Target,
 	}
 	s.userSessions[u.ID]++
 	s.mu.Unlock()
-	return &SessionSlot{s: s, userID: u.ID, p: p, opened: s.clock.Now()}, nil
+	slot := &SessionSlot{s: s, userID: u.ID, p: p, opened: s.clock.Now()}
+	if s.activityOpened(t) {
+		slot.vm = t.Agent.ID
+	}
+	return slot, nil
+}
+
+// activityOpened tells Activity a session or forward to t opened, and
+// reports whether it did: t is a server and the gateway has an
+// Activity.
+func (s *Server) activityOpened(t Target) bool {
+	if s.o.Activity == nil || t.Agent.Kind != pki.KindVM {
+		return false
+	}
+	s.o.Activity.SessionOpened(t.Agent.ID)
+	return true
+}
+
+// activityClosed tells Activity a session or forward to t closed.
+func (s *Server) activityClosed(t Target) {
+	if s.o.Activity != nil && t.Agent.Kind == pki.KindVM {
+		s.o.Activity.SessionClosed(t.Agent.ID)
+	}
 }
 
 // sessionPolicy is t's session policy, with the defaults for what it
@@ -243,6 +284,26 @@ func (l *SessionSlot) Input() {
 	l.mu.Lock()
 	l.last = now
 	l.mu.Unlock()
+	l.tell(now)
+}
+
+// output notes the server's output for its idle timer.
+func (l *SessionSlot) output() { l.tell(l.s.clock.Now()) }
+
+// tell passes the session's input or output at now to Activity, at most
+// once each activityEvery.
+func (l *SessionSlot) tell(now time.Time) {
+	if l.vm == "" {
+		return
+	}
+	l.mu.Lock()
+	if l.closed || (!l.told.IsZero() && now.Sub(l.told) < activityEvery) {
+		l.mu.Unlock()
+		return
+	}
+	l.told = now
+	l.mu.Unlock()
+	l.s.o.Activity.SessionInput(l.vm)
 }
 
 // armIdleLocked starts the idle timer of a started session with a
@@ -320,7 +381,7 @@ func (l *SessionSlot) handOff() *SessionSlot {
 	if l.idle != nil {
 		l.idle.Stop()
 	}
-	return &SessionSlot{s: l.s, userID: l.userID, p: l.p, opened: l.opened}
+	return &SessionSlot{s: l.s, userID: l.userID, p: l.p, opened: l.opened, vm: l.vm}
 }
 
 // Reason is why the slot ended its session, EndMaxDuration or EndIdle,
@@ -347,6 +408,9 @@ func (l *SessionSlot) Close() {
 		l.idle.Stop()
 	}
 	l.mu.Unlock()
+	if l.vm != "" {
+		l.s.o.Activity.SessionClosed(l.vm)
+	}
 	if l.uncounted {
 		return
 	}
