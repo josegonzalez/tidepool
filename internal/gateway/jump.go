@@ -111,9 +111,9 @@ func (ss *session) jumps(ctx context.Context, in <-chan ssh.NewChannel) <-chan s
 
 // jump handles a direct-tcpip channel to host:22 when it is a ProxyJump,
 // and reports whether it was handled: one to the user's server is served
-// as a nested connection, and before the connection's hop opens, when it
-// can't be a port forward, one to anything else is refused as naming no
-// server. After the hop it is a port forward.
+// as a nested connection. Any other is left to the connection: a port
+// forward once its hop is open, and before, where it can't be one, a
+// ProxyJump that names no server (rejectPreHop).
 func (ss *session) jump(ctx context.Context, nc ssh.NewChannel, host string) bool {
 	_, found, err := ss.srv.o.Jump(ctx, ss.user, host)
 	switch {
@@ -122,19 +122,32 @@ func (ss *session) jump(ctx context.Context, nc ssh.NewChannel, host string) boo
 			ss.srv.log.Error("gateway: looking up a ProxyJump's server", slog.String("user", ss.user.Username),
 				slog.String("error", err.Error()))
 		}
+		if ss.c.hopped.Load() {
+			// It may well be a port forward.
+			return false
+		}
 		_ = nc.Reject(ssh.ConnectionFailed, lookupFailed)
 		return true
-	case !found && ss.c.hopped.Load():
-		return false
 	case !found:
-		ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, Target{}, CodeNoServer, map[string]any{"requested": requested(host),
-			"key_fingerprint": ss.fp, "via": jumpDetail})
-		_ = nc.Reject(ssh.Prohibited, jumpNoServer(host))
-		return true
+		return false
 	}
 	ss.c.markJumped()
 	ss.srv.startJump(ctx, ss, nc, host)
 	return true
+}
+
+// rejectPreHop refuses a channel the connection can't serve, as it has no
+// hop: port 22 of a host that isn't one of the user's servers as a
+// ProxyJump naming no server, audited as such, and any other with msg.
+func (ss *session) rejectPreHop(ctx context.Context, nc ssh.NewChannel, msg string) {
+	host, ok := jumpHost(nc)
+	if !ok || !ss.jumpsOn() {
+		_ = nc.Reject(ssh.Prohibited, msg)
+		return
+	}
+	ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, Target{}, CodeNoServer, map[string]any{"requested": requested(host),
+		"key_fingerprint": ss.fp, "via": jumpDetail})
+	_ = nc.Reject(ssh.Prohibited, jumpNoServer(host))
 }
 
 // startJump admits the nested connection of a ProxyJump to host and
@@ -154,13 +167,35 @@ func (s *Server) startJump(ctx context.Context, outer *session, nc ssh.NewChanne
 		s.wg.Done()
 		return
 	}
-	go ssh.DiscardRequests(reqs)
+	// The channel is fully closed once the client answered its close, or
+	// the outer connection closed: its requests end then.
+	released := make(chan struct{})
+	go func() {
+		ssh.DiscardRequests(reqs)
+		close(released)
+	}()
 	// A connection the gateway closed meanwhile closes the channel.
 	raw.set(ch)
 	go func() {
-		defer s.wg.Done()
 		s.serveJump(ctx, outer, c, host)
+		s.releaseJump(outer, c, released)
 	}()
+}
+
+// releaseJump stops counting a nested connection that closed, once its
+// channel is fully closed, so what a client that doesn't answer the close
+// leaves behind stays within its user's MaxPerUser. A close the client
+// doesn't answer within RefusalTimeout closes the outer connection.
+func (s *Server) releaseJump(outer *session, c *conn, released <-chan struct{}) {
+	defer s.wg.Done()
+	defer s.forget(c)
+	t := s.clock.AfterFunc(s.lim.RefusalTimeout, func() {
+		s.log.Warn("gateway: a ProxyJump's client didn't close its channel; closing its connection",
+			slog.String("user", outer.user.Username), slog.String("client_ip", outer.c.ip))
+		outer.c.closeBy(byGateway)
+	})
+	defer t.Stop()
+	<-released
 }
 
 // admitJump counts a nested connection as its user's, and its goroutine
@@ -194,7 +229,6 @@ func (s *Server) admitJump(outer *conn, raw net.Conn) (*conn, *Refusal) {
 // the connection is then served as any other, routed to host. Closing
 // outer closes it.
 func (s *Server) serveJump(ctx context.Context, outer *session, c *conn, host string) {
-	c.onClose(func() { s.forget(c) })
 	defer c.close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -263,25 +297,74 @@ func (s *Server) jumpConfig(outer *session, st *authState, kexDone func()) *ssh.
 // jumpOnly serves a connection whose client opened a ProxyJump before
 // anything that needed its own route: it carries ProxyJump connections
 // until the client closes it, and refuses its own channels and requests.
-func (ss *session) jumpOnly() {
+func (ss *session) jumpOnly(ctx context.Context) {
 	ss.globals.serve(refuseGlobal)
 	ss.srv.log.Info("gateway: the connection carries ProxyJump connections only", slog.String("user", ss.user.Username),
 		slog.String("client_ip", ss.c.ip))
-	for nc := range ss.chans {
-		_ = nc.Reject(ssh.Prohibited, jumpOnlyRefused)
+	for {
+		nc, ok := ss.nextChannel()
+		if !ok {
+			return
+		}
+		ss.rejectPreHop(ctx, nc, jumpOnlyRefused)
 	}
 }
 
-// waitJump waits, for a connection whose route was refused with err, for
-// what its client does first: a ProxyJump, when it reports true, so the
-// refusal isn't the client's to see; or its first other channel, kept
-// for the refusal, or nothing within RefusalTimeout. Its global requests
-// are refused meanwhile, as they are either way.
-func (ss *session) waitJump(ctx context.Context, err error) bool {
-	if !ss.jumpsOn() || !errors.As(err, new(*Refusal)) {
+// hasJumped reports whether the connection's client opened a ProxyJump.
+func (ss *session) hasJumped() bool {
+	select {
+	case <-ss.c.jumpedC():
+		return true
+	default:
+		return false
+	}
+}
+
+// waitJump waits, for a connection whose route was refused, for what its
+// client does first: a ProxyJump, when it reports true, so the refusal
+// isn't the client's to see; or its first other channel, kept for the
+// refusal, or nothing until the refusal's deadline, RefusalTimeout from
+// now, which refuse keeps. ProxyJumps naming no server are refused
+// meanwhile, and so are its global requests, as they are either way.
+func (ss *session) waitJump(ctx context.Context) bool {
+	if !ss.jumpsOn() {
 		return false
 	}
 	ss.globals.serve(refuseGlobal)
+	ss.deadline = ss.srv.clock.Now().Add(ss.srv.lim.RefusalTimeout)
+	timer := ss.srv.clock.NewTimer(ss.srv.lim.RefusalTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ss.c.jumpedC():
+			return true
+		case nc, ok := <-ss.chans:
+			if !ok {
+				return false
+			}
+			if _, isJump := jumpHost(nc); isJump {
+				ss.rejectPreHop(ctx, nc, "")
+				continue
+			}
+			ss.pending = nc
+			return false
+		case <-timer.C():
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// awaitFirst waits, for a connection routed by its user name to a server
+// of that name, as a ProxyJump's may be, for what its client does first
+// before the hop opens: a ProxyJump, when it reports true, so the hop
+// isn't made for nothing; or its first other channel, kept for after the
+// hop, a remote forward held for it, or nothing within RefusalTimeout.
+func (ss *session) awaitFirst(ctx context.Context) bool {
+	if !ss.jumpsOn() {
+		return false
+	}
 	timer := ss.srv.clock.NewTimer(ss.srv.lim.RefusalTimeout)
 	defer timer.Stop()
 	select {
@@ -291,6 +374,7 @@ func (ss *session) waitJump(ctx context.Context, err error) bool {
 		if ok {
 			ss.pending = nc
 		}
+	case <-ss.globals.held:
 	case <-timer.C():
 	case <-ctx.Done():
 	}

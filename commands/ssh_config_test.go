@@ -55,15 +55,15 @@ func sshConfigAPI(t *testing.T, host string, port int) *httptest.Server {
 func TestSSHConfig(t *testing.T) {
 	sshConfigAPI(t, "tidepool.example.com", 2222)
 	want := "# Tidepool servers of vera, through the gateway at tidepool.example.com port 2222. Written by `tidepool ssh-config`.\n" +
-		"\nHost brave-otter\n  HostName brave-otter\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
+		"\nHost brave-otter\n  HostName brave-otter\n  Port 22\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
 		"  HostKeyAlias [tidepool.example.com]:2222\n" +
-		"\nHost quiet-heron\n  HostName quiet-heron\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
+		"\nHost quiet-heron\n  HostName quiet-heron\n  Port 22\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
 		"  HostKeyAlias [tidepool.example.com]:2222\n"
 	if out := ok(t, "ssh-config"); out != want {
 		t.Errorf("ssh-config = %q", out)
 	}
 	if out := ok(t, "ssh-config", "--json"); !strings.Contains(out, `"host_key_alias": "[tidepool.example.com]:2222"`) ||
-		!strings.Contains(out, `"proxy_jump": "vera@tidepool.example.com:2222"`) {
+		!strings.Contains(out, `"proxy_jump": "vera@tidepool.example.com:2222"`) || !strings.Contains(out, `"port": 22`) {
 		t.Errorf("ssh-config --json = %q", out)
 	}
 
@@ -86,6 +86,14 @@ func TestSSHConfig(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "conf.d", "tidepool")
 	ok(t, "ssh-config", "--write", "--file", other)
 	if b, _ := os.ReadFile(other); string(b) != want {
+		t.Errorf("wrote %q", b)
+	}
+	// --write --json writes the file, then prints the entries.
+	asJSON := filepath.Join(t.TempDir(), "json")
+	if out := ok(t, "ssh-config", "--write", "--json", "--file", asJSON); !strings.Contains(out, `"host": "brave-otter"`) {
+		t.Errorf("ssh-config --write --json = %q", out)
+	}
+	if b, _ := os.ReadFile(asJSON); string(b) != want {
 		t.Errorf("wrote %q", b)
 	}
 	// A file that can't be written.

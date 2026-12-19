@@ -26,15 +26,24 @@ func TestGateway(t *testing.T) {
 			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 		})
 	}
-	for _, tc := range []struct{ publicURL, host, want string }{
-		{"https://tidepool.example.com", "other.example.com", "tidepool.example.com"},
-		{"https://tidepool.example.com:8443/base", "other.example.com", "tidepool.example.com"},
-		{"https://[2001:db8::1]:8443", "other.example.com", "2001:db8::1"},
-		{"", "other.example.com:8080", "other.example.com"},
-		{"", "other.example.com", "other.example.com"},
+	for _, tc := range []struct {
+		advertise, publicURL, host, want string
+		port                             int
+	}{
+		{"", "https://tidepool.example.com", "other.example.com", "tidepool.example.com", 2222},
+		{"", "https://tidepool.example.com:8443/base", "other.example.com", "tidepool.example.com", 2222},
+		{"", "https://[2001:db8::1]:8443", "other.example.com", "2001:db8::1", 2222},
+		{"", "", "other.example.com:8080", "other.example.com", 2222},
+		{"", "", "other.example.com", "other.example.com", 2222},
+		{"", "", "[2001:db8::2]:8080", "2001:db8::2", 2222},
+		{"", "", "[2001:db8::3]", "2001:db8::3", 2222},
+		// gateway.advertise_addr wins over both.
+		{"ssh.example.com:22", "https://tidepool.example.com", "other.example.com", "ssh.example.com", 22},
+		{"[2001:db8::4]:2200", "", "other.example.com", "2001:db8::4", 2200},
 	} {
 		cfg := config.Default()
 		cfg.Server.PublicURL = tc.publicURL
+		cfg.Gateway.AdvertiseAddr = tc.advertise
 		srv := server.New(server.Options{Config: func() *config.Config { return cfg }, Logger: slog.New(slog.DiscardHandler),
 			Clock: clock.New(), Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 			Mount: Mount(Options{Config: func() *config.Config { return cfg }, Port: func() int { return 2222 }})})
@@ -42,7 +51,7 @@ func TestGateway(t *testing.T) {
 		req.Host = tc.host
 		resp := v.Serve(t, srv.Handler(), req)
 		var got gen.Gateway
-		if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &got) != nil || got.Host != tc.want || got.Port != 2222 {
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &got) != nil || got.Host != tc.want || got.Port != tc.port {
 			t.Errorf("%q, %q: %d %s", tc.publicURL, tc.host, resp.StatusCode, resp.Body)
 		}
 	}

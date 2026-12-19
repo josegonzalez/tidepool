@@ -180,6 +180,7 @@ func TestDefaults(t *testing.T) {
 		"host_defaults.grant_expiry":               "end",
 		"discovery.gone_grace":                     "1d",
 		"reconcile.interval":                       "10m",
+		"gateway.advertise_addr":                   "",
 		"retention.recordings.archive_after":       "7d",
 		"retention.recordings.local":               "30d",
 		"retention.recordings.archive":             "1y",

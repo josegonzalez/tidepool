@@ -67,10 +67,16 @@ func (c *SSHConfigCommand) AutocompleteFlags() complete.Flags {
 		complete.Flags{"--write": complete.PredictNothing, "--file": complete.PredictFiles("*")})
 }
 
+// sshPort is the port a ProxyJump names on each server: the gateway
+// serves port 22 of the user's servers as nested connections, whatever
+// port a client's config would otherwise use.
+const sshPort = 22
+
 // sshHost is one Host entry.
 type sshHost struct {
 	Host         string `json:"host"`
 	HostName     string `json:"hostname"`
+	Port         int    `json:"port"`
 	User         string `json:"user"`
 	ProxyJump    string `json:"proxy_jump"`
 	HostKeyAlias string `json:"host_key_alias"`
@@ -92,17 +98,20 @@ func (c *SSHConfigCommand) Run(args []string) int {
 			return err
 		}
 		hosts := sshHosts(me.Username, gw, servers)
-		if c.IsJSON() {
-			return c.OutputJSON(hosts)
-		}
 		text := sshConfigText(me.Username, gw, hosts)
-		if !c.write {
+		path := ""
+		if c.write {
+			if path, err = c.writeFile(text); err != nil {
+				return err
+			}
+		}
+		switch {
+		case c.IsJSON():
+			// With --write, the file is written first.
+			return c.OutputJSON(hosts)
+		case !c.write:
 			c.Ui.Output(strings.TrimSuffix(text, "\n"))
 			return nil
-		}
-		path, err := c.writeFile(text)
-		if err != nil {
-			return err
 		}
 		c.Ui.Output(fmt.Sprintf("Wrote %d Host entries to %s. Include it from ~/.ssh/config with a line `Include %s` before any Host entry.",
 			len(hosts), path, path))
@@ -136,7 +145,7 @@ func sshHosts(username string, gw gen.Gateway, servers []gen.VM) []sshHost {
 	jump, alias := gatewayAddr(gw)
 	hosts := make([]sshHost, 0, len(servers))
 	for _, v := range servers {
-		hosts = append(hosts, sshHost{Host: v.Name, HostName: v.Name, User: username, ProxyJump: username + "@" + jump, HostKeyAlias: alias})
+		hosts = append(hosts, sshHost{Host: v.Name, HostName: v.Name, Port: sshPort, User: username, ProxyJump: username + "@" + jump, HostKeyAlias: alias})
 	}
 	slices.SortFunc(hosts, func(a, b sshHost) int { return strings.Compare(a.Host, b.Host) })
 	return hosts
@@ -163,8 +172,8 @@ func sshConfigText(username string, gw gen.Gateway, hosts []sshHost) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Tidepool servers of %s, through the gateway at %s port %d. Written by `tidepool ssh-config`.\n", username, gw.Host, gw.Port)
 	for _, h := range hosts {
-		fmt.Fprintf(&b, "\nHost %s\n  HostName %s\n  User %s\n  ProxyJump %s\n  HostKeyAlias %s\n", h.Host, h.HostName, h.User,
-			h.ProxyJump, h.HostKeyAlias)
+		fmt.Fprintf(&b, "\nHost %s\n  HostName %s\n  Port %d\n  User %s\n  ProxyJump %s\n  HostKeyAlias %s\n", h.Host, h.HostName,
+			h.Port, h.User, h.ProxyJump, h.HostKeyAlias)
 	}
 	return b.String()
 }

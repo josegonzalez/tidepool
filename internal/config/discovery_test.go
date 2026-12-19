@@ -105,6 +105,20 @@ func TestReconcileValidation(t *testing.T) {
 	checkProblems(t, problems(t, c), nil)
 }
 
+func TestGatewayValidation(t *testing.T) {
+	t.Parallel()
+	for _, addr := range []string{"ssh.example.com", ":2222", "ssh.example.com:0", "ssh.example.com:65536", "ssh.example.com:ssh"} {
+		c := validDefault()
+		c.Gateway.AdvertiseAddr = addr
+		checkProblems(t, problems(t, c), []string{"gateway.advertise_addr: must be host:port, with a port from 1 to 65535"})
+	}
+	for _, addr := range []string{"", "ssh.example.com:2222", "[2001:db8::1]:22"} {
+		c := validDefault()
+		c.Gateway.AdvertiseAddr = addr
+		checkProblems(t, problems(t, c), nil)
+	}
+}
+
 func goodSource() DiscoverySource {
 	return DiscoverySource{
 		Name: "aws-legacy", Provider: "aws", Region: "us-east-1", Filter: map[string]string{"Role": "legacy", "Owner": "*"},

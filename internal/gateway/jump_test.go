@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,7 +260,10 @@ func TestJumpAfterARefusedRoute(t *testing.T) {
 	if len(e.audited()) != before+1 {
 		t.Errorf("audited %q", e.audited())
 	}
-	_ = c3.Close()
+	// It closes then, RefusalTimeout after it opened, not twice that.
+	closed := make(chan error, 1)
+	go func() { closed <- c3.Wait() }()
+	_ = recv(t, "the refused connection to close", closed)
 }
 
 func TestJumpFollowsTheConnectModes(t *testing.T) {
@@ -332,6 +337,32 @@ func TestJumpCountsAgainstTheUsersLimits(t *testing.T) {
 	}
 	e.waitAudited("gateway.connect success  vera "+vmID, "gateway.refuse failure "+CodeTooMany+" vera ",
 		"gateway.refuse failure "+CodeTooManySessions+" vera "+vmID)
+	if got := e.sessionRefusalsVia(); !slices.Equal(got, []string{jumpDetail}) {
+		t.Errorf("the session refusal came via %q", got)
+	}
+}
+
+// sessionRefusalsVia returns the "via" detail of the session limit's
+// refusals.
+func (e *env) sessionRefusalsVia() []string {
+	e.t.Helper()
+	e.rec.Flush()
+	rows, err := e.st.ReadDB().Query(`SELECT coalesce(json_extract(details, '$.via'), '') FROM audit_events
+		WHERE action = 'gateway.refuse' AND (json_extract(details, '$.sessions') IS NOT NULL
+		OR json_extract(details, '$.error') = 'session limits unreadable') ORDER BY id`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func TestJumpEndsWithItsUser(t *testing.T) {
@@ -368,6 +399,15 @@ func TestJumpLookupFails(t *testing.T) {
 	}
 	if !strings.Contains(e.logs.String(), "the database is gone") {
 		t.Error("the failure wasn't logged")
+	}
+	// After the hop, it may well be a port forward: the policy decides.
+	e.server(vera, "brave-otter", vms.StateRunning)
+	c2 := e.mustDial("brave-otter", key)
+	if out, _, _ := run(t, c2, "whoami"); out != "vera\n" {
+		t.Errorf("whoami = %q", out)
+	}
+	if _, err := c2.Dial("tcp", "internal-db:22"); err == nil || !strings.Contains(err.Error(), "port_forwarding") {
+		t.Errorf("a forward after the hop = %v", err)
 	}
 }
 
@@ -419,3 +459,227 @@ type closeChannel struct {
 }
 
 func (c *closeChannel) Close() error { c.closed = true; return nil }
+
+func TestForwardToPort22BeforeTheHop(t *testing.T) {
+	t.Parallel()
+	// ssh -W internal-db:22 brave-otter@gw opens its forward before the
+	// hop: it waits for the hop and is a port forward, for a user who may
+	// forward.
+	release, looked := make(chan struct{}), make(chan struct{}, 1)
+	var once sync.Once
+	e := newEnv(t, grant(permissions.Permissions{PortForwarding: true}), func(c *envConfig) {
+		dial := c.dial
+		c.dial = func(ctx context.Context, tg Target) (net.Conn, error) {
+			<-release
+			return dial(ctx, tg)
+		}
+		c.jump = func(j JumpResolver) JumpResolver {
+			return func(ctx context.Context, u auth.User, host string) (Route, bool, error) {
+				r, found, err := j(ctx, u, host)
+				if host == "internal-db" {
+					looked <- struct{}{}
+				}
+				return r, found, err
+			}
+		}
+	})
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.server(vera, "brave-otter", vms.StateRunning)
+	c := e.mustDial("brave-otter", key)
+	type opened struct {
+		c   net.Conn
+		err error
+	}
+	done := make(chan opened, 1)
+	go func() {
+		fc, err := c.Dial("tcp", "internal-db:22")
+		done <- opened{fc, err}
+	}()
+	recv(t, "the forward to be looked up", looked)
+	once.Do(func() { close(release) })
+	fwd := recv(t, "the forward", done)
+	if fwd.err != nil {
+		t.Fatal(fwd.err)
+	}
+	echo(t, fwd.c, "before the hop")
+	_ = fwd.c.Close()
+	e.waitAudited("gateway.connect success  vera " + vmID)
+}
+
+func TestJumpSkipsTheHopOfItsRoute(t *testing.T) {
+	t.Parallel()
+	// ProxyJump vera@gw routes the outer connection to a server named
+	// vera, here one whose agent is offline: a client that jumps first
+	// gets no hop there, and one whose hop failed keeps its jumps.
+	e := newEnv(t)
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.serverID(vera, "eeeeeeeeeeeeeeeeeeeeeeeeee", "vera", vms.StateRunning)
+	e.server(vera, "brave-otter", vms.StateRunning)
+	c := e.mustDial("vera", key)
+	nested := e.mustJump(c, "brave-otter:22", key)
+	if out, _, _ := run(t, nested, "whoami"); out != "vera\n" {
+		t.Errorf("whoami = %q", out)
+	}
+	if got := e.audited(); !slices.Equal(got, []string{"gateway.connect success  vera " + vmID}) {
+		t.Errorf("audited %q", got)
+	}
+
+	// A client that opens nothing gets its hop once the wait is up; it
+	// fails, and a jump after keeps the connection open past the
+	// refusal's time.
+	c2 := e.mustDial("vera", key)
+	e.advanceUntilRefused(CodeAgentOffline, DefaultRefusalTimeout)
+	nested2 := e.mustJump(c2, "brave-otter:22", key)
+	e.clock.Advance(2 * DefaultRefusalTimeout)
+	if out, _, _ := run(t, nested2, "whoami"); out != "vera\n" {
+		t.Errorf("whoami after the refusal = %q", out)
+	}
+	// Its own sessions are still refused.
+	if _, errOut, status := run(t, c2, "true"); status != 1 || !strings.Contains(errOut, "is not connected to Tidepool") {
+		t.Errorf("a session on the refused connection = %q, %d", errOut, status)
+	}
+	if out, _, _ := run(t, nested2, "whoami"); out != "vera\n" {
+		t.Errorf("whoami after the session = %q", out)
+	}
+}
+
+// stuckChannel is a ProxyJump's channel whose client never answers the
+// gateway's close: its requests don't end until the test ends them.
+type stuckChannel struct {
+	reqs   chan *ssh.Request
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (s *stuckChannel) Accept() (ssh.Channel, <-chan *ssh.Request, error) { return s, s.reqs, nil }
+func (s *stuckChannel) Reject(ssh.RejectionReason, string) error          { return nil }
+func (s *stuckChannel) ChannelType() string                               { return chanDirectTCPIP }
+func (s *stuckChannel) ExtraData() []byte                                 { return nil }
+func (s *stuckChannel) Read([]byte) (int, error)                          { return 0, io.EOF }
+func (s *stuckChannel) Write(p []byte) (int, error)                       { return len(p), nil }
+func (s *stuckChannel) CloseWrite() error                                 { return nil }
+func (s *stuckChannel) Stderr() io.ReadWriter                             { return nil }
+func (s *stuckChannel) SendRequest(string, bool, []byte) (bool, error)    { return false, nil }
+
+func (s *stuckChannel) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+func TestJumpHoldsItsSlotUntilTheChannelCloses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.server(vera, "brave-otter", vms.StateRunning)
+	c := e.mustDial("brave-otter", key)
+	if out, _, _ := run(t, c, "whoami"); out != "vera\n" {
+		t.Errorf("whoami = %q", out)
+	}
+	var oc *conn
+	e.gw.mu.Lock()
+	for x := range e.gw.conns {
+		oc = x
+	}
+	e.gw.mu.Unlock()
+	outer := &session{srv: e.gw, c: oc, user: vera, fp: ssh.FingerprintSHA256(key.PublicKey())}
+	nc := &stuckChannel{reqs: make(chan *ssh.Request), closed: make(chan struct{})}
+	e.gw.startJump(e.ctx, outer, nc, "brave-otter")
+	// The nested connection ends at once, and its channel is closed.
+	recv(t, "the channel to close", nc.closed)
+	// The client doesn't answer: the nested connection still counts.
+	e.gw.mu.Lock()
+	n := len(e.gw.byUser[vera.ID])
+	e.gw.mu.Unlock()
+	if n != 2 {
+		t.Errorf("%d connections counted, want 2", n)
+	}
+	// Past RefusalTimeout the gateway closes the outer connection.
+	eventually(t, "the outer connection to close", func() bool {
+		e.clock.Advance(DefaultRefusalTimeout)
+		return oc.closedBy.Load() == byGateway
+	})
+	_ = c.Wait()
+	close(nc.reqs)
+	eventually(t, "the slot to be given back", func() bool { return e.gw.Conns() == 0 })
+}
+
+func TestUserNamedRouteHopsForARemoteForward(t *testing.T) {
+	t.Parallel()
+	// A connection routed by the user's name to their server of that
+	// name hops as soon as its client asks for a remote forward.
+	e := newEnv(t, grant(permissions.Permissions{PortForwarding: true}))
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.server(vera, "vera", vms.StateRunning)
+	c := e.mustDial("vera", key)
+	ln, err := c.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close()
+	e.waitAudited("gateway.connect success  vera " + vmID)
+}
+
+func TestUserNamedRouteSessionIsNotDelayed(t *testing.T) {
+	t.Parallel()
+	// ssh vera@gw to vera's server named vera opens its session at once:
+	// the hop opens for it, the clock never moving.
+	e := newEnv(t)
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.server(vera, "vera", vms.StateRunning)
+	c := e.mustDial("vera", key)
+	if out, _, _ := run(t, c, "whoami"); out != "vera\n" {
+		t.Errorf("whoami = %q", out)
+	}
+}
+
+func TestUserNamedRouteForwardsAfterTheWait(t *testing.T) {
+	t.Parallel()
+	// ssh -N -L on the same route opens nothing at first: the hop opens
+	// once the wait is up, and forwards go through it.
+	e := newEnv(t, grant(permissions.Permissions{PortForwarding: true}))
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.server(vera, "vera", vms.StateRunning)
+	c := e.mustDial("vera", key)
+	connected := func() bool { return slices.Contains(e.audited(), "gateway.connect success  vera "+vmID) }
+	eventually(t, "the hop after the wait", func() bool {
+		if connected() {
+			return true
+		}
+		e.clock.Advance(time.Second)
+		return false
+	})
+	fwd, err := c.Dial("tcp", "127.0.0.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo(t, fwd, "after the wait")
+	_ = fwd.Close()
+}
+
+func TestOpenSessionAuditsItsRefusal(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *envConfig) {
+		c.policy = func(context.Context, Target) (SessionPolicy, error) {
+			p := DefaultSessionPolicy()
+			p.MaxPerUser = 1
+			return p, nil
+		}
+	})
+	vera := e.user("vera", auth.RoleDeveloper)
+	l, err := e.gw.OpenSession(e.ctx, vera, Target{}, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := e.gw.OpenSession(e.ctx, vera, Target{}, "127.0.0.1"); err == nil {
+		t.Fatal("a second session opened")
+	}
+	e.waitAudited("gateway.refuse failure " + CodeTooManySessions + " vera ")
+}

@@ -166,6 +166,9 @@ type globals struct {
 	start chan func(*ssh.Request)
 	// refuse answers a request false (refuseGlobal).
 	refuse func(*ssh.Request)
+	// held is closed once a forwarding request is held for the hop.
+	held     chan struct{}
+	heldOnce sync.Once
 }
 
 // maxHeldGlobal is the most global requests held, refused ones included;
@@ -181,7 +184,7 @@ type heldGlobal struct {
 
 // newGlobals reads reqs until the connection closes.
 func newGlobals(reqs <-chan *ssh.Request) *globals {
-	g := &globals{start: make(chan func(*ssh.Request), 1), refuse: refuseGlobal}
+	g := &globals{start: make(chan func(*ssh.Request), 1), refuse: refuseGlobal, held: make(chan struct{})}
 	go g.run(reqs)
 	return g
 }
@@ -203,6 +206,9 @@ func (g *globals) run(reqs <-chan *ssh.Request) {
 			case isForwardRequest(req.Type) && forwards < maxQueuedGlobal:
 				forwards++
 				held = append(held, heldGlobal{req: req})
+				if g.held != nil {
+					g.heldOnce.Do(func() { close(g.held) })
+				}
 			case !req.WantReply:
 				// Nothing waits for its answer.
 			case len(held) == 0:

@@ -451,7 +451,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	// on to the jump's own ssh.
 	cfgFile := filepath.Join(dir, "ssh_config")
 	alias := "[" + gwHost + "]:" + gwPort
-	cfgText := "Host brave-otter\n  HostName brave-otter\n  User " + me.Username + "\n  ProxyJump " + me.Username + "@" + gwHost + ":" +
+	cfgText := "Host brave-otter\n  HostName brave-otter\n  Port 22\n  User " + me.Username + "\n  ProxyJump " + me.Username + "@" + gwHost + ":" +
 		gwPort + "\n  HostKeyAlias " + alias + "\n\nHost *\n  UserKnownHostsFile " + knownHosts + "\n  StrictHostKeyChecking yes\n" +
 		"  IdentitiesOnly yes\n  IdentityAgent none\n  BatchMode yes\n  IdentityFile " + filepath.Join(dir, "id_user") + "\n"
 	if err := os.WriteFile(cfgFile, []byte(cfgText), 0o600); err != nil {

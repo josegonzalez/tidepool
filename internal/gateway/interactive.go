@@ -83,7 +83,7 @@ func (ss *session) awaitSession(ctx context.Context) (*first, error) {
 			return nil, context.Canceled
 		}
 		if nc.ChannelType() != "session" {
-			_ = nc.Reject(ssh.Prohibited, forwardingRefused)
+			ss.rejectPreHop(ctx, nc, forwardingRefused)
 			continue
 		}
 		if !ss.claimChannel(nc) {
@@ -318,7 +318,7 @@ func (ss *session) connect(ctx context.Context, r Route) (Target, error) {
 	ss.first = f
 	flowDone := make(chan struct{})
 	defer close(flowDone)
-	ss.chans = ss.hold(ss.chans, flowDone)
+	ss.chans = ss.hold(ctx, ss.chans, flowDone)
 	t, err := r.Connect(ctx, f.t)
 	if err != nil && t.Agent.ID == "" {
 		t = r.Target
@@ -331,7 +331,7 @@ func (ss *session) connect(ctx context.Context, r Route) (Target, error) {
 // rejected as the proxy does, and up to maxQueuedOpen sessions wait for
 // the server, past which they're rejected. Once flowDone is closed the
 // channels it returns are the connection's, in order.
-func (ss *session) hold(in <-chan ssh.NewChannel, flowDone <-chan struct{}) <-chan ssh.NewChannel {
+func (ss *session) hold(ctx context.Context, in <-chan ssh.NewChannel, flowDone <-chan struct{}) <-chan ssh.NewChannel {
 	out := make(chan ssh.NewChannel, maxQueuedOpen)
 	gone := make(chan struct{})
 	ss.c.onClose(func() { close(gone) })
@@ -349,7 +349,7 @@ func (ss *session) hold(in <-chan ssh.NewChannel, flowDone <-chan struct{}) <-ch
 			default:
 			}
 			if nc.ChannelType() != "session" {
-				_ = nc.Reject(ssh.Prohibited, forwardingRefused)
+				ss.rejectPreHop(ctx, nc, forwardingRefused)
 				continue
 			}
 			select {
