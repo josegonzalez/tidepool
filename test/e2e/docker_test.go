@@ -1,0 +1,312 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+)
+
+// suite is what the steps share: the server, the admin's API client and
+// OpenSSH set up for the gateway, and the Tidepool server the steps act
+// on.
+type suite struct {
+	srv *server
+	api *client
+	ssh sshClient
+	vm  gen.VM
+	// sessions counts the gateway sessions to vm so far.
+	sessions int
+}
+
+// step is one stage of the suite. Steps run in order against one server,
+// each after the ones before it passed.
+type step struct {
+	name string
+	run  func(t *testing.T, s *suite)
+}
+
+// steps is the suite. Later milestones add theirs in place: M7.1 adds
+// stop on idle after "reconnect" (a template with a short idle_timeout,
+// then waiting for the server to stop without a session), and M8.1 adds
+// recreate with the same volumes before "terminate" (a file written to
+// the home and data volumes, the server terminated and created again with
+// them, and the file read back).
+var steps = []step{
+	{"create", stepCreate},
+	{"connect", stepConnect},
+	{"recording", stepRecording},
+	{"stop", stepStop},
+	{"start", stepStart},
+	{"reconnect", stepConnect},
+	{"terminate", stepTerminate},
+}
+
+// TestDocker runs the steps against the real server, the Docker example
+// provider and the local Docker.
+func TestDocker(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Fatal("the docker CLI isn't installed")
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Fatal("the OpenSSH client isn't installed")
+	}
+	arch := dockerArch(t)
+	serverBin, agentBin := binaries(t, arch)
+	buildImage(t, agentBin, arch)
+	srv := startServer(t, serverBin, agentBin, arch)
+	s := &suite{srv: srv, api: signIn(t, srv.base)}
+	dir := t.TempDir()
+	key, pub := sshKey(t, dir)
+	s.api.do(t, http.MethodPost, "/api/me/keys", map[string]string{"public_key": pub}, http.StatusCreated, nil)
+	s.ssh = sshClient{port: srv.sshPort, key: key, knownHosts: dir + "/known_hosts"}
+	t.Cleanup(func() { s.cleanup(t) })
+
+	for _, st := range steps {
+		if !t.Run(st.name, func(t *testing.T) { st.run(t, s) }) {
+			t.FailNow()
+		}
+	}
+}
+
+// container is the Docker container of the suite's server: the name in
+// its instance id, <host>:<name>.
+func (s *suite) container(t *testing.T) string {
+	t.Helper()
+	if s.vm.InstanceId == nil {
+		t.Fatal("the server has no instance id")
+	}
+	_, name, ok := strings.Cut(*s.vm.InstanceId, ":")
+	if !ok {
+		t.Fatalf("instance id %q isn't <host>:<name>", *s.vm.InstanceId)
+	}
+	return name
+}
+
+// cleanup logs what helps tell why a run failed, and removes the
+// containers and volumes of the suite's server whatever happened.
+func (s *suite) cleanup(t *testing.T) {
+	if s.vm.Id == "" {
+		return
+	}
+	if t.Failed() {
+		var events gen.VMEventList
+		if status, b := s.api.raw(t, http.MethodGet, "/api/vms/"+s.vm.Id+"/events", nil); status == http.StatusOK && json.Unmarshal(b, &events) == nil {
+			var log strings.Builder
+			for _, e := range events.Items {
+				fmt.Fprintf(&log, "%s %s %s\n", e.At.Format(time.TimeOnly), e.Kind, e.Detail)
+			}
+			t.Logf("server events:\n%s", log.String())
+		}
+		if s.vm.InstanceId != nil {
+			out, _ := exec.Command("docker", "logs", "--tail", "200", s.container(t)).CombinedOutput()
+			t.Logf("container log:\n%s", out)
+		}
+	}
+	label := "label=tidepool.vm=" + s.vm.Id
+	out, err := exec.Command("docker", "container", "ls", "--all", "--quiet", "--filter", label).Output()
+	if err == nil {
+		if ids := strings.Fields(string(out)); len(ids) > 0 {
+			_ = exec.Command("docker", append([]string{"container", "rm", "--force", "--volumes"}, ids...)...).Run()
+		}
+	}
+}
+
+// get reads the server again.
+func (s *suite) get(t *testing.T) gen.VM {
+	t.Helper()
+	s.api.do(t, http.MethodGet, "/api/vms/"+s.vm.Id, nil, http.StatusOK, &s.vm)
+	return s.vm
+}
+
+// waitState waits for the server to reach state, failing at once when it
+// fails.
+func (s *suite) waitState(t *testing.T, state gen.VMState, timeout time.Duration) {
+	t.Helper()
+	eventually(t, timeout, "the server becoming "+string(state), func() (bool, string) {
+		v := s.get(t)
+		if v.State == gen.VMStateFailed && state != gen.VMStateFailed {
+			msg := ""
+			if v.Error != nil {
+				msg = *v.Error
+			}
+			t.Fatalf("the server failed: %s", msg)
+		}
+		return v.State == state, "it is " + string(v.State)
+	})
+}
+
+// stepCreate creates a server from the template, and waits for its agent
+// to join and finish the bootstrap.
+func stepCreate(t *testing.T, s *suite) {
+	var created gen.VMAction
+	s.api.do(t, http.MethodPost, "/api/vms", map[string]string{"name": "e2e", "template": templateName}, http.StatusAccepted, &created)
+	s.vm = created.Vm
+	s.waitState(t, gen.VMStateRunning, 3*time.Minute)
+	if s.vm.AgentVersion == nil || *s.vm.AgentVersion != version {
+		t.Errorf("agent version = %v, want %s", s.vm.AgentVersion, version)
+	}
+	if st := containerState(t, s.container(t)); st != "running" {
+		t.Errorf("the container is %s, want running", st)
+	}
+	// Every bootstrap step succeeded.
+	var events gen.VMEventList
+	s.api.do(t, http.MethodGet, "/api/vms/"+s.vm.Id+"/events", nil, http.StatusOK, &events)
+	succeeded := map[gen.BootstrapStep]bool{}
+	for _, e := range events.Items {
+		if e.Kind == "step" && e.Step != nil && e.Status != nil && *e.Status == gen.BootstrapStatusSucceeded {
+			succeeded[*e.Step] = true
+		}
+	}
+	for _, want := range []gen.BootstrapStep{gen.Sshd, gen.Account} {
+		if !succeeded[want] {
+			t.Errorf("no succeeded %s step in the events: %+v", want, events.Items)
+		}
+	}
+}
+
+// marker is what the command prints; the command line holds the sum, not
+// its result, so the output can only come from the server's shell.
+const (
+	markerCommand = "echo tidepool-e2e-$((6*7)) && id -un"
+	marker        = "tidepool-e2e-42"
+)
+
+// stepConnect runs a command on the server through the gateway with the
+// OpenSSH client.
+func stepConnect(t *testing.T, s *suite) {
+	stdout, stderr, err := s.ssh.run(s.vm.Name, markerCommand)
+	if err != nil {
+		t.Fatalf("ssh %s: %v\nstdout:\n%s\nstderr:\n%s", s.vm.Name, err, stdout, stderr)
+	}
+	s.sessions++
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 || lines[0] != marker || lines[1] == "root" || lines[1] == "" {
+		t.Fatalf("ssh printed %q, want %s and the owner's login\nstderr:\n%s", stdout, marker, stderr)
+	}
+}
+
+// stepRecording finds the session, waits for its recording to be kept,
+// and reads the .cast as a player does: an asciicast v2 header, then
+// events in time order whose output holds what the command printed.
+func stepRecording(t *testing.T, s *suite) {
+	var sess gen.Session
+	eventually(t, 30*time.Second, "the session's recording", func() (bool, string) {
+		var page gen.SessionPage
+		s.api.do(t, http.MethodGet, "/api/sessions?server="+url.QueryEscape(s.vm.Id), nil, http.StatusOK, &page)
+		if len(page.Items) != s.sessions {
+			return false, fmt.Sprintf("%d sessions, want %d", len(page.Items), s.sessions)
+		}
+		sess = page.Items[0]
+		if sess.EndedAt == nil || sess.Recording == nil || sess.Recording.State != gen.RecordingStateLocal {
+			return false, fmt.Sprintf("the session is %+v", sess)
+		}
+		return true, ""
+	})
+	if sess.Command == nil || *sess.Command != markerCommand {
+		t.Errorf("the session's command = %v, want %q", sess.Command, markerCommand)
+	}
+	if sess.ExitStatus == nil || *sess.ExitStatus != 0 {
+		t.Errorf("the session's exit status = %v, want 0", sess.ExitStatus)
+	}
+	if sess.Recording.Incomplete {
+		t.Error("the recording is incomplete")
+	}
+
+	status, b := s.api.raw(t, http.MethodGet, "/api/recordings/"+sess.Recording.Id+".cast", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET the recording = %d\n%s", status, b)
+	}
+	output := playCast(t, string(b))
+	if !strings.Contains(output, marker) {
+		t.Errorf("the recording's output %q doesn't hold %s", output, marker)
+	}
+}
+
+// playCast checks an asciicast v2 recording and returns its output.
+func playCast(t *testing.T, cast string) string {
+	t.Helper()
+	lines := bufio.NewScanner(strings.NewReader(cast))
+	lines.Buffer(nil, 1<<20)
+	if !lines.Scan() {
+		t.Fatal("the recording is empty")
+	}
+	var header struct {
+		Version int `json:"version"`
+		Width   int `json:"width"`
+		Height  int `json:"height"`
+	}
+	if err := json.Unmarshal(lines.Bytes(), &header); err != nil {
+		t.Fatalf("the recording's header %q: %v", lines.Text(), err)
+	}
+	if header.Version != 2 || header.Width <= 0 || header.Height <= 0 {
+		t.Errorf("the recording's header = %+v, want version 2 and a size", header)
+	}
+	var out strings.Builder
+	last := 0.0
+	for lines.Scan() {
+		var ev []any
+		if err := json.Unmarshal(lines.Bytes(), &ev); err != nil || len(ev) != 3 {
+			t.Fatalf("the recording's event %q isn't [time, code, data]: %v", lines.Text(), err)
+		}
+		at, ok1 := ev[0].(float64)
+		code, ok2 := ev[1].(string)
+		data, ok3 := ev[2].(string)
+		if !ok1 || !ok2 || !ok3 {
+			t.Fatalf("the recording's event %q isn't [time, code, data]", lines.Text())
+		}
+		if at < last {
+			t.Errorf("the recording's event at %v comes after one at %v", at, last)
+		}
+		last = at
+		if code == "o" {
+			out.WriteString(data)
+		}
+	}
+	if err := lines.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// stepStop stops the server: its container stops and is kept.
+func stepStop(t *testing.T, s *suite) {
+	s.api.do(t, http.MethodPost, "/api/vms/"+s.vm.Id+"/stop", nil, http.StatusAccepted, nil)
+	s.waitState(t, gen.VMStateStopped, 2*time.Minute)
+	if st := containerState(t, s.container(t)); st != "exited" {
+		t.Errorf("the stopped server's container is %s, want exited", st)
+	}
+}
+
+// stepStart starts the stopped server, in the same container, and waits
+// for its agent to join again.
+func stepStart(t *testing.T, s *suite) {
+	before := s.container(t)
+	s.api.do(t, http.MethodPost, "/api/vms/"+s.vm.Id+"/start", nil, http.StatusAccepted, nil)
+	s.waitState(t, gen.VMStateRunning, 3*time.Minute)
+	if after := s.container(t); after != before {
+		t.Errorf("the started server's container is %s, want %s", after, before)
+	}
+	if st := containerState(t, before); st != "running" {
+		t.Errorf("the started server's container is %s, want running", st)
+	}
+}
+
+// stepTerminate terminates the server: its container goes.
+func stepTerminate(t *testing.T, s *suite) {
+	name := s.container(t)
+	s.api.do(t, http.MethodDelete, "/api/vms/"+s.vm.Id, nil, http.StatusAccepted, nil)
+	s.waitState(t, gen.VMStateTerminated, 2*time.Minute)
+	if st := containerState(t, name); st != "gone" {
+		t.Errorf("the terminated server's container is %s, want gone", st)
+	}
+}
