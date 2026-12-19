@@ -36,6 +36,11 @@
 //     allow them (forward.go); X11 forwarding is refused, and the
 //     user's key never reaches the server.
 //
+// A direct-tcpip channel to port 22 of one of the user's servers, as
+// ssh -J opens, is a ProxyJump (jump.go): a nested connection through
+// the same steps from the handshake on, where the same key
+// authenticates again, routed to the server the channel names.
+//
 // Connections and refusals are audited (gateway.connect, gateway.refuse
 // and gateway.auth_failure) with key fingerprints and certificate
 // serials, never keys or certificates.
@@ -188,6 +193,9 @@ type Options struct {
 	Users Users
 	// Resolve finds the server a connection asks for. Required.
 	Resolve Resolver
+	// Jump, when set, finds the server a ProxyJump names (jump.go);
+	// without it every direct-tcpip channel is a port forward.
+	Jump JumpResolver
 	// Dial connects to a server's sshd. Required.
 	Dial Dialer
 	// HostKeys checks the host key the server's sshd presents against

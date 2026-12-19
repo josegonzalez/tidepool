@@ -132,12 +132,16 @@ type SessionSlot struct {
 // the audit log. The slot must be closed when the session ends; Start
 // starts its timers.
 func (s *Server) OpenSession(ctx context.Context, u auth.User, t Target, clientIP string) (*SessionSlot, error) {
-	return s.openSession(ctx, u, t, clientIP, false)
+	return s.openSession(ctx, u, t, func(code string, details map[string]any) {
+		s.auditFrom(ctx, clientIP, false, &u, auditRefuse, t, code, details)
+	})
 }
 
-// openSession is OpenSession, audited as the web terminal's when web is
-// set.
-func (s *Server) openSession(ctx context.Context, u auth.User, t Target, clientIP string, web bool) (*SessionSlot, error) {
+// openSession is OpenSession, with refused auditing a refusal: a
+// connection's sessions are audited as the connection's are (a web
+// terminal's, a ProxyJump's).
+func (s *Server) openSession(ctx context.Context, u auth.User, t Target,
+	refused func(code string, details map[string]any)) (*SessionSlot, error) {
 	p, err := s.sessionPolicy(ctx, t)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -147,7 +151,7 @@ func (s *Server) openSession(ctx context.Context, u auth.User, t Target, clientI
 			slog.String("error", err.Error()))
 		r := &Refusal{Code: CodeHopFailed,
 			Message: fmt.Sprintf("the gateway couldn't read the session limits of server %q; try again in a moment", t.Name)}
-		s.auditFrom(ctx, clientIP, web, &u, auditRefuse, t, r.Code, map[string]any{"error": "session limits unreadable"})
+		refused(r.Code, map[string]any{"error": "session limits unreadable"})
 		return nil, r
 	}
 	s.mu.Lock()
@@ -155,7 +159,7 @@ func (s *Server) openSession(ctx context.Context, u auth.User, t Target, clientI
 		s.mu.Unlock()
 		r := &Refusal{Code: CodeTooManySessions, Message: fmt.Sprintf(
 			"you have %d sessions open through Tidepool, and at most %d are allowed; close one and try again", n, p.MaxPerUser)}
-		s.auditFrom(ctx, clientIP, web, &u, auditRefuse, t, r.Code, map[string]any{"sessions": n, "max_sessions": p.MaxPerUser})
+		refused(r.Code, map[string]any{"sessions": n, "max_sessions": p.MaxPerUser})
 		return nil, r
 	}
 	s.userSessions[u.ID]++
@@ -336,7 +340,9 @@ func (l *SessionSlot) Close() {
 // openSlot opens the slot of a session of ss's to t, whose channel
 // opened at opened.
 func (ss *session) openSlot(ctx context.Context, t Target, opened time.Time) (*SessionSlot, error) {
-	slot, err := ss.srv.openSession(ctx, ss.user, t, ss.c.ip, ss.c.web)
+	slot, err := ss.srv.openSession(ctx, ss.user, t, func(code string, details map[string]any) {
+		ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, t, code, details)
+	})
 	if err == nil {
 		slot.opened = opened
 	}

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/gateway/gatewayapi"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
@@ -419,15 +421,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// reported, or an admin accepted, and refuses any other (§7.11.7).
 	// Sessions are limited by their server's template (§7.11.6), and
 	// port and agent forwarding by the user's permission sets (§7.11.4).
+	// ProxyJump to a user's server is a nested gateway connection, not a
+	// port forward (§7.11.2).
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
-	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
-		Config: mgr.Current, Clock: c.clock, Logger: logger})
+	connect := gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
+		Config: mgr.Current, Clock: c.clock, Logger: logger}
 	dial := gateway.TunnelDialer(tunnels, c.sshPort)
 	if uiTest != nil && uiTest.dial != nil {
 		dial = uiTest.dial(hostKeys, dial)
 	}
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: resolve, Dial: dial, HostKeys: hostKeys,
+		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions,
 		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Permissions: authSvc.Permissions, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
@@ -499,6 +503,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: hostKeys, VMs: vmSvc})(r)
+			gatewayapi.Mount(gatewayapi.Options{Config: mgr.Current, Port: func() int { return listenPort(sshLn) }})(r)
 			auditapi.Mount(auditOpts)(r)
 			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
@@ -650,6 +655,13 @@ func feedViewer(r *http.Request) (activity.Viewer, error) {
 		return activity.Viewer{}, activity.ErrUnauthenticated
 	}
 	return activity.Viewer{ID: p.User.ID, Admin: p.ActsAsAdmin()}, nil
+}
+
+// listenPort is the port ln listens on, for GET /api/gateway.
+func listenPort(ln net.Listener) int {
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	n, _ := strconv.Atoi(port)
+	return n
 }
 
 // reloadNotifier reloads the configuration through mgr and, when the

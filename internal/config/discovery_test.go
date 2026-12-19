@@ -105,6 +105,37 @@ func TestReconcileValidation(t *testing.T) {
 	checkProblems(t, problems(t, c), nil)
 }
 
+func TestValidHost(t *testing.T) {
+	t.Parallel()
+	for _, h := range []string{"tidepool.example.com", "localhost", "a-1.b2", "192.0.2.1", "2001:db8::1"} {
+		if !ValidHost(h) {
+			t.Errorf("%q is invalid", h)
+		}
+	}
+	for _, h := range []string{"", "a b", "a\nb", "a_b", "-a", "a-", "a..b", "a.", "[2001:db8::1]", "fe80::1%eth0", strings.Repeat("a.", 127) + "a"} {
+		if ValidHost(h) {
+			t.Errorf("%q is valid", h)
+		}
+	}
+}
+
+func TestGatewayValidation(t *testing.T) {
+	t.Parallel()
+	for _, addr := range []string{"ssh.example.com", ":2222", "ssh.example.com:0", "ssh.example.com:65536", "ssh.example.com:ssh",
+		// Nothing that could break out of an ssh_config line.
+		"ssh.example.com\n  ProxyCommand evil:22", "[ssh.example.com\nProxyCommand x]:22", "ssh example.com:22", "ssh_host:22",
+		"-ssh.example.com:22", "ssh..example.com:22", "[ssh.example.com]:22", "[192.0.2.1]:22", "[fe80::1%eth0]:22"} {
+		c := validDefault()
+		c.Gateway.AdvertiseAddr = addr
+		checkProblems(t, problems(t, c), []string{"gateway.advertise_addr: must be host:port, with a hostname or an IP address (IPv6 in brackets) and a port from 1 to 65535"})
+	}
+	for _, addr := range []string{"", "ssh.example.com:2222", "localhost:22", "192.0.2.1:22", "[2001:db8::1]:22"} {
+		c := validDefault()
+		c.Gateway.AdvertiseAddr = addr
+		checkProblems(t, problems(t, c), nil)
+	}
+}
+
 func goodSource() DiscoverySource {
 	return DiscoverySource{
 		Name: "aws-legacy", Provider: "aws", Region: "us-east-1", Filter: map[string]string{"Role": "legacy", "Owner": "*"},

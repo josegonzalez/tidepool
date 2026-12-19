@@ -40,6 +40,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"terminate": func() (cli.Command, error) {
 			return &TerminateCommand{apiCommand: api()}, nil
 		},
+		"ssh-config": func() (cli.Command, error) {
+			return &SSHConfigCommand{apiCommand: api()}, nil
+		},
 		"host-keys list": func() (cli.Command, error) {
 			return &HostKeysListCommand{apiCommand: api()}, nil
 		},

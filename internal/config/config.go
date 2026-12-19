@@ -17,9 +17,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -50,6 +53,8 @@ type Config struct {
 	// Reconcile holds how often provider resources are compared with
 	// the servers (§7.1.4).
 	Reconcile Reconcile `yaml:"reconcile" secret:"false"`
+	// Gateway holds how the SSH gateway is advertised (§7.11.2).
+	Gateway   Gateway   `yaml:"gateway" secret:"false"`
 	Retention Retention `yaml:"retention" secret:"false"`
 	// PermissionSets are permission sets declared in the file (§7.26.4),
 	// which win over a database set of the same name.
@@ -433,6 +438,28 @@ const MinReconcileInterval = time.Minute
 func (r Reconcile) validate(ch *checker) {
 	if r.Interval != 0 && r.Interval.Std() < MinReconcileInterval {
 		ch.add("reconcile.interval", "must be at least 1m, or off")
+	}
+}
+
+// Gateway holds how users are told to reach the SSH gateway (§7.11.2).
+type Gateway struct {
+	// AdvertiseAddr is the host:port GET /api/gateway and `tidepool
+	// ssh-config` give for the gateway; empty is public_url's host and
+	// ssh_listen's port.
+	AdvertiseAddr string `yaml:"advertise_addr"`
+}
+
+func (g Gateway) validate(ch *checker) {
+	if g.AdvertiseAddr == "" {
+		return
+	}
+	host, port, err := net.SplitHostPort(g.AdvertiseAddr)
+	n, perr := strconv.Atoi(port)
+	// An IPv6 address must be in brackets, and only an IPv6 address.
+	ip, ipErr := netip.ParseAddr(host)
+	bracketed := strings.HasPrefix(g.AdvertiseAddr, "[")
+	if err != nil || !ValidHost(host) || bracketed != (ipErr == nil && ip.Is6()) || perr != nil || n < 1 || n > 65535 {
+		ch.add("gateway.advertise_addr", "must be host:port, with a hostname or an IP address (IPv6 in brackets) and a port from 1 to 65535")
 	}
 }
 

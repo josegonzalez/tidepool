@@ -91,6 +91,32 @@ type connector struct {
 // template's) and connect.on_missing (§7.1.3), and one on its way to
 // running is waited for, its progress log shown in the session.
 func Connector(o ConnectOptions) Resolver {
+	return newConnector(o).resolve
+}
+
+// Jumper finds the user's server a ProxyJump names (§7.11.2): a host
+// that is the name or id of one of the user's own servers that aren't
+// terminated, routed as the SSH address of it is. Any other host names
+// none, so a jump never creates a server.
+func Jumper(o ConnectOptions) JumpResolver {
+	return newConnector(o).jump
+}
+
+func (c *connector) jump(ctx context.Context, u auth.User, host string) (Route, bool, error) {
+	id := vms.ValidID(host)
+	if !id && !vms.ValidName(host) {
+		return Route{}, false, nil
+	}
+	v, found, err := c.find(ctx, u, host, id)
+	if err != nil || !found {
+		return Route{}, false, err
+	}
+	r, err := c.route(ctx, u, v)
+	return r, true, err
+}
+
+// newConnector is a connector with o's defaults filled in.
+func newConnector(o ConnectOptions) *connector {
 	if o.WaitTimeout <= 0 {
 		o.WaitTimeout = DefaultWaitTimeout
 	}
@@ -103,7 +129,7 @@ func Connector(o ConnectOptions) Resolver {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return (&connector{o: o}).resolve
+	return &connector{o: o}
 }
 
 // address is a parsed SSH user name.

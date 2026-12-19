@@ -94,6 +94,8 @@ type envConfig struct {
 	// policy and perms are Options.Policy and Options.Permissions.
 	policy func(context.Context, Target) (SessionPolicy, error)
 	perms  func(context.Context, string) (permissions.Permissions, error)
+	// jump replaces Options.Jump.
+	jump func(JumpResolver) JumpResolver
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -144,9 +146,13 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		e.report()
 	}
 	e.servers = newFakeFleet(e.clock)
-	resolve := Connector(ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
-		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log})
-	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: resolve,
+	co := ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
+		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log}
+	jump := Jumper(co)
+	if ec.jump != nil {
+		jump = ec.jump(jump)
+	}
+	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap,
 		Policy: ec.policy, Permissions: ec.perms, Clock: e.clock, Logger: log}
 	if ec.sign != nil {

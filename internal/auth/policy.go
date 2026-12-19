@@ -195,6 +195,9 @@ var DefaultRules = map[string]Rule{
 	"GET /api/vms/{id}/host-keys":                         {},
 	"POST /api/admin/vms/{id}/host-keys/{key_id}/accept":  ruleAdmin,
 	"POST /api/admin/vms/{id}/host-keys/{key_id}/dismiss": ruleAdmin,
+	// Where the SSH gateway listens (§7.11.2), for tidepool ssh-config:
+	// any signed-in caller.
+	"GET /api/gateway": {},
 	// The web terminal (§7.14, §13.6) is for a person at a browser: a
 	// token's WebSocket would come with no origin to check.
 	"GET /api/vms/{id}/terminal": ruleBrowser,
