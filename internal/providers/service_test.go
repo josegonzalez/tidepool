@@ -464,8 +464,21 @@ func TestHealth(t *testing.T) {
 	if !strings.Contains(h.log.String(), "provider degraded") {
 		t.Errorf("log = %s", h.log.String())
 	}
-	// The next success recovers it.
-	if _, err := h.svc.Call(ctx, "docker", "", req); err != nil {
+	if got := h.svc.Degraded(); !slices.Equal(got, []string{"Docker"}) {
+		t.Errorf("Degraded = %v", got)
+	}
+	if !h.svc.Unsupported("DOCKER", providers.ModeVolumeCreate) || h.svc.Unsupported("docker", providers.ModeRegions) {
+		t.Error("Unsupported")
+	}
+	// Only a probe calls it now: another call is refused without
+	// counting.
+	_, err = h.svc.Call(ctx, "docker", "", req)
+	if de, ok := errors.AsType[*providers.DegradedError](err); !ok || de.Provider != "Docker" || !errors.Is(err, providers.ErrDegraded) ||
+		err.Error() != "the provider Docker is degraded" {
+		t.Fatalf("call of a degraded provider: %v", err)
+	}
+	// The next success, a probe's, recovers it.
+	if _, err := h.svc.Call(providers.WithProbe(ctx), "docker", "", req); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.svc.Health("docker"); got != providers.HealthHealthy {

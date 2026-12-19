@@ -58,9 +58,9 @@ func TestTerminateWaitsForAnInFlightCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The terminate's first attempt finds the create's handler still
-	// running and tries again later.
+	// running and tries again later, without using up an attempt.
 	waitFor(t, func() bool {
-		return e.jobFailedOnce(v.ID)
+		return e.terminateDeferred(v.ID)
 	})
 	close(p.release)
 	waitFor(t, func() bool {
@@ -87,12 +87,12 @@ func TestTerminateWaitsForAnInFlightCreate(t *testing.T) {
 	}
 }
 
-// jobFailedOnce reports whether the server's terminate job has had an
-// attempt fail.
-func (e *env) jobFailedOnce(id string) bool {
+// terminateDeferred reports whether the server's terminate job waits for
+// its other jobs, having used up no attempt.
+func (e *env) terminateDeferred(id string) bool {
 	var n int
-	_ = e.st.ReadDB().QueryRow(`SELECT count(*) FROM jobs WHERE vm_id = ? AND kind = ? AND attempts > 0 AND state = 'pending'`,
-		id, vms.KindTerminate).Scan(&n)
+	_ = e.st.ReadDB().QueryRow(`SELECT count(*) FROM jobs WHERE vm_id = ? AND kind = ? AND attempts = 0 AND state = 'pending'
+		AND error = 'waiting for the server''s other jobs to finish'`, id, vms.KindTerminate).Scan(&n)
 	return n > 0
 }
 

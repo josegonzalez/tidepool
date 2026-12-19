@@ -772,7 +772,7 @@ func (s *Service) Destroy(ctx context.Context, id string) (jobs.Job, error) {
 		}
 		var err error
 		job, _, err = s.queue.EnqueueTx(ctx, tx, KindDestroy, destroyPayload{ItemID: it.ID, ProviderID: it.ProviderID,
-			InstanceID: it.InstanceID, VMID: it.VMID}, jobs.DedupeKey(it.ProviderID+"/"+it.InstanceID+"/"+it.VMID))
+			InstanceID: it.InstanceID, VMID: it.VMID}, jobs.DedupeKey(it.ProviderID+"/"+it.InstanceID+"/"+it.VMID), jobs.RetryForever())
 		if err != nil {
 			return err
 		}
@@ -805,8 +805,8 @@ func (s *Service) recorded(ctx context.Context, q interface {
 }
 
 // errRecorded is a destroy refused because a server records the
-// instance now.
-var errRecorded = jobs.Permanent(jobs.Safe(errors.New("a server records the instance now, so it isn't destroyed")))
+// instance now: the job gives up for good, as done.
+var errRecorded = errors.New("a server records the instance now, so it isn't destroyed")
 
 // errStillThere is a destroy whose instance the provider still lists.
 var errStillThere = jobs.Safe(errors.New("the provider still reports the instance after destroying it"))
@@ -824,6 +824,10 @@ func (s *Service) runDestroy(ctx context.Context, job jobs.Job) error {
 	in, err := s.provs.Get(ctx, p.ProviderID)
 	if err != nil {
 		return jobs.Permanent(jobs.Safe(errors.New("the instance's provider no longer exists")))
+	}
+	if s.provs.Health(in.Name) == providers.HealthDegraded {
+		// It waits for the provider to recover (§7.34.4).
+		return jobs.Hold(in.Name)
 	}
 	res, region := "", ""
 	if p.VMID != "" {
@@ -857,8 +861,12 @@ func (s *Service) runDestroy(ctx context.Context, job jobs.Job) error {
 		return nil
 	})
 	if errors.Is(err, errRecorded) {
+		// Nothing is left to do: the job ends without it counting as a
+		// cleanup that keeps failing (§7.34.2).
+		s.log.Info("reconcile: a server records the instance now, so it isn't destroyed", "provider", in.Name,
+			"instance", p.InstanceID)
 		s.remove(ctx, p.ItemID)
-		return err
+		return nil
 	}
 	if err != nil {
 		return providerErr(err)
@@ -887,6 +895,9 @@ func (s *Service) runDestroy(ctx context.Context, job jobs.Job) error {
 // providerErr marks a provider's failure safe to show, and an
 // unsupported mode permanent.
 func providerErr(err error) error {
+	if de, ok := errors.AsType[*providers.DegradedError](err); ok {
+		return jobs.Hold(de.Provider)
+	}
 	if errors.Is(err, providers.ErrUnsupported) {
 		return jobs.Permanent(jobs.Safe(err))
 	}

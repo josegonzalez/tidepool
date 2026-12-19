@@ -23,7 +23,7 @@
             <td role="cell" data-label="Server"><a href="/vms/{{.ID}}">{{.Name}}</a></td>
             <td role="cell" data-label="Owner">{{.Owner}}</td>
             <td role="cell" data-label="Template">{{.Template}}</td>
-            <td role="cell" data-label="State">{{template "state" .State}}</td>
+            <td role="cell" data-label="State">{{template "state" .State}}{{template "flags" .}}</td>
             <td role="cell" data-label="Est. $/mo" class="mono">{{.Rate}}</td>
             <td role="cell" data-label="Agent seen">{{.Agent}}</td>
           </tr>

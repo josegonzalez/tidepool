@@ -75,7 +75,14 @@ func (c *ListCommand) Run(args []string) int {
 		}
 		rows := make([][]string, 0, len(items))
 		for _, v := range items {
-			rows = append(rows, []string{v.Id, v.Name, v.Owner, v.Template, v.Region, string(v.State)})
+			state := string(v.State)
+			if v.WaitingForProvider {
+				state += " (waiting for provider)"
+			}
+			if v.AgentMissing {
+				state += " (agent missing)"
+			}
+			rows = append(rows, []string{v.Id, v.Name, v.Owner, v.Template, v.Region, state})
 		}
 		return c.OutputTable([]string{"ID", "Name", "Owner", "Template", "Region", "State"}, rows)
 	})

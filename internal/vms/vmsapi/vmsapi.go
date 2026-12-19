@@ -80,6 +80,9 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
 	case errors.Is(err, vms.ErrNameTaken):
 		server.WriteError(w, http.StatusConflict, "name_taken", "You already have a server with that name.")
+	case errors.Is(err, vms.ErrProviderDegraded):
+		server.WriteError(w, http.StatusConflict, "provider_degraded",
+			"The template's provider is degraded; ask to queue the server to have it made once the provider recovers.")
 	case errors.Is(err, vms.ErrState):
 		server.WriteError(w, http.StatusConflict, "conflict", "The server's state doesn't allow this.")
 	case errors.Is(err, vms.ErrPauseOff):
@@ -140,7 +143,8 @@ func VMJSON(v vms.VM) gen.VM {
 		Template: v.TemplateName, TemplateVersion: v.TemplateVersion, ProviderId: v.ProviderID, Region: v.Region,
 		Arch: gen.VMArch(v.Arch), State: gen.VMState(v.State), InstanceId: optional(v.InstanceID),
 		Addresses: gen.VMAddresses{Public: list(v.Addresses.Public), Private: list(v.Addresses.Private)},
-		Error:     optional(v.Error), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
+		Error:     optional(v.Error), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, AgentMissing: v.AgentMissing,
+		WaitingForProvider: v.WaitingForProvider}
 	if !v.RunningSince.IsZero() {
 		out.RunningSince = &v.RunningSince
 	}
@@ -295,7 +299,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template),
-		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin()})
+		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin(), Queue: body.Queue != nil && *body.Queue})
 	if err != nil {
 		writeErr(w, err)
 		return

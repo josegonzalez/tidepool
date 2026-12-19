@@ -135,6 +135,7 @@ func TestEnqueueErrors(t *testing.T) {
 		{"empty kind", "", nil, nil, "empty kind"},
 		{"bad payload", "k", make(chan int), nil, "encoding k payload"},
 		{"zero attempts", "k", nil, []EnqueueOption{MaxAttempts(0)}, "at least 1"},
+		{"zero backoff", "k", nil, []EnqueueOption{InitialBackoff(0)}, "must be positive"},
 	} {
 		if _, _, err := h.q.Enqueue(ctx, tt.kind, tt.payload, tt.opts...); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: Enqueue = %v, want %q", tt.name, err, tt.want)
@@ -412,11 +413,11 @@ func TestBackoff(t *testing.T) {
 	want := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
 		8 * time.Minute, 15 * time.Minute, 15 * time.Minute}
 	for i, w := range want {
-		if got := q.backoff(i + 1); got != w {
+		if got := q.backoff(i+1, 0); got != w {
 			t.Errorf("backoff(%d) = %v, want %v", i+1, got, w)
 		}
 	}
-	if got := q.backoff(10000); got != 15*time.Minute {
+	if got := q.backoff(10000, 0); got != 15*time.Minute {
 		t.Errorf("backoff(10000) = %v, want the cap", got)
 	}
 }

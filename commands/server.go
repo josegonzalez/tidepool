@@ -303,6 +303,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			// A shutdown can't wait out opentofu.cancel_grace.
 			Stopping: ctx.Done()}))
 	var feed *activity.Feed
+	// vmSvc runs the jobs held for a provider once it recovers (§7.34.4).
+	var vmSvc *vms.Service
 	provSvc := providers.New(providers.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
 		New:    newProvider,
 		InUse:  tplSvc.UsingProvider,
@@ -313,6 +315,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		HealthChanged: func(name string, h providers.Health, err error) {
 			if _, ferr := feed.Record(context.WithoutCancel(ctx), providerHealthEntry(name, h, err)); ferr != nil {
 				logger.Error("activity: recording a provider's health", slog.String("provider", name), slog.String("error", ferr.Error()))
+			}
+			if vmSvc != nil {
+				vmSvc.ProviderHealthChanged(context.WithoutCancel(ctx), name, h)
 			}
 		}})
 	for _, w := range declaredTemplateWarnings(ctx, tplSvc) {
@@ -394,7 +399,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// every 5 minutes stops the servers of users past a monthly `stop`
 	// cap, audited as vm.stop with reason quota.
 	quotaSvc := quotas.New(quotas.Options{Store: st, Recorder: rec, Feed: feed, Config: mgr.Current, Clock: c.clock, Logger: logger})
-	vmSvc, err := vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
+	// A cleanup job that keeps failing alerts admins (§7.34.2).
+	queue.OnStuck(func(ctx context.Context, j jobs.Job) {
+		if _, ferr := feed.Record(context.WithoutCancel(ctx), stuckJobEntry(j)); ferr != nil {
+			logger.Error("activity: recording a stuck job", slog.String("job", j.ID), slog.String("error", ferr.Error()))
+		}
+	})
+	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey, Clock: c.clock,
 		Logger: logger})
 	if err != nil {
@@ -620,6 +631,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { vmSvc.RunTimers(runCtx); close(timersDone) }()
 	quotasDone := make(chan struct{})
 	go func() { quotaSvc.Run(runCtx); close(quotasDone) }()
+	// Degraded providers are probed every minute, and failed, stuck and
+	// offline servers are looked for every 30 seconds (§7.34).
+	probesDone := make(chan struct{})
+	go func() { vmSvc.RunProbes(runCtx); close(probesDone) }()
+	failuresDone := make(chan struct{})
+	go func() { vmSvc.RunFailureChecks(runCtx); close(failuresDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -674,6 +691,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		logger.Error("recording the gateway's last activity", "error", ferr.Error())
 	}
 	<-quotasDone
+	<-probesDone
+	<-failuresDone
 	return err
 }
 
@@ -865,6 +884,20 @@ func providerHealthEntry(name string, h providers.Health, err error) activity.En
 		}
 	}
 	return e
+}
+
+// stuckJobEntry is the activity feed's alert for a cleanup job that keeps
+// failing (§7.34.2): the system's, on no one's server, so admins see it.
+func stuckJobEntry(j jobs.Job) activity.Entry {
+	summary := fmt.Sprintf("stuck  %s failed %d attempts in a row", j.Kind, j.Attempts)
+	if j.State == jobs.StateFailed {
+		summary = "stuck  " + j.Kind + " failed for good"
+	}
+	if j.Error != "" {
+		summary += ": " + j.Error
+	}
+	return activity.Entry{Kind: activity.KindJob, Action: "job.stuck", TargetType: "job", TargetID: j.ID, TargetName: j.Kind,
+		Summary: summary}
 }
 
 // agentBinaries loads the agent binaries the server serves (§7.6.4),

@@ -30,6 +30,7 @@ type CreateCommand struct {
 	region      string
 	pause       string
 	noWait      bool
+	queue       bool
 	waitTimeout time.Duration
 
 	// clock times the wait; the real clock when nil.
@@ -51,6 +52,7 @@ func (c *CreateCommand) Examples() []command.Example {
 		{Description: "Create a server with a generated name from your only template", Command: fmt.Sprintf("%s %s", c.AppName(), c.Name())},
 		{Description: "Create brave-otter from go-dev in nyc3", Command: fmt.Sprintf("%s %s brave-otter --template go-dev --region nyc3", c.AppName(), c.Name())},
 		{Description: "Create a server without waiting for it", Command: fmt.Sprintf("%s %s --no-wait", c.AppName(), c.Name())},
+		{Description: "Queue a server while its template's provider is degraded", Command: fmt.Sprintf("%s %s --queue --no-wait", c.AppName(), c.Name())},
 	}
 }
 
@@ -66,6 +68,7 @@ func (c *CreateCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.region, "region", "", "the region; the template's first when left out")
 	f.StringVar(&c.pause, "pause", "", "pause the new server's idle and lifetime timers for this long, such as 4h")
 	f.BoolVar(&c.noWait, "no-wait", false, "return once the server is created, without following it until it is running")
+	f.BoolVar(&c.queue, "queue", false, "when the template's provider is degraded, queue the server to be made once it recovers rather than refusing")
 	f.DurationVar(&c.waitTimeout, "wait-timeout", 15*time.Minute, "how long to follow the server until it is running")
 	return f
 }
@@ -85,6 +88,9 @@ func (c *CreateCommand) Run(args []string) int {
 		}
 		if c.pause != "" {
 			body.Pause = &c.pause
+		}
+		if c.queue {
+			body.Queue = &c.queue
 		}
 		var out gen.VMAction
 		if err := c.call(http.MethodPost, "/api/vms", body, &out); err != nil {

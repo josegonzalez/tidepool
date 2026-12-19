@@ -14,6 +14,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
@@ -33,6 +34,10 @@ type CreateRequest struct {
 	Pause time.Duration
 	// Admin lets the pause pass the template's limits, as an override.
 	Admin bool
+	// Queue accepts the create when the template's provider is degraded:
+	// it waits for the provider to recover (§7.34.4). Without it such a
+	// create answers ErrProviderDegraded.
+	Queue bool
 }
 
 // Owner of a create: the user the server is for.
@@ -75,6 +80,9 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 	providerID, err := s.provs.ID(ctx, tpl.Settings.Provider)
 	if err != nil {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: "the template's provider doesn't exist"}
+	}
+	if !req.Queue && s.provs.Health(tpl.Settings.Provider) == providers.HealthDegraded {
+		return VM{}, jobs.Job{}, ErrProviderDegraded
 	}
 	// Settings always hold an arch: the defaults' amd64 or the template's.
 	arch := tpl.Settings.Arch
@@ -131,7 +139,8 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 			v.Pauses = paused.Pauses
 		}
 		var err error
-		job, _, err = s.queue.EnqueueTx(ctx, tx, KindCreate, jobPayload{VMID: v.ID}, jobs.ForVM(v.ID))
+		job, _, err = s.queue.EnqueueTx(ctx, tx, KindCreate, jobPayload{VMID: v.ID},
+			append([]jobs.EnqueueOption{jobs.ForVM(v.ID)}, retryOptions(tpl.Settings)...)...)
 		return err
 	})
 	if err != nil {
@@ -249,8 +258,10 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	if err := s.accrueTx(ctx, tx, v.ID, to, now); err != nil {
 		return VM{}, err
 	}
-	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?`
-	args := []any{string(to), now, nullStr(errMsg)}
+	// A change of state ends an agent missing flag: it is a running
+	// server's.
+	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL`
+	args := []any{string(to), now, nullStr(errMsg), now}
 	switch to {
 	case StateRunning:
 		// The max lifetime begins the first time the server runs (§7.7.2).
@@ -284,7 +295,13 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	if err := s.eventTx(ctx, tx, v.ID, "state", detail); err != nil {
 		return VM{}, err
 	}
-	v.State, v.UpdatedAt, v.Error = to, now, errMsg
+	if to == StateFailed {
+		// A failed server's instance is destroyed (§7.34.2).
+		if err := s.cleanupJobTx(ctx, tx, v.ID); err != nil {
+			return VM{}, err
+		}
+	}
+	v.State, v.UpdatedAt, v.Error, v.AgentMissing = to, now, errMsg, false
 	s.publishTx(tx, StreamState, v)
 	return v, nil
 }
@@ -295,8 +312,8 @@ func nullStr(s string) sql.NullString { return sql.NullString{String: s, Valid: 
 func (s *Service) enqueue(ctx context.Context, kind string, job *jobs.Job, opts ...jobs.EnqueueOption) func(*sql.Tx, VM) error {
 	return func(tx *sql.Tx, v VM) error {
 		var err error
-		*job, _, err = s.queue.EnqueueTx(ctx, tx, kind, jobPayload{VMID: v.ID},
-			append([]jobs.EnqueueOption{jobs.ForVM(v.ID), jobs.DedupePendingForVM()}, opts...)...)
+		base := append([]jobs.EnqueueOption{jobs.ForVM(v.ID), jobs.DedupePendingForVM()}, s.retriesFor(ctx, v)...)
+		*job, _, err = s.queue.EnqueueTx(ctx, tx, kind, jobPayload{VMID: v.ID}, append(base, opts...)...)
 		return err
 	}
 }
@@ -428,7 +445,7 @@ func (s *Service) actFor(ctx context.Context, id string, to State, a sysAction) 
 	ctx = audit.WithActor(ctx, audit.System)
 	from := []State{StateRunning, StateBootstrapping}
 	kind, action := KindStop, "vm.stop"
-	opts := []jobs.EnqueueOption{jobs.ForVM(id), jobs.DedupePendingForVM()}
+	var opts []jobs.EnqueueOption
 	if to == StateTerminating {
 		from = []State{StatePending, StateProvisioning, StateBootstrapping, StateRunning, StateStopping, StateStopped, StateFailed}
 		kind, action = KindTerminate, "vm.terminate"
@@ -474,7 +491,8 @@ func (s *Service) actFor(ctx context.Context, id string, to State, a sysAction) 
 		if err := record(s.entry(ctx, v, "vm."+string(to), summary)); err != nil {
 			return err
 		}
-		if job, _, err = s.queue.EnqueueTx(ctx, tx, kind, jobPayload{VMID: id}, opts...); err != nil {
+		jopts := append(append([]jobs.EnqueueOption{jobs.ForVM(id), jobs.DedupePendingForVM()}, s.retriesFor(ctx, v)...), opts...)
+		if job, _, err = s.queue.EnqueueTx(ctx, tx, kind, jobPayload{VMID: id}, jopts...); err != nil {
 			return err
 		}
 		ran = true

@@ -232,6 +232,11 @@ func timers(v VM, set config.TemplateSettings, l live, now time.Time) Timers {
 	}
 	if !v.LifetimeStartedAt.IsZero() && (v.State == StateRunning || (v.State == StateStopped && set.LifetimeAction == ActionTerminate)) {
 		t.LifetimeAt = lifetimeEnd(v, set)
+		// A pause in force holds a timer that was already due, as one
+		// that waited for a degraded provider (§7.34.4), until it ends.
+		if t.Pause != nil && t.Pause.HoldsLifetime {
+			t.LifetimeAt = latest(t.LifetimeAt, t.Pause.End())
+		}
 	}
 	if v.State != StateRunning {
 		return t
@@ -239,6 +244,9 @@ func timers(v VM, set config.TemplateSettings, l live, now time.Time) Timers {
 	t.ActiveAt = latest(v.RunningSince, v.LastActivityAt, liveActive(set.ActivitySignals, l, now))
 	idle := set.IdleTimeout.Std()
 	t.IdleAt = t.ActiveAt.Add(addSat(idle, held(v.Pauses, t.ActiveAt, false)))
+	if t.Pause != nil {
+		t.IdleAt = latest(t.IdleAt, t.Pause.End())
+	}
 	if seen := latest(v.AgentLastSeenAt, v.RunningSince); now.Sub(seen) > offlineAfter {
 		t.Offline = true
 		t.IdleAt = latest(t.IdleAt, seen.Add(set.Agent.OfflineGrace.Std()))
@@ -377,6 +385,12 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 		}
 		t := timers(v, set, l, now)
 		if action, reason := t.Due(now); action != "" {
+			if s.providerDegraded(ctx, v) {
+				// The action waits for the provider to recover
+				// (§7.34.4), and is checked again then, so a pause set
+				// meanwhile still holds it.
+				continue
+			}
 			acted, err := s.timerAction(ctx, v.ID, set, reason)
 			if err != nil {
 				return ran, next, err

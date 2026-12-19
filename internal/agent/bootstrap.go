@@ -438,6 +438,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 		}
 		if err == nil {
 			a.applyTrust(p)
+			a.off.set(p.Offline)
 			a.boot.plan(runCtx, p)
 			plans <- p.Heartbeat
 			a.refreshes(ctx, id)
