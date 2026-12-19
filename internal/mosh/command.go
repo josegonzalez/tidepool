@@ -69,25 +69,51 @@ func Match(command string) bool {
 	return path.Base(first) == "mosh-server"
 }
 
-// Parse reads a mosh client's bootstrap command, as mosh's own client
-// writes it: mosh-server new, then -c COLORS, -s, -i ADDRESS, -p PORT,
-// -v and -l NAME=VALUE options, then -- and a command. The gateway picks
-// the address and port itself, so -s, -i and -p are read and ignored,
-// as is -v. Anything else is refused with a message for the user.
+// RemoteIPCommand starts the command line a mosh client run with
+// --experimental-remote-ip=remote sends: it prints $SSH_CONNECTION, then
+// runs mosh-server.
+const RemoteIPCommand = `sh -c '[ -n "$SSH_CONNECTION" ] && printf "\nMOSH SSH_CONNECTION %s\n" "$SSH_CONNECTION"' ; `
+
+// CutRemoteIP returns the mosh-server command of a command line a client
+// run with --experimental-remote-ip=remote sent, and whether it was one.
+func CutRemoteIP(command string) (string, bool) {
+	return strings.CutPrefix(command, RemoteIPCommand)
+}
+
+// Parse reads a mosh client's bootstrap command for the gateway, as
+// mosh's own client writes it: mosh-server new, then -c COLORS, -s, -i
+// ADDRESS, -p PORT, -v and -l NAME=VALUE options, then -- and a command.
+// The gateway picks the address and port itself, so -s, -i and -p are
+// read and ignored, as is -v. Anything else is refused with a message
+// for the user.
 func Parse(command string) (Request, error) {
 	if strings.HasPrefix(command, remoteIPPrefix) {
 		return Request{}, errUnsupported("mosh's --experimental-remote-ip=remote isn't supported through the Tidepool gateway; " +
 			"use the default (proxy) or local")
 	}
+	return parse(command, "the gateway runs mosh-server itself", "the gateway")
+}
+
+// ParseDirect reads a direct mosh bootstrap's command, which the agent's
+// recorder runs (§7.13.4), as Parse does, with messages that don't name
+// the gateway. A client run with --experimental-remote-ip=remote is the
+// caller's to cut first (CutRemoteIP).
+func ParseDirect(command string) (Request, error) {
+	return parse(command, "Tidepool runs mosh-server itself to record the session", "Tidepool")
+}
+
+// parse is Parse, with runner saying who runs mosh-server and who who
+// refuses an option.
+func parse(command, runner, who string) (Request, error) {
 	if len(command) > maxCommandLine {
 		return Request{}, errUnsupported("the mosh-server command line is too long")
 	}
 	words, err := split(command)
 	if err != nil {
-		return Request{}, errUnsupported("the gateway runs mosh-server itself and can't read this command line: " + err.Error())
+		return Request{}, errUnsupported(runner + " and can't read this command line: " + err.Error())
 	}
 	if len(words) < 2 || path.Base(words[0]) != "mosh-server" || words[1] != "new" {
-		return Request{}, errUnsupported("the gateway runs mosh-server itself, and only as `mosh-server new`")
+		return Request{}, errUnsupported(runner + ", and only as `mosh-server new`")
 	}
 	r := Request{Colors: defaultColors}
 	args := words[2:]
@@ -106,7 +132,7 @@ func Parse(command string) (Request, error) {
 			continue
 		case "-c", "-i", "-p", "-l":
 		default:
-			return Request{}, errUnsupported(fmt.Sprintf("the gateway doesn't support the mosh-server option %q", cut(a, 32)))
+			return Request{}, errUnsupported(fmt.Sprintf("%s doesn't support the mosh-server option %q", who, cut(a, 32)))
 		}
 		if len(args) == 0 {
 			return Request{}, errUnsupported(fmt.Sprintf("the mosh-server option %s needs a value", a))

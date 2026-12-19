@@ -94,6 +94,9 @@ const (
 	EndSignal          = "signal"
 	EndRecordingFailed = "recording_failed"
 	EndServerRestart   = "server_restart"
+	// EndAccessRevoked is a direct session its agent ended because the
+	// owner's access to the server was taken away (§7.12).
+	EndAccessRevoked = "access_revoked"
 )
 
 // Audit actions.
@@ -170,6 +173,9 @@ type Service struct {
 	onEnd func(id string)
 	// create makes a recording's file; openFile but in tests.
 	create func(path string) (File, error)
+	// sink keeps the sessions taps record: the Service itself, or a
+	// Spool's.
+	sink sink
 }
 
 // New returns a Service.
@@ -179,6 +185,7 @@ func New(o Options) (*Service, error) {
 	}
 	s := &Service{o: o, st: o.Store, clk: o.Clock, log: o.Logger,
 		create: func(path string) (File, error) { return openFile(path) }}
+	s.sink = s
 	if s.clk == nil {
 		s.clk = clock.New()
 	}
@@ -197,6 +204,9 @@ func New(o Options) (*Service, error) {
 func (s *Service) WithClock(clk clock.Clock) *Service {
 	c := *s
 	c.clk = clk
+	if s.sink == sink(s) {
+		c.sink = &c
+	}
 	return &c
 }
 
@@ -319,7 +329,43 @@ func Short(d time.Duration) string {
 // closed.
 func (s *Service) Recover(ctx context.Context) (int, error) {
 	s.sweep(ctx)
-	rows, err := s.st.ReadDB().QueryContext(ctx, sessionQuery+` WHERE s.ended_at IS NULL ORDER BY s.seq`)
+	// A direct session is its agent's to end (§7.12), unless its server
+	// is gone.
+	return s.closeOpen(ctx, `s.path != 'direct' OR v.id IS NULL OR v.state = 'terminated'`, EndServerRestart)
+}
+
+// DirectSweepEvery is how often the control server ends the open direct
+// sessions of servers that are gone (RunDirectSweep).
+const DirectSweepEvery = time.Minute
+
+// CloseGoneDirect ends the open direct sessions of servers that are
+// terminated or gone, whose agents can't end them any more, as the
+// server closing them: each recording is cut to its last whole line and
+// marked incomplete (§7.12). It returns how many it ended.
+func (s *Service) CloseGoneDirect(ctx context.Context) (int, error) {
+	return s.closeOpen(ctx, `s.path = 'direct' AND (v.id IS NULL OR v.state = 'terminated')`, gateway.EndTarget)
+}
+
+// RunDirectSweep runs CloseGoneDirect every DirectSweepEvery until ctx
+// ends, logging what fails.
+func (s *Service) RunDirectSweep(ctx context.Context) {
+	t := s.clk.NewTicker(DirectSweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C():
+			if _, err := s.CloseGoneDirect(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("recording: ending the direct sessions of servers that are gone", slog.String("error", err.Error()))
+			}
+		}
+	}
+}
+
+// closeOpen ends the open sessions where cond holds, with reason.
+func (s *Service) closeOpen(ctx context.Context, cond, reason string) (int, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, sessionQuery+` WHERE s.ended_at IS NULL AND (`+cond+`) ORDER BY s.seq`)
 	if err != nil {
 		return 0, err
 	}
@@ -327,8 +373,19 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	closed := 0
 	for _, sess := range open {
 		end := s.clk.Now()
+		// The session is claimed first, so one that ended meanwhile, as
+		// through EndDirect, isn't repaired or audited twice.
+		res0, err := s.st.DB().ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL`,
+			end.UTC(), reason, sess.ID)
+		if err != nil {
+			return closed, err
+		}
+		if n, _ := res0.RowsAffected(); n == 0 {
+			continue
+		}
 		r := sess.Recording
 		var res *Result
 		state := ""
@@ -349,12 +406,12 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 				end = mod
 			}
 		}
-		err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 			// A transfer's files are kept when it ends, so one left open
 			// has an incomplete list.
-			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ?,
-				files_incomplete = COALESCE(transfer IN ('scp', 'sftp'), 0) WHERE id = ? AND ended_at IS NULL`,
-				end.UTC(), EndServerRestart, sess.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?,
+				files_incomplete = COALESCE(transfer IN ('scp', 'sftp'), 0) WHERE id = ?`,
+				end.UTC(), sess.ID); err != nil {
 				return err
 			}
 			if state != "" {
@@ -369,14 +426,15 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 			return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: end, Action: auditEnd,
 				Actor:   &audit.Actor{Kind: audit.KindSystem, Name: "system"},
 				Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
-				Details: map[string]any{"session_id": sess.ID, "kind": sess.Kind, "reason": EndServerRestart, "user_id": sess.UserID}})
+				Details: map[string]any{"session_id": sess.ID, "kind": sess.Kind, "reason": reason, "user_id": sess.UserID}})
 		})
 		if err != nil {
-			return 0, err
+			return closed, err
 		}
+		closed++
 		s.log.Info("recording: closed a session left open", slog.String("session", sess.ID))
 	}
-	return len(open), nil
+	return closed, nil
 }
 
 // repair cuts a recording's file to its last whole line, fsyncs it, and
@@ -386,6 +444,11 @@ func (s *Service) repair(rel string) (Result, time.Time, error) {
 	if err != nil {
 		return Result{}, time.Time{}, err
 	}
+	return repairFile(path)
+}
+
+// repairFile is repair for a file at path.
+func repairFile(path string) (Result, time.Time, error) {
 	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return Result{}, time.Time{}, err

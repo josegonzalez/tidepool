@@ -165,6 +165,9 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		// adduser names the group; the fake gives the uid as the gid.
 		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(4), a(2), a(8)), login)
 	case "usermod":
+		if a(0) == "-s" {
+			return m.setShell(login, a(1))
+		}
 		return m.setPassword(login, a(1))
 	case "ssh-keygen":
 		_ = os.WriteFile(m.Path(HostKeyPub), []byte(PublicHostKey+" root@machine\n"), 0o600)
@@ -252,6 +255,18 @@ func (m *Machine) setPassword(login, password string) error {
 		}
 	}
 	return os.WriteFile(m.Path("/etc/shadow"), []byte(strings.Join(lines, "\n")), 0o600)
+}
+
+// setShell sets an account's login shell in /etc/passwd.
+func (m *Machine) setShell(login, shell string) error {
+	lines := strings.Split(m.Read("/etc/passwd"), "\n")
+	for i, l := range lines {
+		if f := strings.Split(l, ":"); len(f) == 7 && f[0] == login {
+			f[6] = shell
+			lines[i] = strings.Join(f, ":")
+		}
+	}
+	return os.WriteFile(m.Path("/etc/passwd"), []byte(strings.Join(lines, "\n")), 0o600)
 }
 
 // Kill fakes a signal, as agent.HostSystem's Kill: it is recorded as

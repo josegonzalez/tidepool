@@ -39,6 +39,10 @@ type TapInfo struct {
 	// payload, seen once before it is relayed; an error closes it.
 	Forward string
 	Command string
+	// Key is the fingerprint of the key a direct session (§7.12) logged
+	// in with, as its wrapper read it: best effort, since the user can
+	// change it. Empty for the gateway's sessions.
+	Key string
 }
 
 // SessionTap watches one session channel. Its methods are called from

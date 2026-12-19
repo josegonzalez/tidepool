@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // System is the machine the agent sets up (§7.4.1): its files and its
@@ -33,6 +35,14 @@ type System interface {
 	Run(ctx context.Context, out io.Writer, name string, args ...string) error
 	// Signal sends sig to the process pid.
 	Signal(pid int, sig syscall.Signal) error
+	// Symlink makes path a symbolic link to target, replacing what was
+	// there, whole.
+	Symlink(target, path string) error
+	// Readlink reads the symbolic link at path.
+	Readlink(path string) (string, error)
+	// LockPasswd takes the lock the shadow tools take on the account
+	// files, as lckpwdf(3) does, and returns what releases it.
+	LockPasswd() (func(), error)
 }
 
 // HostSystem is the machine the agent runs on, under Root, which is "" in
@@ -130,6 +140,62 @@ func (h HostSystem) Signal(pid int, sig syscall.Signal) error {
 		return h.Kill(pid, sig)
 	}
 	return syscall.Kill(pid, sig)
+}
+
+// Symlink makes the link beside path and renames it into place, so a
+// reader sees the old file or the new link. A link already to target is
+// left as it is.
+func (h HostSystem) Symlink(target, p string) error {
+	full := h.path(p)
+	if cur, err := os.Readlink(full); err == nil && cur == target {
+		return nil
+	}
+	tmp := filepath.Join(filepath.Dir(full), "."+filepath.Base(full)+".tmp-link")
+	_ = os.Remove(tmp)
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (h HostSystem) Readlink(p string) (string, error) { return os.Readlink(h.path(p)) }
+
+// passwdLock is the file lckpwdf(3) locks, and passwdLockWait how long
+// LockPasswd waits for it, as lckpwdf does.
+const (
+	passwdLock     = "/etc/.pwd.lock" //nolint:gosec // G101: a lock file's path, not a credential
+	passwdLockWait = 15 * time.Second
+)
+
+// LockPasswd takes a write lock on /etc/.pwd.lock with fcntl, as
+// lckpwdf(3), and so useradd, usermod and passwd, do, trying for up to
+// passwdLockWait.
+func (h HostSystem) LockPasswd() (func(), error) {
+	f, err := os.OpenFile(h.path(passwdLock), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: 0}
+	deadline := time.Now().Add(passwdLockWait)
+	for {
+		err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
+		if err == nil {
+			return func() {
+				lk.Type = unix.F_UNLCK
+				_ = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
+				_ = f.Close()
+			}, nil
+		}
+		if !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EACCES) || time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("locking the account files: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // commandWait is how long a killed command is waited for.

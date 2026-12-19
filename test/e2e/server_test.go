@@ -219,6 +219,10 @@ func startServer(t *testing.T, bin, agentBin, arch string) *server {
 			"regions":  []string{"local"},
 			// The image runs the agent (§7.4.3).
 			"agent_install": "prebaked",
+			// The owner logs in directly too, recorded by the agent
+			// (§7.12).
+			"network":   map[string]any{"direct_access": true},
+			"recording": "output",
 		}, map[string]any{
 			// Stop on idle (§7.7): only open sessions count, so a server
 			// with none stops idleTimeout after its last one closed.

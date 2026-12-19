@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 // refreshHandler accepts refresh streams, counting them, and refuses the
@@ -57,6 +58,24 @@ func advanceWhileRunning(t *testing.T, clk *clock.Fake, done <-chan struct{}) {
 		case <-t.Context().Done():
 			return
 		}
+	}
+}
+
+// TestRefreshAgents refreshes only the agents named.
+func TestRefreshAgents(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	got1, got2 := make(chan Header, 1), make(chan Header, 1)
+	c1 := e.dial(t, "vm1", 10)
+	go c1.Serve(t.Context(), refreshHandler{got: got1})
+	c2 := e.dial(t, "vm2", 11)
+	go c2.Serve(t.Context(), refreshHandler{got: got2})
+	t1 := e.waitTunnel(t, "vm1")
+	e.waitTunnel(t, "vm2")
+	clk := clock.NewFake(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	RefreshAgents(t.Context(), e.hub, []pki.Identity{t1.Agent}, clk, slog.New(slog.DiscardHandler))
+	if len(got1) != 1 || len(got2) != 0 {
+		t.Errorf("refreshed vm1 %d times, vm2 %d", len(got1), len(got2))
 	}
 }
 

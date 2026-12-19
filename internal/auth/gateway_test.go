@@ -73,10 +73,16 @@ func TestOnUserDisabled(t *testing.T) {
 	dev := e.addUser("vera", RoleDeveloper, false)
 	var mu sync.Mutex
 	var got []string
+	var enabled []string
 	e.svc.OnUserDisabled(func(id string) {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, id)
+	})
+	e.svc.OnUserEnabled(func(id string) {
+		mu.Lock()
+		defer mu.Unlock()
+		enabled = append(enabled, id)
 	})
 	by := &Principal{User: admin, Role: RoleAdmin}
 	if _, err := e.svc.SetDisabled(ctx, by, dev.ID, true); err != nil {
@@ -89,6 +95,9 @@ func TestOnUserDisabled(t *testing.T) {
 	defer mu.Unlock()
 	if len(got) != 1 || got[0] != dev.ID {
 		t.Errorf("disabled hooks saw %v", got)
+	}
+	if len(enabled) != 1 || enabled[0] != dev.ID {
+		t.Errorf("enabled hooks saw %v", enabled)
 	}
 }
 
@@ -154,6 +163,33 @@ func TestOnKeyDeleted(t *testing.T) {
 	defer mu.Unlock()
 	if len(got) != 1 || got[0] != dev.ID+"/"+k.ID {
 		t.Errorf("key hooks saw %v", got)
+	}
+}
+
+func TestOnKeyAdded(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	dev := e.addUser("vera", RoleDeveloper, false)
+	var mu sync.Mutex
+	var got []string
+	e.svc.OnKeyAdded(func(userID string) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, userID)
+	})
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := e.svc.AddKey(ctx, dev.ID, authorizedKey(t, pub, ""), "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	// A key that isn't added calls nothing.
+	if _, err := e.svc.AddKey(ctx, dev.ID, "nope", "bad"); err == nil {
+		t.Fatal("added a bad key")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != dev.ID {
+		t.Errorf("added hooks saw %v", got)
 	}
 }
 

@@ -253,7 +253,29 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 		s.endTokenStreams(revoked...)
 		s.userDisabled(u.ID)
 	}
+	if err == nil && !disabled {
+		s.userEnabled(u.ID)
+	}
 	return u, err
+}
+
+// OnUserEnabled registers fn to be called with a user's id after the
+// user is enabled again, so the agents of their servers write their keys
+// for direct access again (§7.12).
+func (s *Service) OnUserEnabled(fn func(userID string)) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	s.enabledHooks = append(s.enabledHooks, fn)
+}
+
+// userEnabled calls the OnUserEnabled functions.
+func (s *Service) userEnabled(id string) {
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.enabledHooks)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(id)
+	}
 }
 
 // OnUserDisabled registers fn to be called with a user's id after the
@@ -272,6 +294,25 @@ func (s *Service) OnKeyDeleted(fn func(userID, keyID string)) {
 	s.hooksMu.Lock()
 	defer s.hooksMu.Unlock()
 	s.keyHooks = append(s.keyHooks, fn)
+}
+
+// OnKeyAdded registers fn to be called with a user's id after the user
+// registered a key, so the agents of servers that allow direct access
+// write it (§7.12).
+func (s *Service) OnKeyAdded(fn func(userID string)) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	s.addedHooks = append(s.addedHooks, fn)
+}
+
+// keyAdded calls the OnKeyAdded functions.
+func (s *Service) keyAdded(userID string) {
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.addedHooks)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(userID)
+	}
 }
 
 // OnProxyUnlinked registers fn to be called with a user's id after the

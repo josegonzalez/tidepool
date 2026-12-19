@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -162,9 +163,23 @@ const (
 // it, and one that never answered, reads the keys when its next tunnel
 // opens.
 func RefreshAll(ctx context.Context, h *Hub, clk clock.Clock, log *slog.Logger) {
+	refreshSome(ctx, h, clk, log, func(pki.Identity) bool { return true })
+}
+
+// RefreshAgents is RefreshAll for the agents named, as when what a
+// server's plan holds for direct access changed (PRD §7.12).
+func RefreshAgents(ctx context.Context, h *Hub, agents []pki.Identity, clk clock.Clock, log *slog.Logger) {
+	refreshSome(ctx, h, clk, log, func(a pki.Identity) bool { return slices.Contains(agents, a) })
+}
+
+// refreshSome refreshes the open tunnels whose agents match.
+func refreshSome(ctx context.Context, h *Hub, clk clock.Clock, log *slog.Logger, match func(pki.Identity) bool) {
 	sem := make(chan struct{}, refreshAtOnce)
 	var wg sync.WaitGroup
 	for _, t := range h.All() {
+		if !match(t.Agent) {
+			continue
+		}
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
