@@ -63,7 +63,7 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M6.5 mosh through the gateway** (§7.13).
 - **M6.6 session limits and forwarding policy** (§7.11.4, §7.11.6).
 - **M6.7 direct SSH and mosh through the agent** (§7.12, §7.13.4).
-- **M6.8 Docker end-to-end suite**: create, connect, record, stop on idle, recreate with volumes.
+- **M6.8 Docker end-to-end suite**: create, connect, record, stop and start (`test/e2e`, `mise run e2e`); M7.1 adds stop on idle and M8.1 recreate with volumes.
 - **M6.9 gateway host key checks for servers** (§7.11.7, §13.2): the agent reports its sshd host keys at bootstrap and on change, Tidepool pins them, and the gateway verifies the key of every server it connects to. Done when a connection to a server presenting an unpinned key is refused, audited and shown on "Needs attention" until an admin accepts the key, and a key change the agent reports is accepted with an audit entry.
 - **M6.10 scp and sftp file names and sizes** (§7.11.4, §7.15, #169): scp and sftp sessions list each file's path, direction, size and outcome as session metadata, never contents, parsed with bounded memory. Done when the session detail in the API and UI lists the files, and a transfer that stops speaking its protocol is marked incomplete and recorded from there under a recording policy.
 

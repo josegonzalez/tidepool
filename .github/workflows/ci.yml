@@ -191,7 +191,10 @@ jobs:
   # modes, snapshots and the operator's limits on provider options. Then
   # the OpenTofu Docker example module (examples/providers/opentofu-docker)
   # through the OpenTofu runner and its encrypted http state backend, on
-  # the same Docker.
+  # the same Docker. And the end-to-end suite (test/e2e): the built server
+  # creates a server with the Docker example provider, whose agent joins
+  # and bootstraps, reached through the gateway with OpenSSH, recorded,
+  # stopped and started.
   docker-provider:
     runs-on: ubuntu-latest
     steps:
@@ -238,10 +241,10 @@ jobs:
       # run, checked against the module's lock file.
       - name: Install OpenTofu
         run: mise install opentofu
-      # The two suites label what they make apart and mostly wait on
-      # Docker, so they run side by side.
-      - name: Docker provider and OpenTofu Docker module against real containers
-        run: "mise run test:docker ::: test:tofu-docker"
+      # The suites label what they make apart and mostly wait on Docker,
+      # so they run side by side.
+      - name: Docker provider, OpenTofu Docker module and end-to-end suite against real containers
+        run: "mise run test:docker ::: test:tofu-docker ::: e2e"
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi

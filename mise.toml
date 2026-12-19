@@ -102,6 +102,10 @@ run = "go test -count=1 -tags dockere2e -timeout 10m ./test/dockerprovider/..."
 description = "Run the OpenTofu Docker example module through the OpenTofu runner against the local Docker (build tag tofudockere2e)"
 run = "go test -count=1 -tags tofudockere2e -timeout 10m ./test/tofudocker/..."
 
+[tasks.e2e]
+description = "Run the end-to-end suite: the built server, the Docker example provider and OpenSSH against the local Docker (build tag e2e)"
+run = "go test -count=1 -tags e2e -timeout 15m ./test/e2e/..."
+
 [tasks."test:ui"]
 description = "Run the browser tests in test/ui against a freshly built server"
 dir = "test/ui"

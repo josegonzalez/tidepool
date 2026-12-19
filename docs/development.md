@@ -28,6 +28,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run integration` | Runs the integration tests in `test/integration/` (build tag `integration`). |
 | `mise run test:docker` | Runs the Docker example provider (`examples/providers/docker`) against the local Docker: the conformance suite, both storage modes and snapshots (`test/dockerprovider/`, build tag `dockere2e`). |
 | `mise run test:tofu-docker` | Runs the OpenTofu Docker example module (`examples/providers/opentofu-docker`) through the OpenTofu runner and its encrypted state backend against the local Docker: the conformance suite, stop and start keeping the container, and the operator's limits (`test/tofudocker/`, build tag `tofudockere2e`). Needs `tofu` (`mise install opentofu`). |
+| `mise run e2e` | Runs the end-to-end suite against the local Docker (`test/e2e/`, build tag `e2e`): it builds the server and a Linux agent, builds a server image with the agent and sshd, starts `tidepool server` with the Docker example provider, creates a server whose agent joins and bootstraps, runs a command on it through the gateway with the OpenSSH client, reads the session's recording, stops and starts the server, connects again and terminates it. Needs `docker` and `ssh`. On Linux the agents reach the server at the default bridge's gateway; elsewhere (Docker Desktop, OrbStack) at `host.docker.internal`; `TIDEPOOL_E2E_AGENT_HOST` and `TIDEPOOL_E2E_AGENT_BIND` override them. |
 | `mise run test:ui` | Runs the browser tests in `test/ui/` with Playwright and Chromium against a freshly built server (see [the web UI](#the-web-ui)). |
 | `mise run ui:vendor` | Vendors the UI's frontend files at the versions pinned in `internal/ui/package-lock.json` (`scripts/uideps.sh`). |
 | `mise run ui:vendor:check` | Fails unless the vendored UI files match those pins. |
@@ -43,6 +44,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 - **Full**, before opening a pull request and after a rebase that touched shared code: `mise run lint`, `mise run test` and `mise run coverage`, plus `mise run test:bats` when shell scripts changed.
 - **Integration and UI**, when a change touches what they cover: `mise run integration`, and `mise run test:ui` for anything in `internal/ui/`, `test/ui/` or what the pages show.
 - **Docker provider**, for changes to `examples/providers/docker/` or what it relies on: `mise run test:bats` and `mise run test:docker`.
+- **End to end**, for changes to how a server is created, bootstrapped, reached through the gateway, recorded, stopped or started: `mise run e2e`.
 - **OpenTofu Docker module**, for changes to `examples/providers/opentofu-docker/`, `internal/providers/tofu/` or what they rely on: `mise run lint:tofu` and `mise run test:tofu-docker`.
 
 Tests use the standard library's `testing` package only, with no assertion or mocking libraries; prefer real in-memory or temp-dir implementations to mocks. A test starts with `t.Parallel()` unless it changes something the whole process shares, such as a package variable or an environment variable with `t.Setenv`.
@@ -218,6 +220,7 @@ The OpenTofu runner (`internal/providers/tofu`) copies a module into the call's 
 | `test/ui/` | Browser tests (Playwright) that build and run the binary. |
 | `test/bats/` | bats tests for `scripts/` and the example provider scripts. |
 | `test/dockerprovider/` | The Docker example provider against a real Docker (build tag `dockere2e`, `mise run test:docker`). |
+| `test/e2e/` | The end-to-end suite: the built server, the Docker example provider, a real agent and OpenSSH against a real Docker (build tag `e2e`, `mise run e2e`). Its steps run in order in `steps`, where later milestones add theirs. |
 | `test/image/` | Checks of the images a snapshot build loads into Docker (`mise run test:image`). |
 | `docs/` | Documentation, with design and process docs in `docs/internals/`. |
 
@@ -225,7 +228,7 @@ The version is set at build time with `-ldflags "-X main.Version=<version>"`. Wi
 
 ## Continuous integration
 
-The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`. Its `docker-provider` job runs `mise run test:docker` and `mise run test:tofu-docker` side by side against the runner's Docker. Its `ui` job runs `mise run ui:vendor:check` and `mise run test:ui`, with the vendored tarballs, the npm cache and Playwright's Chromium cached by the lockfiles that pin them, and uploads the test results and screenshots when it fails.
+The `ci` workflow runs on every push to `main` and every pull request; a new push to a pull request cancels its older run. Its `test` job checks that `mise.lock` matches `mise.toml` (`mise lock --check`), runs `mise run generate` and fails if that changes or adds files, then runs `mise run lint`, `mise run coverage` at 95.0 and `mise run test:bats`. Its `integration` job runs `mise run integration`. Its `docker-provider` job runs `mise run test:docker`, `mise run test:tofu-docker` and `mise run e2e` side by side against the runner's Docker. Its `ui` job runs `mise run ui:vendor:check` and `mise run test:ui`, with the vendored tarballs, the npm cache and Playwright's Chromium cached by the lockfiles that pin them, and uploads the test results and screenshots when it fails.
 
 Workflow actions are pinned to full commit SHAs, with the version they were released as in a comment. Workflow checkouts don't keep their git credentials (`persist-credentials: false`), and the workflow can only read the repository. The mise version used by `jdx/mise-action` is pinned with the SHA-256 of its linux-x64 binary; bump both together. Workflows set `MISE_LOCKED`, so they only install the downloads and checksums in `mise.lock`. The Go build and golangci-lint caches are saved by runs on `main` under a key with their commit and job, and every run restores its job's newest one.
 
