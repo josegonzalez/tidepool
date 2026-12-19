@@ -280,7 +280,7 @@ func TestMenu(t *testing.T) {
 	// Picking by number reaches a server; a stopped one is started
 	// without asking, even when on_stopped prompts.
 	e.setConnect("prompt", "prompt")
-	e.servers.onStart = func(v vms.VM) { e.servers.boot(v.ID) }
+	e.servers.set(func(f *fakeFleet) { f.onStart = func(v vms.VM) { e.servers.boot(v.ID) } })
 	tm = shell(t, e.mustDial("vera", key))
 	tm.expect("calm-heron")
 	tm.send("1\r")
@@ -332,7 +332,7 @@ func TestMenuListFails(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	vera := e.user("vera", auth.RoleDeveloper)
-	e.servers.err = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.err = errors.New("database is locked") })
 	tm := shell(t, e.mustDial("vera", e.key(vera)))
 	tm.expect("the gateway couldn't look up the server")
 	if status := tm.status(); status != 1 {
@@ -348,12 +348,14 @@ func TestStartOnConnect(t *testing.T) {
 	e.server(vera, "brave-otter", vms.StateStopped)
 	// The log of the server's earlier life isn't shown.
 	e.servers.line(vmID, vms.Event{Kind: "step", Step: "old", Status: "ok"})
-	e.servers.onStart = func(v vms.VM) {
-		e.servers.line(v.ID, vms.Event{Kind: "step", Step: "mount", Status: "failed", Detail: "retrying\x1b[2J"})
-		e.servers.line(v.ID, vms.Event{Kind: "state", Detail: "bootstrapping"})
-		e.servers.line(v.ID, vms.Event{Kind: "note"})
-		e.servers.boot(v.ID)
-	}
+	e.servers.set(func(f *fakeFleet) {
+		f.onStart = func(v vms.VM) {
+			f.line(v.ID, vms.Event{Kind: "step", Step: "mount", Status: "failed", Detail: "retrying\x1b[2J"})
+			f.line(v.ID, vms.Event{Kind: "state", Detail: "bootstrapping"})
+			f.line(v.ID, vms.Event{Kind: "note"})
+			f.boot(v.ID)
+		}
+	})
 	// Without a PTY the progress goes to stderr and stdout stays the
 	// command's.
 	tm := command(t, e.mustDial("brave-otter", key), "whoami")
@@ -414,7 +416,7 @@ func TestStartPrompt(t *testing.T) {
 		t.Fatalf("started %q", started)
 	}
 	// Enter starts it.
-	e.servers.onStart = func(v vms.VM) { e.servers.boot(v.ID) }
+	e.servers.set(func(f *fakeFleet) { f.onStart = func(v vms.VM) { e.servers.boot(v.ID) } })
 	tm = shell(t, e.mustDial("brave-otter", key))
 	tm.expect("Start it?")
 	tm.send("\r")
@@ -446,14 +448,14 @@ func TestStartFails(t *testing.T) {
 	key := e.key(vera)
 	e.server(vera, "brave-otter", vms.StateStopped)
 
-	e.servers.startErr = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.startErr = errors.New("database is locked") })
 	_, errOut, _ := run(t, e.mustDial("brave-otter", key), "whoami")
 	if !strings.Contains(errOut, `tidepool: the gateway couldn't start server "brave-otter"; try again in a moment`) {
 		t.Errorf("stderr %q", errOut)
 	}
 	// A server another start beat is waited for.
-	e.servers.startErr = nil
-	e.servers.raceTo = vms.StateBootstrapping
+	e.servers.set(func(f *fakeFleet) { f.startErr = nil })
+	e.servers.set(func(f *fakeFleet) { f.raceTo = vms.StateBootstrapping })
 	tm := command(t, e.mustDial("brave-otter", key), "whoami")
 	tm.expect("Starting server")
 	e.servers.boot(vmID)
@@ -462,15 +464,15 @@ func TestStartFails(t *testing.T) {
 	}
 	// One that went elsewhere can't be started.
 	e.servers.setState(vmID, vms.StateStopped, "")
-	e.servers.raceTo = vms.StateStopping
+	e.servers.set(func(f *fakeFleet) { f.raceTo = vms.StateStopping })
 	_, errOut, _ = run(t, e.mustDial("brave-otter", key), "whoami")
 	if !strings.Contains(errOut, "tidepool: server \"brave-otter\" can't be started now; check on it with `tidepool info "+vmID+"`") {
 		t.Errorf("stderr %q", errOut)
 	}
 	// The log can't be read.
-	e.servers.raceTo = ""
+	e.servers.set(func(f *fakeFleet) { f.raceTo = "" })
 	e.servers.setState(vmID, vms.StateStopped, "")
-	e.servers.eventsErr = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.eventsErr = errors.New("database is locked") })
 	_, errOut, _ = run(t, e.mustDial("brave-otter", key), "whoami")
 	if !strings.Contains(errOut, "the gateway couldn't look up the server") {
 		t.Errorf("stderr %q", errOut)
@@ -594,10 +596,12 @@ func TestCreateOnConnect(t *testing.T) {
 		t.Errorf("stderr %q", errOut)
 	}
 	// With one template, it is used in its first region.
-	e.servers.onCreate = func(v vms.VM) {
-		e.servers.line(v.ID, vms.Event{Kind: "state", Detail: "provisioning"})
-		e.servers.boot(v.ID)
-	}
+	e.servers.set(func(f *fakeFleet) {
+		f.onCreate = func(v vms.VM) {
+			f.line(v.ID, vms.Event{Kind: "state", Detail: "provisioning"})
+			f.boot(v.ID)
+		}
+	})
 	tm = shell(t, e.mustDial("new-one", adminKey))
 	tm.expect(`tidepool: Creating server "new-one"; its progress log follows.`)
 	tm.expect("is running; connecting.")
@@ -613,8 +617,8 @@ func TestCreateOnConnect(t *testing.T) {
 
 	// With several, the user picks one.
 	e.servers.template("tpl2", "rust-dev", "")
-	e.servers.nextID = "ffffffffffffffffffffffffff"
-	e.servers.onCreate = nil
+	e.servers.set(func(f *fakeFleet) { f.nextID = "ffffffffffffffffffffffffff" })
+	e.servers.set(func(f *fakeFleet) { f.onCreate = nil })
 	tm = shell(t, e.mustDial("other-one", adminKey))
 	tm.expect("Templates you may create from:")
 	tm.expect(" 2  rust-dev")
@@ -648,8 +652,9 @@ func TestCreatePrompt(t *testing.T) {
 	e := newEnv(t)
 	adminKey := e.key(e.admin)
 	e.servers.template("tpl1", "go-dev", "", "local", "remote")
-	e.servers.onCreate = func(v vms.VM) { e.servers.boot(v.ID) }
-
+	e.servers.set(func(f *fakeFleet) {
+		f.onCreate = func(v vms.VM) { e.servers.boot(v.ID) }
+	})
 	// on_missing is prompt by default: confirm, then the region.
 	tm := shell(t, e.mustDial("new-one", adminKey))
 	tm.expect(`You have no server named "new-one". Create it? [Y/n] `)
@@ -701,7 +706,7 @@ func TestCreateFails(t *testing.T) {
 		{errors.New("database is locked"), "the gateway couldn't create the server; try again in a moment"},
 	}
 	for _, c := range cases {
-		e.servers.createErr = c.err
+		e.servers.set(func(f *fakeFleet) { f.createErr = c.err })
 		tm := shell(t, e.mustDial("new-one", key))
 		tm.expect("tidepool: " + c.want)
 		tm.status()

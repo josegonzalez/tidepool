@@ -290,7 +290,7 @@ func TestResolveFails(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	vera := e.user("vera", auth.RoleDeveloper)
-	e.servers.err = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.err = errors.New("database is locked") })
 	c := e.mustDial("brave-otter", e.key(vera))
 	if _, errOut, status := run(t, c, "whoami"); status != 1 ||
 		errOut != "tidepool: the gateway couldn't look up the server; try again in a moment\r\n" {

@@ -104,7 +104,7 @@ func TestSessionLimitOnTheFirstSession(t *testing.T) {
 	defer held.Close()
 	e.server(vera, "brave-otter", vms.StateStopped)
 	e.setConnect("refuse", "create")
-	e.servers.onStart = func(v vms.VM) { e.servers.boot(v.ID) }
+	e.servers.set(func(f *fakeFleet) { f.onStart = func(v vms.VM) { e.servers.boot(v.ID) } })
 	tm := command(t, e.mustDial("brave-otter", e.key(vera)), "whoami")
 	if status := tm.status(); status != 1 || !strings.Contains(tm.err.String(), "tidepool: you have 1 sessions open") {
 		t.Errorf("status %d, stderr %q", status, tm.err.String())

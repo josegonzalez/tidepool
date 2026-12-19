@@ -243,7 +243,7 @@ func TestRemoteForwardBeforeTheHop(t *testing.T) {
 	key := e.key(vera)
 	e.server(vera, "brave-otter", vms.StateStopped)
 	e.setConnect("refuse", "create")
-	e.servers.onStart = func(v vms.VM) { e.servers.boot(v.ID) }
+	e.servers.set(func(f *fakeFleet) { f.onStart = func(v vms.VM) { e.servers.boot(v.ID) } })
 	c := e.mustDial("brave-otter", key)
 	// Other global requests are answered at once while nothing is held.
 	if ok, _, err := c.SendRequest("keepalive@openssh.com", true, nil); ok || err != nil {

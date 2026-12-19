@@ -49,7 +49,7 @@ func TestMenuCreate(t *testing.T) {
 	tm.status()
 
 	// Enter takes a generated name, then the region is asked.
-	e.servers.nextID = "ffffffffffffffffffffffffff"
+	e.servers.set(func(f *fakeFleet) { f.nextID = "ffffffffffffffffffffffffff" })
 	tm = shell(t, e.mustDial("ada", key))
 	tm.expect("> ")
 	tm.send("n\r\r")
@@ -89,7 +89,7 @@ func TestMenuCreate(t *testing.T) {
 	tm.status()
 	// The templates can't be read.
 	e.setConnect("create", "create")
-	e.servers.usableErr = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.usableErr = errors.New("database is locked") })
 	tm = shell(t, e.mustDial("ada", key))
 	tm.expect("> ")
 	tm.send("n\r")
@@ -126,16 +126,22 @@ func TestMenuPick(t *testing.T) {
 	pick("broken", `tidepool: server "broken" failed: no reason was recorded; see its progress log with `+"`tidepool info eeeeeeeeeeeeeeeeeeeeeeeeee --events`")
 	pick(vmID, "Waiting for server")
 	// A server that went away meanwhile.
-	e.servers.getErr = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.getErr = errors.New("database is locked") })
 	pick("coming", "the gateway couldn't look up the server")
-	e.servers.getErr = nil
+	e.servers.set(func(f *fakeFleet) { f.getErr = nil })
 	// A name that isn't a server is not a choice; neither is one the
 	// list can't find.
 	tm := shell(t, e.mustDial("vera", key))
 	tm.expect("> ")
 	tm.send("nothing-here\r")
 	tm.expect(`"nothing-here" is not a choice.`)
-	e.servers.err = errors.New("database is locked")
+	// The menu lists the servers again before it reads the next answer:
+	// wait for its prompt, so the list fails at the lookup, not there.
+	eventually(t, "the next prompt", func() bool {
+		_, after, ok := strings.Cut(tm.out.String(), `"nothing-here" is not a choice.`)
+		return ok && strings.Contains(after, "> ")
+	})
+	e.servers.set(func(f *fakeFleet) { f.err = errors.New("database is locked") })
 	tm.send("coming\r")
 	tm.expect("the gateway couldn't look up the server")
 	tm.status()
@@ -378,7 +384,7 @@ func TestWaitDropped(t *testing.T) {
 	}
 	// The server can't be read again.
 	e.servers.setState(vmID, vms.StateBootstrapping, "")
-	e.servers.getErr = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.getErr = errors.New("database is locked") })
 	_, errOut, _ := run(t, e.mustDial("brave-otter", key), "whoami")
 	if !strings.Contains(errOut, "the gateway couldn't look up the server") {
 		t.Errorf("stderr %q", errOut)
@@ -392,9 +398,7 @@ func TestLookups(t *testing.T) {
 	key := e.key(vera)
 	e.serverID(vera, "dddddddddddddddddddddddddd", "gone", vms.StateTerminated)
 	e.serverID(vera, "eeeeeeeeeeeeeeeeeeeeeeeeee", "busted", vms.StateFailed)
-	e.servers.mu.Lock()
-	e.servers.list[1].Error = "the provider said no"
-	e.servers.mu.Unlock()
+	e.servers.set(func(f *fakeFleet) { f.list[1].Error = "the provider said no" })
 	for addr, want := range map[string]string{
 		"dddddddddddddddddddddddddd": `you have no server with the id "dddddddddddddddddddddddddd"`,
 		"busted":                     `server "busted" failed: the provider said no; see its progress log`,
@@ -404,7 +408,7 @@ func TestLookups(t *testing.T) {
 			t.Errorf("%s: stderr %q", addr, errOut)
 		}
 	}
-	e.servers.getErr = errors.New("database is locked")
+	e.servers.set(func(f *fakeFleet) { f.getErr = errors.New("database is locked") })
 	_, errOut, _ := run(t, e.mustDial("eeeeeeeeeeeeeeeeeeeeeeeeee", key), "whoami")
 	if !strings.Contains(errOut, "the gateway couldn't look up the server") {
 		t.Errorf("stderr %q", errOut)

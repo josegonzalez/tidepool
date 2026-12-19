@@ -214,7 +214,7 @@ func TestHostKeyCheckedAfterAWait(t *testing.T) {
 	key := e.key(vera)
 	e.server(vera, "brave-otter", vms.StateStopped)
 	e.setConnect("create", "create")
-	e.servers.onStart = func(v vms.VM) { e.servers.boot(v.ID) }
+	e.servers.set(func(f *fakeFleet) { f.onStart = func(v vms.VM) { e.servers.boot(v.ID) } })
 	e.sshd.setHostKeys(ed25519Signer(t))
 	tm := command(t, e.mustDial("brave-otter", key), "whoami")
 	if status := tm.status(); status != 1 || !strings.Contains(tm.err.String(), "presented an SSH host key that doesn't match") {
