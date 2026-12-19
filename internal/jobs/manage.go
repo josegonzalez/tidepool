@@ -36,7 +36,7 @@ func (q *Queue) Retry(ctx context.Context, id string) error {
 		}
 		now := q.clock.Now().UTC()
 		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'pending', attempts = 0, next_run_at = ?,
-			updated_at = ?, finished_at = NULL, dismissed_at = NULL WHERE id = ?`, now, now, id); err != nil {
+			updated_at = ?, finished_at = NULL, dismissed_at = NULL, stuck_at = NULL WHERE id = ?`, now, now, id); err != nil {
 			return fmt.Errorf("jobs: retrying job %s: %w", id, err)
 		}
 		return nil

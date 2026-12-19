@@ -110,6 +110,8 @@ type Service struct {
 }
 
 type healthEntry struct {
+	// name is the provider's name as last called.
+	name        string
 	failures    int
 	degraded    bool
 	since       time.Time
@@ -431,6 +433,10 @@ func (s *Service) call(ctx context.Context, name, resource string, req Request, 
 	if err != nil {
 		return Response{}, err
 	}
+	if !isProbe(ctx) && s.Health(d.Name) == HealthDegraded {
+		// Only probes call a degraded provider (§7.34.4).
+		return Response{}, &DegradedError{Provider: d.Name}
+	}
 	req.Version, req.Provider, req.State = ContractVersion, d.Name, nil
 	req.ProviderID, req.Resource = id, resource
 	key := stateKey(id, resource)
@@ -503,6 +509,7 @@ func (s *Service) record(name string, mode Mode, err error, secret string) {
 		e = &healthEntry{unsupported: map[Mode]bool{}}
 		s.health[k] = e
 	}
+	e.name = name
 	was := e.degraded
 	switch {
 	case err == nil:

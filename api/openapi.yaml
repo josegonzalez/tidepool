@@ -2144,8 +2144,11 @@ paths:
         `details.quota`, `details.limit`, `details.used` and
         `details.action`, and the answer's `warnings` hold the quota
         warnings of a `warn` quota or a monthly cap past
-        `quotas.warn_at`. Needs the `vm_control` scope; a token limited
-        to servers can't create one (`403 forbidden`).
+        `quotas.warn_at`. A template whose provider is degraded answers
+        `409 provider_degraded` unless `queue` is set, when the server
+        waits for the provider to recover (PRD §7.34.4). Needs the
+        `vm_control` scope; a token limited to servers can't create one
+        (`403 forbidden`).
       requestBody:
         required: false
         content:
@@ -3210,6 +3213,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VM"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/needs-attention/jobs/{id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: retryStuckJob
+      tags: [Admin]
+      summary: Retry a stuck cleanup job now
+      description: |
+        Runs a stuck cleanup job (PRD §7.34.2) again at once: a pending
+        one keeps its attempts, and one that failed for good starts
+        over. A job that isn't stuck, or is running, answers
+        `409 conflict`. Audited as `job.retry`. Admins only.
+      responses:
+        "204":
+          description: The job runs again.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4339,7 +4370,7 @@ components:
             type: string
     VM:
       type: object
-      required: [id, name, owner_id, owner, template_id, template, template_version, provider_id, region, arch, state, addresses, created_at, updated_at]
+      required: [id, name, owner_id, owner, template_id, template, template_version, provider_id, region, arch, state, addresses, created_at, updated_at, agent_missing, waiting_for_provider]
       properties:
         id:
           type: string
@@ -4405,6 +4436,12 @@ components:
           $ref: "#/components/schemas/VMTimers"
         pause:
           $ref: "#/components/schemas/VMPause"
+        agent_missing:
+          type: boolean
+          description: Set on a running server whose agent stopped sending heartbeats for three intervals (PRD §7.6.5); its direct sessions may not be recorded.
+        waiting_for_provider:
+          type: boolean
+          description: Set while one of the server's jobs waits for its provider, which is degraded, to recover (PRD §7.34.4).
     VMTimers:
       type: object
       required: [idle_action, lifetime_action, offline]
@@ -4671,6 +4708,9 @@ components:
           description: Refused until presets arrive.
         pause:
           $ref: "#/components/schemas/Duration"
+        queue:
+          type: boolean
+          description: Accept the create when the template's provider is degraded; the server waits, pending, for the provider to recover (PRD §7.34.4). Without it such a create answers `409 provider_degraded`.
     QuotaName:
       type: string
       enum: [concurrent_vms, storage, vm_hours, cost, concurrent_jobs, job_hours]
@@ -4971,6 +5011,22 @@ components:
           description: The wait after a step's first failed attempt, doubling after each, in seconds rounded up.
         heartbeat:
           $ref: "#/components/schemas/AgentHeartbeatPlan"
+        offline:
+          $ref: "#/components/schemas/AgentOfflinePlan"
+    AgentOfflinePlan:
+      type: object
+      required: [grace_seconds, action]
+      additionalProperties: false
+      description: What the agent does when it can't reach the control server (PRD §7.6.6).
+      properties:
+        grace_seconds:
+          type: integer
+          minimum: 1
+          description: How long the agent goes without reaching the control server before it takes the action, in seconds.
+        action:
+          type: string
+          enum: [stop, none]
+          description: "`stop` powers the server off from inside; `none` keeps it running."
     AgentAccount:
       type: object
       required: [login, uid, gid, principal, sudo]
@@ -5226,9 +5282,22 @@ components:
           description: The provider has no list mode, so nothing is checked for it.
     NeedsAttentionList:
       type: object
-      required: [items, total, checks, host_keys, host_keys_total]
+      required: [items, total, checks, host_keys, host_keys_total, stuck_jobs, degraded_providers]
       additionalProperties: false
       properties:
+        stuck_jobs:
+          type: array
+          description: |
+            Cleanup jobs that keep failing (PRD §7.34.2): jobs that retry
+            until they succeed and have failed 5 attempts in a row, or
+            failed for good, oldest first.
+          items:
+            $ref: "#/components/schemas/NeedsAttentionStuckJob"
+        degraded_providers:
+          type: array
+          description: The names of the providers that are degraded (PRD §7.3.4), whose jobs wait for them to recover.
+          items:
+            type: string
         items:
           type: array
           description: The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
@@ -5256,6 +5325,49 @@ components:
           type: integer
           minimum: 0
           description: How many host keys wait; more than host_keys holds when the list is cut at 500.
+    NeedsAttentionStuckJob:
+      type: object
+      required: [id, kind, state, attempts, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          description: The job's kind, such as `vm.terminate`, `vm.cleanup` or `reconcile.destroy`.
+        state:
+          type: string
+          enum: [pending, running, failed]
+        attempts:
+          type: integer
+          minimum: 0
+        error:
+          type: string
+          description: The last attempt's error.
+        held_by:
+          type: string
+          description: The degraded provider the job waits for, if any.
+        next_run_at:
+          type: string
+          format: date-time
+          description: When a pending job next runs.
+        stuck_at:
+          type: string
+          format: date-time
+          description: When it was found stuck.
+        created_at:
+          type: string
+          format: date-time
+        vm_id:
+          type: string
+        vm:
+          $ref: "#/components/schemas/VM"
+        instance_id:
+          type: string
+          description: The instance a `reconcile.destroy` job destroys.
+        provider:
+          type: string
+          description: The provider of that instance.
     HostKey:
       type: object
       required: [id, algorithm, public_key, fingerprint, source, state, seen_at]

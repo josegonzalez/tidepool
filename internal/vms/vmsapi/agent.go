@@ -83,6 +83,9 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: seconds(p.Heartbeat.Interval),
 			Signals: make([]gen.AgentHeartbeatPlanSignals, len(p.Heartbeat.Signals)), CpuPercent: p.Heartbeat.CPUPercent,
 			WindowSeconds: seconds(p.Heartbeat.Window), Processes: list(p.Heartbeat.Processes)}}
+	if p.OfflineGrace > 0 {
+		out.Offline = &gen.AgentOfflinePlan{GraceSeconds: seconds(p.OfflineGrace), Action: gen.AgentOfflinePlanAction(p.OfflineAction)}
+	}
 	for i, s := range p.Steps {
 		out.Steps[i] = gen.BootstrapStep(s)
 	}

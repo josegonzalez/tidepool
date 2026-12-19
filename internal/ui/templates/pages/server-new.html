@@ -32,13 +32,14 @@
       <div class="form-row">
         <label class="caption" for="server_template">Template</label>
         <div class="field">
-          <select id="server_template" name="template" hx-get="/vms/new" hx-trigger="change" hx-include="closest form" hx-target="#region-row" hx-select="#region-row" hx-swap="outerHTML"{{if eq .Field "template"}} aria-invalid="true" aria-describedby="new-server-error"{{end}}>
+          <select id="server_template" name="template" hx-get="/vms/new" hx-trigger="change" hx-include="closest form" hx-target="#template-rows" hx-select="#template-rows" hx-swap="outerHTML"{{if eq .Field "template"}} aria-invalid="true" aria-describedby="new-server-error"{{end}}>
             {{- range .Templates}}
             <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
             {{- end}}
           </select>
         </div>
       </div>
+      <div id="template-rows">
       <div class="form-row" id="region-row">
         <label class="caption" for="server_region">Region</label>
         <div class="field">
@@ -52,6 +53,16 @@
           <span class="muted">The template names no regions; its provider picks.</span>
           {{- end}}
         </div>
+      </div>
+      {{- if .Degraded}}
+      <div class="form-row" data-degraded="{{.Degraded}}">
+        <span class="caption">Provider</span>
+        <div class="field">
+          <p class="notice notice-warn" id="degraded_hint">The provider {{.Degraded}} is degraded: its last calls failed. Tidepool checks it every minute.</p>
+          <label class="choice"><input type="checkbox" name="queue" value="1"{{if .Queue}} checked{{end}} aria-describedby="degraded_hint{{if eq .Field "queue"}} new-server-error{{end}}"{{if eq .Field "queue"}} aria-invalid="true"{{end}}><span>Queue the server until the provider recovers</span></label>
+        </div>
+      </div>
+      {{- end}}
       </div>
       <div class="form-row">
         <label class="caption" for="server_pause">Pause</label>

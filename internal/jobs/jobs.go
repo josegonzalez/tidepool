@@ -90,8 +90,17 @@ type Job struct {
 	// LeaseExpiries counts the attempts in a row whose worker stopped
 	// before finishing.
 	LeaseExpiries int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// InitialBackoff is the job's wait before its first retry, doubling
+	// for each one after; zero takes the queue's.
+	InitialBackoff time.Duration
+	// StuckAt is when a job that retries until it succeeds was found to
+	// have failed StuckAfter attempts in a row, or zero (Stuck).
+	StuckAt time.Time
+	// HeldBy is the provider, lowercased, a pending job waits for (Hold),
+	// or "".
+	HeldBy    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 	// FinishedAt is when the job reached a final state, or zero.
 	FinishedAt time.Time
 	// DismissedAt is when an admin dismissed the failed job, or zero.
@@ -226,6 +235,8 @@ type Queue struct {
 	// onExpire are called after a claim failed jobs whose lease expired
 	// on their last attempt (OnExpire).
 	onExpire []func(context.Context)
+	// onStuck are called when a job becomes stuck (OnStuck).
+	onStuck []func(context.Context, Job)
 
 	// waitHook, when set by a test, is called each time Run is about to
 	// wait, with how long and how many handlers are running.
@@ -328,6 +339,7 @@ type enqueueOptions struct {
 	pendingOnly bool
 	vmID        string
 	maxAttempts int
+	backoff     time.Duration
 	err         error
 }
 
@@ -366,6 +378,19 @@ func MaxAttempts(n int) EnqueueOption {
 			return
 		}
 		o.maxAttempts = n
+	}
+}
+
+// InitialBackoff sets the job's wait before its first retry, doubling
+// for each one after up to the queue's MaxBackoff, in place of the
+// queue's InitialBackoff. d must be positive.
+func InitialBackoff(d time.Duration) EnqueueOption {
+	return func(o *enqueueOptions) {
+		if d <= 0 {
+			o.err = fmt.Errorf("jobs: InitialBackoff(%v) must be positive", d)
+			return
+		}
+		o.backoff = d
 	}
 }
 
@@ -456,25 +481,26 @@ func (q *Queue) enqueue(ctx context.Context, tx *sql.Tx, kind string, payload an
 	}
 	now := q.clock.Now().UTC()
 	job := Job{
-		ID:          newID(),
-		Kind:        kind,
-		State:       StatePending,
-		VMID:        o.vmID,
-		Payload:     b,
-		DedupeKey:   o.dedupeKey,
-		MaxAttempts: o.maxAttempts,
-		RunAt:       now,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:             newID(),
+		Kind:           kind,
+		State:          StatePending,
+		VMID:           o.vmID,
+		Payload:        b,
+		DedupeKey:      o.dedupeKey,
+		MaxAttempts:    o.maxAttempts,
+		InitialBackoff: o.backoff,
+		RunAt:          now,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if !o.runAt.IsZero() {
 		job.RunAt = o.runAt.UTC()
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO jobs
-		(id, kind, state, vm_id, payload, dedupe_key, attempts, max_attempts, next_run_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+		(id, kind, state, vm_id, payload, dedupe_key, attempts, max_attempts, initial_backoff_ms, next_run_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
 		job.ID, job.Kind, job.State, nullString(job.VMID), string(job.Payload), nullString(job.DedupeKey),
-		job.MaxAttempts, job.RunAt, job.CreatedAt, job.UpdatedAt)
+		job.MaxAttempts, job.InitialBackoff.Milliseconds(), job.RunAt, job.CreatedAt, job.UpdatedAt)
 	if err != nil {
 		return Job{}, false, fmt.Errorf("jobs: adding %s job: %w", kind, err)
 	}
@@ -565,7 +591,7 @@ func (q *Queue) notify() {
 
 // jobColumns are the columns scanJob reads, in order.
 const jobColumns = `id, kind, state, vm_id, payload, dedupe_key, attempts, max_attempts,
-	next_run_at, error, lease_expiries, created_at, updated_at, finished_at, dismissed_at`
+	next_run_at, error, lease_expiries, created_at, updated_at, finished_at, dismissed_at, initial_backoff_ms, stuck_at, held_by`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -577,11 +603,15 @@ func scanJob(row scanner) (Job, error) {
 		vmID, dedupe, errorMsg sql.NullString
 		payload                string
 		finished, dismissed    sql.NullTime
+		stuck                  sql.NullTime
+		backoffMS              int64
+		held                   sql.NullString
 	)
 	if err := row.Scan(&j.ID, &j.Kind, &j.State, &vmID, &payload, &dedupe, &j.Attempts, &j.MaxAttempts,
-		&j.RunAt, &errorMsg, &j.LeaseExpiries, &j.CreatedAt, &j.UpdatedAt, &finished, &dismissed); err != nil {
+		&j.RunAt, &errorMsg, &j.LeaseExpiries, &j.CreatedAt, &j.UpdatedAt, &finished, &dismissed, &backoffMS, &stuck, &held); err != nil {
 		return Job{}, err
 	}
+	j.InitialBackoff, j.StuckAt, j.HeldBy = time.Duration(backoffMS)*time.Millisecond, stuck.Time, held.String
 	j.VMID, j.DedupeKey, j.Error = vmID.String, dedupe.String, errorMsg.String
 	j.Payload = json.RawMessage(payload)
 	j.FinishedAt, j.DismissedAt = finished.Time, dismissed.Time

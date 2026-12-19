@@ -57,12 +57,12 @@ func TestDestroyLeavesAnAdoptedInstance(t *testing.T) {
 	job, err := e.svc.Destroy(e.Ctx, items[0].ID)
 	check(t, err)
 	// The instance is adopted meanwhile, by a path that skipped the
-	// item's check: the job refuses for good, the instance stays and the
+	// item's check: the job gives up for good, the instance stays and the
 	// item goes.
 	if _, err := e.Service.Adopt(e.Ctx, e.adoptReq(items[0], "kept")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.runDestroy(e.Ctx, job); !jobs.IsPermanent(err) || !errors.Is(err, errRecorded) {
+	if err := e.svc.runDestroy(e.Ctx, job); err != nil {
 		t.Fatalf("runDestroy of an adopted instance = %v", err)
 	}
 	if !e.exists(inst) {

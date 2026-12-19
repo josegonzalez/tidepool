@@ -49,6 +49,8 @@ type fleetServer struct {
 	Rate string
 	// Agent is when the agent was last seen, "-" for never.
 	Agent string
+	// AgentMissing and WaitingForProvider are the server's flags.
+	AgentMissing, WaitingForProvider bool
 }
 
 // fleetUser is a row of the quotas table.
@@ -123,7 +125,7 @@ func (u *UI) loadFleet(r *http.Request) (*fleetView, error) {
 			break
 		}
 		row := fleetServer{ID: s.ID, Name: s.Name, Owner: s.OwnerName, Template: s.TemplateName, State: string(s.State),
-			Rate: rateText(s.Cost), Agent: "-"}
+			Rate: rateText(s.Cost), Agent: "-", AgentMissing: s.AgentMissing, WaitingForProvider: s.WaitingForProvider}
 		if !s.AgentLastSeenAt.IsZero() {
 			row.Agent = timeOf(s.AgentLastSeenAt).Text
 		}

@@ -124,6 +124,12 @@ func vmText(v gen.VM) string {
 			text += " (idle timer only)"
 		}
 	}
+	if v.AgentMissing {
+		text += "\nAgent:        missing; the agent stopped sending heartbeats"
+	}
+	if v.WaitingForProvider {
+		text += "\nWaiting:      for the template's provider to recover"
+	}
 	if v.Error != nil {
 		text += "\nError:        " + *v.Error
 	}

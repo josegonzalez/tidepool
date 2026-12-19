@@ -4,6 +4,14 @@
 <span class="state state-{{.}}">{{.}}</span>
 {{- end}}
 
+{{/* A server's flags beside its state: its agent stopped sending
+     heartbeats (§7.6.5), or a job of it waits for its provider to
+     recover (§7.3.4). */}}
+{{define "flags" -}}
+{{- if .WaitingForProvider}} <span class="chip chip-warn" data-waiting-for-provider title="Its next action runs once the template's provider recovers">waiting for provider</span>{{end}}
+{{- if .AgentMissing}} <span class="chip chip-danger" data-agent-missing title="Its agent stopped sending heartbeats">agent missing</span>{{end}}
+{{- end}}
+
 {{/* The home page's cards: the user's servers, newest first, then the
      new-server tile. A card's chips show how long a stopped server has
      been stopped, the pause in force with who set it, and how long
@@ -27,7 +35,7 @@
     <article class="card server-card" aria-label="{{.Name}}">
       <div class="server-card-head">
         <a id="card-{{.ID}}" class="server-card-name" href="{{.Href}}">{{.Name}}</a>
-        {{template "state" .State}}
+        {{template "state" .State}}{{template "flags" .}}
       </div>
       <div class="muted server-card-meta">{{.Template}} · {{.Region}}</div>
       {{- if or .Since (and .Timers (or .Timers.Idle .Timers.Life .Timers.Paused))}}

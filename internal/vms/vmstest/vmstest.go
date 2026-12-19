@@ -235,6 +235,10 @@ func (e *Env) Drain() error {
 	_ = rows.Close()
 	for _, id := range ids {
 		failed, err := e.attempt(id)
+		if _, held := jobs.IsHold(failed); held && err == nil {
+			// Held jobs wait for their provider, as in the queue.
+			continue
+		}
 		if err = errors.Join(failed, err); err != nil {
 			return err
 		}
@@ -252,7 +256,12 @@ func (e *Env) attempt(id string) (failed, err error) {
 	}
 	j.Attempts++
 	if failed := e.Service.RunJob(context.Background(), j); failed != nil {
-		return fmt.Errorf("%s: %w", j.Kind, failed), nil
+		// A hold leaves the job pending, as the queue does, marked with
+		// the provider it waits for.
+		if name, held := jobs.IsHold(failed); held {
+			_, err = e.Store.DB().Exec(`UPDATE jobs SET held_by = ? WHERE id = ?`, strings.ToLower(name), j.ID)
+		}
+		return fmt.Errorf("%s: %w", j.Kind, failed), err
 	}
 	_, err = e.Store.DB().Exec(`UPDATE jobs SET state = 'succeeded' WHERE id = ? AND state IN ('pending', 'running')`, j.ID)
 	return nil, err

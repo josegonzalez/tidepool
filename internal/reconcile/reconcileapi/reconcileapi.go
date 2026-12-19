@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -53,6 +54,7 @@ func Mount(o Options) func(chi.Router) {
 			r.Post("/api/admin/needs-attention/{id}/destroy", a.destroy)
 			r.Post("/api/admin/needs-attention/{id}/remove", a.remove)
 			r.Post("/api/admin/needs-attention/{id}/relink", a.relink)
+			r.Post("/api/admin/needs-attention/jobs/{id}/retry", a.retry)
 		})
 	}
 }
@@ -67,6 +69,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound):
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
+	case errors.Is(err, reconcile.ErrNotStuck):
+		server.WriteError(w, http.StatusConflict, "conflict", "The job isn't a stuck cleanup, or is running.")
 	case errors.Is(err, reconcile.ErrKind):
 		server.WriteError(w, http.StatusConflict, "conflict", "That action doesn't resolve this kind of item.")
 	case errors.Is(err, reconcile.ErrBusy):
@@ -142,6 +146,16 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	for i, k := range waiting {
 		out.HostKeys[i] = hostkeysapi.WaitingJSON(k)
 	}
+	stuck, err := a.svc.StuckJobs(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out.StuckJobs = make([]gen.NeedsAttentionStuckJob, len(stuck))
+	for i, sj := range stuck {
+		out.StuckJobs[i] = StuckJSON(sj)
+	}
+	out.DegradedProviders = append([]string{}, a.svc.DegradedProviders()...)
 	server.WriteJSON(w, http.StatusOK, out)
 }
 
@@ -152,6 +166,33 @@ func (a *api) check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server.WriteJSON(w, http.StatusAccepted, gen.JobAccepted{JobId: job.ID})
+}
+
+// StuckJSON is a stuck cleanup job as the API shows it.
+func StuckJSON(sj reconcile.StuckJob) gen.NeedsAttentionStuckJob {
+	j := sj.Job
+	out := gen.NeedsAttentionStuckJob{Id: j.ID, Kind: j.Kind, State: gen.NeedsAttentionStuckJobState(j.State), Attempts: j.Attempts,
+		Error: optional(j.Error), HeldBy: optional(j.HeldBy), CreatedAt: j.CreatedAt, VmId: optional(j.VMID),
+		InstanceId: optional(sj.InstanceID), Provider: optional(sj.ProviderName)}
+	if j.State == jobs.StatePending {
+		out.NextRunAt = &j.RunAt
+	}
+	if !j.StuckAt.IsZero() {
+		out.StuckAt = &j.StuckAt
+	}
+	if sj.VM != nil {
+		v := vmsapi.VMJSON(*sj.VM)
+		out.Vm = &v
+	}
+	return out
+}
+
+func (a *api) retry(w http.ResponseWriter, r *http.Request) {
+	if err := a.svc.RetryStuck(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *api) adopt(w http.ResponseWriter, r *http.Request) {

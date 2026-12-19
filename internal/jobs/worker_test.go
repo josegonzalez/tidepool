@@ -127,6 +127,35 @@ func TestPermanentAndPanic(t *testing.T) {
 	}
 }
 
+func TestInitialBackoffPerJob(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil, nil, Options{MaxBackoff: 5 * time.Second})
+	rec := newRecorder(h.clock, errBoom, errBoom, errBoom)
+	h.q.Register("k", rec.handle)
+	j := h.enqueue("k", nil, MaxAttempts(4), InitialBackoff(2*time.Second))
+	if j.InitialBackoff != 2*time.Second {
+		t.Fatalf("enqueued job's InitialBackoff = %v", j.InitialBackoff)
+	}
+	h.run()
+	for _, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 5 * time.Second} {
+		c := recv(t, rec.calls)
+		if c.job.InitialBackoff != 2*time.Second {
+			t.Errorf("handler sees InitialBackoff %v", c.job.InitialBackoff)
+		}
+		h.waitFor(0, wait)
+		h.clock.Advance(wait - time.Nanosecond)
+		noRecv(t, rec.calls)
+		h.clock.Advance(time.Nanosecond)
+	}
+	if c := recv(t, rec.calls); c.job.Attempts != 4 {
+		t.Errorf("last call = %+v", c.job)
+	}
+	h.waitFor(0, testPoll)
+	if got := h.get(j.ID); got.State != StateSucceeded {
+		t.Errorf("state = %s, want succeeded", got.State)
+	}
+}
+
 func TestRetryForeverIsCapped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil, nil, Options{InitialBackoff: time.Second, MaxBackoff: 3 * time.Second})
