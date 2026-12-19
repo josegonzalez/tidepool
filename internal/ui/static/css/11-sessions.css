@@ -1,0 +1,47 @@
+/* Sessions (PRD §14.3, §14.4, ui-layout.md): the sessions card on a
+ * server's page and the session player, whose terminal sits on the
+ * theme's panel colour in IBM Plex Mono; 06-player.js gives the player
+ * the terminal tokens' colours. */
+.sessions-table .session-command { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.session-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-ok);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.session-live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--state-running); }
+
+.session-panel { display: flex; flex-direction: column; gap: var(--space-4); }
+.session-head { display: flex; flex-direction: column; gap: var(--space-2); }
+.session-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.session-title h1 { font-size: 22px; overflow-wrap: anywhere; }
+.session-meta { margin: 0; font-size: var(--text-sm); }
+.session-command {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-panel);
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.session-incomplete {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-warn);
+  border-radius: var(--radius-control);
+  background: var(--warn-bg);
+  color: var(--text-warn);
+  font-size: var(--text-sm);
+}
+.session-player-card { padding: var(--space-3); background: var(--term-bg); overflow: hidden; }
+.session-player { min-height: 120px; }
+.session-waiting { margin: 0; padding: var(--space-4); }
+
+@media (max-width: 640px) {
+  .session-title h1 { font-size: 20px; }
+  .session-actions .btn { min-height: var(--touch-target); }
+  .session-player-card { padding: var(--space-1); }
+}

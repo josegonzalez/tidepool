@@ -565,6 +565,51 @@ func (e ProviderCreateType) Valid() bool {
 	}
 }
 
+// Defines values for RecordingPolicy.
+const (
+	RecordingPolicyOutput      RecordingPolicy = "output"
+	RecordingPolicyOutputInput RecordingPolicy = "output_input"
+)
+
+// Valid indicates whether the value is a known member of the RecordingPolicy enum.
+func (e RecordingPolicy) Valid() bool {
+	switch e {
+	case RecordingPolicyOutput:
+		return true
+	case RecordingPolicyOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecordingState.
+const (
+	RecordingStateArchived   RecordingState = "archived"
+	RecordingStateDeleted    RecordingState = "deleted"
+	RecordingStateLocal      RecordingState = "local"
+	RecordingStateRecording  RecordingState = "recording"
+	RecordingStateRehydrated RecordingState = "rehydrated"
+)
+
+// Valid indicates whether the value is a known member of the RecordingState enum.
+func (e RecordingState) Valid() bool {
+	switch e {
+	case RecordingStateArchived:
+		return true
+	case RecordingStateDeleted:
+		return true
+	case RecordingStateLocal:
+		return true
+	case RecordingStateRecording:
+		return true
+	case RecordingStateRehydrated:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RecordingAccess.
 const (
 	RecordingAccessAll    RecordingAccess = "all"
@@ -595,6 +640,111 @@ func (e Role) Valid() bool {
 	case RoleAdmin:
 		return true
 	case RoleDeveloper:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionEndReason.
+const (
+	ClientClosed    SessionEndReason = "client_closed"
+	Exit            SessionEndReason = "exit"
+	GatewayClosed   SessionEndReason = "gateway_closed"
+	RecordingFailed SessionEndReason = "recording_failed"
+	ServerRestart   SessionEndReason = "server_restart"
+	Signal          SessionEndReason = "signal"
+	TargetClosed    SessionEndReason = "target_closed"
+)
+
+// Valid indicates whether the value is a known member of the SessionEndReason enum.
+func (e SessionEndReason) Valid() bool {
+	switch e {
+	case ClientClosed:
+		return true
+	case Exit:
+		return true
+	case GatewayClosed:
+		return true
+	case RecordingFailed:
+		return true
+	case ServerRestart:
+		return true
+	case Signal:
+		return true
+	case TargetClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionKind.
+const (
+	DirectMosh SessionKind = "direct_mosh"
+	DirectSsh  SessionKind = "direct_ssh"
+	Exec       SessionKind = "exec"
+	Job        SessionKind = "job"
+	Mosh       SessionKind = "mosh"
+	Sftp       SessionKind = "sftp"
+	Ssh        SessionKind = "ssh"
+	Web        SessionKind = "web"
+)
+
+// Valid indicates whether the value is a known member of the SessionKind enum.
+func (e SessionKind) Valid() bool {
+	switch e {
+	case DirectMosh:
+		return true
+	case DirectSsh:
+		return true
+	case Exec:
+		return true
+	case Job:
+		return true
+	case Mosh:
+		return true
+	case Sftp:
+		return true
+	case Ssh:
+		return true
+	case Web:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionPath.
+const (
+	Direct  SessionPath = "direct"
+	Gateway SessionPath = "gateway"
+)
+
+// Valid indicates whether the value is a known member of the SessionPath enum.
+func (e SessionPath) Valid() bool {
+	switch e {
+	case Direct:
+		return true
+	case Gateway:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionTargetKind.
+const (
+	Host SessionTargetKind = "host"
+	Vm   SessionTargetKind = "vm"
+)
+
+// Valid indicates whether the value is a known member of the SessionTargetKind enum.
+func (e SessionTargetKind) Valid() bool {
+	switch e {
+	case Host:
+		return true
+	case Vm:
 		return true
 	default:
 		return false
@@ -2661,6 +2811,27 @@ type ProviderUpdate struct {
 	Script *ProviderScriptInput `json:"script,omitempty"`
 }
 
+// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
+type Recording struct {
+	Id string `json:"id"`
+
+	// Incomplete The recording stopped early, when a write failed or the control server stopped while it ran.
+	Incomplete bool            `json:"incomplete"`
+	Policy     RecordingPolicy `json:"policy"`
+	Sha256     *string         `json:"sha256,omitempty"`
+	SizeBytes  *int64          `json:"size_bytes,omitempty"`
+	State      RecordingState  `json:"state"`
+
+	// Url Where to download it, once it is `local`.
+	Url *string `json:"url,omitempty"`
+}
+
+// RecordingPolicy defines model for Recording.Policy.
+type RecordingPolicy string
+
+// RecordingState defines model for Recording.State.
+type RecordingState string
+
 // RecordingAccess `shared` (on servers shared with the user) or `all`.
 type RecordingAccess string
 
@@ -2699,6 +2870,69 @@ type SSHKeyCreate struct {
 // SSHKeyList defines model for SSHKeyList.
 type SSHKeyList struct {
 	Items []SSHKey `json:"items"`
+}
+
+// Session A shell, command or subsystem a user ran on a server (PRD §7.15, §10.1).
+type Session struct {
+	// BytesIn Bytes the user sent.
+	BytesIn int64 `json:"bytes_in"`
+
+	// BytesOut Bytes the user received.
+	BytesOut   int64   `json:"bytes_out"`
+	ClientAddr *string `json:"client_addr,omitempty"`
+
+	// Command An exec session's command line, or a subsystem's name.
+	Command *string `json:"command,omitempty"`
+
+	// EndReason Why it ended.
+	EndReason *SessionEndReason `json:"end_reason,omitempty"`
+
+	// EndedAt When it ended; absent while it runs.
+	EndedAt    *time.Time  `json:"ended_at,omitempty"`
+	ExitStatus *int        `json:"exit_status,omitempty"`
+	Id         string      `json:"id"`
+	Kind       SessionKind `json:"kind"`
+
+	// Login The account the session logged in to.
+	Login *string `json:"login,omitempty"`
+
+	// OwnerId The server's owner, while the server's row exists.
+	OwnerId *string     `json:"owner_id,omitempty"`
+	Path    SessionPath `json:"path"`
+
+	// Pty Whether the session had a terminal.
+	Pty bool `json:"pty"`
+
+	// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
+	Recording *Recording `json:"recording,omitempty"`
+	StartedAt time.Time  `json:"started_at"`
+
+	// Target The target's name when the session started.
+	Target     string            `json:"target"`
+	TargetId   string            `json:"target_id"`
+	TargetKind SessionTargetKind `json:"target_kind"`
+
+	// User The user's username.
+	User   string `json:"user"`
+	UserId string `json:"user_id"`
+}
+
+// SessionEndReason Why it ended.
+type SessionEndReason string
+
+// SessionKind defines model for Session.Kind.
+type SessionKind string
+
+// SessionPath defines model for Session.Path.
+type SessionPath string
+
+// SessionTargetKind defines model for Session.TargetKind.
+type SessionTargetKind string
+
+// SessionPage defines model for SessionPage.
+type SessionPage struct {
+	Items      []Session `json:"items"`
+	NextCursor *string   `json:"next_cursor,omitempty"`
 }
 
 // SignInRequest defines model for SignInRequest.
@@ -3721,6 +3955,21 @@ type StreamEventsParams struct {
 
 // StreamEventsParamsWho defines parameters for StreamEvents.
 type StreamEventsParamsWho string
+
+// ListSessionsParams defines parameters for ListSessions.
+type ListSessionsParams struct {
+	// Server Only the sessions on this server, by id.
+	Server *string `form:"server,omitempty" json:"server,omitempty"`
+
+	// User Only this user's sessions, by user id.
+	User *string `form:"user,omitempty" json:"user,omitempty"`
+
+	// Cursor The `next_cursor` of the previous page. Omit it for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit The most items to return.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
 
 // ListUsersParams defines parameters for ListUsers.
 type ListUsersParams struct {

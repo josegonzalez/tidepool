@@ -4,7 +4,7 @@
 // change (CI keeps them when a run fails).
 import { test } from "../join.mjs";
 import { expect } from "../fixtures.mjs";
-import { serverMember, createServer, waitForState, agentConnected } from "../servers.mjs";
+import { serverMember, createServer, waitForState, agentConnected, recordSession } from "../servers.mjs";
 
 const sizes = {
   desktop: { width: 1280, height: 900 },
@@ -107,8 +107,8 @@ for (const theme of ["light", "dark"]) {
 
 // The servers pages, as a new member with three servers: brave-otter
 // running, calm-heron bootstrapping and quick-lynx stopped. The home
-// page with its cards, the list, brave-otter's detail page and the
-// new-server form.
+// page with its cards, the list, brave-otter's detail page with a
+// session, the new-server form and the session player.
 for (const theme of ["light", "dark"]) {
   for (const [size, viewport] of Object.entries(sizes)) {
     test(`screenshot: servers, ${theme}, ${size}`, async ({ join, request }) => {
@@ -125,6 +125,7 @@ for (const theme of ["light", "dark"]) {
       await waitForState(member, quick.id, "running");
       expect((await member.context.request.post(`/api/vms/${quick.id}/stop`)).status()).toBe(202);
       await waitForState(member, quick.id, "stopped");
+      const session = await recordSession(member, brave.id);
       for (const [name, path] of [
         ["home", "/"],
         ["list", "/vms"],
@@ -135,6 +136,11 @@ for (const theme of ["light", "dark"]) {
         await page.waitForFunction(() => window.Alpine !== undefined);
         await page.screenshot({ path: `test-results/screenshots/servers-${name}-${theme}-${size}.png`, fullPage: true });
       }
+      // The session player, played to its end.
+      await page.goto("/sessions/" + session.id);
+      await page.locator("#session-player .ap-overlay-start").click();
+      await expect(page.locator("#session-player .ap-term")).toContainText("logout", { timeout: 15_000 });
+      await page.screenshot({ path: `test-results/screenshots/session-${theme}-${size}.png`, fullPage: true });
     });
   }
 }

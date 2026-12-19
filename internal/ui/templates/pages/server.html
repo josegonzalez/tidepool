@@ -1,7 +1,7 @@
 {{/* A server's detail page (PRD §14.3, server detail layout B in
      docs/internals/ui-layout.md): the header with the state and the
      actions the state allows, then the progress log in the main column
-     and the details in the side column. Sessions, previews, storage,
+     and the details in the side column. Previews, storage,
      timers, sharing and the Connect buttons join with their features.
      The page follows the server's stream (GET /api/vms/{id}/stream,
      05-servers.js): a progress line is appended to the log, and a
@@ -13,7 +13,8 @@
      reloads until the next action, and after an action whose button
      the new state leaves out, focus moves to the heading. On phones
      the side column moves under the header and the actions become a
-     two-by-two grid. */}}
+     two-by-two grid. The sessions card lists the server's latest
+     sessions the caller sees, linking to the session player. */}}
 {{define "content" -}}
 {{with .Page -}}
 {{- $vm := .VM}}
@@ -59,6 +60,33 @@
   {{- end}}
   <div class="server-columns">
     <div class="server-main">
+      {{- if .ShowSessions}}
+      <section class="card" aria-labelledby="sessions-heading">
+        <div class="card-head"><h2 id="sessions-heading">Sessions</h2></div>
+        {{- if .Sessions}}
+        <table class="rows-table sessions-table" role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">User</th><th scope="col" role="columnheader">Kind</th><th scope="col" role="columnheader">Started</th><th scope="col" role="columnheader">Duration</th><th scope="col" role="columnheader">Recording</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody role="rowgroup">
+            {{- range .Sessions}}
+            <tr role="row" data-session="{{.ID}}">
+              <td role="cell" data-label="User">{{.User}}</td>
+              <td role="cell" data-label="Kind">{{.Kind}}{{with .Command}} <span class="muted mono session-command">{{.}}</span>{{end}}</td>
+              <td role="cell" data-label="Started"><time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time></td>
+              <td role="cell" data-label="Duration">{{if .Live}}<span class="session-live">live</span> {{end}}{{.Duration}}</td>
+              <td role="cell" data-label="Recording">{{.Recording}}{{if .Incomplete}} <span class="muted">(incomplete)</span>{{end}}</td>
+              <td role="cell" class="row-actions"><a class="btn btn-small" href="{{.Href}}">{{if .CastURL}}Play{{else}}Details{{end}}<span class="visually-hidden"> {{.Kind}} session by {{.User}}</span></a></td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else}}
+        <div class="empty-state" data-empty="sessions">
+          <p class="empty-title">No sessions yet</p>
+          <p class="muted">Sessions through the gateway show here, with their recordings.</p>
+        </div>
+        {{- end}}
+      </section>
+      {{- end}}
       <section class="card" aria-labelledby="progress-heading">
         <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
         <ol class="progress-log">

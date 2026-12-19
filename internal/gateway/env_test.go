@@ -80,6 +80,7 @@ type envConfig struct {
 	random func() float64
 	// maxListed is ConnectOptions.MaxListed.
 	maxListed int
+	tap       Tap
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -129,7 +130,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	resolve := Connector(ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
 		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log})
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: resolve,
-		Dial: ec.dial, HostKeyCallback: ec.hostKey, Recorder: e.rec, Limits: ec.limits, Clock: e.clock, Logger: log}
+		Dial: ec.dial, HostKeyCallback: ec.hostKey, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
 	}

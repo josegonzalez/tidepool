@@ -202,6 +202,14 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/terminate": ruleBrowser,
 	"GET /ui/vms/stream":       ruleRead,
 
+	// Sessions and recordings (PRD §7.15, §13.4): reading takes any
+	// token; the handlers check whose sessions they are with the
+	// servers' rules. The session player page reads the same way.
+	"GET /api/sessions":             {},
+	"GET /api/sessions/{id}":        {},
+	"GET /api/recordings/{id}.cast": {},
+	"GET /sessions/{id}":            ruleRead,
+
 	// Providers (PRD §7.3, #31): admins manage them, with an admin-scope
 	// token through the API, and from a browser session on the admin
 	// pages.

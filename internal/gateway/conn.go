@@ -52,6 +52,11 @@ type conn struct {
 	keyID   string
 	gone    bool
 
+	// closedBy is who closed the connection first: one of the
+	// closedBy constants, set before close so a session ending with the
+	// connection names the side that left (tap.go).
+	closedBy atomic.Int32
+
 	closeOnce sync.Once
 	mu        sync.Mutex
 	closers   []func()
@@ -69,6 +74,37 @@ func (c *conn) onClose(fn func()) {
 	}
 	c.closers = append(c.closers, fn)
 	c.mu.Unlock()
+}
+
+// Who closed a connection first, for conn.closedBy.
+const (
+	byUser int32 = iota + 1
+	byServer
+	byGateway
+)
+
+// closeBy closes the connection, naming who closed it unless someone
+// already did.
+func (c *conn) closeBy(who int32) {
+	c.closedBy.CompareAndSwap(0, who)
+	c.close()
+}
+
+// userConn is the user's connection as the SSH server reads it. A read
+// that fails is the first sign that it ended, before its channels are
+// torn down, so it names the user as having closed it unless someone
+// closed it before.
+type userConn struct {
+	net.Conn
+	c *conn
+}
+
+func (u userConn) Read(p []byte) (int, error) {
+	n, err := u.Conn.Read(p)
+	if err != nil {
+		u.c.closedBy.CompareAndSwap(0, byUser)
+	}
+	return n, err
 }
 
 // close closes the connection and what was added with onClose.
@@ -282,7 +318,7 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	// The handshake and authentication must finish in time.
 	timer := s.startHandshakeTimer(c)
 	st := &authState{}
-	sconn, chans, reqs, err := ssh.NewServerConn(c.raw, s.serverConfig(ctx, c, st, timer.kex))
+	sconn, chans, reqs, err := ssh.NewServerConn(userConn{c.raw, c}, s.serverConfig(ctx, c, st, timer.kex))
 	timer.stop()
 	st.mu.Lock()
 	offered := st.offered
@@ -322,7 +358,7 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	// waiting for, such as its hop; closing it ends Wait.
 	go func() {
 		_ = sconn.Wait()
-		c.close()
+		c.closeBy(byUser)
 	}()
 
 	// The connection counts as its user's before the user is read

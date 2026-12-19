@@ -340,6 +340,10 @@ type serverDetailView struct {
 	// next action.
 	ReloadURL string
 	Error     string
+	// Sessions are the server's latest sessions, when sessions are
+	// served; ShowSessions says they are.
+	Sessions     []sessionView
+	ShowSessions bool
 }
 
 // maxAnnounced is the most characters of a progress line the status
@@ -448,6 +452,11 @@ func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, curs
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name
 	}
+	if d.Sessions, err = u.recentSessions(r, v.ID); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	d.ShowSessions = u.sessions != nil
 	d.Progress, d.ReadyIn = progress(evs, v.State)
 	d.Announce = v.Name + " is " + string(v.State) + "."
 	if n := len(d.Progress); n > 0 {

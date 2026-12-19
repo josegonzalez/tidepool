@@ -117,6 +117,21 @@
   --state-failed: var(--status-danger);
   --state-paused: var(--status-warn);
 
+  /* The terminal and the session player (ui-layout.md): the panel
+     colour, with ANSI colours that read on it in both themes. */
+  --term-fg: var(--text-body);
+  --term-bg: var(--bg-panel);
+  --term-black: light-dark(#1e1b17, #5b616b);
+  --term-red: var(--text-danger);
+  --term-green: var(--text-ok);
+  --term-yellow: var(--text-warn);
+  --term-blue: var(--text-info);
+  --term-magenta: light-dark(#8e3b8f, #d08ad6);
+  --term-cyan: light-dark(#116a73, #5cc8c8);
+  --term-white: light-dark(#6b6459, #d5d9df);
+  --term-bright-black: var(--text-muted);
+  --term-bright-white: light-dark(#1e1b17, #ffffff);
+
   /* Shadows and the focus ring. */
   --shadow-card: 0 1px 2px light-dark(rgba(40, 30, 20, 0.06), rgba(0, 0, 0, 0.4)), 0 0 0 1px light-dark(rgba(40, 30, 20, 0.03), rgba(255, 255, 255, 0.04));
   --shadow-pop: 0 12px 32px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.5));

@@ -1,0 +1,434 @@
+// Package recording keeps Tidepool's sessions and their recordings (PRD
+// §7.15, §10.1, §10.2): a row in sessions for every shell, command and
+// subsystem a user runs through the gateway, and, when the template's
+// recording policy asks for it, an asciicast v2 file of its terminal
+// under <data_dir>/recordings/YYYY/MM/DD/<recording id>.cast.
+//
+// The gateway reports each session through Service.Open (a
+// gateway.Tap). A session starts when the client asks for a shell, a
+// command or a subsystem: its row is written, with a session.start audit
+// entry and an activity line, and its recording opened. The policy is the
+// one of the template version the server was made from: off records
+// metadata only, output the terminal's output with its timing and size
+// changes, and output_input also what the user types, in sessions with a
+// terminal. sftp sessions and scp and rsync commands are file transfers,
+// whose contents are never recorded (§7.11.4). A recording that can't be
+// opened refuses the session, and one that can't be written ends it, with
+// a message to the user: a session the policy says to record never runs
+// unrecorded. When the session ends, however it ends, the recording is
+// flushed, fsynced and closed, and the row gets its end, exit status and
+// byte counts, with a session.end entry.
+//
+// Recover closes, at startup, what a stopped server left open.
+// Archiving, search, export, legal hold and live view come later (§7.16,
+// §7.30, §7.17); recordings keep the retention values in force when they
+// started for the archive to use.
+package recording
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/templates"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+// Recording policies (§7.15.1).
+const (
+	PolicyOff         = "off"
+	PolicyOutput      = "output"
+	PolicyOutputInput = "output_input"
+)
+
+// Session kinds and paths (§10.1).
+const (
+	KindSSH  = "ssh"
+	KindExec = "exec"
+	KindSFTP = "sftp"
+
+	PathGateway = "gateway"
+)
+
+// Recording states (§10.1).
+const (
+	StateRecording = "recording"
+	StateLocal     = "local"
+	StateDeleted   = "deleted"
+)
+
+// Why a session ended, beyond gateway.EndClient, gateway.EndTarget and
+// gateway.EndGateway.
+const (
+	EndExit            = "exit"
+	EndSignal          = "signal"
+	EndRecordingFailed = "recording_failed"
+	EndServerRestart   = "server_restart"
+)
+
+// Audit actions.
+const (
+	auditStart = "session.start"
+	auditEnd   = "session.end"
+)
+
+// Dir is the folder of the recordings under the data directory.
+const Dir = "recordings"
+
+// maxCommand is the most bytes of a command line kept.
+const maxCommand = 4 << 10
+
+// Default terminal size of a session without one, as OpenSSH's.
+const (
+	defaultWidth  = 80
+	defaultHeight = 24
+)
+
+// What a user sees when their session can't be recorded.
+var (
+	refuseRecording = &gateway.Refusal{Code: EndRecordingFailed,
+		Message: "the session can't be recorded right now, and this server's template requires it; try again later"}
+	refuseStart = &gateway.Refusal{Code: "session_failed",
+		Message: "the gateway couldn't start the session; try again in a moment"}
+)
+
+// ErrNotFound means there is no such session or recording.
+var ErrNotFound = errors.New("recording: not found")
+
+// ErrNotReady means a recording's file can't be read now: it is still
+// being recorded, or isn't on this disk.
+var ErrNotReady = errors.New("recording: the recording isn't ready")
+
+// TargetInfo is what a session needs to know about its target.
+type TargetInfo struct {
+	// OwnerID is the user whose server it is.
+	OwnerID string
+	// Policy is its template's recording policy: off, output or
+	// output_input.
+	Policy string
+}
+
+// Retention is the retention in force when a recording starts (§7.16).
+type Retention struct {
+	ArchiveAfter, Local, Archive time.Duration
+}
+
+// Options configures a Service.
+type Options struct {
+	Store    *store.Store
+	Recorder *audit.Recorder
+	Feed     *activity.Feed
+	// Lookup finds a target's owner and recording policy. Required.
+	Lookup func(ctx context.Context, t gateway.Target) (TargetInfo, error)
+	// DataDir returns the data directory; recordings go in its
+	// recordings folder. Required.
+	DataDir func() string
+	// Retention returns the retention values in force. Optional.
+	Retention func() Retention
+	Clock     clock.Clock
+	Logger    *slog.Logger
+}
+
+// Service keeps sessions and recordings.
+type Service struct {
+	o   Options
+	st  *store.Store
+	clk clock.Clock
+	log *slog.Logger
+	// onEnd, when set, is called with each session's id once it has
+	// ended, for tests.
+	onEnd func(id string)
+	// create makes a recording's file; openFile but in tests.
+	create func(path string) (File, error)
+}
+
+// New returns a Service.
+func New(o Options) (*Service, error) {
+	if o.Store == nil || o.Recorder == nil || o.Feed == nil || o.Lookup == nil || o.DataDir == nil {
+		return nil, errors.New("recording: Store, Recorder, Feed, Lookup and DataDir are required")
+	}
+	s := &Service{o: o, st: o.Store, clk: o.Clock, log: o.Logger,
+		create: func(path string) (File, error) { return openFile(path) }}
+	if s.clk == nil {
+		s.clk = clock.New()
+	}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.o.Retention == nil {
+		s.o.Retention = func() Retention { return Retention{} }
+	}
+	return s, nil
+}
+
+// WithClock returns a Service like s that times what it records on clk,
+// for the UI test server, which records a session with a timeline
+// without waiting through it.
+func (s *Service) WithClock(clk clock.Clock) *Service {
+	c := *s
+	c.clk = clk
+	return &c
+}
+
+func newID() string { return strings.ToLower(rand.Text()) }
+
+// Session is one session, with its recording when it has one.
+type Session struct {
+	ID         string
+	Seq        int64
+	TargetKind string
+	TargetID   string
+	TargetName string
+	// OwnerID is the target's owner, "" when the target is gone.
+	OwnerID    string
+	UserID     string
+	Username   string
+	Login      string
+	Kind       string
+	Path       string
+	Command    string
+	PTY        bool
+	StartedAt  time.Time
+	EndedAt    time.Time
+	EndReason  string
+	ExitStatus *int
+	ClientAddr string
+	BytesIn    int64
+	BytesOut   int64
+	Recording  *Recording
+}
+
+// Live reports whether the session is still running.
+func (s Session) Live() bool { return s.EndedAt.IsZero() }
+
+// Recording is a session's terminal capture.
+type Recording struct {
+	ID        string
+	SessionID string
+	Policy    string
+	State     string
+	// LocalPath is the file's path under the data directory.
+	LocalPath string
+	Size      int64
+	SHA256    string
+	// Incomplete marks a recording that stopped early: a write or
+	// fsync failed, or the server stopped while it ran.
+	Incomplete bool
+}
+
+// localPath is where a recording made at t is kept, under the data
+// directory (§10.2).
+func localPath(id string, t time.Time) string {
+	t = t.UTC()
+	return filepath.Join(Dir, t.Format("2006"), t.Format("01"), t.Format("02"), id+".cast")
+}
+
+// abs is a recording's path under the data directory as an absolute
+// path, refusing one that leaves the recordings folder.
+func (s *Service) abs(rel string) (string, error) {
+	clean := filepath.Clean(rel)
+	if filepath.IsAbs(clean) || !strings.HasPrefix(clean, Dir+string(filepath.Separator)) {
+		return "", fmt.Errorf("recording: path %q is outside the recordings folder", rel)
+	}
+	return filepath.Join(s.o.DataDir(), clean), nil
+}
+
+// cut shortens s to at most n bytes of valid UTF-8.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+// Short is a duration as the activity feed says it: 1h2m, 4m12s, 9s.
+func Short(d time.Duration) string {
+	d = d.Round(time.Second)
+	h, m, sec := int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60
+	switch {
+	case h > 0:
+		return fmt.Sprintf("%dh%dm", h, m)
+	case m > 0:
+		return fmt.Sprintf("%dm%ds", m, sec)
+	}
+	return fmt.Sprintf("%ds", sec)
+}
+
+// Recover closes what a server that stopped without closing its
+// sessions left open: each session still running ends with
+// server_restart, at its recording's last write when it has one, and
+// each recording still recording is cut to its last whole line, fsynced
+// and marked local and incomplete, or deleted when its file is gone. A
+// file it can't repair is logged and its recording marked incomplete,
+// so one bad file doesn't keep the server from starting. Recording files
+// no row names, left by a crash between making the file and recording
+// it, are removed once they are older than OrphanGrace. Call it at
+// startup, before the gateway listens. It returns how many sessions it
+// closed.
+func (s *Service) Recover(ctx context.Context) (int, error) {
+	s.sweep(ctx)
+	rows, err := s.st.ReadDB().QueryContext(ctx, sessionQuery+` WHERE s.ended_at IS NULL ORDER BY s.seq`)
+	if err != nil {
+		return 0, err
+	}
+	open, err := scanSessions(rows)
+	if err != nil {
+		return 0, err
+	}
+	for _, sess := range open {
+		end := s.clk.Now()
+		r := sess.Recording
+		var res *Result
+		state := ""
+		if r != nil && r.State == StateRecording {
+			var mod time.Time
+			out, mt, err := s.repair(r.LocalPath)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				state = StateDeleted
+			case err != nil:
+				s.log.Error("recording: repairing a recording left open; marking it incomplete", slog.String("recording", r.ID),
+					slog.String("error", err.Error()))
+				state = StateLocal
+			default:
+				state, res, mod = StateLocal, &out, mt
+			}
+			if !mod.IsZero() && mod.After(sess.StartedAt) && mod.Before(end) {
+				end = mod
+			}
+		}
+		err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL`,
+				end.UTC(), EndServerRestart, sess.ID); err != nil {
+				return err
+			}
+			if state != "" {
+				if err := finishRecording(ctx, tx, r.ID, state, res, true); err != nil {
+					return err
+				}
+			}
+			return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: end, Action: auditEnd,
+				Actor:   &audit.Actor{Kind: audit.KindSystem, Name: "system"},
+				Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
+				Details: map[string]any{"session_id": sess.ID, "kind": sess.Kind, "reason": EndServerRestart, "user_id": sess.UserID}})
+		})
+		if err != nil {
+			return 0, err
+		}
+		s.log.Info("recording: closed a session left open", slog.String("session", sess.ID))
+	}
+	return len(open), nil
+}
+
+// repair cuts a recording's file to its last whole line, fsyncs it, and
+// returns its size, SHA-256 and when it was last written.
+func (s *Service) repair(rel string) (Result, time.Time, error) {
+	path, err := s.abs(rel)
+	if err != nil {
+		return Result{}, time.Time{}, err
+	}
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return Result{}, time.Time{}, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return Result{}, time.Time{}, err
+	}
+	sum := sha256.New()
+	var size, whole int64
+	br := bufio.NewReader(f)
+	for {
+		line, err := br.ReadBytes('\n')
+		size += int64(len(line))
+		if bytes.HasSuffix(line, []byte{'\n'}) {
+			sum.Write(line)
+			whole = size
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Result{}, time.Time{}, err
+		}
+	}
+	if whole != size {
+		if err := f.Truncate(whole); err != nil {
+			return Result{}, time.Time{}, err
+		}
+	}
+	if err := f.Sync(); err != nil {
+		return Result{}, time.Time{}, err
+	}
+	return Result{Size: whole, SHA256: hex.EncodeToString(sum.Sum(nil))}, info.ModTime(), nil
+}
+
+// finishRecording records a recording's end state and its file's size
+// and checksum.
+func finishRecording(ctx context.Context, tx *sql.Tx, id, state string, res *Result, incomplete bool) error {
+	if res == nil {
+		_, err := tx.ExecContext(ctx, `UPDATE recordings SET state = ?, incomplete = ?,
+			local_path = CASE WHEN ? = 'deleted' THEN NULL ELSE local_path END WHERE id = ?`, state, incomplete, state, id)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE recordings SET state = ?, size_bytes = ?, sha256 = ?, incomplete = ? WHERE id = ?`,
+		state, res.Size, res.SHA256, incomplete, id)
+	return err
+}
+
+// Servers reads servers (vms.Service).
+type Servers interface {
+	Get(ctx context.Context, id string) (vms.VM, error)
+}
+
+// Versions reads template versions (templates.Service).
+type Versions interface {
+	Version(ctx context.Context, id string, version int) (templates.Version, error)
+}
+
+// ServerLookup is Options.Lookup for servers: the owner, and the
+// recording policy of the template version the server was made from
+// (§7.28). A policy this release doesn't know records output, so a
+// session is never recorded less than asked.
+func ServerLookup(servers Servers, versions Versions) func(ctx context.Context, t gateway.Target) (TargetInfo, error) {
+	return func(ctx context.Context, t gateway.Target) (TargetInfo, error) {
+		if t.Agent.Kind != pki.KindVM {
+			return TargetInfo{}, fmt.Errorf("recording: no lookup for %s targets", t.Agent.Kind)
+		}
+		v, err := servers.Get(ctx, t.Agent.ID)
+		if err != nil {
+			return TargetInfo{}, err
+		}
+		ver, err := versions.Version(ctx, v.TemplateID, v.TemplateVersion)
+		if err != nil {
+			return TargetInfo{}, err
+		}
+		policy := ver.Settings.Recording
+		switch policy {
+		case PolicyOff, PolicyOutput, PolicyOutputInput:
+		default:
+			policy = PolicyOutput
+		}
+		return TargetInfo{OwnerID: v.OwnerID, Policy: policy}, nil
+	}
+}

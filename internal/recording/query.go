@@ -1,0 +1,157 @@
+package recording
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// sessionQuery reads sessions with their target's owner, their user's
+// name and their recording.
+const sessionQuery = `SELECT s.id, s.seq, s.target_kind, s.target_id, s.target_name, COALESCE(v.owner_id, ''), s.user_id,
+	COALESCE(u.username, ''), COALESCE(s.login, ''), s.kind, s.path, COALESCE(s.command, ''), s.pty, s.started_at, s.ended_at,
+	COALESCE(s.end_reason, ''), s.exit_status, COALESCE(s.client_addr, ''), s.bytes_in, s.bytes_out,
+	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0)
+	FROM sessions s
+	LEFT JOIN vms v ON s.target_kind = 'vm' AND v.id = s.target_id
+	LEFT JOIN users u ON u.id = s.user_id
+	LEFT JOIN recordings r ON r.session_id = s.id`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanSession(sc scanner) (Session, error) {
+	var s Session
+	var ended sql.NullTime
+	var exit sql.NullInt64
+	var rid, policy, state, path, sum sql.NullString
+	var size sql.NullInt64
+	var incomplete bool
+	err := sc.Scan(&s.ID, &s.Seq, &s.TargetKind, &s.TargetID, &s.TargetName, &s.OwnerID, &s.UserID, &s.Username, &s.Login,
+		&s.Kind, &s.Path, &s.Command, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
+		&rid, &policy, &state, &path, &size, &sum, &incomplete)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	if ended.Valid {
+		s.EndedAt = ended.Time
+	}
+	if exit.Valid {
+		n := int(exit.Int64)
+		s.ExitStatus = &n
+	}
+	if rid.Valid {
+		s.Recording = &Recording{ID: rid.String, SessionID: s.ID, Policy: policy.String, State: state.String,
+			LocalPath: path.String, Size: size.Int64, SHA256: sum.String, Incomplete: incomplete}
+	}
+	return s, nil
+}
+
+func scanSessions(rows *sql.Rows) ([]Session, error) {
+	defer func() { _ = rows.Close() }()
+	var out []Session
+	for rows.Next() {
+		s, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// Filter selects sessions, newest first.
+type Filter struct {
+	// TargetKind and TargetID limit the list to one target's sessions.
+	TargetKind string
+	TargetID   string
+	// UserID limits it to one user's sessions.
+	UserID string
+	// VisibleTo limits it to the sessions a user may see without
+	// acting as an admin: their own, and those on their servers.
+	VisibleTo string
+	// TargetIDs, when set, limits it to these targets, for an API token
+	// limited to servers.
+	TargetIDs []string
+	// Before is the seq to list from, exclusive; 0 lists from the
+	// newest.
+	Before int64
+	// Limit is the most sessions returned; 50 when 0.
+	Limit int
+}
+
+// List returns the sessions f selects, newest first.
+func (s *Service) List(ctx context.Context, f Filter) ([]Session, error) {
+	var where []string
+	var args []any
+	if f.TargetID != "" {
+		where = append(where, "s.target_kind = ? AND s.target_id = ?")
+		args = append(args, f.TargetKind, f.TargetID)
+	}
+	if f.UserID != "" {
+		where = append(where, "s.user_id = ?")
+		args = append(args, f.UserID)
+	}
+	if f.VisibleTo != "" {
+		where = append(where, "(s.user_id = ? OR v.owner_id = ?)")
+		args = append(args, f.VisibleTo, f.VisibleTo)
+	}
+	if len(f.TargetIDs) > 0 {
+		where = append(where, "s.target_id IN (?"+strings.Repeat(", ?", len(f.TargetIDs)-1)+")")
+		for _, id := range f.TargetIDs {
+			args = append(args, id)
+		}
+	}
+	if f.Before > 0 {
+		where = append(where, "s.seq < ?")
+		args = append(args, f.Before)
+	}
+	q := sessionQuery
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	q += " ORDER BY s.seq DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.st.ReadDB().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanSessions(rows)
+}
+
+// Get returns a session.
+func (s *Service) Get(ctx context.Context, id string) (Session, error) {
+	return scanSession(s.st.ReadDB().QueryRowContext(ctx, sessionQuery+` WHERE s.id = ?`, id))
+}
+
+// ByRecording returns the session a recording belongs to.
+func (s *Service) ByRecording(ctx context.Context, recordingID string) (Session, error) {
+	return scanSession(s.st.ReadDB().QueryRowContext(ctx, sessionQuery+` WHERE r.id = ?`, recordingID))
+}
+
+// OpenFile opens a recording's file for reading. A recording still being
+// recorded, or no longer on this disk, answers ErrNotReady.
+func (s *Service) OpenFile(r Recording) (*os.File, error) {
+	if r.State != StateLocal || r.LocalPath == "" {
+		return nil, ErrNotReady
+	}
+	path, err := s.abs(r.LocalPath)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotReady
+	}
+	return f, err
+}

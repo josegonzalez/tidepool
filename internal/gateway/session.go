@@ -89,11 +89,11 @@ func (ss *session) run(ctx context.Context) {
 	// agent's certificate being revoked, ends the user's too.
 	go func() {
 		_ = client.Wait()
-		ss.c.close()
+		ss.c.closeBy(byServer)
 	}()
 	var wg sync.WaitGroup
 	if ss.first != nil {
-		wg.Go(func() { ss.first.proxy(client) })
+		wg.Go(func() { ss.first.proxy(client, ss.openTap(ctx, t)) })
 	}
 	for nc := range ss.chans {
 		if nc.ChannelType() != "session" {
@@ -105,10 +105,10 @@ func (ss *session) run(ctx context.Context) {
 		}
 		wg.Go(func() {
 			defer ss.releaseChannel()
-			proxySession(client, nc)
+			proxySession(client, nc, ss.openTap(ctx, t))
 		})
 	}
-	ss.c.close()
+	ss.c.closeBy(byUser)
 	wg.Wait()
 	s.log.Info("gateway: disconnected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
 		slog.String("client_ip", ss.c.ip))
@@ -217,8 +217,8 @@ func requested(name string) string {
 
 // proxySession proxies one session channel to a session of its own on
 // the server: data both ways, the server's stderr, and the requests
-// toServer and toUser allow.
-func proxySession(client *ssh.Client, nc ssh.NewChannel) {
+// toServer and toUser allow, with tap seeing all of it.
+func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap) {
 	up, upReqs, err := client.OpenChannel("session", nc.ExtraData())
 	if err != nil {
 		reason, msg := ssh.ConnectionFailed, "the server refused the session"
@@ -234,15 +234,17 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel) {
 		_ = up.Close()
 		return
 	}
-	bridge(up, upReqs, down, downReqs)
+	bridge(up, upReqs, down, downReqs, tap)
 }
 
-// bridge proxies the user's session channel down and its requests to
-// the server's session up, both open.
-func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request) {
+// bridge relays an open session between the server's channel (up) and
+// the user's (down), with tap seeing all of it.
+func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap) {
+	t := &tapped{tap: tap, down: down, up: up}
+	defer t.close()
 	var data sync.WaitGroup
-	data.Go(func() { _, _ = io.Copy(down, up) })
-	data.Go(func() { _, _ = io.Copy(down.Stderr(), up.Stderr()) })
+	data.Go(func() { _, _ = io.Copy(tapWriter{t, down, tap.Output}, up) })
+	data.Go(func() { _, _ = io.Copy(tapWriter{t, down.Stderr(), tap.Output}, up.Stderr()) })
 	// The end of the server's output is passed on once both of its
 	// streams have ended; the channel's EOF can't race a write.
 	go func() {
@@ -250,33 +252,39 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 		_ = down.CloseWrite()
 	}()
 	go func() {
-		_, _ = io.Copy(up, down)
+		_, _ = io.Copy(up, tapReader{t, down})
 		_ = up.CloseWrite()
 	}()
 	// A request from the user holds turn from when it arrives until it
 	// is answered, so an answer the server gave is relayed before the
 	// exit status that followed it, and before the channel closes.
-	var turn sync.Mutex
 	go func() {
-		forward(downReqs, up, toServer, nil, &turn, true)
+		forward(downReqs, up, toServer, nil, t.request(true), &t.turn, true)
 		_ = up.Close()
 	}()
 	// The exit status follows the output that came before it. A request
 	// from the server that waits for the user's answer, such as a
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
-	forward(upReqs, down, toUser, data.Wait, &turn, false)
+	forward(upReqs, down, toUser, data.Wait, t.request(false), &t.turn, false)
 	data.Wait()
-	turn.Lock()
-	_ = down.Close()
-	turn.Unlock()
+	t.turn.Lock()
+	// The user's close is answered as it arrives, before anything it
+	// causes reaches the server, so the user's channel being closed
+	// already means the user closed it first.
+	if err := down.Close(); errors.Is(err, io.EOF) {
+		t.userClosed.Store(true)
+	}
+	t.turn.Unlock()
 }
 
 // forward sends the requests allowed names from reqs to dst, with dst's
 // answers, and refuses the rest, each holding turn; one that wants an
 // answer holds it only when holdAnswers is set. before, when set, runs
-// before an exit status or signal is sent on.
-func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool, before func(), turn *sync.Mutex, holdAnswers bool) {
+// before an exit status or signal is sent on; see sees each allowed
+// request first, and false drops it (see answers it).
+func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
+	turn *sync.Mutex, holdAnswers bool) {
 	for req := range reqs {
 		if !allowed[req.Type] {
 			if req.WantReply {
@@ -286,6 +294,9 @@ func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool,
 		}
 		if before != nil && (req.Type == "exit-status" || req.Type == "exit-signal") {
 			before()
+		}
+		if !see(req) {
+			continue
 		}
 		hold := holdAnswers || !req.WantReply
 		if hold {

@@ -1,0 +1,53 @@
+{{/* The session player (PRD §14.4, the session player in
+     docs/internals/ui-layout.md's main screens): who ran what where and
+     when, with the recording policy, a Download .cast button, and the
+     recording in asciinema-player, whose timeline marks the session's
+     events from the recording's markers (06-player.js). The page has
+     its own Content-Security-Policy for the player (sessions.go).
+     Search in the session, Export bundle, Legal hold and live view join
+     with their features. */}}
+{{define "head" -}}
+{{- if .Page}}{{if .Page.CastURL}}
+  <link rel="stylesheet" href="{{asset "vendor/asciinema-player.css"}}">
+  <script src="{{asset "vendor/asciinema-player.min.js"}}" defer></script>
+{{- end}}{{end}}
+{{- end}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="session-panel">
+  <section class="session-head" aria-labelledby="session-heading">
+    <div class="session-title">
+      <h1 id="session-heading">{{.User}} on {{if .TargetHref}}<a href="{{.TargetHref}}">{{.Target}}</a>{{else}}{{.Target}}{{end}}</h1>
+      {{- if .Live}}<span class="session-live">live</span>{{end}}
+    </div>
+    <p class="muted session-meta">
+      {{.Kind}}
+      · <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time>{{with .Ended.ISO}}-<time datetime="{{.}}" data-local="seconds">{{$.Page.Ended.Text}}</time>{{end}}
+      · {{.Duration}}
+      · recording {{.Recording}}{{if .Incomplete}} (incomplete){{end}}
+      {{- with .End}} · {{.}}{{end}}
+    </p>
+    {{- with .Command}}
+    <p class="session-command mono"><span class="visually-hidden">Command: </span>{{.}}</p>
+    {{- end}}
+    {{- if .CastURL}}
+    <div class="session-actions">
+      <a id="session-download" class="btn" href="{{.CastURL}}" download>Download .cast</a>
+      <span class="muted small">{{.Size}}</span>
+    </div>
+    {{- end}}
+  </section>
+  {{- if .Incomplete}}
+  <p class="session-incomplete" role="note">The recording stopped before the session ended, so its end is missing.</p>
+  {{- end}}
+  <section class="card session-player-card" aria-label="Recording">
+    {{- if .CastURL}}
+    <div id="session-player" class="session-player" data-cast="{{.CastURL}}" role="region" aria-label="Session recording player"></div>
+    <noscript><p class="muted session-waiting">The player needs JavaScript; download the .cast file to play it with asciinema.</p></noscript>
+    {{- else}}
+    <p class="muted session-waiting" data-waiting>{{.Waiting}}</p>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

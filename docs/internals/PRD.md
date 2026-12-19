@@ -586,7 +586,7 @@ The gateway also verifies the machine it connects to: it checks the SSH host key
 #### 7.11.4 Channels
 
 - **Shell and exec** sessions are proxied and recorded per the template's policy (§7.15).
-- **scp and sftp** are proxied. Their file names and sizes are recorded as session metadata, not their contents.
+- **scp, sftp and rsync** are proxied and kept as metadata only: the sftp subsystem or the command line, the byte counts and the exit status, never their contents, and with no recording whatever the policy. Per-file names and sizes come with #169. A session is a file transfer only when it has no terminal and asks for the sftp subsystem, or runs a command shaped exactly as OpenSSH's clients send it: `scp` with only `-t` or `-f`, any of `-r`, `-p`, `-d` and `-v`, `--` and one path, or `rsync --server` with only options, `.` and its paths. A command line with shell metacharacters (`;`, `|`, `&`, `$`, backtick, parentheses, `<`, `>`, a backslash or a line break) is never one; everything else is recorded under the policy. When the policy records sessions, the gateway also checks that a transfer speaks its protocol: the first bytes each way must be scp's (the zero byte that acknowledges, a `C`, `D`, `T` or `E` line, or an error), sftp's (an `SSH_FXP_INIT` from the client and an `SSH_FXP_VERSION` from the server, with a sane length and a version up to 6) or rsync's (each side's protocol version). It holds the server's output until it decides, at most 4KiB each way and 10 seconds; a transfer that doesn't speak its protocol, or is still undecided then, is recorded under the policy from its start, with what it held. A transfer that ends undecided is recorded when the server sent anything other than its protocol. Only the first message each way is checked: a server whose root swaps scp or the sftp subsystem for a program that speaks the protocol's first message and then something else is not caught, and output the server writes on stderr before its first message (a noisy login script) makes a real transfer recorded. Full per-file parsing comes with #169.
 - **Port forwarding** (`-L`, `-R`) and **agent forwarding** (`-A`) are allowed or refused per permission set (§7.26.4); until M6.6 adds that permission, the gateway refuses both. Forwarded channels are recorded as metadata (direction, ports, bytes).
 - **X11 forwarding** is always refused, and so are session requests and channel types the gateway doesn't proxy. Channels and requests a server opens toward the user, other than a session's exit status or signal, its `eow@openssh.com` (end of writes) and its keepalives, are refused too.
 
@@ -648,18 +648,24 @@ Each template sets the recording policy:
 - `output` - terminal output with timing;
 - `output_input` - terminal output and keystrokes with timing.
 
+The policy is read from the server's template version when each session starts. Keystrokes are captured only for sessions with a terminal (a PTY); a command without one records its output only, even under `output_input`, since its input is usually data piped to it rather than typing.
+
 > **⚖ Trade-off.** `output_input` captures everything a user types, including secrets typed at prompts that do not echo. We make it a per-template choice rather than a global one so that admins can capture input only where an audit need outweighs that risk, and the template editor says so next to the setting.
 
 #### 7.15.2 Format and capture
 
-Recordings use the asciicast v2 format: a header with terminal size and metadata, then timed output events (`o`), input events (`i`, when captured) and resize events (`r`). Tidepool also writes its own events into the stream as markers: joins and leaves (§7.17), termination warnings, and the session's end reason.
+Recordings use the asciicast v2 format: a header with terminal size and metadata, then timed output events (`o`), input events (`i`, when captured) and resize events (`r`). Tidepool also writes its own events into the stream as markers: the session's start, joins and leaves (§7.17), termination warnings, and how the session ended (`session ended: exit 0`, a signal, the client disconnecting or the server closing the connection).
 
-Gateway, mosh and web terminal sessions are captured on the control server. Direct sessions are captured by the agent (§7.12). Non-PTY exec sessions record the command line, exit status and byte counts, and their output when the policy is `output` or higher. File transfers and port forwards are metadata only (§7.11.4).
+Gateway, mosh and web terminal sessions are captured on the control server. Direct sessions are captured by the agent (§7.12). Non-PTY exec sessions record the command line, exit status and byte counts, and their output when the policy is `output` or higher. File transfers and port forwards are metadata only (§7.11.4): the sftp subsystem, and exec sessions whose command is shaped exactly as OpenSSH's scp and rsync clients send it, once their first bytes show they speak their protocol. Shell, exec and subsystem requests the gateway can't read are refused.
+
+**Sessions.** Each shell, command or subsystem on a connection is a session (§10.1), with its kind (`ssh` for a shell, `exec`, `sftp`), whether it had a terminal, its command line (cut to 4KiB), its exit status, the bytes each way and why it ended: `exit`, `signal`, `client_closed`, `target_closed`, `gateway_closed` (Tidepool closed the connection, as it does when it shuts down or the user is disabled, their key deleted or their proxy identity unlinked), `recording_failed` or `server_restart`. A session's user, the owner of its server and admins see it and its recording, as servers are seen (§13.2), until the permission sets of §7.30.2 refine it. Its start and end are audited (`session.start`, `session.end`) and posted to the activity feed (`ssh session started`, `ssh session ended  4m12s`).
+
+**Writing.** A recording is written as the session runs, through a 64KiB buffer flushed when full and at least once a second, and flushed, fsynced and closed when the session ends, however it ends. Its file is created with mode 0600, and its size and SHA-256 are stored with it. Recording fails closed: when the file can't be created, the shell, command or subsystem is refused with `tidepool: <reason>` on stderr and exit status 1, as a refused connection is (§7.11.3), and audited as a failed `session.start`; when a write or fsync fails mid-session, the session ends with that message, what was written is cut to its last whole line so it still plays, fsynced and kept, and the recording is marked incomplete. A control server that stops while sessions run closes them at its next start with `server_restart`, at the time of the recording's last write, cutting each recording to its last whole line and marking it incomplete; a file it can't repair is logged and its recording marked incomplete, and it goes on starting. Recording files no session names, left by a crash between making the file and recording it, are removed at start once they are 10 minutes old. Recording files are opened without following symbolic links, and a downloaded recording is sent with `X-Content-Type-Options: nosniff`.
 
 #### 7.15.3 Live view and playback
 
 - **Live view.** Users permitted to view a session can watch it as it happens from the server's page (§7.17.2).
-- **Playback.** The session player (§14.4) uses asciinema-player, with a timeline that marks Tidepool's events, speed control, and jumping to search hits (§7.30).
+- **Playback.** The session player (§14.4) uses asciinema-player, with a timeline that marks Tidepool's events, speed control, and jumping to search hits (§7.30). The player shows markers before the recording's last event, so the end marker is in the file but not on the timeline.
 
 ### 7.16 Recording retention and archive
 
@@ -1584,23 +1590,27 @@ CREATE TABLE volumes (
 CREATE TABLE snapshots (id TEXT PRIMARY KEY, volume_id TEXT NOT NULL, provider_snapshot_id TEXT, created_by TEXT NOT NULL, scheduled INTEGER NOT NULL, created_at TIMESTAMP NOT NULL);
 
 CREATE TABLE sessions (
-  id TEXT PRIMARY KEY, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, user_id TEXT NOT NULL,  -- target: vm | host
+  id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE,  -- seq: start order, for the lists' pages
+  target_kind TEXT NOT NULL, target_id TEXT NOT NULL, target_name TEXT NOT NULL, user_id TEXT NOT NULL,  -- target: vm | host; its name when the session started
   login TEXT, grant_id TEXT,
   relay_host_id TEXT, credential_ref_id TEXT,  -- the relay a session went through (§7.35.12); the secret ref a login used, never its value (§7.19.5)
   kind TEXT NOT NULL,                 -- ssh | mosh | web | direct_ssh | direct_mosh | job | exec | sftp
   path TEXT NOT NULL,                 -- gateway | direct
-  started_at TIMESTAMP NOT NULL, ended_at TIMESTAMP, end_reason TEXT,
-  client_addr TEXT, bytes_in INTEGER, bytes_out INTEGER
+  command TEXT, pty INTEGER NOT NULL DEFAULT 0,  -- an exec session's command line or a subsystem's name, cut to 4KiB
+  started_at TIMESTAMP NOT NULL, ended_at TIMESTAMP, end_reason TEXT,  -- exit | signal | client_closed | target_closed | gateway_closed | recording_failed | server_restart
+  exit_status INTEGER,                -- the status the target sent, null when it sent none
+  client_addr TEXT, bytes_in INTEGER NOT NULL DEFAULT 0, bytes_out INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE session_joins (session_id TEXT NOT NULL, user_id TEXT NOT NULL, mode TEXT NOT NULL, joined_at TIMESTAMP NOT NULL, left_at TIMESTAMP);
 CREATE TABLE recordings (
-  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, policy TEXT NOT NULL,
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, policy TEXT NOT NULL,  -- output | output_input
   state TEXT NOT NULL,                -- recording | local | archived | rehydrated | deleted
   local_path TEXT, archive_ref TEXT, size_bytes INTEGER, sha256 TEXT,
+  incomplete INTEGER NOT NULL DEFAULT 0,  -- stopped early: a failed write, or the server stopped while it ran (§7.15.2)
   legal_hold INTEGER NOT NULL DEFAULT 0, indexed_at TIMESTAMP,
   archive_after INTEGER, local_retention INTEGER, archive_retention INTEGER  -- seconds; the values that applied when the session started (§7.16)
 );
-CREATE VIRTUAL TABLE recording_text USING fts5 (recording_id UNINDEXED, output, commands);
+CREATE VIRTUAL TABLE recording_text USING fts5 (recording_id UNINDEXED, output, commands);  -- added with search (§7.30.1)
 
 CREATE TABLE previews (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, port INTEGER NOT NULL, protocol TEXT NOT NULL, subdomain TEXT UNIQUE NOT NULL, access TEXT NOT NULL, rate_rps INTEGER, rate_burst INTEGER);
 
@@ -1647,7 +1657,7 @@ CREATE TABLE webhooks (id TEXT PRIMARY KEY, url TEXT NOT NULL, kind TEXT NOT NUL
 
 ### 10.2 Recording format
 
-Recordings are asciicast v2 files (§7.15.2), one per session, named `{recording_id}.cast` under `/data/recordings/YYYY/MM/DD/`. The archive layout mirrors it under the backend's prefix.
+Recordings are asciicast v2 files (§7.15.2), one per session, named `{recording_id}.cast` under `/data/recordings/YYYY/MM/DD/` (the session's start date in UTC), with mode 0600. The archive layout mirrors it under the backend's prefix.
 
 ## 11. Frontend stack
 
@@ -1733,6 +1743,8 @@ Owners see and act on their own servers, and admins on every server, signed in t
 | `POST /api/recordings/{id}/export`            | Build a signed export bundle; returns a job id.          |
 | `POST /api/recordings/{id}/rehydrate`         | Fetch from the archive for playback.                     |
 | `PUT /api/recordings/{id}/hold`, `DELETE`     | Set or lift legal hold (admins).                         |
+
+`GET /api/sessions` lists newest first, filtered by `server` and `user` and paged by cursor; `q` comes with search (§7.30.1). A session the caller can't see (§7.15.2) answers `404`, as one that doesn't exist does, and so does its recording. A recording still being recorded, or no longer on the control server's disk, answers `409` until rehydrating comes with the archive (§7.16). The `.cast` is served as `application/x-asciicast`.
 
 ### 13.5 Previews
 
@@ -1927,6 +1939,8 @@ When an action's new state leaves out the pressed button, focus moves to the ser
 ```
 
 For a live session the timeline is replaced by "Live", with Watch and Join (read-only or read-write) as the viewer's permissions allow.
+
+Export bundle, Legal hold, search in the session and live view are added with their features (§7.16, §7.17, §7.30); until then the page has the header, Download .cast and the player, and a session that wasn't recorded or is still running says so in place of the player. A server's detail page (§14.3) lists its 10 latest sessions the viewer can see, each linking to its player.
 
 ### 14.5 Template editor (`GET /admin/templates/{id}`)
 

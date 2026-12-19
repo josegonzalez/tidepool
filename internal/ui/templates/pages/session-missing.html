@@ -1,0 +1,10 @@
+{{/* A session that doesn't exist or that the caller can't see: the
+     same page for both, as the API answers 404 for both. */}}
+{{define "content" -}}
+<section class="card">
+  <div class="empty-state" data-empty="session">
+    <h1 class="empty-title">No such session</h1>
+    <p class="muted">It doesn't exist, or it isn't yours. <a href="/vms">See your servers</a>.</p>
+  </div>
+</section>
+{{- end}}

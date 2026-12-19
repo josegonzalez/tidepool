@@ -1,0 +1,246 @@
+package recordingapi_test
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/api/apitest"
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
+	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+)
+
+var start = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+// Users: ada is an admin, bob and cat developers. bob owns server
+// vm-b; cat owns vm-c.
+const (
+	ada = "u-ada"
+	bob = "u-bob"
+	cat = "u-cat"
+)
+
+type harness struct {
+	t   *testing.T
+	st  *store.Store
+	dir string
+	h   http.Handler
+	v   *apitest.Validator
+}
+
+// newHarness serves the routes with the principal X-Test-User names.
+// X-Test-Scope makes it an API token with that scope, and X-Test-Servers
+// a token limited to those servers.
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	clk := clock.NewFake(start)
+	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t)}
+	rec := audit.New(audit.Options{Store: h.st, Clock: clk})
+	feed := activity.New(activity.Options{Store: h.st, Hub: events.New(events.Options{Clock: clk}), Clock: clk})
+	svc, err := recording.New(recording.Options{Store: h.st, Recorder: rec, Feed: feed,
+		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+			return recording.TargetInfo{}, nil
+		},
+		DataDir: func() string { return h.dir }, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{ada: "ada", bob: "bob", cat: "cat"}
+	signIn := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := r.Header.Get("X-Test-User")
+			p := &auth.Principal{User: auth.User{ID: id, Username: names[id]}, Role: auth.RoleDeveloper, Method: auth.MethodSession}
+			if id == ada {
+				p.Role = auth.RoleAdmin
+			}
+			if s := r.Header.Get("X-Test-Scope"); s != "" {
+				p.Method, p.Scope = auth.MethodToken, s
+			}
+			if s := r.Header.Get("X-Test-Servers"); s != "" {
+				p.Method, p.Scope, p.Servers = auth.MethodToken, auth.ScopeRead, strings.Split(s, ",")
+			}
+			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+		})
+	}
+	cfg := config.Default()
+	srv := server.New(server.Options{Config: func() *config.Config { return cfg }, Logger: slog.New(slog.DiscardHandler), Clock: clk,
+		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
+		Mount: func(r chi.Router) { recordingapi.Mount(recordingapi.Options{Service: svc})(r) }})
+	h.h = srv.Handler()
+	for id, owner := range map[string]string{"vm-b": bob, "vm-c": cat} {
+		h.exec(`INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id, region, arch, state,
+			created_at, updated_at) VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), ?, ?, 't', 1, 'p', 'r', 'amd64',
+			'running', ?, ?)`, id, owner, id, start, start)
+	}
+	return h
+}
+
+func (h *harness) exec(q string, args ...any) {
+	h.t.Helper()
+	if _, err := h.st.DB().Exec(q, args...); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// session adds a session of user on target, ended, with a recording in
+// state when state isn't empty.
+func (h *harness) session(id, user, target, state string) {
+	h.t.Helper()
+	h.exec(`INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind, path, command, started_at,
+		ended_at, end_reason, exit_status, client_addr, bytes_in, bytes_out)
+		VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), 'vm', ?, ?, ?, 'login', 'exec', 'gateway', 'ls', ?, ?, 'exit', 0,
+		'192.0.2.1', 1, 2)`, id, target, target, user, start, start.Add(time.Minute))
+	if state == "" {
+		return
+	}
+	body := "{\"version\":2,\"width\":80,\"height\":24}\n[0.5, \"o\", \"" + id + "\"]\n"
+	rel := filepath.Join(recording.Dir, "r-"+id+".cast")
+	_ = os.MkdirAll(filepath.Join(h.dir, recording.Dir), 0o700)
+	if err := os.WriteFile(filepath.Join(h.dir, rel), []byte(body), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.exec(`INSERT INTO recordings (id, session_id, policy, state, local_path, size_bytes, sha256)
+		VALUES (?, ?, 'output', ?, ?, ?, ?)`, "r-"+id, id, state, rel, len(body), strings.Repeat("a", 64))
+}
+
+func (h *harness) do(user, target string, headers ...string) apitest.Response {
+	h.t.Helper()
+	req := httptest.NewRequest(http.MethodGet, target, http.NoBody)
+	req.Header.Set("X-Test-User", user)
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	return h.v.Serve(h.t, h.h, req)
+}
+
+func (h *harness) ids(user, target string, headers ...string) (string, *string) {
+	h.t.Helper()
+	resp := h.do(user, target, headers...)
+	if resp.StatusCode != http.StatusOK {
+		h.t.Fatalf("%s = %d: %s", target, resp.StatusCode, resp.Body)
+	}
+	var page gen.SessionPage
+	resp.JSON(h.t, &page)
+	var out []string
+	for _, s := range page.Items {
+		out = append(out, s.Id)
+	}
+	return strings.Join(out, ","), page.NextCursor
+}
+
+func TestListFollowsServerAccess(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.session("s1", bob, "vm-b", "local")
+	h.session("s2", cat, "vm-c", "")
+	h.session("s3", cat, "vm-b", "recording") // cat on bob's server
+	h.session("s4", bob, "vm-gone", "")       // a server whose row is gone
+
+	for _, c := range []struct {
+		user, target, want string
+		headers            []string
+	}{
+		{ada, "/api/sessions", "s4,s3,s2,s1", nil},
+		{bob, "/api/sessions", "s4,s3,s1", nil},
+		{cat, "/api/sessions", "s3,s2", nil},
+		{bob, "/api/sessions?server=vm-b", "s3,s1", nil},
+		{bob, "/api/sessions?user=" + cat, "s3", nil},
+		{ada, "/api/sessions?user=" + cat, "s3,s2", nil},
+		// An admin's read token sees what the admin would as a developer.
+		{ada, "/api/sessions", "", []string{"X-Test-Scope", auth.ScopeRead}},
+		{ada, "/api/sessions", "s4,s3,s2,s1", []string{"X-Test-Scope", auth.ScopeAdmin}},
+		{bob, "/api/sessions", "s3,s1", []string{"X-Test-Servers", "vm-b"}},
+	} {
+		if got, _ := h.ids(c.user, c.target, c.headers...); got != c.want {
+			t.Errorf("%s %s %v = %q, want %q", c.user, c.target, c.headers, got, c.want)
+		}
+	}
+
+	got, next := h.ids(ada, "/api/sessions?limit=3")
+	if got != "s4,s3,s2" || next == nil {
+		t.Fatalf("first page %q %v", got, next)
+	}
+	if got, next := h.ids(ada, "/api/sessions?limit=3&cursor="+*next); got != "s1" || next != nil {
+		t.Errorf("second page %q %v", got, next)
+	}
+	for _, q := range []string{"limit=0", "limit=201", "limit=x", "cursor=!!", "cursor=MA"} {
+		if resp := h.do(ada, "/api/sessions?"+q); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s = %d", q, resp.StatusCode)
+		}
+	}
+}
+
+func TestGetAndDownload(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.session("s1", bob, "vm-b", "local")
+	h.session("s2", cat, "vm-c", "recording")
+
+	resp := h.do(bob, "/api/sessions/s1")
+	var s gen.Session
+	resp.JSON(t, &s)
+	if resp.StatusCode != http.StatusOK || s.Kind != gen.Exec || s.EndReason == nil || *s.EndReason != gen.Exit ||
+		s.Recording == nil || s.Recording.Url == nil || *s.Recording.Url != "/api/recordings/r-s1.cast" || *s.OwnerId != bob {
+		t.Fatalf("session %+v", s)
+	}
+	for _, c := range []struct{ user, target string }{{cat, "/api/sessions/s1"}, {bob, "/api/sessions/s2"},
+		{bob, "/api/sessions/nope"}, {cat, "/api/recordings/r-s1.cast"}, {bob, "/api/recordings/nope.cast"}} {
+		if resp := h.do(c.user, c.target); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s = %d", c.user, c.target, resp.StatusCode)
+		}
+	}
+	if resp := h.do(bob, "/api/sessions/s1", "X-Test-Servers", "vm-c"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a token for another server = %d", resp.StatusCode)
+	}
+
+	resp = h.do(bob, "/api/recordings/r-s1.cast")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/x-asciicast" ||
+		resp.Header.Get("Content-Disposition") != `attachment; filename="r-s1.cast"` || resp.Header.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(string(resp.Body), `"s1"`) {
+		t.Errorf("download = %d %v %q", resp.StatusCode, resp.Header, resp.Body)
+	}
+	var s2 gen.Session
+	h.do(ada, "/api/sessions/s2").JSON(t, &s2)
+	if s2.Recording.Url != nil || s2.Recording.SizeBytes != nil {
+		t.Errorf("a recording still recording = %+v", s2.Recording)
+	}
+	if resp := h.do(ada, "/api/recordings/r-s2.cast"); resp.StatusCode != http.StatusConflict {
+		t.Errorf("download while recording = %d", resp.StatusCode)
+	}
+	h.exec(`DROP TABLE recordings`)
+	for _, target := range []string{"/api/sessions", "/api/sessions/s1", "/api/recordings/r-s1.cast"} {
+		if resp := h.do(ada, target); resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("%s with a broken store = %d", target, resp.StatusCode)
+		}
+	}
+}
+
+func TestSees(t *testing.T) {
+	t.Parallel()
+	if recordingapi.Sees(nil, recording.Session{}) {
+		t.Error("nobody sees a session")
+	}
+	p := &auth.Principal{User: auth.User{ID: bob}}
+	if recordingapi.Sees(p, recording.Session{UserID: cat}) {
+		t.Error("bob sees cat's session on a server that's gone")
+	}
+}
