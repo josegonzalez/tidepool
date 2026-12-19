@@ -98,6 +98,9 @@ var editorRows = []rowDef{
 	{Label: "Pause", Fields: []fieldDef{
 		check("pause.allowed", "allowed"), text("pause.max", "longest", widthShort), check("pause.holds_lifetime", "holds lifetime"),
 	}},
+	{Label: "Extend", Fields: []fieldDef{
+		check("extend.allowed", "allowed"), text("extend.max_total", "most in all", widthShort),
+	}},
 	{Label: "Sessions", Fields: []fieldDef{
 		number("sessions.max_per_user", "Per user"), text("sessions.max_duration", "longest", widthShort),
 		text("sessions.idle_disconnect", "idle disconnect", widthShort),

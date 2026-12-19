@@ -139,7 +139,7 @@ A server becomes `running` when its agent reports that its bootstrap succeeded (
 
 A server is created through any of these channels. All of them take the same options and end in the same flow (§7.4).
 
-- **Web UI.** A "New server" button opens a form with name, template, region, data volume size, repo URL and branch, and an optional pause. Submitting opens the server's detail page with the live progress log and a Connect menu (web terminal, SSH and mosh commands, ssh_config for IDEs). For now the form (`GET /vms/new`) takes the name, a template the user may use and one of its regions, as the API does; the other options and the Connect menu come with their features.
+- **Web UI.** A "New server" button opens a form with name, template, region, data volume size, repo URL and branch, and an optional pause. Submitting opens the server's detail page with the live progress log and a Connect menu (web terminal, SSH and mosh commands, ssh_config for IDEs). For now the form (`GET /vms/new`) takes the name, a template the user may use, one of its regions and an optional pause (§7.8), as the API does; the other options and the Connect menu come with their features.
 - **CLI.** `tidepool create [name] [--template t] [--region r] [--size 50G] [--repo url] [--branch b] [--preset p] [--connect]`. It streams the progress log; `--connect` opens a shell when the server is ready. For now `create` takes `name`, `--template` and `--region` and follows the server's stream (§13.11): each progress line goes to stderr with its local time as it arrives, and once the server is `running` the final line (or with `--json` the server, without progress lines) goes to stdout and it exits 0. A server that becomes `failed`, `stopping`, `stopped`, `terminating` or `terminated` first, or a wait longer than `--wait-timeout` (15 minutes by default), exits 1 with the error and a hint to see the log with `tidepool info <id> --events`. `--quiet` prints only the final line, and `--no-wait` returns at once. A stream that ends, drops, sends nothing for three heartbeats, or is refused with `429`, `502`, `503` or `504`, or a server that can't be reached, is opened again after the last event it sent, within `--wait-timeout`: after the server's `retry` (3 seconds), doubling up to 30 seconds while streams send no event. `401`, `403`, `404` and a response that isn't an event stream end the wait at once. After a `reset` the CLI reads the server and its log again, printing only lines it hasn't printed (by their ids). The other options come with their features. `tidepool list`, `info`, `start`, `stop` and `terminate` take a server's name or id; a terminated server, whose name may be in use again, is named by its id.
 - **SSH.** Connecting to a name that does not exist (`ssh brave-otter@gateway`), or choosing "Create" in the interactive menu (§7.11.2). What happens is the connect behavior of §7.1.3.
 - **API.** `POST /api/vms` (§13.2) returns the server and a job id.
@@ -189,7 +189,7 @@ Admins define templates; developers pick one. A template holds:
 | Infra        | provider, image, size, architecture (`amd64` or `arm64`), allowed regions (the first is the default), provider options |
 | Bootstrap    | agent install mode (§7.4.3), setup script, home seed mode and home files or seed snapshot (§7.9.2.1), whether users may seed from their own snapshots, devcontainer support (§7.20.3) |
 | Lifecycle    | idle timeout, max lifetime, idle action and lifetime action (`stop` or `terminate`), activity signals (§7.7), warning times |
-| Pause        | pausing allowed, longest pause, whether a pause holds the lifetime timer (§7.8)                        |
+| Pause        | pausing allowed, longest pause, whether a pause holds the lifetime timer (§7.8); extending allowed and the most one lifetime's extensions add up to (§7.7.2) |
 | Storage      | home storage mode and its settings (§7.9), second-server home behavior (§7.9.3), data volume default size and mount path, data volume expiry (§7.29), snapshot schedule (§7.29), persistence excludes |
 | Networking   | network mode (`private` or `public`), direct SSH/mosh allowed, reachability (`tunnel` or `private_network`) (§7.10) |
 | Sessions     | recording policy (`off`, `output`, `output_input`) (§7.15), max session duration, idle-session disconnect (§7.11.6), recording retention (§7.16) |
@@ -445,7 +445,7 @@ The control server sees two sources. The agent's heartbeats (§7.6.3) report the
 - **Idle timeout:** default 1 hour. When it passes with no activity, the template's **idle action** runs: `stop` or `terminate`.
 - **Max lifetime:** default 24 hours from reaching `running`. When it passes, the template's **lifetime action** runs: `stop` or `terminate`.
 - **Warnings:** default 15 minutes and 1 minute before either action (§7.22).
-- **Extend:** users with the permission can extend the lifetime of their server within the template's max lifetime rules, or pause it (§7.8).
+- **Extend:** users who may pause a server (§7.8) can also extend its current lifetime, by a duration they choose, within the template's `extend` rules: `extend.allowed` (default `true`) turns extending on or off, and `extend.max_total` (default 24 hours) caps what one lifetime's extensions add up to. A lifetime that ends begins the next one with no extension. An extension of a server whose lifetime hasn't begun (it hasn't run, or its lifetime action stopped it) is refused. Admins may pass both rules, as an override (§7.8).
 
 A stopped server's own timers stop. When a template's idle action is `stop`, its lifetime action still terminates a stopped server whose lifetime passes, if the lifetime action is `terminate`.
 
@@ -455,14 +455,20 @@ Tidepool checks the timers at startup, when the earliest one runs and at least e
 
 ### 7.8 Pausing auto-termination
 
-A user with the permission on a server can pause it. A pause:
+A server's owner, an admin, and once sharing arrives (§7.17.1) a user granted `pause` on the server, can pause it. A pause:
 
-- holds both the idle and the max-lifetime timers until it expires or is removed;
-- has an expiry, chosen by the user up to the template's longest pause;
+- holds the idle timer, and the max-lifetime timer when the template's `pause.holds_lifetime` is set (the default), until it expires or is removed;
+- has an expiry, chosen by the user up to the template's longest pause (`pause.max`, default 24 hours): an expiry time or a duration, or with neither the longest pause;
 - is shown on the server's card and detail page with its expiry and who set it;
-- is recorded in the audit log and sent as an event (§7.32).
+- is recorded in the audit log (`vm.pause`, `vm.unpause`) and the activity feed, and sent as an event once integrations arrive (§7.32).
 
-Templates can force pause settings (a fixed longest pause, or not holding the lifetime timer) or turn pausing off. When a pause expires, the timers resume where they were, and a server already past its idle timeout gets the normal warnings before its action runs.
+A server can be paused in any state but `terminating`, `terminated` and `failed`, also when it is stopped (where it holds a lifetime that keeps counting) or still being made, and on create (`pause` on `POST /api/vms`). Pausing a paused server replaces its pause, with a new expiry up to the longest pause from now. Templates can force pause settings (a fixed longest pause, or not holding the lifetime timer) or turn pausing off (`pause.allowed`).
+
+The timers count none of the time a pause held them, so when a pause expires or is removed they resume where they were: a server paused with 20 minutes of idle time left has 20 minutes left when its pause ends. While a pause is in force each timer's time already counts the pause up to its expiry, so the API and the pages show when each action runs if nothing changes. Activity during a pause still resets the idle timer. The warnings before an action (§7.22, M7.3) come before these times; a server already past its idle timeout when its pause expires gets the normal warnings before its action runs, which M7.3 makes sure of.
+
+Admins acting as admins may pass the template's limits: pause where pausing is off, for longer than the longest pause, and extend where extending is off or past `extend.max_total`. Each override is audited with `override: true` and the limit it passed (`limit`, such as `pause.max=1d`), the pause records it, the activity feed says "(admin override)", the API answers with `override` and `limit`, and the CLI and the UI say it is an override.
+
+A paused server still counts toward concurrent servers and its cost still accrues (§7.21), but the time it spends paused doesn't count toward the server-hours quota.
 
 ### 7.9 Persistent storage
 
@@ -816,7 +822,7 @@ Caps an admin sets for hours or cost warn at 80% of the cap (`quotas.warn_at`), 
 
 Between groups, the most generous setting is unlimited, then the larger limit, then the milder action (`warn`, then `block`, then `stop`). A membership through the auth proxy counts only while `auth.proxy.groups_header` is set, and deleting a group deletes its quota settings.
 
-Quotas are checked on every create and every start, from the API, the CLI, the UI and the gateway's create and start on connect, in the transaction that makes the change, so two at once can't both slip past a limit. Concurrent servers counts the user's servers that are `pending`, `provisioning`, `bootstrapping`, `running` or `stopping` (a start leaves out the server it starts), and refuses the one that would go past the limit. Storage counts the user's volumes, which arrive with data volumes (M8), so it measures nothing yet. Server hours and estimated cost count the current UTC calendar month from the cost ledger (§7.21.2); a cost quota counts only servers whose provider reported an estimate. Concurrent jobs and job hours are stored and shown but not enforced until jobs arrive (§7.29).
+Quotas are checked on every create and every start, from the API, the CLI, the UI and the gateway's create and start on connect, in the transaction that makes the change, so two at once can't both slip past a limit. Concurrent servers counts the user's servers that are `pending`, `provisioning`, `bootstrapping`, `running` or `stopping` (a start leaves out the server it starts), and refuses the one that would go past the limit. Storage counts the user's volumes, which arrive with data volumes (M8), so it measures nothing yet. Server hours and estimated cost count the current UTC calendar month from the cost ledger (§7.21.2); server hours leave out the time each server was paused (§7.8), while its cost still counts, and a cost quota counts only servers whose provider reported an estimate. Concurrent jobs and job hours are stored and shown but not enforced until jobs arrive (§7.29).
 
 A `block` or `stop` quota the create or start would go past refuses it with `409 quota_exceeded`, whose details name the `quota`, its `limit`, what is `used` and the `action`; the CLI suggests `tidepool quotas show`, and the UI and the gateway say which quota and by how much. A `warn` quota gone past, and an hours or cost cap past `warn_at`, let it through with warnings in the response (`warnings` on the action's answer), shown by the CLI, the UI and the gateway. Each warning is audited (`quota.warn`, actor system, target the user) and posted to the feed the first time in the month for that user, quota and level. Every 5 minutes Tidepool also checks each user with a live server: it gives the month's warnings, and when an hours or cost cap with the `stop` action is reached, stops the user's running and bootstrapping servers, audited as `vm.stop` with actor system and details `{"reason": "quota"}`.
 
@@ -841,7 +847,7 @@ The CLI is the same binary (`tidepool`), authenticating with an API token (§7.2
 
 | Group              | Commands                                                                                           |
 | ------------------ | -------------------------------------------------------------------------------------------------- |
-| Servers            | `login`, `create`, `list`, `info`, `ssh`, `mosh`, `stop`, `start`, `terminate`, `pause`, `unpause`, `extend` |
+| Servers            | `login`, `create`, `list`, `info`, `ssh`, `mosh`, `stop`, `start`, `terminate`, `pause`, `resume`, `extend` |
 | Sharing, previews  | `share`, `unshare`, `preview add`, `preview list`, `preview rm`, `forward`                          |
 | Jobs, recordings   | `run`, `logs`, `recordings list`, `recordings play`, `recordings download`, `sessions join`         |
 | Config helpers     | `ssh-config`, `keys add`, `keys list`, `keys rm`, `tokens`, `completion`, `dotfiles run`, `home apply` |
@@ -961,6 +967,7 @@ defaults:                      # the global defaults block (§7.28)
   activity_signals: [sessions, input, agent_load, previews]
   agent_load: { cpu_percent: 10, window: 5m, processes: [] }
   pause: { allowed: true, holds_lifetime: true, max: 24h }
+  extend: { allowed: true, max_total: 24h }   # extending a lifetime (§7.7.2)
   recording: output
   sessions: { max_per_user: 20, max_duration: 24h, idle_disconnect: off }
   home: { mode: block, size: 20G, second_server: refuse, excludes: ["~/.cache", "node_modules"] }
@@ -1153,13 +1160,13 @@ A handler records its entry in the same database transaction as the change, so t
 ### 7.28 Templates: versioning and defaults
 
 - **Versions.** Every change an admin publishes makes a new template version. Servers keep the version they were created with until they are recreated.
-- **Applying policy.** The publish dialog has an option, off by default, to apply the new version's **policy** fields (lifecycle, pause, sessions, recording, previews, agent offline, connect) to running servers. Infra and storage fields always wait for a recreate.
+- **Applying policy.** The publish dialog has an option, off by default, to apply the new version's **policy** fields (lifecycle, pause, extend, sessions, recording, previews, agent offline, connect) to running servers. Infra and storage fields always wait for a recreate.
 - **Pools.** Warm pool servers on an older version are replaced (§7.5).
 - **Global defaults.** One `defaults` block (§7.25.1) that every template inherits and overrides field by field. There is no inheritance between templates.
 - **What a version stores.** A version stores only the fields the admin set (its spec); lists replace the default list. A spec is stored one way: durations and sizes as Tidepool writes them (`120m` is `2h`), the lists whose order means nothing (`warnings`, `activity_signals`, `agent_load.processes`, `home.excludes`) sorted, and the setup script's line endings as LF; `regions` keep their order, as the first is the default. The template in effect is the defaults with the spec applied, worked out whenever it is read, so a change to the defaults block reaches every template without a new version. A server keeps the settings it was created with, the merged result recorded when it is created, except `sudo`, which each start reads from the current version (§7.9.2).
 - **Publishing.** Versions never change. Publishing a spec equal to the current one makes no version and answers `200`; a new version answers `201` with the fields that changed, in value or in being set or inherited, and which of them are policy. A publish can name the version it was made from (`base_version`); when another version has been published since, it answers `409 version_conflict`, so a page opened earlier can't undo it. Each publish records the `apply_policy_to_running` choice; applying it to running servers comes with servers. Every create, rename, publish and delete is in the audit log (`template.create`, `template.rename`, `template.publish`, `template.delete`), with a setup script as its size and SHA-256 rather than its content; logs and the configuration's redacted view show a declared template's script the same way.
 - **Drafts.** Unpublished changes live only in the editor, which counts them from the published version, also after a save that failed, and warns before leaving the page with any.
-- **What developers see.** `GET /api/templates`, `GET /api/templates/{id}` and `tidepool templates show` give anyone who isn't using the admin routes a summary: the name, description, provider, image, size, arch and regions, and the timers (idle timeout and action, lifetime and action, warnings) with the settings that move them (activity signals, agent load, pause, session limits, agent offline). They leave out the setup script, the publisher and the problems. Admins get the full view only from `/api/admin/templates`; an admin's `read` token on `/api/templates` gets the summary.
+- **What developers see.** `GET /api/templates`, `GET /api/templates/{id}` and `tidepool templates show` give anyone who isn't using the admin routes a summary: the name, description, provider, image, size, arch and regions, and the timers (idle timeout and action, lifetime and action, warnings) with the settings that move them (activity signals, agent load, pause, extend, session limits, agent offline). They leave out the setup script, the publisher and the problems. Admins get the full view only from `/api/admin/templates`; an admin's `read` token on `/api/templates` gets the summary.
 - **Values that reach providers.** Fields an admin sets in the browser reach providers and servers, so they are kept to safe shapes: `image`, `size` and `home_seed.snapshot` are provider identifiers of at most 256 letters, digits and `. _ : / @ + = -`, starting with a letter or digit, without `..`; `data.mount_path` is a clean absolute path of at most 256 letters, digits and `. _ / @ + = -`; `home.excludes` and `agent_load.processes` have at most 100 entries of 1-256 characters without control characters; `provider_options` has at most 32 names of letters, digits and `_` with values of 1-256 characters without control characters or leading and trailing spaces; `snapshots.schedule` is `off`, a macro such as `@daily`, or a five-field cron expression; and the setup script has no control characters other than tab and line endings. Provisioning must still pass these values to providers as arguments or structured data (JSON, OpenTofu variables), and the setup script as a file, never through `sh -c` or unquoted in cloud-init.
 
 ### 7.29 Snapshots, cloning and volume expiry
@@ -1600,6 +1607,7 @@ CREATE TABLE vms (
   is_job INTEGER NOT NULL DEFAULT 0,
   running_since TIMESTAMP, last_activity_at TIMESTAMP,
   lifetime_started_at TIMESTAMP,      -- when the max lifetime began: the first running, until a lifetime action stopped the server (§7.7.2); running and stopped servers that predate it begin a fresh lifetime from the upgrade
+  lifetime_extension_seconds INTEGER NOT NULL DEFAULT 0,  -- how far users extended the current lifetime (§7.7.2); 0 again with each new lifetime
   agent_last_seen_at TIMESTAMP, agent_version TEXT,
   bootstrap_run TEXT,                 -- the bootstrap run under way, while provisioning or bootstrapping (§7.4.1)
   bootstrap_steps TEXT,               -- the run's steps, comma-separated; reports of other steps are refused
@@ -1614,7 +1622,7 @@ CREATE TABLE vms (
 CREATE UNIQUE INDEX vms_owner_name ON vms (owner_id, name) WHERE terminated_at IS NULL;  -- a name is unique among its owner's servers that aren't terminated
 CREATE TABLE vm_events (id INTEGER PRIMARY KEY, vm_id TEXT NOT NULL, at TIMESTAMP NOT NULL, kind TEXT NOT NULL, detail TEXT, step TEXT, status TEXT);  -- progress log and lifecycle; step and status: a bootstrap step's report (kind step)
 CREATE TABLE installation (id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL);  -- one row: the installation id on provider labels (§7.1.4)
-CREATE TABLE pauses (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, set_by TEXT NOT NULL, holds_lifetime INTEGER NOT NULL, expires_at TIMESTAMP NOT NULL, removed_at TIMESTAMP);
+CREATE TABLE pauses (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, set_by TEXT NOT NULL, holds_lifetime INTEGER NOT NULL, override INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, removed_at TIMESTAMP, removed_by TEXT);  -- kept after they end: the timers and the server-hours quota leave out the time each held (§7.8)
 CREATE TABLE vm_grants (vm_id TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_id TEXT NOT NULL, permission_set_id TEXT NOT NULL, granted_by TEXT NOT NULL, PRIMARY KEY (vm_id, subject_kind, subject_id));  -- subject: user | group
 
 CREATE TABLE volumes (
@@ -1751,14 +1759,14 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 | Method and path                        | Purpose                                                    |
 | -------------------------------------- | ---------------------------------------------------------- |
 | `GET /api/vms`                         | List servers the caller can see, newest first and paged (filters: owner, state, template, name). Terminated servers are listed only with `state=terminated`. |
-| `POST /api/vms`                        | Create. Body: all optional: `name`, `template`, `region`, `data_size`, `repo`, `branch`, `preset`, `pause`. Returns `202` with the server and job id. A name the caller already uses answers `409 name_taken`. `data_size`, `repo`, `branch`, `preset` and `pause` are refused (`400`) until their features arrive. |
-| `GET /api/vms/{id}`                    | Detail, including timers, pause, previews and grants, and the agent's `agent_last_seen_at`, `agent_version` and `last_activity_at` (§7.6.3). |
+| `POST /api/vms`                        | Create. Body: all optional: `name`, `template`, `region`, `data_size`, `repo`, `branch`, `preset`, `pause`. Returns `202` with the server and job id. A name the caller already uses answers `409 name_taken`. `pause` is a duration that pauses the new server's timers, as `PUT /api/vms/{id}/pause` does. `data_size`, `repo`, `branch` and `preset` are refused (`400`) until their features arrive. |
+| `GET /api/vms/{id}`                    | Detail, including `timers` (when the idle and lifetime actions run, with the pause counted, and the lifetime's extension), `pause` (the pause in force, who set it and whether an admin's override), previews and grants, and the agent's `agent_last_seen_at`, `agent_version` and `last_activity_at` (§7.6.3). |
 | `POST /api/vms/{id}/start`             | Start a stopped server.                                    |
 | `POST /api/vms/{id}/stop`              | Stop.                                                      |
 | `DELETE /api/vms/{id}`                 | Terminate.                                                 |
-| `PUT /api/vms/{id}/pause`              | Pause. Body: `expires_at` or `duration`.                   |
-| `DELETE /api/vms/{id}/pause`           | Remove the pause.                                          |
-| `POST /api/vms/{id}/extend`            | Extend the lifetime, within template rules.                |
+| `PUT /api/vms/{id}/pause`              | Pause (§7.8). Body, optional: `expires_at` or `duration`, else the template's longest pause. Past `pause.max` answers `400`, and a template with pausing off `409 pause_not_allowed`, unless an admin overrides; the answer holds the server, `override` and `limit`. |
+| `DELETE /api/vms/{id}/pause`           | Remove the pause, so the timers resume. Without one, `409 not_paused`. |
+| `POST /api/vms/{id}/extend`            | Extend the lifetime (§7.7.2). Body: `duration`. Past `extend.max_total` answers `400`, a template with extending off `409 extend_not_allowed`, unless an admin overrides, and a server whose lifetime hasn't begun `409 no_lifetime`; the answer holds the server, `override` and `limit`. |
 | `GET /api/vms/{id}/events`             | Progress log and lifecycle events. A bootstrap step's event (`kind` `step`) names its `step` and `status` (§7.4.1). |
 | `PUT /api/vms/{id}/grants/{kind}/{id}` | Share with a user or group (`kind` is `user` or `group`) under a permission set. `DELETE` to unshare. |
 | `POST /api/vms/{id}/home/apply`        | Re-apply the caller's home files and archive (§7.9.2.1). Returns the files that would be overwritten unless `confirm` is set. |
@@ -1768,7 +1776,7 @@ The chosen designs are recorded in `docs/internals/ui-layout.md`.
 | `POST /api/admin/vms/{id}/host-keys/{key_id}/accept` | Admin: accept a presented key as pinned, in place of the keys pinned before (audited). |
 | `POST /api/admin/vms/{id}/host-keys/{key_id}/dismiss` | Admin: dismiss a presented key without pinning it (audited). |
 
-Owners see and act on their own servers, and admins on every server, signed in through the browser or with an `admin` token; an admin's `read` or `vm_control` token reaches only the admin's own servers (§7.26.3), and the activity feed follows the same rule. A developer sees other users' servers once they are shared (§7.17.1). A server the caller can't see answers `404`. Create, start, stop and terminate need the `vm_control` scope; an API token limited to servers sees and acts on only those, and can't create one (`403 forbidden`). An action the server's state doesn't allow answers `409 conflict`.
+Owners see and act on their own servers, and admins on every server, signed in through the browser or with an `admin` token; an admin's `read` or `vm_control` token reaches only the admin's own servers (§7.26.3), and the activity feed follows the same rule. A developer sees other users' servers once they are shared (§7.17.1). A server the caller can't see answers `404`. Create, start, stop, terminate, pause, removing a pause and extend need the `vm_control` scope; an API token limited to servers sees and acts on only those, and can't create one (`403 forbidden`). An action the server's state doesn't allow answers `409 conflict`.
 
 ### 13.3 Volumes and snapshots
 
@@ -1944,7 +1952,7 @@ A host's response includes its host key state (`pinned`, `pending` or `changed`)
 
 Your servers come first as cards, with quota use and a tile to start a new server; the feed sits below, filtered by whose activity and by kind (sessions, lifecycle, jobs). Entries arrive live. On phones the cards become a sideways strip above the feed.
 
-The cards are the user's own servers that aren't terminated, newest first, at most 12, with "Show all servers" opening the list (§14.13). The line beside the heading counts the servers ("3 servers"), or, when concurrent servers is limited, says how many of the limit are in use ("2 of 3 servers in use"), followed by the month's server hours of a capped limit and the month's estimated cost when it is known or capped. A create or start with quota warnings shows them above the cards or on the server's page, and one a quota refused says which quota. Until Connect and Pause arrive a running card offers Stop and a stopped one Start, with how long ago it stopped. A card's action the server's state doesn't allow comes back to this page, which says above the cards which action on which server was refused. The cards reload live; when the session has ended meanwhile, the reload is refused and the cards stay as they were rather than show none.
+The cards are the user's own servers that aren't terminated, newest first, at most 12, with "Show all servers" opening the list (§14.13). The line beside the heading counts the servers ("3 servers"), or, when concurrent servers is limited, says how many of the limit are in use ("2 of 3 servers in use"), followed by the month's server hours of a capped limit and the month's estimated cost when it is known or capped. A create or start with quota warnings shows them above the cards or on the server's page, and one a quota refused says which quota. A card's chips show how long until the idle and lifetime actions run (`idle 52m`, `life 21h`), and a paused server's amber chip its expiry and who set it (`paused until 18:00 by ana`); the warning colors come with M7.3. Until Connect and the card's Pause button arrive a running card offers Stop and a stopped one Start, with how long ago it stopped. A card's action the server's state doesn't allow comes back to this page, which says above the cards which action on which server was refused. The cards reload live; when the session has ended meanwhile, the reload is refused and the cards stay as they were rather than show none.
 
 ### 14.3 Server detail (`GET /vms/{id}`)
 
@@ -1970,7 +1978,7 @@ The cards are the user's own servers that aren't terminated, newest first, at mo
 
 One page rather than tabs: sessions, previews, storage and the live progress log stack in the main column, and timers, details and sharing sit in a side column. "More connect options" offers the copyable `mosh` command and the ssh_config snippet. On phones the side column moves under the header and the actions become a two-by-two grid.
 
-Each section and button joins the page with its feature; until then the page has the header with Stop (running or bootstrapping), Start (stopped), Open web terminal (the owner's servers, any state but terminating and terminated; §7.14) and Terminate (any state but terminating and terminated, confirmed first), a failed server's error, the progress log, and the details (owner, template, provider, region, arch, created, instance, addresses and id). The progress log is one line per event: a check for a line that has a later one, a cross for a failed one, a pulsing dot on the last line while the server is in a transitional state, the time until the next line, and "ready in" once running, from the create or from the start after the last stop. A server the caller can't see answers `404`, as in the API.
+Each section and button joins the page with its feature; until then the page has the header with Stop (running or bootstrapping), Start (stopped), Open web terminal (the owner's servers, any state but terminating and terminated; §7.14) and Terminate (any state but terminating and terminated, confirmed first), a failed server's error, the progress log, the timers card and the details (owner, template, provider, region, arch, created, instance, addresses and id). The timers card shows how long until the idle and lifetime actions run and what they do, how far the lifetime was extended, and the pause in force with its expiry, who set it, and whether it was an admin's override or holds only the idle timer. Below them it has a Pause form (a duration, empty for the longest pause; Change pause while paused), Resume timers while paused, and an Extend form (a duration) once the server's lifetime has begun, each as the template and the server's state allow, with a hint of the template's limit. An admin's forms show also where the template turns pausing or extending off, and say the admin may go past the limits as an override. A refused pause or extension shows why on the page, with its form marked; pauses and extensions add a line to the progress log and reload the page. The progress log is one line per event: a check for a line that has a later one, a cross for a failed one, a pulsing dot on the last line while the server is in a transitional state, the time until the next line, and "ready in" once running, from the create or from the start after the last stop. A server the caller can't see answers `404`, as in the API.
 
 When an action's new state leaves out the pressed button, focus moves to the server's name. An action the state doesn't allow says which action was refused (`?refused=start`, `stop` or `terminate` after a plain form), and the message stays through live reloads until the next action. After a live reload a status region announces the state and the first line of the progress log's last line, cut to 160 characters, so a provider's error isn't read out with its whole output. The page follows the server's stream (§13.11) from where its log was read: a progress line is appended to the log without a reload (the line before it gets its check and the time until the new one), the status region announces the new line the same short way, and focus stays where it was; a state change or a `reset` reloads the panel, which keeps the lines the stream sent.
 
@@ -2007,6 +2015,7 @@ Export bundle, Legal hold, search in the session and live view are added with th
 │ Lifecycle  Idle [1h] → [stop ▾]   Lifetime [24h] → [terminate ▾]         │
 │            Signals [✓ sessions ✓ input ✓ agent load ✓ previews]          │
 │ Pause      [✓ allowed] longest [24h] [✓ holds lifetime]                  │
+│ Extend     [✓ allowed] most in all [24h]                                 │
 │ Storage    Home [block ▾] second server [refuse ▾]  Data [50G] [/workspace]│
 │ Home seed  [files ▾]  Home files (4) [Edit]   [ ] users may seed from snapshots│
 │ Network    [private ▾] direct access [ ] reachability [tunnel ▾]         │

@@ -96,7 +96,7 @@ type TemplateConnect struct {
 // waits for a recreate.
 var PolicyKeys = []string{
 	"idle_timeout", "max_lifetime", "idle_action", "lifetime_action", "warnings", "activity_signals",
-	"agent_load", "pause", "sessions", "recording", "previews", "agent", "connect",
+	"agent_load", "pause", "extend", "sessions", "recording", "previews", "agent", "connect",
 }
 
 // IsPolicyKey reports whether the dotted key is a policy field.

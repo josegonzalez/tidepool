@@ -271,6 +271,7 @@ type TemplateDefaults struct {
 	ActivitySignals []string      `yaml:"activity_signals"`
 	AgentLoad       AgentLoad     `yaml:"agent_load"`
 	Pause           Pause         `yaml:"pause"`
+	Extend          Extend        `yaml:"extend"`
 	Recording       string        `yaml:"recording"`
 	Sessions        Sessions      `yaml:"sessions"`
 	Home            Home          `yaml:"home"`
@@ -297,6 +298,13 @@ type Pause struct {
 	Allowed       bool     `yaml:"allowed"`
 	HoldsLifetime bool     `yaml:"holds_lifetime"`
 	Max           Duration `yaml:"max"`
+}
+
+// Extend holds the rules for extending a server's lifetime (§7.7.2):
+// whether users may, and the most they may add to one lifetime in all.
+type Extend struct {
+	Allowed  bool     `yaml:"allowed"`
+	MaxTotal Duration `yaml:"max_total"`
 }
 
 // Sessions holds the session limits (§7.11.6).
@@ -531,6 +539,7 @@ func Default() *Config {
 			ActivitySignals: []string{"sessions", "input", "agent_load", "previews"},
 			AgentLoad:       AgentLoad{CPUPercent: 10, Window: Duration(5 * time.Minute), Processes: []string{}},
 			Pause:           Pause{Allowed: true, HoldsLifetime: true, Max: Duration(Day)},
+			Extend:          Extend{Allowed: true, MaxTotal: Duration(Day)},
 			Recording:       "output",
 			Sessions:        Sessions{MaxPerUser: 20, MaxDuration: Duration(Day)},
 			Home: Home{

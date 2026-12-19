@@ -154,6 +154,7 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Defaults.AgentLoad.CPUPercent = 0 }, "defaults.agent_load.cpu_percent: must be from 1 to 100; got 0"},
 		{func(c *Config) { c.Defaults.AgentLoad.Window = 0 }, "defaults.agent_load.window"},
 		{func(c *Config) { c.Defaults.Pause.Max = 0 }, "defaults.pause.max"},
+		{func(c *Config) { c.Defaults.Extend.MaxTotal = 0 }, "defaults.extend.max_total"},
 		{func(c *Config) { c.Defaults.Recording = "video" }, "defaults.recording"},
 		{func(c *Config) { c.Defaults.Sessions.MaxPerUser = 0 }, "defaults.sessions.max_per_user: must be at least 1; got 0"},
 		{func(c *Config) { c.Defaults.Sessions.MaxDuration = 0 }, "defaults.sessions.max_duration"},

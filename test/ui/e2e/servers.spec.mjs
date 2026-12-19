@@ -1,7 +1,7 @@
 // The servers pages (#135): creating a server from the new-server form,
 // following its state live on its detail page, stopping, starting and
-// terminating it, the home page's cards, the list, and who sees which
-// servers. Each test's member has a template of their own (servers.mjs).
+// terminating it, pausing and extending it, the home page's cards, the
+// list, and who sees which servers. Each test's member has a template of their own (servers.mjs).
 import { test } from "../join.mjs";
 import { expect, attempt, swapPanel } from "../fixtures.mjs";
 import { serverMember, createServer, waitForState, agentConnected, reportStep } from "../servers.mjs";
@@ -69,7 +69,7 @@ test("creating a server and following it through its life", async ({ join, reque
   // Stop from the card: the card follows it to stopped and offers Start.
   await card.getByRole("button", { name: `Stop ${name}` }).click();
   await expect(card.locator(".state")).toHaveText("stopped", { timeout: 20_000 });
-  await expect(card.locator(".chip")).toHaveText(/^stopped /);
+  await expect(card.locator(".chip").first()).toHaveText(/^stopped /);
   await card.getByRole("button", { name: `Start ${name}` }).click();
   await expect(card.locator(".state")).toHaveText("bootstrapping");
 
@@ -268,4 +268,51 @@ test("the progress log appends lines live", async ({ join, request }) => {
   await expect(log.locator(`li[data-event="${last}"] .progress-after`)).toHaveCount(1);
   await expect(tail.nth(0).locator(".progress-after")).toHaveCount(1);
   await expect(tail.nth(1).locator(".progress-after")).toHaveCount(0);
+});
+
+// Pausing, resuming and extending (#51): the timers card's forms swap
+// the panel, the card shows the pause and who set it, a refusal says why
+// with its form marked, and the home page's card shows the pause.
+test("pausing, resuming and extending a server", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page } = member;
+  const vm = await createServer(member, { name: attempt("calm-heron") });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  await waitForState(member, vm.id, "running");
+  await page.goto("/vms/" + vm.id);
+  const timers = page.locator("[data-timers]");
+  await expect(timers.locator('[data-timer="idle"]')).toHaveText(/left$/);
+  await expect(timers.locator('[data-timer="life"]')).toHaveText(/left$/);
+
+  await page.getByLabel("Pause for").fill("2h");
+  await swapPanel(page, page.getByRole("button", { name: "Pause", exact: true }));
+  const paused = timers.locator("[data-pause]");
+  await expect(paused).toContainText("paused until");
+  await expect(paused).toContainText(`by ${member.username}`);
+  await expect(page.getByRole("button", { name: "Resume timers" })).toBeVisible();
+  await expect(page.locator(".progress-log")).toContainText("paused until");
+
+  // A pause past the template's longest is refused, with the form marked.
+  member.allowStatus(400);
+  await page.getByLabel("Change the pause to").fill("2d");
+  await swapPanel(page, page.getByRole("button", { name: "Change pause" }));
+  await expect(page.locator("#vm-timer-error")).toHaveText(/longest pause of 1d/);
+  await expect(page.getByLabel("Change the pause to")).toHaveAttribute("aria-invalid", "true");
+
+  await page.getByLabel("Extend the lifetime by").fill("3h");
+  await swapPanel(page, page.getByRole("button", { name: "Extend", exact: true }));
+  await expect(timers).toContainText("(extended by 3h)");
+  await expect(timers).toContainText("21h left of the template's 1d in all.");
+  await page.screenshot({ path: "test-results/screenshots/server-timers-paused.png", fullPage: true });
+
+  await page.goto("/");
+  const card = page.getByRole("article", { name: vm.name });
+  await expect(card.locator("[data-pause]")).toContainText(`by ${member.username}`);
+  await page.screenshot({ path: "test-results/screenshots/home-paused-card.png", fullPage: true });
+
+  await page.goto("/vms/" + vm.id);
+  await swapPanel(page, page.getByRole("button", { name: "Resume timers" }));
+  await expect(timers.locator("[data-pause]")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
 });

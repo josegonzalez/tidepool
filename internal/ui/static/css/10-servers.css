@@ -42,6 +42,11 @@
   font-size: var(--text-sm);
 }
 .details dd { margin: 0; }
+/* The timers card's forms: a label, then the duration and its button on
+ * one line, then the hint. */
+.timer-form { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }
+.timer-form-row { display: flex; gap: var(--space-2); }
+.timer-form-row input { flex: 1 1 auto; min-width: 0; }
 .details .wrap { word-break: break-all; }
 
 /* The progress log: one line per step, a check for a finished one, a

@@ -2,8 +2,7 @@
      docs/internals/ui-layout.md): the header with the state and the
      actions the state allows, then the progress log in the main column
      and the details in the side column. Previews, storage,
-     timers, sharing and the other Connect buttons join with their
-     features; Open web terminal shows on the caller's own servers that
+     sharing and the other Connect buttons join with their features; Open web terminal shows on the caller's own servers that
      aren't terminating or terminated (terminal.go).
      The page follows the server's stream (GET /api/vms/{id}/stream,
      05-servers.js): a progress line is appended to the log, and a
@@ -16,7 +15,11 @@
      the new state leaves out, focus moves to the heading. On phones
      the side column moves under the header and the actions become a
      two-by-two grid. The sessions card lists the server's latest
-     sessions the caller sees, linking to the session player. */}}
+     sessions the caller sees, linking to the session player. The timers
+     card shows the idle and lifetime timers and the pause in force, with
+     who set it, and the pause, resume and extend forms the template and
+     the caller allow (timers.go); an admin's forms say they may pass the
+     template's limits, as an override. */}}
 {{define "content" -}}
 {{with .Page -}}
 {{- $vm := .VM}}
@@ -111,6 +114,47 @@
       </section>
     </div>
     <aside class="server-side">
+      {{- with $vm.Timers}}
+      {{- $f := $.Page.Forms}}
+      <section class="card side-card" aria-labelledby="timers-heading" data-timers>
+        <h2 id="timers-heading" class="caption">Timers</h2>
+        <dl class="details timers">
+          <dt class="muted">Idle</dt><dd>{{if .Idle}}<span class="chip" data-timer="idle">{{.Idle}} left</span> then {{.IdleAction}}{{if .Offline}} <span class="muted">(agent offline: waits for its grace)</span>{{end}}{{else}}<span class="muted">not running</span>{{end}}</dd>
+          <dt class="muted">Lifetime</dt><dd>{{if .Life}}<span class="chip" data-timer="life">{{.Life}} left</span> then {{.LifeAction}}{{else}}<span class="muted">-</span>{{end}}{{with .Extended}} <span class="muted">(extended by {{.}})</span>{{end}}</dd>
+          {{- if .Paused}}
+          <dt class="muted">Paused</dt><dd data-pause><span class="chip chip-warn">paused until&nbsp;<time datetime="{{.PausedUntilAt}}" data-local>{{.PausedUntil}}</time></span> by {{.PausedBy}}{{if .PauseOverride}} <span class="muted">(admin override)</span>{{end}}{{if not .HoldsLifetime}} <span class="muted">(idle timer only)</span>{{end}}</dd>
+          {{- end}}
+        </dl>
+        {{- with $.Page.TimerError}}
+        <p id="vm-timer-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
+        {{- end}}
+        {{- if $f.CanPause}}
+        <form class="timer-form" method="post" action="{{$vm.Href}}/pause" hx-post="{{$vm.Href}}/pause" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+          <label for="vm-pause-duration">{{if .Paused}}Change the pause to{{else}}Pause for{{end}}</label>
+          <div class="timer-form-row">
+            <input id="vm-pause-duration" type="text" name="duration" placeholder="{{$f.PauseMax}}" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="vm-pause-hint{{if eq $f.Field "pause"}} vm-timer-error{{end}}"{{if eq $f.Field "pause"}} aria-invalid="true"{{end}}>
+            <button id="vm-pause" class="btn" type="submit">{{if .Paused}}Change pause{{else}}Pause{{end}}</button>
+          </div>
+          <span id="vm-pause-hint" class="muted small">{{if $f.PauseOff}}The template doesn't allow pausing; as an admin you may pause it anyway, as an override.{{else}}Up to {{$f.PauseMax}}, the template's longest pause; empty for all of it.{{if $f.Admin}} As an admin you may go past it, as an override.{{end}}{{end}}</span>
+        </form>
+        {{- end}}
+        {{- if .Paused}}
+        <form method="post" action="{{$vm.Href}}/resume" hx-post="{{$vm.Href}}/resume" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+          <button id="vm-resume" class="btn" type="submit">Resume timers</button>
+        </form>
+        {{- end}}
+        {{- if $f.CanExtend}}
+        <form class="timer-form" method="post" action="{{$vm.Href}}/extend" hx-post="{{$vm.Href}}/extend" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+          <label for="vm-extend-duration">Extend the lifetime by</label>
+          <div class="timer-form-row">
+            <input id="vm-extend-duration" type="text" name="duration" placeholder="2h" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="vm-extend-hint{{if eq $f.Field "extend"}} vm-timer-error{{end}}"{{if eq $f.Field "extend"}} aria-invalid="true"{{end}}>
+            <button id="vm-extend" class="btn" type="submit">Extend</button>
+          </div>
+          <span id="vm-extend-hint" class="muted small">{{if $f.ExtendOff}}The template doesn't allow extending; as an admin you may extend it anyway, as an override.{{else}}{{$f.ExtendLeft}} left of the template's {{$f.ExtendMax}} in all.{{if $f.Admin}} As an admin you may go past it, as an override.{{end}}{{end}}</span>
+        </form>
+        {{- end}}
+      </section>
+      {{- end}}
       <section class="card side-card" aria-labelledby="details-heading">
         <h2 id="details-heading" class="caption">Details</h2>
         <dl class="details">

@@ -1,8 +1,9 @@
 {{/* The new-server form (PRD §7.1.2, servers.go): a name, which is
      generated when empty, a template the caller may use, and one of its
      regions. Picking a template swaps the region row for that
-     template's regions. The options whose features haven't arrived
-     (data size, repo, branch, preset and pause) are left out. */}}
+     template's regions, and an optional pause of the new server's
+     timers (§7.8). The options whose features haven't arrived (data
+     size, repo, branch and preset) are left out. */}}
 {{define "content" -}}
 {{with .Page -}}
 <div id="new-server-panel" class="account-panel" data-panel>
@@ -50,6 +51,13 @@
           {{- else}}
           <span class="muted">The template names no regions; its provider picks.</span>
           {{- end}}
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="server_pause">Pause</label>
+        <div class="field">
+          <input id="server_pause" type="text" name="pause" value="{{.Pause}}" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="4h" aria-describedby="server_pause_hint{{if eq .Field "pause"}} new-server-error{{end}}"{{if eq .Field "pause"}} aria-invalid="true"{{end}}>
+          <span id="server_pause_hint" class="muted small">Optional. Holds the idle and lifetime timers for this long, up to the template's longest pause.</span>
         </div>
       </div>
       <div class="form-actions"><a class="btn" href="/vms">Cancel</a><button class="btn btn-primary" type="submit">Create server</button></div>

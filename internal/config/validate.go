@@ -358,6 +358,9 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	if d.Pause.Allowed {
 		ch.positive(p+"pause.max", d.Pause.Max)
 	}
+	if d.Extend.Allowed {
+		ch.positive(p+"extend.max_total", d.Extend.MaxTotal)
+	}
 	validRecording(ch, p+"recording", d.Recording)
 	ch.atLeast(p+"sessions.max_per_user", d.Sessions.MaxPerUser, 1)
 	ch.positive(p+"sessions.max_duration", d.Sessions.MaxDuration)

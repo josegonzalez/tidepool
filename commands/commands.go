@@ -40,6 +40,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"stop": func() (cli.Command, error) {
 			return &StopCommand{apiCommand: api()}, nil
 		},
+		"pause": func() (cli.Command, error) {
+			return &PauseCommand{apiCommand: api()}, nil
+		},
+		"resume": func() (cli.Command, error) {
+			return &ResumeCommand{apiCommand: api()}, nil
+		},
+		"extend": func() (cli.Command, error) {
+			return &ExtendCommand{apiCommand: api()}, nil
+		},
 		"terminate": func() (cli.Command, error) {
 			return &TerminateCommand{apiCommand: api()}, nil
 		},

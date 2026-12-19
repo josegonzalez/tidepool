@@ -270,6 +270,9 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/start", u.serverAction("start", (*vms.Service).Start))
 			r.Post(serversPage+"/{id}/stop", u.serverAction("stop", (*vms.Service).Stop))
 			r.Post(serversPage+"/{id}/terminate", u.serverAction("terminate", (*vms.Service).Terminate))
+			r.Post(serversPage+"/{id}/pause", u.pauseServer)
+			r.Post(serversPage+"/{id}/resume", u.resumeServer)
+			r.Post(serversPage+"/{id}/extend", u.extendServer)
 		}
 		if u.sessions != nil {
 			r.Get(sessionsPage+"/{id}", u.sessionPage)
