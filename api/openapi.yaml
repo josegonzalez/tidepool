@@ -1040,6 +1040,35 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/quotas:
+    get:
+      operationId: getMyQuotas
+      tags: [Account]
+      summary: Read the caller's quotas and their use
+      description: |
+        The quotas in effect for the caller (PRD §7.21.1): the defaults,
+        or an admin's setting for the caller or one of their groups, and
+        what the caller uses. Server hours and the estimated cost count
+        the current UTC month. Storage counts volumes, which arrive with
+        M8, so it is 0 until then; job quotas are listed but not enforced
+        until jobs arrive.
+      responses:
+        "200":
+          description: The caller's quotas.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/me/tokens:
     get:
       operationId: listMyTokens
@@ -1523,6 +1552,121 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/admin/quotas:
+    get:
+      operationId: getQuotas
+      tags: [Admin]
+      summary: Read the quotas, their settings and every user's use
+      description: |
+        The default quotas from the configuration file, the settings
+        admins made for users and groups, every user's quotas in effect
+        with their use, and each template's server hours and estimated
+        cost this UTC month (PRD §7.21). Admins only.
+      responses:
+        "200":
+          description: The quotas.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaOverview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/quotas/{kind}/{id}/{quota}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        description: Whom the setting is for.
+        schema:
+          type: string
+          enum: [user, group]
+      - name: id
+        in: path
+        required: true
+        description: The user's or group's id, or their name.
+        schema:
+          type: string
+      - name: quota
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/QuotaName"
+    put:
+      operationId: setQuota
+      tags: [Admin]
+      summary: Set a quota for a user or a group
+      description: |
+        Sets the quota for the user or group, over the defaults (PRD
+        §7.21.1): a user's own setting wins over their groups', and
+        between groups the most generous applies. `limit` is written as
+        in the configuration file: `unlimited`, a whole number for counts,
+        a size such as `200G` for storage, and a number of hours or
+        dollars a month. `action` is `warn`, `block` or `stop`, and may be
+        left out only with an unlimited limit. Audited as `quota.set`.
+        Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuotaSettingInput"
+      responses:
+        "200":
+          description: The setting.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaOverride"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: unsetQuota
+      tags: [Admin]
+      summary: Remove a quota setting
+      description: |
+        Removes the user's or group's setting, so the defaults (or the
+        user's groups' settings) apply again; `404` when there is none.
+        Audited as `quota.unset`. Admins only.
+      responses:
+        "204":
+          description: The setting is gone.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/groups:
     get:
       operationId: listGroups
@@ -1992,9 +2136,14 @@ paths:
         the caller may use when they may use only one, and the region is
         the template's first. `data_size`, `repo`, `branch`, `preset` and
         `pause` come with their features and are refused for now. A name
-        the caller already uses answers `409 name_taken`. Needs the
-        `vm_control` scope; a token limited to servers can't create one
-        (`403 forbidden`).
+        the caller already uses answers `409 name_taken`. The caller's
+        quotas are checked (PRD §7.21.1): a `block` or `stop` quota the
+        server would go past answers `409 quota_exceeded`, with
+        `details.quota`, `details.limit`, `details.used` and
+        `details.action`, and the answer's `warnings` hold the quota
+        warnings of a `warn` quota or a monthly cap past
+        `quotas.warn_at`. Needs the `vm_control` scope; a token limited
+        to servers can't create one (`403 forbidden`).
       requestBody:
         required: false
         content:
@@ -2094,7 +2243,9 @@ paths:
       description: |
         Starts a stopped server: it is `bootstrapping` until its agent's
         tunnel opens again, then `running`. Another state answers
-        `409 conflict`. Needs the `vm_control` scope.
+        `409 conflict`. The owner's quotas are checked as a create's are:
+        `409 quota_exceeded` when one refuses, and `warnings` otherwise.
+        Needs the `vm_control` scope.
       responses:
         "202":
           description: The server, in its new state, and the job that carries the action out.
@@ -4113,6 +4264,10 @@ components:
         agent_version:
           type: string
           description: The version the agent's last tunnel named.
+        cost_hourly_cents:
+          type: number
+          format: double
+          description: The hourly estimate the server's provider last reported for its instance, in cents (PRD §7.21.2); absent when it reported none.
     Session:
       type: object
       required: [id, target_kind, target_id, target, user_id, user, kind, path, pty, started_at, bytes_in, bytes_out]
@@ -4300,6 +4455,141 @@ components:
         pause:
           type: string
           description: Refused until pauses arrive.
+    QuotaName:
+      type: string
+      enum: [concurrent_vms, storage, vm_hours, cost, concurrent_jobs, job_hours]
+    QuotaAction:
+      type: string
+      enum: [warn, block, stop]
+    QuotaInEffect:
+      type: object
+      required: [quota, limit, unlimited, source, enforced]
+      description: A quota in effect and, in a status, its use.
+      properties:
+        quota:
+          $ref: "#/components/schemas/QuotaName"
+        limit:
+          type: string
+          description: The limit as the configuration file writes it, such as `3`, `200G`, `100` or `unlimited`. Hours and dollars count a month.
+        unlimited:
+          type: boolean
+        action:
+          $ref: "#/components/schemas/QuotaAction"
+        source:
+          type: string
+          enum: [default, user, group]
+        group:
+          type: string
+          description: The group whose setting applies, for source `group`.
+        enforced:
+          type: boolean
+          description: Whether creates and starts check it; job quotas wait for jobs.
+        used:
+          type: number
+          format: double
+          description: The use in the limit's unit (servers, bytes, hours, dollars), rounded to 2 decimals.
+    QuotaStatus:
+      type: object
+      required: [user_id, username, period, warn_at, quotas, cost_known, cost_cents]
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        period:
+          type: string
+          description: The UTC month hours and cost count, as 2026-12.
+        warn_at:
+          type: number
+          format: double
+          description: The share of an hours or cost cap that warns, in percent.
+        quotas:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaInEffect"
+        cost_cents:
+          type: number
+          format: double
+          description: The estimated cost this month in cents, rounded to 2 decimals.
+        cost_known:
+          type: boolean
+          description: Whether any provider reported an estimate this month; without one the cost is unknown and 0.
+    QuotaOverride:
+      type: object
+      required: [subject_kind, subject_id, subject, quota, limit, unlimited, updated_at]
+      properties:
+        subject_kind:
+          type: string
+          enum: [user, group]
+        subject_id:
+          type: string
+        subject:
+          type: string
+          description: The user's username or the group's name.
+        quota:
+          $ref: "#/components/schemas/QuotaName"
+        limit:
+          type: string
+        unlimited:
+          type: boolean
+        action:
+          $ref: "#/components/schemas/QuotaAction"
+        updated_at:
+          type: string
+          format: date-time
+    QuotaSettingInput:
+      type: object
+      required: [limit]
+      additionalProperties: false
+      properties:
+        limit:
+          type: string
+          description: "`unlimited`, a whole number, a size such as `200G`, or a number of hours or dollars a month."
+        action:
+          $ref: "#/components/schemas/QuotaAction"
+    TemplateCost:
+      type: object
+      required: [template_id, template, hours, cost_cents, cost_known]
+      properties:
+        template_id:
+          type: string
+        template:
+          type: string
+        hours:
+          type: number
+          format: double
+          description: Its servers' hours this UTC month, rounded to 2 decimals.
+        cost_cents:
+          type: number
+          format: double
+          description: Their estimated cost this month in cents, rounded to 2 decimals.
+        cost_known:
+          type: boolean
+    QuotaOverview:
+      type: object
+      required: [period, warn_at, defaults, overrides, users, templates]
+      properties:
+        period:
+          type: string
+        warn_at:
+          type: number
+          format: double
+        defaults:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaInEffect"
+        overrides:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaOverride"
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaStatus"
+        templates:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateCost"
     VMAction:
       type: object
       required: [vm, job_id]
@@ -4309,6 +4599,11 @@ components:
         job_id:
           type: string
           description: The job that carries the action out.
+        warnings:
+          type: array
+          items:
+            type: string
+          description: The quota warnings of a create or start (PRD §7.21.1), absent when there are none.
     VMEvent:
       type: object
       required: [id, at, kind, detail]

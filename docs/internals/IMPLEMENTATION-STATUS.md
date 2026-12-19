@@ -71,7 +71,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M7.1 activity signals, idle and lifetime actions
 - [ ] M7.2 pausing and extending
 - [ ] M7.3 warnings and in-session notices
-- [ ] M7.4 quotas and cost
+- [x] M7.4 quotas and cost
 - [ ] M7.5 warm pools
 - [ ] M7.6 failure handling
 

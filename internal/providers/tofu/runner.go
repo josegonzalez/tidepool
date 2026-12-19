@@ -633,8 +633,10 @@ type outputs struct {
 	InstanceID   string
 	Addresses    providers.Addresses
 	CostEstimate *providers.CostEstimate
-	VolumeID     string
-	SnapshotID   string
+	// CostProblem says why the module's estimate was dropped.
+	CostProblem string
+	VolumeID    string
+	SnapshotID  string
 	// UserDataDelivered is the optional user_data_delivered output: the
 	// module puts a start's user-data on the instance (§7.4.5).
 	UserDataDelivered bool
@@ -746,6 +748,7 @@ func parseOutputs(out []byte, over bool, folder string) (outputs, error) {
 		if err := dec.Decode(&o.CostEstimate); err != nil {
 			return o, fmt.Errorf("the module's cost_estimate output is invalid: %w", err)
 		}
+		o.CostEstimate, o.CostProblem = providers.CheckEstimate(o.CostEstimate)
 	}
 	return o, nil
 }
@@ -793,6 +796,6 @@ func (r *Runner) respond(mode providers.Mode, rec *record, o outputs, log string
 		}
 		resp = result(providers.SizesResult{Sizes: o.Sizes})
 	}
-	resp.CostEstimate = o.CostEstimate
+	resp.CostEstimate, resp.CostProblem = o.CostEstimate, o.CostProblem
 	return resp, nil
 }

@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -70,6 +72,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case writeQuota(w, err):
 	case errors.Is(err, vms.ErrNotFound):
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
 	case errors.Is(err, vms.ErrNameTaken):
@@ -82,6 +85,28 @@ func writeErr(w http.ResponseWriter, err error) {
 	default:
 		server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 	}
+}
+
+// writeQuota answers a create or start a quota refuses with 409
+// quota_exceeded, naming the quota, and reports whether err was one.
+func writeQuota(w http.ResponseWriter, err error) bool {
+	qe, ok := errors.AsType[*quotas.ExceededError](err)
+	if !ok {
+		return false
+	}
+	server.WriteJSON(w, http.StatusConflict, gen.Error{Error: gen.ErrorBody{Code: "quota_exceeded",
+		Message: "Over quota: " + qe.Message() + ".", Details: &map[string]any{"quota": string(qe.Quota.Name),
+			"limit": qe.Quota.LimitText(), "used": math.Round(qe.Used*100) / 100, "action": qe.Quota.Action}}})
+	return true
+}
+
+// actionJSON is a create's or action's answer.
+func actionJSON(v vms.VM, job jobs.Job) gen.VMAction {
+	out := gen.VMAction{Vm: VMJSON(v), JobId: job.ID}
+	if len(v.Warnings) > 0 {
+		out.Warnings = &v.Warnings
+	}
+	return out
 }
 
 func optional(s string) *string {
@@ -118,6 +143,9 @@ func VMJSON(v vms.VM) gen.VM {
 		out.LastActivityAt = &v.LastActivityAt
 	}
 	out.AgentVersion = optional(v.AgentVersion)
+	if v.Cost.Known {
+		out.CostHourlyCents = &v.Cost.HourlyCents
+	}
 	return out
 }
 
@@ -247,7 +275,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusAccepted, gen.VMAction{Vm: VMJSON(v), JobId: job.ID})
+	server.WriteJSON(w, http.StatusAccepted, actionJSON(v, job))
 }
 
 // action returns the handler of a server action.
@@ -263,6 +291,6 @@ func (a *api) action(do func(ctx context.Context, id string) (vms.VM, jobs.Job, 
 			writeErr(w, err)
 			return
 		}
-		server.WriteJSON(w, http.StatusAccepted, gen.VMAction{Vm: VMJSON(v), JobId: job.ID})
+		server.WriteJSON(w, http.StatusAccepted, actionJSON(v, job))
 	}
 }

@@ -179,11 +179,17 @@ func (s *Service) Adopt(ctx context.Context, req AdoptRequest) (VM, error) {
 				return err
 			}
 		}
+		// An adopted server that accrues (§7.21.2) opens its cost period
+		// now.
+		var accrued any
+		if accrues(v.State) {
+			accrued = now
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id,
-			region, arch, state, instance_id, created_at, updated_at)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			region, arch, state, instance_id, created_at, updated_at, accrued_at)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			v.ID, v.OwnerID, v.Name, v.TemplateID, v.TemplateVersion, v.ProviderID, v.Region, v.Arch, v.State, v.InstanceID,
-			now, now); err != nil {
+			now, now, accrued); err != nil {
 			return err
 		}
 		if keep {

@@ -85,6 +85,7 @@ func (c *CreateCommand) Run(args []string) int {
 		if err := c.call(http.MethodPost, "/api/vms", body, &out); err != nil {
 			return err
 		}
+		c.quotaWarnings(out.Warnings)
 		v := out.Vm
 		if !c.noWait {
 			var err error

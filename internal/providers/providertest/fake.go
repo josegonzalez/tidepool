@@ -28,6 +28,7 @@ type Fake struct {
 	NoStartUserData bool
 
 	mu        sync.Mutex
+	hourly    float64
 	next      int
 	instances map[string]*fakeInstance
 	calls     []providers.Request
@@ -123,6 +124,23 @@ func result(v any, state *string) providers.Response {
 	return resp
 }
 
+// SetHourlyCents makes create and start report a cost estimate of
+// cents an hour (§7.21.2); 0, the default, reports none.
+func (f *Fake) SetHourlyCents(cents float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hourly = cents
+}
+
+// costed adds the cost estimate SetHourlyCents asked for to resp, checked
+// as a provider's response is (a rate out of range is dropped with why).
+func (f *Fake) costed(resp providers.Response) providers.Response {
+	if f.hourly != 0 {
+		resp.CostEstimate, resp.CostProblem = providers.CheckEstimate(&providers.CostEstimate{HourlyCents: f.hourly})
+	}
+	return resp
+}
+
 // Call runs req.
 func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	f.mu.Lock()
@@ -154,7 +172,7 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 		f.next++
 		id := fmt.Sprintf("i-%d", f.next)
 		f.instances[id] = &fakeInstance{state: providers.StateRunning, labels: maps.Clone(req.Labels)}
-		return result(providers.CreateResult{InstanceID: id, Addresses: providers.Addresses{Private: []string{"10.0.0.1"}}}, &id), nil
+		return f.costed(result(providers.CreateResult{InstanceID: id, Addresses: providers.Addresses{Private: []string{"10.0.0.1"}}}, &id)), nil
 	case providers.ModeStart, providers.ModeStop, providers.ModeDestroy, providers.ModeStatus:
 		return f.instanceCall(req)
 	case providers.ModeList:
@@ -201,8 +219,9 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 	case providers.ModeStart:
 		in.state = providers.StateRunning
 		if req.UserData != "" && !f.NoStartUserData {
-			return result(providers.StartResult{UserDataDelivered: true}, nil), nil
+			return f.costed(result(providers.StartResult{UserDataDelivered: true}, nil)), nil
 		}
+		return f.costed(result(struct{}{}, nil)), nil
 	case providers.ModeStop:
 		in.state = providers.StateStopped
 	case providers.ModeDestroy:

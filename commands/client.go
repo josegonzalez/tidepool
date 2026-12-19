@@ -245,6 +245,8 @@ func apiError(status int, data []byte) error {
 		hint = "Do this in the web UI."
 	case e.Error.Code == "config_managed":
 		hint = "Change it in the configuration file instead."
+	case e.Error.Code == "quota_exceeded":
+		hint = "See your quotas with `tidepool quotas show`; an admin can change them."
 	}
 	ue := command.NewUserError(msg, hint)
 	ue.Err = &apiStatus{Status: status, Code: e.Error.Code}

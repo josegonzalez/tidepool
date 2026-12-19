@@ -16,7 +16,7 @@
   {{- end}}
   <div class="section-head">
     <h1 id="servers-heading">My servers</h1>
-    <span class="muted quota" data-count>{{if .Count}}{{.Count}} server{{if ne .Count 1}}s{{end}}{{else}}No servers yet{{end}}</span>
+    <span class="muted quota" data-count>{{.Quota}}</span>
     <span class="grow"></span>
     <a id="cards-all" class="btn show-all" href="/vms">Show all servers</a>
   </div>

@@ -105,6 +105,9 @@ const (
 	// connect that the server refused.
 	CodeCreateFailed = "create_failed"
 	CodeStartFailed  = "start_failed"
+	// CodeQuotaExceeded is a create or start on connect that one of the
+	// user's quotas refused (§7.21.1).
+	CodeQuotaExceeded = "quota_exceeded"
 	// CodeServerFailed is a server that failed, and CodeWaitTimeout one
 	// that wasn't running in time, while the connection waited for it.
 	CodeServerFailed = "server_failed"

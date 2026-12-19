@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -453,8 +454,19 @@ func TestStartFails(t *testing.T) {
 	if !strings.Contains(errOut, `tidepool: the gateway couldn't start server "brave-otter"; try again in a moment`) {
 		t.Errorf("stderr %q", errOut)
 	}
-	// A server another start beat is waited for.
-	e.servers.set(func(f *fakeFleet) { f.startErr = nil })
+	// A quota refuses it.
+	e.servers.set(func(f *fakeFleet) {
+		f.startErr = &quotas.ExceededError{Quota: quotas.Quota{Name: quotas.VMHours, Limit: 10}, Used: 10}
+	})
+	_, errOut, _ = run(t, e.mustDial("brave-otter", key), "whoami")
+	if !strings.Contains(errOut, `tidepool: server "brave-otter" can't be started: you have used 10 of your 10 server hours this month`) {
+		t.Errorf("stderr %q", errOut)
+	}
+	// A server another start beat is waited for, with the start's
+	// quota warnings.
+	e.servers.set(func(f *fakeFleet) {
+		f.startErr, f.warnings = nil, []string{"you are past your quota of 1 concurrent servers"}
+	})
 	e.servers.set(func(f *fakeFleet) { f.raceTo = vms.StateBootstrapping })
 	tm := command(t, e.mustDial("brave-otter", key), "whoami")
 	tm.expect("Starting server")
@@ -462,6 +474,15 @@ func TestStartFails(t *testing.T) {
 	if status := tm.status(); status != 0 {
 		t.Errorf("status %d", status)
 	}
+	e.servers.set(func(f *fakeFleet) { f.raceTo = "" })
+	e.servers.setState(vmID, vms.StateStopped, "")
+	tm = command(t, e.mustDial("brave-otter", key), "whoami")
+	tm.expect("tidepool: quota warning: you are past your quota of 1 concurrent servers.")
+	e.servers.boot(vmID)
+	if status := tm.status(); status != 0 {
+		t.Errorf("status %d", status)
+	}
+	e.servers.set(func(f *fakeFleet) { f.warnings = nil })
 	// One that went elsewhere can't be started.
 	e.servers.setState(vmID, vms.StateStopped, "")
 	e.servers.set(func(f *fakeFleet) { f.raceTo = vms.StateStopping })
@@ -703,6 +724,8 @@ func TestCreateFails(t *testing.T) {
 		{&vms.InvalidError{Field: "template", Problem: "the template's provider doesn't exist"},
 			"the server can't be created: the template's provider doesn't exist"},
 		{vms.ErrNameTaken, `you have a server named "new-one" already; connect again to reach it`},
+		{&quotas.ExceededError{Quota: quotas.Quota{Name: quotas.ConcurrentVMs, Limit: 2}, Used: 2},
+			"the server can't be created: you have 2 of your 2 concurrent servers running or starting"},
 		{errors.New("database is locked"), "the gateway couldn't create the server; try again in a moment"},
 	}
 	for _, c := range cases {

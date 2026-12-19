@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -304,6 +305,10 @@ func (c *connector) start(ctx context.Context, term *Term, u auth.User, v vms.VM
 	}
 	return c.follow(ctx, term, u, v, ActionStart, func(ctx context.Context) (vms.VM, error) {
 		started, _, err := c.o.Fleet.Start(ctx, v.ID)
+		if qe, ok := errors.AsType[*quotas.ExceededError](err); ok {
+			return vms.VM{}, &Refusal{Code: CodeQuotaExceeded,
+				Message: fmt.Sprintf("server %q can't be started: %s", v.Name, qe.Message())}
+		}
 		if errors.Is(err, vms.ErrState) {
 			// Its state changed meanwhile: wait on it if it is on its
 			// way to running anyway.
@@ -412,7 +417,10 @@ func (c *connector) create(ctx context.Context, term *Term, u auth.User, name st
 	return c.follow(ctx, term, u, vms.VM{Name: name}, ActionCreate, func(ctx context.Context) (vms.VM, error) {
 		v, _, err := c.o.Fleet.Create(ctx, cr, vms.CreateRequest{Name: name, Template: tpl.ID, Region: region})
 		var ie *vms.InvalidError
+		var qe *quotas.ExceededError
 		switch {
+		case errors.As(err, &qe):
+			return vms.VM{}, &Refusal{Code: CodeQuotaExceeded, Message: "the server can't be created: " + qe.Message()}
 		case errors.As(err, &ie):
 			return vms.VM{}, &Refusal{Code: CodeCreateFailed, Message: "the server can't be created: " + ie.Problem}
 		case errors.Is(err, vms.ErrNameTaken):
@@ -466,6 +474,9 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 			return Target{}, err
 		}
 		id.Store(&v.ID)
+		for _, w := range v.Warnings {
+			term.Line("tidepool: quota warning: %s.", w)
+		}
 	}
 	verb := map[string]string{ActionStart: "Starting", ActionCreate: "Creating", ActionWait: "Waiting for"}[action]
 	term.Line("tidepool: %s server %q; its progress log follows.", verb, v.Name)

@@ -79,7 +79,7 @@ func newVMSite(t *testing.T) *vmSite {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc, Sessions: sessions, HostKeys: s.keys, Terminal: true})
+		}, Reconcile: s.rc, Sessions: sessions, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,7 @@ func newVMSite(t *testing.T) *vmSite {
 	// The admin pages need sign-in, which this site doesn't have; the
 	// needs attention page is mounted on its own.
 	u.mountNeeds(r)
+	u.mountFleet(r)
 	s.h, s.u = r, u
 	return s
 }

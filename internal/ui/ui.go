@@ -37,6 +37,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -93,6 +94,11 @@ type Options struct {
 	// Without it, or without Templates or Providers, the page isn't
 	// mounted.
 	Reconcile *reconcile.Service
+	// Quotas are the users' quotas and the cost estimates (§7.21): the
+	// fleet page, the home page's quota line, and why a create or start
+	// was refused or warned. Without them, or without VMs, the fleet
+	// page isn't mounted.
+	Quotas *quotas.Service
 	// HostKeys is the SSH host keys that wait for a decision, which the
 	// needs attention page lists with Accept and Dismiss (§7.11.7);
 	// without it the page lists none.
@@ -125,6 +131,7 @@ type UI struct {
 	vms       *vms.Service
 	perms     vmsapi.PermsFunc
 	reconcile *reconcile.Service
+	quotas    *quotas.Service
 	hostKeys  *hostkeys.Service
 	keys      Keys
 	sessions  *recording.Service
@@ -150,7 +157,7 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
+		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
 		terminal: o.Terminal}
 	if u.logger == nil {
 		u.logger = slog.Default()

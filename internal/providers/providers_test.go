@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -44,6 +45,15 @@ func TestParseResponse(t *testing.T) {
 		{name: "cost", out: `{"cost_estimate":{"hourly_cents":1.5,"volume_monthly_cents":{"home":200}}}`,
 			want: providers.Response{CostEstimate: &providers.CostEstimate{HourlyCents: 1.5, MonthlyCents: map[string]float64{"home": 200}}}},
 		{name: "null cost", out: `{"cost_estimate":null}`},
+		{name: "negative cost", out: `{"cost_estimate":{"hourly_cents":-1}}`,
+			want: providers.Response{CostProblem: "the hourly rate -1 is not from 0 to 1e+06 cents"}},
+		{name: "huge cost", out: `{"cost_estimate":{"hourly_cents":1000001}}`,
+			want: providers.Response{CostProblem: "the hourly rate 1.000001e+06 is not from 0 to 1e+06 cents"}},
+		{name: "huge volume cost", out: `{"cost_estimate":{"hourly_cents":1,"volume_monthly_cents":{"home":1e12}}}`,
+			want: providers.Response{CostProblem: `the monthly rate 1e+12 of volume "home" is not from 0 to 7.3e+08 cents`}},
+		{name: "ceiling cost", out: `{"cost_estimate":{"hourly_cents":1e6}}`,
+			want: providers.Response{CostEstimate: &providers.CostEstimate{HourlyCents: 1e6}}},
+		{name: "overflowing cost", out: `{"cost_estimate":{"hourly_cents":1e400}}`, err: "cost_estimate"},
 		{name: "bad cost", out: `{"cost_estimate":{"daily":1}}`, err: "cost_estimate"},
 		{name: "unknown key", out: `{"status":1}`, err: `unknown key "status"`},
 		{name: "array", out: `[]`, err: "one JSON object"},
@@ -166,5 +176,25 @@ func TestPlainErrorLeavesHealth(t *testing.T) {
 	}
 	if svc.Health("p") != providers.HealthHealthy {
 		t.Error("an error that isn't the provider's degraded it")
+	}
+}
+
+func TestCheckEstimate(t *testing.T) {
+	t.Parallel()
+	if est, problem := providers.CheckEstimate(nil); est != nil || problem != "" {
+		t.Errorf("CheckEstimate(nil) = %v, %q", est, problem)
+	}
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.01, providers.MaxHourlyCents + 1} {
+		if est, problem := providers.CheckEstimate(&providers.CostEstimate{HourlyCents: v}); est != nil || problem == "" {
+			t.Errorf("hourly %v = %v, %q", v, est, problem)
+		}
+	}
+	if est, problem := providers.CheckEstimate(&providers.CostEstimate{MonthlyCents: map[string]float64{"data": math.NaN()}}); est != nil ||
+		!strings.Contains(problem, `volume "data"`) {
+		t.Errorf("a NaN volume rate = %v, %q", est, problem)
+	}
+	ok := &providers.CostEstimate{HourlyCents: 0, MonthlyCents: map[string]float64{"home": providers.MaxMonthlyCents}}
+	if est, problem := providers.CheckEstimate(ok); est != ok || problem != "" {
+		t.Errorf("rates at the bounds = %v, %q", est, problem)
 	}
 }

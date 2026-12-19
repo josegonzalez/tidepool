@@ -54,9 +54,21 @@ func (c *apiCommand) vmAction(arg, method, suffix, verb string) error {
 	if err := c.call(method, "/api/vms/"+url.PathEscape(v.Id)+suffix, nil, &out); err != nil {
 		return err
 	}
+	c.quotaWarnings(out.Warnings)
 	if c.IsJSON() {
 		return c.OutputJSON(out)
 	}
 	c.Success(fmt.Sprintf("%s server %s (%s)", verb, out.Vm.Name, out.Vm.State))
 	return nil
+}
+
+// quotaWarnings prints a create's or start's quota warnings (PRD
+// §7.21.1) on stderr, so --json output stays the server alone.
+func (c *apiCommand) quotaWarnings(warnings *[]string) {
+	if warnings == nil {
+		return
+	}
+	for _, w := range *warnings {
+		c.Ui.Warn("Quota warning: " + w + ".")
+	}
 }

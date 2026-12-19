@@ -703,3 +703,15 @@ func TestCancelGrace(t *testing.T) {
 		t.Errorf("record = %+v, %v", rec, err)
 	}
 }
+
+// TestOutOfRangeEstimate checks a module's estimate out of range is
+// dropped, with why, and the create still succeeds (§7.21.2).
+func TestOutOfRangeEstimate(t *testing.T) {
+	t.Parallel()
+	f := fake(t, nil, "ok", map[string]string{"FAKE_OUTPUTS": `{"instance_id":{"value":"i-1"},` +
+		`"addresses":{"value":{"public":[],"private":[]}},"cost_estimate":{"value":{"hourly_cents":-3}}}`})
+	resp := must(t, f.r, createReq())
+	if resp.CostEstimate != nil || !strings.Contains(resp.CostProblem, "the hourly rate -3") {
+		t.Errorf("response = %+v", resp)
+	}
+}

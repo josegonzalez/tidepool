@@ -222,6 +222,17 @@ var DefaultRules = map[string]Rule{
 	"GET /api/recordings/{id}.cast": {},
 	"GET /sessions/{id}":            ruleRead,
 
+	// Quotas (PRD §7.21): any token reads its user's own; admins read
+	// everyone's and set them, through the API with an admin-scope token
+	// and from a browser session on the fleet page.
+	"GET /api/me/quotas":                           ruleRead,
+	"GET /api/admin/quotas":                        ruleAdmin,
+	"PUT /api/admin/quotas/{kind}/{id}/{quota}":    ruleAdmin,
+	"DELETE /api/admin/quotas/{kind}/{id}/{quota}": ruleAdmin,
+	"GET /admin/fleet":                             ruleAdmin,
+	"POST /admin/fleet/quotas":                     ruleAdminBrowser,
+	"POST /admin/fleet/quotas/delete":              ruleAdminBrowser,
+
 	// Providers (PRD §7.3, #31): admins manage them, with an admin-scope
 	// token through the API, and from a browser session on the admin
 	// pages.

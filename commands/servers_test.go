@@ -28,6 +28,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/quotas/quotasapi"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
@@ -70,6 +71,7 @@ func newServersAPI(t *testing.T) *serversAPI {
 		Mount: func(r chi.Router) {
 			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)
+			quotasapi.Mount(quotasapi.Options{Service: s.Quotas})(r)
 		},
 		MountStreams: vmsapi.MountStreams(vmsapi.StreamOptions{Service: s.Service})})
 	hs := httptest.NewServer(srv.Handler())

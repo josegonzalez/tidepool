@@ -12,6 +12,9 @@
 {{- with .Refused}}
 <p id="home-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
 {{- end}}
+{{- range .Warnings}}
+<p class="notice notice-warn" role="status" data-quota-warning>Quota warning: {{.}}.</p>
+{{- end}}
 {{template "server-cards" .Cards}}
 {{template "activity" .Feed}}
 {{- end}}
