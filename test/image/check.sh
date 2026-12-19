@@ -6,7 +6,9 @@
 # the host's Docker through its socket, the server starting as the default command and stopping
 # on SIGTERM, the drop from root to the tidepool user, the
 # NET_BIND_SERVICE capability for port 22, running with every capability
-# dropped, and the owner of a bind-mounted /data.
+# dropped, and the owner of a bind-mounted /data. For the base server
+# image: the agent, sshd, sudo and tini, no host keys, sshd's certificate
+# only settings, and the entrypoint that runs the agent.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -118,4 +120,28 @@ for arch in amd64 arm64; do
   [ "$owners" = $'65532:65532\n65532:65532' ]
 done
 
+# The base server image (§7.3.5).
+# shellcheck disable=SC2016
+base_checks='set -eu
+test -x /usr/bin/tini
+command -v sudo visudo useradd >/dev/null
+if ls /etc/ssh/ssh_host_* >/dev/null 2>/dev/null; then echo "the image has host keys" >&2; exit 1; fi
+ssh-keygen -A >/dev/null
+/usr/sbin/sshd -t
+settings=$(/usr/sbin/sshd -T)
+for want in "passwordauthentication no" "kbdinteractiveauthentication no" "permitrootlogin no"; do
+  printf "%s\n" "$settings" | grep -qx "$want" || { echo "sshd: want $want" >&2; exit 1; }
+done'
+for arch in amd64 arm64; do
+  image="ghcr.io/josegonzalez/tidepool-base:${version}-${arch}"
+  run=(docker run --rm --platform "linux/${arch}")
+  echo "== $image"
+  "${run[@]}" --entrypoint /usr/local/bin/tidepool "$image" version
+  "${run[@]}" --entrypoint /bin/sh "$image" -c "$base_checks"
+  entrypoint=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$image")
+  echo "$entrypoint"
+  [ "$entrypoint" = '["/usr/bin/tini","--","/usr/local/bin/tidepool","agent","--user-data","/etc/tidepool/user-data"]' ]
+done
+
 docker image ls ghcr.io/josegonzalez/tidepool
+docker image ls ghcr.io/josegonzalez/tidepool-base

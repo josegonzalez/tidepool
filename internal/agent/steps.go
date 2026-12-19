@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,8 +41,15 @@ const (
 	sudoersLineSufix = " ALL=(ALL) NOPASSWD:ALL"
 )
 
-// SSHDDirectives are the sshd settings the bootstrap adds.
-const SSHDDirectives = "TrustedUserCAKeys " + SSHCAFile + "\nAuthorizedPrincipalsFile " + PrincipalsDir + "/%u\n"
+// SSHDDirectives are the sshd settings the bootstrap adds: trust in the
+// SSH CA, and no password logins, since users reach a server with
+// Tidepool's certificates.
+const SSHDDirectives = "TrustedUserCAKeys " + SSHCAFile + "\nAuthorizedPrincipalsFile " + PrincipalsDir + "/%u\n" +
+	"PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+
+// VendorSSHDConfig is the sshd_config a distribution ships outside /etc,
+// as openSUSE's, which sshd reads when /etc/ssh/sshd_config is missing.
+const VendorSSHDConfig = "/usr/etc/ssh/sshd_config"
 
 var (
 	// includeRE finds sshd_config's include of its drop-in folder.
@@ -55,6 +63,9 @@ var (
 type steps struct {
 	sys      System
 	stateDir string
+	// sshd starts sshd where no service manager does (§7.3.5); the
+	// step only reloads a running sshd when nil.
+	sup *sshdSupervisor
 }
 
 // caKeysFile is the TrustedUserCAKeys file of the SSH CA's keys, one per
@@ -101,12 +112,18 @@ func (s steps) syncSSHCA(caKeys []string) (bool, error) {
 }
 
 // sshd makes sshd trust the SSH CA (§7.11.3): the CA's keys, the
-// principals folder, the two settings in a drop-in, or at the top of
-// sshd_config when it includes none, and a reload. The settings are
-// checked with sshd -t on a candidate sshd_config before any of them is
-// put in place, after making host keys when the image has none, so
-// sshd can start. sshd_config and the drop-in keep their modes. A
-// machine without sshd gets the files only.
+// principals folder, the settings in a drop-in, or at the top of
+// sshd_config when it includes none, and a reload, or a start where the
+// agent runs sshd (§7.6.1), after installing sshd there when it is
+// missing. The settings are checked with sshd -t on a candidate
+// sshd_config before any of them is put in place, after making host keys
+// when the image has none, so sshd can start. sshd_config and the
+// drop-in keep their modes. Without /etc/ssh/sshd_config, as with
+// openSUSE's, the vendor sshd_config is the one the settings go with,
+// and only the drop-in is written when it includes the drop-in folder.
+// A machine without sshd gets the files only. Once all of it succeeded,
+// a marker in the state folder says so, which lets a restarted agent
+// start sshd before the control server answers.
 func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 	data, err := caKeysFile(caKeys)
 	if err != nil {
@@ -118,12 +135,16 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 	if err := s.sys.WriteFile(SSHCAFile, data, 0o644); err != nil {
 		return "", err
 	}
-	orig, err := s.sys.ReadFile(SSHDConfig)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "sshd isn't installed; wrote the SSH CA's key only", nil
-	}
+	installed, err := s.installIfMissing(ctx)
 	if err != nil {
 		return "", err
+	}
+	orig, ownConfig, err := s.readSSHDConfig()
+	if err != nil {
+		return "", err
+	}
+	if orig == nil {
+		return "sshd isn't installed; wrote the SSH CA's key only", nil
 	}
 	mode := s.modeOf(SSHDConfig, 0o644)
 	block := []byte(sshdBlockBegin + "\n" + SSHDDirectives + sshdBlockEnd + "\n")
@@ -160,13 +181,72 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 			undo = append(undo, func() error { return s.sys.Remove(SSHDDropIn) })
 		}
 	}
-	if _, err := s.writeIfChanged(SSHDConfig, conf, mode); err != nil {
-		if uerr := undoAll(undo); uerr != nil {
-			return "", fmt.Errorf("%w; putting the old drop-in back failed: %w", err, uerr)
+	// A vendor sshd_config that includes the drop-in folder stays where it
+	// is; one that doesn't gets an sshd_config of its own with the block.
+	if ownConfig || !dropIn {
+		if _, err := s.writeIfChanged(SSHDConfig, conf, mode); err != nil {
+			if uerr := undoAll(undo); uerr != nil {
+				return "", fmt.Errorf("%w; putting the old drop-in back failed: %w", err, uerr)
+			}
+			return "", err
 		}
+	}
+	did, err := s.reloadSSHD(ctx)
+	if err != nil {
 		return "", err
 	}
-	return "sshd trusts the SSH CA (" + where + "); " + s.reloadSSHD(ctx), nil
+	if s.sup != nil && !s.sup.managed() {
+		if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(s.stateDir, sshdConfigured), nil, 0o600); err != nil {
+			return "", err
+		}
+		s.sup.watchSSHD()
+	}
+	return installed + "sshd trusts the SSH CA (" + where + "); " + did, nil
+}
+
+// readSSHDConfig reads the sshd_config the settings go with:
+// /etc/ssh/sshd_config, reporting ownConfig, or else the vendor one, or
+// else, when sshd is installed, none (empty), so the settings make an
+// sshd_config of their own. It is nil when there is no sshd.
+func (s steps) readSSHDConfig() (conf []byte, ownConfig bool, err error) {
+	conf, err = s.sys.ReadFile(SSHDConfig)
+	if err == nil {
+		return conf, true, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, false, err
+	}
+	conf, err = s.sys.ReadFile(VendorSSHDConfig)
+	if err == nil {
+		return conf, false, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, false, err
+	}
+	if _, err := s.sys.LookPath("sshd"); err == nil {
+		return []byte{}, false, nil
+	}
+	return nil, false, nil
+}
+
+// installIfMissing installs sshd when the machine has none and no
+// service manager runs, as in a container of an image without it
+// (§7.3.5), and says so, ending with "; ".
+func (s steps) installIfMissing(ctx context.Context) (string, error) {
+	if s.sup == nil || s.sup.managed() {
+		return "", nil
+	}
+	if _, err := s.sys.LookPath("sshd"); err == nil {
+		return "", nil
+	}
+	did, err := s.installSSHD(ctx)
+	if err != nil {
+		return "", err
+	}
+	return did + "; ", nil
 }
 
 // sshdCandidate is where the sshd step writes the configuration it
@@ -177,13 +257,21 @@ const sshdCandidate = "/etc/ssh/.sshd_config.tidepool"
 // beside sshd_config and removed after, once the machine has host keys.
 func (s steps) checkSSHD(ctx context.Context, sshd string, conf []byte, mode fs.FileMode) error {
 	out := newTail(maxStepOutput)
-	if err := s.hostKeys(ctx, out); err != nil {
-		return &outputError{err: fmt.Errorf("making sshd's host keys failed: %w", err), output: out.String()}
+	if s.sup != nil {
+		// Not at once with the supervisor's start, which makes them too.
+		s.sup.mu.Lock()
+	}
+	err := s.prepareSSHD(ctx, out)
+	if s.sup != nil {
+		s.sup.mu.Unlock()
+	}
+	if err != nil {
+		return &outputError{err: err, output: out.String()}
 	}
 	if err := s.sys.WriteFile(sshdCandidate, conf, mode); err != nil {
 		return err
 	}
-	err := s.sys.Run(ctx, out, sshd, "-t", "-f", sshdCandidate)
+	err = s.sys.Run(ctx, out, sshd, "-t", "-f", sshdCandidate)
 	if rerr := s.sys.Remove(sshdCandidate); err == nil && rerr != nil {
 		return rerr
 	}
@@ -254,9 +342,10 @@ func (s steps) writeIfChanged(path string, data []byte, mode fs.FileMode) (bool,
 }
 
 // reloadSSHD has a running sshd read its configuration again: through
-// systemd, or with a SIGHUP to the pid in its pid file. It says what it
-// did.
-func (s steps) reloadSSHD(ctx context.Context) string {
+// systemd, or with a SIGHUP to the sshd its pid file names. Where no
+// service manager runs, an sshd that isn't running is started, and kept
+// running from then on (§7.3.5). It says what it did.
+func (s steps) reloadSSHD(ctx context.Context) (string, error) {
 	if systemctl, err := s.sys.LookPath("systemctl"); err == nil {
 		reloaded := false
 		for _, unit := range []string{"ssh.service", "sshd.service"} {
@@ -265,23 +354,31 @@ func (s steps) reloadSSHD(ctx context.Context) string {
 			}
 		}
 		if reloaded {
-			return "reloaded sshd"
+			return "reloaded sshd", nil
 		}
 	}
-	for _, f := range []string{"/run/sshd.pid", "/var/run/sshd.pid"} {
-		b, err := s.sys.ReadFile(f)
-		if err != nil {
-			continue
+	if pid := sshdPID(s.sys); pid != 0 {
+		if err := s.sys.Signal(pid, syscall.SIGHUP); err != nil {
+			return "", fmt.Errorf("sshd runs (pid %d) but the agent can't signal it to read its settings: %w", pid, err)
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-		if err != nil || pid <= 1 {
-			continue
-		}
-		if s.sys.Signal(pid, syscall.SIGHUP) == nil {
-			return "reloaded sshd"
-		}
+		return "reloaded sshd", nil
 	}
-	return "sshd isn't running; it reads the settings when it starts"
+	if s.sup == nil {
+		return "sshd isn't running; it reads the settings when it starts", nil
+	}
+	if m, ok := s.sup.manager(); ok {
+		s.sup.log.Warn("agent: sshd isn't running; it is left to the service manager", slog.String("pid1", m))
+		return "sshd isn't running; it is left to the service manager (" + m + ") and reads the settings when it starts", nil
+	}
+	started, err := s.sup.ensure(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !started {
+		// Another start won the race; it read the settings as it started.
+		return "sshd runs", nil
+	}
+	return "started sshd", nil
 }
 
 // setupScript runs the template's setup script as root (§7.20.2), once

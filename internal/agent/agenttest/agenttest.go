@@ -3,8 +3,10 @@
 // image, for an agent.HostSystem rooted there, and Run, which fakes its
 // commands: groupadd and useradd add their lines to /etc/group and
 // /etc/passwd, usermod sets a password in /etc/shadow, ssh-keygen -A
-// makes a host key, sshd -t -f checks its file exists, and the rest
-// succeed, unless a test makes one fail.
+// makes a host key, sshd -t -f checks its file exists, sshd -o
+// PidFile=FILE starts a fake sshd daemon (its pid in FILE and a
+// /proc/<pid>/stat naming it), and the rest succeed, unless a test makes
+// one fail.
 package agenttest
 
 import (
@@ -31,6 +33,10 @@ type Machine struct {
 	commands []string
 	fail     map[string]error
 	output   map[string]string
+	// lastPID is the pid the last fake process got.
+	lastPID int
+	// installs maps a package manager to the commands it installs.
+	installs map[string][]string
 }
 
 // Commands are the image's commands, under /usr/sbin and /usr/bin.
@@ -168,6 +174,62 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 			_, err := os.Stat(m.Path(a(i + 1)))
 			return err
 		}
+		if i := slices.Index(args, "-o"); i >= 0 && strings.HasPrefix(a(i+1), "PidFile=") {
+			m.startSSHD(strings.TrimPrefix(a(i+1), "PidFile="))
+		}
+	case "apk", "apt-get", "dnf", "microdnf", "yum", "zypper":
+		return m.install(base)
+	case "env":
+		// env NAME=VALUE... COMMAND ARGS...: runs the command.
+		for i, arg := range args {
+			if !strings.Contains(arg, "=") {
+				return m.Run(ctx, out, args[i], args[i+1:]...)
+			}
+		}
+	}
+	return nil
+}
+
+// startSSHD fakes sshd starting as a daemon: a process named sshd, its
+// pid written to pidFile.
+func (m *Machine) startSSHD(pidFile string) {
+	m.Write(pidFile, fmt.Sprintf("%d\n", m.Process("sshd", "S")))
+}
+
+// Process adds a process named comm in state (S, Z, ...) to the
+// machine's /proc and returns its pid.
+func (m *Machine) Process(comm, state string) int {
+	m.mu.Lock()
+	m.lastPID++
+	pid := m.lastPID + 100
+	m.mu.Unlock()
+	m.Write(fmt.Sprintf("/proc/%d/stat", pid), fmt.Sprintf("%d (%s) %s 1 1 1 0 -1\n", pid, comm, state))
+	return pid
+}
+
+// Exit ends the process pid: its /proc folder goes, and its pid file
+// stays, as a daemon that died leaves it.
+func (m *Machine) Exit(pid int) { m.RemoveAll(fmt.Sprintf("/proc/%d", pid)) }
+
+// Installs makes the package manager name, under /usr/bin, install the
+// commands, each a path such as /usr/sbin/sshd, when it runs.
+func (m *Machine) Installs(name string, commands ...string) {
+	m.Exec("/usr/bin/" + name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.installs == nil {
+		m.installs = map[string][]string{}
+	}
+	m.installs[name] = commands
+}
+
+// install makes the commands the package manager installs.
+func (m *Machine) install(name string) error {
+	m.mu.Lock()
+	cmds := m.installs[name]
+	m.mu.Unlock()
+	for _, c := range cmds {
+		m.Exec(c)
 	}
 	return nil
 }

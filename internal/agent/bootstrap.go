@@ -331,7 +331,12 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(context.Context) (string, error), time.Duration) {
 	switch step {
 	case gen.Sshd:
-		return func(ctx context.Context) (string, error) { return b.steps.sshd(ctx, sshCAKeys(p)) }, stepTimeout
+		timeout := stepTimeout
+		if b.steps.needsInstall() {
+			// Installing sshd has a limit of its own (§7.6.1).
+			timeout += sshdInstallTimeout
+		}
+		return func(ctx context.Context) (string, error) { return b.steps.sshd(ctx, sshCAKeys(p)) }, timeout
 	case gen.SetupScript:
 		return func(ctx context.Context) (string, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
 	case gen.Account:

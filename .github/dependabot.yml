@@ -1,6 +1,7 @@
 # Keeps the Go modules (including govulncheck, pinned by go.mod's tool
 # directive), the commit SHAs that workflow actions are pinned to, the
-# digests the Dockerfile's images are pinned to, and the UI's npm pins up
+# digests the Dockerfiles' images are pinned to (the control server's and
+# the base server image's), and the UI's npm pins up
 # to date. Minor and patch
 # updates of each ecosystem come in one pull request a week; major updates
 # come one per pull request. The tools in mise.toml and OpenTofu in the
@@ -22,7 +23,7 @@ updates:
       github-actions:
         update-types: [minor, patch]
   - package-ecosystem: docker
-    directory: /
+    directories: [/, /images/base]
     schedule:
       interval: weekly
     groups:

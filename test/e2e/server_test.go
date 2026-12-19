@@ -23,7 +23,8 @@ import (
 // match, so the agent never upgrades itself during the run.
 const version = "0.0.0-e2e"
 
-// image is the servers' image, built from testdata/server.Dockerfile.
+// image is the servers' image, built from the shipped base server
+// image's Dockerfile, images/base/Dockerfile (§7.3.5).
 const image = "tidepool-e2e-server:" + version
 
 // run runs a command, failing the test with its output when it fails,
@@ -118,21 +119,26 @@ func binaries(t *testing.T, arch string) (server, agent string) {
 	return build(t, t.TempDir(), runtime.GOOS, runtime.GOARCH), agent
 }
 
-// buildImage builds the servers' image around the agent. It stands in for
-// the shipped base server image until #181 adds one.
+// buildImage builds the servers' image from the shipped base server
+// image's Dockerfile, around the agent, from a context laid out as
+// GoReleaser's: linux/<arch>/tidepool.
 func buildImage(t *testing.T, agent, arch string) {
 	t.Helper()
 	ctx := t.TempDir()
-	if err := os.Link(agent, filepath.Join(ctx, "tidepool")); err != nil {
+	dir := filepath.Join(ctx, "linux", arch)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(agent, filepath.Join(dir, "tidepool")); err != nil {
 		b, rerr := os.ReadFile(agent)
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		if err := os.WriteFile(filepath.Join(ctx, "tidepool"), b, 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "tidepool"), b, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	df, err := filepath.Abs(filepath.Join("testdata", "server.Dockerfile"))
+	df, err := filepath.Abs(filepath.Join("..", "..", "images", "base", "Dockerfile"))
 	if err != nil {
 		t.Fatal(err)
 	}
