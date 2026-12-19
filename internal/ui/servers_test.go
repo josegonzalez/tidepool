@@ -79,7 +79,7 @@ func newVMSite(t *testing.T) *vmSite {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc, Sessions: sessions, HostKeys: s.keys})
+		}, Reconcile: s.rc, Sessions: sessions, HostKeys: s.keys, Terminal: true})
 	if err != nil {
 		t.Fatal(err)
 	}

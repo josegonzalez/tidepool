@@ -1,0 +1,61 @@
+{{/* The web terminal (PRD §7.14, the key bar in
+     docs/internals/ui-layout.md): xterm.js, loaded only here, over the
+     WebSocket that data-socket names (static/terminal/terminal.js,
+     outside the main bundles and their budget). The status line
+     says whether it is connecting, connected or ended, and a status
+     region announces those events; when the session ends, Reconnect
+     opens a new one. On phones the terminal fills the screen above the
+     key bar: two fixed rows of six keys for what mobile keyboards lack,
+     Ctrl and Alt applying to the next key. The page has its own
+     Content-Security-Policy for xterm.js's inline styles (terminal.go).
+     A server the caller sees and doesn't own says why it offers no
+     terminal. */}}
+{{define "head" -}}
+{{- if .Page}}{{if not .Page.Forbidden}}
+  <link rel="stylesheet" href="{{asset "vendor/xterm.css"}}">
+  <script src="{{asset "vendor/xterm.js"}}" defer></script>
+  <script src="{{asset "vendor/xterm-addon-fit.js"}}" defer></script>
+  <link rel="stylesheet" href="{{asset "terminal/terminal.css"}}">
+  <script src="{{asset "terminal/terminal.js"}}" defer></script>
+{{- end}}{{end}}
+{{- end}}
+{{define "content" -}}
+{{with .Page -}}
+{{- if .Forbidden}}
+<section class="card">
+  <div class="empty-state" data-empty="terminal">
+    <h1 class="empty-title">No terminal here</h1>
+    <p class="muted">You can open a terminal only on your own servers. <a href="{{.ServerHref}}">Back to {{.Name}}</a>.</p>
+  </div>
+</section>
+{{- else}}
+<div class="terminal-page" data-terminal-page>
+  <div class="terminal-head">
+    <h1 class="terminal-title"><a href="{{.ServerHref}}">{{.Name}}</a> <span class="muted">terminal</span></h1>
+    <span class="grow"></span>
+    <span class="muted small terminal-state" data-terminal-state>Connecting…</span>
+    <button id="terminal-reconnect" class="btn btn-small" type="button" data-terminal-reconnect hidden>Reconnect</button>
+  </div>
+  <p class="visually-hidden" role="status" data-terminal-announce></p>
+  <div id="terminal" class="terminal-screen" data-socket="{{.SocketPath}}" role="region" aria-label="Terminal for {{.Name}}"></div>
+  <noscript><p class="muted">The terminal needs JavaScript.</p></noscript>
+  <div class="terminal-keys" role="toolbar" aria-label="Terminal keys" data-terminal-keys>
+    <button type="button" class="terminal-key" data-key="esc" aria-label="Escape">Esc</button>
+    <button type="button" class="terminal-key" data-key="tab" aria-label="Tab">Tab</button>
+    <button type="button" class="terminal-key" data-key="ctrl" aria-label="Control" aria-pressed="false">Ctrl</button>
+    <button type="button" class="terminal-key" data-key="alt" aria-label="Alt" aria-pressed="false">Alt</button>
+    <button type="button" class="terminal-key" data-key="up" aria-label="Up arrow"><span aria-hidden="true">↑</span></button>
+    <button type="button" class="terminal-key" data-key="hide" aria-label="Hide keyboard">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 8h1M11 8h2M16 8h1M7 11h10M9 19l3 2 3-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+    <button type="button" class="terminal-key" data-key="pipe" aria-label="Pipe">|</button>
+    <button type="button" class="terminal-key" data-key="tilde" aria-label="Tilde">~</button>
+    <button type="button" class="terminal-key" data-key="slash" aria-label="Slash">/</button>
+    <button type="button" class="terminal-key" data-key="left" aria-label="Left arrow"><span aria-hidden="true">←</span></button>
+    <button type="button" class="terminal-key" data-key="down" aria-label="Down arrow"><span aria-hidden="true">↓</span></button>
+    <button type="button" class="terminal-key" data-key="right" aria-label="Right arrow"><span aria-hidden="true">→</span></button>
+  </div>
+</div>
+{{- end}}
+{{- end}}
+{{- end}}

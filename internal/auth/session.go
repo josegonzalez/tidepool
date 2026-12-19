@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -170,6 +171,37 @@ func (s *Service) slide(w http.ResponseWriter, r *http.Request, p *Principal) {
 	_ = touchUserSeen(context.WithoutCancel(r.Context()), s.st.DB(), p.User.ID, now)
 	if id, ok := s.sessionID(r); ok {
 		s.setCookie(w, r, id, p.absolute)
+	}
+}
+
+// KeepAlive returns what a long-lived request calls each time its user
+// is active, such as typing in the web terminal (§7.14): it slides p's
+// session's idle expiry as a request does, writing at most once a
+// minute, so the user isn't signed out mid-session by
+// auth.session.idle_timeout. A session that already expired, or ended,
+// isn't brought back, and the absolute expiry is kept. Principals not
+// signed in with a session get a function that does nothing.
+func (s *Service) KeepAlive(p *Principal) func(ctx context.Context) {
+	if p == nil || p.Method != MethodSession {
+		return func(context.Context) {}
+	}
+	var mu sync.Mutex
+	last := p.sessionLastSeen
+	return func(ctx context.Context) {
+		now := s.clock.Now()
+		mu.Lock()
+		if now.Sub(last) < time.Minute {
+			mu.Unlock()
+			return
+		}
+		last = now
+		mu.Unlock()
+		ctx = context.WithoutCancel(ctx)
+		expires := earlier(now.Add(s.cfg().Auth.Session.IdleTimeout.Std()), p.absolute)
+		slid, err := slideLiveSession(ctx, s.st.DB(), p.sessionHash, now, expires)
+		if err == nil && slid {
+			_ = touchUserSeen(ctx, s.st.DB(), p.User.ID, now)
+		}
 	}
 }
 

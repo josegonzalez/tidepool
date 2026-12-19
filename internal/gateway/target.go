@@ -82,6 +82,8 @@ const (
 	CodeAuthFailed    = "auth_failed"
 	CodeNoServerNamed = "no_server_named"
 	CodeProxyStale    = "proxy_sign_in_stale"
+	// CodeUnavailable is a web terminal opened while the gateway stops.
+	CodeUnavailable = "gateway_unavailable"
 	// CodeConnectionClosed is a connection that closed after
 	// authenticating and before its hop opened, such as by its client
 	// leaving; nothing is shown, as no one is left to see it.

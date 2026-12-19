@@ -23,7 +23,7 @@ import (
 // The browser tests (test/ui) build the binary with the uitest tag, which
 // adds these hooks; release builds never have them.
 func init() {
-	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, rules: map[string]auth.Rule{
+	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, dial: uiTestDial, rules: map[string]auth.Rule{
 		// Any signed-in browser test may publish entries.
 		"POST /test/activity":          {},
 		"POST /test/activity/seed":     {},

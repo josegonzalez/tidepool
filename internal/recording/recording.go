@@ -65,6 +65,8 @@ const (
 	KindSSH  = "ssh"
 	KindExec = "exec"
 	KindSFTP = "sftp"
+	// KindWeb is a web terminal's shell (§7.14).
+	KindWeb = "web"
 
 	PathGateway = "gateway"
 )

@@ -26,6 +26,8 @@ type TapInfo struct {
 	User     auth.User
 	Target   Target
 	ClientIP string
+	// Web is set for a web terminal's session (Server.OpenWeb, §7.14).
+	Web bool
 }
 
 // SessionTap watches one session channel. Its methods are called from
@@ -71,7 +73,7 @@ func (ss *session) openTap(ctx context.Context, t Target) SessionTap {
 	if ss.srv.o.Tap == nil {
 		return noTap{}
 	}
-	if st := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip}); st != nil {
+	if st := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Web: ss.c.web}); st != nil {
 		return connTap{SessionTap: st, ss: ss}
 	}
 	return noTap{}

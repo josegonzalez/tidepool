@@ -54,7 +54,7 @@ func (ss *session) run(ctx context.Context) {
 	s := ss.srv
 	// A start or create on connect is the user's, from their address.
 	ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: ss.user.ID, Name: ss.user.Username})
-	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: ss.c.ip, Pattern: "ssh"})
+	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: ss.c.ip, Pattern: ss.c.pattern()})
 	r, err := s.o.Resolve(ctx, ss.user, ss.sconn.User())
 	t := r.Target
 	if err == nil && r.Connect != nil {

@@ -57,6 +57,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/templates/templatesapi"
+	"github.com/josegonzalez/tidepool/internal/terminal"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 	"github.com/josegonzalez/tidepool/internal/tunnel/tunnelapi"
 	"github.com/josegonzalez/tidepool/internal/ui"
@@ -99,6 +100,9 @@ type uiTestHooks struct {
 	viewer func(next activity.ViewerFunc) activity.ViewerFunc
 	// rules are the access rules of the test routes.
 	rules map[string]auth.Rule
+	// dial, when set, replaces the gateway's dialer, so the web terminal
+	// reaches a shell without an instance.
+	dial func(keys *hostkeys.Service, next gateway.Dialer) gateway.Dialer
 }
 
 // ServerCommand runs the control server.
@@ -416,8 +420,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
 		Config: mgr.Current, Clock: c.clock, Logger: logger})
+	dial := gateway.TunnelDialer(tunnels, c.sshPort)
+	if uiTest != nil && uiTest.dial != nil {
+		dial = uiTest.dial(hostKeys, dial)
+	}
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: resolve, Dial: gateway.TunnelDialer(tunnels, c.sshPort), HostKeys: hostKeys,
+		Resolve: resolve, Dial: dial, HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
@@ -433,7 +441,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Keys: keyring, Sessions: sessions, HostKeys: hostKeys})
+		Reconcile: reconciler, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, Terminal: true})
 	if err != nil {
 		return err
 	}
@@ -502,6 +510,15 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			auditapi.MountStreams(auditOpts)(r)
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
 			vmsapi.MountStreams(vmsapi.StreamOptions{Service: vmSvc})(r)
+			// The web terminal takes the gateway's path to the server.
+			terminal.Mount(terminal.Options{Servers: vmSvc.Get, ClientIP: clientIP, KeepAlive: authSvc.KeepAlive, Clock: c.clock, Logger: logger,
+				Open: func(ctx context.Context, r gateway.WebRequest) (terminal.Session, error) {
+					s, err := gw.OpenWeb(ctx, r)
+					if err != nil {
+						return nil, err
+					}
+					return s, nil
+				}})(r)
 			webUI.MountStreams(r)
 			agentbin.Mount(agentBinOpts)(r)
 		},

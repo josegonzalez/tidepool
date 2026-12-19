@@ -65,6 +65,9 @@ type serverView struct {
 	CanStart, CanStop  bool
 	CanTerminate       bool
 	Transitional, Gone bool
+	// TerminalHref is the web terminal's page, when the server offers one
+	// to the caller (terminal.go).
+	TerminalHref string
 }
 
 // transitional are the states a server passes through on its own.
@@ -448,6 +451,7 @@ func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, curs
 	if d.Error != "" {
 		d.ReloadURL += "?" + url.Values{refusedParam: {refused}}.Encode()
 	}
+	d.VM.TerminalHref = u.terminalHref(auth.FromContext(r.Context()), v)
 	d.VM.Provider = v.ProviderID
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name
