@@ -328,6 +328,12 @@ func TestJumpCountsAgainstTheUsersLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
+	// An open stdin keeps the shell running: without one the client
+	// sends EOF at once, the echo shell exits, and its slot can free up
+	// before the second session asks.
+	if _, err := s.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Shell(); err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +537,9 @@ func TestJumpSkipsTheHopOfItsRoute(t *testing.T) {
 	// fails, and a jump after keeps the connection open past the
 	// refusal's time.
 	c2 := e.mustDial("vera", key)
-	e.advanceUntilRefused(CodeAgentOffline, DefaultRefusalTimeout)
+	// Steps shorter than RefusalTimeout: one taken just as the refusal
+	// lands would otherwise close the connection before the jump.
+	e.advanceUntilRefused(CodeAgentOffline, time.Second)
 	nested2 := e.mustJump(c2, "brave-otter:22", key)
 	e.clock.Advance(2 * DefaultRefusalTimeout)
 	if out, _, _ := run(t, nested2, "whoami"); out != "vera\n" {
