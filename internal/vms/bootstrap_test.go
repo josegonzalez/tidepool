@@ -2,11 +2,13 @@ package vms_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
 func TestLoginAndPrincipal(t *testing.T) {
@@ -134,6 +136,38 @@ func TestPlan(t *testing.T) {
 	}
 	if _, err := e.svc.Plan(t.Context(), w.ID, ""); !errors.Is(err, vms.ErrUnknown) {
 		t.Errorf("terminating: %v", err)
+	}
+}
+
+func TestPlanDirectKeys(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.template("direct", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"],
+		"network": {"direct_access": true}, "recording": "output_input"}`)
+	for i, k := range []string{"ssh-ed25519 AAAAfirst", "ssh-ed25519 AAAAsecond"} {
+		if _, err := e.Store.DB().Exec(`INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?, ?)`,
+			fmt.Sprint("k", i), vmstest.Ada, k, fmt.Sprint("SHA256:", i), e.Clock.Now().Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, job := e.create(vms.CreateRequest{Template: "direct"})
+	e.runOK(job)
+	p := e.plan(v.ID)
+	if strings.Join(p.DirectKeys, ",") != "ssh-ed25519 AAAAfirst,ssh-ed25519 AAAAsecond" || p.Recording != "output_input" ||
+		p.OwnerID != vmstest.Ada {
+		t.Errorf("plan = %+v", p)
+	}
+	// A disabled owner's keys don't log in.
+	if _, err := e.Store.DB().Exec(`UPDATE users SET disabled_at = ? WHERE id = ?`, e.Clock.Now(), vmstest.Ada); err != nil {
+		t.Fatal(err)
+	}
+	if p := e.plan(v.ID); p.DirectKeys != nil {
+		t.Errorf("disabled = %v", p.DirectKeys)
+	}
+	// Without direct access, no keys.
+	w := e.bootstrapping()
+	if p := e.plan(w.ID); p.DirectKeys != nil {
+		t.Errorf("no direct access = %v", p.DirectKeys)
 	}
 }
 

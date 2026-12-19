@@ -343,6 +343,11 @@ var DefaultRules = map[string]Rule{
 	// Bootstrap (§7.4.1, #38): an agent reads its steps with its
 	// certificate.
 	"GET /agent/bootstrap": {Agent: true},
+	// Direct sessions (§7.12, #48): an agent reports the direct sessions
+	// it recorded, and sends their recordings, with its certificate.
+	"POST /agent/sessions":             {Agent: true},
+	"POST /agent/sessions/{id}/end":    {Agent: true},
+	"POST /agent/recordings/{session}": {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

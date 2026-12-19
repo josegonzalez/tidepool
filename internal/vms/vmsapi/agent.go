@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +32,16 @@ type AgentOptions struct {
 	// pki.PKI's SSHCAPublicKeys and TLSCAPEM. When nil, the plan names
 	// only the service's SSH CA key and no bundle.
 	Trust func() (sshCAKeys []string, caBundle []byte)
+	// Forwarding returns what the user with the id may forward, which
+	// their keys for direct access allow (PRD §7.12): auth's
+	// permissions, everything for an admin. A failure allows nothing.
+	// When nil, direct keys allow no forwarding.
+	Forwarding func(ctx context.Context, userID string) (port, agent bool, err error)
+	// DirectAllowed reports whether the user with the id may log in to
+	// their servers directly: not an account of the auth proxy whose
+	// proxy sign-in is stale, whose keys the gateway refuses too
+	// (§7.26.3). A failure allows no key. When nil, every owner may.
+	DirectAllowed func(ctx context.Context, userID string) (bool, error)
 }
 
 // MountAgent returns the function that adds GET /agent/bootstrap, for
@@ -60,7 +71,26 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 				server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 				return
 			}
+			if o.DirectAllowed != nil && len(p.DirectKeys) > 0 {
+				ok, err := o.DirectAllowed(r.Context(), p.OwnerID)
+				if err != nil {
+					log.Error("vms: reading whether an owner may log in directly; no key does",
+						slog.String("vm", agent.Identity.ID), slog.String("error", err.Error()))
+				}
+				if err != nil || !ok {
+					p.DirectKeys = nil
+				}
+			}
 			out := PlanJSON(p)
+			if o.Forwarding != nil && len(p.DirectKeys) > 0 {
+				port, agentFwd, err := o.Forwarding(r.Context(), p.OwnerID)
+				if err != nil {
+					log.Error("vms: reading an owner's forwarding permissions; their direct keys forward nothing",
+						slog.String("vm", agent.Identity.ID), slog.String("error", err.Error()))
+					port, agentFwd = false, false
+				}
+				out.DirectPortForwarding, out.DirectAgentForwarding = &port, &agentFwd
+			}
 			if o.Trust != nil {
 				keys, bundle := o.Trust()
 				out.SshCaKey, out.SshCaKeys, out.CaBundle = keys[0], keys, string(bundle)
@@ -89,6 +119,18 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	for i, s := range p.Heartbeat.Signals {
 		out.Heartbeat.Signals[i] = gen.AgentHeartbeatPlanSignals(s)
 	}
+	// A policy this release doesn't know records output, so a session
+	// is never recorded less than asked, as on the gateway.
+	rec := gen.AgentBootstrapRecording(p.Recording)
+	if !rec.Valid() {
+		rec = gen.AgentBootstrapRecordingOutput
+	}
+	out.Recording = &rec
+	keys := slices.Clone(p.DirectKeys)
+	if keys == nil {
+		keys = []string{}
+	}
+	out.DirectKeys = &keys
 	return out
 }
 

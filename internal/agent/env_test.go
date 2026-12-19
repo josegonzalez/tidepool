@@ -311,7 +311,8 @@ func (e *env) newAgentOn(t *testing.T, dir string, sys System) *Agent {
 	t.Helper()
 	a, err := New(Options{URL: e.url + "/", CAPEM: e.pki.TLSCAPEM(), StateDir: dir, JoinToken: e.joinToken, Version: "test",
 		Backoff: Backoff{Min: time.Second, Max: time.Minute, Rand: func() float64 { return 0 }},
-		Clock:   e.clock, Logger: slog.New(slog.NewJSONHandler(e.agentLg, nil)), System: sys})
+		Clock:   e.clock, Logger: slog.New(slog.NewJSONHandler(e.agentLg, nil)), System: sys,
+		DirectSocket: filepath.Join(shortDir(t), "s.sock")})
 	if err != nil {
 		t.Fatal(err)
 	}

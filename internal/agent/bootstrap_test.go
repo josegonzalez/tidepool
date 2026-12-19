@@ -174,8 +174,9 @@ func TestBooterRetries(t *testing.T) {
 			if tries == 1 {
 				return errors.New("locked")
 			}
+			return nil
 		}
-		return nil
+		return b.m.Run(ctx, out, name, args...)
 	}}
 	b.plan(t.Context(), testPlan("r2", gen.Account))
 	res := b.wire.waitFor(t, tunnel.MessageBootstrap, 2)

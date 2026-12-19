@@ -1,0 +1,134 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"strings"
+
+	"github.com/josegonzalez/tidepool/internal/directsession"
+)
+
+// Tidepool's login shell (§7.9.2, §7.12): every account the agent makes
+// logs in with it, so a direct login's forced command runs the recorder
+// before anything of the user's, and every other login runs the
+// account's own shell, which the agent keeps in directsession.ShellFile.
+
+// shellsFile lists the login shells the system allows.
+const shellsFile = "/etc/shells"
+
+// errNoAccount means the account doesn't exist yet.
+var errNoAccount = errors.New("the account doesn't exist yet")
+
+// loginShell sets up Tidepool's login shell on sys, for the agent binary
+// self.
+type loginShell struct {
+	sys  System
+	self string
+}
+
+// defaultShell is the shell an account gets: bash when the image has it,
+// sh otherwise.
+func (l loginShell) defaultShell() string {
+	if _, err := l.sys.Stat("/bin/bash"); err == nil {
+		return "/bin/bash"
+	}
+	return "/bin/sh"
+}
+
+// prepare links the login shell to the agent binary, lists it in
+// /etc/shells, and names the account's own shell, before any account
+// logs in with it.
+func (l loginShell) prepare(own string) error {
+	if err := l.sys.MkdirAll(filepath.Dir(directsession.ShellPath), 0o755); err != nil {
+		return err
+	}
+	if err := l.sys.Symlink(l.self, directsession.ShellPath); err != nil {
+		return err
+	}
+	shells, err := l.sys.ReadFile(shellsFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	listed := false
+	for line := range strings.Lines(string(shells)) {
+		if strings.TrimSpace(line) == directsession.ShellPath {
+			listed = true
+		}
+	}
+	if !listed {
+		if len(shells) > 0 && !strings.HasSuffix(string(shells), "\n") {
+			shells = append(shells, '\n')
+		}
+		if err := l.sys.WriteFile(shellsFile, append(shells, directsession.ShellPath+"\n"...), 0o644); err != nil {
+			return err
+		}
+	}
+	if err := l.sys.MkdirAll(filepath.Dir(directsession.ShellFile), 0o755); err != nil {
+		return err
+	}
+	want := own + "\n"
+	if old, err := l.sys.ReadFile(directsession.ShellFile); err == nil && string(old) == want {
+		return nil
+	}
+	return l.sys.WriteFile(directsession.ShellFile, []byte(want), 0o644)
+}
+
+// ensure makes the login shell login's: the account's shell so far is
+// kept as its own, unless it is already the login shell, when the one
+// named before stays. It fails with errNoAccount for an account that
+// doesn't exist yet.
+func (l loginShell) ensure(ctx context.Context, login string) error {
+	passwd, err := l.sys.ReadFile(passwdFile)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(passwd), "\n")
+	at := -1
+	var cur string
+	for i, line := range lines {
+		f := strings.Split(line, ":")
+		if len(f) == 7 && f[0] == login {
+			at, cur = i, f[6]
+			break
+		}
+	}
+	if at < 0 {
+		return errNoAccount
+	}
+	own := cur
+	if own == directsession.ShellPath || !strings.HasPrefix(own, "/") || directsession.IsShell(own) {
+		own = l.named()
+	}
+	if err := l.prepare(own); err != nil {
+		return err
+	}
+	if cur == directsession.ShellPath {
+		return nil
+	}
+	if p, err := l.sys.LookPath("usermod"); err == nil {
+		out := newTail(maxStepOutput)
+		if err := l.sys.Run(ctx, out, p, "-s", directsession.ShellPath, login); err != nil {
+			return fmt.Errorf("usermod failed: %w: %s", err, out.String())
+		}
+		return nil
+	}
+	f := strings.Split(lines[at], ":")
+	f[6] = directsession.ShellPath
+	lines[at] = strings.Join(f, ":")
+	return l.sys.WriteFile(passwdFile, []byte(strings.Join(lines, "\n")), 0o644)
+}
+
+// named is the account's own shell as the agent named it before, or the
+// default.
+func (l loginShell) named() string {
+	if b, err := l.sys.ReadFile(directsession.ShellFile); err == nil {
+		s := strings.TrimSpace(string(b))
+		if strings.HasPrefix(s, "/") && !directsession.IsShell(s) && !strings.ContainsAny(s, " \t\n") {
+			return s
+		}
+	}
+	return l.defaultShell()
+}

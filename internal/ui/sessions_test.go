@@ -170,6 +170,11 @@ func TestViewSession(t *testing.T) {
 		v.Started.Text != "Jan 2 03:04:05" {
 		t.Errorf("view %+v", v)
 	}
+	d := viewSession(recording.Session{ID: "d", TargetKind: "vm", Kind: recording.KindMosh, Path: recording.PathDirect,
+		StartedAt: now, EndedAt: now, EndReason: recording.EndAccessRevoked}, now)
+	if d.Kind != "mosh direct, recorded by the server's agent" || d.End != "access was taken away" {
+		t.Errorf("direct view %+v", d)
+	}
 	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1 KiB", 1536: "1.5 KiB", 150 << 20: "150 MiB",
 		3 << 50: "3072 TiB"} {
 		if got := size(n); got != want {
