@@ -108,7 +108,7 @@ for (const theme of ["light", "dark"]) {
 // The servers pages, as a new member with three servers: brave-otter
 // running, calm-heron bootstrapping and quick-lynx stopped. The home
 // page with its cards, the list, brave-otter's detail page with a
-// session, the new-server form and the session player.
+// session, the new-server form, the session player and the web terminal.
 for (const theme of ["light", "dark"]) {
   for (const [size, viewport] of Object.entries(sizes)) {
     test(`screenshot: servers, ${theme}, ${size}`, async ({ join, request }) => {
@@ -141,6 +141,14 @@ for (const theme of ["light", "dark"]) {
       await page.locator("#session-player .ap-overlay-start").click();
       await expect(page.locator("#session-player .ap-term")).toContainText("logout", { timeout: 15_000 });
       await page.screenshot({ path: `test-results/screenshots/session-${theme}-${size}.png`, fullPage: true });
+      // The web terminal, after a command, with the key bar on a phone.
+      await page.goto(`/vms/${brave.id}/terminal`);
+      await expect(page.locator("[data-terminal-state]")).toHaveText("Connected");
+      await expect(page.locator("#terminal .xterm-rows")).toContainText("Welcome to the test shell.");
+      await page.keyboard.type("go test ./...");
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#terminal .xterm-rows")).toContainText("you typed: go test ./...");
+      await page.screenshot({ path: `test-results/screenshots/terminal-${theme}-${size}.png` });
     });
   }
 }

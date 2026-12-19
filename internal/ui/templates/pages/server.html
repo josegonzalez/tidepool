@@ -2,7 +2,9 @@
      docs/internals/ui-layout.md): the header with the state and the
      actions the state allows, then the progress log in the main column
      and the details in the side column. Previews, storage,
-     timers, sharing and the Connect buttons join with their features.
+     timers, sharing and the other Connect buttons join with their
+     features; Open web terminal shows on the caller's own servers that
+     aren't terminating or terminated (terminal.go).
      The page follows the server's stream (GET /api/vms/{id}/stream,
      05-servers.js): a progress line is appended to the log, and a
      state change or a reset reloads the panel; the actions swap it
@@ -31,8 +33,11 @@
       {{template "state" $vm.State}}
       <span class="muted server-meta">{{$vm.Template}} v{{$vm.TemplateVersion}} · {{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}} · {{$vm.Arch}}</span>
     </div>
-    {{- if or $vm.CanStart $vm.CanStop $vm.CanTerminate}}
+    {{- if or $vm.TerminalHref $vm.CanStart $vm.CanStop $vm.CanTerminate}}
     <div class="server-actions">
+      {{- with $vm.TerminalHref}}
+      <a id="vm-terminal" class="btn btn-primary" href="{{.}}">Open web terminal</a>
+      {{- end}}
       {{- if $vm.CanStart}}
       <form method="post" action="{{$vm.Href}}/start" hx-post="{{$vm.Href}}/start" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
         <button id="vm-start" class="btn" type="submit">Start</button>

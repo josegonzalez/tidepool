@@ -45,6 +45,12 @@ type conn struct {
 	// short is set when the connection was admitted under pressure: it
 	// has KexTimeout for its whole handshake and authentication.
 	short bool
+	// web is set for a web terminal's connection (OpenWeb), which the
+	// user's web sign-in authenticated.
+	web bool
+	// webCtx is a web terminal's context: once it ended, any close is
+	// the gateway's, as the web terminal closing its side then is.
+	webCtx context.Context
 	// preAuth, userID, keyID and gone are guarded by srv.mu. gone is
 	// set once the connection stopped counting against the limits.
 	preAuth bool
@@ -83,11 +89,30 @@ const (
 	byGateway
 )
 
+// pattern is how the audit log names where the connection came from:
+// "web" for a web terminal's and "ssh" for an SSH client's.
+func (c *conn) pattern() string {
+	if c.web {
+		return "web"
+	}
+	return "ssh"
+}
+
 // closeBy closes the connection, naming who closed it unless someone
 // already did.
 func (c *conn) closeBy(who int32) {
-	c.closedBy.CompareAndSwap(0, who)
+	c.setClosedBy(who)
 	c.close()
+}
+
+// setClosedBy names who closed the connection unless someone did
+// before. Once a web terminal's context ended, the user's side closing
+// is the web terminal closing it for the gateway.
+func (c *conn) setClosedBy(who int32) {
+	if who == byUser && c.webCtx != nil && c.webCtx.Err() != nil {
+		who = byGateway
+	}
+	c.closedBy.CompareAndSwap(0, who)
 }
 
 // userConn is the user's connection as the SSH server reads it. A read
@@ -102,7 +127,7 @@ type userConn struct {
 func (u userConn) Read(p []byte) (int, error) {
 	n, err := u.Conn.Read(p)
 	if err != nil {
-		u.c.closedBy.CompareAndSwap(0, byUser)
+		u.c.setClosedBy(byUser)
 	}
 	return n, err
 }
@@ -389,22 +414,32 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 		ss.closed(ctx, Target{})
 		return
 	}
-	if s.o.Allow != nil {
-		if err := s.o.Allow(ctx, u); err != nil {
-			r := &Refusal{}
-			switch {
-			case errors.As(err, &r):
-			case ctx.Err() != nil:
-				ss.closed(ctx, Target{})
-				return
-			default:
-				r = &Refusal{Code: CodeNotAllowed, Message: err.Error()}
-			}
-			ss.refuse(ctx, Target{}, r)
-			return
-		}
+	if ss.allowed(ctx) {
+		ss.run(ctx)
 	}
-	ss.run(ctx)
+}
+
+// allowed reports whether Options.Allow lets the session's user connect,
+// refusing the connection when it doesn't.
+func (ss *session) allowed(ctx context.Context) bool {
+	if ss.srv.o.Allow == nil {
+		return true
+	}
+	err := ss.srv.o.Allow(ctx, ss.user)
+	if err == nil {
+		return true
+	}
+	r := &Refusal{}
+	switch {
+	case errors.As(err, &r):
+	case ctx.Err() != nil:
+		ss.closed(ctx, Target{})
+		return false
+	default:
+		r = &Refusal{Code: CodeNotAllowed, Message: err.Error()}
+	}
+	ss.refuse(ctx, Target{}, r)
+	return false
 }
 
 // authFailed audits a connection that didn't authenticate; its failed
@@ -437,6 +472,19 @@ func (s *Server) auditClosed(ctx context.Context, c *conn, u *auth.User, t Targe
 		slog.String("client_ip", c.ip))
 }
 
+// webDetails are an entry's details for a web terminal's connection,
+// which the user's web sign-in authenticated: no key did, so it names
+// how the user came instead.
+func webDetails(details map[string]any) map[string]any {
+	out := map[string]any{"via": "web"}
+	for k, v := range details {
+		if k != "key_id" && k != "key_fingerprint" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // Audit actions.
 const (
 	auditConnect     = "gateway.connect"
@@ -452,6 +500,9 @@ func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string
 			slog.String("code", code), slog.String("client_ip", c.ip))
 		return
 	}
+	if c.web {
+		details = webDetails(details)
+	}
 	e := audit.Entry{Action: action, Code: code, Details: details}
 	if code != "" {
 		e.Outcome = audit.OutcomeFailure
@@ -462,7 +513,7 @@ func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string
 	if t.Agent.ID != "" {
 		e.Target = audit.Target{Type: t.Agent.Kind, ID: t.Agent.ID, Name: t.Name}
 	}
-	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: c.ip, Pattern: "ssh"})
+	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: c.ip, Pattern: c.pattern()})
 	if err := s.o.Recorder.Record(actx, e); err != nil {
 		s.log.Error("gateway: recording an audit entry", slog.String("action", action), slog.String("error", err.Error()))
 	}

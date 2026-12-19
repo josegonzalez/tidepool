@@ -320,10 +320,8 @@ func TestMenuRefusals(t *testing.T) {
 	// No keystroke for the idle timeout closes the menu.
 	tm := shell(t, e.mustDial("vera", key))
 	tm.expect("> ")
-	eventually(t, "the idle timeout", func() bool {
-		e.clock.Advance(DefaultIdleTimeout)
-		return strings.Contains(tm.out.String()+tm.err.String(), "no answer for 5m0s; closing")
-	})
+	e.advanceUntilRefused(CodeIdle, DefaultIdleTimeout)
+	tm.expect("no answer for 5m0s; closing")
 	if status := tm.status(); status != 1 {
 		t.Errorf("idle: status %d", status)
 	}
@@ -543,8 +541,8 @@ func TestWaitEnds(t *testing.T) {
 	// The wait gives up after WaitTimeout.
 	tm = command(t, e.mustDial("brave-otter", key), "whoami")
 	tm.expect("Waiting for server")
+	e.advanceUntilRefused(CodeWaitTimeout, DefaultWaitTimeout)
 	eventually(t, "the wait timeout", func() bool {
-		e.clock.Advance(DefaultWaitTimeout)
 		return strings.Contains(tm.err.String(), "tidepool: server \"brave-otter\" is still bootstrapping after 15m0s; check on it with `tidepool info "+vmID+"`")
 	})
 	tm.status()

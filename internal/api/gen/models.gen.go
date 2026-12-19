@@ -4126,6 +4126,15 @@ type StreamVMParams struct {
 	LastEventID *string `json:"Last-Event-ID,omitempty"`
 }
 
+// OpenTerminalParams defines parameters for OpenTerminal.
+type OpenTerminalParams struct {
+	// Cols The terminal's columns, 1-500; 80 when left out.
+	Cols *int `form:"cols,omitempty" json:"cols,omitempty"`
+
+	// Rows The terminal's rows, 1-500; 24 when left out.
+	Rows *int `form:"rows,omitempty" json:"rows,omitempty"`
+}
+
 // AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.
 type AgentIdentityTokenJSONRequestBody = AgentIdentityTokenRequest
 

@@ -146,6 +146,9 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 			// request of, unrecorded.
 			return refuseStart
 		}
+		if t.info.Web {
+			return t.start(KindWeb, "")
+		}
 		return t.start(KindSSH, "")
 	case "exec", "subsystem":
 		var m execReq
@@ -382,7 +385,7 @@ func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
 		return nil, "", err
 	}
 	h := Header{Width: t.width, Height: t.height, Timestamp: now.Unix(), Title: t.info.User.Username + " on " + t.info.Target.Name}
-	if t.sess.Kind != KindSSH {
+	if t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
 		h.Command = t.sess.Command
 	}
 	if t.term != "" {
@@ -413,7 +416,11 @@ func (t *tap) target() audit.Target {
 // auditRefused audits a session refused because its recording couldn't
 // be opened.
 func (s *Service) auditRefused(ctx context.Context, info gateway.TapInfo, kind string, err error) {
-	actx := audit.WithRequest(ctx, audit.Request{ClientIP: info.ClientIP, Pattern: "ssh"})
+	pattern := "ssh"
+	if info.Web {
+		pattern = "web"
+	}
+	actx := audit.WithRequest(ctx, audit.Request{ClientIP: info.ClientIP, Pattern: pattern})
 	if rerr := s.o.Recorder.Record(actx, audit.Entry{Action: auditStart, Outcome: audit.OutcomeFailure, Code: EndRecordingFailed,
 		Actor:   &audit.Actor{Kind: audit.KindUser, ID: info.User.ID, Name: info.User.Username},
 		Target:  audit.Target{Type: info.Target.Agent.Kind, ID: info.Target.Agent.ID, Name: info.Target.Name},

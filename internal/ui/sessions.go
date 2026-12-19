@@ -46,7 +46,8 @@ const PlayerContentSecurityPolicy = "default-src 'self'; " +
 	"frame-ancestors 'none'"
 
 // kindNames say a session's kind as the pages do.
-var kindNames = map[string]string{recording.KindSSH: "ssh", recording.KindExec: "exec", recording.KindSFTP: "sftp"}
+var kindNames = map[string]string{recording.KindSSH: "ssh", recording.KindExec: "exec", recording.KindSFTP: "sftp",
+	recording.KindWeb: "web"}
 
 // policyNames say a recording policy as the pages do.
 var policyNames = map[string]string{recording.PolicyOutput: "output", recording.PolicyOutputInput: "output+input"}

@@ -274,6 +274,18 @@ func touchSession(ctx context.Context, q querier, hash string, now, expires time
 	return err
 }
 
+// slideLiveSession is touchSession for a session that hasn't expired at
+// now, reporting whether there was one.
+func slideLiveSession(ctx context.Context, q querier, hash string, now, expires time.Time) (bool, error) {
+	res, err := q.ExecContext(ctx, `UPDATE web_sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ? AND expires_at > ?`,
+		now.UTC(), expires.UTC(), hash, now.UTC())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func deleteSession(ctx context.Context, q querier, hash string) error {
 	_, err := q.ExecContext(ctx, `DELETE FROM web_sessions WHERE id_hash = ?`, hash)
 	return err

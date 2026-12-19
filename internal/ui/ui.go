@@ -103,6 +103,10 @@ type Options struct {
 	// player plays (§7.15, §14.4). Without them, or without VMs, the
 	// player isn't mounted and server pages list no sessions.
 	Sessions *recording.Service
+	// Terminal, when set, serves the web terminal (§7.14): its page, and
+	// the Open web terminal button on the user's own servers' pages. The
+	// WebSocket it opens is internal/terminal's. Needs VMs.
+	Terminal bool
 }
 
 // UI serves the web UI's pages and static files.
@@ -123,6 +127,7 @@ type UI struct {
 	hostKeys  *hostkeys.Service
 	keys      Keys
 	sessions  *recording.Service
+	terminal  bool
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -139,7 +144,8 @@ func New(o Options) (*UI, error) {
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys}
+		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
+		terminal: o.Terminal}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}
@@ -156,7 +162,7 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 		u.vms = nil
 	}
 	if u.vms == nil {
-		u.sessions = nil
+		u.sessions, u.terminal = nil, false
 	}
 	if u.reconcile != nil && (u.templates == nil || u.providers == nil) {
 		u.reconcile = nil
@@ -221,6 +227,9 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(serversPage+"/new", u.newServerPage)
 			r.Post(serversPage, u.createServer)
 			r.Get(serversPage+"/{id}", u.serverPage)
+			if u.terminal {
+				r.Get(serversPage+"/{id}/terminal", u.terminalPage)
+			}
 			r.Post(serversPage+"/{id}/start", u.serverAction("start", (*vms.Service).Start))
 			r.Post(serversPage+"/{id}/stop", u.serverAction("stop", (*vms.Service).Stop))
 			r.Post(serversPage+"/{id}/terminate", u.serverAction("terminate", (*vms.Service).Terminate))

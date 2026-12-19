@@ -1,0 +1,55 @@
+/* The web terminal (PRD §7.14, §12, ui-layout.md): xterm.js on the
+ * theme's panel colour in IBM Plex Mono, under a line with the server and
+ * the session's state. On phones and other touch screens the terminal
+ * fills the screen above the key bar, two fixed rows of six keys of at
+ * least the touch target's size. */
+.terminal-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: calc(100dvh - var(--topbar-height) - 2 * var(--space-6));
+  min-height: 240px;
+}
+.terminal-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.terminal-head [hidden] { display: none; }
+.terminal-title { font-size: var(--text-lg); overflow-wrap: anywhere; }
+.terminal-screen {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-card);
+  background: var(--term-bg);
+  overflow: hidden;
+}
+.terminal-screen .xterm { height: 100%; }
+.terminal-screen .xterm-viewport { background: var(--term-bg); }
+.terminal-keys { display: none; }
+
+@media (max-width: 640px), (pointer: coarse) {
+  .terminal-page {
+    height: calc(100dvh - var(--topbar-height) - 28px);
+    gap: var(--space-2);
+  }
+  .terminal-screen { padding: var(--space-1); border-radius: var(--radius-control); }
+  .terminal-keys {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: var(--space-1);
+  }
+  .terminal-key {
+    min-height: var(--touch-target);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-control);
+    background: var(--bg-surface);
+    color: var(--text-body);
+    font-family: var(--font-mono);
+    font-size: var(--text-md);
+    touch-action: manipulation;
+  }
+  .terminal-key svg { width: 22px; height: 22px; vertical-align: middle; }
+  .terminal-key[aria-pressed="true"] {
+    border-color: var(--accent-fill);
+    background: var(--accent-soft);
+    color: var(--accent-fill);
+  }
+}

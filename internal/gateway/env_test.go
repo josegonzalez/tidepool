@@ -282,6 +282,31 @@ func (e *env) audited() []string {
 	return out
 }
 
+// advanceUntilRefused advances the clock by d until one more refusal
+// with code is audited, and no further: a refusal starts its
+// RefusalTimeout after it is audited, and advancing past it would close
+// the connection before the client reads the refusal.
+func (e *env) advanceUntilRefused(code string, d time.Duration) {
+	e.t.Helper()
+	refused := func() int {
+		n := 0
+		for _, a := range e.audited() {
+			if strings.HasPrefix(a, "gateway.refuse failure "+code+" ") {
+				n++
+			}
+		}
+		return n
+	}
+	before := refused()
+	eventually(e.t, "a "+code+" refusal", func() bool {
+		if refused() > before {
+			return true
+		}
+		e.clock.Advance(d)
+		return false
+	})
+}
+
 // waitAudited waits until the distinct audit entries are want, in any
 // order: repeated failures merge, so how many rows they make varies.
 func (e *env) waitAudited(want ...string) {
