@@ -127,6 +127,7 @@ func TestDefaults(t *testing.T) {
 		"defaults.pause.allowed":                   "true",
 		"defaults.pause.holds_lifetime":            "true",
 		"defaults.pause.max":                       "1d",
+		"defaults.pause.max_total":                 "7d",
 		"defaults.extend.allowed":                  "true",
 		"defaults.extend.max_total":                "1d",
 		"defaults.recording":                       "output",

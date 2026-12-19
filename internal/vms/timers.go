@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
 // The actions a template's idle and lifetime timers take (§7.7.2).
@@ -237,7 +238,7 @@ func timers(v VM, set config.TemplateSettings, l live, now time.Time) Timers {
 	}
 	t.ActiveAt = latest(v.RunningSince, v.LastActivityAt, liveActive(set.ActivitySignals, l, now))
 	idle := set.IdleTimeout.Std()
-	t.IdleAt = t.ActiveAt.Add(idle + held(v.Pauses, t.ActiveAt, false))
+	t.IdleAt = t.ActiveAt.Add(addSat(idle, held(v.Pauses, t.ActiveAt, false)))
 	if seen := latest(v.AgentLastSeenAt, v.RunningSince); now.Sub(seen) > offlineAfter {
 		t.Offline = true
 		t.IdleAt = latest(t.IdleAt, seen.Add(set.Agent.OfflineGrace.Std()))
@@ -298,13 +299,20 @@ func (s *Service) TimersOf(ctx context.Context, v VM) (Timers, error) {
 }
 
 // TimersOfAll returns the timers of each server now, in order, reading
-// each template version once.
+// each template version once. A terminated server has none, and nor has
+// a server whose template is gone.
 func (s *Service) TimersOfAll(ctx context.Context, vs []VM) ([]Timers, error) {
 	cache := versions{}
 	now := s.clock.Now().UTC()
 	out := make([]Timers, len(vs))
 	for i, v := range vs {
+		if v.State == StateTerminated {
+			continue
+		}
 		set, err := s.settings(ctx, cache, v)
+		if errors.Is(err, templates.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 		}
@@ -344,6 +352,9 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 		running[v.ID] = true
 	}
 	s.live.prune(running)
+	if err := s.prunePauses(ctx, s.clock.Now().UTC()); err != nil {
+		s.log.Error("vms: pruning ended pauses", "error", err.Error())
+	}
 	list = append(list, stopped...)
 	cache := versions{}
 	ran := 0

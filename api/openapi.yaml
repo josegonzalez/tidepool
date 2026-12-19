@@ -2315,11 +2315,14 @@ paths:
         (PRD §7.8). It replaces any pause in force. When the pause ends
         the timers resume where they were: they count none of the time it
         held them. The pause must end within the template's `pause.max`,
-        else `400`; a template whose `pause.allowed` is false answers
-        `409 pause_not_allowed`. An admin acting as one may pass both, as
-        an override the response and the audit entry name. A server that
-        is `terminating`, `terminated` or `failed` answers `409
-        conflict`. Needs the `vm_control` scope.
+        and keep the time the server spends paused in its lifetime and in
+        the current calendar month (UTC) within `pause.max_total`, else
+        `400`, which bounds renewing pauses; a template whose
+        `pause.allowed` is false answers `409 pause_not_allowed`. An admin
+        acting as one may pass these, as an override the response and the
+        audit entry name, but no pause ends more than 100 years ahead. A
+        server that is `terminating`, `terminated` or `failed` answers
+        `409 conflict`. Needs the `vm_control` scope.
       requestBody:
         required: false
         content:
@@ -2356,7 +2359,8 @@ paths:
       summary: Remove a server's pause
       description: |
         Removes the pause in force, so the timers resume where they were.
-        A server without one answers `409 not_paused`. Needs the
+        A server without one answers `409 not_paused`, and one that is
+        `terminating`, `terminated` or `failed` `409 conflict`. Needs the
         `vm_control` scope.
       responses:
         "200":
@@ -2392,7 +2396,8 @@ paths:
         `extend.max_total`, else `400`; a template whose `extend.allowed`
         is false answers `409 extend_not_allowed`. An admin acting as one
         may pass both, as an override the response and the audit entry
-        name. A server whose lifetime hasn't begun (it hasn't run, or its
+        name, but no lifetime's extensions add up past 100 years. A
+        server whose lifetime hasn't begun (it hasn't run, or its
         lifetime action stopped it) answers `409 no_lifetime`, and one
         that is `terminating`, `terminated` or `failed` `409 conflict`.
         Needs the `vm_control` scope.
@@ -4407,7 +4412,8 @@ components:
         The server's idle and lifetime timers (PRD §7.7.2), counting the
         time pauses held them and the pause in force up to its expiry, so
         each time is when its action runs if nothing changes. Left out of
-        the stream's state events.
+        the stream's state events, and for a terminated server or one
+        whose template is gone.
       properties:
         idle_at:
           type: string
@@ -6546,6 +6552,11 @@ components:
         pause:
           type: object
           additionalProperties: false
+          description: |
+            Whether users may pause a server's timers, whether a pause holds
+            the lifetime timer, the longest pause, and the most time a
+            server may spend paused in one lifetime and in one calendar
+            month, UTC (PRD §7.8). `max` and `max_total` are at most 1y.
           properties:
             allowed:
               type: boolean
@@ -6553,10 +6564,12 @@ components:
               type: boolean
             max:
               $ref: "#/components/schemas/Duration"
+            max_total:
+              $ref: "#/components/schemas/Duration"
         extend:
           type: object
           additionalProperties: false
-          description: Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to (PRD §7.7.2).
+          description: Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to, at most 1y (PRD §7.7.2).
           properties:
             allowed:
               type: boolean
@@ -7051,7 +7064,7 @@ components:
                 type: string
         pause:
           type: object
-          required: [allowed, holds_lifetime, max]
+          required: [allowed, holds_lifetime, max, max_total]
           additionalProperties: false
           properties:
             allowed:
@@ -7059,6 +7072,8 @@ components:
             holds_lifetime:
               type: boolean
             max:
+              $ref: "#/components/schemas/Duration"
+            max_total:
               $ref: "#/components/schemas/Duration"
         extend:
           type: object

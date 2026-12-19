@@ -55,8 +55,12 @@ func left(d time.Duration) string {
 	return strconv.Itoa(int(d/(24*time.Hour))) + "d " + strconv.Itoa(int(d%(24*time.Hour)/time.Hour)) + "h"
 }
 
-// viewTimers returns t as the pages show it at now.
+// viewTimers returns t as the pages show it at now, nil for a server
+// without timers: terminated, or whose template is gone.
 func viewTimers(t vms.Timers, now time.Time) *timersView {
+	if t == (vms.Timers{}) {
+		return nil
+	}
 	v := &timersView{IdleAction: t.IdleAction, LifeAction: t.LifetimeAction, Offline: t.Offline}
 	if !t.IdleAt.IsZero() {
 		v.Idle = left(t.IdleAt.Sub(now))
@@ -78,10 +82,12 @@ func viewTimers(t vms.Timers, now time.Time) *timersView {
 // timerForms are the detail page's pause and extend forms.
 type timerForms struct {
 	CanPause, CanExtend bool
-	// PauseMax is the template's longest pause, and PauseOff says the
-	// template doesn't allow pausing, so only an admin's override can.
-	PauseMax string
-	PauseOff bool
+	// PauseMax is the template's longest pause and PauseTotal the most
+	// a server may spend paused in a lifetime and in a month; PauseOff
+	// says the template doesn't allow pausing, so only an admin's
+	// override can.
+	PauseMax, PauseTotal string
+	PauseOff             bool
 	// ExtendLeft is how much the template's extend.max_total still
 	// allows, and ExtendMax that total; ExtendOff says the template
 	// doesn't allow extending.
@@ -107,6 +113,7 @@ func (u *UI) timerForms(r *http.Request, v vms.VM, admin bool) (timerForms, erro
 	f.PauseOff, f.ExtendOff = !pause.Allowed, !extend.Allowed
 	f.CanPause = pause.Allowed || admin
 	f.PauseMax = config.FormatDuration(pause.Max.Std())
+	f.PauseTotal = config.FormatDuration(pause.MaxTotal.Std())
 	f.CanExtend = !v.LifetimeStartedAt.IsZero() && (extend.Allowed || admin)
 	f.ExtendMax = config.FormatDuration(extend.MaxTotal.Std())
 	f.ExtendLeft = config.FormatDuration(max(extend.MaxTotal.Std()-v.LifetimeExtension, 0))

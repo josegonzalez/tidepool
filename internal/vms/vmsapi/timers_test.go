@@ -156,3 +156,23 @@ func TestTimersJSONOffline(t *testing.T) {
 		t.Errorf("timers = %+v, %+v", tm, p)
 	}
 }
+
+func TestTimersOfTerminatedWithoutTemplate(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	id := h.running()
+	h.expect("bob", http.MethodPut, "/api/vms/"+id+"/pause", `{"duration":"2h"}`, http.StatusOK)
+	h.expect("bob", http.MethodDelete, "/api/vms/"+id, "", http.StatusAccepted)
+	h.RunAll()
+	if err := h.Templates.Delete(h.Ctx, h.Template.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.get("bob", id); got.State != "terminated" || got.Timers != nil || got.Pause != nil {
+		t.Fatalf("terminated server = %+v", got)
+	}
+	var page gen.VMPage
+	h.expect("bob", http.MethodGet, "/api/vms?state=terminated", "", http.StatusOK).JSON(t, &page)
+	if len(page.Items) != 1 || page.Items[0].Timers != nil {
+		t.Fatalf("list = %+v", page.Items)
+	}
+}

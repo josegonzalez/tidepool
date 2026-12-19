@@ -38,7 +38,8 @@ func TimersJSON(t vms.Timers) (gen.VMTimers, *gen.VMPause) {
 		CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt}
 }
 
-// withTimers adds the servers' timers and pauses to their JSON.
+// withTimers adds the servers' timers and pauses to their JSON; a server
+// without timers, terminated or whose template is gone, has neither.
 func withTimers(ctx context.Context, svc *vms.Service, vs []vms.VM) ([]gen.VM, error) {
 	ts, err := svc.TimersOfAll(ctx, vs)
 	if err != nil {
@@ -47,6 +48,9 @@ func withTimers(ctx context.Context, svc *vms.Service, vs []vms.VM) ([]gen.VM, e
 	out := make([]gen.VM, len(vs))
 	for i, v := range vs {
 		out[i] = VMJSON(v)
+		if ts[i] == (vms.Timers{}) {
+			continue
+		}
 		t, p := TimersJSON(ts[i])
 		out[i].Timers, out[i].Pause = &t, p
 	}
@@ -86,7 +90,7 @@ func (a *api) timerAction(w http.ResponseWriter, r *http.Request, v vms.VM, ov *
 	}
 	res := gen.VMTimerAction{Vm: out, Override: ov != nil}
 	if ov != nil {
-		limit := ov.Key + "=" + ov.Limit
+		limit := ov.Limit()
 		res.Limit = &limit
 	}
 	server.WriteJSON(w, http.StatusOK, res)

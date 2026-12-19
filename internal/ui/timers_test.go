@@ -19,7 +19,7 @@ func TestServerTimersCard(t *testing.T) {
 	// extend.
 	w := s.send(http.MethodGet, page, nil)
 	expectPage(t, w, http.StatusOK, `<h2 id="timers-heading" class="caption">Timers</h2>`, "not running", `id="vm-pause"`,
-		"Up to 1d, the template's longest pause")
+		"Up to 1d, the template's longest pause", "At most 7d paused in all in a lifetime and in a month.")
 	lacks(t, w, `id="vm-extend"`, `id="vm-resume"`, "As an admin")
 
 	s.running(v)
@@ -156,4 +156,29 @@ func TestLeft(t *testing.T) {
 			t.Errorf("left(%s) = %q, want %q", d, got, want)
 		}
 	}
+}
+
+func TestServerTimersTerminatedTemplateGone(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	tpl := s.CreateTemplate("doomed", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"]}`)
+	v, _, err := s.Service.Create(s.Ctx, vms.Creator{UserID: vmstest.Bob, Username: "bob", Perms: s.perms}, vms.CreateRequest{Template: tpl.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.running(v)
+	if _, _, err := s.Service.Pause(s.Ctx, v.ID, vms.PauseRequest{By: vmstest.Bob, Duration: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Service.Terminate(s.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.RunAll()
+	if err := s.Templates.Delete(s.Ctx, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The page shows the terminated server, with no timers to resume.
+	w := s.send(http.MethodGet, "/vms/"+v.ID, nil)
+	expectPage(t, w, http.StatusOK, "terminated")
+	lacks(t, w, "data-timers", `id="vm-resume"`)
 }

@@ -293,11 +293,14 @@ type AgentLoad struct {
 	Processes  []string `yaml:"processes"`
 }
 
-// Pause holds the pause rules (§7.8).
+// Pause holds the pause rules (§7.8): whether users may pause, whether
+// a pause holds the lifetime timer, the longest pause, and the most time
+// a server may spend paused in one lifetime and in one calendar month.
 type Pause struct {
 	Allowed       bool     `yaml:"allowed"`
 	HoldsLifetime bool     `yaml:"holds_lifetime"`
 	Max           Duration `yaml:"max"`
+	MaxTotal      Duration `yaml:"max_total"`
 }
 
 // Extend holds the rules for extending a server's lifetime (§7.7.2):
@@ -538,7 +541,7 @@ func Default() *Config {
 			Warnings:        []Duration{Duration(15 * time.Minute), Duration(time.Minute)},
 			ActivitySignals: []string{"sessions", "input", "agent_load", "previews"},
 			AgentLoad:       AgentLoad{CPUPercent: 10, Window: Duration(5 * time.Minute), Processes: []string{}},
-			Pause:           Pause{Allowed: true, HoldsLifetime: true, Max: Duration(Day)},
+			Pause:           Pause{Allowed: true, HoldsLifetime: true, Max: Duration(Day), MaxTotal: Duration(7 * Day)},
 			Extend:          Extend{Allowed: true, MaxTotal: Duration(Day)},
 			Recording:       "output",
 			Sessions:        Sessions{MaxPerUser: 20, MaxDuration: Duration(Day)},

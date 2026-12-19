@@ -20,7 +20,8 @@ type interval struct{ start, end time.Time }
 // server id.
 func pausesOf(ctx context.Context, q Querier, userID string, since time.Time) (map[string][]interval, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.vm_id, p.created_at, p.expires_at, p.removed_at FROM pauses p
-		JOIN vms v ON v.id = p.vm_id WHERE v.owner_id = ?`, userID)
+		JOIN vms v ON v.id = p.vm_id WHERE v.owner_id = ? AND min(coalesce(p.removed_at, p.expires_at), p.expires_at) > ?`,
+		userID, since)
 	if err != nil {
 		return nil, fmt.Errorf("quotas: reading pauses: %w", err)
 	}

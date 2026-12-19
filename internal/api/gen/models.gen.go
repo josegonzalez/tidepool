@@ -3515,7 +3515,7 @@ type TemplateSettings struct {
 	Description   string `json:"description"`
 	Devcontainers bool   `json:"devcontainers"`
 
-	// Extend Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to (PRD §7.7.2).
+	// Extend Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to, at most 1y (PRD §7.7.2).
 	Extend struct {
 		Allowed *bool `json:"allowed,omitempty"`
 
@@ -3554,12 +3554,20 @@ type TemplateSettings struct {
 		Mode         *TemplateSettingsNetworkMode         `json:"mode,omitempty"`
 		Reachability *TemplateSettingsNetworkReachability `json:"reachability,omitempty"`
 	} `json:"network"`
+
+	// Pause Whether users may pause a server's timers, whether a pause holds
+	// the lifetime timer, the longest pause, and the most time a
+	// server may spend paused in one lifetime and in one calendar
+	// month, UTC (PRD §7.8). `max` and `max_total` are at most 1y.
 	Pause struct {
 		Allowed       *bool `json:"allowed,omitempty"`
 		HoldsLifetime *bool `json:"holds_lifetime,omitempty"`
 
 		// Max A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		Max *Duration `json:"max,omitempty"`
+
+		// MaxTotal A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxTotal *Duration `json:"max_total,omitempty"`
 	} `json:"pause"`
 	Pool struct {
 		// MaxAge A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
@@ -3691,7 +3699,7 @@ type TemplateSpec struct {
 	Description   *string `json:"description,omitempty"`
 	Devcontainers *bool   `json:"devcontainers,omitempty"`
 
-	// Extend Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to (PRD §7.7.2).
+	// Extend Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to, at most 1y (PRD §7.7.2).
 	Extend *struct {
 		Allowed *bool `json:"allowed,omitempty"`
 
@@ -3730,12 +3738,20 @@ type TemplateSpec struct {
 		Mode         *TemplateSpecNetworkMode         `json:"mode,omitempty"`
 		Reachability *TemplateSpecNetworkReachability `json:"reachability,omitempty"`
 	} `json:"network,omitempty"`
+
+	// Pause Whether users may pause a server's timers, whether a pause holds
+	// the lifetime timer, the longest pause, and the most time a
+	// server may spend paused in one lifetime and in one calendar
+	// month, UTC (PRD §7.8). `max` and `max_total` are at most 1y.
 	Pause *struct {
 		Allowed       *bool `json:"allowed,omitempty"`
 		HoldsLifetime *bool `json:"holds_lifetime,omitempty"`
 
 		// Max A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		Max *Duration `json:"max,omitempty"`
+
+		// MaxTotal A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxTotal *Duration `json:"max_total,omitempty"`
 	} `json:"pause,omitempty"`
 	Pool *struct {
 		// MaxAge A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
@@ -3877,6 +3893,9 @@ type TemplateSummary struct {
 
 		// Max A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		Max Duration `json:"max"`
+
+		// MaxTotal A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxTotal Duration `json:"max_total"`
 	} `json:"pause"`
 	Provider string `json:"provider"`
 
@@ -4205,7 +4224,8 @@ type VM struct {
 	// Timers The server's idle and lifetime timers (PRD §7.7.2), counting the
 	// time pauses held them and the pause in force up to its expiry, so
 	// each time is when its action runs if nothing changes. Left out of
-	// the stream's state events.
+	// the stream's state events, and for a terminated server or one
+	// whose template is gone.
 	Timers    *VMTimers `json:"timers,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -4326,7 +4346,8 @@ type VMTimerAction struct {
 // VMTimers The server's idle and lifetime timers (PRD §7.7.2), counting the
 // time pauses held them and the pause in force up to its expiry, so
 // each time is when its action runs if nothing changes. Left out of
-// the stream's state events.
+// the stream's state events, and for a terminated server or one
+// whose template is gone.
 type VMTimers struct {
 	IdleAction VMTimersIdleAction `json:"idle_action"`
 

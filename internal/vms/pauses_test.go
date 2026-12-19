@@ -2,6 +2,7 @@ package vms_test
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -94,7 +95,7 @@ func TestUnpauseResumesWhereItWas(t *testing.T) {
 	if _, ok := got.PauseAt(e.clock.Now()); ok {
 		t.Error("the pause is still in force")
 	}
-	if details, _ := e.lastAudit(v.ID, "vm.unpause"); details["set_by"] != "ada" {
+	if details, _ := e.lastAudit(v.ID, "vm.unpause"); details["set_by"] != "ada" || details["override"] != false {
 		t.Errorf("audited %v", details)
 	}
 	if got := e.until(time.Hour, v.ID); got != 20*time.Minute {
@@ -147,18 +148,25 @@ func TestPauseLimits(t *testing.T) {
 	if p, _ := got.PauseAt(now); !p.ExpiresAt.Equal(now.Add(24 * time.Hour)) {
 		t.Errorf("expires at %s, want a day from now", p.ExpiresAt)
 	}
-	// An admin may go past it, as an override, in place of the pause.
+	// An admin may go past it, as an override, in place of the pause:
+	// the pause in force goes on to the new expiry.
 	got, ov := e.pause(v.ID, vms.PauseRequest{Duration: 48 * time.Hour, Admin: true})
-	if ov == nil || ov.Key != "pause.max" || ov.Limit != "1d" {
+	if ov == nil || ov.Limit() != "pause.max=1d" {
 		t.Fatalf("override = %+v", ov)
 	}
-	if p, _ := got.PauseAt(now); !p.Override || len(got.Pauses) != 2 || !got.Pauses[0].RemovedAt.Equal(now) {
+	if p, _ := got.PauseAt(now); !p.Override || len(got.Pauses) != 1 || !p.ExpiresAt.Equal(now.Add(48*time.Hour)) {
 		t.Errorf("pauses = %+v", got.Pauses)
 	}
 	details, _ := e.lastAudit(v.ID, "vm.pause")
-	if details["override"] != true || details["limit"] != "pause.max=1d" || details["replaced"] != true {
+	if details["override"] != true || details["limit"] != "pause.max=1d" || details["replaced"] != true ||
+		details["replaced_set_by"] != "ada" || details["replaced_override"] != false ||
+		details["replaced_expires_at"] != now.Add(24*time.Hour).Format(time.RFC3339) {
 		t.Errorf("audited %v", details)
 	}
+	// A pause past 100 years is refused, even for an admin.
+	_, _, err = e.svc.Pause(e.ctx, v.ID, vms.PauseRequest{By: vmstest.Ada, Admin: true,
+		ExpiresAt: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)})
+	wantInvalid(t, err, "expires_at")
 	if _, summary, _ := e.lastFeed(v.ID); summary != "paused for 2d (admin override)" {
 		t.Errorf("feed = %q", summary)
 	}
@@ -174,6 +182,9 @@ func TestPauseLimits(t *testing.T) {
 	if _, _, err := e.svc.Pause(e.ctx, v.ID, vms.PauseRequest{}); !errors.Is(err, vms.ErrState) {
 		t.Errorf("pausing a terminating server = %v", err)
 	}
+	if _, err := e.svc.Unpause(e.ctx, v.ID, vmstest.Ada); !errors.Is(err, vms.ErrState) {
+		t.Errorf("unpausing a terminating server = %v", err)
+	}
 }
 
 func TestPauseOff(t *testing.T) {
@@ -185,8 +196,17 @@ func TestPauseOff(t *testing.T) {
 	if _, _, err := e.svc.Pause(e.ctx, v.ID, vms.PauseRequest{By: vmstest.Ada}); !errors.Is(err, vms.ErrPauseOff) {
 		t.Fatalf("pause = %v", err)
 	}
-	if _, ov := e.pause(v.ID, vms.PauseRequest{Duration: time.Hour, Admin: true}); ov == nil || ov.Key != "pause.allowed" {
+	if _, ov := e.pause(v.ID, vms.PauseRequest{Duration: time.Hour, Admin: true}); ov == nil || ov.Limit() != "pause.allowed=false" {
 		t.Errorf("override = %+v", ov)
+	}
+	// With pausing off and no longest pause, an admin names how long.
+	e.template("nomax", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"],
+		"pause": {"allowed": false, "max": "off", "max_total": "off"}}`)
+	nomax, _ := e.create(vms.CreateRequest{Template: "nomax"})
+	_, _, err := e.svc.Pause(e.ctx, nomax.ID, vms.PauseRequest{By: vmstest.Ada, Admin: true})
+	wantInvalid(t, err, "duration")
+	if _, _, err := e.svc.Pause(e.ctx, nomax.ID, vms.PauseRequest{By: vmstest.Ada, ExpiresAt: e.clock.Now().Add(-time.Hour)}); !errors.Is(err, vms.ErrPauseOff) {
+		t.Errorf("a past pause where pausing is off = %v, want pausing off first", err)
 	}
 	// A pending server's lifetime hasn't begun.
 	if _, _, err := e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Hour, By: vmstest.Ada}); !errors.Is(err, vms.ErrNoLifetime) {
@@ -200,7 +220,7 @@ func TestPauseOff(t *testing.T) {
 		t.Fatalf("extend = %v", err)
 	}
 	_, ov, err := e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Hour, By: vmstest.Ada, Admin: true})
-	if err != nil || ov == nil || ov.Key != "extend.allowed" || ov.Limit != "false" {
+	if err != nil || ov == nil || ov.Limit() != "extend.allowed=false" {
 		t.Fatalf("admin extend = %+v, %v", ov, err)
 	}
 }
@@ -249,7 +269,7 @@ func TestExtend(t *testing.T) {
 	_, _, err = e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Millisecond, By: vmstest.Ada})
 	wantInvalid(t, err, "duration")
 	got, ov, err = e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: 23 * time.Hour, By: vmstest.Ada, Admin: true})
-	if err != nil || ov == nil || ov.Limit != "1d" || got.LifetimeExtension != 25*time.Hour {
+	if err != nil || ov == nil || ov.Limit() != "extend.max_total=1d" || got.LifetimeExtension != 25*time.Hour {
 		t.Fatalf("admin extend = %+v, %+v, %v", got, ov, err)
 	}
 	if details, _ := e.lastAudit(v.ID, "vm.extend"); details["override"] != true || details["limit"] != "extend.max_total=1d" {
@@ -258,6 +278,12 @@ func TestExtend(t *testing.T) {
 	if _, summary, _ := e.lastFeed(v.ID); summary != "lifetime extended by 23h (admin override)" {
 		t.Errorf("feed = %q", summary)
 	}
+	// Extensions never add up past 100 years, even for an admin, nor
+	// wrap around.
+	_, _, err = e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: 100 * 365 * 24 * time.Hour, By: vmstest.Ada, Admin: true})
+	wantInvalid(t, err, "duration")
+	_, _, err = e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: math.MaxInt64, By: vmstest.Ada, Admin: true})
+	wantInvalid(t, err, "duration")
 	if _, _, err := e.svc.Extend(e.ctx, "nope", vms.ExtendRequest{Duration: time.Hour}); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("extending a missing server = %v", err)
 	}

@@ -96,7 +96,8 @@ var editorRows = []rowDef{
 		text("agent_load.processes", "Processes", widthMid),
 	}},
 	{Label: "Pause", Fields: []fieldDef{
-		check("pause.allowed", "allowed"), text("pause.max", "longest", widthShort), check("pause.holds_lifetime", "holds lifetime"),
+		check("pause.allowed", "allowed"), text("pause.max", "longest", widthShort), text("pause.max_total", "most in all", widthShort),
+		check("pause.holds_lifetime", "holds lifetime"),
 	}},
 	{Label: "Extend", Fields: []fieldDef{
 		check("extend.allowed", "allowed"), text("extend.max_total", "most in all", widthShort),
