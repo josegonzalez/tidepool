@@ -299,7 +299,7 @@ func TestAccountStep(t *testing.T) {
 	if err != nil || out != "account ada (uid 10000, gid 10000) made; passwordless sudo" {
 		t.Fatalf("account = %q %v", out, err)
 	}
-	want := []string{"groupadd -g 10000 ada", "useradd -m -d /home/ada -u 10000 -g 10000 -s /bin/bash ada",
+	want := []string{"groupadd -g 10000 ada", "useradd -m -d /home/ada -u 10000 -g 10000 -s /usr/local/bin/tidepool-shell ada",
 		"usermod -p * ada", "visudo -cf " + SudoersFile + ".check"}
 	if got := m.Ran(); !slices.Equal(got, want) {
 		t.Errorf("ran %q", got)
@@ -356,7 +356,7 @@ func TestAccountStepBusybox(t *testing.T) {
 	if _, err := s.account(t.Context(), ada(true)); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"addgroup -g 10000 ada", "adduser -D -h /home/ada -u 10000 -G ada -s /bin/sh ada"}
+	want := []string{"addgroup -g 10000 ada", "adduser -D -h /home/ada -u 10000 -G ada -s /usr/local/bin/tidepool-shell ada"}
 	if got := m.Ran(); !slices.Equal(got, want) {
 		t.Errorf("ran %q", got)
 	}

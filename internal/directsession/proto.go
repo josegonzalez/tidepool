@@ -1,0 +1,164 @@
+// Package directsession records direct SSH and mosh sessions on a
+// server (PRD §7.12, §7.13.4). sshd runs `tidepool session-record` for
+// every login with one of the keys the agent writes (Wrap), as the
+// user: it runs the user's shell or command and passes everything the
+// session sends and receives to the agent over a Unix socket only root
+// serves (Server), before it reaches the user. The agent watches each
+// session as the gateway does, with a tap of internal/recording, and
+// keeps it in its spool for the control server. A session whose
+// recording can't be kept is refused, or ended, with `tidepool:
+// <reason>` on its stderr: no direct session runs unrecorded.
+package directsession
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// SocketPath is where the agent serves the wrappers.
+const SocketPath = "/run/tidepool-agent/sessions.sock"
+
+// Frame types. The wrapper sends Hello first and then the session's
+// data and events; the agent answers Hello with Accept or Refuse, may
+// send Ack as it saves what it got, and may send End later to end a
+// session whose recording failed. A wrapper whose agent went away sends
+// Resume in place of Hello to a restarted agent, which answers Accept
+// with how much it holds.
+const (
+	FrameHello  byte = 'H'
+	FrameResume byte = 'U'
+	FrameInput  byte = 'i'
+	FrameOutput byte = 'o'
+	FrameStderr byte = 'e'
+	FrameResize byte = 'r'
+	FrameExit   byte = 'x'
+	FrameClose  byte = 'c'
+
+	FrameAccept byte = 'A'
+	FrameRefuse byte = 'R'
+	FrameEnd    byte = 'E'
+	FrameAck    byte = 'K'
+)
+
+// MaxFrame is the most a frame carries.
+const MaxFrame = 64 << 10
+
+// ErrFrame means a frame broke the protocol.
+var ErrFrame = errors.New("directsession: a frame breaks the protocol")
+
+// Requests a Hello names, as SSH's session requests.
+const (
+	RequestShell     = "shell"
+	RequestExec      = "exec"
+	RequestSubsystem = "subsystem"
+)
+
+// Hello starts a session: what sshd was asked for.
+type Hello struct {
+	// Request is shell, exec or subsystem, and Command the command line
+	// or the subsystem's name.
+	Request string `json:"request"`
+	Command string `json:"command,omitempty"`
+	// PTY is set for a session with a terminal, of Term, Cols and Rows.
+	PTY  bool   `json:"pty,omitempty"`
+	Term string `json:"term,omitempty"`
+	Cols int    `json:"cols,omitempty"`
+	Rows int    `json:"rows,omitempty"`
+	// Mosh is set for a mosh session's shell or command.
+	Mosh bool `json:"mosh,omitempty"`
+	// ClientAddr is the client's address, from SSH_CONNECTION.
+	ClientAddr string `json:"client_addr,omitempty"`
+	// Key is the SHA256 fingerprint of the key the session logged in
+	// with, from the file sshd names in SSH_USER_AUTH (ExposeAuthInfo).
+	Key string `json:"key,omitempty"`
+}
+
+// Accepted is an Accept frame's payload. A session the agent can resume
+// after it restarts has an ID and a Token, which the wrapper presents in
+// a Resume frame; Frames is how many of the session's frames the agent
+// holds, in an Accept that answers a Resume.
+type Accepted struct {
+	ID     string `json:"id,omitempty"`
+	Token  string `json:"token,omitempty"`
+	Frames uint64 `json:"frames,omitempty"`
+}
+
+// Resume asks a restarted agent to go on recording a session.
+type Resume struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+// Ack says the agent saved the session's first Frames frames: every frame
+// the wrapper sends after its Hello counts, from 1.
+type Ack struct {
+	Frames uint64 `json:"frames"`
+}
+
+// Size is a Resize frame's terminal size.
+type Size struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// Exit is how the session's process ended: its exit status, or the
+// signal that killed it.
+type Exit struct {
+	Status *int   `json:"status,omitempty"`
+	Signal string `json:"signal,omitempty"`
+}
+
+// Close ends a session, with why: the gateway's end reasons.
+type Close struct {
+	Reason string `json:"reason"`
+}
+
+// Message is a Refuse or End frame's message for the user.
+type Message struct {
+	Message string `json:"message"`
+}
+
+// WriteFrame writes one frame.
+func WriteFrame(w io.Writer, typ byte, payload []byte) error {
+	if len(payload) > MaxFrame {
+		return fmt.Errorf("%w: %d bytes", ErrFrame, len(payload))
+	}
+	b := make([]byte, 5+len(payload))
+	b[0] = typ
+	binary.BigEndian.PutUint32(b[1:5], uint32(len(payload))) //nolint:gosec // at most MaxFrame, checked above
+	copy(b[5:], payload)
+	_, err := w.Write(b)
+	return err
+}
+
+// WriteJSON writes a frame whose payload is v as JSON.
+func WriteJSON(w io.Writer, typ byte, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return WriteFrame(w, typ, b)
+}
+
+// ReadFrame reads one frame.
+func ReadFrame(r io.Reader) (byte, []byte, error) {
+	var h [5]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(h[1:])
+	if n > MaxFrame {
+		return 0, nil, fmt.Errorf("%w: %d bytes", ErrFrame, n)
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return 0, nil, err
+	}
+	return h[0], b, nil
+}

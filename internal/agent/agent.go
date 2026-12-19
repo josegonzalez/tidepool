@@ -97,6 +97,9 @@ type Options struct {
 	// from (§7.4.1, §7.6.3); a HostSystem keeping command output in
 	// StateDir when nil.
 	System System
+	// DirectSocket is where the agent serves the direct session
+	// recorders (§7.12); directsession.SocketPath when empty.
+	DirectSocket string
 }
 
 // Agent is a running agent.
@@ -135,6 +138,8 @@ type Agent struct {
 	keys *hostKeyReporter
 	// sshd keeps sshd running where no service manager does (§7.3.5).
 	sshd *sshdSupervisor
+	// direct records direct sessions and sends them (§7.12).
+	direct *directSessions
 }
 
 const (
@@ -163,8 +168,11 @@ func New(o Options) (*Agent, error) {
 	if a.token == nil {
 		a.token = func() (string, error) { return "", nil }
 	}
+	// The gateway's sessions reach sshd from the agent's loopback
+	// connections, which a revocation of direct access leaves (conns.go).
+	gatewayPorts := newPortSet()
 	if a.streams == nil {
-		a.streams = tunnel.LoopbackDialer{}
+		a.streams = tunnel.LoopbackDialer{Dial: gatewayPorts.dialer(nil)}
 	}
 	a.refresh = make(chan struct{}, 1)
 	a.streams = refreshStreams{refresh: a.refresh, next: a.streams}
@@ -190,10 +198,14 @@ func New(o Options) (*Agent, error) {
 	}
 	a.out = &sender{}
 	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
-	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd}, out: a.out, sleep: a.sleep, log: a.log}
+	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan},
+		out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
+	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
+		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
+	a.direct.gateway = gatewayPorts
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys
 	a.up.backoff = Backoff{Min: a.backoff.Min, Max: max(a.backoff.Max, maxDownloadWait), Rand: a.backoff.Rand}
@@ -249,6 +261,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	supervised := make(chan struct{})
 	go func() { a.sshd.run(sctx); close(supervised) }()
 	defer func() { stopSSHD(); <-supervised }()
+	recorded := make(chan struct{})
+	go func() { a.direct.run(sctx); close(recorded) }()
+	defer func() { stopSSHD(); <-recorded }()
 	defer a.boot.stop()
 	for ctx.Err() == nil {
 		id, err := a.identity(ctx)

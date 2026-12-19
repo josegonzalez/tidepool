@@ -50,17 +50,27 @@ func (a *Agent) post(ctx context.Context, path string, cert *tls.Certificate, bo
 // is nil, and decodes the answer, at most limit bytes, into out,
 // presenting cert when given.
 func (a *Agent) do(ctx context.Context, method, path string, cert *tls.Certificate, body, out any, limit int64) error {
+	if body == nil {
+		return a.doRaw(ctx, method, path, cert, "", nil, out, limit)
+	}
+	b, _ := json.Marshal(body)
+	return a.doRaw(ctx, method, path, cert, "application/json", b, out, limit)
+}
+
+// doRaw is do with a body of the content type, sent as it is when ctype
+// isn't empty. An answer of 204 decodes nothing.
+func (a *Agent) doRaw(ctx context.Context, method, path string, cert *tls.Certificate, ctype string, body []byte, out any,
+	limit int64) error {
 	var rd io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+	if ctype != "" {
+		rd = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, a.url+path, rd)
 	if err != nil {
 		return err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
 	}
 	// Each request has a connection of its own, which the server closes
 	// for a join, so nothing is pooled.
@@ -75,6 +85,9 @@ func (a *Agent) do(ctx context.Context, method, path string, cert *tls.Certifica
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return responseError(resp, data)

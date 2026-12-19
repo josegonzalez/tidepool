@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/directsession"
 )
 
 // What the bootstrap writes on the server (§7.4.1, §7.11.3). sshd trusts
@@ -43,9 +44,12 @@ const (
 
 // SSHDDirectives are the sshd settings the bootstrap adds: trust in the
 // SSH CA, and no password logins, since users reach a server with
-// Tidepool's certificates.
+// Tidepool's certificates; and keys only from the files the agent
+// writes for direct access (§7.12), never a user's home, with the key a
+// login used exposed to the session recorder.
 const SSHDDirectives = "TrustedUserCAKeys " + SSHCAFile + "\nAuthorizedPrincipalsFile " + PrincipalsDir + "/%u\n" +
-	"PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+	"PasswordAuthentication no\nKbdInteractiveAuthentication no\n" +
+	"AuthorizedKeysFile " + AuthorizedKeysDir + "/%u\nAuthorizedKeysCommand none\nExposeAuthInfo yes\nPermitUserEnvironment no\n"
 
 // VendorSSHDConfig is the sshd_config a distribution ships outside /etc,
 // as openSUSE's, which sshd reads when /etc/ssh/sshd_config is missing.
@@ -66,6 +70,21 @@ type steps struct {
 	// sshd starts sshd where no service manager does (§7.3.5); the
 	// step only reloads a running sshd when nil.
 	sup *sshdSupervisor
+	// self is the agent's binary, Tidepool's login shell
+	// (DefaultExecutable when empty), and accountReady is called once the
+	// account step has set up the account, so the keys for direct access
+	// are written for it.
+	self         string
+	accountReady func()
+}
+
+// shell is the login shell's setup.
+func (s steps) shell() loginShell {
+	self := s.self
+	if self == "" {
+		self = DefaultExecutable
+	}
+	return loginShell{sys: s.sys, self: self}
 }
 
 // caKeysFile is the TrustedUserCAKeys file of the SSH CA's keys, one per
@@ -488,6 +507,9 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 	if err := s.unlock(ctx, a.Login); err != nil {
 		return "", err
 	}
+	if err := s.shell().ensure(ctx, a.Login); err != nil {
+		return "", fmt.Errorf("setting the account's login shell: %w", err)
+	}
 	if err := s.sys.MkdirAll(PrincipalsDir, 0o755); err != nil {
 		return "", err
 	}
@@ -497,6 +519,9 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 	sudo, err := s.sudoers(ctx, a.Login, a.Sudo)
 	if err != nil {
 		return "", err
+	}
+	if s.accountReady != nil {
+		s.accountReady()
 	}
 	return fmt.Sprintf("account %s (uid %d, gid %d) %s; %s", a.Login, a.Uid, a.Gid, made, sudo), nil
 }
@@ -567,13 +592,14 @@ func (s steps) addGroup(ctx context.Context, a gen.AgentAccount) error {
 }
 
 // addUser makes the account with useradd, or busybox's adduser: its
-// home in /home, bash when the image has it and sh otherwise, and no
-// password.
+// home in /home, Tidepool's login shell, which runs bash when the image
+// has it and sh otherwise, and no password.
 func (s steps) addUser(ctx context.Context, a gen.AgentAccount) error {
-	shell := "/bin/sh"
-	if _, err := s.sys.Stat("/bin/bash"); err == nil {
-		shell = "/bin/bash"
+	sh := s.shell()
+	if err := sh.prepare(sh.named()); err != nil {
+		return err
 	}
+	shell := directsession.ShellPath
 	home := "/home/" + a.Login
 	if err := s.sys.MkdirAll("/home", 0o755); err != nil {
 		return err

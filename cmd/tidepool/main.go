@@ -18,6 +18,11 @@ var AppName = "tidepool"
 var Version string
 
 func main() {
+	// Run as a Tidepool account's login shell (§7.9.2), the binary reads
+	// no flags: sshd, su and cron pass it a shell's arguments.
+	if commands.IsLoginShell(os.Args[0]) {
+		os.Exit(commands.LoginShell(context.Background(), os.Args))
+	}
 	os.Exit(command.Main(context.Background(), AppName, buildinfo.Version(Version), os.Args[1:], commands.Commands,
 		command.WithDescription("Manage ephemeral development servers and audited SSH access."),
 		command.WithSupportURL("https://github.com/josegonzalez/tidepool/issues"),

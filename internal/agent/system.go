@@ -33,6 +33,11 @@ type System interface {
 	Run(ctx context.Context, out io.Writer, name string, args ...string) error
 	// Signal sends sig to the process pid.
 	Signal(pid int, sig syscall.Signal) error
+	// Symlink makes path a symbolic link to target, replacing what was
+	// there, whole.
+	Symlink(target, path string) error
+	// Readlink reads the symbolic link at path.
+	Readlink(path string) (string, error)
 }
 
 // HostSystem is the machine the agent runs on, under Root, which is "" in
@@ -131,6 +136,28 @@ func (h HostSystem) Signal(pid int, sig syscall.Signal) error {
 	}
 	return syscall.Kill(pid, sig)
 }
+
+// Symlink makes the link beside path and renames it into place, so a
+// reader sees the old file or the new link. A link already to target is
+// left as it is.
+func (h HostSystem) Symlink(target, p string) error {
+	full := h.path(p)
+	if cur, err := os.Readlink(full); err == nil && cur == target {
+		return nil
+	}
+	tmp := filepath.Join(filepath.Dir(full), "."+filepath.Base(full)+".tmp-link")
+	_ = os.Remove(tmp)
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (h HostSystem) Readlink(p string) (string, error) { return os.Readlink(h.path(p)) }
 
 // commandWait is how long a killed command is waited for.
 const commandWait = 5 * time.Second

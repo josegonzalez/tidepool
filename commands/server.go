@@ -426,6 +426,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if _, err := sessions.Recover(ctx); err != nil {
 		return fmt.Errorf("closing the sessions left open: %w", err)
 	}
+	// The direct sessions of servers that are gone have no agent to end
+	// them (§7.12).
+	go sessions.RunDirectSweep(ctx)
 
 	// The SSH gateway (§7.11) takes users by their keys and hops to
 	// their servers through the agents' tunnels with certificates from
@@ -463,6 +466,19 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
 	authSvc.OnAccessChanged(gw.AccessChanged)
+	// A server's agent writes its owner's keys for direct access (§7.12),
+	// so it reads its plan again when they change.
+	direct := directRefresher(context.WithoutCancel(ctx), vmSvc, tunnels, c.clock, logger)
+	authSvc.OnKeyAdded(direct)
+	authSvc.OnUserDisabled(direct)
+	authSvc.OnUserEnabled(direct)
+	authSvc.OnKeyDeleted(func(userID, _ string) { direct(userID) })
+	authSvc.OnProxyUnlinked(direct)
+	authSvc.OnAccessChanged(func(ids []string) {
+		for _, id := range ids {
+			direct(id)
+		}
+	})
 
 	// The web UI's templates and static files are embedded; they are
 	// checked here, before the server listens. The feed's routes read as
@@ -572,7 +588,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			oidcapi.MountAgent(oidcOpts)(r)
 			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger, Trust: func() ([]string, []byte) {
 				return keyring.SSHCAPublicKeys(), keyring.TLSCAPEM()
-			}})(r)
+			}, Forwarding: forwardingOf(authSvc), DirectAllowed: directAllowed(authSvc)})(r)
+			recordingapi.MountAgent(recordingapi.AgentOptions{Service: sessions, Clock: c.clock, Logger: logger})(r)
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
@@ -889,6 +906,77 @@ func (c *ServerCommand) agentBinaries(keyring *pki.PKI, logger *slog.Logger) (*a
 func agentKey(r *http.Request) string {
 	a, _ := enrollapi.AgentFrom(r.Context())
 	return a.Identity.String()
+}
+
+// forwardingOf is what a user may forward over direct SSH, as through
+// the gateway (§7.11.4): everything for an admin, and what their
+// permission sets allow otherwise.
+func forwardingOf(authSvc *auth.Service) func(ctx context.Context, userID string) (bool, bool, error) {
+	return func(ctx context.Context, userID string) (bool, bool, error) {
+		u, err := authSvc.GetUser(ctx, userID)
+		if err != nil {
+			return false, false, err
+		}
+		if u.Role == auth.RoleAdmin {
+			return true, true, nil
+		}
+		p, err := authSvc.Permissions(ctx, userID)
+		return p.PortForwarding, p.AgentForwarding, err
+	}
+}
+
+// directAllowed is whether a user may log in to their servers directly:
+// not when the gateway refuses their keys for a stale proxy sign-in
+// (§7.26.3).
+func directAllowed(authSvc *auth.Service) func(ctx context.Context, userID string) (bool, error) {
+	return func(ctx context.Context, userID string) (bool, error) {
+		u, err := authSvc.GetUser(ctx, userID)
+		if err != nil {
+			return false, err
+		}
+		return !authSvc.ProxySignInStale(u), nil
+	}
+}
+
+// directRefresher returns the function that tells the agents of a
+// user's servers to read their plans again, for the keys they write for
+// direct access (§7.12). It returns at once; a list of the user's
+// servers that fails is tried again after 1, 2 and 4 seconds, then
+// logged, and the agents read their plans within planEvery anyway.
+func directRefresher(ctx context.Context, vmSvc *vms.Service, tunnels *tunnel.Hub, clk clock.Clock, log *slog.Logger) func(userID string) {
+	return directRefresherOf(ctx, vmSvc.List, tunnels, clk, log)
+}
+
+// directRefresherOf is directRefresher with list listing the servers.
+func directRefresherOf(ctx context.Context, list func(context.Context, vms.Filter) ([]vms.VM, error), tunnels *tunnel.Hub,
+	clk clock.Clock, log *slog.Logger) func(userID string) {
+	return func(userID string) {
+		go func() {
+			var servers []vms.VM
+			var err error
+			for wait := time.Second; ; wait *= 2 {
+				if servers, err = list(ctx, vms.Filter{OwnerID: userID}); err == nil || wait > 4*time.Second {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-clk.After(wait):
+				}
+			}
+			if err != nil {
+				log.Error("vms: listing a user's servers to refresh their direct access", slog.String("user", userID),
+					slog.String("error", err.Error()))
+				return
+			}
+			list := servers
+			ids := make([]pki.Identity, len(list))
+			for i, v := range list {
+				ids[i] = pki.Identity{Kind: pki.KindVM, ID: v.ID}
+			}
+			tunnel.RefreshAgents(ctx, tunnels, ids, clk, log)
+		}()
+	}
 }
 
 // agentMessages is every control message type the packages handle.

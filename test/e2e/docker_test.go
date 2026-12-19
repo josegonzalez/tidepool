@@ -26,6 +26,9 @@ type suite struct {
 	vm  gen.VM
 	// sessions counts the gateway sessions to vm so far.
 	sessions int
+	// login is the owner's account on vm, and dir a folder for the
+	// suite's files.
+	login, dir string
 }
 
 // step is one stage of the suite. Steps run in order against one server,
@@ -43,6 +46,7 @@ var steps = []step{
 	{"create", stepCreate},
 	{"connect", stepConnect},
 	{"recording", stepRecording},
+	{"direct", stepDirect},
 	{"sshd restart", stepSSHDRestart},
 	{"stop", stepStop},
 	{"start", stepStart},
@@ -64,8 +68,8 @@ func TestDocker(t *testing.T) {
 	serverBin, agentBin := binaries(t, arch)
 	buildImage(t, agentBin, arch)
 	srv := startServer(t, serverBin, agentBin, arch)
-	s := &suite{srv: srv, api: signIn(t, srv.base)}
 	dir := t.TempDir()
+	s := &suite{srv: srv, api: signIn(t, srv.base), dir: dir}
 	key, pub := sshKey(t, dir)
 	s.api.do(t, http.MethodPost, "/api/me/keys", map[string]string{"public_key": pub}, http.StatusCreated, nil)
 	s.ssh = sshClient{port: srv.sshPort, key: key, knownHosts: dir + "/known_hosts"}
@@ -236,6 +240,7 @@ func stepConnect(t *testing.T, s *suite) {
 	if len(lines) != 2 || lines[0] != marker || lines[1] == "root" || lines[1] == "" {
 		t.Fatalf("ssh printed %q, want %s and the owner's login\nstderr:\n%s", stdout, marker, stderr)
 	}
+	s.login = lines[1]
 }
 
 // stepRecording finds the session, waits for its recording to be kept,

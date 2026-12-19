@@ -46,6 +46,27 @@ func (e ActivityKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentBootstrapRecording.
+const (
+	AgentBootstrapRecordingOff         AgentBootstrapRecording = "off"
+	AgentBootstrapRecordingOutput      AgentBootstrapRecording = "output"
+	AgentBootstrapRecordingOutputInput AgentBootstrapRecording = "output_input"
+)
+
+// Valid indicates whether the value is a known member of the AgentBootstrapRecording enum.
+func (e AgentBootstrapRecording) Valid() bool {
+	switch e {
+	case AgentBootstrapRecordingOff:
+		return true
+	case AgentBootstrapRecordingOutput:
+		return true
+	case AgentBootstrapRecordingOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentHeartbeatPlanSignals.
 const (
 	AgentHeartbeatPlanSignalsAgentLoad AgentHeartbeatPlanSignals = "agent_load"
@@ -82,6 +103,60 @@ func (e AgentIdentityKind) Valid() bool {
 	case AgentKindHost:
 		return true
 	case AgentKindVM:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentSessionEndReason.
+const (
+	AgentSessionEndReasonAccessRevoked   AgentSessionEndReason = "access_revoked"
+	AgentSessionEndReasonClientClosed    AgentSessionEndReason = "client_closed"
+	AgentSessionEndReasonExit            AgentSessionEndReason = "exit"
+	AgentSessionEndReasonRecordingFailed AgentSessionEndReason = "recording_failed"
+	AgentSessionEndReasonSignal          AgentSessionEndReason = "signal"
+	AgentSessionEndReasonTargetClosed    AgentSessionEndReason = "target_closed"
+)
+
+// Valid indicates whether the value is a known member of the AgentSessionEndReason enum.
+func (e AgentSessionEndReason) Valid() bool {
+	switch e {
+	case AgentSessionEndReasonAccessRevoked:
+		return true
+	case AgentSessionEndReasonClientClosed:
+		return true
+	case AgentSessionEndReasonExit:
+		return true
+	case AgentSessionEndReasonRecordingFailed:
+		return true
+	case AgentSessionEndReasonSignal:
+		return true
+	case AgentSessionEndReasonTargetClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentSessionStartKind.
+const (
+	AgentSessionStartKindExec AgentSessionStartKind = "exec"
+	AgentSessionStartKindMosh AgentSessionStartKind = "mosh"
+	AgentSessionStartKindSftp AgentSessionStartKind = "sftp"
+	AgentSessionStartKindSsh  AgentSessionStartKind = "ssh"
+)
+
+// Valid indicates whether the value is a known member of the AgentSessionStartKind enum.
+func (e AgentSessionStartKind) Valid() bool {
+	switch e {
+	case AgentSessionStartKindExec:
+		return true
+	case AgentSessionStartKindMosh:
+		return true
+	case AgentSessionStartKindSftp:
+		return true
+	case AgentSessionStartKindSsh:
 		return true
 	default:
 		return false
@@ -780,6 +855,7 @@ func (e Role) Valid() bool {
 
 // Defines values for SessionEndReason.
 const (
+	AccessRevoked   SessionEndReason = "access_revoked"
 	ClientClosed    SessionEndReason = "client_closed"
 	Exit            SessionEndReason = "exit"
 	GatewayClosed   SessionEndReason = "gateway_closed"
@@ -794,6 +870,8 @@ const (
 // Valid indicates whether the value is a known member of the SessionEndReason enum.
 func (e SessionEndReason) Valid() bool {
 	switch e {
+	case AccessRevoked:
+		return true
 	case ClientClosed:
 		return true
 	case Exit:
@@ -2097,8 +2175,20 @@ type AgentBootstrap struct {
 	Bootstrap bool `json:"bootstrap"`
 
 	// CaBundle The TLS CA's trusted roots, PEM, the active one first (PRD §8.7.4); the agent saves them and trusts them with its CA file. Empty when the control server doesn't say.
-	CaBundle  string             `json:"ca_bundle"`
-	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
+	CaBundle string `json:"ca_bundle"`
+
+	// DirectAgentForwarding The direct keys allow agent forwarding, as the owner's permissions do.
+	DirectAgentForwarding *bool `json:"direct_agent_forwarding,omitempty"`
+
+	// DirectKeys The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
+	DirectKeys *[]string `json:"direct_keys,omitempty"`
+
+	// DirectPortForwarding The direct keys allow port forwarding, as the owner's permissions do (PRD §7.11.4).
+	DirectPortForwarding *bool              `json:"direct_port_forwarding,omitempty"`
+	Heartbeat            AgentHeartbeatPlan `json:"heartbeat"`
+
+	// Recording The recording policy of the template version the server was made from, which the agent records direct sessions under (PRD §7.12).
+	Recording *AgentBootstrapRecording `json:"recording,omitempty"`
 
 	// Run The bootstrap run, which the agent's reports name; set when `bootstrap` is.
 	Run *string `json:"run,omitempty"`
@@ -2115,6 +2205,9 @@ type AgentBootstrap struct {
 	// Steps The steps to run, in order; empty when `bootstrap` isn't set.
 	Steps []BootstrapStep `json:"steps"`
 }
+
+// AgentBootstrapRecording The recording policy of the template version the server was made from, which the agent records direct sessions under (PRD §7.12).
+type AgentBootstrapRecording string
 
 // AgentBootstrapMessage The control stream's `bootstrap` message: the run ended, and the server is running, or failed at `step`. At most 2 KiB.
 type AgentBootstrapMessage struct {
@@ -2214,11 +2307,77 @@ type AgentJoinRequest struct {
 	Token string `json:"token"`
 }
 
+// AgentRecordingResult What the agent recorded, when the session had a recording.
+type AgentRecordingResult struct {
+	// Incomplete The recording stopped early, or the agent couldn't send all of it.
+	Incomplete bool   `json:"incomplete"`
+	Sha256     string `json:"sha256"`
+	SizeBytes  int64  `json:"size_bytes"`
+}
+
+// AgentRecordingSize defines model for AgentRecordingSize.
+type AgentRecordingSize struct {
+	Size int64 `json:"size"`
+}
+
 // AgentRenewRequest defines model for AgentRenewRequest.
 type AgentRenewRequest struct {
 	// Csr A PEM `CERTIFICATE REQUEST` for the agent's new key. Only its key is used.
 	Csr string `json:"csr"`
 }
+
+// AgentSession defines model for AgentSession.
+type AgentSession struct {
+	// Id The session's id on the control server.
+	Id string `json:"id"`
+
+	// RecordingSize The bytes of its recording the control server holds, 0 when it has none yet.
+	RecordingSize int64 `json:"recording_size"`
+}
+
+// AgentSessionEnd defines model for AgentSessionEnd.
+type AgentSessionEnd struct {
+	BytesIn    int64     `json:"bytes_in"`
+	BytesOut   int64     `json:"bytes_out"`
+	EndedAt    time.Time `json:"ended_at"`
+	ExitStatus *int      `json:"exit_status,omitempty"`
+
+	// Files An scp or sftp session's files.
+	Files           *[]TransferFile       `json:"files,omitempty"`
+	FilesIncomplete *bool                 `json:"files_incomplete,omitempty"`
+	FilesOmitted    *int                  `json:"files_omitted,omitempty"`
+	Reason          AgentSessionEndReason `json:"reason"`
+
+	// Recording What the agent recorded, when the session had a recording.
+	Recording *AgentRecordingResult `json:"recording,omitempty"`
+}
+
+// AgentSessionEndReason defines model for AgentSessionEnd.Reason.
+type AgentSessionEndReason string
+
+// AgentSessionStart A direct session as the server's agent reports it starting (PRD §7.12).
+type AgentSessionStart struct {
+	// ClientAddr The client's address, from sshd's `SSH_CONNECTION`.
+	ClientAddr *string `json:"client_addr,omitempty"`
+
+	// Command The command line, or a subsystem's name.
+	Command *string `json:"command,omitempty"`
+
+	// KeyFingerprint The SHA256 fingerprint of the key the session logged in with, as the server read it from sshd's `SSH_USER_AUTH`. Best effort, since the user can change it; the audit entry marks it unverified.
+	KeyFingerprint *string               `json:"key_fingerprint,omitempty"`
+	Kind           AgentSessionStartKind `json:"kind"`
+
+	// Login The account the session logged in to.
+	Login string `json:"login"`
+	Pty   bool   `json:"pty"`
+
+	// Ref The agent's own name for the session, unique on its server.
+	Ref       string    `json:"ref"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// AgentSessionStartKind defines model for AgentSessionStart.Kind.
+type AgentSessionStartKind string
 
 // AgentStepMessage The control stream's `step` message (PRD §7.6.2): a step's progress, for the progress log. At most 8 KiB.
 type AgentStepMessage struct {
@@ -4470,6 +4629,11 @@ type AgentDownloadParams struct {
 // AgentDownloadParamsArch defines parameters for AgentDownload.
 type AgentDownloadParamsArch string
 
+// AgentRecordingAppendParams defines parameters for AgentRecordingAppend.
+type AgentRecordingAppendParams struct {
+	Offset int64 `form:"offset" json:"offset"`
+}
+
 // ListAuditEventsParams defines parameters for ListAuditEvents.
 type ListAuditEventsParams struct {
 	// Q A search in the query language of PRD §7.27, such as
@@ -4616,6 +4780,12 @@ type AgentJoinJSONRequestBody = AgentJoinRequest
 
 // AgentRenewJSONRequestBody defines body for AgentRenew for application/json ContentType.
 type AgentRenewJSONRequestBody = AgentRenewRequest
+
+// AgentSessionStartJSONRequestBody defines body for AgentSessionStart for application/json ContentType.
+type AgentSessionStartJSONRequestBody = AgentSessionStart
+
+// AgentSessionEndJSONRequestBody defines body for AgentSessionEnd for application/json ContentType.
+type AgentSessionEndJSONRequestBody = AgentSessionEnd
 
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest

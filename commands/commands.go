@@ -22,6 +22,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"mosh-attach": func() (cli.Command, error) {
 			return &MoshAttachCommand{Meta: meta}, nil
 		},
+		"session-record": func() (cli.Command, error) {
+			return &SessionRecordCommand{Meta: meta}, nil
+		},
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
 		},
