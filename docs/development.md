@@ -240,11 +240,12 @@ Releases are made by hand from the `release` workflow on `main`, from the Action
 
 - builds `tidepool` for Linux and macOS on amd64 and arm64, and publishes the archives and `checksums.txt` as a GitHub release;
 - builds the image for `linux/amd64` and `linux/arm64` and pushes it to `ghcr.io/josegonzalez/tidepool` as `<version>`, and as `<major>.<minor>` and `latest` unless the version is a prerelease;
-- signs `checksums.txt` (as `checksums.txt.sigstore.json`) and the image with cosign's keyless mode, using the workflow's GitHub OIDC identity, so there is no signing key to keep.
+- builds the base server image (`images/base/Dockerfile`, the agent and sshd for the Docker example provider's prebaked images, PRD §7.3.5) the same way and pushes it to `ghcr.io/josegonzalez/tidepool-base` with the same tags;
+- signs `checksums.txt` (as `checksums.txt.sigstore.json`) and both images with cosign's keyless mode, using the workflow's GitHub OIDC identity, so there is no signing key to keep.
 
 If the goreleaser job fails after the tag is pushed, fix the cause and use "Re-run failed jobs" on the same run; a new run refuses a commit that already has a version tag. Tags that aren't plain `vMAJOR.MINOR.PATCH`, such as `v1.2.3-rc.1`, are ignored when working out the next version.
 
-After the first release, make the new `tidepool` package on GHCR public once (the package's settings on GitHub, under "Change visibility"), since GHCR creates it private.
+After the first release, make the new `tidepool` and `tidepool-base` packages on GHCR public once (each package's settings on GitHub, under "Change visibility"), since GHCR creates them private.
 
 The version reaches the binary through `-ldflags "-X main.Version={{ .Version }}"` in `.goreleaser.yaml`: the tag without its `v`, or `<next patch>-SNAPSHOT-<commit>` for a snapshot. The image copies those same binaries, so `docker run --rm ghcr.io/josegonzalez/tidepool:<version> version` prints it.
 

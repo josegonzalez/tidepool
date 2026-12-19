@@ -45,6 +45,7 @@ var steps = []step{
 	{"create", stepCreate},
 	{"connect", stepConnect},
 	{"recording", stepRecording},
+	{"sshd restart", stepSSHDRestart},
 	{"stop", stepStop},
 	{"start", stepStart},
 	{"reconnect", stepConnect},
@@ -172,6 +173,49 @@ func stepCreate(t *testing.T, s *suite) {
 			t.Errorf("no succeeded %s step in the events: %+v", want, events.Items)
 		}
 	}
+	// The agent started sshd (§7.3.5): the image runs no sshd of its own.
+	started := false
+	for _, e := range events.Items {
+		if e.Kind == "step" && e.Step != nil && *e.Step == gen.Sshd && strings.HasSuffix(e.Detail, "; started sshd") {
+			started = true
+		}
+	}
+	if !started {
+		t.Errorf("the sshd step didn't start sshd: %+v", events.Items)
+	}
+	// The container made its own host key, and sshd left the agent's
+	// process for tini, PID 1, to reap.
+	name := s.container(t)
+	dockerExec(t, name, "test", "-s", "/etc/ssh/ssh_host_ed25519_key")
+	// sshd logs to the agent's state folder, and takes no passwords.
+	dockerExec(t, name, "test", "-f", "/var/lib/tidepool-agent/sshd.log")
+	if got := dockerExec(t, name, "sh", "-c", "sshd -T | grep -x 'passwordauthentication no'"); got == "" {
+		t.Error("sshd allows passwords")
+	}
+	if ppid := dockerExec(t, name, "sh", "-c", `ps -o ppid= -p "$(cat /run/sshd.pid)"`); ppid != "1" {
+		t.Errorf("sshd's parent is %q, want 1", ppid)
+	}
+}
+
+// stepSSHDRestart kills sshd, waits for the agent to start it again, and
+// connects through the gateway.
+func stepSSHDRestart(t *testing.T, s *suite) {
+	name := s.container(t)
+	before := dockerExec(t, name, "cat", "/run/sshd.pid")
+	dockerExec(t, name, "kill", before)
+	eventually(t, time.Minute, "the agent starting sshd again", func() (bool, string) {
+		out, err := exec.Command("docker", "exec", name, "sh", "-c", `pid=$(cat /run/sshd.pid) && kill -0 "$pid" && echo "$pid"`).Output()
+		pid := strings.TrimSpace(string(out))
+		return err == nil && pid != "" && pid != before, "sshd's pid is " + pid
+	})
+	stepConnect(t, s)
+}
+
+// dockerExec runs a command in the container and returns its trimmed
+// output.
+func dockerExec(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	return run(t, "docker", append([]string{"exec", name}, args...)...)
 }
 
 // marker is what the command prints; the command line holds the sum, not

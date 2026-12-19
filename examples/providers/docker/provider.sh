@@ -635,7 +635,7 @@ mode_create() {
   local -a agent_args=()
   if [[ $OPT_AGENT == mounted ]]; then
     args+=(--init --mount "type=bind,src=$DOCKER_PROVIDER_AGENT_BINARY,dst=$AGENT_PATH,readonly" --entrypoint "$AGENT_PATH")
-    agent_args=(agent)
+    agent_args=(agent --user-data "$USER_DATA_DIR/user-data")
   fi
 
   dk "${args[@]}" -- "$image" ${agent_args[@]+"${agent_args[@]}"} >/dev/null

@@ -299,11 +299,27 @@ root_owned() {
   local create
   create=$(grep '^create|' "$FAKE/calls")
   [[ $create == *"|--runtime|sysbox-runc|--network|dev|"* ]]
-  [[ $create == *"|--init|--mount|type=bind,src=/opt/tidepool/agent,dst=/usr/local/bin/tidepool,readonly|--entrypoint|/usr/local/bin/tidepool|--|img|agent" ]]
+  [[ $create == *"|--init|--mount|type=bind,src=/opt/tidepool/agent,dst=/usr/local/bin/tidepool,readonly|--entrypoint|/usr/local/bin/tidepool|--|img|agent|--user-data|/etc/tidepool/user-data" ]]
   : >"$FAKE/calls"
   call create '{"template":{"image":"img","provider_options":{"runtime":"privileged"}}}'
   [ "$status" -eq 0 ]
   grep -q '|--privileged|' "$FAKE/calls"
+}
+
+@test "a mounted agent reads the user-data the script copies in, and a prebaked image runs its own entrypoint" {
+  export DOCKER_PROVIDER_AGENT_BINARY=/opt/tidepool/agent
+  inspect running
+  call create '{"template":{"image":"img","provider_options":{"agent":"mounted"}}}'
+  [ "$status" -eq 0 ]
+  local create
+  create=$(grep '^create|' "$FAKE/calls")
+  [[ $create == *"|--entrypoint|/usr/local/bin/tidepool|--|img|agent|--user-data|/etc/tidepool/user-data" ]]
+  : >"$FAKE/calls"
+  call create '{"template":{"image":"img"}}'
+  [ "$status" -eq 0 ]
+  create=$(grep '^create|' "$FAKE/calls")
+  [[ $create == *"|--|img" ]]
+  [[ $create != *"--entrypoint"* ]]
 }
 
 @test "the runtime defaults to the operator's first" {

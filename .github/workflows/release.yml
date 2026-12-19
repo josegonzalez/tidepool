@@ -3,7 +3,7 @@ name: release
 # Started by hand from the Actions tab (or `gh workflow run release.yml -f
 # bump_type=minor`): works out the next version after the latest tag, tests
 # the commit, tags it only once the tests pass, then publishes the GitHub
-# release, the binaries and the image with GoReleaser and signs them with
+# release, the binaries and the images with GoReleaser and signs them with
 # cosign's keyless mode. Tags pushed by this workflow don't start other
 # workflows, so every release step runs here. When the goreleaser job fails
 # after the tag is pushed, use "Re-run failed jobs" on the same run: a new
@@ -182,7 +182,8 @@ jobs:
     permissions:
       # The GitHub release and its files.
       contents: write
-      # The image at ghcr.io/josegonzalez/tidepool and its signature.
+      # The images at ghcr.io/josegonzalez/tidepool and
+      # ghcr.io/josegonzalez/tidepool-base and their signatures.
       packages: write
       # Keyless cosign signing of checksums.txt and the image.
       id-token: write

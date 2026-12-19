@@ -85,10 +85,31 @@ A template chooses with its `provider_options` among what the operator's setting
 | --- | --- | --- |
 | `runtime` | `runc`, `runsc` (gVisor), `sysbox-runc` or `privileged` | `DOCKER_PROVIDER_RUNTIMES` lists the runtimes templates may choose, `runc,runsc` by default; the first is used without the option. `privileged` is root on the host, and devcontainers need `sysbox-runc` or `privileged`. |
 | `storage` | `volume` (named volumes, the default) or `bind` (folders on the host) | `bind` needs `DOCKER_PROVIDER_BIND_ROOT`, the host folder they are made in. Make it mode 0700, owned by root, on a filesystem mounted `nosuid,nodev`, so files from inside a server can't be used on the host. |
-| `agent` | `prebaked` (the image runs the agent, the default) or `mounted` | `mounted` needs `DOCKER_PROVIDER_AGENT_BINARY`, the agent's path on every host; it is bind-mounted read-only at `/usr/local/bin/tidepool` and run as `tidepool agent` under Docker's `--init`. |
+| `agent` | `prebaked` (the image runs the agent, the default) or `mounted` | `prebaked` needs an image built from the Tidepool base server image (see "Server images"). `mounted` needs `DOCKER_PROVIDER_AGENT_BINARY`, the agent's path on every host; it is bind-mounted read-only at `/usr/local/bin/tidepool` and run as `tidepool agent --user-data /etc/tidepool/user-data` under Docker's `--init`, and the agent installs sshd when the image has none. |
 | `network` | a Docker network name | `DOCKER_PROVIDER_NETWORKS` lists the networks templates may join; none by default, so containers use Docker's bridge and the agent's tunnel. A network shared with the Tidepool container suits containers on the control server's own host. |
 
 For example, in a template: `provider_options: { runtime: runsc, storage: bind }`.
+
+## Server images
+
+A template's `image` with the default `prebaked` agent is built `FROM` the Tidepool base server image, `ghcr.io/josegonzalez/tidepool-base`, published for `linux/amd64` and `linux/arm64` with every release under the release's version, `MAJOR.MINOR` and `latest`, and signed with cosign like the control server image. It is Debian slim with the agent, `openssh-server`, `sudo` and `tini`, and its entrypoint runs `tidepool agent --user-data /etc/tidepool/user-data` under `tini`. Add what your developers need and keep the entrypoint, and pin the base by digest:
+
+```dockerfile
+FROM ghcr.io/josegonzalez/tidepool-base:1.4@sha256:<digest>
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential && rm -rf /var/lib/apt/lists/*
+```
+
+Check its signature before you build from it:
+
+```sh
+cosign verify ghcr.io/josegonzalez/tidepool-base:1.4 \
+  --certificate-identity-regexp '^https://github.com/josegonzalez/tidepool/\.github/workflows/release\.yml@refs/heads/main$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The image holds no sshd host keys: each container makes its own the first time the agent starts sshd. Password, keyboard-interactive and root logins are off; users log in with Tidepool's SSH certificates. The agent starts sshd once its `sshd` bootstrap step has made sshd trust Tidepool's SSH CA, starts it again when it stops, and, after a restart, starts it at once when an earlier step already did, so direct SSH works while the control server can't be reached. The agent's version matches the base image's, and it upgrades itself to the control server's (PRD §7.6.4).
+
+With a `mounted` agent, any image works: when it has no sshd, the agent installs `openssh-server` with the first package manager it finds of `apk`, `apt-get`, `dnf`, `microdnf`, `yum` and `zypper`, and the `sshd` step fails when there is none. Either way the agent's settings turn password logins off. The agent never installs or starts sshd where PID 1 is a service manager (systemd, OpenRC, runit, s6, supervisord, or a sysvinit `init` with sshd's init script), as in a Sysbox container with an init system, since the service manager owns it there; under `tini` or Docker's `--init` it always runs sshd itself. sshd's log is `sshd.log` in the agent's state folder (`/var/lib/tidepool-agent`).
 
 ## What it does
 

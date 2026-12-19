@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
-# Builds the tidepool binary for Linux and macOS on amd64 and arm64, and the
-# control server image for linux/amd64 and linux/arm64. release.yml publishes
+# Builds the tidepool binary for Linux and macOS on amd64 and arm64, the
+# control server image and the base server image (images/base) for
+# linux/amd64 and linux/arm64. release.yml publishes
 # both and signs them with cosign's keyless mode; build.yml runs a snapshot
 # build that builds the image without pushing it. Try it locally with
 # `mise run release:snapshot`.
@@ -80,11 +81,39 @@ dockers_v2:
       "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
       "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
       "index,manifest:org.opencontainers.image.licenses": MIT
+  # The base server image (PRD §7.3.5): the agent and sshd, for images the
+  # Docker example provider runs with a prebaked agent. Same context, tags,
+  # platforms and signature as the control server image.
+  - id: tidepool-base
+    ids: [tidepool-linux]
+    dockerfile: images/base/Dockerfile
+    images:
+      - ghcr.io/josegonzalez/tidepool-base
+    tags:
+      - "{{ .Version }}"
+      - "{{ if and (not .Prerelease) (not .IsSnapshot) }}{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if and (not .Prerelease) (not .IsSnapshot) }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}-base"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.source: https://github.com/josegonzalez/tidepool
+      org.opencontainers.image.licenses: MIT
+    annotations:
+      "index,manifest:org.opencontainers.image.description": The Tidepool agent and sshd, for server images to build from.
+      "index,manifest:org.opencontainers.image.source": https://github.com/josegonzalez/tidepool
+      "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
+      "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "index,manifest:org.opencontainers.image.licenses": MIT
 
 # Both signatures use cosign's keyless mode with the release workflow's
 # GitHub OIDC identity, so there is no key to keep. checksums.txt gets a
 # Sigstore bundle, checksums.txt.sigstore.json, published with the release;
-# the image's signature is pushed to the registry next to it.
+# each image's signature is pushed to the registry next to it.
 signs:
   - cmd: cosign
     artifacts: checksum

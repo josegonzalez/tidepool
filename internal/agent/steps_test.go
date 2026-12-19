@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestSSHDStepInConfig(t *testing.T) {
 	s, m := newSteps(t)
 	m.Write(SSHDConfig, "Port 22\nMatch User git\n  X11Forwarding no\n")
 	m.RemoveAll("/usr/bin/systemctl")
-	m.Write("/run/sshd.pid", "1234\n")
+	m.Write("/run/sshd.pid", strconv.Itoa(m.Process("sshd", "S"))+"\n")
 	for range 2 {
 		out, err := s.sshd(t.Context(), []string{testCAKey})
 		if err != nil {
@@ -75,7 +76,7 @@ func TestSSHDStepInConfig(t *testing.T) {
 	if got := m.Read(SSHDConfig); got != want {
 		t.Errorf("sshd_config = %q", got)
 	}
-	if got := m.Ran(); !slices.Contains(got, "kill hangup 1234") {
+	if got := m.Ran(); !slices.Contains(got, "kill hangup "+strings.TrimSpace(m.Read("/run/sshd.pid"))) {
 		t.Errorf("ran %q", got)
 	}
 }
@@ -86,13 +87,23 @@ func TestSSHDStepReload(t *testing.T) {
 	// systemd that has no sshd unit, a bad pid file and a good one.
 	m.Fail("systemctl", errors.New("exit status 5"), "")
 	m.Write("/run/sshd.pid", "nope")
-	m.Write("/var/run/sshd.pid", "77")
-	if got := s.reloadSSHD(t.Context()); got != "reloaded sshd" || !slices.Contains(m.Ran(), "kill hangup 77") {
-		t.Errorf("reload = %q, ran %q", got, m.Ran())
+	pid := m.Process("sshd", "S")
+	m.Write("/var/run/sshd.pid", strconv.Itoa(pid))
+	if got, err := s.reloadSSHD(t.Context()); err != nil || got != "reloaded sshd" || !slices.Contains(m.Ran(), "kill hangup "+strconv.Itoa(pid)) {
+		t.Errorf("reload = %q %v, ran %q", got, err, m.Ran())
 	}
 	m.Fail("kill", errors.New("no such process"), "")
-	if got := s.reloadSSHD(t.Context()); got != "sshd isn't running; it reads the settings when it starts" {
-		t.Errorf("reload = %q", got)
+	if got, err := s.reloadSSHD(t.Context()); err == nil {
+		t.Errorf("reload of an sshd that takes no signal = %q", got)
+	}
+	m.Fail("kill", nil, "")
+	// A pid file whose pid is gone, a zombie or another program, as a
+	// restarted container's stale pid file names, isn't signalled.
+	for _, p := range []int{pid + 1000, m.Process("sshd", "Z"), m.Process("tidepool", "S")} {
+		m.Write("/var/run/sshd.pid", strconv.Itoa(p))
+		if got, _ := s.reloadSSHD(t.Context()); got != "sshd isn't running; it reads the settings when it starts" {
+			t.Errorf("pid %d: reload = %q", p, got)
+		}
 	}
 }
 

@@ -133,6 +133,8 @@ type Agent struct {
 	probe *probe
 	// keys reports sshd's host keys (§7.11.7).
 	keys *hostKeyReporter
+	// sshd keeps sshd running where no service manager does (§7.3.5).
+	sshd *sshdSupervisor
 }
 
 const (
@@ -187,7 +189,8 @@ func New(o Options) (*Agent, error) {
 		o.System = HostSystem{OutputDir: o.StateDir}
 	}
 	a.out = &sender{}
-	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir}, out: a.out, sleep: a.sleep, log: a.log}
+	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
+	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
@@ -242,6 +245,10 @@ func (a *Agent) removeOutputs() {
 func (a *Agent) Run(ctx context.Context) error {
 	a.resumeUpgrade()
 	defer a.stopUpgrade()
+	sctx, stopSSHD := context.WithCancel(ctx)
+	supervised := make(chan struct{})
+	go func() { a.sshd.run(sctx); close(supervised) }()
+	defer func() { stopSSHD(); <-supervised }()
 	defer a.boot.stop()
 	for ctx.Err() == nil {
 		id, err := a.identity(ctx)

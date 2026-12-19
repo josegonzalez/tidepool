@@ -64,6 +64,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M6.9 gateway host key checks for servers
 - [x] M6.10 scp and sftp file names and sizes
 - [x] M6.11 ProxyJump and ssh-config
+- [x] M6.12 the agent runs sshd, and the base server image
 
 ## M7 - lifecycle policy
 
