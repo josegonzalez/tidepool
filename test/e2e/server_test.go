@@ -219,6 +219,19 @@ func startServer(t *testing.T, bin, agentBin, arch string) *server {
 			"regions":  []string{"local"},
 			// The image runs the agent (§7.4.3).
 			"agent_install": "prebaked",
+		}, map[string]any{
+			// Stop on idle (§7.7): only open sessions count, so a server
+			// with none stops idleTimeout after its last one closed.
+			"name":             idleTemplateName,
+			"provider":         "docker",
+			"image":            image,
+			"size":             "small",
+			"arch":             arch,
+			"regions":          []string{"local"},
+			"agent_install":    "prebaked",
+			"idle_timeout":     idleTimeout.String(),
+			"warnings":         []string{"5s"},
+			"activity_signals": []string{"sessions"},
 		}},
 	}
 	// YAML is a superset of JSON.
@@ -290,6 +303,10 @@ const (
 	tempPassword = "a temporary password"
 	password     = "the e2e admin's password"
 	templateName = "e2e"
+	// idleTemplateName's servers stop after idleTimeout without a
+	// session.
+	idleTemplateName = "e2e-idle"
+	idleTimeout      = 15 * time.Second
 )
 
 // client calls the API as the signed-in admin.

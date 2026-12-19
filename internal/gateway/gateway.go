@@ -213,6 +213,10 @@ type Options struct {
 	// the gateway (§7.13.2); without it a mosh bootstrap goes to the
 	// server like any other command.
 	Mosh Mosh
+	// Activity, when set, is told of each session to a server and its
+	// input and output, for the server's idle timer (§7.7.1,
+	// vms.Service).
+	Activity Activity
 	// Policy, when set, finds the session limits of a target
 	// (§7.11.6, ServerPolicy); DefaultSessionPolicy when nil.
 	Policy func(ctx context.Context, t Target) (SessionPolicy, error)

@@ -27,6 +27,11 @@
 // server was stopped (§7.4.5). A terminate revokes the server's tokens and
 // certificates (enroll.RevokeServer), and the enroll service refuses to
 // join a server that is terminating or terminated.
+//
+// The idle and lifetime timers (§7.7, RunTimers) stop or terminate
+// servers through the same jobs, with the system as actor (StopFor,
+// TerminateFor); the gateway tells the service of its sessions to a
+// server (SessionOpened, SessionClosed, SessionInput) for the idle timer.
 package vms
 
 import (
@@ -168,6 +173,10 @@ type VM struct {
 	AgentLastSeenAt time.Time
 	LastActivityAt  time.Time
 	AgentVersion    string
+	// LifetimeStartedAt is when the server's max lifetime began (§7.7.2):
+	// the first time it reached running, until its lifetime action
+	// stopped it.
+	LifetimeStartedAt time.Time
 }
 
 // Event is one line of a server's progress log and lifecycle. A
@@ -246,6 +255,9 @@ type Service struct {
 	installation string
 	sshCAKey     func() string
 	beats        heartbeats
+	// live is what the gateway saw of each server's sessions, for the
+	// idle timer (timers.go).
+	live liveSessions
 	// agentRead, when set by a test, runs in Bootstrapped between its
 	// read and its write transaction.
 	agentRead func()
@@ -352,7 +364,7 @@ func newID() string { return strings.ToLower(rand.Text()) }
 const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.template_id, coalesce(t.name, v.template_id),
 	v.template_version, v.provider_id, v.region, v.arch, v.state, coalesce(v.instance_id, ''), coalesce(v.addresses, ''),
 	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at, v.agent_last_seen_at,
-	v.last_activity_at, coalesce(v.agent_version, '')`
+	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -361,10 +373,10 @@ type scanner interface{ Scan(dest ...any) error }
 func scanVM(r scanner) (VM, error) {
 	var v VM
 	var addrs string
-	var running, terminated, seen, active sql.NullTime
+	var running, terminated, seen, active, lifetime sql.NullTime
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
-		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion); err != nil {
+		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime); err != nil {
 		return VM{}, err
 	}
 	if addrs != "" {
@@ -372,6 +384,7 @@ func scanVM(r scanner) (VM, error) {
 	}
 	v.RunningSince, v.TerminatedAt = running.Time, terminated.Time
 	v.AgentLastSeenAt, v.LastActivityAt = seen.Time, active.Time
+	v.LifetimeStartedAt = lifetime.Time
 	return v, nil
 }
 

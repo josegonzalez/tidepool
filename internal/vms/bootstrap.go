@@ -443,8 +443,7 @@ func (h *heartbeats) due(id string, now time.Time) bool {
 // Heartbeat records the agent's heartbeat: the server's agent was seen
 // now and, when one of the template's enabled activity signals says so,
 // was active (§7.7.1). A heartbeat sooner than minHeartbeat after the
-// last recorded one is dropped. What a server without heartbeats does is
-// M7's.
+// last recorded one is dropped. The idle timer reads both (timers.go).
 func (s *Service) Heartbeat(ctx context.Context, id string, hb Heartbeat) error {
 	now := s.clock.Now().UTC()
 	if !s.beats.due(id, now) {
@@ -461,16 +460,17 @@ func (s *Service) Heartbeat(ctx context.Context, id string, hb Heartbeat) error 
 	if err != nil {
 		return fmt.Errorf("vms: reading %s: %w", id, err)
 	}
-	active := false
+	var active time.Time
 	if ver, err := s.tpls.Version(ctx, tplID, tplVersion); err == nil {
 		active = activeBy(ver.Settings.ActivitySignals, ver.Settings.AgentLoad.CPUPercent, ver.Settings.AgentLoad.Processes,
 			ver.Settings.IdleTimeout.Std(), hb, now)
 	}
 	q := `UPDATE vms SET agent_last_seen_at = ?`
 	args := []any{now}
-	if active {
-		q += `, last_activity_at = ?`
-		args = append(args, now)
+	if !active.IsZero() {
+		// Activity never moves back: the gateway's may be later.
+		q += `, last_activity_at = CASE WHEN last_activity_at IS NULL OR last_activity_at < ? THEN ? ELSE last_activity_at END`
+		args = append(args, active, active)
 	}
 	_, err = s.st.DB().ExecContext(ctx, q+` WHERE id = ?`, append(args, id)...)
 	if err != nil {
@@ -479,33 +479,44 @@ func (s *Service) Heartbeat(ctx context.Context, id string, hb Heartbeat) error 
 	return nil
 }
 
-// activeBy reports whether the heartbeat shows activity by one of the
-// enabled signals: an open session, input within the idle timeout, the
-// CPU above its threshold or a listed process running. Previews are the
-// control server's to see (§7.18).
-func activeBy(signals []string, cpuPercent int, processes []string, idle time.Duration, hb Heartbeat, now time.Time) bool {
+// activeBy returns when the heartbeat last showed activity by one of the
+// enabled signals, or zero when it shows none: now for an open session,
+// the CPU above its threshold or a listed process running, and the
+// input's own time for input within the idle timeout, so the idle timer
+// counts from the input rather than from the heartbeat that reported it.
+// Previews are the control server's to see (§7.18).
+func activeBy(signals []string, cpuPercent int, processes []string, idle time.Duration, hb Heartbeat, now time.Time) time.Time {
+	var at time.Time
 	for _, sig := range signals {
 		switch sig {
 		case "sessions":
 			if hb.Sessions > 0 {
-				return true
+				return now
 			}
 		case "input":
 			if !hb.InputAt.IsZero() && now.Sub(hb.InputAt) < idle {
-				return true
+				at = latest(at, minTime(hb.InputAt, now))
 			}
 		case "agent_load":
 			if hb.CPUPercent > float64(cpuPercent) {
-				return true
+				return now
 			}
 			for _, p := range hb.Processes {
 				if slices.Contains(processes, p) {
-					return true
+					return now
 				}
 			}
 		}
 	}
-	return false
+	return at
+}
+
+// minTime is the earlier of a and b.
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // AgentConnected records that the server's agent opened its tunnel,

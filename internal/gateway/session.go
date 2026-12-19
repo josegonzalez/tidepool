@@ -45,6 +45,9 @@ type session struct {
 	// canceled, and agent the agent forwarding requests: while one is 0,
 	// the server's forwarded or agent channels are refused.
 	remote, agent atomic.Int32
+	// held are the remote forwards the server granted and that weren't
+	// canceled, which keep the server active (§7.7.1).
+	held heldForwards
 	// jumpTo is the host a ProxyJump's channel named, for its nested
 	// connection, which is routed to it rather than by its user name
 	// (jump.go).
@@ -189,6 +192,7 @@ func (ss *session) run(ctx context.Context) {
 	}
 	ss.c.closeBy(byUser)
 	wg.Wait()
+	ss.held.end(s, t)
 	s.log.Info("gateway: disconnected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
 		slog.String("client_ip", ss.c.ip))
 }

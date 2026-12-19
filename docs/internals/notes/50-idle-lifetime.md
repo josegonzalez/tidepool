@@ -1,0 +1,27 @@
+# #50 Idle and lifetime actions
+
+## What the PRD said
+
+§7.7.1 listed the activity signals: open SSH, mosh, web terminal or job sessions, recent input, agent load and preview traffic. §7.7.2 said the idle action (`stop` or `terminate`) runs once the idle timeout passes with no activity, and the lifetime action once the max lifetime passes, counted "from reaching `running`". It also said a stopped server's own timers stop, but a `terminate` lifetime action still terminates a stopped server whose lifetime passes. §7.6.6 said idle actions wait for the template's offline grace when the control server can't reach the server. Several things were left open: whether lifetime starts again on each start, which gateway activity counts, what happens to sessions that are open when an action runs, and when a server counts as unreachable. §7.6.3 said nothing acted on heartbeats yet.
+
+## What was done
+
+The idle timer runs while a server is `running`. It counts from the later of the server's last activity and when it last became `running`, so each start begins it again. The lifetime counts from the first time the server became `running`, kept in the new column `vms.lifetime_started_at` (migration 0021), and keeps counting while the server is stopped. When it passes on a stopped server, a `terminate` action runs and a `stop` action does nothing. A lifetime action that stops the server clears the column, so the next start begins a new lifetime. A user's stop or an idle stop keeps it. When both timers have passed, the lifetime action runs.
+
+Activity comes from the agent's heartbeats, as before, and from the gateway. The gateway tells `vms.Service` about every session that holds a session slot: SSH, web terminal, mosh through the gateway (its slot is handed from the bootstrap to the mosh session) and ProxyJump's. It also tells it about port forwards: each `direct-tcpip` or `forwarded-tcpip` channel while it is open, and each remote forward from when the server grants it until it is canceled or its connection ends. All of these count as open sessions. Data each way through a session or a forwarded channel counts as recent input, passed on at most once a second per channel. A remote forward counts only once the server has answered that it granted it, so one asked for without a reply counts for nothing. A session or forward closing counts as activity at that moment. The gateway's view is kept in memory. It is recorded in `last_activity_at` when the first session or forward to a server opens, at each timer check and as the control server stops, so the API shows it and a restart doesn't lose it. `last_activity_at` never moves back. A heartbeat whose only activity is input records the input's own time, not the heartbeat's, so the idle timer counts from the input; this covers direct sessions, which report through heartbeats too.
+
+Migration 0021 backfills `lifetime_started_at` with the upgrade's time for running and stopped servers, so existing servers get a fresh lifetime from the upgrade. Backfilling from their old run or creation time would let the first timer check terminate a stopped server older than its max lifetime, destroying its disk.
+
+A running server whose agent hasn't been seen for three heartbeat intervals (90 seconds) counts as unreachable. Its idle action then waits until `agent.offline_grace` has passed since the agent was last seen. Lifetime actions don't wait.
+
+`vms.Service.RunTimers` checks the timers at startup, when the earliest one runs, and at least every 30 seconds, on `internal/clock`. An action goes through the new `StopFor` and `TerminateFor` helpers' path, which moves the server to `stopping` or `terminating` and enqueues the usual `vm.stop` or `vm.terminate` job. The same transaction first checks that the action is still due, so a session that opened since the check holds it. The action is audited as `vm.stop` or `vm.terminate` with `system` as actor and the reason (`idle` with `idle_timeout`, or `lifetime` with `max_lifetime`), and shown in the activity feed as, for example, `stopping  idle for 1h`. Open sessions get no special handling: the provider's stop ends them, and they end as `target_closed`.
+
+`vms.Timers` and `vms.Service.TimersOf` give each server's idle and lifetime times in one place, for pausing (#51) to hold and warnings (#52) to come before. The Docker end-to-end suite's "stop on idle" step creates a server from a template with a 15-second idle timeout and only the sessions signal. It holds an SSH session open past that timeout, then checks that the server stops on its own, audited as an idle stop by the system.
+
+Left for later: the agent's own offline action and the "agent missing" flag (§7.6.5, §7.6.6) go to #55. Job sessions and preview traffic count once jobs and previews exist. Waiting for a degraded provider (§7.34) is also M7.6.
+
+PRD sections updated: §7.6.3, §7.6.6, §7.7.1, §7.7.2 and §10.1.
+
+## Why
+
+The user chose the lifetime rule: a lifetime is the server's age, so stops don't reset it, but a server that the lifetime stop action stopped gets a fresh lifetime, so a restart isn't stopped again at once. The user also asked for port forwards to count as activity alongside sessions, since a tunnel to a database or a dev server is real use. The lead chose no special handling for open sessions, since the notices that warn them are #52's, and the 90-second unreachable rule with lifetime not waiting for the offline grace.

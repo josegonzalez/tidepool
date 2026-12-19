@@ -447,7 +447,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
-		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Permissions: authSvc.Permissions, Clock: c.clock, Logger: logger})
+		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions, Clock: c.clock,
+		Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
@@ -602,6 +603,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { enrollSvc.Run(runCtx); close(enrollDone) }()
 	reconcileDone := make(chan struct{})
 	go func() { reconciler.Run(runCtx); close(reconcileDone) }()
+	// The idle and lifetime timers (§7.7) run their actions through the
+	// queue's stop and terminate jobs.
+	timersDone := make(chan struct{})
+	go func() { vmSvc.RunTimers(runCtx); close(timersDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -649,6 +654,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-authDone
 	<-enrollDone
 	<-reconcileDone
+	<-timersDone
+	// The gateway's sessions have closed: their activity is kept for the
+	// idle timers after the restart.
+	if ferr := vmSvc.FlushActivity(context.Background()); ferr != nil {
+		logger.Error("recording the gateway's last activity", "error", ferr.Error())
+	}
 	return err
 }
 

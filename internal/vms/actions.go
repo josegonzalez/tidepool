@@ -229,9 +229,13 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	args := []any{string(to), now, nullStr(errMsg)}
 	switch to {
 	case StateRunning:
-		q += `, running_since = ?`
-		args = append(args, now)
+		// The max lifetime begins the first time the server runs (§7.7.2).
+		q += `, running_since = ?, lifetime_started_at = coalesce(lifetime_started_at, ?)`
+		args = append(args, now, now)
 		v.RunningSince = now
+		if v.LifetimeStartedAt.IsZero() {
+			v.LifetimeStartedAt = now
+		}
 	case StateStopped, StateTerminated, StateFailed:
 		q += `, running_since = NULL`
 		v.RunningSince = time.Time{}
@@ -301,6 +305,14 @@ func (s *Service) Terminate(ctx context.Context, id string) (VM, jobs.Job, error
 	if err != nil {
 		return VM{}, jobs.Job{}, err
 	}
+	s.terminated(ctx, v, job)
+	return v, job, nil
+}
+
+// terminated follows a server's move to terminating: it cancels the
+// server's other pending jobs and revokes its join tokens and
+// certificates.
+func (s *Service) terminated(ctx context.Context, v VM, job jobs.Job) {
 	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
 		s.log.Error("vms: cancelling a terminated server's jobs", "vm", v.ID, "error", err.Error())
 	}
@@ -308,7 +320,6 @@ func (s *Service) Terminate(ctx context.Context, id string) (VM, jobs.Job, error
 		// The terminate job revokes them again before it finishes.
 		s.log.Error("vms: revoking a terminated server's agent", "vm", v.ID, "error", err.Error())
 	}
-	return v, job, nil
 }
 
 // cancelPending cancels the server's pending jobs but keep. A running
@@ -328,4 +339,103 @@ func (s *Service) cancelPending(ctx context.Context, id, keep string) error {
 		}
 	}
 	return nil
+}
+
+// StopFor stops a running or bootstrapping server for the system, for
+// reason, as its idle or lifetime timer (§7.7.2) or a quota says.
+// Audited as vm.stop with the system as actor and the reason.
+func (s *Service) StopFor(ctx context.Context, id, reason string) (VM, jobs.Job, error) {
+	v, job, _, err := s.actFor(ctx, id, StateStopping, sysAction{reason: reason})
+	return v, job, err
+}
+
+// TerminateFor terminates a server for the system, for reason, as
+// Terminate does. Audited as vm.terminate with the system as actor and
+// the reason.
+func (s *Service) TerminateFor(ctx context.Context, id, reason string) (VM, jobs.Job, error) {
+	v, job, _, err := s.actFor(ctx, id, StateTerminating, sysAction{reason: reason})
+	return v, job, err
+}
+
+// sysAction is a stop or terminate the system makes for a reason.
+type sysAction struct {
+	reason string
+	// details are added to the audit entry's, and summary, when set, is
+	// the activity feed's line.
+	details map[string]any
+	summary string
+	// due, when set, is asked in the transaction whether the action is
+	// still due for the server as it is then; when it isn't, or the
+	// server's state doesn't allow the action, nothing happens.
+	due func(v VM) bool
+	// then, when set, runs in the transaction once the state moved.
+	then func(tx *sql.Tx, v VM) error
+}
+
+// actFor moves the server to to, stopping or terminating, for the
+// system, and enqueues the job that carries it out. It reports whether
+// it did, which is false only when a.due said no.
+func (s *Service) actFor(ctx context.Context, id string, to State, a sysAction) (VM, jobs.Job, bool, error) {
+	ctx = audit.WithActor(ctx, audit.System)
+	from := []State{StateRunning, StateBootstrapping}
+	kind, action := KindStop, "vm.stop"
+	opts := []jobs.EnqueueOption{jobs.ForVM(id), jobs.DedupePendingForVM()}
+	if to == StateTerminating {
+		from = []State{StatePending, StateProvisioning, StateBootstrapping, StateRunning, StateStopping, StateStopped, StateFailed}
+		kind, action = KindTerminate, "vm.terminate"
+		opts = append(opts, jobs.RetryForever())
+	}
+	var (
+		v   VM
+		job jobs.Job
+		ran bool
+	)
+	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		ran = false
+		var err error
+		if v, err = get(ctx, tx, id); err != nil {
+			return err
+		}
+		allowed := slices.Contains(from, v.State)
+		if a.due != nil && (!allowed || !a.due(v)) {
+			return nil
+		}
+		if !allowed {
+			return ErrState
+		}
+		if v, err = s.setStateTx(ctx, tx, v, to, ""); err != nil {
+			return err
+		}
+		if a.then != nil {
+			if err := a.then(tx, v); err != nil {
+				return err
+			}
+		}
+		details := map[string]any{"reason": a.reason}
+		for k, val := range a.details {
+			details[k] = val
+		}
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: target(v), Details: details}); err != nil {
+			return err
+		}
+		summary := a.summary
+		if summary == "" {
+			summary = string(to) + "  " + a.reason
+		}
+		if err := record(s.entry(ctx, v, "vm."+string(to), summary)); err != nil {
+			return err
+		}
+		if job, _, err = s.queue.EnqueueTx(ctx, tx, kind, jobPayload{VMID: id}, opts...); err != nil {
+			return err
+		}
+		ran = true
+		return nil
+	})
+	if err != nil {
+		return VM{}, jobs.Job{}, false, err
+	}
+	if ran && to == StateTerminating {
+		s.terminated(ctx, v, job)
+	}
+	return v, job, ran, nil
 }

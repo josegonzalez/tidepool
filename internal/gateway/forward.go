@@ -283,15 +283,63 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 		ss.remote.Add(1)
 	}
 	ok, payload, err := client.SendRequest(req.Type, req.WantReply, req.Payload)
-	if req.WantReply {
-		_ = req.Reply(ok && err == nil, payload)
-	}
 	granted := err == nil && (ok || !req.WantReply)
+	// The idle timer counts only a forward the server said it granted,
+	// before the user hears so.
 	switch {
 	case asks && !granted:
 		ss.remote.Add(-1)
-	case !asks && granted:
+	case asks:
+		if ok && err == nil {
+			ss.held.add(ss.srv, t)
+		}
+	case granted:
 		release(&ss.remote)
+		ss.held.remove(ss.srv, t)
+	}
+	if req.WantReply {
+		_ = req.Reply(ok && err == nil, payload)
+	}
+}
+
+// heldForwards counts a connection's remote forwards the server granted,
+// telling Activity of each as a session that opens when it is granted
+// and closes when it is canceled or the connection ends.
+type heldForwards struct {
+	mu   sync.Mutex
+	n    int
+	done bool
+}
+
+// add tells Activity of a granted forward, unless the connection ended.
+func (h *heldForwards) add(s *Server, t Target) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done {
+		return
+	}
+	h.n++
+	s.activityOpened(t)
+}
+
+// remove tells Activity a forward was canceled, when one is held.
+func (h *heldForwards) remove(s *Server, t Target) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.n == 0 {
+		return
+	}
+	h.n--
+	s.activityClosed(t)
+}
+
+// end tells Activity every held forward closed, as the connection ended.
+func (h *heldForwards) end(s *Server, t Target) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.done = true
+	for ; h.n > 0; h.n-- {
+		s.activityClosed(t)
 	}
 }
 
@@ -457,7 +505,8 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 		tap.Close(EndGateway)
 		return
 	}
-	slot := ss.forwardSlot()
+	slot := ss.forwardSlot(t)
+	f.slot = slot
 	slot.Start(func(string) {}, func(*Refusal) { f.close() })
 	f.relay()
 	reason := f.reason()
@@ -478,8 +527,13 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 
 // forwardSlot is a forwarded channel's timer: the connection's session
 // policy, without counting against the user's sessions.
-func (ss *session) forwardSlot() *SessionSlot {
-	return &SessionSlot{s: ss.srv, p: ss.policy, uncounted: true}
+func (ss *session) forwardSlot(t Target) *SessionSlot {
+	slot := &SessionSlot{s: ss.srv, p: ss.policy, uncounted: true}
+	// A forwarded channel keeps the server active while it is open.
+	if ss.srv.activityOpened(t) {
+		slot.vm = t.Agent.ID
+	}
+	return slot
 }
 
 // forwardTap is the Tap's watch of a forwarded channel.
@@ -498,8 +552,11 @@ func (ss *session) forwardTap(ctx context.Context, t Target, kind, command strin
 type forwarded struct {
 	user, server ssh.Channel
 	tap          SessionTap
-	once         sync.Once
-	mu           sync.Mutex
+	// slot, when set, is told of the data each way, for the server's
+	// idle timer.
+	slot *SessionSlot
+	once sync.Once
+	mu   sync.Mutex
 	// first is the side whose data ended first, or the gateway's when
 	// it closed the channel.
 	first string
@@ -507,14 +564,19 @@ type forwarded struct {
 
 // relay copies data both ways until both end or the channel is closed.
 func (f *forwarded) relay() {
+	in, out := f.tap.Input, f.tap.Output
+	if f.slot != nil {
+		in = func(p []byte) error { f.slot.Input(); return f.tap.Input(p) }
+		out = func(p []byte) error { f.slot.output(); return f.tap.Output(p) }
+	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, err := io.Copy(f.server, seenReader{f.user, f.tap.Input})
+		_, err := io.Copy(f.server, seenReader{f.user, in})
 		f.ended(EndClient, err)
 		_ = f.server.CloseWrite()
 	})
 	wg.Go(func() {
-		_, err := io.Copy(f.user, seenReader{f.server, f.tap.Output})
+		_, err := io.Copy(f.user, seenReader{f.server, out})
 		f.ended(EndTarget, err)
 		_ = f.user.CloseWrite()
 	})

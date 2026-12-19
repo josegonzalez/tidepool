@@ -68,7 +68,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M7 - lifecycle policy
 
-- [ ] M7.1 activity signals, idle and lifetime actions
+- [x] M7.1 activity signals, idle and lifetime actions
 - [ ] M7.2 pausing and extending
 - [ ] M7.3 warnings and in-session notices
 - [ ] M7.4 quotas and cost
