@@ -131,6 +131,8 @@ type Agent struct {
 	out   *sender
 	boot  *booter
 	probe *probe
+	// keys reports sshd's host keys (§7.11.7).
+	keys *hostKeyReporter
 }
 
 const (
@@ -187,6 +189,8 @@ func New(o Options) (*Agent, error) {
 	a.out = &sender{}
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
+	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
+	a.boot.sshdDone = a.keys.report
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys
 	a.up.backoff = Backoff{Min: a.backoff.Min, Max: max(a.backoff.Max, maxDownloadWait), Rand: a.backoff.Rand}
@@ -437,6 +441,7 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	go func() { t.Serve(sctx, a.streams); close(served) }()
 	// The bootstrap and heartbeats use the tunnel while it is open.
 	a.out.use(t)
+	a.keys.reset(t.ServerVersion() != "" && t.ServerVersion() == a.version)
 	worked := make(chan struct{})
 	go func() { a.tunnelWork(sctx, ctx, id); close(worked) }()
 	defer func() {

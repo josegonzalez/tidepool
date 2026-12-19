@@ -34,6 +34,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
@@ -91,6 +92,10 @@ type Options struct {
 	// Without it, or without Templates or Providers, the page isn't
 	// mounted.
 	Reconcile *reconcile.Service
+	// HostKeys is the SSH host keys that wait for a decision, which the
+	// needs attention page lists with Accept and Dismiss (§7.11.7);
+	// without it the page lists none.
+	HostKeys *hostkeys.Service
 	// Keys is the key rotation the keys page shows (§8.7.4). Without it,
 	// the page isn't mounted.
 	Keys Keys
@@ -115,6 +120,7 @@ type UI struct {
 	vms       *vms.Service
 	perms     vmsapi.PermsFunc
 	reconcile *reconcile.Service
+	hostKeys  *hostkeys.Service
 	keys      Keys
 	sessions  *recording.Service
 	assets    *assets
@@ -133,7 +139,7 @@ func New(o Options) (*UI, error) {
 func build(fsys fs.FS, o Options) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions}
+		reconcile: o.Reconcile, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}

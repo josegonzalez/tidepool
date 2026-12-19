@@ -7,6 +7,7 @@ import (
 	"net"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -106,7 +107,33 @@ const (
 	// that wasn't running in time, while the connection waited for it.
 	CodeServerFailed = "server_failed"
 	CodeWaitTimeout  = "wait_timeout"
+	// CodeHostKeyUnknown is a server that presented an SSH host key
+	// when none is pinned for it, and CodeHostKeyChanged one whose key
+	// doesn't match the pinned ones (§7.11.7).
+	CodeHostKeyUnknown = "host_key_unknown"
+	CodeHostKeyChanged = "host_key_changed"
 )
+
+// hostKeyRefusal is the refusal for a host key check's error: a
+// *hostkeys.Mismatch tells the user what happened and what to do; any
+// other error is the check failing, refused as a failed hop.
+func hostKeyRefusal(t Target, err error) error {
+	m := &hostkeys.Mismatch{}
+	switch {
+	case err == nil:
+		return nil
+	case !errors.As(err, &m):
+		return err
+	case m.Pending:
+		return &Refusal{Code: CodeHostKeyUnknown, Message: fmt.Sprintf("server %q presented an SSH host key Tidepool hasn't pinned (%s), "+
+			"so the gateway didn't connect: its agent hasn't reported its keys yet. Try again in a minute, or ask an admin to "+
+			"check the key on Needs attention", t.Name, m.Fingerprint)}
+	default:
+		return &Refusal{Code: CodeHostKeyChanged, Message: fmt.Sprintf("server %q presented an SSH host key that doesn't match "+
+			"the keys Tidepool pinned for it (%s), so the gateway didn't connect, in case it isn't the server. Ask an admin to "+
+			"review the key on Needs attention", t.Name, m.Fingerprint)}
+	}
+}
 
 // maxShownName bounds a requested name repeated in a message.
 const maxShownName = 64

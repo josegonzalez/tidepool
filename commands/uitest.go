@@ -14,6 +14,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -24,11 +25,12 @@ import (
 func init() {
 	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, rules: map[string]auth.Rule{
 		// Any signed-in browser test may publish entries.
-		"POST /test/activity":         {},
-		"POST /test/activity/seed":    {},
-		"POST /test/vms/{id}/agent":   {},
-		"POST /test/vms/{id}/step":    {},
-		"POST /test/vms/{id}/session": {},
+		"POST /test/activity":          {},
+		"POST /test/activity/seed":     {},
+		"POST /test/vms/{id}/agent":    {},
+		"POST /test/vms/{id}/step":     {},
+		"POST /test/vms/{id}/session":  {},
+		"POST /test/vms/{id}/host-key": {},
 	}}
 }
 
@@ -65,7 +67,10 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //     session through the gateway would, without an instance: a
 //     terminal, a few lines of colored output and the keys typed, and an
 //     exit status of 0.
-func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service) func(chi.Router) {
+//   - POST /test/vms/{id}/host-key reports the form value report as the
+//     server's host keys, as its agent would, when set, and has the
+//     server present the form value present to the gateway, when set.
+func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service, keys *hostkeys.Service) func(chi.Router) {
 	var seed sync.Once
 	return func(r chi.Router) {
 		r.Post("/test/activity", func(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +149,25 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/vms/{id}/host-key", func(w http.ResponseWriter, r *http.Request) {
+			id := pki.Identity{Kind: pki.KindVM, ID: chi.URLParam(r, "id")}
+			if report := r.FormValue("report"); report != "" {
+				if err := keys.Report(r.Context(), id, []string{report}); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if present := r.FormValue("present"); present != "" {
+				key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(present))
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				// The check refuses a key that isn't pinned; that is the point.
+				_ = keys.Check(r.Context(), id, key)
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})

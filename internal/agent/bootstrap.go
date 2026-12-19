@@ -104,6 +104,9 @@ type booter struct {
 	// deferred until the claim is released.
 	claimed  bool
 	deferred *deferredPlan
+	// sshdDone runs once the sshd step succeeded, which may have made
+	// the host keys: they are reported before the run ends.
+	sshdDone func()
 }
 
 // deferredPlan is a plan that came while an upgrade held the booter.
@@ -302,6 +305,9 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		cancel()
 		if err == nil {
 			report(gen.BootstrapStatusSucceeded, "", out)
+			if step == gen.Sshd && b.sshdDone != nil {
+				b.sshdDone()
+			}
 			return nil
 		}
 		if ctx.Err() != nil {

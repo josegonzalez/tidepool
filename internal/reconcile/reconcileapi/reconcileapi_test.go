@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
@@ -26,10 +27,11 @@ import (
 
 type harness struct {
 	*vmstest.Env
-	t   *testing.T
-	svc *reconcile.Service
-	h   http.Handler
-	v   *apitest.Validator
+	t    *testing.T
+	svc  *reconcile.Service
+	keys *hostkeys.Service
+	h    http.Handler
+	v    *apitest.Validator
 }
 
 func newHarness(t *testing.T) *harness {
@@ -38,6 +40,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{Env: e, t: t, v: apitest.New(t)}
 	h.svc = reconcile.New(reconcile.Options{Store: e.Store, Recorder: e.Recorder, Queue: e.Queue, Providers: e.Providers,
 		VMs: e.Service, Config: func() *config.Config { return e.Config }, Clock: e.Clock, Logger: slog.New(slog.DiscardHandler)})
+	h.keys = hostkeys.New(hostkeys.Options{Store: e.Store, Recorder: e.Recorder, Clock: e.Clock, Logger: slog.New(slog.DiscardHandler)})
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper}
@@ -49,7 +52,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	srv := server.New(server.Options{Config: func() *config.Config { return e.Config }, Logger: slog.New(slog.DiscardHandler),
 		Clock: e.Clock, Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
-		Mount: Mount(Options{Service: h.svc})})
+		Mount: Mount(Options{Service: h.svc, HostKeys: h.keys})})
 	h.h = srv.Handler()
 	return h
 }

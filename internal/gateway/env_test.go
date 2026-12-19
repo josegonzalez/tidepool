@@ -29,6 +29,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
@@ -66,15 +67,21 @@ type env struct {
 	served  chan error
 	admin   auth.User
 	agent   *tunnel.Client
+	// keys pins and checks host keys; the sshd's are pinned as its agent
+	// reported them.
+	keys *hostkeys.Service
 }
 
 type envConfig struct {
-	limits  Limits
-	dial    Dialer
-	hostKey func(Target) ssh.HostKeyCallback
-	allow   func(context.Context, auth.User) error
-	sign    Signer
-	users   func(Users) Users
+	limits Limits
+	dial   Dialer
+	// hostKeys replaces the real host key checks.
+	hostKeys func(HostKeys) HostKeys
+	// unpinned leaves the sshd's host keys unreported.
+	unpinned bool
+	allow    func(context.Context, auth.User) error
+	sign     Signer
+	users    func(Users) Users
 	// random replaces admit's random numbers; 1, which never drops a
 	// connection, when nil.
 	random func() float64
@@ -126,17 +133,24 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	for _, m := range mods {
 		m(&ec)
 	}
+	e.keys = hostkeys.New(hostkeys.Options{Store: e.st, Recorder: e.rec, Clock: e.clock, Logger: log})
+	if !ec.unpinned {
+		e.report()
+	}
 	e.servers = newFakeFleet(e.clock)
 	resolve := Connector(ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
 		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log})
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: resolve,
-		Dial: ec.dial, HostKeyCallback: ec.hostKey, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Clock: e.clock, Logger: log}
+		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
 	}
 	o.Allow = RequireProxySignIn(e.auth.ProxySignInStale)
 	if ec.allow != nil {
 		o.Allow = ec.allow
+	}
+	if ec.hostKeys != nil {
+		o.HostKeys = ec.hostKeys(e.keys)
 	}
 	if ec.users != nil {
 		o.Users = ec.users(e.auth)
@@ -391,6 +405,7 @@ type testSSHD struct {
 	rejectShell bool
 	rejectPTY   bool
 	certs       []*ssh.Certificate
+	hosts       []ssh.Signer
 	requests    []string
 	channels    []string
 	conns       []*ssh.ServerConn
@@ -422,7 +437,7 @@ func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
 		d.mu.Unlock()
 		return &cert.Permissions, nil
 	}}
-	cfg.AddHostKey(host)
+	d.hosts = []ssh.Signer{host}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -436,10 +451,39 @@ func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
 			if err != nil {
 				return
 			}
-			go d.serve(c, cfg)
+			// Each connection presents the host keys it has then.
+			hc := *cfg
+			for _, h := range d.hostKeys() {
+				hc.AddHostKey(h)
+			}
+			go d.serve(c, &hc)
 		}
 	}()
 	return d
+}
+
+// hostKeys are the sshd's host keys.
+func (d *testSSHD) hostKeys() []ssh.Signer {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.hosts)
+}
+
+// setHostKeys replaces the sshd's host keys, for later connections.
+func (d *testSSHD) setHostKeys(hs ...ssh.Signer) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hosts = hs
+}
+
+// authorizedHostKeys are the sshd's host keys in authorized_keys form,
+// as its agent reports them.
+func (d *testSSHD) authorizedHostKeys() []string {
+	var out []string
+	for _, h := range d.hostKeys() {
+		out = append(out, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(h.PublicKey()))))
+	}
+	return out
 }
 
 func (d *testSSHD) serve(c net.Conn, cfg *ssh.ServerConfig) {

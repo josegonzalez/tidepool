@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -35,6 +36,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
@@ -91,7 +94,7 @@ var uiTest *uiTestHooks
 // uiTestHooks are the browser tests' hooks into the server.
 type uiTestHooks struct {
 	// routes adds the test routes.
-	routes func(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service) func(chi.Router)
+	routes func(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service, keys *hostkeys.Service) func(chi.Router)
 	// viewer wraps the feed's viewer.
 	viewer func(next activity.ViewerFunc) activity.ViewerFunc
 	// rules are the access rules of the test routes.
@@ -408,10 +411,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// and connecting starts or creates a server as connect.on_stopped and
 	// connect.on_missing say (§7.1.3, §7.11.2). Disabling a user, deleting
 	// a key or unlinking a proxy identity ends the connections they opened.
+	// The hop checks each server's SSH host key against the keys its agent
+	// reported, or an admin accepted, and refuses any other (§7.11.7).
+	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
 		Config: mgr.Current, Clock: c.clock, Logger: logger})
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: resolve, Dial: gateway.TunnelDialer(tunnels, c.sshPort),
+		Resolve: resolve, Dial: gateway.TunnelDialer(tunnels, c.sshPort), HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
@@ -427,7 +433,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Keys: keyring, Sessions: sessions})
+		Reconcile: reconciler, Keys: keyring, Sessions: sessions, HostKeys: hostKeys})
 	if err != nil {
 		return err
 	}
@@ -479,11 +485,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
-			reconcileapi.Mount(reconcileapi.Options{Service: reconciler})(r)
+			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
+			hostkeysapi.Mount(hostkeysapi.Options{Service: hostKeys, VMs: vmSvc})(r)
 			auditapi.Mount(auditOpts)(r)
 			oidcapi.Mount(oidcOpts)(r)
 			if uiTest != nil {
-				uiTest.routes(feed, c.clock, vmSvc, sessions)(r)
+				uiTest.routes(feed, c.clock, vmSvc, sessions, hostKeys)(r)
 			}
 		},
 		// The audit export and purge can outlast the request timeout, and
@@ -517,7 +524,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
-				Messages: vmsapi.AgentMessages(vmSvc), Opened: vmsapi.AgentOpened(vmSvc, logger)})(r)
+				Messages: agentMessages(vmsapi.AgentMessages(vmSvc), hostkeysapi.AgentMessages(hostKeys)), Opened: vmsapi.AgentOpened(vmSvc, logger)})(r)
 			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
 		},
 	})
@@ -764,4 +771,13 @@ func (c *ServerCommand) agentBinaries(keyring *pki.PKI, logger *slog.Logger) (*a
 func agentKey(r *http.Request) string {
 	a, _ := enrollapi.AgentFrom(r.Context())
 	return a.Identity.String()
+}
+
+// agentMessages is every control message type the packages handle.
+func agentMessages(sets ...map[string]tunnel.MessageType) map[string]tunnel.MessageType {
+	out := map[string]tunnel.MessageType{}
+	for _, s := range sets {
+		maps.Copy(out, s)
+	}
+	return out
 }

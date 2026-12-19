@@ -33,6 +33,9 @@ func (a *Agent) heartbeats(ctx context.Context, hp gen.AgentHeartbeatPlan, plans
 	t := a.clock.NewTicker(heartbeatEvery(hp))
 	defer t.Stop()
 	for {
+		// A host key regenerated since is reported before the gateway
+		// meets it.
+		a.keys.heartbeat()
 		a.out.sendRaw(tunnel.MessageHeartbeat, fit(tunnel.MaxHeartbeatBody, "", "", func(string) any { return a.probe.beat(hp) }))
 	wait:
 		select {

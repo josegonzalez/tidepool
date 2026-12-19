@@ -10,6 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -33,6 +35,31 @@ type needsView struct {
 	// Relinks are the orphan instances of each provider an orphan row can
 	// be re-linked to, by provider id, for one datalist each.
 	Relinks []needsRelinks
+	// ShowKeys says the host key checks are on, so the host keys card
+	// shows; Keys are the SSH host keys that wait for a decision, the
+	// first hostkeys.ListLimit of KeysTotal.
+	ShowKeys  bool
+	Keys      []needsKey
+	KeysTotal int
+}
+
+// needsKey is an SSH host key a server presented that waits for an
+// admin to accept or dismiss it (§7.11.7).
+type needsKey struct {
+	ID, VMID, VMName, Owner string
+	// Pending says nothing was pinned when it was presented; otherwise
+	// it didn't match Pinned.
+	Pending     bool
+	Algorithm   string
+	Fingerprint string
+	Pinned      []string
+	Seen        timeText
+	// AgentVersion is the version the server's agent last said hello
+	// with, and AgentCurrent says it is the control server's; an agent
+	// of another version, or one that never connected, hasn't reported
+	// its keys, and the page says to wait for it.
+	AgentVersion string
+	AgentCurrent bool
 }
 
 // needsRelinks are a provider's orphan instances.
@@ -151,6 +178,18 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 		}
 		v.Items = append(v.Items, row)
 	}
+	if u.hostKeys != nil {
+		waiting, n, err := u.hostKeys.Attention(ctx)
+		if err != nil {
+			return nil, err
+		}
+		v.ShowKeys, v.KeysTotal = true, n
+		for _, k := range waiting {
+			v.Keys = append(v.Keys, needsKey{ID: k.ID, VMID: k.TargetID, VMName: k.VMName, Owner: k.Owner,
+				Pending: k.State == hostkeys.StatePending, Algorithm: k.Algorithm, Fingerprint: k.Fingerprint, Pinned: k.Pinned,
+				Seen: timeOf(k.SeenAt), AgentVersion: k.AgentVersion, AgentCurrent: k.AgentCurrent})
+		}
+	}
 	for _, c := range checks {
 		v.Checks = append(v.Checks, needsCheck{Provider: c.ProviderName, Checked: timeOf(c.CheckedAt), Error: c.Error,
 			Unsupported: c.Unsupported})
@@ -160,11 +199,13 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 
 // needsNotices are the notices of the actions that redirect to the page.
 var needsNotices = map[string]string{
-	"checked":  "A check is queued. Reload the page in a moment to see what it found.",
-	"adopted":  "The instance is adopted.",
-	"destroy":  "The instance is being destroyed. It leaves the list once the provider no longer has it.",
-	"removed":  "The server is removed.",
-	"relinked": "The server is re-linked.",
+	"checked":   "A check is queued. Reload the page in a moment to see what it found.",
+	"adopted":   "The instance is adopted.",
+	"destroy":   "The instance is being destroyed. It leaves the list once the provider no longer has it.",
+	"removed":   "The server is removed.",
+	"relinked":  "The server is re-linked.",
+	"accepted":  "The host key is pinned. The gateway connects to the server when it presents that key.",
+	"dismissed": "The host key is dismissed. The gateway keeps refusing the server while it presents that key.",
 }
 
 func (u *UI) showNeeds(w http.ResponseWriter, r *http.Request, notice string, err error) {
@@ -218,6 +259,16 @@ func (u *UI) mountNeeds(r chi.Router) {
 		_, err := u.reconcile.Remove(r.Context(), chi.URLParam(r, "id"))
 		return err
 	}))
+	if u.hostKeys != nil {
+		r.Post(adminNeedsPage+"/host-keys/{vm}/{key}/accept", u.needsAction("accepted", func(r *http.Request) error {
+			_, err := u.hostKeys.Accept(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"))
+			return err
+		}))
+		r.Post(adminNeedsPage+"/host-keys/{vm}/{key}/dismiss", u.needsAction("dismissed", func(r *http.Request) error {
+			_, err := u.hostKeys.Dismiss(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"))
+			return err
+		}))
+	}
 	r.Post(adminNeedsPage+"/{id}/relink", u.needsAction("relinked", func(r *http.Request) error {
 		instance := r.PostForm.Get("instance_id")
 		if instance == "" {
@@ -235,8 +286,10 @@ func needsError(err error) (int, string) {
 		return http.StatusBadRequest, "The " + strings.ReplaceAll(ie.Field, "_", " ") + " is not valid: " + ie.Problem + "."
 	}
 	switch {
-	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound):
+	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound), errors.Is(err, hostkeys.ErrNotFound):
 		return http.StatusNotFound, "That item is no longer on the list: a check or another admin resolved it. Reload the page."
+	case errors.Is(err, hostkeys.ErrState):
+		return http.StatusConflict, "That host key is no longer waiting: another admin decided on it, or the server's agent reported its keys. Reload the page."
 	case errors.Is(err, reconcile.ErrKind):
 		return http.StatusConflict, "That action doesn't resolve this kind of item."
 	case errors.Is(err, reconcile.ErrBusy):

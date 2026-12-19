@@ -190,6 +190,11 @@ var DefaultRules = map[string]Rule{
 	"POST /api/vms/{id}/stop":  {Scope: ScopeVMControl},
 	"GET /api/vms/{id}/events": {},
 	"GET /api/vms/{id}/stream": {},
+	// Host keys (§7.11.7): the owner and admins read them; only admins
+	// decide on one.
+	"GET /api/vms/{id}/host-keys":                         {},
+	"POST /api/admin/vms/{id}/host-keys/{key_id}/accept":  ruleAdmin,
+	"POST /api/admin/vms/{id}/host-keys/{key_id}/dismiss": ruleAdmin,
 	// The servers pages (#135): reading them is like reading the API's,
 	// and acting takes a browser session, as the account pages do; the
 	// handlers check whose servers they are with the API's rules.
@@ -229,18 +234,20 @@ var DefaultRules = map[string]Rule{
 	// Needs attention (PRD §7.1.4, §7.34.3, #33): admins resolve drift,
 	// with an admin-scope token through the API, and from a browser
 	// session on the admin page.
-	"GET /api/admin/needs-attention":               ruleAdmin,
-	"POST /api/admin/needs-attention/check":        ruleAdmin,
-	"POST /api/admin/needs-attention/{id}/adopt":   ruleAdmin,
-	"POST /api/admin/needs-attention/{id}/destroy": ruleAdmin,
-	"POST /api/admin/needs-attention/{id}/remove":  ruleAdmin,
-	"POST /api/admin/needs-attention/{id}/relink":  ruleAdmin,
-	"GET /admin/needs-attention":                   ruleAdmin,
-	"POST /admin/needs-attention/check":            ruleAdminBrowser,
-	"POST /admin/needs-attention/{id}/adopt":       ruleAdminBrowser,
-	"POST /admin/needs-attention/{id}/destroy":     ruleAdminBrowser,
-	"POST /admin/needs-attention/{id}/remove":      ruleAdminBrowser,
-	"POST /admin/needs-attention/{id}/relink":      ruleAdminBrowser,
+	"GET /api/admin/needs-attention":                           ruleAdmin,
+	"POST /api/admin/needs-attention/check":                    ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/adopt":               ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/destroy":             ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/remove":              ruleAdmin,
+	"POST /api/admin/needs-attention/{id}/relink":              ruleAdmin,
+	"GET /admin/needs-attention":                               ruleAdmin,
+	"POST /admin/needs-attention/check":                        ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/adopt":                   ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/destroy":                 ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/remove":                  ruleAdminBrowser,
+	"POST /admin/needs-attention/{id}/relink":                  ruleAdminBrowser,
+	"POST /admin/needs-attention/host-keys/{vm}/{key}/accept":  ruleAdminBrowser,
+	"POST /admin/needs-attention/host-keys/{vm}/{key}/dismiss": ruleAdminBrowser,
 
 	// The keys page (§8.7.4, #127).
 	"GET /admin/keys":                  ruleAdmin,

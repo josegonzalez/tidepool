@@ -10,6 +10,8 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
@@ -183,6 +185,14 @@ func (s *Service) Adopt(ctx context.Context, req AdoptRequest) (VM, error) {
 			v.ID, v.OwnerID, v.Name, v.TemplateID, v.TemplateVersion, v.ProviderID, v.Region, v.Arch, v.State, v.InstanceID,
 			now, now); err != nil {
 			return err
+		}
+		if keep {
+			// Keys pinned for the id, as a restored database may hold,
+			// aren't this instance's: its agent joins afresh and
+			// reports its own (§7.11.7).
+			if err := hostkeys.ForgetTx(ctx, tx, pki.KindVM, v.ID); err != nil {
+				return err
+			}
 		}
 		if err := s.eventTx(ctx, tx, v.ID, "adopt", "instance "+v.InstanceID+" adopted; "+string(v.State)); err != nil {
 			return err

@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -32,9 +33,12 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -198,6 +202,12 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The server's row, which the host keys its agent reports belong to.
+	if _, err := st.DB().Exec(`INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id, region, arch,
+		state, created_at, updated_at) VALUES (?, 1, ?, 'brave-otter', 't', 1, 'p', 'r', 'amd64', 'running', ?, ?)`,
+		gatewayVM, u.ID, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	_, userKey, _ := ed25519.GenerateKey(rand.Reader)
 	userPub, _ := ssh.NewPublicKey(userKey.Public())
 	if _, err := authSvc.AddKey(ctx, u.ID, string(ssh.MarshalAuthorizedKey(userPub)), "test"); err != nil {
@@ -220,6 +230,13 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	sshdPort := startSSHD(t, sshdBin, dir, sshdLog)
 	_, port, _ := net.SplitHostPort(sshdPort)
 
+	// The host keys the gateway checks sshd's against (§7.11.7).
+	// Its clock is the test's, so the agent's reports below may change the
+	// keys more often than hostkeys.ReportInterval allows; the service
+	// takes reports only for a server it has a row for.
+	keysClock := clock.NewFake(time.Now())
+	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Clock: keysClock, Logger: log})
+
 	// The agent's tunnel, and its agent serving dial streams.
 	hub := tunnel.NewTunnelHub(tunnel.RegistryOptions{Logger: log})
 	t.Cleanup(hub.Close)
@@ -234,6 +251,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 			return pki.Identity{Kind: pki.KindVM, ID: c.Subject.CommonName}, c.SerialNumber.String(), true
 		},
 		Check:    func(context.Context, *x509.Certificate) error { return nil },
+		Messages: hostkeysapi.AgentMessages(hostKeys),
 		Recorder: rec,
 		Logger:   log,
 	}))
@@ -258,7 +276,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 		Permissions: func(context.Context, string) (permissions.Permissions, error) { return permissions.Permissions{}, nil },
 		Config:      config.Default, Logger: log})
 	gw, err := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: resolve, Dial: gateway.TunnelDialer(hub, sshdPortNum), Recorder: rec, Logger: log})
+		Resolve: resolve, Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,8 +312,24 @@ func TestGatewayToOpenSSH(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	// sshd's key isn't pinned yet: the gateway refuses the connection
+	// and the key waits for an admin, who accepts it.
+	out, err := command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "true")...).CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), "presented an SSH host key Tidepool hasn't pinned") {
+		t.Fatalf("an unpinned host key = %v %q", err, out)
+	}
+	waiting, err := hostKeys.List(ctx, pki.KindVM, gatewayVM)
+	hostPub, _ := ssh.NewPublicKey(hostKey.Public())
+	if err != nil || len(waiting) != 1 || waiting[0].State != hostkeys.StatePending || waiting[0].Fingerprint != ssh.FingerprintSHA256(hostPub) {
+		t.Fatalf("waiting = %+v, %v", waiting, err)
+	}
+	if _, err := hostKeys.Accept(ctx, pki.KindVM, gatewayVM, waiting[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// A command, through the gateway and the tunnel, as the user's login.
-	out, err := command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "echo", "hello from", "$USER")...).CombinedOutput()
+	out, err = command(t, sshBin,
+		append(opts, "-p", gwPort, "brave-otter@"+gwHost, "echo", "hello from", "$USER")...).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "hello from "+me.Username {
 		sshdOut, _ := os.ReadFile(sshdLog)
 		t.Fatalf("ssh = %v\n%s\nsshd:\n%s\ngateway:\n%s", err, out, sshdOut, logs.String())
@@ -374,6 +408,38 @@ func TestGatewayToOpenSSH(t *testing.T) {
 		!strings.Contains(stderr.String(), `tidepool: Starting server "brave-otter"`) || !strings.Contains(stderr.String(), "sshd ok") {
 		t.Errorf("start on connect = %v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
 	}
+
+	// The agent reports keys over its mTLS tunnel; sshd's no longer
+	// among them is refused as a changed key, and reporting it again
+	// lets the connection through.
+	report := func(keys ...string) {
+		t.Helper()
+		keysClock.Advance(hostkeys.ReportInterval)
+		b, _ := json.Marshal(map[string][]string{"keys": keys})
+		if err := agent.Send(tunnel.MessageHostKeys, b); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			pinned, _ := hostKeys.List(ctx, pki.KindVM, gatewayVM)
+			if len(pinned) > 0 && pinned[0].PublicKey == keys[0] {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the report wasn't pinned: %+v", pinned)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	_, otherHost, _ := ed25519.GenerateKey(rand.Reader)
+	otherPub, _ := ssh.NewPublicKey(otherHost.Public())
+	report(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(otherPub))))
+	out, err = command(t, sshBin, append(opts, "-p", gwPort, "brave-otter@"+gwHost, "true")...).CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), "doesn't match the keys Tidepool pinned") {
+		t.Errorf("a changed host key = %v %q", err, out)
+	}
+	report(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostPub))))
+	login("after the agent reported its key")
 
 	// sshd took the certificate for the principal, from the tunnel's
 	// loopback, never the user's key.

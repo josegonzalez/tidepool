@@ -36,8 +36,15 @@ type Machine struct {
 // Commands are the image's commands, under /usr/sbin and /usr/bin.
 var Commands = []string{"groupadd", "useradd", "usermod", "sshd", "ssh-keygen", "systemctl", "sudo", "visudo"}
 
-// HostKey is the machine's sshd host key.
-const HostKey = "/etc/ssh/ssh_host_ed25519_key"
+// HostKey is the machine's sshd host key, and HostKeyPub its public
+// half, which ssh-keygen -A writes as PublicHostKey.
+const (
+	HostKey    = "/etc/ssh/ssh_host_ed25519_key"
+	HostKeyPub = HostKey + ".pub"
+)
+
+// PublicHostKey is the public host key ssh-keygen -A makes.
+const PublicHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpkuoNTWwQJUiTq/BwNR0ktA7WGEnupgwc+D0jBAP/7"
 
 // New returns a machine with /etc/passwd, /etc/group and /etc/shadow
 // holding root, an sshd_config that includes its drop-in folder, a host
@@ -154,6 +161,7 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 	case "usermod":
 		return m.setPassword(login, a(1))
 	case "ssh-keygen":
+		_ = os.WriteFile(m.Path(HostKeyPub), []byte(PublicHostKey+" root@machine\n"), 0o600)
 		return os.WriteFile(m.Path(HostKey), []byte("key\n"), 0o600)
 	case "sshd":
 		if i := slices.Index(args, "-f"); i >= 0 {

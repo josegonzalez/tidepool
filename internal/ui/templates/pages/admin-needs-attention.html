@@ -8,6 +8,51 @@
   <div id="admin-panel" class="admin-main account-panel" data-panel>
     {{template "admin-heading" .}}
     {{template "account-messages" .}}
+    {{- if .ShowKeys}}
+    <section class="card" aria-labelledby="host-keys-heading" data-host-keys>
+      <div class="card-head">
+        <h2 id="host-keys-heading">Host keys <span class="muted" data-keys-count>({{.KeysTotal}})</span></h2>
+      </div>
+      {{- if lt (len .Keys) .KeysTotal}}
+      <p class="muted small needs-cut">Showing the oldest {{len .Keys}} of {{.KeysTotal}}. Decide on these to see the rest.</p>
+      {{- end}}
+      {{- if .Keys}}
+      <p class="muted small needs-note">The gateway refuses these servers while they present these keys. Accept a key only once you know the server's sshd uses it, for example from its console with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>; a key accepted without checking can't be told from an attacker's.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th><th scope="col" role="columnheader">Presented key</th><th scope="col" role="columnheader">Last seen</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Keys}}
+          <tr role="row" data-host-key="{{.ID}}">
+            <td role="cell" data-label="Server"><div class="needs-what">
+              {{- if .Pending}}<span class="chip chip-warn">host key to accept</span>{{else}}<span class="chip chip-danger">host key changed</span>{{end}}
+              <a href="/vms/{{.VMID}}">{{.VMName}}</a> <span class="muted small">{{.Owner}}</span>
+              <div class="muted small">{{if .Pending}}its agent hasn't reported its keys{{else}}pinned: {{range $i, $p := .Pinned}}{{if $i}}, {{end}}<code class="fingerprint">{{$p}}</code>{{end}}{{end}}</div>
+              {{- if not .AgentCurrent}}
+              <div class="small needs-hint" data-agent-behind>{{if .AgentVersion}}Its agent runs {{.AgentVersion}}, not this control server's version{{else}}Its agent hasn't connected yet{{end}}, so it can't report its keys. Wait for its report once it upgrades rather than accepting this key.</div>
+              {{- end}}
+            </div></td>
+            <td role="cell" data-label="Presented key"><code class="fingerprint" data-fingerprint>{{.Fingerprint}}</code> <span class="muted small">{{.Algorithm}}</span></td>
+            <td role="cell" data-label="Last seen"><time datetime="{{.Seen.ISO}}">{{.Seen.Text}}</time></td>
+            <td role="cell" class="row-actions needs-actions">
+              <form method="post" action="/admin/needs-attention/host-keys/{{.VMID}}/{{.ID}}/accept" data-confirm="Pin {{.Fingerprint}} as the host key of {{.VMName}}? It replaces the keys pinned for it, and the gateway then connects to whatever presents it.">
+                <button class="btn btn-primary btn-small" type="submit">Accept</button>
+              </form>
+              <form method="post" action="/admin/needs-attention/host-keys/{{.VMID}}/{{.ID}}/dismiss" data-confirm="Dismiss {{.Fingerprint}} for {{.VMName}}? It isn't pinned, and connections presenting it stay refused.">
+                <button class="btn btn-small" type="submit">Dismiss</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="host-keys">
+        <p class="empty-title">No host keys to decide on</p>
+        <p class="muted">Every server the gateway reached presented a key its agent reported.</p>
+      </div>
+      {{- end}}
+    </section>
+    {{- end}}
     <section class="card" aria-labelledby="needs-heading">
       <div class="card-head">
         <h2 id="needs-heading">Drift <span class="muted" data-count>({{.Total}})</span></h2><span class="grow"></span>

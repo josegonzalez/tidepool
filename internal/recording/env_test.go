@@ -99,7 +99,7 @@ func newEnv(t *testing.T) *env {
 		Dial: func(ctx context.Context, _ gateway.Target) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", e.sshd.addr)
-		}, Recorder: e.rec, Tap: e.svc, Clock: e.clock, Logger: log})
+		}, HostKeys: anyHostKey{}, Recorder: e.rec, Tap: e.svc, Clock: e.clock, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,6 +312,13 @@ func (e *env) audited() []string {
 	}
 	return out
 }
+
+// anyHostKey takes any host key testSSHD presents: the gateway's host key
+// checks have tests of their own.
+type anyHostKey struct{}
+
+func (anyHostKey) Algorithms(context.Context, pki.Identity) ([]string, error) { return nil, nil }
+func (anyHostKey) Check(context.Context, pki.Identity, ssh.PublicKey) error   { return nil }
 
 // testCA signs the hop's certificates with a key of its own; testSSHD
 // takes any key.
