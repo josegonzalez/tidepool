@@ -30,14 +30,18 @@ run = 'CGO_ENABLED=0 go build -ldflags "-X main.Version=$(git describe --tags --
 description = "Regenerate generated code"
 run = "go generate ./..."
 
+# The unit tests run with the race detector, except in the SQLite engine
+# (modernc.org/sqlite/lib, C translated to Go), whose instrumentation made
+# it most of the tests' CPU time. scripts/coverage.sh does the same. Never
+# widen the pattern: see docs/development.md.
 [tasks.test]
 description = "Run unit tests"
-run = "go test -race -count=1 -timeout 3m ./..."
+run = "go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -count=1 -timeout 3m ./..."
 
 [tasks."test:quick"]
 description = "Run unit tests for the packages given (default ./...)"
 usage = 'arg "[packages]..." var=#true default="./..." help="Packages to test"'
-run = "go test -race -count=1 -timeout 3m ${usage_packages?}"
+run = "go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -count=1 -timeout 3m ${usage_packages?}"
 
 [tasks.coverage]
 description = "Run unit tests and fail below 95% total coverage"

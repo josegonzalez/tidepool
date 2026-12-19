@@ -23,7 +23,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A checkout takes seconds, but a fetch whose connection to GitHub
+      # hangs waits 5 minutes before the action retries it. Give up on it
+      # after a minute and check out once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       # mise itself is pinned, and the action checks the downloaded binary
@@ -97,6 +108,14 @@ jobs:
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
+      # Go sets the time of a build cache file it uses when that time is
+      # more than an hour old, so a file older than three hours wasn't used
+      # by this run. Dropping those keeps the saved cache to what one run
+      # needs instead of everything the last five days built, which made
+      # it slow to restore.
+      - name: Drop build cache files this run didn't use
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +180 -delete; fi
       - name: Save Go modules and build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -115,7 +134,18 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A checkout takes seconds, but a fetch whose connection to GitHub
+      # hangs waits 5 minutes before the action retries it. Give up on it
+      # after a minute and check out once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       # mise itself is pinned, and the action checks the downloaded binary
@@ -165,7 +195,18 @@ jobs:
   docker-provider:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A checkout takes seconds, but a fetch whose connection to GitHub
+      # hangs waits 5 minutes before the action retries it. Give up on it
+      # after a minute and check out once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       # mise itself is pinned, and the action checks the downloaded binary
@@ -216,7 +257,18 @@ jobs:
   ui:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A checkout takes seconds, but a fetch whose connection to GitHub
+      # hangs waits 5 minutes before the action retries it. Give up on it
+      # after a minute and check out once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       # mise itself is pinned, and the action checks the downloaded binary

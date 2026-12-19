@@ -20,6 +20,7 @@ These rules apply to every agent working on this repository. They add to the sha
 - Stdlib `testing` only. No testify or mocking libraries. Prefer real in-memory or temp-dir implementations over mocks, and shared conformance suites for interfaces with several implementations.
 - Inject time through `internal/clock`; never sleep to wait for a timer.
 - `t.Parallel()` by default, except in tests that change globals or call `t.Setenv`.
+- Unit tests run with the race detector. Only the SQLite engine (`modernc.org/sqlite/lib`) is built without its instrumentation, since that was most of the tests' CPU time; never widen the pattern or leave any other package out (`docs/development.md` says why).
 - Unit coverage must stay at or above 95% in total (`mise run coverage`). Only `cmd/tidepool/main.go` and generated code are excluded. New code comes with tests that keep its package at or above the gate.
 - Quick tier while working: `mise run test:quick` (the packages you touched). Full tier before opening a PR and after a rebase that touched shared code: `mise run lint`, `mise run test`, `mise run coverage`, through the `full-test` lock. Integration (`mise run integration`) and UI (`mise run test:ui`) suites run when your change touches what they cover, also through the `full-test` lock.
 - Shell scripts get shellcheck and bats tests (`mise run test:bats`).

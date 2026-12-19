@@ -25,7 +25,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -58,6 +60,10 @@ func newServerTest(t *testing.T, yaml string) *serverTest {
 		listens: make(chan string, 4),
 	}
 	st.writeConfig(yaml)
+	// The data directory's keys folder starts with the test binary's
+	// shared OIDC signing key, since making an RSA key on each server's
+	// first start is most of a server test's CPU time.
+	pkitest.Into(t, keys.DirIn(filepath.Join(dir, "data")))
 	st.cmd = &ServerCommand{
 		Meta:       *command.NewMeta(t.Context(), "tidepool", "1.2.3"),
 		configPath: st.config,
@@ -399,6 +405,9 @@ func TestServerStartupErrors(t *testing.T) {
 		{"missing config file", func(st *serverTest) { st.cmd.configPath = filepath.Join(st.dir, "missing.yml") }, "missing.yml"},
 		{"invalid config", func(st *serverTest) { st.writeConfig("server:\n  time_zone: Mars/Olympus\n") }, "server.time_zone"},
 		{"data dir is a file", func(st *serverTest) {
+			if err := os.RemoveAll(filepath.Join(st.dir, "data")); err != nil {
+				st.t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(st.dir, "data"), nil, 0o600); err != nil {
 				st.t.Fatal(err)
 			}

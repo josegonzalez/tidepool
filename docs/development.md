@@ -49,13 +49,17 @@ Tests use the standard library's `testing` package only, with no assertion or mo
 
 Tests that load the PKI with `pki.Load` give it `pkitest.Keys(t)` from `internal/pki/pkitest` as the source: a keys folder already holding an OIDC signing key shared by the test binary, since making an RSA 3072 key for each test is slow. `pki.Load` still makes the SSH and TLS CAs, dated by the test's clock.
 
+The unit tests (`mise run test`, `mise run test:quick` and `scripts/coverage.sh`) run with the race detector everywhere except in the SQLite engine: `-gcflags='modernc.org/sqlite/lib=-race=false'` builds `modernc.org/sqlite/lib`, SQLite's C translated to Go, without the detector's instrumentation. Instrumenting every memory access of the engine made it most of the tests' CPU time, and a race inside SQLite's own memory is not ours to find. Every other package, ours, the rest of the driver and `database/sql`, keeps the instrumentation, so a race in how we call the store is still reported.
+
+Never widen the pattern, for example to `modernc.org/sqlite/...`. The linker keeps one copy of the code the compiler generates for a generic type or a struct comparison, whichever package it came from, so a package built without the instrumentation can take it away from every other package that uses the same code. `modernc.org/sqlite` itself holds the generic map behind `sync.Map`: built without the instrumentation, every `sync.Map` in the test binary lost it, and the tests of `commands` reported false data races in `encoding/json`'s cache in four runs out of five. `modernc.org/sqlite/lib` holds no generic code, only struct comparison functions, so the one gap left is that a `==` on a struct with the same memory layout elsewhere may miss a racy read; it never reports a false race.
+
 `mise run test:bats` runs the tests side by side when GNU `parallel` is installed, as it is on CI's runners; each test works in its own `BATS_TEST_TMPDIR`.
 
 Code that reads the time or waits on timers takes an `internal/clock.Clock`. Production code uses `clock.New()`, and tests use `clock.NewFake(start)`, move time with `Advance` or `Set`, and use `BlockUntil` to know the code under test has started waiting. Tests never sleep to wait for a timer.
 
 ## The coverage gate
 
-`scripts/coverage.sh` (run by `mise run coverage`) runs `go test -race` with a coverage profile, prints the coverage of each package and the total, and fails when the total is below `COVERAGE_THRESHOLD` percent, 95.0 by default. CI runs it at 95.0. Packages without tests count as 0%. Only `cmd/tidepool/main.go` and generated files (those with the standard `// Code generated ... DO NOT EDIT.` line) are left out of the total. The filtered profile is written to `coverage.out` (or `COVERAGE_PROFILE`), so `go tool cover -html=coverage.out` shows what is not covered.
+`scripts/coverage.sh` (run by `mise run coverage`) runs `go test -race` (with the SQLite engine left out of the race detector, as above) with a coverage profile, prints the coverage of each package and the total, and fails when the total is below `COVERAGE_THRESHOLD` percent, 95.0 by default. CI runs it at 95.0. Packages without tests count as 0%. Only `cmd/tidepool/main.go` and generated files (those with the standard `// Code generated ... DO NOT EDIT.` line) are left out of the total. The filtered profile is written to `coverage.out` (or `COVERAGE_PROFILE`), so `go tool cover -html=coverage.out` shows what is not covered.
 
 New code comes with tests that keep its package, and the total, at or above the gate. Keep `cmd/tidepool/main.go` trivial: command wiring lives in `commands.Commands`, which is tested.
 
