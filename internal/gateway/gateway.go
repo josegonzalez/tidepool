@@ -209,6 +209,10 @@ type Options struct {
 	// Tap, when set, sees every proxied session, for session metadata
 	// and recording (§7.15).
 	Tap Tap
+	// Mosh, when set, runs the mosh sessions mosh clients start through
+	// the gateway (§7.13.2); without it a mosh bootstrap goes to the
+	// server like any other command.
+	Mosh Mosh
 	// Policy, when set, finds the session limits of a target
 	// (§7.11.6, ServerPolicy); DefaultSessionPolicy when nil.
 	Policy func(ctx context.Context, t Target) (SessionPolicy, error)

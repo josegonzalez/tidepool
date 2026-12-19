@@ -42,6 +42,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/mosh"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
@@ -54,6 +55,9 @@ import (
 
 // gatewayVM is the test server's id, as its agent's tunnel names it.
 const gatewayVM = "dddddddddddddddddddddddddd"
+
+// moshPorts is the gateway's mosh UDP range in the test.
+var moshPorts = config.PortRange{Low: 60100, High: 60109}
 
 // servers is the one test server, for gateway.Connector: a start makes
 // it running at once, with a progress line, as its agent would.
@@ -292,8 +296,20 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw, err := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: gateway.Connector(connectOpts), Jump: gateway.Jumper(connectOpts), Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log})
+	gwOpts := gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
+		Resolve: gateway.Connector(connectOpts), Jump: gateway.Jumper(connectOpts), Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log}
+	// Mosh (§7.13.2) runs the real mosh-server, with the built binary's
+	// mosh-attach in its terminal, when the machine has it.
+	var moshSvc *mosh.Service
+	if _, err := exec.LookPath("mosh-server"); err == nil {
+		moshSvc, err = mosh.New(mosh.Options{Ports: moshPorts, Attach: []string{buildTidepool(t), "mosh-attach"}, Logger: log})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = moshSvc.Serve(ctx) }()
+		gwOpts.Mosh = moshSvc
+	}
+	gw, err := gateway.New(gwOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,6 +546,79 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	}
 	report(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostPub))))
 	login("after the agent reported its key")
+
+	// A real mosh client through the gateway: its bootstrap runs over
+	// the gateway's SSH, its UDP ends at the gateway's mosh-server, and
+	// the session is a recorded mosh session on the server.
+	t.Run("mosh", func(t *testing.T) {
+		moshBin := lookBin(t, "mosh")
+		scriptBin := lookBin(t, "script")
+		if moshSvc == nil {
+			lookBin(t, "mosh-server")
+		}
+		sshCmd := strings.Join(append(append([]string{sshBin}, opts...), "-p", gwPort), " ")
+		// script's terminal has no size, which mosh's client needs.
+		line := "stty rows 24 cols 80; " + moshBin + " --ssh='" + sshCmd + "' --predict=never brave-otter@" + gwHost +
+			" -- sh -c 'echo mosh-ok-$USER; sleep 1'"
+		// The session's end is waited for on the activity feed, which
+		// sees it once it is written.
+		ended, err := feedHub.Subscribe(events.SubscribeOptions{Filter: func(ev events.Event) bool {
+			e, ok := ev.Data.(activity.Entry)
+			return ok && e.Kind == activity.KindSession && e.Action == "session.end"
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ended.Close()
+		// mosh's client needs a terminal: script gives it one.
+		cmd := command(t, scriptBin, "-qfec", line, "/dev/null")
+		cmd.Env = append(os.Environ(), "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TERM=xterm")
+		stdin, _ := cmd.StdinPipe()
+		defer func() { _ = stdin.Close() }()
+		var out strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Run(); err != nil || !strings.Contains(out.String(), "mosh-ok-"+me.Username) {
+			t.Fatalf("mosh = %v\n%q\ngateway:\n%s", err, out.String(), logs.String())
+		}
+		timeout := time.After(15 * time.Second)
+		for {
+			var command, reason string
+			err := st.ReadDB().QueryRow(`SELECT coalesce(command, ''), coalesce(end_reason, '') FROM sessions
+				WHERE kind = 'mosh' ORDER BY seq DESC LIMIT 1`).Scan(&command, &reason)
+			if err == nil && reason != "" {
+				if command != "'sh' '-c' 'echo mosh-ok-$USER; sleep 1'" || reason != "exit" {
+					t.Errorf("mosh session: command %q, ended %q", command, reason)
+				}
+				break
+			}
+			select {
+			case <-ended.C():
+			case <-timeout:
+				t.Fatalf("no ended mosh session: %v", err)
+			}
+		}
+		// mosh-server exited with the session, and every port of the
+		// range is free again. mosh-server is a daemon, not a child of
+		// anything here, so nothing tells when it exited: its ports are
+		// tried until they are free.
+		deadline := time.Now().Add(15 * time.Second)
+		for port := moshPorts.Low; port <= moshPorts.High; port++ {
+			for {
+				pc, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
+				if err == nil {
+					_ = pc.Close()
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("UDP port %d is still in use: %v", port, err)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		if n := moshSvc.Sessions(); n != 0 {
+			t.Errorf("mosh sessions %d after the client left", n)
+		}
+	})
 
 	// sshd took the certificate for the principal, from the tunnel's
 	// loopback, never the user's key.

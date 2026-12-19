@@ -45,11 +45,14 @@ type conn struct {
 	// short is set when the connection was admitted under pressure: it
 	// has KexTimeout for its whole handshake and authentication.
 	short bool
-	// web is set for a web terminal's connection (OpenWeb), which the
-	// user's web sign-in authenticated.
-	web bool
-	// webCtx is a web terminal's context: once it ended, any close is
-	// the gateway's, as the web terminal closing its side then is.
+	// via is how an in-memory connection came: viaWeb for a web
+	// terminal's (OpenWeb), which the user's web sign-in authenticated,
+	// and viaMosh for a mosh session's (mosh.go), which its bootstrap's
+	// SSH connection did. It is empty for an SSH client's.
+	via string
+	// webCtx is an in-memory connection's context: once it ended, any
+	// close is the gateway's, as the web terminal or mosh closing its
+	// side then is.
 	webCtx context.Context
 	// jump is set for a ProxyJump's nested connection (jump.go), which
 	// came through a channel of another connection of its user's.
@@ -59,6 +62,9 @@ type conn struct {
 	// jumped is closed once the connection's client opened a ProxyJump.
 	jumpInit, jumpMark sync.Once
 	jumped             chan struct{}
+	// slot is the session slot a mosh session took over from its
+	// bootstrap, for its first session (takeSlot). Guarded by mu.
+	slot *SessionSlot
 	// preAuth, userID, keyID and gone are guarded by srv.mu. gone is
 	// set once the connection stopped counting against the limits.
 	preAuth bool
@@ -100,6 +106,16 @@ func (c *conn) onClose(fn func()) {
 	}
 	c.closers = append(c.closers, fn)
 	c.mu.Unlock()
+}
+
+// takeSlot returns the session slot a mosh session's bootstrap handed
+// over, once.
+func (c *conn) takeSlot() *SessionSlot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	slot := c.slot
+	c.slot = nil
+	return slot
 }
 
 // setPerms notes what u, the connection's user, may forward.
@@ -164,13 +180,23 @@ const (
 	byGateway
 )
 
+// How an in-memory connection came, for conn.via.
+const (
+	viaWeb  = "web"
+	viaMosh = "mosh"
+)
+
 // pattern is how the audit log names where the connection came from:
-// "web" for a web terminal's and "ssh" for an SSH client's.
-func (c *conn) pattern() string {
-	if c.web {
-		return "web"
+// "web" for a web terminal's, "mosh" for a mosh session's and "ssh" for
+// an SSH client's.
+func (c *conn) pattern() string { return pattern(c.via) }
+
+// pattern is the audit log's name for a connection that came via.
+func pattern(via string) string {
+	if via == "" {
+		return "ssh"
 	}
-	return "ssh"
+	return via
 }
 
 // closeBy closes the connection, naming who closed it unless someone
@@ -563,13 +589,14 @@ func (s *Server) auditClosed(ctx context.Context, c *conn, u *auth.User, t Targe
 		slog.String("client_ip", c.ip))
 }
 
-// webDetails are an entry's details for a web terminal's connection,
-// which the user's web sign-in authenticated: no key did, so it names
-// how the user came instead.
-func webDetails(details map[string]any) map[string]any {
-	out := map[string]any{"via": "web"}
+// viaDetails are an entry's details for an in-memory connection, which
+// name how the user came. A web terminal's user's web sign-in
+// authenticated them, so no key is named; a mosh session's keeps the key
+// its bootstrap authenticated with.
+func viaDetails(via string, details map[string]any) map[string]any {
+	out := map[string]any{"via": via}
 	for k, v := range details {
-		if k != "key_id" && k != "key_fingerprint" {
+		if via != viaWeb || (k != "key_id" && k != "key_fingerprint") {
 			out[k] = v
 		}
 	}
@@ -589,20 +616,20 @@ func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string
 	if c.jump {
 		details = jumpDetails(details)
 	}
-	s.auditFrom(ctx, c.ip, c.web, u, action, t, code, details)
+	s.auditFrom(ctx, c.ip, c.via, u, action, t, code, details)
 }
 
-// auditFrom is audit for a client at ip, through the web terminal when
-// web is set.
-func (s *Server) auditFrom(ctx context.Context, ip string, web bool, u *auth.User, action string, t Target, code string,
+// auditFrom is audit for a client at ip, that came via the web terminal
+// or mosh when via is set.
+func (s *Server) auditFrom(ctx context.Context, ip, via string, u *auth.User, action string, t Target, code string,
 	details map[string]any) {
 	if action == auditRefuse && u != nil && !s.auditRefusal(u.ID) {
 		s.log.Info("gateway: not auditing a refusal; the user was refused too often", slog.String("user", u.Username),
 			slog.String("code", code), slog.String("client_ip", ip))
 		return
 	}
-	if web {
-		details = webDetails(details)
+	if via != "" {
+		details = viaDetails(via, details)
 	}
 	e := audit.Entry{Action: action, Code: code, Details: details}
 	if code != "" {
@@ -614,11 +641,7 @@ func (s *Server) auditFrom(ctx context.Context, ip string, web bool, u *auth.Use
 	if t.Agent.ID != "" {
 		e.Target = audit.Target{Type: t.Agent.Kind, ID: t.Agent.ID, Name: t.Name}
 	}
-	pattern := "ssh"
-	if web {
-		pattern = "web"
-	}
-	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: ip, Pattern: pattern})
+	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: ip, Pattern: pattern(via)})
 	if err := s.o.Recorder.Record(actx, e); err != nil {
 		s.log.Error("gateway: recording an audit entry", slog.String("action", action), slog.String("error", err.Error()))
 	}

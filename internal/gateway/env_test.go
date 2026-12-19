@@ -91,6 +91,8 @@ type envConfig struct {
 	// maxListed is ConnectOptions.MaxListed.
 	maxListed int
 	tap       Tap
+	// mosh is Options.Mosh.
+	mosh Mosh
 	// policy and perms are Options.Policy and Options.Permissions.
 	policy func(context.Context, Target) (SessionPolicy, error)
 	perms  func(context.Context, string) (permissions.Permissions, error)
@@ -153,7 +155,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		jump = ec.jump(jump)
 	}
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
-		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap,
+		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
 		Policy: ec.policy, Permissions: ec.perms, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
