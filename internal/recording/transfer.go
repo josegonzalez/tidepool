@@ -110,11 +110,15 @@ const (
 
 // sniffer checks that a file transfer speaks its protocol: that the
 // first bytes each way are what an scp, sftp or rsync client and server
-// send first. It reads the first message of each direction only; the
-// rest of the transfer is not parsed.
+// send first. It reads the first message of each direction only, and
+// the server's stdout, not its stderr; the files of scp and sftp
+// sessions are read past it (fileParser).
 type sniffer struct {
 	proto   string
 	in, out []byte
+	// stderr is set when the server wrote on stderr before the sniffer
+	// decided.
+	stderr bool
 }
 
 // input and output add what the user and the server sent, and return
@@ -140,9 +144,10 @@ func (s *sniffer) verdict() verdict {
 }
 
 // quiet reports whether a session that ended undecided needs no
-// recording: the server sent nothing, or spoke the protocol.
+// recording: the server sent nothing at all, or spoke the protocol on
+// stdout. A server that wrote only on stderr isn't quiet.
 func (s *sniffer) quiet() bool {
-	return len(s.out) == 0 || s.check(s.out, false) == speaks
+	return len(s.out) == 0 && !s.stderr || s.check(s.out, false) == speaks
 }
 
 // check decides one direction from its first bytes.

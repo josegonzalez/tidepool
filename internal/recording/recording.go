@@ -12,7 +12,9 @@
 // metadata only, output the terminal's output with its timing and size
 // changes, and output_input also what the user types, in sessions with a
 // terminal. sftp sessions and scp and rsync commands are file transfers,
-// whose contents are never recorded (§7.11.4). A recording that can't be
+// whose contents are never recorded (§7.11.4); scp and sftp sessions
+// list their files (files.go), and one that stops speaking its protocol
+// is recorded under the policy from there. A recording that can't be
 // opened refuses the session, and one that can't be written ends it, with
 // a message to the user: a session the policy says to record never runs
 // unrecorded. When the session ends, however it ends, the recording is
@@ -221,10 +223,32 @@ type Session struct {
 	BytesIn    int64
 	BytesOut   int64
 	Recording  *Recording
+	// Transfer is the protocol of a file transfer (scp, sftp or rsync),
+	// "" for any other session. Its files are read with Files; an rsync
+	// session lists none (§7.11.4).
+	Transfer string
+	// FilesIncomplete marks a transfer whose file list stopped early,
+	// and FilesOmitted counts the files past MaxFiles.
+	FilesIncomplete bool
+	FilesOmitted    int
 }
 
 // Live reports whether the session is still running.
 func (s Session) Live() bool { return s.EndedAt.IsZero() }
+
+// TransferRsync is the Transfer of an rsync session, which lists no
+// files.
+const TransferRsync = transferRsync
+
+// ListsFiles reports whether s is a transfer that lists its files once it
+// ends: scp and sftp.
+func (s Session) ListsFiles() bool { return s.Transfer == transferSCP || s.Transfer == transferSFTP }
+
+// UnlistedTransfer reports whether s is a file transfer from before
+// transfers listed their files, which has no Transfer.
+func (s Session) UnlistedTransfer() bool {
+	return s.Transfer == "" && fileTransfer(s.Kind, s.Command, s.PTY) != ""
+}
 
 // Recording is a session's terminal capture.
 type Recording struct {
@@ -323,7 +347,10 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 			}
 		}
 		err := s.st.Tx(ctx, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL`,
+			// A transfer's files are kept when it ends, so one left open
+			// has an incomplete list.
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ?,
+				files_incomplete = COALESCE(transfer IN ('scp', 'sftp'), 0) WHERE id = ? AND ended_at IS NULL`,
 				end.UTC(), EndServerRestart, sess.ID); err != nil {
 				return err
 			}

@@ -22,6 +22,7 @@ type fakeTap struct {
 	info      []TapInfo
 	calls     []string
 	nilTap    bool
+	stderr    bool   // sessions tell stderr apart (StderrTap)
 	failReq   string // a request type to refuse
 	failOut   error
 	failIn    error
@@ -40,7 +41,18 @@ func (f *fakeTap) Open(_ context.Context, info TapInfo) SessionTap {
 	if f.nilTap {
 		return nil
 	}
+	if f.stderr {
+		return &fakeStderrTap{fakeSessionTap{f: f}}
+	}
 	return &fakeSessionTap{f: f}
+}
+
+// fakeStderrTap is a fakeSessionTap that sees stderr apart.
+type fakeStderrTap struct{ fakeSessionTap }
+
+func (s *fakeStderrTap) Stderr(p []byte) error {
+	s.f.record("err " + string(p))
+	return s.f.failOut
 }
 
 func (f *fakeTap) record(s string) {
@@ -255,4 +267,26 @@ func TestNilSessionTapWatchesNothing(t *testing.T) {
 		t.Error("noTap failed")
 	}
 	n.Close("")
+}
+
+// A watch that tells stderr apart sees it through Stderr; one that
+// doesn't, through Output.
+func TestTapSeesStderr(t *testing.T) {
+	t.Parallel()
+	for _, apart := range []bool{false, true} {
+		tap := newFakeTap()
+		tap.stderr = apart
+		_, c := tapEnv(t, tap)
+		if _, errOut, status := run(t, c, "fail"); errOut != "boom\n" || status != 3 {
+			t.Errorf("fail = %q, %d", errOut, status)
+		}
+		tap.waitClosed(t)
+		want := "out boom\n"
+		if apart {
+			want = "err boom\n"
+		}
+		if got := tap.seen(); !slices.Contains(got, want) {
+			t.Errorf("apart %v: seen %q", apart, got)
+		}
+	}
 }

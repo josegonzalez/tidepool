@@ -111,6 +111,55 @@ func TestSessionPage(t *testing.T) {
 	expectPage(t, s.send(http.MethodGet, "/sessions/s1", nil), http.StatusInternalServerError, "could not be rendered")
 }
 
+// A file transfer's page lists its files in place of the player, or
+// below it when it was recorded.
+func TestSessionPageFiles(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	v := s.create("bob", "brave-otter")
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Store.DB().Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, proto := range map[string]string{"t1": "sftp", "t2": "scp", "t3": "scp", "t4": "rsync", "t5": "sftp"} {
+		ended, state := time.Second, ""
+		switch id {
+		case "t3":
+			ended = 0
+		case "t5":
+			state = recording.StateLocal
+		}
+		s.addSession(id, vmstest.Bob, v.ID, ended, state, false)
+		exec(`UPDATE sessions SET kind = 'sftp', transfer = ? WHERE id = ?`, proto, id)
+	}
+	exec(`UPDATE sessions SET files_incomplete = 1, files_omitted = 12 WHERE id = 't1'`)
+	exec(`INSERT INTO session_files (session_id, seq, path, direction, size_bytes, transferred_bytes, outcome, error) VALUES
+		('t1', 1, '/srv/app/config.yml', 'upload', 2048, 2048, 'complete', NULL),
+		('t1', 2, '/srv/app/big.tar', 'download', 10485760, 4194304, 'partial', NULL),
+		('t1', 3, '/etc/shadow', 'download', 0, 0, 'failed', 'Permission denied'),
+		('t5', 1, '/x', 'upload', 1, 1, 'complete', NULL)`)
+
+	w := s.send(http.MethodGet, "/sessions/t1", nil)
+	expectPage(t, w, http.StatusOK, `<h2 id="files-heading">Files</h2>`, `data-transfer="sftp"`, "kept as metadata only",
+		"The file list is incomplete", `<td role="cell" data-label="Path" class="mono wrap">/srv/app/config.yml</td>`, "2 KiB",
+		"4 MiB of 10 MiB", `<span class="file-outcome file-partial">partial</span>`,
+		`<span class="file-outcome file-failed">failed</span><span class="file-error muted small">Permission denied</span>`,
+		"and 12 more files, not listed")
+	lacks(t, w, "session-player-card", "asciinema-player.min")
+	expectPage(t, s.send(http.MethodGet, "/sessions/t2", nil), http.StatusOK, `data-empty="files"`, "No files were opened.")
+	expectPage(t, s.send(http.MethodGet, "/sessions/t3", nil), http.StatusOK, "listed once the session ends")
+	expectPage(t, s.send(http.MethodGet, "/sessions/t4", nil), http.StatusOK, "rsync sessions don't list their files")
+	// A transfer that was recorded has both.
+	w = s.send(http.MethodGet, "/sessions/t5", nil)
+	expectPage(t, w, http.StatusOK, `data-cast="/api/recordings/r-t5.cast"`, `<h2 id="files-heading">Files</h2>`, "/x")
+	lacks(t, w, "kept as metadata only")
+
+	exec(`DROP TABLE session_files`)
+	expectPage(t, s.send(http.MethodGet, "/sessions/t1", nil), http.StatusInternalServerError, "could not be rendered")
+}
+
 func TestViewSession(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -126,6 +175,31 @@ func TestViewSession(t *testing.T) {
 		if got := size(n); got != want {
 			t.Errorf("size(%d) = %q, want %q", n, got, want)
 		}
+	}
+	// Each kind of session that isn't recorded says why.
+	ended := recording.Session{StartedAt: now, EndedAt: now}
+	for want, s := range map[string]recording.Session{
+		"its files are listed":                 {Kind: recording.KindSFTP, Transfer: "sftp"},
+		"rsync file transfer":                  {Kind: recording.KindExec, Transfer: recording.TransferRsync},
+		"from before transfers listed":         {Kind: recording.KindExec, Command: "scp -t /tmp"},
+		"forwarded channels are never":         {Kind: recording.KindForward},
+		"agent channels are never":             {Kind: recording.KindAgent},
+		"its template records no sessions":     {Kind: recording.KindExec, Command: "ls"},
+		"its template records no sessions.":    {Kind: recording.KindExec, Command: "scp -t /tmp", PTY: true},
+		"template records no sessions.":        {Kind: recording.KindWeb, PTY: true},
+		"its files are listed, never their co": {Kind: recording.KindExec, Command: "scp -t /tmp", Transfer: "scp"},
+	} {
+		s.StartedAt, s.EndedAt = ended.StartedAt, ended.EndedAt
+		if got := viewSession(s, now).Waiting; !strings.Contains(got, want) {
+			t.Errorf("%+v: %q, want %q", s, got, want)
+		}
+	}
+	// A file's bytes moved are shown only when fewer than its size went
+	// through and it didn't complete.
+	files := viewFiles([]recording.TransferFile{{Size: 10, Transferred: 4, Outcome: recording.OutcomePartial},
+		{Size: 10, Transferred: 4, Outcome: recording.OutcomeComplete}, {Size: 3, Transferred: 6, Outcome: recording.OutcomeFailed}})
+	if !files[0].Partly || files[1].Partly || files[2].Partly {
+		t.Errorf("files %+v", files)
 	}
 }
 

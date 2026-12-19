@@ -3,7 +3,9 @@
      when, with the recording policy, a Download .cast button, and the
      recording in asciinema-player, whose timeline marks the session's
      events from the recording's markers (06-player.js). The page has
-     its own Content-Security-Policy for the player (sessions.go).
+     its own Content-Security-Policy for the player (sessions.go). A
+     file transfer lists its files (PRD §7.11.4) in place of the player,
+     or below it when the transfer was recorded.
      Search in the session, Export bundle, Legal hold and live view join
      with their features. */}}
 {{define "head" -}}
@@ -40,6 +42,7 @@
   {{- if .Incomplete}}
   <p class="session-incomplete" role="note">The recording stopped before the session ended, so its end is missing.</p>
   {{- end}}
+  {{- if or .CastURL (not .Transfer)}}
   <section class="card session-player-card" aria-label="Recording">
     {{- if .CastURL}}
     <div id="session-player" class="session-player" data-cast="{{.CastURL}}" role="region" aria-label="Session recording player"></div>
@@ -48,6 +51,42 @@
     <p class="muted session-waiting" data-waiting>{{.Waiting}}</p>
     {{- end}}
   </section>
+  {{- end}}
+  {{- if .Transfer}}
+  <section class="card session-files" aria-labelledby="files-heading" data-transfer="{{.Transfer}}">
+    <div class="card-head"><h2 id="files-heading">Files</h2><span class="grow"></span><span class="muted small">{{.Transfer}}</span></div>
+    {{- if not .CastURL}}
+    <p class="muted session-files-note" data-waiting>{{.Waiting}}</p>
+    {{- end}}
+    {{- if .FilesIncomplete}}
+    <p class="session-incomplete" role="note">The file list is incomplete: the gateway couldn't follow the transfer's protocol to its end, or Tidepool stopped while it ran.</p>
+    {{- end}}
+    {{- if .Files}}
+    <table class="rows-table session-files-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Path</th><th scope="col" role="columnheader">Direction</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Outcome</th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Files}}
+        <tr role="row" data-file>
+          <td role="cell" data-label="Path" class="mono wrap">{{.Path}}</td>
+          <td role="cell" data-label="Direction">{{.Direction}}</td>
+          <td role="cell" data-label="Size">{{if .Partly}}{{.Transferred}} of {{.Size}}{{else}}{{.Size}}{{end}}</td>
+          <td role="cell" data-label="Outcome"><span class="file-outcome file-{{.Outcome}}">{{.Outcome}}</span>{{with .Error}}<span class="file-error muted small">{{.}}</span>{{end}}</td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else if .Live}}
+    <p class="muted session-files-note">Its files are listed once the session ends.</p>
+    {{- else if eq .Transfer "rsync"}}
+    <p class="muted session-files-note">rsync sessions don't list their files.</p>
+    {{- else}}
+    <div class="empty-state" data-empty="files"><p class="muted">No files were opened.</p></div>
+    {{- end}}
+    {{- with .FilesOmitted}}
+    <p class="muted small session-files-note" data-omitted>and {{.}} more files, not listed</p>
+    {{- end}}
+  </section>
+  {{- end}}
 </div>
 {{- end}}
 {{- end}}

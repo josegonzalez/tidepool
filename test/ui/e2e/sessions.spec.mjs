@@ -87,3 +87,36 @@ test("a forwarded channel is listed as metadata", async ({ join, request }) => {
   await row.getByRole("link", { name: /^Details/ }).click();
   await expect(page.locator(".session-meta")).toContainText("it reached the longest a session may last");
 });
+
+// File transfer metadata (#169): an sftp session lists the files it
+// moved, with their direction, size and outcome, in place of the player.
+test("a file transfer lists its files", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page } = member;
+  const vm = await createServer(member, { name: "calm-heron" });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  const session = await recordSession(member, vm.id, "sftp");
+  expect(session.kind).toBe("sftp");
+  expect(session.transfer).toMatchObject({ protocol: "sftp", incomplete: false, files_omitted: 0 });
+  expect(session.recording).toBeUndefined();
+  const detail = await (await member.context.request.get("/api/sessions/" + session.id)).json();
+  expect(detail.transfer.files.map((f) => [f.path, f.direction, f.outcome])).toEqual([
+    ["/home/dev/notes.txt", "upload", "complete"],
+    ["/var/log/app.log", "download", "partial"],
+    ["/etc/shadow", "download", "failed"],
+  ]);
+
+  await page.goto("/sessions/" + session.id);
+  await expect(page.locator(".session-meta")).toContainText("sftp via gateway");
+  await expect(page.locator("#session-player")).toHaveCount(0);
+  const files = page.locator("section", { has: page.getByRole("heading", { name: "Files" }) });
+  await expect(files).toContainText("kept as metadata only");
+  const rows = files.locator("tbody tr");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("/home/dev/notes.txt");
+  await expect(rows.nth(0)).toContainText("upload");
+  await expect(rows.nth(0)).toContainText("18 B");
+  await expect(rows.nth(0)).toContainText("complete");
+  await expect(rows.nth(2)).toContainText("Permission denied");
+});

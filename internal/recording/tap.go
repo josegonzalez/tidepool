@@ -20,7 +20,10 @@ import (
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
-var _ gateway.Tap = (*Service)(nil)
+var (
+	_ gateway.Tap       = (*Service)(nil)
+	_ gateway.StderrTap = (*tap)(nil)
+)
 
 // Open returns the watch of a session channel the gateway opened, for
 // gateway.Options.Tap. Nothing is written until the client asks for a
@@ -63,7 +66,26 @@ type tap struct {
 	policy string
 	held   []heldOutput
 	timer  clock.Timer
+
+	// files reads an scp or sftp session's files from its stdout and
+	// input (§7.11.4); lost is set once it can't follow the stream.
+	files fileParser
+	lost  bool
+	// fromStart is set when a transfer is recorded from its start, with
+	// the output it held.
+	fromStart bool
+	// early is the user's input that came before the session started:
+	// a client sends its first bytes without waiting for its request's
+	// answer, and the gateway passes data and requests on apart. It is
+	// given to the sniffer and the file parser when the session starts;
+	// earlyLost is set when there was more than maxEarly of it.
+	early     []byte
+	earlyLost bool
 }
+
+// maxEarly is the most input before a session starts that is kept for
+// its transfer checks.
+const maxEarly = 64 << 10
 
 // heldOutput is output a file transfer sent before its sniffer decided.
 type heldOutput struct {
@@ -181,18 +203,42 @@ func (t *tap) check(err error) error {
 	return refuseRecording
 }
 
-func (t *tap) Output(p []byte) error {
+func (t *tap) Output(p []byte) error { return t.output(p, false) }
+
+// Stderr sees the server's stderr, which is recorded as its output is
+// but isn't part of a transfer's protocol.
+func (t *tap) Stderr(p []byte) error { return t.output(p, true) }
+
+func (t *tap) output(p []byte, stderr bool) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.bytesOut += int64(len(p))
 	if t.failed {
 		return refuseRecording
 	}
-	if t.sniff != nil {
-		t.held = append(t.held, heldOutput{at: t.s.clk.Now(), data: bytes.Clone(p)})
-		return t.sniffed(t.sniff.output(p))
+	if t.files != nil && !stderr {
+		t.files.output(p)
 	}
-	if t.cast == nil {
+	// Output held while a sniffer decides is written with the rest
+	// when the session is recorded from its start, and dropped when the
+	// transfer speaks its protocol.
+	held := t.sniff != nil
+	if held {
+		t.held = append(t.held, heldOutput{at: t.s.clk.Now(), data: bytes.Clone(p)})
+		v := undecided
+		if stderr {
+			t.sniff.stderr = true
+		} else {
+			v = t.sniff.output(p)
+		}
+		if err := t.sniffed(v); err != nil {
+			return err
+		}
+	}
+	if err := t.parsed(); err != nil {
+		return err
+	}
+	if t.cast == nil || held && t.fromStart {
 		return nil
 	}
 	return t.check(t.cast.Event(EventOutput, p))
@@ -205,15 +251,46 @@ func (t *tap) Input(p []byte) error {
 	if t.failed {
 		return refuseRecording
 	}
+	if !t.started {
+		if len(t.early)+len(p) > maxEarly {
+			t.earlyLost = true
+		} else {
+			t.early = append(t.early, p...)
+		}
+		return nil
+	}
+	if t.files != nil {
+		t.files.input(p)
+	}
 	if t.sniff != nil {
 		if err := t.sniffed(t.sniff.input(p)); err != nil {
 			return err
 		}
 	}
+	if err := t.parsed(); err != nil {
+		return err
+	}
 	if t.cast == nil || !t.input {
 		return nil
 	}
 	return t.check(t.cast.Event(EventInput, p))
+}
+
+// parsed acts on a file parser that has just lost the stream: a transfer
+// whose template records sessions is recorded, from its start while its
+// output is still held and otherwise from here (§7.11.4). t.mu is held.
+func (t *tap) parsed() error {
+	if t.files == nil || t.lost || !t.files.log().violated {
+		return nil
+	}
+	t.lost = true
+	if t.policy == "" || t.cast != nil || t.ended {
+		return nil
+	}
+	if t.sniff != nil {
+		return t.record()
+	}
+	return t.recordFromHere()
 }
 
 // start starts the session: its row, its audit entry and activity line,
@@ -239,6 +316,7 @@ func (t *tap) start(kind, command string) error {
 		Path: PathGateway, Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
 	policy := ti.Policy
 	transfer := fileTransfer(kind, command, t.pty)
+	t.sess.Transfer = transfer
 	if transfer != "" && (policy == PolicyOutput || policy == PolicyOutputInput) {
 		t.sniff, t.policy, policy = &sniffer{proto: transfer}, policy, PolicyOff
 	}
@@ -259,10 +337,11 @@ func (t *tap) start(kind, command string) error {
 	ret := s.o.Retention()
 	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind,
-			path, command, pty, started_at, client_addr)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			path, command, pty, started_at, client_addr, transfer)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.sess.ID, t.sess.TargetKind, t.sess.TargetID, t.sess.TargetName, t.sess.UserID, nullString(t.sess.Login),
-			kind, PathGateway, nullString(t.sess.Command), t.pty, now.UTC(), nullString(t.sess.ClientAddr)); err != nil {
+			kind, PathGateway, nullString(t.sess.Command), t.pty, now.UTC(), nullString(t.sess.ClientAddr),
+			nullString(transfer)); err != nil {
 			return err
 		}
 		details := map[string]any{"session_id": t.sess.ID, "kind": kind, "login": t.sess.Login, "policy": PolicyOff}
@@ -294,10 +373,31 @@ func (t *tap) start(kind, command string) error {
 		return refuseStart
 	}
 	t.started = true
+	t.files = newFileParser(transfer, command)
 	if t.sniff != nil {
 		t.timer = s.clk.AfterFunc(sniffTimeout, t.sniffExpired)
 	}
-	return nil
+	return t.replayEarly()
+}
+
+// replayEarly gives the input that came before the session started to
+// its sniffer and file parser. t.mu is held.
+func (t *tap) replayEarly() error {
+	early := t.early
+	t.early = nil
+	if t.files != nil {
+		if t.earlyLost {
+			t.files.stop()
+		} else {
+			t.files.input(early)
+		}
+	}
+	if t.sniff != nil && len(early) > 0 {
+		if err := t.sniffed(t.sniff.input(early)); err != nil {
+			return err
+		}
+	}
+	return t.parsed()
 }
 
 // sniffed acts on what the sniffer decided: a transfer that speaks its
@@ -334,9 +434,28 @@ func (t *tap) stopSniffing() {
 // its template's policy and from its start, with the output it held.
 // When the recording can't be made, the session ends. t.mu is held.
 func (t *tap) record() error {
-	s, ctx := t.s, t.ctx
 	proto, held := t.sniff.proto, t.held
 	t.stopSniffing()
+	t.fromStart = true
+	return t.recordLate(proto, held, "the session didn't speak the "+proto+" protocol, so it is recorded",
+		"recording: a file transfer didn't speak its protocol; recording the session")
+}
+
+// recordFromHere records a file transfer that stopped speaking its
+// protocol after its first message, under its template's policy, from
+// now on. t.mu is held.
+func (t *tap) recordFromHere() error {
+	proto := t.sess.Transfer
+	return t.recordLate(proto, nil, "the session stopped speaking the "+proto+" protocol, so it is recorded from here",
+		"recording: a file transfer stopped speaking its protocol; recording the rest of the session")
+}
+
+// recordLate starts the recording of a file transfer that turned out not
+// to speak its protocol (proto), as of the session's start, with the
+// output it held and a marker saying why, and logs logMsg. When the
+// recording can't be made, the session ends. t.mu is held.
+func (t *tap) recordLate(proto string, held []heldOutput, marker, logMsg string) error {
+	s, ctx := t.s, t.ctx
 	start := t.sess.StartedAt
 	rec := &Recording{ID: newID(), SessionID: t.sess.ID, Policy: t.policy, State: StateRecording}
 	rec.LocalPath = localPath(rec.ID, start)
@@ -361,8 +480,7 @@ func (t *tap) record() error {
 			slog.String("session", t.sess.ID), slog.String("error", err.Error()))
 		return refuseRecording
 	}
-	s.log.Warn("recording: a file transfer didn't speak its protocol; recording the session",
-		slog.String("session", t.sess.ID), slog.String("protocol", proto), slog.String("user", t.sess.Username),
+	s.log.Warn(logMsg, slog.String("session", t.sess.ID), slog.String("protocol", proto), slog.String("user", t.sess.Username),
 		slog.String("target", t.sess.TargetName))
 	t.cast, t.sess.Recording = c, rec
 	for _, h := range held {
@@ -370,7 +488,7 @@ func (t *tap) record() error {
 			return err
 		}
 	}
-	return t.check(c.Marker("the session didn't speak the " + proto + " protocol, so it is recorded"))
+	return t.check(c.Marker(marker))
 }
 
 // create opens a recording's file and writes its header, for a session
@@ -450,6 +568,10 @@ func (t *tap) Close(reason string) {
 	}
 	s, ctx := t.s, t.ctx
 	now := s.clk.Now()
+	var files *fileLog
+	if t.files != nil {
+		files = t.files.log()
+	}
 	var label string
 	switch {
 	case t.failed:
@@ -492,6 +614,11 @@ func (t *tap) Close(reason string) {
 			bytes_out = ? WHERE id = ?`, now.UTC(), reason, exit, t.bytesIn, t.bytesOut, t.sess.ID); err != nil {
 			return err
 		}
+		if files != nil {
+			if err := saveFiles(ctx, tx, t.sess.ID, files); err != nil {
+				return err
+			}
+		}
 		details := map[string]any{"session_id": t.sess.ID, "kind": t.sess.Kind, "reason": reason, "bytes_in": t.bytesIn,
 			"bytes_out": t.bytesOut, "duration_seconds": int64(dur.Seconds())}
 		if t.exit != nil {
@@ -522,6 +649,30 @@ func (t *tap) Close(reason string) {
 	if s.onEnd != nil {
 		s.onEnd(t.sess.ID)
 	}
+}
+
+// saveFiles stores a transfer's file list with its session.
+func saveFiles(ctx context.Context, tx *sql.Tx, id string, l *fileLog) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET files_incomplete = ?, files_omitted = ? WHERE id = ?`,
+		l.incomplete, l.omitted, id); err != nil {
+		return err
+	}
+	if len(l.files) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO session_files (session_id, seq, path, direction, size_bytes,
+		transferred_bytes, outcome, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for i, f := range l.files {
+		if _, err := stmt.ExecContext(ctx, id, i+1, f.Path, f.Direction, f.Size, f.Transferred, f.Outcome,
+			nullString(f.Error)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func nullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }

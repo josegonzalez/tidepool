@@ -234,6 +234,61 @@ func TestGetAndDownload(t *testing.T) {
 	}
 }
 
+// A transfer's detail lists its files; the list has only its protocol and
+// counts, and rsync lists none.
+func TestTransferFiles(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	for id, proto := range map[string]string{"scp": "scp", "sftp": "sftp", "rsync": "rsync", "live": "sftp"} {
+		h.session(id, bob, "vm-b", "")
+		h.exec(`UPDATE sessions SET transfer = ? WHERE id = ?`, proto, id)
+	}
+	h.exec(`UPDATE sessions SET ended_at = NULL, end_reason = NULL, exit_status = NULL WHERE id = 'live'`)
+	h.exec(`UPDATE sessions SET files_incomplete = 1, files_omitted = 7 WHERE id = 'scp'`)
+	h.exec(`INSERT INTO session_files (session_id, seq, path, direction, size_bytes, transferred_bytes, outcome, error)
+		VALUES ('scp', 1, '/up/a.txt', 'upload', 5, 5, 'complete', NULL),
+		('scp', 2, '/up/b.txt', 'upload', 9, 0, 'failed', 'scp: /up/b.txt: Permission denied')`)
+
+	var s gen.Session
+	h.do(bob, "/api/sessions/scp").JSON(t, &s)
+	tr := s.Transfer
+	if tr == nil || tr.Protocol != gen.TransferSCP || tr.Incomplete == nil || !*tr.Incomplete || tr.FilesOmitted == nil ||
+		*tr.FilesOmitted != 7 || tr.Files == nil || len(*tr.Files) != 2 {
+		t.Fatalf("transfer %+v", tr)
+	}
+	f := (*tr.Files)[1]
+	if f.Path != "/up/b.txt" || f.Direction != gen.TransferFileUpload || f.SizeBytes != 9 || f.TransferredBytes != 0 ||
+		f.Outcome != gen.TransferFileFailed || f.Error == nil || *f.Error != "scp: /up/b.txt: Permission denied" ||
+		(*tr.Files)[0].Error != nil {
+		t.Errorf("file %+v", f)
+	}
+	var empty, rsync, live gen.Session
+	h.do(bob, "/api/sessions/sftp").JSON(t, &empty)
+	h.do(bob, "/api/sessions/rsync").JSON(t, &rsync)
+	h.do(bob, "/api/sessions/live").JSON(t, &live)
+	if empty.Transfer == nil || empty.Transfer.Files == nil || len(*empty.Transfer.Files) != 0 ||
+		empty.Transfer.Incomplete == nil || *empty.Transfer.Incomplete {
+		t.Errorf("sftp %+v", empty.Transfer)
+	}
+	// rsync lists no files, and a live session's are kept when it ends.
+	for _, s := range []gen.Session{rsync, live} {
+		if s.Transfer == nil || s.Transfer.Files != nil || s.Transfer.Incomplete != nil || s.Transfer.FilesOmitted != nil {
+			t.Errorf("%s: %+v", s.Id, s.Transfer)
+		}
+	}
+	var page gen.SessionPage
+	h.do(bob, "/api/sessions").JSON(t, &page)
+	for _, it := range page.Items {
+		if it.Transfer == nil || it.Transfer.Files != nil {
+			t.Errorf("listed %s: %+v", it.Id, it.Transfer)
+		}
+	}
+	h.exec(`DROP TABLE session_files`)
+	if resp := h.do(bob, "/api/sessions/scp"); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("files with a broken store = %d", resp.StatusCode)
+	}
+}
+
 func TestSees(t *testing.T) {
 	t.Parallel()
 	if recordingapi.Sees(nil, recording.Session{}) {

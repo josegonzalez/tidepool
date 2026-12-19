@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -43,6 +45,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
@@ -172,6 +175,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	sshdBin := lookBin(t, "sshd", "/usr/sbin")
 	sshBin := lookBin(t, "ssh")
 	sftpBin := lookBin(t, "sftp")
+	scpBin := lookBin(t, "scp")
 	me, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -275,8 +279,21 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: fleet, Templates: noTemplates{},
 		Permissions: func(context.Context, string) (permissions.Permissions, error) { return permissions.Permissions{}, nil },
 		Config:      config.Default, Logger: log})
+	// Sessions are recorded under the output policy, so file transfers
+	// are checked to speak their protocol and their files listed.
+	feedHub := events.New(events.Options{})
+	t.Cleanup(feedHub.Close)
+	sessions, err := recording.New(recording.Options{Store: st, Recorder: rec,
+		Feed: activity.New(activity.Options{Store: st, Hub: feedHub, Logger: log}),
+		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+			return recording.TargetInfo{OwnerID: u.ID, Policy: recording.PolicyOutput}, nil
+		},
+		DataDir: func() string { return dir }, Logger: log})
+	if err != nil {
+		t.Fatal(err)
+	}
 	gw, err := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: resolve, Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Logger: log})
+		Resolve: resolve, Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,6 +367,44 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "copied.pub")); string(b) != keyring.SSHCAPublicKey() {
 		t.Errorf("sftp copied %q", b)
 	}
+	caSize := len(keyring.SSHCAPublicKey())
+	transferFiles(t, sessions, recording.KindSFTP, fmt.Sprintf("upload %s %d/%d complete", filepath.Join(dir, "copied.pub"), caSize, caSize))
+	// File transfers list their files (§7.11.4): sftp, scp over sftp and
+	// the legacy scp protocol, one way and the other, recursively, and a
+	// file that isn't there. sftp looks a file up before opening it, so
+	// one that isn't there is never opened, nor listed.
+	tree := filepath.Join(dir, "tree")
+	_ = os.MkdirAll(filepath.Join(tree, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(tree, "a.txt"), []byte("hello"), 0o644)
+	_ = os.WriteFile(filepath.Join(tree, "sub", "b.txt"), []byte("world!"), 0o644)
+	if err := os.WriteFile(batch, []byte("get "+filepath.Join(dir, "copied.pub")+" "+filepath.Join(dir, "got.pub")+"\n"+
+		"-get "+filepath.Join(dir, "missing")+" "+filepath.Join(dir, "missing.got")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := command(t, sftpBin, append(opts, "-P", gwPort, "-b", batch, "brave-otter@"+gwHost)...).CombinedOutput(); err != nil {
+		t.Errorf("sftp get = %v\n%s", err, out)
+	}
+	transferFiles(t, sessions, recording.KindSFTP, fmt.Sprintf("download %s %d/%d complete", filepath.Join(dir, "copied.pub"), caSize, caSize))
+	scp := func(args ...string) {
+		t.Helper()
+		if out, err := command(t, scpBin, append(append(opts, "-P", gwPort), args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("scp %v = %v\n%s", args, err, out)
+		}
+	}
+	up := filepath.Join(dir, "up")
+	_ = os.Mkdir(up, 0o755)
+	scp("-O", "-r", tree, "brave-otter@"+gwHost+":"+up)
+	transferFiles(t, sessions, recording.KindExec, "upload "+filepath.Join(up, "tree", "a.txt")+" 5/5 complete",
+		"upload "+filepath.Join(up, "tree", "sub", "b.txt")+" 6/6 complete")
+	scp("-O", "brave-otter@"+gwHost+":"+filepath.Join(up, "tree", "a.txt"), filepath.Join(dir, "down.txt"))
+	transferFiles(t, sessions, recording.KindExec, "download "+filepath.Join(up, "tree", "a.txt")+" 5/5 complete")
+	missing := filepath.Join(dir, "missing")
+	if out, err := command(t, scpBin, append(opts, "-O", "-P", gwPort, "brave-otter@"+gwHost+":"+missing, dir)...).CombinedOutput(); err == nil {
+		t.Errorf("scp of a missing file = %s", out)
+	}
+	transferFiles(t, sessions, recording.KindExec, "download "+missing+" 0/0 failed (scp: "+missing+": No such file or directory)")
+	scp(filepath.Join(tree, "a.txt"), "brave-otter@"+gwHost+":"+filepath.Join(dir, "over-sftp.txt"))
+	transferFiles(t, sessions, recording.KindSFTP, "upload "+filepath.Join(dir, "over-sftp.txt")+" 5/5 complete")
 	// A rotated SSH CA (§8.7.4): while the next key is published, sshd
 	// trusts both from one keys file, as the agent writes it, and the
 	// old key still signs; once the new key signs, sshd takes its
@@ -450,6 +505,45 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	}
 	if strings.Contains(string(sshdOut), ssh.FingerprintSHA256(userPub)) {
 		t.Error("the user's key reached sshd")
+	}
+}
+
+// transferFiles waits for the latest session to end, and checks that it
+// was a transfer of kind with the files want, unrecorded.
+func transferFiles(t *testing.T, svc *recording.Service, kind string, want ...string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		list, err := svc.List(context.Background(), recording.Filter{Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) == 1 && list[0].Kind == kind && list[0].Transfer != "" && !list[0].Live() {
+			s := list[0]
+			files, err := svc.Files(context.Background(), s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, f := range files {
+				line := fmt.Sprintf("%s %s %d/%d %s", f.Direction, f.Path, f.Transferred, f.Size, f.Outcome)
+				if f.Error != "" {
+					line += " (" + f.Error + ")"
+				}
+				got = append(got, line)
+			}
+			// Files in a folder go in the order the folder lists them.
+			slices.Sort(got)
+			slices.Sort(want)
+			if strings.Join(got, "; ") != strings.Join(want, "; ") || s.FilesIncomplete || s.Recording != nil {
+				t.Errorf("%s %q: files %q, incomplete %v, recording %+v", kind, s.Command, got, s.FilesIncomplete, s.Recording)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s transfer ended: %+v", kind, list)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
