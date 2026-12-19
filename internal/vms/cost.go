@@ -82,12 +82,21 @@ func (s *Service) closePeriodTx(ctx context.Context, tx *sql.Tx, id string, now 
 
 // setRate records the hourly rate of the provider's estimate for the
 // server's instance. A response without one keeps the last. While the
-// server accrues, a new rate closes the period at the old one first.
-func (s *Service) setRate(ctx context.Context, id string, est *providers.CostEstimate) error {
-	if est == nil {
-		return nil
+// server accrues, a new rate closes the period at the old one first. The
+// cost is advisory, so a failure is logged and the create or start goes
+// on; it runs to the end even when the job's context is cancelled. An
+// estimate the provider package dropped as out of range is logged and
+// counts as none.
+func (s *Service) setRate(ctx context.Context, id string, resp providers.Response) {
+	if resp.CostProblem != "" {
+		s.log.Warn("vms: ignoring the provider's cost estimate", "vm", id, "problem", resp.CostProblem)
 	}
-	return s.st.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	est := resp.CostEstimate
+	if est == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var old sql.NullFloat64
 		var open sql.NullTime
 		if err := tx.QueryRowContext(ctx, `SELECT cost_hourly_cents, accrued_at FROM vms WHERE id = ?`, id).Scan(&old, &open); err != nil {
@@ -108,6 +117,9 @@ func (s *Service) setRate(ctx context.Context, id string, est *providers.CostEst
 		_, err := tx.ExecContext(ctx, `UPDATE vms SET cost_hourly_cents = ? WHERE id = ?`, est.HourlyCents, id)
 		return err
 	})
+	if err != nil {
+		s.log.Error("vms: recording the provider's cost estimate", "vm", id, "error", err.Error())
+	}
 }
 
 // HoursPerMonth is the hours a monthly rate counts: 730, a year's

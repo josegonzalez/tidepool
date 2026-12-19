@@ -2,6 +2,7 @@ package vms_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -134,52 +135,40 @@ func TestCostLedgerFailures(t *testing.T) {
 			t.Error("a create that couldn't open its period succeeded")
 		}
 	})
-	t.Run("rate", func(t *testing.T) {
-		t.Parallel()
-		e := newEnv(t)
-		e.fake.SetHourlyCents(5)
-		v := e.running()
-		e.clock.Advance(time.Hour)
-		if _, _, err := e.svc.Stop(e.ctx, v.ID); err != nil {
-			t.Fatal(err)
-		}
-		e.RunAll()
-		e.fake.SetHourlyCents(6)
-		e.exec(`CREATE TRIGGER fault BEFORE UPDATE OF cost_hourly_cents ON vms BEGIN SELECT RAISE(ABORT, 'injected'); END`)
-		_, job, err := e.svc.Start(e.ctx, v.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// A rate that can't be kept doesn't fail the start.
-		_ = e.run(job)
-		if got, _ := e.svc.Get(e.ctx, v.ID); got.Cost.HourlyCents != 5 {
-			t.Errorf("rate = %v, want the old 5", got.Cost.HourlyCents)
-		}
-	})
-	t.Run("rate close", func(t *testing.T) {
-		t.Parallel()
-		e := newEnv(t)
-		e.fake.SetHourlyCents(5)
-		v := e.running()
-		e.clock.Advance(time.Hour)
-		if _, _, err := e.svc.Stop(e.ctx, v.ID); err != nil {
-			t.Fatal(err)
-		}
-		e.RunAll()
-		e.fake.SetHourlyCents(6)
-		_, job, err := e.svc.Start(e.ctx, v.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.exec(`CREATE TRIGGER fault BEFORE INSERT ON cost_ledger BEGIN SELECT RAISE(ABORT, 'injected'); END`)
-		_ = e.run(job)
-		e.exec(`DROP TRIGGER fault`)
-		e.exec(`CREATE TRIGGER fault BEFORE UPDATE OF accrued_at ON vms BEGIN SELECT RAISE(ABORT, 'injected'); END`)
-		_ = e.run(job)
-		e.exec(`DROP TRIGGER fault`)
-		e.exec(`ALTER TABLE vms RENAME COLUMN accrued_at TO opened_at`)
-		_ = e.run(job)
-	})
+	// The cost is advisory: a new rate that can't be recorded is logged,
+	// and the start goes on with the old one.
+	for i, fault := range []string{
+		`CREATE TRIGGER fault BEFORE UPDATE OF cost_hourly_cents ON vms BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+		`CREATE TRIGGER fault BEFORE INSERT ON cost_ledger BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+		`CREATE TRIGGER fault BEFORE UPDATE OF accrued_at ON vms BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+		`ALTER TABLE vms RENAME COLUMN accrued_at TO opened_at`,
+	} {
+		t.Run(fmt.Sprintf("rate %d", i), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.fake.SetHourlyCents(5)
+			v := e.running()
+			e.clock.Advance(time.Hour)
+			if _, _, err := e.svc.Stop(e.ctx, v.ID); err != nil {
+				t.Fatal(err)
+			}
+			e.RunAll()
+			e.fake.SetHourlyCents(6)
+			_, job, err := e.svc.Start(e.ctx, v.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.exec(fault)
+			// The open period has a length to close.
+			e.clock.Advance(time.Minute)
+			if err := e.run(job); err != nil {
+				t.Errorf("a start whose rate couldn't be kept failed: %v", err)
+			}
+			if !strings.Contains(e.Logs.String(), "vms: recording the provider's cost estimate") {
+				t.Errorf("the failure wasn't logged: %q", e.Logs.String())
+			}
+		})
+	}
 }
 
 func TestStopFor(t *testing.T) {
@@ -229,5 +218,53 @@ func TestStartRecordsQuotaWarnings(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM activity_events WHERE action = 'quota.warn' AND owner_id = ?`, vmstest.Ada); n != 1 {
 		t.Errorf("%d quota.warn activity entries, want 1", n)
+	}
+}
+
+func TestOutOfRangeEstimateIsIgnored(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.fake.SetHourlyCents(5)
+	v := e.running()
+	e.clock.Advance(time.Hour)
+	if _, _, err := e.svc.Stop(e.ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.RunAll()
+	// A provider's rate out of range counts as no estimate: the last
+	// rate stays, and why is logged.
+	e.fake.SetHourlyCents(-40)
+	_, job, err := e.svc.Start(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	if got, _ := e.svc.Get(e.ctx, v.ID); got.Cost.HourlyCents != 5 {
+		t.Errorf("rate = %v, want the old 5", got.Cost.HourlyCents)
+	}
+	if !strings.Contains(e.Logs.String(), "ignoring the provider's cost estimate") || !strings.Contains(e.Logs.String(), "-40") {
+		t.Errorf("logs = %q", e.Logs.String())
+	}
+}
+
+func TestAdoptOpensACostPeriod(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v, err := e.svc.Adopt(e.ctx, e.adoptReq("back"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.State != vms.StateBootstrapping {
+		t.Fatalf("adopted as %s", v.State)
+	}
+	if n := e.count(`SELECT count(*) FROM vms WHERE id = ? AND accrued_at = ?`, v.ID, e.clock.Now()); n != 1 {
+		t.Error("an adopted bootstrapping server has no open cost period")
+	}
+	e.clock.Advance(2 * time.Hour)
+	if _, _, err := e.svc.Terminate(e.ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT count(*) FROM cost_ledger WHERE vm_id = ?`, v.ID); n != 1 {
+		t.Errorf("%d ledger rows for the adopted server, want 1", n)
 	}
 }

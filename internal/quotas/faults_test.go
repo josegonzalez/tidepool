@@ -3,6 +3,7 @@ package quotas_test
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,14 +119,6 @@ func TestReadFailures(t *testing.T) {
 		}},
 		{"template names", `ALTER TABLE templates RENAME TO tpls`, func(e *env) error { _, err := e.Quotas.TemplateCosts(ctx); return err }},
 		{"sweep users", `ALTER TABLE vms DROP COLUMN is_job`, func(e *env) error { _, err := e.Quotas.Sweep(ctx); return err }},
-		{"sweep effective", `DROP TABLE quotas`, func(e *env) error { _, err := e.Quotas.Sweep(ctx); return err }},
-		{"sweep usage", `DROP TABLE cost_ledger`, func(e *env) error { _, err := e.Quotas.Sweep(ctx); return err }},
-		{"sweep warning", `CREATE TRIGGER fault BEFORE INSERT ON quota_warnings BEGIN SELECT RAISE(ABORT, 'injected'); END`,
-			func(e *env) error {
-				e.set(quotas.SubjectUser, vmstest.Bob, quotas.VMHours, "1", quotas.ActionWarn)
-				_, err := e.Quotas.Sweep(ctx)
-				return err
-			}},
 		{"check", `DROP TABLE quotas`, func(e *env) error { _, err := e.create("x"); return err }},
 		{"check usage", `DROP TABLE cost_ledger`, func(e *env) error { _, err := e.create("x"); return err }},
 		{"check warning", `CREATE TRIGGER fault BEFORE INSERT ON quota_warnings BEGIN SELECT RAISE(ABORT, 'injected'); END`,
@@ -173,5 +166,71 @@ func TestGroupsBetweenBlockAndStop(t *testing.T) {
 	e.set(quotas.SubjectGroup, "g2", quotas.ConcurrentVMs, "5", quotas.ActionBlock)
 	if q := e.effective(vmstest.Bob)[quotas.ConcurrentVMs]; q.Action != quotas.ActionBlock {
 		t.Errorf("block should be milder than stop: %+v", q)
+	}
+}
+
+// TestSweepLogsAUsersFailure checks a user whose sweep fails is logged and
+// the sweep goes on to the next user.
+func TestSweepLogsAUsersFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct{ name, fault string }{
+		{"effective", `DROP TABLE quotas`},
+		{"usage", `DROP TABLE cost_ledger`},
+		{"warning", `CREATE TRIGGER fault BEFORE INSERT ON quota_warnings BEGIN SELECT RAISE(ABORT, 'injected'); END`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.running("a")
+			e.set(quotas.SubjectUser, vmstest.Bob, quotas.VMHours, "1", quotas.ActionWarn)
+			e.Clock.Advance(time.Hour)
+			e.exec(c.fault)
+			if n, err := e.Quotas.Sweep(ctx); err != nil || n != 0 {
+				t.Errorf("Sweep() = %d, %v", n, err)
+			}
+			if !strings.Contains(e.Logs.String(), "quotas: sweeping a user") {
+				t.Errorf("logs = %q", e.Logs.String())
+			}
+		})
+	}
+	// Ada's failure doesn't keep bob's servers from stopping.
+	e := newEnv(t)
+	e.Quotas.OnStop(func(ctx context.Context, id string) error {
+		_, _, err := e.Service.StopFor(ctx, id, "quota")
+		return err
+	})
+	v, job, err := e.Service.Create(e.Ctx, e.creator(vmstest.Ada, "ada"), vms.CreateRequest{Name: "hers"})
+	e.check(err)
+	e.RunOK(job)
+	e.check(e.Bootstrap(v.ID))
+	e.running("his")
+	e.set(quotas.SubjectUser, vmstest.Ada, quotas.VMHours, "0", quotas.ActionStop)
+	e.set(quotas.SubjectUser, vmstest.Bob, quotas.VMHours, "0", quotas.ActionStop)
+	e.exec(`CREATE TRIGGER fault BEFORE INSERT ON quota_warnings WHEN NEW.user_id = 'u1' BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	if n, err := e.Quotas.Sweep(ctx); err != nil || n != 1 {
+		t.Errorf("Sweep() = %d, %v, want bob's 1 server stopped", n, err)
+	}
+	if !strings.Contains(e.Logs.String(), "user=u1") {
+		t.Errorf("logs = %q", e.Logs.String())
+	}
+}
+
+// TestReadyPoolServersCostNoOne checks an unclaimed pool server's open
+// period counts toward neither its owner nor its template (§7.21.2).
+func TestReadyPoolServersCostNoOne(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.Fake.SetHourlyCents(10)
+	v := e.running("pooled")
+	e.exec(`UPDATE vms SET pool_state = 'ready' WHERE id = ?`, v.ID)
+	e.Clock.Advance(time.Hour)
+	if u := e.usage(vmstest.Bob); u.VMHours != 0 || u.CostCents != 0 {
+		t.Errorf("usage = %+v", u)
+	}
+	costs, err := e.Quotas.TemplateCosts(context.Background())
+	e.check(err)
+	if len(costs) != 0 {
+		t.Errorf("TemplateCosts() = %+v", costs)
 	}
 }

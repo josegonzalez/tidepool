@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 )
 
@@ -151,6 +152,9 @@ type Response struct {
 	State StateChange
 	// CostEstimate is the provider's estimate, when it gives one (§7.21).
 	CostEstimate *CostEstimate
+	// CostProblem says why an estimate the provider gave was dropped
+	// (see CheckEstimate); CostEstimate is then nil.
+	CostProblem string
 }
 
 // StateChange is what a response does to the stored state blob: an
@@ -168,6 +172,34 @@ type StateChange struct {
 type CostEstimate struct {
 	HourlyCents  float64            `json:"hourly_cents"`
 	MonthlyCents map[string]float64 `json:"volume_monthly_cents,omitempty"`
+}
+
+// MaxHourlyCents is the largest hourly rate an estimate may give an
+// instance, $10,000 an hour, and MaxMonthlyCents the largest monthly rate
+// for a volume, that rate over a month. Anything larger is taken for a
+// provider's mistake rather than a price.
+const (
+	MaxHourlyCents  = 1e6
+	MaxMonthlyCents = MaxHourlyCents * 730
+)
+
+// CheckEstimate returns the estimate when each of its rates is a finite
+// number from 0 to its ceiling, and otherwise nil with why, so a broken
+// or hostile provider can't skew budgets or quotas (§7.21.2).
+func CheckEstimate(est *CostEstimate) (*CostEstimate, string) {
+	if est == nil {
+		return nil, ""
+	}
+	bad := func(v, ceiling float64) bool { return math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > ceiling }
+	if bad(est.HourlyCents, MaxHourlyCents) {
+		return nil, fmt.Sprintf("the hourly rate %v is not from 0 to %v cents", est.HourlyCents, float64(MaxHourlyCents))
+	}
+	for name, v := range est.MonthlyCents {
+		if bad(v, MaxMonthlyCents) {
+			return nil, fmt.Sprintf("the monthly rate %v of volume %q is not from 0 to %v cents", v, name, float64(MaxMonthlyCents))
+		}
+	}
+	return est, ""
 }
 
 // Decode reads the response's result into v, refusing fields v doesn't
@@ -229,6 +261,7 @@ func ParseResponse(out []byte) (Response, error) {
 			if err := cdec.Decode(&resp.CostEstimate); err != nil {
 				return Response{}, fmt.Errorf("the output's cost_estimate is invalid: %w", err)
 			}
+			resp.CostEstimate, resp.CostProblem = CheckEstimate(resp.CostEstimate)
 		default:
 			return Response{}, fmt.Errorf("the output has an unknown key %q", k)
 		}

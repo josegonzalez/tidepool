@@ -202,7 +202,9 @@ func (s *Service) Sweep(ctx context.Context) (int, error) {
 		n, err := s.sweepUser(ctx, id)
 		stopped += n
 		if err != nil {
-			return stopped, err
+			// One user's failure doesn't keep the others' caps from
+			// acting.
+			s.log.Error("quotas: sweeping a user", "user", id, "error", err.Error())
 		}
 	}
 	return stopped, nil

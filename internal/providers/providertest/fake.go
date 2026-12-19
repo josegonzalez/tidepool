@@ -132,10 +132,11 @@ func (f *Fake) SetHourlyCents(cents float64) {
 	f.hourly = cents
 }
 
-// costed adds the cost estimate SetHourlyCents asked for to resp.
+// costed adds the cost estimate SetHourlyCents asked for to resp, checked
+// as a provider's response is (a rate out of range is dropped with why).
 func (f *Fake) costed(resp providers.Response) providers.Response {
-	if f.hourly > 0 {
-		resp.CostEstimate = &providers.CostEstimate{HourlyCents: f.hourly}
+	if f.hourly != 0 {
+		resp.CostEstimate, resp.CostProblem = providers.CheckEstimate(&providers.CostEstimate{HourlyCents: f.hourly})
 	}
 	return resp
 }

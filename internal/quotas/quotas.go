@@ -481,7 +481,7 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 		return spend{}, err
 	}
 	rows, err = q.QueryContext(ctx, `SELECT accrued_at, cost_hourly_cents FROM vms
-		WHERE owner_id = ? AND accrued_at IS NOT NULL AND is_job = 0`, userID)
+		WHERE owner_id = ? AND accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'ready'`, userID)
 	if err != nil {
 		return spend{}, fmt.Errorf("quotas: reading open periods: %w", err)
 	}
@@ -613,7 +613,7 @@ func (s *Service) TemplateCosts(ctx context.Context) ([]TemplateCost, error) {
 		return nil, err
 	}
 	rows, err = q.QueryContext(ctx, `SELECT template_id, accrued_at, cost_hourly_cents FROM vms
-		WHERE accrued_at IS NOT NULL AND is_job = 0`)
+		WHERE accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'ready'`)
 	if err != nil {
 		return nil, fmt.Errorf("quotas: reading open periods: %w", err)
 	}
