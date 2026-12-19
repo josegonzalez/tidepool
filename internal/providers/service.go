@@ -433,7 +433,7 @@ func (s *Service) call(ctx context.Context, name, resource string, req Request, 
 	if err != nil {
 		return Response{}, err
 	}
-	if !isProbe(ctx) && s.Health(d.Name) == HealthDegraded {
+	if !IsProbe(ctx) && s.Health(d.Name) == HealthDegraded {
 		// Only probes call a degraded provider (§7.34.4).
 		return Response{}, &DegradedError{Provider: d.Name}
 	}

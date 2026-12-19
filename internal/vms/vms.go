@@ -293,6 +293,10 @@ type Service struct {
 	probes probes
 	// offlineChecked is when each server's offline check last ran.
 	offlineChecked offlineChecks
+	// started is when the service started: an agent isn't counted
+	// missing for the time the server was down, as heartbeats only reach
+	// a running server.
+	started time.Time
 }
 
 // New returns a Service and registers its job handlers on the queue. It
@@ -306,6 +310,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.started = s.clock.Now().UTC()
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT id FROM installation`).Scan(&s.installation)
 		if !errors.Is(err, sql.ErrNoRows) {

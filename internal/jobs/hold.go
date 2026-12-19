@@ -35,6 +35,43 @@ func IsHold(err error) (string, bool) {
 
 func isHold(err error) bool { _, ok := IsHold(err); return ok }
 
+// DeferWait is how long a deferred job waits before it runs again.
+const DeferWait = 30 * time.Second
+
+type deferError struct{ reason string }
+
+func (e *deferError) Error() string { return e.reason }
+
+// Defer is a handler's answer for a job that must wait for something
+// other than its provider, such as the server's other jobs: the attempt
+// doesn't count, the job never becomes stuck, and it runs again after
+// DeferWait. reason is its error, safe to show.
+func Defer(reason string) error { return &deferError{reason: reason} }
+
+func isDefer(err error) bool {
+	_, ok := errors.AsType[*deferError](err)
+	return ok
+}
+
+// Holders returns the providers jobs are held for, as their held_by
+// keys.
+func (q *Queue) Holders(ctx context.Context) ([]string, error) {
+	rows, err := q.store.ReadDB().QueryContext(ctx, `SELECT DISTINCT held_by FROM jobs WHERE state = 'pending'
+		AND held_by IS NOT NULL ORDER BY held_by`)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: listing the providers jobs are held for: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var name string
+		// The column is text, so Scan can't fail.
+		_ = rows.Scan(&name)
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 // holdKey is the held_by value of a provider: its name, lowercased, as
 // provider names are matched.
 func holdKey(provider string) string { return strings.ToLower(provider) }

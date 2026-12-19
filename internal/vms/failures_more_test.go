@@ -95,6 +95,9 @@ func TestHoldMessages(t *testing.T) {
 		if log := e.eventLog(v.ID); !strings.Contains(log, "waiting for the provider fake to recover before "+want) {
 			t.Errorf("%s: log = %q", kind, log)
 		}
+		if details, actor := e.lastAudit(v.ID, "vm.wait"); actor != "system" || details["provider"] != "fake" || details["kind"] != kind {
+			t.Errorf("%s: audited %v by %s", kind, details, actor)
+		}
 	}
 }
 

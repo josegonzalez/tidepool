@@ -2,6 +2,7 @@ package vms_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,9 @@ func TestCleanupWithoutInstance(t *testing.T) {
 	e.runOK(e.jobsOf(v.ID, vms.KindCleanup)[0])
 	if log := e.eventLog(v.ID); !strings.Contains(log, "nothing to destroy") {
 		t.Errorf("progress log = %s", log)
+	}
+	if details, actor := e.lastAudit(v.ID, "vm.cleanup"); actor != "system" || fmt.Sprint(details["instances"]) != "[]" {
+		t.Errorf("audited %v by %s", details, actor)
 	}
 }
 
@@ -302,6 +306,13 @@ func TestBootstrapDeadline(t *testing.T) {
 	e.wantState(v.ID, vms.StateFailed)
 	if got, _ := e.svc.Get(e.t.Context(), v.ID); got.Error != "the agent didn't connect in time" {
 		t.Errorf("error = %q", got.Error)
+	}
+	if details, actor := e.lastAudit(v.ID, "vm.fail"); actor != "system" || details["reason"] != vms.ReasonBootstrapDeadline ||
+		details["error"] != "the agent didn't connect in time" {
+		t.Errorf("audited %v by %s", details, actor)
+	}
+	if _, summary, _ := e.lastFeed(v.ID); summary != "failed: the agent didn't connect in time" {
+		t.Errorf("feed = %q", summary)
 	}
 	if len(e.jobsOf(v.ID, vms.KindCleanup)) != 1 {
 		t.Error("no cleanup")

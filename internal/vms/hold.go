@@ -2,10 +2,12 @@ package vms
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
@@ -24,12 +26,17 @@ const (
 )
 
 // probes are the held create jobs released as a degraded provider's
-// probe, by job id, with the provider's name: a provider with no list
-// mode and no instance to ask about is probed by its oldest waiting
-// create.
+// probe, by job id, with the provider's name and when each was released:
+// a provider with no list mode and no instance to ask about is probed by
+// its oldest waiting create.
 type probes struct {
 	mu sync.Mutex
-	m  map[string]string
+	m  map[string]probe
+}
+
+type probe struct {
+	provider string
+	at       time.Time
 }
 
 // take reports whether the job is a probe, forgetting it.
@@ -41,31 +48,30 @@ func (p *probes) take(id string) bool {
 	return ok
 }
 
-// waiting reports whether a probe of the provider is out.
-func (p *probes) waiting(name string) bool {
+// of returns the job released as the provider's probe, and when.
+func (p *probes) of(name string) (string, time.Time, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, n := range p.m {
-		if n == name {
-			return true
+	for id, pr := range p.m {
+		if pr.provider == name {
+			return id, pr.at, true
 		}
 	}
-	return false
+	return "", time.Time{}, false
 }
 
-func (p *probes) add(id, name string) {
+func (p *probes) add(id, name string, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m == nil {
-		p.m = map[string]string{}
+		p.m = map[string]probe{}
 	}
-	p.m[id] = name
+	p.m[id] = probe{provider: name, at: at}
 }
 
 // hold reports whether the job must wait for its server's provider,
 // which is degraded (§7.34.4), and returns the context its calls run
-// with: a probe's, for the create released as the provider's probe. A
-// job held for the first time says so in the server's progress log.
+// with: a probe's, for the create released as the provider's probe.
 func (s *Service) hold(ctx context.Context, v VM, job jobs.Job) (context.Context, error) {
 	if s.probes.take(job.ID) {
 		return providers.WithProbe(ctx), nil
@@ -75,16 +81,24 @@ func (s *Service) hold(ctx context.Context, v VM, job jobs.Job) (context.Context
 		// A provider that is gone fails the job in its own way.
 		return ctx, nil
 	}
-	return ctx, s.holdFor(ctx, v.ID, job, name)
+	return ctx, jobs.Hold(name)
 }
 
-// holdFor returns the job's Hold for the provider name, saying so in the
-// server's progress log the first time.
-func (s *Service) holdFor(ctx context.Context, id string, job jobs.Job, name string) error {
-	if job.HeldBy == "" {
-		s.event(ctx, id, "provider", "waiting for the provider "+name+" to recover before "+jobVerb(job.Kind))
+// held says in the server's progress log, and audits as vm.wait, that
+// the job waits for the provider name: once per hold, as a job held
+// before is only rechecked.
+func (s *Service) held(ctx context.Context, v VM, job jobs.Job, name string) {
+	ctx = audit.WithActor(context.WithoutCancel(ctx), audit.System)
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.eventTx(ctx, tx, v.ID, "provider", "waiting for the provider "+name+" to recover before "+jobVerb(job.Kind)); err != nil {
+			return err
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.wait", Target: target(v),
+			Details: map[string]any{"provider": name, "job_id": job.ID, "kind": job.Kind}})
+	})
+	if err != nil {
+		s.log.Error("vms: recording a held job", "vm", v.ID, "error", err.Error())
 	}
-	return jobs.Hold(name)
 }
 
 // providerDegraded reports whether the server's provider is degraded.
@@ -129,9 +143,13 @@ func (s *Service) ProviderHealthChanged(ctx context.Context, name string, h prov
 
 // RunProbes probes each degraded provider every ProbeInterval until ctx
 // ends (Probe), the only calls made to it while it is degraded.
+// It first releases the jobs held for providers that aren't degraded,
+// as when the server restarted, health being kept in memory, and does so
+// again each time, for a job held just as its provider recovered.
 func (s *Service) RunProbes(ctx context.Context) {
 	t := s.clock.NewTicker(ProbeInterval)
 	defer t.Stop()
+	s.ReleaseRecovered(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -140,6 +158,22 @@ func (s *Service) RunProbes(ctx context.Context) {
 			for _, name := range s.provs.Degraded() {
 				s.Probe(ctx, name)
 			}
+			s.ReleaseRecovered(ctx)
+		}
+	}
+}
+
+// ReleaseRecovered runs the jobs held for providers that aren't
+// degraded.
+func (s *Service) ReleaseRecovered(ctx context.Context) {
+	names, err := s.queue.Holders(ctx)
+	if err != nil {
+		s.log.Error("vms: finding held jobs", "error", err.Error())
+		return
+	}
+	for _, name := range names {
+		if s.provs.Health(name) != providers.HealthDegraded {
+			s.ProviderHealthChanged(ctx, name, providers.HealthHealthy)
 		}
 	}
 }
@@ -173,8 +207,15 @@ func (s *Service) Probe(ctx context.Context, name string) {
 		s.probed(name, "status", err)
 		return
 	}
-	if s.probes.waiting(name) {
-		return
+	now := s.clock.Now().UTC()
+	if id, at, ok := s.probes.of(name); ok {
+		// A probe that never reached its handler, as when it was
+		// cancelled or its kind had no room, is dropped after a while.
+		j, err := s.queue.Get(ctx, id)
+		if err == nil && j.State == jobs.StatePending && now.Sub(at) < 2*ProbeInterval {
+			return
+		}
+		s.probes.take(id)
 	}
 	held, err := s.queue.Held(ctx, name)
 	if err != nil {
@@ -185,13 +226,31 @@ func (s *Service) Probe(ctx context.Context, name string) {
 		if j.Kind != KindCreate {
 			continue
 		}
-		s.probes.add(j.ID, name)
+		s.probes.add(j.ID, name, now)
 		if ok, err := s.queue.Wake(ctx, j.ID); err != nil || !ok {
 			s.probes.take(j.ID)
 			continue
 		}
 		s.log.Info("vms: probing a degraded provider with a waiting create", "provider", name, "vm", j.VMID)
+		s.probing(ctx, j, name)
 		return
+	}
+}
+
+// probing audits the create released as the provider's probe as
+// vm.probe.
+func (s *Service) probing(ctx context.Context, j jobs.Job, name string) {
+	ctx = audit.WithActor(ctx, audit.System)
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		v, err := get(ctx, tx, j.VMID)
+		if err != nil {
+			return err
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.probe", Target: target(v),
+			Details: map[string]any{"provider": name, "job_id": j.ID}})
+	})
+	if err != nil {
+		s.log.Error("vms: auditing a probe", "vm", j.VMID, "error", err.Error())
 	}
 }
 

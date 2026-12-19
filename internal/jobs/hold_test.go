@@ -24,8 +24,12 @@ func TestHold(t *testing.T) {
 	h.clock.Advance(time.Second)
 	second := h.enqueue("k", "second", MaxAttempts(1))
 	h.run()
-	recv(t, calls)
-	recv(t, calls)
+	// The first attempts weren't held before.
+	for range 2 {
+		if c := recv(t, calls); c.HeldBy != "" {
+			t.Errorf("first attempt held by %q", c.HeldBy)
+		}
+	}
 	h.waitFor(0, HoldRecheck)
 	for _, id := range []string{first.ID, second.ID} {
 		got := h.get(id)
@@ -40,9 +44,14 @@ func TestHold(t *testing.T) {
 	}
 	// Rechecking after HoldRecheck holds them again, without using up
 	// their one attempt.
+	// The handler sees the provider they were held for, so it tells a
+	// recheck from a first hold.
 	h.clock.Advance(HoldRecheck)
-	recv(t, calls)
-	recv(t, calls)
+	for range 2 {
+		if c := recv(t, calls); c.HeldBy != "cloud" {
+			t.Errorf("recheck held by %q", c.HeldBy)
+		}
+	}
 	h.waitFor(0, HoldRecheck)
 	if got := h.get(first.ID); got.State != StatePending || got.Attempts != 0 {
 		t.Fatalf("held job after a recheck = %+v", got)
@@ -52,7 +61,7 @@ func TestHold(t *testing.T) {
 	if n, err := h.q.Release(t.Context(), "cloud"); err != nil || n != 2 {
 		t.Fatalf("Release = %d, %v", n, err)
 	}
-	if c := recv(t, calls); c.ID != first.ID || c.Attempts != 1 || c.HeldBy != "" {
+	if c := recv(t, calls); c.ID != first.ID || c.Attempts != 1 || c.HeldBy != "cloud" {
 		t.Errorf("first released = %+v", c)
 	}
 	if c := recv(t, calls); c.ID != second.ID {
@@ -77,5 +86,46 @@ func TestHold(t *testing.T) {
 	}
 	if _, ok := IsHold(errBoom); ok {
 		t.Error("IsHold(boom)")
+	}
+}
+
+func TestDeferAndHolders(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil, nil, Options{Workers: 1})
+	var deferred atomic.Bool
+	deferred.Store(true)
+	calls := make(chan Job, 10)
+	h.q.Register("k", func(_ context.Context, j Job) error {
+		calls <- j
+		if deferred.Load() {
+			return Defer("waiting for the server's other jobs to finish")
+		}
+		return nil
+	})
+	job := h.enqueue("k", "x", RetryForever())
+	h.run()
+	recv(t, calls)
+	h.waitFor(0, DeferWait)
+	// Deferring many times uses no attempts and never makes it stuck.
+	for range StuckAfter + 2 {
+		h.clock.Advance(DeferWait)
+		recv(t, calls)
+		h.waitFor(0, DeferWait)
+	}
+	got := h.get(job.ID)
+	if got.State != StatePending || got.Attempts != 0 || !got.StuckAt.IsZero() ||
+		got.Error != "waiting for the server's other jobs to finish" {
+		t.Fatalf("deferred job = %+v", got)
+	}
+	deferred.Store(false)
+	// Holders names the providers jobs are held for.
+	if got, err := h.q.Holders(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("Holders = %v, %v", got, err)
+	}
+	if _, err := h.st.DB().Exec(`UPDATE jobs SET held_by = 'cloud' WHERE id = ?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.q.Holders(t.Context()); err != nil || len(got) != 1 || got[0] != "cloud" {
+		t.Fatalf("Holders = %v, %v", got, err)
 	}
 }

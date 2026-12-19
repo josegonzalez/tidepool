@@ -78,10 +78,13 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 			return err
 		}
 		ctx, err = s.hold(ctx, v, job)
-		if err != nil {
-			return err
+		if err == nil {
+			err = h(audit.WithActor(ctx, audit.System), v, job)
 		}
-		return h(audit.WithActor(ctx, audit.System), v, job)
+		if name, held := jobs.IsHold(err); held && job.HeldBy == "" {
+			s.held(ctx, v, job, name)
+		}
+		return err
 	}
 }
 
@@ -133,6 +136,11 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	}
 	if errors.Is(err, providers.ErrUnsupported) {
 		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
+	}
+	if providers.IsProbe(ctx) && s.provs.Health(name) == providers.HealthDegraded {
+		// A create released as the provider's probe whose call failed
+		// waits again without spending an attempt (§7.34.4).
+		return providers.Response{}, jobs.Hold(name)
 	}
 	if _, ok := errors.AsType[*providers.Error](err); ok {
 		return providers.Response{}, jobs.Safe(err)
@@ -578,7 +586,7 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	if active, err := s.queue.ActiveForVM(ctx, v.ID); err != nil {
 		return err
 	} else if len(active) > 1 {
-		return jobs.Safe(errors.New("waiting for the server's other jobs to finish"))
+		return jobs.Defer("waiting for the server's other jobs to finish")
 	}
 	v, err := s.Get(ctx, v.ID)
 	if err != nil {

@@ -244,8 +244,10 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 			if j.State == StateRunning {
 				expired = 1
 			}
+			// The handler sees the provider the job was held for, if
+			// any, so it tells a recheck from a first hold; the row
+			// stops showing it while the attempt runs.
 			j.State = StateRunning
-			j.HeldBy = ""
 			j.Attempts++
 			j.LeaseExpiries += expired
 			j.UpdatedAt = now
@@ -497,6 +499,10 @@ func (q *Queue) finish(j claimed, herr, cause error) {
 		// The error stays the last real failure's; held_by says it waits.
 		set = `state = 'pending', attempts = attempts - 1, next_run_at = ?, held_by = ?`
 		args = []any{now.Add(HoldRecheck), holdKey(provider)}
+	case isDefer(herr):
+		log.Info("jobs: attempt deferred", "reason", herr.Error())
+		set = `state = 'pending', attempts = attempts - 1, next_run_at = ?, error = ?`
+		args = []any{now.Add(DeferWait), herr.Error()}
 	case errors.As(herr, &perm) || (j.MaxAttempts > 0 && j.Attempts >= j.MaxAttempts):
 		log.Error("jobs: job failed", "err", herr)
 		set = `state = 'failed', error = ?, finished_at = ?`

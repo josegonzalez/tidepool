@@ -49,6 +49,9 @@ const (
 const (
 	ReasonFailed       = "failed"
 	ReasonAgentOffline = "agent_offline"
+	// ReasonBootstrapDeadline is a server failed as its bootstrap didn't
+	// finish by its deadline.
+	ReasonBootstrapDeadline = "bootstrap_deadline"
 )
 
 // Messages of a server failed by its bootstrap deadline.
@@ -189,18 +192,39 @@ func (s *Service) checkDeadline(ctx context.Context, cache versions, v VM) error
 	if seen {
 		msg = errBootstrapLate
 	}
-	_, err = s.setIf(audit.WithActor(ctx, audit.System), v, StateBootstrapping, StateFailed, msg)
-	return err
+	return s.failLate(audit.WithActor(ctx, audit.System), v, msg)
+}
+
+// failLate marks the bootstrapping server failed by its deadline,
+// audited as vm.fail.
+func (s *Service) failLate(ctx context.Context, v VM, msg string) error {
+	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		cur, err := get(ctx, tx, v.ID)
+		if err != nil || cur.State != StateBootstrapping {
+			return err
+		}
+		if cur, err = s.setStateTx(ctx, tx, cur, StateFailed, msg); err != nil {
+			return err
+		}
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.fail", Target: target(cur),
+			Details: map[string]any{"reason": ReasonBootstrapDeadline, "error": msg}}); err != nil {
+			return err
+		}
+		return record(s.entry(ctx, cur, "vm.failed", "failed: "+msg))
+	})
 }
 
 // checkAgent flags a running server whose agent hasn't been seen for
 // three heartbeats as missing, audited once as vm.agent_missing (§7.6.5),
 // and enqueues its offline check once it has been offline past the
 // template's grace and OfflineMargin, when its offline action is stop.
+// The time is counted from the service's start when that is later, so a
+// restart doesn't flag every running server.
 func (s *Service) checkAgent(ctx context.Context, cache versions, v VM) error {
 	now := s.clock.Now().UTC()
 	seen := latest(v.AgentLastSeenAt, v.RunningSince)
-	if now.Sub(seen) <= offlineAfter {
+	since := latest(seen, s.started)
+	if now.Sub(since) <= offlineAfter {
 		return nil
 	}
 	if !v.AgentMissing {
@@ -212,7 +236,7 @@ func (s *Service) checkAgent(ctx context.Context, cache versions, v VM) error {
 	if err != nil {
 		return fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 	}
-	if set.Agent.OfflineAction != ActionStop || now.Sub(seen) < set.Agent.OfflineGrace.Std()+OfflineMargin ||
+	if set.Agent.OfflineAction != ActionStop || now.Sub(since) < set.Agent.OfflineGrace.Std()+OfflineMargin ||
 		!s.offlineChecked.due(v.ID, now) {
 		return nil
 	}
@@ -221,18 +245,21 @@ func (s *Service) checkAgent(ctx context.Context, cache versions, v VM) error {
 	return err
 }
 
-// flagMissing marks the running server's agent missing, once.
+// flagMissing marks the running server's agent missing, once, unless it
+// moved on, or its agent was seen, since the check read it: seen is the
+// later of its agent's last heartbeat and its running since, as read.
 func (s *Service) flagMissing(ctx context.Context, v VM, seen time.Time) error {
 	ctx = audit.WithActor(ctx, audit.System)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE vms SET agent_missing_at = ? WHERE id = ? AND state = 'running'
-			AND agent_missing_at IS NULL AND coalesce(agent_last_seen_at, running_since) = ?`, s.clock.Now().UTC(), v.ID, seen)
+		cur, err := get(ctx, tx, v.ID)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			// It moved on, or its agent was seen, since the check read it.
+		if cur.State != StateRunning || cur.AgentMissing || !latest(cur.AgentLastSeenAt, cur.RunningSince).Equal(seen) {
 			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET agent_missing_at = ? WHERE id = ?`, s.clock.Now().UTC(), v.ID); err != nil {
+			return err
 		}
 		if err := s.eventTx(ctx, tx, v.ID, "agent", "the agent is missing: no heartbeat since "+seen.Format(time.RFC3339)); err != nil {
 			return err
@@ -346,7 +373,7 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 	if active, err := s.queue.ActiveForVM(ctx, v.ID); err != nil {
 		return err
 	} else if len(active) > 1 {
-		return jobs.Safe(errors.New("waiting for the server's other jobs to finish"))
+		return jobs.Defer("waiting for the server's other jobs to finish")
 	}
 	ids, err := s.destroyAll(ctx, v)
 	if err != nil {
@@ -371,7 +398,11 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 			return err
 		}
 		if len(ids) == 0 {
-			return s.eventTx(wctx, tx, v.ID, "cleanup", "the server failed before it had an instance; nothing to destroy")
+			if err := s.eventTx(wctx, tx, v.ID, "cleanup", "the server failed before it had an instance; nothing to destroy"); err != nil {
+				return err
+			}
+			return s.rec.RecordTx(wctx, tx, audit.Entry{Action: "vm.cleanup", Target: target(cur),
+				Details: map[string]any{"reason": ReasonFailed, "instances": []string{}, "error": cur.Error}})
 		}
 		detail := "instance " + strings.Join(ids, ", ") + " destroyed because the server failed"
 		if err := s.eventTx(wctx, tx, v.ID, "cleanup", detail); err != nil {

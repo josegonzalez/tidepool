@@ -26,7 +26,8 @@ type probeKey struct{}
 // health: they are made, and their outcome counts, while it is degraded.
 func WithProbe(ctx context.Context) context.Context { return context.WithValue(ctx, probeKey{}, true) }
 
-func isProbe(ctx context.Context) bool { v, _ := ctx.Value(probeKey{}).(bool); return v }
+// IsProbe reports whether calls made with ctx are probes (WithProbe).
+func IsProbe(ctx context.Context) bool { v, _ := ctx.Value(probeKey{}).(bool); return v }
 
 // Degraded returns the names of the degraded providers, sorted.
 func (s *Service) Degraded() []string {
