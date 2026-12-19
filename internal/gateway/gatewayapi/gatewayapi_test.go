@@ -40,6 +40,11 @@ func TestGateway(t *testing.T) {
 		// gateway.advertise_addr wins over both.
 		{"ssh.example.com:22", "https://tidepool.example.com", "other.example.com", "ssh.example.com", 22},
 		{"[2001:db8::4]:2200", "", "other.example.com", "2001:db8::4", 2200},
+		// A host that can't go in an ssh_config: the request's is the
+		// caller's mistake, public_url's the operator's.
+		{"", "", "bad_host.example.com", "", http.StatusBadRequest},
+		{"", "", "evil.example.com%0AProxyCommand", "", http.StatusBadRequest},
+		{"", "https://bad_host.example.com", "other.example.com", "", http.StatusInternalServerError},
 	} {
 		cfg := config.Default()
 		cfg.Server.PublicURL = tc.publicURL
@@ -50,6 +55,12 @@ func TestGateway(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/gateway", http.NoBody)
 		req.Host = tc.host
 		resp := v.Serve(t, srv.Handler(), req)
+		if tc.want == "" {
+			if resp.StatusCode != tc.port {
+				t.Errorf("%q, %q: %d %s, want %d", tc.publicURL, tc.host, resp.StatusCode, resp.Body, tc.port)
+			}
+			continue
+		}
 		var got gen.Gateway
 		if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &got) != nil || got.Host != tc.want || got.Port != tc.port {
 			t.Errorf("%q, %q: %d %s", tc.publicURL, tc.host, resp.StatusCode, resp.Body)

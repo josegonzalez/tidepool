@@ -137,11 +137,12 @@ func (ss *session) jump(ctx context.Context, nc ssh.NewChannel, host string) boo
 }
 
 // rejectPreHop refuses a channel the connection can't serve, as it has no
-// hop: port 22 of a host that isn't one of the user's servers as a
-// ProxyJump naming no server, audited as such, and any other with msg.
+// hop: port 22 of a host that isn't one of the user's servers, when the
+// route found no server to hop to, as a ProxyJump naming no server,
+// audited as such, and any other with msg.
 func (ss *session) rejectPreHop(ctx context.Context, nc ssh.NewChannel, msg string) {
 	host, ok := jumpHost(nc)
-	if !ok || !ss.jumpsOn() {
+	if !ok || !ss.jumpsOn() || ss.hopFailed.Load() {
 		_ = nc.Reject(ssh.Prohibited, msg)
 		return
 	}

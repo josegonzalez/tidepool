@@ -663,6 +663,23 @@ func TestUserNamedRouteForwardsAfterTheWait(t *testing.T) {
 	_ = fwd.Close()
 }
 
+func TestForwardOnAFailedHop(t *testing.T) {
+	t.Parallel()
+	// ssh -W db:22 brave-otter@gw, whose agent is offline: the forward is
+	// refused with why the hop failed, not as a ProxyJump naming no
+	// server.
+	e := newEnv(t, grant(permissions.Permissions{PortForwarding: true}))
+	vera := e.user("vera", auth.RoleDeveloper)
+	key := e.key(vera)
+	e.serverID(vera, "eeeeeeeeeeeeeeeeeeeeeeeeee", "brave-otter", vms.StateRunning)
+	c := e.mustDial("brave-otter", key)
+	_, err := c.Dial("tcp", "db:22")
+	if err == nil || !strings.Contains(err.Error(), "is not connected to Tidepool") || strings.Contains(err.Error(), "to jump to") {
+		t.Errorf("-W db:22 = %v", err)
+	}
+	e.waitAudited("gateway.refuse failure " + CodeAgentOffline + " vera eeeeeeeeeeeeeeeeeeeeeeeeee")
+}
+
 func TestOpenSessionAuditsItsRefusal(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, func(c *envConfig) {

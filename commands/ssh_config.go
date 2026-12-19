@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/posener/complete"
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/config"
 )
 
 // defaultSSHConfigFile is where --write puts the entries, under the
@@ -98,6 +100,9 @@ func (c *SSHConfigCommand) Run(args []string) int {
 			return err
 		}
 		hosts := sshHosts(me.Username, gw, servers)
+		if err := checkSSHConfig(gw, hosts); err != nil {
+			return err
+		}
 		text := sshConfigText(me.Username, gw, hosts)
 		path := ""
 		if c.write {
@@ -149,6 +154,25 @@ func sshHosts(username string, gw gen.Gateway, servers []gen.VM) []sshHost {
 	}
 	slices.SortFunc(hosts, func(a, b sshHost) int { return strings.Compare(a.Host, b.Host) })
 	return hosts
+}
+
+// checkSSHConfig refuses entries that can't go in an ssh_config as they
+// are: a gateway host that isn't a hostname or an IP address, or any
+// value that is empty or holds whitespace or a control character, which
+// could end a line and add a directive of its own.
+func checkSSHConfig(gw gen.Gateway, hosts []sshHost) error {
+	if !config.ValidHost(gw.Host) {
+		return fmt.Errorf("the gateway's host %q can't go in an ssh_config", gw.Host)
+	}
+	unsafe := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+	for _, h := range hosts {
+		for _, v := range []string{h.Host, h.HostName, h.User, h.ProxyJump, h.HostKeyAlias} {
+			if v == "" || strings.ContainsFunc(v, unsafe) {
+				return fmt.Errorf("%q can't go in an ssh_config", v)
+			}
+		}
+	}
+	return nil
 }
 
 // gatewayAddr is the gateway as ProxyJump names it ([host]:port, or host

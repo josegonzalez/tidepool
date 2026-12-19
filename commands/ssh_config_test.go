@@ -150,6 +150,47 @@ func TestSSHConfigCommand(t *testing.T) {
 	}
 }
 
+// TestSSHConfigRejectsAnUnsafeGateway sets the environment, so it isn't
+// parallel.
+func TestSSHConfigRejectsAnUnsafeGateway(t *testing.T) {
+	sshConfigAPI(t, "evil.example.com\n  ProxyCommand touch /tmp/x", 22)
+	if out := fail(t, "ssh-config"); !strings.Contains(out, "can't go in an ssh_config") {
+		t.Errorf("an unsafe gateway host = %q", out)
+	}
+	if out := fail(t, "ssh-config", "--json"); !strings.Contains(out, "can't go in an ssh_config") {
+		t.Errorf("an unsafe gateway host as JSON = %q", out)
+	}
+}
+
+func TestCheckSSHConfig(t *testing.T) {
+	t.Parallel()
+	gw := gen.Gateway{Host: "tidepool.example.com", Port: 22}
+	good := sshHost{Host: "brave-otter", HostName: "brave-otter", Port: 22, User: "vera", ProxyJump: "vera@tidepool.example.com",
+		HostKeyAlias: "tidepool.example.com"}
+	if err := checkSSHConfig(gw, []sshHost{good}); err != nil {
+		t.Errorf("good entries: %v", err)
+	}
+	for _, h := range []string{"bad_host", "a b", "[2001:db8::1]", ""} {
+		if err := checkSSHConfig(gen.Gateway{Host: h, Port: 22}, nil); err == nil {
+			t.Errorf("gateway host %q passed", h)
+		}
+	}
+	for _, mutate := range []func(*sshHost){
+		func(h *sshHost) { h.Host = "brave otter" },
+		func(h *sshHost) { h.HostName = "brave-otter\n  ProxyCommand x" },
+		func(h *sshHost) { h.User = "vera\tx" },
+		func(h *sshHost) { h.ProxyJump = "vera@gw\r" },
+		func(h *sshHost) { h.HostKeyAlias = "gw\x00" },
+		func(h *sshHost) { h.User = "" },
+	} {
+		bad := good
+		mutate(&bad)
+		if err := checkSSHConfig(gw, []sshHost{good, bad}); err == nil {
+			t.Errorf("%+v passed", bad)
+		}
+	}
+}
+
 func TestGatewayAddr(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

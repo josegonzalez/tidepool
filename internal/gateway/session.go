@@ -55,6 +55,9 @@ type session struct {
 	// deadline, when set, is when a refused connection closes: waitJump
 	// set it, and refuse keeps it.
 	deadline time.Time
+	// hopFailed is set once the route found a server whose hop failed:
+	// its queued forwards are refused as forwards, not as ProxyJumps.
+	hopFailed atomic.Bool
 }
 
 // toServer are the session requests a user may make of the server. X11
@@ -119,6 +122,7 @@ func (ss *session) run(ctx context.Context) {
 	ss.routed(ctx, t)
 	client, cert, err := s.hop(ctx, ss.c, ss.user, t)
 	if err != nil {
+		ss.hopFailed.Store(true)
 		ss.fail(ctx, t, err, fmt.Sprintf("the gateway couldn't connect to server %q; try again in a moment", t.Name))
 		return
 	}

@@ -2214,9 +2214,12 @@ paths:
       summary: Read where the SSH gateway listens
       description: |
         The host and port users reach the SSH gateway at (PRD §7.11.2),
-        for `tidepool ssh-config`: the host of `server.public_url`, or of
-        the request when it is empty, and the port the gateway listens
-        on.
+        for `tidepool ssh-config`: `gateway.advertise_addr` when it is
+        set, else the host of `server.public_url`, or of the request when
+        it is empty, and the port the gateway listens on. The host must
+        be a hostname or an IP address, since it is written into users'
+        ssh_config: a request host that isn't is refused with 400, and a
+        `server.public_url` host that isn't fails with 500.
       responses:
         "200":
           description: The gateway's address.
@@ -2227,6 +2230,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Gateway"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

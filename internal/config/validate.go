@@ -218,6 +218,28 @@ func (u Users) validate(ch *checker) {
 	}
 }
 
+// hostLabelRE is one label of a hostname (RFC 1123).
+var hostLabelRE = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ValidHost reports whether h is a hostname of RFC 1123 labels, such as
+// tidepool.example.com or localhost, or an IP address without a zone
+// (IPv6 without brackets). Nothing else can be written into a client's
+// ssh_config safely.
+func ValidHost(h string) bool {
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Zone() == ""
+	}
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for l := range strings.SplitSeq(h, ".") {
+		if !hostLabelRE.MatchString(l) {
+			return false
+		}
+	}
+	return true
+}
+
 var hostnameRE = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
 func (s Storage) validate(ch *checker) {

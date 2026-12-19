@@ -31,31 +31,45 @@ type Options struct {
 func Mount(o Options) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Get("/api/gateway", func(w http.ResponseWriter, r *http.Request) {
-			server.WriteJSON(w, http.StatusOK, gateway(o.Config(), r.Host, o.Port))
+			gw, status := gateway(o.Config(), r.Host, o.Port)
+			switch status {
+			case http.StatusBadRequest:
+				server.WriteError(w, status, "bad_request",
+					"The request's host can't name the gateway; set server.public_url or gateway.advertise_addr.")
+			case http.StatusInternalServerError:
+				server.WriteError(w, status, "internal_error",
+					"server.public_url's host can't name the gateway in an ssh_config; set gateway.advertise_addr.")
+			default:
+				server.WriteJSON(w, http.StatusOK, gw)
+			}
 		})
 	}
 }
 
 // gateway is where users reach the gateway: gateway.advertise_addr, or
-// else public_url's host on the port the gateway listens on.
-func gateway(cfg *config.Config, requestHost string, listenPort func() int) gen.Gateway {
+// else public_url's host, or the request's when public_url names none,
+// on the port the gateway listens on. The host is written into users'
+// ssh_config, so it must be a hostname or an IP address
+// (config.ValidHost): a public_url host that isn't fails the request
+// with 500, and a request host that isn't with 400.
+func gateway(cfg *config.Config, requestHost string, listenPort func() int) (gen.Gateway, int) {
 	if h, p, err := net.SplitHostPort(cfg.Gateway.AdvertiseAddr); err == nil {
-		// Validated: the port is a number from 1 to 65535.
+		// Validated: a valid host, and a port from 1 to 65535.
 		n, _ := strconv.Atoi(p)
-		return gen.Gateway{Host: h, Port: n}
+		return gen.Gateway{Host: h, Port: n}, http.StatusOK
 	}
-	return gen.Gateway{Host: host(cfg.Server.PublicURL, requestHost), Port: listenPort()}
-}
-
-// host is the host users reach the gateway at: public_url's, or the
-// request's when public_url names none, without an IPv6 address's
-// brackets.
-func host(publicURL, requestHost string) string {
-	if u, err := url.Parse(publicURL); err == nil && u.Hostname() != "" {
-		return u.Hostname()
+	if u, err := url.Parse(cfg.Server.PublicURL); err == nil && u.Hostname() != "" {
+		if !config.ValidHost(u.Hostname()) {
+			return gen.Gateway{}, http.StatusInternalServerError
+		}
+		return gen.Gateway{Host: u.Hostname(), Port: listenPort()}, http.StatusOK
 	}
-	if h, _, err := net.SplitHostPort(requestHost); err == nil {
-		return h
+	h := strings.TrimSuffix(strings.TrimPrefix(requestHost, "["), "]")
+	if host, _, err := net.SplitHostPort(requestHost); err == nil {
+		h = host
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(requestHost, "["), "]")
+	if !config.ValidHost(h) {
+		return gen.Gateway{}, http.StatusBadRequest
+	}
+	return gen.Gateway{Host: h, Port: listenPort()}, http.StatusOK
 }

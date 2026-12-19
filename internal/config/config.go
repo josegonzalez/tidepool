@@ -17,10 +17,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -453,8 +455,11 @@ func (g Gateway) validate(ch *checker) {
 	}
 	host, port, err := net.SplitHostPort(g.AdvertiseAddr)
 	n, perr := strconv.Atoi(port)
-	if err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
-		ch.add("gateway.advertise_addr", "must be host:port, with a port from 1 to 65535")
+	// An IPv6 address must be in brackets, and only an IPv6 address.
+	ip, ipErr := netip.ParseAddr(host)
+	bracketed := strings.HasPrefix(g.AdvertiseAddr, "[")
+	if err != nil || !ValidHost(host) || bracketed != (ipErr == nil && ip.Is6()) || perr != nil || n < 1 || n > 65535 {
+		ch.add("gateway.advertise_addr", "must be host:port, with a hostname or an IP address (IPv6 in brackets) and a port from 1 to 65535")
 	}
 }
 
