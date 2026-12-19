@@ -414,10 +414,16 @@ func TestTimersFaults(t *testing.T) {
 	if n, next, err := e.svc.CheckTimers(t.Context()); err != nil || n != 0 || !next.IsZero() {
 		t.Fatalf("check = %d, %s, %v", n, next, err)
 	}
+	// Its timers are none, as for a server whose template is gone.
 	v.TemplateVersion = 99
-	if _, err := e.svc.TimersOf(t.Context(), v); err == nil {
-		t.Error("TimersOf read a missing version")
+	if tm, err := e.svc.TimersOf(t.Context(), v); err != nil || tm != (vms.Timers{}) {
+		t.Errorf("timers of a missing version = %+v, %v", tm, err)
 	}
+	e.exec(`ALTER TABLE template_versions RENAME TO template_versions_away`)
+	if _, err := e.svc.TimersOf(t.Context(), v); err == nil {
+		t.Error("TimersOf read no template versions")
+	}
+	e.exec(`ALTER TABLE template_versions_away RENAME TO template_versions`)
 	e.exec(`ALTER TABLE vms RENAME TO vms_away`)
 	if _, _, err := e.svc.CheckTimers(t.Context()); err == nil {
 		t.Error("no error without a vms table")

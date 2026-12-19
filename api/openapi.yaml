@@ -2134,8 +2134,10 @@ paths:
         that provisions it. Every field is optional: the name is generated
         (an adjective and an animal), the template is the one template
         the caller may use when they may use only one, and the region is
-        the template's first. `data_size`, `repo`, `branch`, `preset` and
-        `pause` come with their features and are refused for now. A name
+        the template's first. `pause` pauses the new server's timers for
+        that long, as `PUT /api/vms/{id}/pause` does. `data_size`, `repo`,
+        `branch` and `preset` come with their features and are refused for
+        now. A name
         the caller already uses answers `409 name_taken`. The caller's
         quotas are checked (PRD §7.21.1): a `block` or `stop` quota the
         server would go past answers `409 quota_exceeded`, with
@@ -2296,6 +2298,137 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    put:
+      operationId: pauseVM
+      tags: [Servers]
+      summary: Pause a server's timers
+      description: |
+        Pauses the server's idle timer, and its lifetime timer when the
+        template's `pause.holds_lifetime` is set, until `expires_at`, or
+        for `duration`, or with neither for the template's longest pause
+        (PRD §7.8). It replaces any pause in force. When the pause ends
+        the timers resume where they were: they count none of the time it
+        held them. The pause must end within the template's `pause.max`,
+        and keep the time the server spends paused in its lifetime and in
+        the current calendar month (UTC) within `pause.max_total`, else
+        `400`, which bounds renewing pauses; a template whose
+        `pause.allowed` is false answers `409 pause_not_allowed`. An admin
+        acting as one may pass these, as an override the response and the
+        audit entry name, but no pause ends more than 100 years ahead. A
+        server that is `terminating`, `terminated` or `failed` answers
+        `409 conflict`. Needs the `vm_control` scope.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VMPauseRequest"
+      responses:
+        "200":
+          description: The server, with its pause and timers.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMTimerAction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: unpauseVM
+      tags: [Servers]
+      summary: Remove a server's pause
+      description: |
+        Removes the pause in force, so the timers resume where they were.
+        A server without one answers `409 not_paused`, and one that is
+        `terminating`, `terminated` or `failed` `409 conflict`. Needs the
+        `vm_control` scope.
+      responses:
+        "200":
+          description: The server, with its timers.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VM"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/extend:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: extendVM
+      tags: [Servers]
+      summary: Extend a server's lifetime
+      description: |
+        Adds `duration` to the server's current lifetime (PRD §7.7.2).
+        The extensions of one lifetime add up to at most the template's
+        `extend.max_total`, else `400`; a template whose `extend.allowed`
+        is false answers `409 extend_not_allowed`. An admin acting as one
+        may pass both, as an override the response and the audit entry
+        name, but no lifetime's extensions add up past 100 years. A
+        server whose lifetime hasn't begun (it hasn't run, or its
+        lifetime action stopped it) answers `409 no_lifetime`, and one
+        that is `terminating`, `terminated` or `failed` `409 conflict`.
+        Needs the `vm_control` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VMExtendRequest"
+      responses:
+        "200":
+          description: The server, with its timers.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMTimerAction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -4268,6 +4401,90 @@ components:
           type: number
           format: double
           description: The hourly estimate the server's provider last reported for its instance, in cents (PRD §7.21.2); absent when it reported none.
+        timers:
+          $ref: "#/components/schemas/VMTimers"
+        pause:
+          $ref: "#/components/schemas/VMPause"
+    VMTimers:
+      type: object
+      required: [idle_action, lifetime_action, offline]
+      description: |
+        The server's idle and lifetime timers (PRD §7.7.2), counting the
+        time pauses held them and the pause in force up to its expiry, so
+        each time is when its action runs if nothing changes. Left out of
+        the stream's state events, and for a terminated server or one
+        whose template is gone.
+      properties:
+        idle_at:
+          type: string
+          format: date-time
+          description: When the idle action runs; absent unless the server is running.
+        idle_action:
+          type: string
+          enum: [stop, terminate]
+        offline:
+          type: boolean
+          description: The agent can't be reached, so the idle action waits for the template's offline grace.
+        lifetime_at:
+          type: string
+          format: date-time
+          description: When the lifetime action runs; absent when it won't (the server hasn't run, or is stopped and the action is stop).
+        lifetime_action:
+          type: string
+          enum: [stop, terminate]
+        lifetime_extended:
+          $ref: "#/components/schemas/Duration"
+    VMPause:
+      type: object
+      required: [set_by_id, set_by, holds_lifetime, override, created_at, expires_at]
+      description: The pause in force (PRD §7.8).
+      properties:
+        set_by_id:
+          type: string
+        set_by:
+          type: string
+          description: The username of who set it.
+        holds_lifetime:
+          type: boolean
+          description: It holds the lifetime timer too.
+        override:
+          type: boolean
+          description: An admin set it past the template's pause rules.
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    VMPauseRequest:
+      type: object
+      additionalProperties: false
+      description: When the pause ends; give at most one. With neither it lasts the template's longest pause.
+      properties:
+        expires_at:
+          type: string
+          format: date-time
+        duration:
+          $ref: "#/components/schemas/Duration"
+    VMExtendRequest:
+      type: object
+      additionalProperties: false
+      required: [duration]
+      properties:
+        duration:
+          $ref: "#/components/schemas/Duration"
+    VMTimerAction:
+      type: object
+      required: [vm, override]
+      properties:
+        vm:
+          $ref: "#/components/schemas/VM"
+        override:
+          type: boolean
+          description: An admin passed the template's limit to do it.
+        limit:
+          type: string
+          description: The limit an override passed, as key=value, such as `pause.max=1d` or `extend.allowed=false`.
     Session:
       type: object
       required: [id, target_kind, target_id, target, user_id, user, kind, path, pty, started_at, bytes_in, bytes_out]
@@ -4453,8 +4670,7 @@ components:
           type: string
           description: Refused until presets arrive.
         pause:
-          type: string
-          description: Refused until pauses arrive.
+          $ref: "#/components/schemas/Duration"
     QuotaName:
       type: string
       enum: [concurrent_vms, storage, vm_hours, cost, concurrent_jobs, job_hours]
@@ -6336,12 +6552,28 @@ components:
         pause:
           type: object
           additionalProperties: false
+          description: |
+            Whether users may pause a server's timers, whether a pause holds
+            the lifetime timer, the longest pause, and the most time a
+            server may spend paused in one lifetime and in one calendar
+            month, UTC (PRD §7.8). `max` and `max_total` are at most 1y.
           properties:
             allowed:
               type: boolean
             holds_lifetime:
               type: boolean
             max:
+              $ref: "#/components/schemas/Duration"
+            max_total:
+              $ref: "#/components/schemas/Duration"
+        extend:
+          type: object
+          additionalProperties: false
+          description: Whether users may extend a server's lifetime, and the most one lifetime's extensions add up to, at most 1y (PRD §7.7.2).
+          properties:
+            allowed:
+              type: boolean
+            max_total:
               $ref: "#/components/schemas/Duration"
         recording:
           type: string
@@ -6478,7 +6710,7 @@ components:
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_seed,
             devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
-            activity_signals, agent_load, pause, recording, sessions, home, data, snapshots, sync, network,
+            activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:
       type: object
@@ -6772,7 +7004,7 @@ components:
         those timers. It leaves out the setup script, the publisher and
         the problems.
       required: [id, name, version, description, provider, image, size, arch, regions, idle_timeout, idle_action,
-        max_lifetime, lifetime_action, warnings, activity_signals, agent_load, pause, sessions, agent]
+        max_lifetime, lifetime_action, warnings, activity_signals, agent_load, pause, extend, sessions, agent]
       additionalProperties: false
       properties:
         id:
@@ -6832,7 +7064,7 @@ components:
                 type: string
         pause:
           type: object
-          required: [allowed, holds_lifetime, max]
+          required: [allowed, holds_lifetime, max, max_total]
           additionalProperties: false
           properties:
             allowed:
@@ -6840,6 +7072,17 @@ components:
             holds_lifetime:
               type: boolean
             max:
+              $ref: "#/components/schemas/Duration"
+            max_total:
+              $ref: "#/components/schemas/Duration"
+        extend:
+          type: object
+          required: [allowed, max_total]
+          additionalProperties: false
+          properties:
+            allowed:
+              type: boolean
+            max_total:
               $ref: "#/components/schemas/Duration"
         sessions:
           type: object
@@ -6897,7 +7140,7 @@ components:
           $ref: "#/components/schemas/TemplateSpec"
         apply_policy_to_running:
           type: boolean
-          description: Apply the new version's policy fields (lifecycle, pause, sessions, recording, previews, agent offline, connect) to running servers.
+          description: Apply the new version's policy fields (lifecycle, pause, extend, sessions, recording, previews, agent offline, connect) to running servers.
         base_version:
           type: integer
           minimum: 1

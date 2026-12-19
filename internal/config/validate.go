@@ -63,6 +63,22 @@ func (c *checker) positive(key string, d Duration) {
 	}
 }
 
+// MaxTimerRule is the longest a pause or extension rule may be: a
+// pause.max, pause.max_total or extend.max_total above it is refused,
+// which also keeps the timers' sums far from overflowing.
+const MaxTimerRule = Year
+
+// timerRule checks a pause or extend limit: above 0 when its feature is
+// allowed, and at most MaxTimerRule.
+func (c *checker) timerRule(key string, allowed bool, d Duration) {
+	if allowed {
+		c.positive(key, d)
+	}
+	if d.Std() > MaxTimerRule {
+		c.add(key, "must be at most %s; got %s", FormatDuration(MaxTimerRule), FormatDuration(d.Std()))
+	}
+}
+
 func (c *checker) atLeast(key string, n, lowest int) {
 	if n < lowest {
 		c.add(key, "must be at least %d; got %d", lowest, n)
@@ -355,9 +371,9 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	}
 	ch.positive(p+"agent_load.window", d.AgentLoad.Window)
 	ch.textList(p+"agent_load.processes", d.AgentLoad.Processes)
-	if d.Pause.Allowed {
-		ch.positive(p+"pause.max", d.Pause.Max)
-	}
+	ch.timerRule(p+"pause.max", d.Pause.Allowed, d.Pause.Max)
+	ch.timerRule(p+"pause.max_total", d.Pause.Allowed, d.Pause.MaxTotal)
+	ch.timerRule(p+"extend.max_total", d.Extend.Allowed, d.Extend.MaxTotal)
 	validRecording(ch, p+"recording", d.Recording)
 	ch.atLeast(p+"sessions.max_per_user", d.Sessions.MaxPerUser, 1)
 	ch.positive(p+"sessions.max_duration", d.Sessions.MaxDuration)

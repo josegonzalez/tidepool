@@ -182,14 +182,17 @@ var DefaultRules = map[string]Rule{
 
 	// Servers (PRD §7.1, §13.2): reading takes any token, and the
 	// actions vm_control; the handlers check whose servers they are.
-	"GET /api/vms":             {},
-	"POST /api/vms":            {Scope: ScopeVMControl},
-	"GET /api/vms/{id}":        {},
-	"DELETE /api/vms/{id}":     {Scope: ScopeVMControl},
-	"POST /api/vms/{id}/start": {Scope: ScopeVMControl},
-	"POST /api/vms/{id}/stop":  {Scope: ScopeVMControl},
-	"GET /api/vms/{id}/events": {},
-	"GET /api/vms/{id}/stream": {},
+	"GET /api/vms":               {},
+	"POST /api/vms":              {Scope: ScopeVMControl},
+	"GET /api/vms/{id}":          {},
+	"DELETE /api/vms/{id}":       {Scope: ScopeVMControl},
+	"POST /api/vms/{id}/start":   {Scope: ScopeVMControl},
+	"POST /api/vms/{id}/stop":    {Scope: ScopeVMControl},
+	"PUT /api/vms/{id}/pause":    {Scope: ScopeVMControl},
+	"DELETE /api/vms/{id}/pause": {Scope: ScopeVMControl},
+	"POST /api/vms/{id}/extend":  {Scope: ScopeVMControl},
+	"GET /api/vms/{id}/events":   {},
+	"GET /api/vms/{id}/stream":   {},
 	// Host keys (§7.11.7): the owner and admins read them; only admins
 	// decide on one.
 	"GET /api/vms/{id}/host-keys":                         {},
@@ -212,6 +215,9 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/start":     ruleBrowser,
 	"POST /vms/{id}/stop":      ruleBrowser,
 	"POST /vms/{id}/terminate": ruleBrowser,
+	"POST /vms/{id}/pause":     ruleBrowser,
+	"POST /vms/{id}/resume":    ruleBrowser,
+	"POST /vms/{id}/extend":    ruleBrowser,
 	"GET /ui/vms/stream":       ruleRead,
 
 	// Sessions and recordings (PRD §7.15, §13.4): reading takes any

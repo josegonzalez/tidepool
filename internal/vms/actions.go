@@ -28,6 +28,11 @@ type CreateRequest struct {
 	Template string
 	// Region is the template's first region when empty.
 	Region string
+	// Pause, when set, pauses the new server's timers for that long
+	// (§7.8), as Pause does.
+	Pause time.Duration
+	// Admin lets the pause pass the template's limits, as an override.
+	Admin bool
 }
 
 // Owner of a create: the user the server is for.
@@ -114,6 +119,16 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		}
 		if err := record(s.entry(ctx, v, "vm.create", fmt.Sprintf("created  %s v%d", tpl.Name, tpl.Version))); err != nil {
 			return err
+		}
+		if req.Pause > 0 {
+			paused, _, err := s.pauseTx(ctx, tx, record, v, tpl.Settings.Pause, PauseRequest{Duration: req.Pause, By: c.UserID, Admin: req.Admin})
+			if ie, ok := errors.AsType[*InvalidError](err); ok {
+				ie.Field = "pause"
+			}
+			if err != nil {
+				return err
+			}
+			v.Pauses = paused.Pauses
 		}
 		var err error
 		job, _, err = s.queue.EnqueueTx(ctx, tx, KindCreate, jobPayload{VMID: v.ID}, jobs.ForVM(v.ID))

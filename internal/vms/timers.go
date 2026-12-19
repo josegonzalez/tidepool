@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
 // The actions a template's idle and lifetime timers take (§7.7.2).
@@ -172,8 +173,10 @@ func (s *Service) SessionInput(id string) {
 }
 
 // Timers are a server's idle and lifetime timers (§7.7.2) at one moment.
-// Pausing (§7.8) and warnings (§7.22) build on them: a pause holds the
-// times, and warnings come before them.
+// A pause (§7.8) holds them: IdleAt and LifetimeAt already count the
+// time pauses held them, the pause in force up to its expiry, so they
+// are when the actions run if nothing changes, and warnings (§7.22)
+// come before them.
 type Timers struct {
 	// ActiveAt is when the server was last active by one of its
 	// template's signals, or when it last reached running when later:
@@ -190,6 +193,10 @@ type Timers struct {
 	// (the server never ran, or is stopped and the action is stop).
 	LifetimeAt     time.Time
 	LifetimeAction string
+	// LifetimeExtension is how far users extended the lifetime.
+	LifetimeExtension time.Duration
+	// Pause is the pause in force, nil when there is none.
+	Pause *Pause
 }
 
 // Due returns the action a timer runs at now and why, ReasonIdle or
@@ -219,16 +226,19 @@ func (t Timers) next() time.Time {
 // timers are the timers of v, made from set, its template version's
 // settings, at now, with what the gateway saw of its sessions.
 func timers(v VM, set config.TemplateSettings, l live, now time.Time) Timers {
-	t := Timers{IdleAction: set.IdleAction, LifetimeAction: set.LifetimeAction}
+	t := Timers{IdleAction: set.IdleAction, LifetimeAction: set.LifetimeAction, LifetimeExtension: v.LifetimeExtension}
+	if p, ok := v.PauseAt(now); ok {
+		t.Pause = &p
+	}
 	if !v.LifetimeStartedAt.IsZero() && (v.State == StateRunning || (v.State == StateStopped && set.LifetimeAction == ActionTerminate)) {
-		t.LifetimeAt = v.LifetimeStartedAt.Add(set.MaxLifetime.Std())
+		t.LifetimeAt = lifetimeEnd(v, set)
 	}
 	if v.State != StateRunning {
 		return t
 	}
 	t.ActiveAt = latest(v.RunningSince, v.LastActivityAt, liveActive(set.ActivitySignals, l, now))
 	idle := set.IdleTimeout.Std()
-	t.IdleAt = t.ActiveAt.Add(idle)
+	t.IdleAt = t.ActiveAt.Add(addSat(idle, held(v.Pauses, t.ActiveAt, false)))
 	if seen := latest(v.AgentLastSeenAt, v.RunningSince); now.Sub(seen) > offlineAfter {
 		t.Offline = true
 		t.IdleAt = latest(t.IdleAt, seen.Add(set.Agent.OfflineGrace.Std()))
@@ -281,12 +291,44 @@ func (s *Service) settings(ctx context.Context, cache versions, v VM) (config.Te
 
 // TimersOf returns the server's timers now.
 func (s *Service) TimersOf(ctx context.Context, v VM) (Timers, error) {
+	ts, err := s.TimersOfAll(ctx, []VM{v})
+	if err != nil {
+		return Timers{}, err
+	}
+	return ts[0], nil
+}
+
+// TimersOfAll returns the timers of each server now, in order, reading
+// each template version once. A terminated server has none, and nor has
+// a server whose template is gone.
+func (s *Service) TimersOfAll(ctx context.Context, vs []VM) ([]Timers, error) {
+	cache := versions{}
+	now := s.clock.Now().UTC()
+	out := make([]Timers, len(vs))
+	for i, v := range vs {
+		if v.State == StateTerminated {
+			continue
+		}
+		set, err := s.settings(ctx, cache, v)
+		if errors.Is(err, templates.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
+		}
+		l, _ := s.live.get(v.ID)
+		out[i] = timers(v, set, l, now)
+	}
+	return out, nil
+}
+
+// Rules are the pause and extend rules of the server's template version.
+func (s *Service) Rules(ctx context.Context, v VM) (config.Pause, config.Extend, error) {
 	set, err := s.settings(ctx, versions{}, v)
 	if err != nil {
-		return Timers{}, fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
+		return config.Pause{}, config.Extend{}, fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 	}
-	l, _ := s.live.get(v.ID)
-	return timers(v, set, l, s.clock.Now().UTC()), nil
+	return set.Pause, set.Extend, nil
 }
 
 // CheckTimers runs the idle and lifetime actions that are due (§7.7.2):
@@ -310,6 +352,9 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 		running[v.ID] = true
 	}
 	s.live.prune(running)
+	if err := s.prunePauses(ctx, s.clock.Now().UTC()); err != nil {
+		s.log.Error("vms: pruning ended pauses", "error", err.Error())
+	}
 	list = append(list, stopped...)
 	cache := versions{}
 	ran := 0
@@ -388,10 +433,10 @@ func (s *Service) timerAction(ctx context.Context, id string, set config.Templat
 			return why == reason
 		}}
 	if reason == ReasonLifetime && to == StateStopping {
-		// A lifetime that stopped the server is over: its next start
-		// begins a new one.
+		// A lifetime that stopped the server is over, with its
+		// extensions: its next start begins a new one.
 		a.then = func(tx *sql.Tx, v VM) error {
-			_, err := tx.ExecContext(ctx, `UPDATE vms SET lifetime_started_at = NULL WHERE id = ?`, v.ID)
+			_, err := tx.ExecContext(ctx, `UPDATE vms SET lifetime_started_at = NULL, lifetime_extension_seconds = 0 WHERE id = ?`, v.ID)
 			return err
 		}
 	}

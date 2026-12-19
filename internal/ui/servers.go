@@ -15,6 +15,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/quotas"
@@ -69,6 +70,8 @@ type serverView struct {
 	// TerminalHref is the web terminal's page, when the server offers one
 	// to the caller (terminal.go).
 	TerminalHref string
+	// Timers are the server's timers and pause, when read (timers.go).
+	Timers *timersView
 }
 
 // transitional are the states a server passes through on its own.
@@ -212,6 +215,7 @@ func stateLabel(s vms.State) string {
 // newServerView is the new-server form.
 type newServerView struct {
 	Name      string
+	Pause     string
 	Templates []option
 	Regions   []option
 	// Blocked says why the caller can't create a server here.
@@ -295,10 +299,21 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	name, template, region := strings.TrimSpace(r.PostForm.Get("name")), r.PostForm.Get("template"), r.PostForm.Get("region")
-	c, err := vmsapi.CreatorFor(ctx, auth.FromContext(ctx), u.perms)
+	pauseText := strings.TrimSpace(r.PostForm.Get("pause"))
+	p := auth.FromContext(ctx)
+	c, err := vmsapi.CreatorFor(ctx, p, u.perms)
+	var pause time.Duration
+	if err == nil && pauseText != "" {
+		if pause, err = config.ParseDuration(pauseText); err == nil && pause <= 0 {
+			err = errors.New("not above 0")
+		}
+		if err != nil {
+			err = &vms.InvalidError{Field: "pause", Problem: "must be a duration above 0, such as 2h"}
+		}
+	}
 	var v vms.VM
 	if err == nil {
-		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region})
+		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region, Pause: pause, Admin: p.ActsAsAdmin()})
 	}
 	if err != nil {
 		status, field, msg := createError(err)
@@ -311,7 +326,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 			u.serversFailed(w, r, ferr)
 			return
 		}
-		form.Error, form.Field = msg, field
+		form.Error, form.Field, form.Pause = msg, field, pauseText
 		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
 		return
 	}
@@ -358,6 +373,16 @@ type serverDetailView struct {
 	// served; ShowSessions says they are.
 	Sessions     []sessionView
 	ShowSessions bool
+	// Forms are the timers card's pause and extend forms, and
+	// TimerError why the last of them was refused.
+	Forms      timerForms
+	TimerError string
+}
+
+// detailError is why a timers card's form was refused, and which form:
+// pause or extend.
+type detailError struct {
+	Message, Field string
 }
 
 // maxAnnounced is the most characters of a progress line the status
@@ -449,6 +474,13 @@ func progress(evs []vms.Event, state vms.State) ([]progressLine, string) {
 // serverDetail renders a server's detail page with status, saying that
 // the refused action ("" for none) was refused.
 func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, cursor string, status int, refused string) {
+	u.serverDetailWith(w, r, v, cursor, status, refused, detailError{})
+}
+
+// serverDetailWith is serverDetail, saying why a timers card's form was
+// refused when derr has a message.
+func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, cursor string, status int, refused string,
+	derr detailError) {
 	evs, err := u.vms.Events(r.Context(), v.ID)
 	if err != nil {
 		u.serversFailed(w, r, err)
@@ -480,6 +512,17 @@ func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, curs
 		return
 	}
 	d.ShowSessions = u.sessions != nil
+	t, err := u.vms.TimersOf(r.Context(), v)
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	d.VM.Timers = viewTimers(t, u.clock.Now())
+	if d.Forms, err = u.timerForms(r, v, actsAsAdmin(r)); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	d.Forms.Field, d.TimerError = derr.Field, derr.Message
 	d.Progress, d.ReadyIn = progress(evs, v.State)
 	d.Announce = v.Name + " is " + string(v.State) + "."
 	if n := len(d.Progress); n > 0 {
@@ -607,11 +650,15 @@ func (u *UI) serverCards(r *http.Request) (*cardsView, error) {
 	c := &cardsView{SignedIn: true, Count: len(list), Quota: u.quotaLine(r, p.User.ID, len(list)),
 		StreamURL: streamURL(url.Values{"mine": {"1"}}, cursor)}
 	now := u.clock.Now()
+	list = list[:min(len(list), maxCards)]
+	ts, err := u.vms.TimersOfAll(r.Context(), list)
+	if err != nil {
+		return nil, err
+	}
 	for i, v := range list {
-		if i == maxCards {
-			break
-		}
-		c.Cards = append(c.Cards, viewServer(v, now, false))
+		s := viewServer(v, now, false)
+		s.Timers = viewTimers(ts[i], now)
+		c.Cards = append(c.Cards, s)
 	}
 	return c, nil
 }

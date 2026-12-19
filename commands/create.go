@@ -28,6 +28,7 @@ type CreateCommand struct {
 	apiCommand
 	template    string
 	region      string
+	pause       string
 	noWait      bool
 	waitTimeout time.Duration
 
@@ -63,6 +64,7 @@ func (c *CreateCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	f.StringVar(&c.template, "template", "", "the template's name or id; may be left out when you may use only one")
 	f.StringVar(&c.region, "region", "", "the region; the template's first when left out")
+	f.StringVar(&c.pause, "pause", "", "pause the new server's idle and lifetime timers for this long, such as 4h")
 	f.BoolVar(&c.noWait, "no-wait", false, "return once the server is created, without following it until it is running")
 	f.DurationVar(&c.waitTimeout, "wait-timeout", 15*time.Minute, "how long to follow the server until it is running")
 	return f
@@ -80,6 +82,9 @@ func (c *CreateCommand) Run(args []string) int {
 		}
 		if c.region != "" {
 			body.Region = &c.region
+		}
+		if c.pause != "" {
+			body.Pause = &c.pause
 		}
 		var out gen.VMAction
 		if err := c.call(http.MethodPost, "/api/vms", body, &out); err != nil {

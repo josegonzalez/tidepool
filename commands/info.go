@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
@@ -107,10 +108,35 @@ func vmText(v gen.VM) string {
 	if v.LastActivityAt != nil {
 		text += "\nLast active:  " + timeValue(v.LastActivityAt)
 	}
+	if t := v.Timers; t != nil {
+		text += "\nIdle:         " + timerText(t.IdleAt, string(t.IdleAction))
+		text += "\nLifetime:     " + timerText(t.LifetimeAt, string(t.LifetimeAction))
+		if t.LifetimeExtended != nil {
+			text += " (extended by " + *t.LifetimeExtended + ")"
+		}
+	}
+	if p := v.Pause; p != nil {
+		text += "\nPaused until: " + timeValue(&p.ExpiresAt) + " by " + orDash(p.SetBy)
+		if p.Override {
+			text += " (admin override)"
+		}
+		if !p.HoldsLifetime {
+			text += " (idle timer only)"
+		}
+	}
 	if v.Error != nil {
 		text += "\nError:        " + *v.Error
 	}
 	return text
+}
+
+// timerText is a timer as `info` prints it: when its action runs and
+// what it does, or "-" when it doesn't run.
+func timerText(at *time.Time, action string) string {
+	if at == nil {
+		return "-"
+	}
+	return timeValue(at) + " then " + action
 }
 
 func orDash(s string) string {

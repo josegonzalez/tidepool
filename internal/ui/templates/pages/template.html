@@ -109,7 +109,7 @@
     <h2 id="publish-heading">Publish {{.Name}} v{{.NextVersion}}</h2>
     <p x-text="changedSummary">Changed: nothing</p>
     <label class="tf-check"><input type="checkbox" name="apply_policy" value="true">Apply policy changes to running servers</label>
-    <p class="muted small">Lifecycle, pause, sessions, recording, previews, agent and connect changes can apply to running servers; the others wait until a server is recreated.</p>
+    <p class="muted small">Lifecycle, pause, extend, sessions, recording, previews, agent and connect changes can apply to running servers; the others wait until a server is recreated.</p>
     <div class="tpl-dialog-actions">
       <button class="btn" type="button" @click="closePublish">Cancel</button>
       <button class="btn btn-primary" type="submit">Publish</button>

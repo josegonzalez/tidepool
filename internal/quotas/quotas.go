@@ -454,42 +454,49 @@ type spend struct {
 }
 
 // month sums the user's servers' hours and cost in now's UTC month:
-// the ledger's periods and the open ones.
+// the ledger's periods and the open ones. The hours leave out the time
+// the servers were paused (paused.go); the cost doesn't.
 func (s *Service) month(ctx context.Context, q Querier, userID string, now time.Time) (spend, error) {
 	start := MonthStart(now)
 	var m spend
-	rows, err := q.QueryContext(ctx, `SELECT period_start, period_end, hourly_cents, estimate_cents FROM cost_ledger
+	paused, err := pausesOf(ctx, q, userID, start)
+	if err != nil {
+		return spend{}, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT coalesce(vm_id, ''), period_start, period_end, hourly_cents, estimate_cents FROM cost_ledger
 		WHERE billed_to = ? AND volume_id IS NULL AND period_end > ?`, userID, start)
 	if err != nil {
 		return spend{}, fmt.Errorf("quotas: reading the cost ledger: %w", err)
 	}
 	for rows.Next() {
+		var id string
 		var from, to time.Time
 		var rate sql.NullFloat64
 		var cents float64
-		if err := rows.Scan(&from, &to, &rate, &cents); err != nil {
+		if err := rows.Scan(&id, &from, &to, &rate, &cents); err != nil {
 			_ = rows.Close()
 			return spend{}, err
 		}
 		// Periods never span months; one that ends past start began in
 		// this month.
-		m.hours += to.Sub(from).Hours()
+		m.hours += (to.Sub(from) - pausedIn(paused[id], from, to)).Hours()
 		m.cents += cents
 		m.known = m.known || rate.Valid
 	}
 	if err := rows.Close(); err != nil {
 		return spend{}, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT accrued_at, cost_hourly_cents FROM vms
+	rows, err = q.QueryContext(ctx, `SELECT id, accrued_at, cost_hourly_cents FROM vms
 		WHERE owner_id = ? AND accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'ready'`, userID)
 	if err != nil {
 		return spend{}, fmt.Errorf("quotas: reading open periods: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
+		var id string
 		var from time.Time
 		var rate sql.NullFloat64
-		if err := rows.Scan(&from, &rate); err != nil {
+		if err := rows.Scan(&id, &from, &rate); err != nil {
 			return spend{}, err
 		}
 		if from.Before(start) {
@@ -499,7 +506,7 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 			continue
 		}
 		h := now.Sub(from).Hours()
-		m.hours += h
+		m.hours += h - pausedIn(paused[id], from, now).Hours()
 		if rate.Valid {
 			m.cents += h * rate.Float64
 			m.known = true

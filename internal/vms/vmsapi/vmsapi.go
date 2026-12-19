@@ -60,6 +60,9 @@ func Mount(o Options) func(chi.Router) {
 		r.Delete("/api/vms/{id}", a.action(a.svc.Terminate))
 		r.Post("/api/vms/{id}/start", a.action(a.svc.Start))
 		r.Post("/api/vms/{id}/stop", a.action(a.svc.Stop))
+		r.Put("/api/vms/{id}/pause", a.pause)
+		r.Delete("/api/vms/{id}/pause", a.unpause)
+		r.Post("/api/vms/{id}/extend", a.extend)
 		r.Get("/api/vms/{id}/events", a.events)
 	}
 }
@@ -79,6 +82,14 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusConflict, "name_taken", "You already have a server with that name.")
 	case errors.Is(err, vms.ErrState):
 		server.WriteError(w, http.StatusConflict, "conflict", "The server's state doesn't allow this.")
+	case errors.Is(err, vms.ErrPauseOff):
+		server.WriteError(w, http.StatusConflict, "pause_not_allowed", "The server's template doesn't allow pausing.")
+	case errors.Is(err, vms.ErrExtendOff):
+		server.WriteError(w, http.StatusConflict, "extend_not_allowed", "The server's template doesn't allow extending its lifetime.")
+	case errors.Is(err, vms.ErrNotPaused):
+		server.WriteError(w, http.StatusConflict, "not_paused", "The server isn't paused.")
+	case errors.Is(err, vms.ErrNoLifetime):
+		server.WriteError(w, http.StatusConflict, "no_lifetime", "The server's lifetime hasn't begun: it begins when the server next runs.")
 	case errors.Is(err, vms.ErrNoTemplate):
 		server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
 			Message: "Name a template: you may use none, or more than one.", Details: &map[string]any{"field": "template"}}})
@@ -190,14 +201,17 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := gen.VMPage{Items: []gen.VM{}}
-	for i, v := range list {
-		if i == limit {
-			next := base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(list[i-1].Seq, 10)))
-			page.NextCursor = &next
-			break
-		}
-		page.Items = append(page.Items, VMJSON(v))
+	if len(list) > limit {
+		next := base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(list[limit-1].Seq, 10)))
+		page.NextCursor = &next
+		list = list[:limit]
 	}
+	items, err := withTimers(r.Context(), a.svc, list)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	page.Items = append(page.Items, items...)
 	server.WriteJSON(w, http.StatusOK, page)
 }
 
@@ -207,7 +221,12 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusOK, VMJSON(v))
+	out, err := DetailJSON(r.Context(), a.svc, v)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, out)
 }
 
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
@@ -233,7 +252,7 @@ func unsupported(b gen.VMCreate) string {
 	for _, f := range []struct {
 		name string
 		v    *string
-	}{{"data_size", b.DataSize}, {"repo", b.Repo}, {"branch", b.Branch}, {"preset", b.Preset}, {"pause", b.Pause}} {
+	}{{"data_size", b.DataSize}, {"repo", b.Repo}, {"branch", b.Branch}, {"preset", b.Preset}} {
 		if f.v != nil {
 			return f.name
 		}
@@ -265,17 +284,23 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, &vms.InvalidError{Field: f, Problem: "isn't supported yet"})
 		return
 	}
+	pause, err := parseDuration("pause", body.Pause)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	c, err := CreatorFor(r.Context(), p, a.perms)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template), Region: deref(body.Region)})
+	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template),
+		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin()})
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusAccepted, actionJSON(v, job))
+	a.actionJSON(w, r, v, job)
 }
 
 // action returns the handler of a server action.
@@ -291,6 +316,19 @@ func (a *api) action(do func(ctx context.Context, id string) (vms.VM, jobs.Job, 
 			writeErr(w, err)
 			return
 		}
-		server.WriteJSON(w, http.StatusAccepted, actionJSON(v, job))
+		a.actionJSON(w, r, v, job)
 	}
+}
+
+// actionJSON answers an action with the server, with its timers, and
+// the job that carries the action out.
+func (a *api) actionJSON(w http.ResponseWriter, r *http.Request, v vms.VM, job jobs.Job) {
+	out, err := DetailJSON(r.Context(), a.svc, v)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	res := actionJSON(v, job)
+	res.Vm = out
+	server.WriteJSON(w, http.StatusAccepted, res)
 }

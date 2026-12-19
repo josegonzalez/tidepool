@@ -5,7 +5,9 @@
 {{- end}}
 
 {{/* The home page's cards: the user's servers, newest first, then the
-     new-server tile. The section reloads itself when one of them
+     new-server tile. A card's chips show how long a stopped server has
+     been stopped, the pause in force with who set it, and how long
+     until the idle and lifetime actions run. The section reloads itself when one of them
      changes, from the live stream it opens, asking for the cards alone;
      its links and buttons have ids so htmx keeps their focus. A card's
      Start and Stop post a plain form and come back to the home page. */}}
@@ -28,8 +30,15 @@
         {{template "state" .State}}
       </div>
       <div class="muted server-card-meta">{{.Template}} · {{.Region}}</div>
-      {{- with .Since}}
-      <div class="chips"><span class="chip">{{.}}</span></div>
+      {{- if or .Since (and .Timers (or .Timers.Idle .Timers.Life .Timers.Paused))}}
+      <div class="chips">
+        {{- with .Since}}<span class="chip">{{.}}</span>{{end}}
+        {{- with .Timers}}
+        {{- if .Paused}}<span class="chip chip-warn" data-pause>paused until&nbsp;<time datetime="{{.PausedUntilAt}}" data-local>{{.PausedUntil}}</time>&nbsp;by {{.PausedBy}}</span>{{end}}
+        {{- with .Idle}}<span class="chip" data-timer="idle">idle {{.}}</span>{{end}}
+        {{- with .Life}}<span class="chip" data-timer="life">life {{.}}</span>{{end}}
+        {{- end}}
+      </div>
       {{- end}}
       {{- if or .CanStart (eq .State "running")}}
       <div class="server-card-actions">

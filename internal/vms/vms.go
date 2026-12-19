@@ -184,6 +184,12 @@ type VM struct {
 	// Warnings are the quota warnings (§7.21.1) of the create or start
 	// that returned the server; nothing stores them.
 	Warnings []string
+	// LifetimeExtension is how far users extended the current lifetime
+	// (§7.7.2).
+	LifetimeExtension time.Duration
+	// Pauses are the server's pauses (§7.8), oldest first, including
+	// those that ended.
+	Pauses []Pause
 }
 
 // Event is one line of a server's progress log and lifecycle. A
@@ -375,7 +381,8 @@ func newID() string { return strings.ToLower(rand.Text()) }
 const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.template_id, coalesce(t.name, v.template_id),
 	v.template_version, v.provider_id, v.region, v.arch, v.state, coalesce(v.instance_id, ''), coalesce(v.addresses, ''),
 	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at, v.agent_last_seen_at,
-	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at, v.cost_hourly_cents`
+	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at, v.cost_hourly_cents,
+	v.lifetime_extension_seconds`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -386,12 +393,14 @@ func scanVM(r scanner) (VM, error) {
 	var addrs string
 	var running, terminated, seen, active, lifetime sql.NullTime
 	var rate sql.NullFloat64
+	var extension int64
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
-		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate); err != nil {
+		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension); err != nil {
 		return VM{}, err
 	}
 	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}
+	v.LifetimeExtension = time.Duration(extension) * time.Second
 	if addrs != "" {
 		_ = json.Unmarshal([]byte(addrs), &v.Addresses)
 	}
@@ -402,6 +411,7 @@ func scanVM(r scanner) (VM, error) {
 }
 
 type rowQuerier interface {
+	querier
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
@@ -413,7 +423,11 @@ func get(ctx context.Context, q rowQuerier, id string) (VM, error) {
 	if err != nil {
 		return VM{}, fmt.Errorf("vms: reading %s: %w", id, err)
 	}
-	return v, nil
+	one := []VM{v}
+	if err := withPauses(ctx, q, one); err != nil {
+		return VM{}, err
+	}
+	return one[0], nil
 }
 
 // Get returns the server with the id.
@@ -497,7 +511,16 @@ func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("vms: listing: %w", err)
+	}
+	// The rows must close before the pauses are read: the read pool may
+	// have one connection.
+	_ = rows.Close()
+	if err := withPauses(ctx, s.st.ReadDB(), out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Hub returns the hub the service publishes its servers' progress and
