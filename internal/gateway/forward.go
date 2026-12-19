@@ -1,0 +1,563 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"sync"
+	"sync/atomic"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+)
+
+// Port and agent forwarding (PRD §7.11.4): allowed per permission set,
+// port_forwarding for -L, -R and their Unix socket forms, and
+// agent_forwarding for -A; admins have both. The hop's certificate
+// permits only what the user may do, so the server's sshd refuses the
+// rest too. Each forwarded channel is reported to the Tap as metadata
+// (its direction, address and bytes), ends at its target's longest
+// session, and counts against Limits.MaxForwards rather than the session
+// limits.
+
+// DefaultMaxForwards is the most forwarded channels a connection has open at
+// once, both ways and agent channels included.
+const DefaultMaxForwards = 64
+
+// maxQueuedGlobal is the most forwarding requests (-R) held while the
+// hop opens; past them they're answered false.
+const maxQueuedGlobal = 16
+
+// forwardPerms is what a connection may forward.
+type forwardPerms struct {
+	port, agent bool
+}
+
+// Kinds of forwarded channel, for TapInfo.Forward.
+const (
+	ForwardPort  = "forward"
+	ForwardAgent = "agent"
+)
+
+// CodeForwardingNotAllowed is a forward the user's permissions don't
+// allow.
+const CodeForwardingNotAllowed = "forwarding_not_allowed"
+
+// The channels and requests of forwarding (RFC 4254 §7, OpenSSH's
+// PROTOCOL).
+const (
+	chanDirectTCPIP     = "direct-tcpip"
+	chanDirectStream    = "direct-streamlocal@openssh.com"
+	chanForwardedTCPIP  = "forwarded-tcpip"
+	chanForwardedStream = "forwarded-streamlocal@openssh.com"
+	chanAgent           = "auth-agent@openssh.com"
+	reqAgent            = "auth-agent-req@openssh.com"
+	reqTCPIPForward     = "tcpip-forward"
+	reqTCPIPCancel      = "cancel-tcpip-forward"
+	reqStreamForward    = "streamlocal-forward@openssh.com"
+	reqStreamCancel     = "cancel-streamlocal-forward@openssh.com"
+)
+
+// portRefused and agentRefused are why a forward the user may not make
+// is refused.
+const (
+	portRefused  = "port forwarding through the Tidepool gateway needs the port_forwarding permission; ask an admin for it"
+	agentRefused = "agent forwarding through the Tidepool gateway needs the agent_forwarding permission; ask an admin for it"
+)
+
+// forwarding works out what the user may forward: everything for an
+// admin, and what their permission sets allow otherwise. A failure to
+// read them allows nothing.
+func (s *Server) forwarding(ctx context.Context, u auth.User) forwardPerms {
+	if u.Role == auth.RoleAdmin {
+		return forwardPerms{port: true, agent: true}
+	}
+	if s.o.Permissions == nil {
+		return forwardPerms{}
+	}
+	p, err := s.o.Permissions(ctx, u.ID)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("gateway: reading a user's permissions; refusing forwarding", slog.String("user", u.Username),
+				slog.String("error", err.Error()))
+		}
+		return forwardPerms{}
+	}
+	return forwardPerms{port: p.PortForwarding, agent: p.AgentForwarding}
+}
+
+// routed notes the connection's target, what its user may forward and
+// the target's session policy for its forwarded channels, before the
+// hop opens. A policy that can't be read is the defaults'; sessions
+// read it again and are refused when it still can't be.
+func (ss *session) routed(ctx context.Context, t Target) {
+	ss.ctx, ss.target = ctx, t
+	ss.routeForwarding(ctx)
+	p, err := ss.srv.sessionPolicy(ctx, t)
+	if err != nil {
+		p = DefaultSessionPolicy()
+	}
+	ss.policy = p
+}
+
+// maxForwardingReads is how often routeForwarding reads a user's
+// permissions while their access keeps changing, before it allows
+// nothing.
+const maxForwardingReads = 3
+
+// routeForwarding notes what the connection's user may forward: nothing
+// through the web terminal, which can't forward, and otherwise what
+// forwarding reads. An access change (AccessChanged) while it reads
+// makes it read again, the user included, so a permission taken away
+// meanwhile isn't kept.
+func (ss *session) routeForwarding(ctx context.Context) {
+	c := ss.c
+	if c.web {
+		c.setPerms(ss.user, forwardPerms{})
+		return
+	}
+	for i := range maxForwardingReads {
+		gen := c.accessGen()
+		var p forwardPerms
+		if i == 0 {
+			p = ss.srv.forwarding(ctx, ss.user)
+		} else {
+			p = ss.srv.currentForwarding(ctx, ss.user)
+		}
+		if c.setPermsIf(gen, ss.user, p) {
+			return
+		}
+	}
+	c.setPerms(ss.user, forwardPerms{})
+}
+
+// certExtensions are the hop certificate's extensions for c: a PTY, and
+// the forwarding its user may do.
+func certExtensions(c *conn) map[string]string {
+	ext := map[string]string{"permit-pty": ""}
+	if c.perms().port {
+		ext["permit-port-forwarding"] = ""
+	}
+	if c.perms().agent {
+		ext["permit-agent-forwarding"] = ""
+	}
+	return ext
+}
+
+// refuseForward audits a forward the user may not make, within their
+// refusal budget.
+func (ss *session) refuseForward(ctx context.Context, t Target, kind string) {
+	ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, t, CodeForwardingNotAllowed, map[string]any{"forward": kind,
+		"key_fingerprint": ss.fp})
+}
+
+// globals holds a connection's global requests until the hop opens, as
+// -R asks for its forwards right after authenticating, then hands them
+// to the handler serve gives. Requests other than forwarding, and
+// forwards past maxQueuedGlobal, are answered false. The client matches
+// answers to its requests in order, so once one is held every request
+// waiting for an answer is held behind it, to be answered in its turn.
+type globals struct {
+	start chan func(*ssh.Request)
+	// refuse answers a request false (refuseGlobal).
+	refuse func(*ssh.Request)
+}
+
+// maxHeldGlobal is the most global requests held, refused ones included;
+// past them the connection's requests aren't read until the hop opens.
+const maxHeldGlobal = 256
+
+// heldGlobal is a held global request, which refuse answers false
+// rather than handing it on.
+type heldGlobal struct {
+	req    *ssh.Request
+	refuse bool
+}
+
+// newGlobals reads reqs until the connection closes.
+func newGlobals(reqs <-chan *ssh.Request) *globals {
+	g := &globals{start: make(chan func(*ssh.Request), 1), refuse: refuseGlobal}
+	go g.run(reqs)
+	return g
+}
+
+func (g *globals) run(reqs <-chan *ssh.Request) {
+	var handle func(*ssh.Request)
+	var held []heldGlobal
+	forwards := 0
+	in, start := reqs, g.start
+	for {
+		select {
+		case req, ok := <-in:
+			if !ok {
+				return
+			}
+			switch {
+			case handle != nil:
+				handle(req)
+			case isForwardRequest(req.Type) && forwards < maxQueuedGlobal:
+				forwards++
+				held = append(held, heldGlobal{req: req})
+			case !req.WantReply:
+				// Nothing waits for its answer.
+			case len(held) == 0:
+				g.refuse(req)
+			default:
+				// Its answer waits for those of the requests before it;
+				// its payload isn't needed for a refusal.
+				req.Payload = nil
+				held = append(held, heldGlobal{req: req, refuse: true})
+			}
+			if len(held) >= maxHeldGlobal {
+				in = nil
+			}
+		case handle = <-start:
+			start, in = nil, reqs
+			for _, h := range held {
+				if h.refuse {
+					g.refuse(h.req)
+				} else {
+					handle(h.req)
+				}
+			}
+			held = nil
+		}
+	}
+}
+
+// serve hands the connection's global requests, held ones first, to
+// handle; only the first call counts.
+func (g *globals) serve(handle func(*ssh.Request)) {
+	select {
+	case g.start <- handle:
+	default:
+	}
+}
+
+// refuseGlobal answers a global request false.
+func refuseGlobal(req *ssh.Request) {
+	if req.WantReply {
+		_ = req.Reply(false, nil)
+	}
+}
+
+// isForwardRequest reports whether a global request asks for a remote
+// forward or cancels one.
+func isForwardRequest(typ string) bool {
+	switch typ {
+	case reqTCPIPForward, reqTCPIPCancel, reqStreamForward, reqStreamCancel:
+		return true
+	}
+	return false
+}
+
+// globalRequest passes a forwarding request to the server when the user
+// may forward ports, and answers others false.
+func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Target, req *ssh.Request) {
+	if !isForwardRequest(req.Type) {
+		refuseGlobal(req)
+		return
+	}
+	if !ss.c.perms().port {
+		if req.Type == reqTCPIPForward || req.Type == reqStreamForward {
+			ss.refuseForward(ctx, t, req.Type)
+		}
+		refuseGlobal(req)
+		return
+	}
+	asks := req.Type == reqTCPIPForward || req.Type == reqStreamForward
+	if asks {
+		// It counts as asked for until the server refuses it: the server
+		// may open the forward's first channel before its answer is read.
+		ss.remote.Add(1)
+	}
+	ok, payload, err := client.SendRequest(req.Type, req.WantReply, req.Payload)
+	if req.WantReply {
+		_ = req.Reply(ok && err == nil, payload)
+	}
+	granted := err == nil && (ok || !req.WantReply)
+	switch {
+	case asks && !granted:
+		ss.remote.Add(-1)
+	case !asks && granted:
+		release(&ss.remote)
+	}
+}
+
+// release takes one off n, unless it is 0.
+func release(n *atomic.Int32) {
+	for {
+		v := n.Load()
+		if v <= 0 || n.CompareAndSwap(v, v-1) {
+			return
+		}
+	}
+}
+
+// forwardChannel handles a channel the user opened when it is a
+// forward, and reports whether it was one: a port forward (-L) goes to
+// the server's sshd when the user may forward ports, and is refused
+// otherwise.
+func (ss *session) forwardChannel(ctx context.Context, client *ssh.Client, t Target, nc ssh.NewChannel, wg *sync.WaitGroup) bool {
+	typ := nc.ChannelType()
+	if typ != chanDirectTCPIP && typ != chanDirectStream {
+		return false
+	}
+	if !ss.c.perms().port {
+		ss.refuseForward(ctx, t, typ)
+		_ = nc.Reject(ssh.Prohibited, portRefused)
+		return true
+	}
+	wg.Go(func() {
+		ss.proxyForward(ctx, t, nc, ForwardPort, forwardCommand(typ, nc.ExtraData()), true,
+			func() (ssh.Channel, <-chan *ssh.Request, error) { return client.OpenChannel(typ, nc.ExtraData()) })
+	})
+	return true
+}
+
+// divertForwards takes the channels the server opens for forwarding
+// off the hop's chans, for serverForwards, and passes the rest on to the
+// hop's client, which refuses them. ssh.NewClient keeps the forwarded
+// channel types for its own Listen, so they must be taken before it.
+func divertForwards(c *conn, chans <-chan ssh.NewChannel) <-chan ssh.NewChannel {
+	rest := make(chan ssh.NewChannel)
+	fwd := make(chan ssh.NewChannel, maxQueuedGlobal)
+	c.serverChans = fwd
+	go func() {
+		defer close(rest)
+		defer close(fwd)
+		for nc := range chans {
+			switch nc.ChannelType() {
+			case chanForwardedTCPIP, chanForwardedStream, chanAgent:
+				fwd <- nc
+			default:
+				rest <- nc
+			}
+		}
+	}()
+	return rest
+}
+
+// serverForwards relays the forwarded channels the server opens toward
+// the user, for the remote forwards (-R) and agent (-A) the user may
+// have and asked for, until the hop closes, and refuses the rest.
+func (ss *session) serverForwards(ctx context.Context, t Target, wg *sync.WaitGroup) {
+	in := ss.c.serverChans
+	if in == nil {
+		return
+	}
+	wg.Go(func() {
+		for nc := range in {
+			typ := nc.ChannelType()
+			kind, ok := ForwardPort, ss.c.perms().port && ss.remote.Load() > 0
+			if typ == chanAgent {
+				kind, ok = ForwardAgent, ss.c.perms().agent && ss.agent.Load() > 0
+			}
+			if !ok {
+				_ = nc.Reject(ssh.Prohibited, "nothing asked for this channel")
+				continue
+			}
+			wg.Go(func() {
+				ss.proxyForward(ctx, t, nc, kind, forwardCommand(typ, nc.ExtraData()), false,
+					func() (ssh.Channel, <-chan *ssh.Request, error) {
+						return ss.sconn.OpenChannel(typ, nc.ExtraData())
+					})
+			})
+		}
+	})
+}
+
+// forwardCommand is a forwarded channel's command, for the Tap: its type
+// and the address it names, when it names one.
+func forwardCommand(typ string, extra []byte) string {
+	if addr := forwardAddr(typ, extra); addr != "" {
+		return typ + " " + addr
+	}
+	return typ
+}
+
+// forwardAddr is the address a forwarded channel names: the host and
+// port, or the socket path, it connects to.
+func forwardAddr(typ string, extra []byte) string {
+	switch typ {
+	case chanDirectTCPIP, chanForwardedTCPIP:
+		var m struct {
+			Addr     string
+			Port     uint32
+			OrigAddr string
+			OrigPort uint32
+		}
+		if ssh.Unmarshal(extra, &m) == nil {
+			return net.JoinHostPort(m.Addr, strconv.FormatUint(uint64(m.Port), 10))
+		}
+	case chanDirectStream, chanForwardedStream:
+		var m struct {
+			Path string
+			Rest []byte `ssh:"rest"`
+		}
+		if ssh.Unmarshal(extra, &m) == nil {
+			return m.Path
+		}
+	case chanAgent:
+		return ""
+	}
+	return "?"
+}
+
+// proxyForward relays one forwarded channel: nc, opened by the user when
+// fromUser is set and by the server otherwise, to the channel open opens
+// on the other side. It counts against Limits.MaxForwards, is reported to the
+// Tap as kind with command, and ends at its target's longest session.
+func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel, kind, command string, fromUser bool,
+	open func() (ssh.Channel, <-chan *ssh.Request, error)) {
+	if int(ss.forwards.Add(1)) > ss.srv.lim.MaxForwards {
+		ss.forwards.Add(-1)
+		_ = nc.Reject(ssh.ResourceShortage, fmt.Sprintf("at most %d forwarded connections are allowed at once on one connection",
+			ss.srv.lim.MaxForwards))
+		return
+	}
+	defer ss.forwards.Add(-1)
+	dst, dstReqs, err := open()
+	if err != nil {
+		reason, msg := ssh.ConnectionFailed, "the other side refused the connection"
+		var oe *ssh.OpenChannelError
+		if errors.As(err, &oe) {
+			reason, msg = oe.Reason, oe.Message
+		}
+		_ = nc.Reject(reason, msg)
+		return
+	}
+	src, srcReqs, err := nc.Accept()
+	if err != nil {
+		_ = dst.Close()
+		return
+	}
+	go ssh.DiscardRequests(dstReqs)
+	go ssh.DiscardRequests(srcReqs)
+	user, server := src, dst
+	if !fromUser {
+		user, server = dst, src
+	}
+	tap := ss.forwardTap(ctx, t, kind, command)
+	f := &forwarded{user: user, server: server, tap: tap}
+	if err := tap.Request(fromUser, nc.ChannelType(), nil); err != nil {
+		// The watch can't see it, so it isn't relayed.
+		f.close()
+		tap.Close(EndGateway)
+		return
+	}
+	slot := ss.forwardSlot()
+	slot.Start(func(string) {}, func(*Refusal) { f.close() })
+	f.relay()
+	reason := f.reason()
+	switch ss.c.closedBy.Load() {
+	case byGateway:
+		reason = EndGateway
+	case byServer:
+		reason = EndTarget
+	case byUser:
+		reason = EndClient
+	}
+	if r := slot.Reason(); r != "" {
+		reason = r
+	}
+	slot.Close()
+	tap.Close(reason)
+}
+
+// forwardSlot is a forwarded channel's timer: the connection's session
+// policy, without counting against the user's sessions.
+func (ss *session) forwardSlot() *SessionSlot {
+	return &SessionSlot{s: ss.srv, p: ss.policy, uncounted: true}
+}
+
+// forwardTap is the Tap's watch of a forwarded channel.
+func (ss *session) forwardTap(ctx context.Context, t Target, kind, command string) SessionTap {
+	if ss.srv.o.Tap == nil {
+		return noTap{}
+	}
+	st := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Forward: kind, Command: command})
+	if st == nil {
+		return noTap{}
+	}
+	return st
+}
+
+// forwarded is a forwarded channel being relayed.
+type forwarded struct {
+	user, server ssh.Channel
+	tap          SessionTap
+	once         sync.Once
+	mu           sync.Mutex
+	// first is the side whose data ended first, or the gateway's when
+	// it closed the channel.
+	first string
+}
+
+// relay copies data both ways until both end or the channel is closed.
+func (f *forwarded) relay() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, err := io.Copy(f.server, seenReader{f.user, f.tap.Input})
+		f.ended(EndClient, err)
+		_ = f.server.CloseWrite()
+	})
+	wg.Go(func() {
+		_, err := io.Copy(f.user, seenReader{f.server, f.tap.Output})
+		f.ended(EndTarget, err)
+		_ = f.user.CloseWrite()
+	})
+	wg.Wait()
+	f.close()
+}
+
+// ended notes the side whose data ended first; a watch's error closes
+// the channel.
+func (f *forwarded) ended(side string, err error) {
+	f.mu.Lock()
+	if f.first == "" {
+		f.first = side
+	}
+	f.mu.Unlock()
+	if errors.Is(err, errTapped) {
+		f.close()
+	}
+}
+
+func (f *forwarded) reason() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.first
+}
+
+func (f *forwarded) close() {
+	f.once.Do(func() {
+		_ = f.user.Close()
+		_ = f.server.Close()
+	})
+}
+
+// errTapped is a forwarded channel's watch refusing its data.
+var errTapped = errors.New("gateway: the watch refused the data")
+
+// seenReader is a forwarded channel's side as it is read: what the
+// watch sees on the way to the other side.
+type seenReader struct {
+	src io.Reader
+	see func([]byte) error
+}
+
+func (r seenReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 {
+		if terr := r.see(p[:n]); terr != nil {
+			return 0, errTapped
+		}
+	}
+	return n, err
+}

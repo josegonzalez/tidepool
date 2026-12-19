@@ -29,9 +29,12 @@
 //     server's sshd through Dialer.
 //  5. Proxying: session channels (shell, exec, sftp and other
 //     subsystems) are proxied, at most MaxChannels at once on a
-//     connection and MaxChannelsPerUser for a user; X11 forwarding
-//     is refused, and port and agent forwarding are until M6.6, so
-//     neither the user's key nor their agent reaches the server.
+//     connection and MaxChannelsPerUser for a user, and each counts
+//     against its user's session limit and ends at its target's
+//     longest session or when idle too long (sessions.go). Port and
+//     agent forwarding go through for users whose permission sets
+//     allow them (forward.go); X11 forwarding is refused, and the
+//     user's key never reaches the server.
 //
 // Connections and refusals are audited (gateway.connect, gateway.refuse
 // and gateway.auth_failure) with key fingerprints and certificate
@@ -54,6 +57,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
@@ -82,6 +86,9 @@ type Limits struct {
 	// connections.
 	MaxChannels        int
 	MaxChannelsPerUser int
+	// MaxForwards is the most forwarded channels a connection has open
+	// at once (forward.go); they don't count as channels or sessions.
+	MaxForwards int
 	// MaxAuthTries is ssh.ServerConfig.MaxAuthTries.
 	MaxAuthTries int
 	// KexTimeout bounds the key exchange, from accepting the connection.
@@ -139,6 +146,7 @@ func (l Limits) withDefaults() Limits {
 	def(&l.MaxPerUser, DefaultMaxPerUser)
 	def(&l.MaxChannels, DefaultMaxChannels)
 	def(&l.MaxChannelsPerUser, DefaultMaxChannelsPerUser)
+	def(&l.MaxForwards, DefaultMaxForwards)
 	def(&l.MaxAuthTries, DefaultMaxAuthTries)
 	defDur(&l.KexTimeout, DefaultKexTimeout)
 	defDur(&l.LoginGraceTime, DefaultLoginGraceTime)
@@ -193,6 +201,14 @@ type Options struct {
 	// Tap, when set, sees every proxied session, for session metadata
 	// and recording (§7.15).
 	Tap Tap
+	// Policy, when set, finds the session limits of a target
+	// (§7.11.6, ServerPolicy); DefaultSessionPolicy when nil.
+	Policy func(ctx context.Context, t Target) (SessionPolicy, error)
+	// Permissions, when set, returns a developer's effective
+	// permissions, for port and agent forwarding (§7.11.4,
+	// auth.Service.Permissions); without it developers may forward
+	// nothing. Admins may forward both.
+	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
 	// Limiter counts failed keys and stalled connections per address and
 	// network; a new one when nil.
 	Limiter *auth.GatewayLimiter
@@ -224,6 +240,7 @@ type Server struct {
 	perBlock     map[string]int
 	byUser       map[string]map[*conn]struct{}
 	userChannels map[string]int
+	userSessions map[string]int
 	refusals     map[string]refusalWindow
 	wg           sync.WaitGroup
 	listener     net.Listener
@@ -252,7 +269,7 @@ func New(o Options) (*Server, error) {
 	}
 	s := &Server{o: o, lim: o.Limits.withDefaults(), clock: o.Clock, log: o.Logger, limiter: o.Limiter, random: rand.Float64,
 		conns: map[*conn]struct{}{}, perAddr: map[string]int{}, perNet: map[string]int{}, perBlock: map[string]int{}, byUser: map[string]map[*conn]struct{}{},
-		userChannels: map[string]int{}, refusals: map[string]refusalWindow{}}
+		userChannels: map[string]int{}, userSessions: map[string]int{}, refusals: map[string]refusalWindow{}}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -519,18 +536,79 @@ func (s *Server) ProxyUnlinked(userID string) {
 	s.closeUser(userID, "", "the account was unlinked from its proxy identity")
 }
 
-// closeUser closes the user's connections, only those keyID opened when
-// it is set.
-func (s *Server) closeUser(userID, keyID, why string) {
+// AccessChanged closes the users' connections that forward ports or
+// their agent when they may no longer, for auth.Service.OnAccessChanged:
+// a role, group or permission set change took the permission away
+// (§7.11.4). Web terminal connections never forward, so they are
+// never closed for it.
+func (s *Server) AccessChanged(userIDs []string) {
+	ctx := context.Background()
+	seen := map[string]bool{}
+	for _, id := range userIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		var now *forwardPerms
+		for _, c := range s.userConns(id, "") {
+			// A connection being routed reads the permissions again.
+			had, u := c.accessChanged()
+			if !had.port && !had.agent {
+				continue
+			}
+			if now == nil {
+				p := s.currentForwarding(ctx, u)
+				now = &p
+			}
+			if (had.port && !now.port) || (had.agent && !now.agent) {
+				s.log.Info("gateway: closing a connection: the user may no longer forward what it may",
+					slog.String("user_id", id), slog.String("client_ip", c.ip))
+				c.closeBy(byGateway)
+			}
+		}
+	}
+}
+
+// userGetter reads a user (auth.Service), for AccessChanged to see a
+// changed role.
+type userGetter interface {
+	GetUser(ctx context.Context, id string) (auth.User, error)
+}
+
+// currentForwarding is what u may forward now: as forwarding works it
+// out, with u read again when Options.Users can, and nothing when it
+// can't be.
+func (s *Server) currentForwarding(ctx context.Context, u auth.User) forwardPerms {
+	if g, ok := s.o.Users.(userGetter); ok {
+		cur, err := g.GetUser(ctx, u.ID)
+		if err != nil {
+			s.log.Error("gateway: reading a user after their access changed; refusing forwarding",
+				slog.String("user", u.Username), slog.String("error", err.Error()))
+			return forwardPerms{}
+		}
+		u = cur
+	}
+	return s.forwarding(ctx, u)
+}
+
+// userConns returns the user's open connections, only those keyID
+// opened when it is set.
+func (s *Server) userConns(userID, keyID string) []*conn {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	var all []*conn
 	for c := range s.byUser[userID] {
 		if keyID == "" || c.keyID == keyID {
 			all = append(all, c)
 		}
 	}
-	s.mu.Unlock()
-	for _, c := range all {
+	return all
+}
+
+// closeUser closes the user's connections, only those keyID opened when
+// it is set.
+func (s *Server) closeUser(userID, keyID, why string) {
+	for _, c := range s.userConns(userID, keyID) {
 		s.log.Info("gateway: closing a connection: "+why, slog.String("user_id", userID), slog.String("client_ip", c.ip))
 		c.closeBy(byGateway)
 	}

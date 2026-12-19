@@ -431,14 +431,15 @@ func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]
 	return out, rows.Err()
 }
 
-// endUsersStreams ends every stream of the users: what they may see
-// changed.
+// endUsersStreams ends every stream of the users, and tells the
+// OnAccessChanged functions: what they may see and do changed.
 func (s *Service) endUsersStreams(ids []string) {
 	set := map[string]bool{}
 	for _, id := range ids {
 		set[id] = true
 	}
 	s.streams.cancel(func(e streamEntry) bool { return set[e.userID] })
+	s.accessChanged(ids)
 }
 
 // subject returns the audit view of a user or group and the users it

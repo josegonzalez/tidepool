@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -114,6 +115,21 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 			v, err := svc.Get(r.Context(), chi.URLParam(r, "id"))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			if r.URL.Query().Get("kind") == gateway.ForwardPort {
+				// A port forward the gateway ended at the template's
+				// longest session, kept as metadata only (§7.11.4).
+				tap := sessions.Open(r.Context(), gateway.TapInfo{User: auth.FromContext(r.Context()).User, ClientIP: "127.0.0.1",
+					Target:  gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: v.ID}, Name: v.Name, Login: "dev"},
+					Forward: gateway.ForwardPort, Command: "direct-tcpip localhost:5432"})
+				err = errors.Join(tap.Input([]byte("query")), tap.Output([]byte("rows")))
+				tap.Close(gateway.EndMaxDuration)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
 			// The session's timeline is played out on a clock of its

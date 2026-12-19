@@ -138,12 +138,13 @@ func (s *Server) serveWeb(ctx context.Context, c *conn, u auth.User) {
 		return
 	}
 	c.onClose(func() { _ = sconn.Close() })
-	go ssh.DiscardRequests(reqs)
+	globals := newGlobals(reqs)
 	go func() {
 		_ = sconn.Wait()
 		c.closeBy(byUser)
 	}()
-	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u}
+	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, globals: globals}
+	defer globals.serve(refuseGlobal)
 	if ss.allowed(ctx) {
 		ss.run(ctx)
 	}

@@ -233,12 +233,13 @@ type Service struct {
 	streams   streams
 	templates func(ctx context.Context) ([]TemplateRef, error)
 	matches   declaredMatches
-	// The gateway's hooks (OnUserDisabled, OnKeyDeleted and
-	// OnProxyUnlinked).
+	// The gateway's hooks (OnUserDisabled, OnKeyDeleted,
+	// OnProxyUnlinked and OnAccessChanged).
 	hooksMu       sync.Mutex
 	disabledHooks []func(userID string)
 	keyHooks      []func(userID, keyID string)
 	unlinkHooks   []func(userID string)
+	accessHooks   []func(userIDs []string)
 }
 
 // sessionSecretName is the auth_secrets row holding the generated

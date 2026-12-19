@@ -67,6 +67,10 @@ const (
 	KindSFTP = "sftp"
 	// KindWeb is a web terminal's shell (§7.14).
 	KindWeb = "web"
+	// KindForward and KindAgent are forwarded channels (§7.11.4):
+	// metadata only, with their direction and address as the command.
+	KindForward = gateway.ForwardPort
+	KindAgent   = gateway.ForwardAgent
 
 	PathGateway = "gateway"
 )
@@ -327,6 +331,10 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 				if err := finishRecording(ctx, tx, r.ID, state, res, true); err != nil {
 					return err
 				}
+			}
+			if sess.Kind == KindForward || sess.Kind == KindAgent {
+				// Forwarded channels are metadata only, never audited.
+				return nil
 			}
 			return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: end, Action: auditEnd,
 				Actor:   &audit.Actor{Kind: audit.KindSystem, Name: "system"},

@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
@@ -31,6 +33,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -88,6 +91,9 @@ type envConfig struct {
 	// maxListed is ConnectOptions.MaxListed.
 	maxListed int
 	tap       Tap
+	// policy and perms are Options.Policy and Options.Permissions.
+	policy func(context.Context, Target) (SessionPolicy, error)
+	perms  func(context.Context, string) (permissions.Permissions, error)
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -141,7 +147,8 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	resolve := Connector(ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
 		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log})
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: resolve,
-		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Clock: e.clock, Logger: log}
+		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap,
+		Policy: ec.policy, Permissions: ec.perms, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
 	}
@@ -254,6 +261,11 @@ func run(t *testing.T, c *ssh.Client, cmd string) (string, string, int) {
 	return out.String(), errOut.String(), status
 }
 
+// keyMaterial matches a public key or certificate in its authorized_keys
+// form: the base64 of its length-prefixed type ("ssh-..." or
+// "ecdsa-..."), which a random id can't hold by chance as it can "AAAA".
+var keyMaterial = regexp.MustCompile(`AAAA[A-Za-z0-9+/]{2}NzaC1|AAAAE2VjZHNh`)
+
 // audited returns the audit entries as "action outcome code actor
 // target".
 func (e *env) audited() []string {
@@ -274,7 +286,7 @@ func (e *env) audited() []string {
 		if ip != "127.0.0.1" {
 			e.t.Errorf("%s audited from %q", a, ip)
 		}
-		if strings.Contains(d, "AAAA") || strings.Contains(d, "BEGIN") {
+		if keyMaterial.MatchString(d) || strings.Contains(d, "BEGIN") {
 			e.t.Errorf("%s details hold a key: %s", a, d)
 		}
 		out = append(out, strings.Join([]string{a, o, c, n, tg}, " "))
@@ -429,11 +441,20 @@ type testSSHD struct {
 	// requests.
 	rejectShell bool
 	rejectPTY   bool
-	certs       []*ssh.Certificate
-	hosts       []ssh.Signer
-	requests    []string
-	channels    []string
-	conns       []*ssh.ServerConn
+	// denyDirect makes it refuse port forwards whatever the
+	// certificate permits, and denyAgent agent forwarding.
+	denyDirect bool
+	denyAgent  bool
+	// remote is the connection of the last remote forward, for
+	// openRemote.
+	remote     *ssh.ServerConn
+	remoteAddr string
+	remotePort uint32
+	certs      []*ssh.Certificate
+	hosts      []ssh.Signer
+	requests   []string
+	channels   []string
+	conns      []*ssh.ServerConn
 }
 
 func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
@@ -529,9 +550,13 @@ func (d *testSSHD) serve(c net.Conn, cfg *ssh.ServerConfig) {
 			_ = ch.Close()
 		}
 	}()
-	go ssh.DiscardRequests(reqs)
+	go d.globalRequests(sc, reqs)
 	for nc := range chans {
 		d.record(&d.channels, nc.ChannelType())
+		if nc.ChannelType() == chanDirectTCPIP || nc.ChannelType() == chanDirectStream {
+			d.direct(sc, nc)
+			continue
+		}
 		d.mu.Lock()
 		reject := d.rejectSessions
 		d.mu.Unlock()
@@ -609,6 +634,16 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 			case "hang":
 				_, _ = io.Copy(io.Discard, ch)
 				return
+			case "unasked":
+				// Open forwarded and agent channels nothing asked for.
+				for _, typ := range []string{chanForwardedTCPIP, chanAgent, "x11"} {
+					if ch, _, err := sc.OpenChannel(typ, nil); err != nil {
+						d.record(&d.channels, typ+" refused: "+err.Error())
+					} else {
+						_ = ch.Close()
+					}
+				}
+				exit(0)
 			case "keepalive":
 				// Ask the user something, and go on reading requests
 				// while the answer comes.
@@ -643,10 +678,117 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 			ok := !d.rejectPTY || req.Type != "pty-req"
 			d.mu.Unlock()
 			_ = req.Reply(ok, nil)
+		case reqAgent:
+			d.mu.Lock()
+			deny := d.denyAgent
+			d.mu.Unlock()
+			if req.WantReply {
+				_ = req.Reply(!deny, nil)
+			}
+			if !deny {
+				go d.useAgent(sc)
+			}
+		case "break":
+			// Never answered, as a server that hangs.
 		default:
 			if req.WantReply {
 				_ = req.Reply(false, nil)
 			}
 		}
 	}
+}
+
+// permits reports whether a connection's certificate has the extension.
+func permits(sc *ssh.ServerConn, ext string) bool {
+	_, ok := sc.Permissions.Extensions[ext]
+	return ok
+}
+
+// globalRequests answers remote forwards when the certificate permits
+// port forwarding, as sshd does: tcpip-forward is granted on port 4242
+// for port 0, and refused for any other, and openRemote opens a channel
+// for it.
+func (d *testSSHD) globalRequests(sc *ssh.ServerConn, reqs <-chan *ssh.Request) {
+	for req := range reqs {
+		d.record(&d.requests, req.Type)
+		ok := isForwardRequest(req.Type) && permits(sc, "permit-port-forwarding")
+		var reply []byte
+		if ok && req.Type == reqTCPIPForward {
+			var m struct {
+				Addr string
+				Port uint32
+			}
+			_ = ssh.Unmarshal(req.Payload, &m)
+			ok = m.Port == 0
+			m.Port = 4242
+			reply = ssh.Marshal(struct{ Port uint32 }{m.Port})
+			d.mu.Lock()
+			d.remote, d.remoteAddr, d.remotePort = sc, m.Addr, m.Port
+			d.mu.Unlock()
+		}
+		if req.WantReply {
+			_ = req.Reply(ok, reply)
+		}
+	}
+}
+
+// openRemote opens a forwarded-tcpip channel for the last remote
+// forward, as a connection to its port does, which echoes what it gets.
+func (d *testSSHD) openRemote() {
+	d.mu.Lock()
+	sc, addr, port := d.remote, d.remoteAddr, d.remotePort
+	d.mu.Unlock()
+	ch, creqs, err := sc.OpenChannel(chanForwardedTCPIP, ssh.Marshal(struct {
+		Addr     string
+		Port     uint32
+		OrigAddr string
+		OrigPort uint32
+	}{addr, port, "10.0.0.5", 51234}))
+	if err != nil {
+		d.record(&d.channels, "forwarded-tcpip refused: "+err.Error())
+		return
+	}
+	go ssh.DiscardRequests(creqs)
+	_, _ = io.Copy(ch, ch)
+	_ = ch.Close()
+}
+
+// direct accepts a direct-tcpip or direct-streamlocal channel that the
+// certificate permits, and echoes what it gets.
+func (d *testSSHD) direct(sc *ssh.ServerConn, nc ssh.NewChannel) {
+	d.mu.Lock()
+	deny := d.denyDirect
+	d.mu.Unlock()
+	if deny || !permits(sc, "permit-port-forwarding") {
+		_ = nc.Reject(ssh.Prohibited, "port forwarding is not permitted")
+		return
+	}
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		_, _ = io.Copy(ch, ch)
+		_ = ch.CloseWrite()
+		_ = ch.Close()
+	}()
+}
+
+// useAgent lists the keys of the user's forwarded agent, as a git push
+// on the server would use them, when the certificate permits it.
+func (d *testSSHD) useAgent(sc *ssh.ServerConn) {
+	if !permits(sc, "permit-agent-forwarding") {
+		d.record(&d.requests, "agent not permitted")
+		return
+	}
+	ch, reqs, err := sc.OpenChannel(chanAgent, nil)
+	if err != nil {
+		d.record(&d.requests, "agent channel refused")
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	defer func() { _ = ch.Close() }()
+	keys, err := agent.NewClient(ch).List()
+	d.record(&d.requests, fmt.Sprintf("agent keys %d %v", len(keys), err))
 }

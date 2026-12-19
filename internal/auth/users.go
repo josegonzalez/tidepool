@@ -283,6 +283,29 @@ func (s *Service) OnProxyUnlinked(fn func(userID string)) {
 	s.unlinkHooks = append(s.unlinkHooks, fn)
 }
 
+// OnAccessChanged registers fn to be called with the ids of users whose
+// role, groups or permission sets may have changed, whenever their event
+// streams are ended for it, so the gateway can end connections that use
+// a permission the users no longer have (§7.11.4).
+func (s *Service) OnAccessChanged(fn func(userIDs []string)) {
+	s.hooksMu.Lock()
+	defer s.hooksMu.Unlock()
+	s.accessHooks = append(s.accessHooks, fn)
+}
+
+// accessChanged calls the OnAccessChanged functions.
+func (s *Service) accessChanged(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.accessHooks)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(ids)
+	}
+}
+
 // userDisabled calls the OnUserDisabled functions.
 func (s *Service) userDisabled(id string) {
 	s.hooksMu.Lock()

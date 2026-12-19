@@ -63,6 +63,18 @@ type conn struct {
 	// connection names the side that left (tap.go).
 	closedBy atomic.Int32
 
+	// fwd is what the connection's user may forward, set once it is
+	// routed, before the hop opens, with the user it was worked out for
+	// (forward.go). Both are guarded by mu.
+	fwd     forwardPerms
+	fwdUser auth.User
+	// gen counts the access changes of the connection's user
+	// (AccessChanged), guarded by mu.
+	gen uint64
+	// serverChans are the forwarded channels the hop's server opens
+	// (divertForwards).
+	serverChans <-chan ssh.NewChannel
+
 	closeOnce sync.Once
 	mu        sync.Mutex
 	closers   []func()
@@ -80,6 +92,49 @@ func (c *conn) onClose(fn func()) {
 	}
 	c.closers = append(c.closers, fn)
 	c.mu.Unlock()
+}
+
+// setPerms notes what u, the connection's user, may forward.
+func (c *conn) setPerms(u auth.User, p forwardPerms) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.fwd, c.fwdUser = p, u
+}
+
+// accessGen is how many access changes of its user the connection saw.
+func (c *conn) accessGen() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+// setPermsIf notes what u may forward, read when the connection had seen
+// gen access changes, and reports whether it was noted: not when another
+// came since.
+func (c *conn) setPermsIf(gen uint64, u auth.User, p forwardPerms) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return false
+	}
+	c.fwd, c.fwdUser = p, u
+	return true
+}
+
+// accessChanged counts an access change of the connection's user, and
+// returns what it may forward and for whom.
+func (c *conn) accessChanged() (forwardPerms, auth.User) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	return c.fwd, c.fwdUser
+}
+
+// perms is what the connection's user may forward.
+func (c *conn) perms() forwardPerms {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fwd
 }
 
 // Who closed a connection first, for conn.closedBy.
@@ -378,7 +433,7 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 		return
 	}
 	c.onClose(func() { _ = sconn.Close() })
-	go ssh.DiscardRequests(reqs)
+	globals := newGlobals(reqs)
 	// The client leaving closes the connection at once, whatever it is
 	// waiting for, such as its hop; closing it ends Wait.
 	go func() {
@@ -409,7 +464,8 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 		s.audit(ctx, c, &u, auditRefuse, Target{}, CodeTooMany, map[string]any{"key_fingerprint": fp})
 		return
 	}
-	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, keyID: k.ID, fp: fp}
+	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, keyID: k.ID, fp: fp, globals: globals}
+	defer globals.serve(refuseGlobal)
 	if ctx.Err() != nil {
 		ss.closed(ctx, Target{})
 		return
@@ -495,12 +551,19 @@ const (
 // audit records one gateway entry; a code makes it a failure. Refusals
 // beyond refusalAudits a minute for one user are only logged.
 func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string, t Target, code string, details map[string]any) {
+	s.auditFrom(ctx, c.ip, c.web, u, action, t, code, details)
+}
+
+// auditFrom is audit for a client at ip, through the web terminal when
+// web is set.
+func (s *Server) auditFrom(ctx context.Context, ip string, web bool, u *auth.User, action string, t Target, code string,
+	details map[string]any) {
 	if action == auditRefuse && u != nil && !s.auditRefusal(u.ID) {
 		s.log.Info("gateway: not auditing a refusal; the user was refused too often", slog.String("user", u.Username),
-			slog.String("code", code), slog.String("client_ip", c.ip))
+			slog.String("code", code), slog.String("client_ip", ip))
 		return
 	}
-	if c.web {
+	if web {
 		details = webDetails(details)
 	}
 	e := audit.Entry{Action: action, Code: code, Details: details}
@@ -513,7 +576,11 @@ func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string
 	if t.Agent.ID != "" {
 		e.Target = audit.Target{Type: t.Agent.Kind, ID: t.Agent.ID, Name: t.Name}
 	}
-	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: c.ip, Pattern: c.pattern()})
+	pattern := "ssh"
+	if web {
+		pattern = "web"
+	}
+	actx := audit.WithRequest(context.WithoutCancel(ctx), audit.Request{ClientIP: ip, Pattern: pattern})
 	if err := s.o.Recorder.Record(actx, e); err != nil {
 		s.log.Error("gateway: recording an audit entry", slog.String("action", action), slog.String("error", err.Error()))
 	}
@@ -547,11 +614,10 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		Key:       key.PublicKey(),
 		Principal: vms.Principal(t.Agent.ID, t.Login),
 		KeyID:     "tidepool:" + u.Username + ":" + t.Agent.String(),
-		Extensions: map[string]string{
-			// The gateway proxies a session's pty request; nothing
-			// else of sshd's is used.
-			"permit-pty": "",
-		},
+		// The gateway proxies a session's pty request, and the
+		// forwarding the user may do (forward.go); nothing else of
+		// sshd's is used.
+		Extensions: certExtensions(c),
 		CriticalOptions: map[string]string{
 			// sshd sees the tunnel's connections come from its own
 			// loopback: the certificate is good for nothing else.
@@ -596,5 +662,5 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	stop()
 	// The client, with no handlers registered, refuses the channels the
 	// server opens and answers its global requests false.
-	return ssh.NewClient(cc, chans, reqs), cert, nil
+	return ssh.NewClient(cc, divertForwards(c, chans), reqs), cert, nil
 }

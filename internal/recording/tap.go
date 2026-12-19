@@ -26,6 +26,9 @@ var _ gateway.Tap = (*Service)(nil)
 // gateway.Options.Tap. Nothing is written until the client asks for a
 // shell, a command or a subsystem.
 func (s *Service) Open(ctx context.Context, info gateway.TapInfo) gateway.SessionTap {
+	if info.Forward != "" {
+		return s.openForward(ctx, info)
+	}
 	return &tap{s: s, ctx: context.WithoutCancel(ctx), info: info, width: defaultWidth, height: defaultHeight}
 }
 
@@ -459,6 +462,10 @@ func (t *tap) Close(reason string) {
 		label = "session ended: the client disconnected"
 	case reason == gateway.EndGateway:
 		label = "session ended: Tidepool closed the connection"
+	case reason == gateway.EndMaxDuration:
+		label = "session ended: it reached the longest a session may last"
+	case reason == gateway.EndIdle:
+		label = "session ended: it was idle too long"
 	default:
 		label = "session ended: the server closed the connection"
 	}
