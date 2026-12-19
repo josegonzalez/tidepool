@@ -56,6 +56,15 @@ func (f *fakeFleet) add(v vms.VM) {
 	f.list = append(f.list, v)
 }
 
+// set changes the fake's errors, hooks and servers under its lock. A
+// test sets them through set, never directly: the gateway goroutines of
+// an earlier or the current connection may be reading them.
+func (f *fakeFleet) set(change func(f *fakeFleet)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
+}
+
 func (f *fakeFleet) Hub() *events.Hub { return f.hub }
 
 func (f *fakeFleet) List(_ context.Context, flt vms.Filter) ([]vms.VM, error) {

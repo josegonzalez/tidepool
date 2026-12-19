@@ -325,10 +325,13 @@ func TestTunnelControlMessages(t *testing.T) {
 	// A message of an unknown type ends the tunnel. Its own Send may
 	// report the end: once the frame is written, yamux waits for the
 	// write's result and the session's shutdown together, and when the
-	// server's close arrives first it may return ErrSessionShutdown. The
+	// server's close arrives first it may return ErrSessionShutdown, or
+	// ErrStreamClosed once the session's connection has closed too, as
+	// the control stream reports a write the close ended (muxStream). The
 	// server logs the unknown type before it closes, so the log check
 	// below shows the message arrived either way.
-	if err := c.Send(strings.Repeat("u", 1000), nil); err != nil && !errors.Is(err, yamux.ErrSessionShutdown) {
+	if err := c.Send(strings.Repeat("u", 1000), nil); err != nil &&
+		!errors.Is(err, yamux.ErrSessionShutdown) && !errors.Is(err, yamux.ErrStreamClosed) {
 		t.Fatal(err)
 	}
 	waitDone(t, c.Done(), "a tunnel with an unknown message")

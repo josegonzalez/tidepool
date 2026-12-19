@@ -53,6 +53,14 @@ func TestShellIsRecorded(t *testing.T) {
 	if err := s.WindowChange(40, 120); err != nil {
 		t.Fatal(err)
 	}
+	// The gateway relays the user's requests and data on their own
+	// goroutines, and a window-change wants no answer: the exit below
+	// could end the session before the tap sees the resize. Requests
+	// are relayed in order, each seen by the tap first, so once a later
+	// one is answered the resize is recorded.
+	if _, err := s.SendRequest("env", true, ssh.Marshal(struct{ Name, Value string }{"LANG", "C"})); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = io.WriteString(in, "exit")
 	if err := s.Wait(); err != nil {
 		t.Fatalf("Wait = %v", err)
