@@ -305,7 +305,9 @@ func (e *env) audited() []string {
 // advanceUntilRefused advances the clock by d until one more refusal
 // with code is audited, and no further: a refusal starts its
 // RefusalTimeout after it is audited, and advancing past it would close
-// the connection before the client reads the refusal.
+// the connection before the client reads the refusal. The loop can take
+// one more step after the refusal lands, so d must be shorter than that
+// timeout when the connection has to outlive the refusal.
 func (e *env) advanceUntilRefused(code string, d time.Duration) {
 	e.t.Helper()
 	refused := func() int {
