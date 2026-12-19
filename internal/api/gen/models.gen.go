@@ -771,16 +771,16 @@ func (e SessionKind) Valid() bool {
 
 // Defines values for SessionPath.
 const (
-	Direct  SessionPath = "direct"
-	Gateway SessionPath = "gateway"
+	SessionPathDirect  SessionPath = "direct"
+	SessionPathGateway SessionPath = "gateway"
 )
 
 // Valid indicates whether the value is a known member of the SessionPath enum.
 func (e SessionPath) Valid() bool {
 	switch e {
-	case Direct:
+	case SessionPathDirect:
 		return true
-	case Gateway:
+	case SessionPathGateway:
 		return true
 	default:
 		return false
@@ -2258,6 +2258,13 @@ type ErrorBody struct {
 
 	// Message A human-readable description of the error.
 	Message string `json:"message"`
+}
+
+// Gateway defines model for Gateway.
+type Gateway struct {
+	// Host The host name or address users reach the gateway at.
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 // Group defines model for Group.

@@ -44,6 +44,12 @@ type session struct {
 	// canceled, and agent the agent forwarding requests: while one is 0,
 	// the server's forwarded or agent channels are refused.
 	remote, agent atomic.Int32
+	// jumpTo is the host a ProxyJump's channel named, for its nested
+	// connection, which is routed to it rather than by its user name
+	// (jump.go).
+	jumpTo string
+	// pending is the channel waitJump read, for the refusal.
+	pending ssh.NewChannel
 }
 
 // toServer are the session requests a user may make of the server. X11
@@ -74,10 +80,18 @@ func (ss *session) run(ctx context.Context) {
 	// A start or create on connect is the user's, from their address.
 	ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: ss.user.ID, Name: ss.user.Username})
 	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: ss.c.ip, Pattern: ss.c.pattern()})
-	r, err := s.o.Resolve(ctx, ss.user, ss.sconn.User())
+	r, err := ss.resolve(ctx)
 	t := r.Target
+	if err != nil && ss.waitJump(ctx, err) {
+		ss.jumpOnly()
+		return
+	}
 	if err == nil && r.Connect != nil {
 		t, err = ss.connect(ctx, r)
+		if errors.Is(err, errJumpOnly) {
+			ss.jumpOnly()
+			return
+		}
 		if ss.first != nil {
 			// However the session ends, it stops counting against the
 			// user's sessions.
@@ -97,6 +111,7 @@ func (ss *session) run(ctx context.Context) {
 	// A hop that opened just as the connection closed is closed here at
 	// once.
 	ss.c.onClose(func() { _ = client.Close() })
+	ss.c.hopped.Store(true)
 	serial := strconv.FormatUint(cert.Serial, 10)
 	details := map[string]any{"login": t.Login, "key_id": ss.keyID, "key_fingerprint": ss.fp, "cert_serial": serial}
 	if t.Action != "" {
@@ -177,7 +192,34 @@ func (ss *session) fail(ctx context.Context, t Target, err error, msg string) {
 // closed audits the session's connection as closed before its hop
 // opened.
 func (ss *session) closed(ctx context.Context, t Target) {
-	ss.srv.auditClosed(ctx, ss.c, &ss.user, t, ss.sconn.User(), ss.fp)
+	if ss.pending != nil {
+		_ = ss.pending.Reject(ssh.ConnectionFailed, "the connection closed")
+		ss.pending = nil
+	}
+	ss.srv.auditClosed(ctx, ss.c, &ss.user, t, ss.address(), ss.fp)
+}
+
+// resolve finds the connection's route: the host a ProxyJump named for
+// its nested connection, and otherwise the server its user name names.
+func (ss *session) resolve(ctx context.Context) (Route, error) {
+	if ss.jumpTo == "" {
+		return ss.srv.o.Resolve(ctx, ss.user, ss.sconn.User())
+	}
+	r, found, err := ss.srv.o.Jump(ctx, ss.user, ss.jumpTo)
+	if err == nil && !found {
+		// It is gone since its channel opened.
+		err = &Refusal{Code: CodeNoServer, Message: jumpNoServer(ss.jumpTo)}
+	}
+	return r, err
+}
+
+// address is the server name the connection asked for, for the audit
+// log.
+func (ss *session) address() string {
+	if ss.jumpTo != "" {
+		return ss.jumpTo
+	}
+	return ss.sconn.User()
 }
 
 // refusal is err as a Refusal: its own, or one saying what failed, whose
@@ -203,7 +245,7 @@ func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
 	if ss.globals != nil {
 		ss.globals.serve(refuseGlobal)
 	}
-	s.audit(ctx, ss.c, &ss.user, auditRefuse, t, r.Code, map[string]any{"requested": requested(ss.sconn.User()),
+	s.audit(ctx, ss.c, &ss.user, auditRefuse, t, r.Code, map[string]any{"requested": requested(ss.address()),
 		"key_fingerprint": ss.fp})
 	s.log.Info("gateway: refused", slog.String("user", ss.user.Username), slog.String("code", r.Code),
 		slog.String("client_ip", ss.c.ip))
@@ -220,7 +262,11 @@ func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
 		told = true
 	}
 channels:
-	for nc := range ss.chans {
+	for {
+		nc, ok := ss.nextChannel()
+		if !ok {
+			return
+		}
 		if told || nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.Prohibited, r.Message)
 			continue

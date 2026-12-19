@@ -1,0 +1,364 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+)
+
+// ProxyJump (PRD §7.11.2, §7.11.4): `ssh -J gateway brave-otter` opens a
+// direct-tcpip channel to brave-otter:22 on its connection to the
+// gateway. A direct-tcpip channel to port 22 of a host that is the name
+// or id of one of the user's own servers is a gateway connection, not a
+// port forward: the gateway runs an SSH server of its own inside the
+// channel, with its own host key, where the key the outer connection
+// authenticated with must authenticate again, and serves that nested
+// connection as any other, routed to the server the channel names. So it
+// needs no port_forwarding, and it counts against the user's connections
+// and sessions, follows the connect modes, and is audited and recorded
+// like a direct connection. Every other direct-tcpip channel is a port
+// forward (forward.go).
+
+// JumpResolver finds the route to the user's server a ProxyJump names.
+// found is false when host names none of the user's servers that aren't
+// terminated; the channel is then a port forward, and err a lookup that
+// failed. A route found may come with a *Refusal, as a Resolver's may.
+type JumpResolver func(ctx context.Context, u auth.User, host string) (r Route, found bool, err error)
+
+// CodeJumpKey is a ProxyJump whose nested connection didn't authenticate
+// with the key of the connection it came through.
+const CodeJumpKey = "jump_key_mismatch"
+
+// jumpDetail marks the audit entries of a nested connection.
+const jumpDetail = "proxy_jump"
+
+// jumpOnlyRefused is why a connection that carries ProxyJump connections
+// refuses its own channels, and lookupFailed why a ProxyJump is refused
+// when its server can't be looked up.
+const (
+	jumpOnlyRefused = "this connection to the Tidepool gateway carries ProxyJump connections only"
+	lookupFailed    = "the gateway couldn't look up the server; try again in a moment"
+)
+
+// errJumpOnly ends a connection's own route: its client opened a
+// ProxyJump before anything that needed the route.
+var errJumpOnly = errors.New("gateway: the connection carries ProxyJump connections only")
+
+// jumpNoServer tells the user a ProxyJump names none of their servers.
+func jumpNoServer(host string) string {
+	return "you have no server named " + shown(host) + " to jump to; ProxyJump through the Tidepool gateway reaches your own servers by name or id"
+}
+
+// directTCPIP is a direct-tcpip channel's extra data (RFC 4254 §7.2).
+type directTCPIP struct {
+	Addr     string
+	Port     uint32
+	OrigAddr string
+	OrigPort uint32
+}
+
+// jumpHost is the host a channel would ProxyJump to: a direct-tcpip
+// channel to port 22.
+func jumpHost(nc ssh.NewChannel) (string, bool) {
+	if nc.ChannelType() != chanDirectTCPIP {
+		return "", false
+	}
+	var m directTCPIP
+	if ssh.Unmarshal(nc.ExtraData(), &m) != nil || m.Port != SSHPort {
+		return "", false
+	}
+	return m.Addr, true
+}
+
+// jumpsOn reports whether the session's connection may carry ProxyJump
+// connections: not a web terminal's, which never opens one.
+func (ss *session) jumpsOn() bool {
+	return ss.srv.o.Jump != nil && !ss.c.web
+}
+
+// jumps takes the ProxyJump channels off in, serving each as a nested
+// connection, and returns the rest, in order. It reads in until the
+// connection closes.
+func (ss *session) jumps(ctx context.Context, in <-chan ssh.NewChannel) <-chan ssh.NewChannel {
+	if !ss.jumpsOn() {
+		return in
+	}
+	out := make(chan ssh.NewChannel)
+	gone := make(chan struct{})
+	ss.c.onClose(func() { close(gone) })
+	go func() {
+		defer close(out)
+		for nc := range in {
+			if host, ok := jumpHost(nc); ok && ss.jump(ctx, nc, host) {
+				continue
+			}
+			select {
+			case out <- nc:
+			case <-gone:
+				_ = nc.Reject(ssh.ConnectionFailed, "the connection closed")
+			}
+		}
+	}()
+	return out
+}
+
+// jump handles a direct-tcpip channel to host:22 when it is a ProxyJump,
+// and reports whether it was handled: one to the user's server is served
+// as a nested connection, and before the connection's hop opens, when it
+// can't be a port forward, one to anything else is refused as naming no
+// server. After the hop it is a port forward.
+func (ss *session) jump(ctx context.Context, nc ssh.NewChannel, host string) bool {
+	_, found, err := ss.srv.o.Jump(ctx, ss.user, host)
+	switch {
+	case err != nil && !found:
+		if ctx.Err() == nil {
+			ss.srv.log.Error("gateway: looking up a ProxyJump's server", slog.String("user", ss.user.Username),
+				slog.String("error", err.Error()))
+		}
+		_ = nc.Reject(ssh.ConnectionFailed, lookupFailed)
+		return true
+	case !found && ss.c.hopped.Load():
+		return false
+	case !found:
+		ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, Target{}, CodeNoServer, map[string]any{"requested": requested(host),
+			"key_fingerprint": ss.fp, "via": jumpDetail})
+		_ = nc.Reject(ssh.Prohibited, jumpNoServer(host))
+		return true
+	}
+	ss.c.markJumped()
+	ss.srv.startJump(ctx, ss, nc, host)
+	return true
+}
+
+// startJump admits the nested connection of a ProxyJump to host and
+// serves it, or refuses the channel.
+func (s *Server) startJump(ctx context.Context, outer *session, nc ssh.NewChannel, host string) {
+	raw := &chanConn{local: outer.c.raw.LocalAddr(), remote: outer.c.raw.RemoteAddr()}
+	c, r := s.admitJump(outer.c, raw)
+	if r != nil {
+		s.audit(ctx, outer.c, &outer.user, auditRefuse, Target{}, r.Code, map[string]any{"requested": requested(host),
+			"key_fingerprint": outer.fp, "via": jumpDetail})
+		_ = nc.Reject(ssh.ResourceShortage, r.Message)
+		return
+	}
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		s.forget(c)
+		s.wg.Done()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	// A connection the gateway closed meanwhile closes the channel.
+	raw.set(ch)
+	go func() {
+		defer s.wg.Done()
+		s.serveJump(ctx, outer, c, host)
+	}()
+}
+
+// admitJump counts a nested connection as its user's, and its goroutine
+// in s.wg, or refuses it: like any connection it counts against
+// MaxConns and the user's MaxPerUser, from before it authenticates.
+func (s *Server) admitJump(outer *conn, raw net.Conn) (*conn, *Refusal) {
+	c := &conn{srv: s, raw: raw, ip: outer.ip, key: outer.key, net: outer.net, stallNet: outer.stallNet, block: outer.block,
+		jump: true, closers: []func(){}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.closed, outer.gone:
+		return nil, &Refusal{Code: CodeUnavailable, Message: "the gateway is closing the connection"}
+	case len(s.conns) >= s.lim.MaxConns:
+		return nil, &Refusal{Code: CodeTooMany, Message: "the gateway has too many connections; try again in a moment"}
+	case len(s.byUser[outer.userID]) >= s.lim.MaxPerUser:
+		return nil, &Refusal{Code: CodeTooMany, Message: s.tooManyMessage()}
+	}
+	s.conns[c] = struct{}{}
+	if s.byUser[outer.userID] == nil {
+		s.byUser[outer.userID] = map[*conn]struct{}{}
+	}
+	s.byUser[outer.userID][c] = struct{}{}
+	c.userID, c.keyID = outer.userID, outer.keyID
+	s.wg.Add(1)
+	return c, nil
+}
+
+// serveJump runs a ProxyJump's nested connection from handshake to
+// close: the key outer authenticated with must authenticate again, and
+// the connection is then served as any other, routed to host. Closing
+// outer closes it.
+func (s *Server) serveJump(ctx context.Context, outer *session, c *conn, host string) {
+	c.onClose(func() { s.forget(c) })
+	defer c.close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c.onClose(cancel)
+	// ctx is outer's: it ends when outer closes, by whoever closed it.
+	stop := context.AfterFunc(ctx, func() {
+		who := outer.c.closedBy.Load()
+		if who == 0 {
+			who = byGateway
+		}
+		c.closeBy(who)
+	})
+	defer stop()
+
+	timer := s.startHandshakeTimer(c)
+	st := &authState{}
+	sconn, chans, reqs, err := ssh.NewServerConn(userConn{c.raw, c}, s.jumpConfig(outer, st, timer.kex))
+	timer.stop()
+	if err != nil {
+		st.mu.Lock()
+		offered := st.offered
+		st.mu.Unlock()
+		if offered && ctx.Err() == nil && !timer.timedOut.Load() {
+			s.audit(ctx, c, &outer.user, auditRefuse, Target{}, CodeJumpKey, map[string]any{"requested": requested(host),
+				"key_fingerprint": outer.fp})
+		}
+		s.log.Info("gateway: a ProxyJump didn't authenticate", slog.String("user", outer.user.Username),
+			slog.String("client_ip", c.ip), slog.String("error", err.Error()))
+		return
+	}
+	c.onClose(func() { _ = sconn.Close() })
+	globals := newGlobals(reqs)
+	go func() {
+		_ = sconn.Wait()
+		c.closeBy(byUser)
+	}()
+	s.serveAuthenticated(ctx, c, sconn, chans, globals, outer.fp, outer.user.ID, false, host)
+}
+
+// jumpConfig is the ssh.ServerConfig of a nested connection: the
+// gateway's host key, so a client that trusts the gateway trusts it
+// (HostKeyAlias), and only the key outer authenticated with, which is
+// already known to be the user's, so no other key is asked to sign.
+func (s *Server) jumpConfig(outer *session, st *authState, kexDone func()) *ssh.ServerConfig {
+	cfg := &ssh.ServerConfig{
+		MaxAuthTries:  s.lim.MaxAuthTries,
+		ServerVersion: s.o.Version,
+		//nolint:gosec // G408: the key is accepted only once the client proved it holds it, in VerifiedPublicKeyCallback
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			st.mu.Lock()
+			st.offered = true
+			st.mu.Unlock()
+			if _, ok := key.(*ssh.Certificate); ok || ssh.FingerprintSHA256(key) != outer.fp {
+				return nil, errors.New("not the key the jump connection authenticated with")
+			}
+			return &ssh.Permissions{}, nil
+		},
+		VerifiedPublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey, *ssh.Permissions, string) (*ssh.Permissions, error) {
+			return &ssh.Permissions{}, nil
+		},
+	}
+	cfg.AddHostKey(s.hostKey(kexDone))
+	return cfg
+}
+
+// jumpOnly serves a connection whose client opened a ProxyJump before
+// anything that needed its own route: it carries ProxyJump connections
+// until the client closes it, and refuses its own channels and requests.
+func (ss *session) jumpOnly() {
+	ss.globals.serve(refuseGlobal)
+	ss.srv.log.Info("gateway: the connection carries ProxyJump connections only", slog.String("user", ss.user.Username),
+		slog.String("client_ip", ss.c.ip))
+	for nc := range ss.chans {
+		_ = nc.Reject(ssh.Prohibited, jumpOnlyRefused)
+	}
+}
+
+// waitJump waits, for a connection whose route was refused with err, for
+// what its client does first: a ProxyJump, when it reports true, so the
+// refusal isn't the client's to see; or its first other channel, kept
+// for the refusal, or nothing within RefusalTimeout. Its global requests
+// are refused meanwhile, as they are either way.
+func (ss *session) waitJump(ctx context.Context, err error) bool {
+	if !ss.jumpsOn() || !errors.As(err, new(*Refusal)) {
+		return false
+	}
+	ss.globals.serve(refuseGlobal)
+	timer := ss.srv.clock.NewTimer(ss.srv.lim.RefusalTimeout)
+	defer timer.Stop()
+	select {
+	case <-ss.c.jumpedC():
+		return true
+	case nc, ok := <-ss.chans:
+		if ok {
+			ss.pending = nc
+		}
+	case <-timer.C():
+	case <-ctx.Done():
+	}
+	return false
+}
+
+// nextChannel is the connection's next channel: the one waitJump kept,
+// then the rest.
+func (ss *session) nextChannel() (ssh.NewChannel, bool) {
+	if nc := ss.pending; nc != nil {
+		ss.pending = nil
+		return nc, true
+	}
+	nc, ok := <-ss.chans
+	return nc, ok
+}
+
+// jumpDetails are an entry's details for a nested connection.
+func jumpDetails(details map[string]any) map[string]any {
+	out := map[string]any{"via": jumpDetail}
+	for k, v := range details {
+		out[k] = v
+	}
+	return out
+}
+
+// chanConn is a ProxyJump's channel as the nested connection reads it.
+// Its channel is set once accepted; closing it before closes the channel
+// as it is set.
+type chanConn struct {
+	local, remote net.Addr
+
+	mu     sync.Mutex
+	ch     ssh.Channel
+	closed bool
+}
+
+func (c *chanConn) set(ch ssh.Channel) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		_ = ch.Close()
+	}
+	c.ch = ch
+}
+
+func (c *chanConn) channel() ssh.Channel {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ch
+}
+
+func (c *chanConn) Read(p []byte) (int, error)  { return c.channel().Read(p) }
+func (c *chanConn) Write(p []byte) (int, error) { return c.channel().Write(p) }
+
+func (c *chanConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	ch := c.ch
+	c.mu.Unlock()
+	if ch == nil {
+		return nil
+	}
+	return ch.Close()
+}
+
+func (c *chanConn) LocalAddr() net.Addr              { return c.local }
+func (c *chanConn) RemoteAddr() net.Addr             { return c.remote }
+func (c *chanConn) SetDeadline(time.Time) error      { return nil }
+func (c *chanConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *chanConn) SetWriteDeadline(time.Time) error { return nil }

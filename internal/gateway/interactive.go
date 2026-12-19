@@ -73,6 +73,10 @@ func (ss *session) awaitSession(ctx context.Context) (*first, error) {
 			return nil, noSession()
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-ss.c.jumpedC():
+			// The client opened a ProxyJump first: the connection
+			// carries those, and its own route needs nothing more.
+			return nil, errJumpOnly
 		}
 		if nc == nil {
 			// The connection closed.

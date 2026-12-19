@@ -276,9 +276,9 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	_, _ = fmt.Sscan(port, &sshdPortNum)
 	fleet := &servers{hub: events.New(events.Options{}), vm: vms.VM{ID: gatewayVM, OwnerID: u.ID, Name: "brave-otter", State: vms.StateRunning}}
 	t.Cleanup(fleet.hub.Close)
-	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: fleet, Templates: noTemplates{},
+	connectOpts := gateway.ConnectOptions{Fleet: fleet, Templates: noTemplates{},
 		Permissions: func(context.Context, string) (permissions.Permissions, error) { return permissions.Permissions{}, nil },
-		Config:      config.Default, Logger: log})
+		Config:      config.Default, Logger: log}
 	// Sessions are recorded under the output policy, so file transfers
 	// are checked to speak their protocol and their files listed.
 	feedHub := events.New(events.Options{})
@@ -293,7 +293,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw, err := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: resolve, Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log})
+		Resolve: gateway.Connector(connectOpts), Jump: gateway.Jumper(connectOpts), Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,6 +442,41 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	out, err = command(t, sshBin, append(opts, "-p", gwPort, "nope@"+gwHost, "true")...).CombinedOutput()
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), `tidepool: you have no server named "nope"`) {
 		t.Errorf("refusal = %v %q", err, out)
+	}
+
+	// ProxyJump (§7.11.2), with the Host entry `tidepool ssh-config`
+	// writes: the jump connection checks the gateway's key under its own
+	// name, and the nested one under HostKeyAlias, the same entry. The
+	// config file is the client's whole configuration, which ssh passes
+	// on to the jump's own ssh.
+	cfgFile := filepath.Join(dir, "ssh_config")
+	alias := "[" + gwHost + "]:" + gwPort
+	cfgText := "Host brave-otter\n  HostName brave-otter\n  User " + me.Username + "\n  ProxyJump " + me.Username + "@" + gwHost + ":" +
+		gwPort + "\n  HostKeyAlias " + alias + "\n\nHost *\n  UserKnownHostsFile " + knownHosts + "\n  StrictHostKeyChecking yes\n" +
+		"  IdentitiesOnly yes\n  IdentityAgent none\n  BatchMode yes\n  IdentityFile " + filepath.Join(dir, "id_user") + "\n"
+	if err := os.WriteFile(cfgFile, []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = command(t, sshBin, "-F", cfgFile, "brave-otter", "echo", "jumped", "$USER").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "jumped "+me.Username {
+		t.Fatalf("ssh through ProxyJump = %v\n%s\ngateway:\n%s", err, out, logs.String())
+	}
+	err = command(t, sshBin, "-F", cfgFile, "brave-otter", "exit 5").Run()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
+		t.Errorf("exit 5 through ProxyJump = %v", err)
+	}
+	// ssh -J by the server's id, the alias given on the command line.
+	out, err = command(t, sshBin, "-F", cfgFile, "-J", me.Username+"@"+gwHost+":"+gwPort, "-o", "HostKeyAlias="+alias, gatewayVM,
+		"echo", "by-id").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "by-id" {
+		t.Errorf("ssh -J by id = %v\n%s", err, out)
+	}
+	// A host that isn't one of the user's servers isn't reached.
+	out, err = command(t, sshBin, "-F", cfgFile, "-J", me.Username+"@"+gwHost+":"+gwPort, "-o", "HostKeyAlias="+alias, "localhost",
+		"true").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), `you have no server named \"localhost\" to jump to`) &&
+		!strings.Contains(string(out), `you have no server named "localhost" to jump to`) {
+		t.Errorf("ssh -J to localhost = %v\n%s", err, out)
 	}
 
 	// The menu, on a terminal: picking the server connects, and what was

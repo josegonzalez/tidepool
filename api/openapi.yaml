@@ -2207,6 +2207,33 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/gateway:
+    get:
+      operationId: getGateway
+      tags: [Servers]
+      summary: Read where the SSH gateway listens
+      description: |
+        The host and port users reach the SSH gateway at (PRD §7.11.2),
+        for `tidepool ssh-config`: the host of `server.public_url`, or of
+        the request when it is empty, and the port the gateway listens
+        on.
+      responses:
+        "200":
+          description: The gateway's address.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Gateway"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/vms/{id}/host-keys/{key_id}/accept:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -4750,6 +4777,18 @@ components:
         decided_at:
           type: string
           format: date-time
+    Gateway:
+      type: object
+      required: [host, port]
+      additionalProperties: false
+      properties:
+        host:
+          type: string
+          description: The host name or address users reach the gateway at.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
     HostKeyList:
       type: object
       required: [items]

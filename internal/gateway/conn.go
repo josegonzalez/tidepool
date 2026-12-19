@@ -51,6 +51,14 @@ type conn struct {
 	// webCtx is a web terminal's context: once it ended, any close is
 	// the gateway's, as the web terminal closing its side then is.
 	webCtx context.Context
+	// jump is set for a ProxyJump's nested connection (jump.go), which
+	// came through a channel of another connection of its user's.
+	jump bool
+	// hopped is set once the connection's hop opened.
+	hopped atomic.Bool
+	// jumped is closed once the connection's client opened a ProxyJump.
+	jumpInit, jumpMark sync.Once
+	jumped             chan struct{}
 	// preAuth, userID, keyID and gone are guarded by srv.mu. gone is
 	// set once the connection stopped counting against the limits.
 	preAuth bool
@@ -135,6 +143,18 @@ func (c *conn) perms() forwardPerms {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fwd
+}
+
+// jumpedC is closed once the connection's client opened a ProxyJump.
+func (c *conn) jumpedC() <-chan struct{} {
+	c.jumpInit.Do(func() { c.jumped = make(chan struct{}) })
+	return c.jumped
+}
+
+// markJumped notes that the connection's client opened a ProxyJump.
+func (c *conn) markJumped() {
+	c.jumpedC()
+	c.jumpMark.Do(func() { close(c.jumped) })
 }
 
 // Who closed a connection first, for conn.closedBy.
@@ -447,10 +467,24 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	ext := sconn.Permissions.Extensions
 	fp, userID := ext[extFingerprint], ext[extUserID]
 	full := !s.authenticated(c, userID, ext[extKeyID])
+	s.serveAuthenticated(ctx, c, sconn, chans, globals, fp, userID, full, "")
+}
+
+// serveAuthenticated serves a connection that authenticated with the key
+// fp of the user userID, counted as theirs unless full is set: the user
+// is read again, so a key deleted or a user disabled meanwhile is
+// refused, and the connection is routed and proxied. jumpTo is the host
+// a ProxyJump's channel named, for its nested connection.
+func (s *Server) serveAuthenticated(ctx context.Context, c *conn, sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, globals *globals,
+	fp, userID string, full bool, jumpTo string) {
 	u, k, err := s.o.Users.UserByKey(ctx, fp)
 	switch {
 	case err != nil && ctx.Err() != nil:
-		s.auditClosed(ctx, c, &auth.User{ID: userID}, Target{}, sconn.User(), fp)
+		name := sconn.User()
+		if jumpTo != "" {
+			name = jumpTo
+		}
+		s.auditClosed(ctx, c, &auth.User{ID: userID}, Target{}, name, fp)
 		return
 	case err != nil || u.ID != userID:
 		// The key was removed since it was verified.
@@ -464,7 +498,8 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 		s.audit(ctx, c, &u, auditRefuse, Target{}, CodeTooMany, map[string]any{"key_fingerprint": fp})
 		return
 	}
-	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, keyID: k.ID, fp: fp, globals: globals}
+	ss := &session{srv: s, c: c, sconn: sconn, user: u, keyID: k.ID, fp: fp, globals: globals, jumpTo: jumpTo}
+	ss.chans = ss.jumps(ctx, chans)
 	defer globals.serve(refuseGlobal)
 	if ctx.Err() != nil {
 		ss.closed(ctx, Target{})
@@ -551,6 +586,9 @@ const (
 // audit records one gateway entry; a code makes it a failure. Refusals
 // beyond refusalAudits a minute for one user are only logged.
 func (s *Server) audit(ctx context.Context, c *conn, u *auth.User, action string, t Target, code string, details map[string]any) {
+	if c.jump {
+		details = jumpDetails(details)
+	}
 	s.auditFrom(ctx, c.ip, c.web, u, action, t, code, details)
 }
 
