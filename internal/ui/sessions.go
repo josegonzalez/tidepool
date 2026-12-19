@@ -88,6 +88,38 @@ type sessionView struct {
 	Incomplete bool
 	// Waiting says why there is nothing to play yet, or at all.
 	Waiting string
+	// Transfer is a file transfer's protocol (scp, sftp or rsync), and
+	// Files its files on the session page (§7.11.4).
+	Transfer        string
+	Files           []fileView
+	FilesIncomplete bool
+	FilesOmitted    int
+}
+
+// fileView is a file of a transfer as the session page lists it.
+type fileView struct {
+	Path, Direction, Size, Outcome, Error string
+	// Partly is set when only part of the file went through.
+	Partly      bool
+	Transferred string
+}
+
+// outcomeNames say how a file's transfer ended.
+var outcomeNames = map[string]string{
+	recording.OutcomeComplete: "complete",
+	recording.OutcomePartial:  "partial",
+	recording.OutcomeFailed:   "failed",
+	recording.OutcomeUnknown:  "unknown",
+}
+
+func viewFiles(files []recording.TransferFile) []fileView {
+	out := make([]fileView, len(files))
+	for i, f := range files {
+		out[i] = fileView{Path: f.Path, Direction: f.Direction, Size: size(f.Size), Outcome: outcomeNames[f.Outcome],
+			Error: f.Error, Partly: f.Transferred < f.Size && f.Outcome != recording.OutcomeComplete,
+			Transferred: size(f.Transferred)}
+	}
+	return out
 }
 
 func viewSession(s recording.Session, now time.Time) sessionView {
@@ -109,9 +141,20 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 		}
 	}
 	v.Duration = recording.Short(end.Sub(s.StartedAt))
+	v.Transfer, v.FilesIncomplete, v.FilesOmitted = s.Transfer, s.FilesIncomplete, s.FilesOmitted
 	switch r := s.Recording; {
+	case r == nil && s.Transfer == recording.TransferRsync:
+		v.Waiting = "This session was an rsync file transfer, kept as metadata only: its contents are never recorded."
+	case r == nil && s.Transfer != "":
+		v.Waiting = "This session was a file transfer, kept as metadata only: its files are listed, never their contents."
+	case r == nil && s.UnlistedTransfer():
+		v.Waiting = "This session was a file transfer, kept as metadata only, from before transfers listed their files."
+	case r == nil && s.Kind == recording.KindForward:
+		v.Waiting = "This session was a forwarded channel, kept as metadata only: forwarded channels are never recorded."
+	case r == nil && s.Kind == recording.KindAgent:
+		v.Waiting = "This session was a forwarded agent channel, kept as metadata only: agent channels are never recorded."
 	case r == nil:
-		v.Waiting = "This session wasn't recorded: its template records no sessions, or it was a file transfer, which is kept as metadata only."
+		v.Waiting = "This session wasn't recorded: its template records no sessions."
 	case r.State == recording.StateRecording:
 		v.Recording = policyNames[r.Policy]
 		v.Waiting = "The session is still running; its recording plays once it ends."
@@ -179,13 +222,27 @@ func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		u.logger.Error("ui: the session page failed", slog.String("error", err.Error()),
-			slog.String("request_id", server.RequestID(r.Context())))
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
+		u.sessionPageFailed(w, r, err)
 		return
 	}
 	v := viewSession(s, u.clock.Now())
+	// rsync's files aren't listed (§7.11.4).
+	if s.ListsFiles() && !s.Live() {
+		files, err := u.sessions.Files(r.Context(), s.ID)
+		if err != nil {
+			u.sessionPageFailed(w, r, err)
+			return
+		}
+		v.Files = viewFiles(files)
+	}
 	w.Header().Set("Content-Security-Policy", PlayerContentSecurityPolicy)
 	u.renderPage(w, r, "session", pageData{Title: v.User + " on " + v.Target, Nav: nav("Servers"), Page: v})
+}
+
+// sessionPageFailed logs why the session page failed and says so.
+func (u *UI) sessionPageFailed(w http.ResponseWriter, r *http.Request, err error) {
+	u.logger.Error("ui: the session page failed", slog.String("error", err.Error()),
+		slog.String("request_id", server.RequestID(r.Context())))
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
 }

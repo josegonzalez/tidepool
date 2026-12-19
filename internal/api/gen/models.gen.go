@@ -1534,6 +1534,69 @@ func (e TokenScope) Valid() bool {
 	}
 }
 
+// Defines values for TransferProtocol.
+const (
+	TransferRsync TransferProtocol = "rsync"
+	TransferSCP   TransferProtocol = "scp"
+	TransferSFTP  TransferProtocol = "sftp"
+)
+
+// Valid indicates whether the value is a known member of the TransferProtocol enum.
+func (e TransferProtocol) Valid() bool {
+	switch e {
+	case TransferRsync:
+		return true
+	case TransferSCP:
+		return true
+	case TransferSFTP:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TransferFileDirection.
+const (
+	TransferFileDownload TransferFileDirection = "download"
+	TransferFileUpload   TransferFileDirection = "upload"
+)
+
+// Valid indicates whether the value is a known member of the TransferFileDirection enum.
+func (e TransferFileDirection) Valid() bool {
+	switch e {
+	case TransferFileDownload:
+		return true
+	case TransferFileUpload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TransferFileOutcome.
+const (
+	TransferFileComplete TransferFileOutcome = "complete"
+	TransferFileFailed   TransferFileOutcome = "failed"
+	TransferFilePartial  TransferFileOutcome = "partial"
+	TransferFileUnknown  TransferFileOutcome = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the TransferFileOutcome enum.
+func (e TransferFileOutcome) Valid() bool {
+	switch e {
+	case TransferFileComplete:
+		return true
+	case TransferFileFailed:
+		return true
+	case TransferFilePartial:
+		return true
+	case TransferFileUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for UserSource.
 const (
 	UserSourceBuiltin UserSource = "builtin"
@@ -3039,6 +3102,9 @@ type Session struct {
 	TargetId   string            `json:"target_id"`
 	TargetKind SessionTargetKind `json:"target_kind"`
 
+	// Transfer A file transfer session's protocol and files (PRD §7.11.4), never their contents. Its files are kept when the session ends, so `incomplete`, `files_omitted` and `files` are left out while it runs, and for rsync, whose files aren't listed.
+	Transfer *Transfer `json:"transfer,omitempty"`
+
 	// User The user's username.
 	User   string `json:"user"`
 	UserId string `json:"user_id"`
@@ -3707,6 +3773,48 @@ type TokenList struct {
 // `admin` (everything the user may do except browser-only actions;
 // admins only) (PRD §7.26.3).
 type TokenScope string
+
+// Transfer A file transfer session's protocol and files (PRD §7.11.4), never their contents. Its files are kept when the session ends, so `incomplete`, `files_omitted` and `files` are left out while it runs, and for rsync, whose files aren't listed.
+type Transfer struct {
+	// Files The files, in the order they started. Only in a session's detail (`GET /api/sessions/{id}`).
+	Files *[]TransferFile `json:"files,omitempty"`
+
+	// FilesOmitted How many files the session moved past the 1000 it lists.
+	FilesOmitted *int `json:"files_omitted,omitempty"`
+
+	// Incomplete The file list misses files or outcomes, when the gateway couldn't follow the protocol, the session went past what the gateway tracks, or the control server stopped while the session ran.
+	Incomplete *bool            `json:"incomplete,omitempty"`
+	Protocol   TransferProtocol `json:"protocol"`
+}
+
+// TransferProtocol defines model for Transfer.Protocol.
+type TransferProtocol string
+
+// TransferFile A file an scp or sftp session moved, or tried to.
+type TransferFile struct {
+	Direction TransferFileDirection `json:"direction"`
+
+	// Error The message of the side that failed it.
+	Error *string `json:"error,omitempty"`
+
+	// Outcome `partial` when the session or the client stopped before the file was done, `unknown` when the list stopped while it was being moved.
+	Outcome TransferFileOutcome `json:"outcome"`
+
+	// Path The file's path on the server, cut to 1KiB.
+	Path string `json:"path"`
+
+	// SizeBytes The size scp announced, or for sftp the furthest offset read or written.
+	SizeBytes int64 `json:"size_bytes"`
+
+	// TransferredBytes The file's bytes that went through the gateway.
+	TransferredBytes int64 `json:"transferred_bytes"`
+}
+
+// TransferFileDirection defines model for TransferFile.Direction.
+type TransferFileDirection string
+
+// TransferFileOutcome `partial` when the session or the client stopped before the file was done, `unknown` when the list stopped while it was being moved.
+type TransferFileOutcome string
 
 // User defines model for User.
 type User struct {

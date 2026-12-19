@@ -290,7 +290,11 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	t.bind()
 	var data sync.WaitGroup
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down, tap.Output}, up) })
-	data.Go(func() { _, _ = io.Copy(tapWriter{t, down.Stderr(), tap.Output}, up.Stderr()) })
+	stderr := tap.Output
+	if st, ok := tap.(StderrTap); ok {
+		stderr = st.Stderr
+	}
+	data.Go(func() { _, _ = io.Copy(tapWriter{t, down.Stderr(), stderr}, up.Stderr()) })
 	// The end of the server's output is passed on once both of its
 	// streams have ended; the channel's EOF can't race a write.
 	go func() {

@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"encoding/binary"
 	"errors"
 	"net/http"
 	"sync"
@@ -67,7 +68,9 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //     user on the server through the gateway's recording hook, as an SSH
 //     session through the gateway would, without an instance: a
 //     terminal, a few lines of colored output and the keys typed, and an
-//     exit status of 0.
+//     exit status of 0. With the form value kind=sftp it is an sftp
+//     transfer instead: a file uploaded, one read in part, and one
+//     refused.
 //   - POST /test/vms/{id}/host-key reports the form value report as the
 //     server's host keys, as its agent would, when set, and has the
 //     server present the form value present to the gateway, when set.
@@ -155,6 +158,9 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 				func() error { return tap.Output([]byte("exit\r\nlogout\r\n")) },
 				func() error { return tap.Request(false, "exit-status", ssh.Marshal(struct{ Status uint32 }{0})) },
 			}
+			if r.FormValue("kind") == "sftp" {
+				steps = sftpSteps(tap)
+			}
 			for _, step := range steps {
 				if err = step(); err != nil {
 					break
@@ -229,4 +235,34 @@ func seedActivity(r *http.Request, feed *activity.Feed, clk clock.Clock) error {
 		}
 	}
 	return nil
+}
+
+// sftpSteps are an sftp transfer as a session's tap sees it: a file
+// uploaded whole, one read in part, and one the server refuses.
+func sftpSteps(tap gateway.SessionTap) []func() error {
+	u32 := func(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+	str := func(v string) []byte { return append(u32(uint32(len(v))), v...) } // #nosec G115 -- short strings.
+	pkt := func(typ byte, fields ...[]byte) []byte {
+		body := []byte{typ}
+		for _, f := range fields {
+			body = append(body, f...)
+		}
+		return append(u32(uint32(len(body))), body...) // #nosec G115 -- short packets.
+	}
+	off := func(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
+	in := func(b []byte) func() error { return func() error { return tap.Input(b) } }
+	out := func(b []byte) func() error { return func() error { return tap.Output(b) } }
+	ok := func(id uint32) func() error { return out(pkt(101, u32(id), u32(0), str("Success"), str(""))) }
+	return []func() error{
+		func() error { return tap.Request(true, "subsystem", ssh.Marshal(struct{ Name string }{"sftp"})) },
+		in(pkt(1, u32(3))), out(pkt(2, u32(3))),
+		in(pkt(3, u32(1), str("/home/dev/notes.txt"), u32(2|8|16), u32(0))), out(pkt(102, u32(1), str("h1"))),
+		in(pkt(6, u32(2), str("h1"), off(0), str("remember the milk\n"))), ok(2),
+		in(pkt(4, u32(3), str("h1"))), ok(3),
+		in(pkt(3, u32(4), str("/var/log/app.log"), u32(1), u32(0))), out(pkt(102, u32(4), str("h2"))),
+		in(pkt(5, u32(5), str("h2"), off(0), u32(32768))), out(pkt(103, u32(5), str("started\nlistening on :8080\n"))),
+		in(pkt(4, u32(6), str("h2"))), ok(6),
+		in(pkt(3, u32(7), str("/etc/shadow"), u32(1), u32(0))), out(pkt(101, u32(7), u32(3), str("Permission denied"), str(""))),
+		func() error { return tap.Request(false, "exit-status", ssh.Marshal(struct{ Status uint32 }{0})) },
+	}
 }

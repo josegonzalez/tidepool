@@ -39,6 +39,14 @@
 .session-player-card { padding: var(--space-3); background: var(--term-bg); overflow: hidden; }
 .session-player { min-height: 120px; }
 .session-waiting { margin: 0; padding: var(--space-4); }
+.session-files { display: flex; flex-direction: column; gap: var(--space-3); padding-bottom: var(--space-3); }
+.session-files > .session-incomplete { margin: 0 var(--space-4); }
+.session-files-note { margin: 0; padding: 0 var(--space-4); font-size: var(--text-sm); }
+.session-files-table .file-error { display: block; overflow-wrap: anywhere; }
+.file-outcome { font-weight: 500; }
+.file-complete { color: var(--text-ok); }
+.file-partial, .file-unknown { color: var(--text-warn); }
+.file-failed { color: var(--text-danger); }
 
 @media (max-width: 640px) {
   .session-title h1 { font-size: 20px; }

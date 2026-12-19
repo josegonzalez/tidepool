@@ -358,6 +358,9 @@ type testSSHD struct {
 	hung chan struct{}
 	// swap makes scp, sftp and rsync a shell, as a server's root might.
 	swap atomic.Bool
+	// scripts are the server's side of scripted transfers, by command
+	// (script).
+	scripts map[string]script
 }
 
 func newTestSSHD(t *testing.T) *testSSHD {
@@ -458,6 +461,13 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 }
 
 func (d *testSSHD) exec(sc *ssh.ServerConn, ch ssh.Channel, command string) {
+	d.mu.Lock()
+	sc2, scripted := d.scripts[command]
+	d.mu.Unlock()
+	if scripted {
+		sc2.serve(ch)
+		return
+	}
 	name, arg, _ := strings.Cut(command, " ")
 	switch name {
 	case "echo":

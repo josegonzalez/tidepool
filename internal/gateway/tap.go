@@ -62,6 +62,12 @@ type SessionTap interface {
 	Close(reason string)
 }
 
+// StderrTap is a SessionTap that sees the server's stderr apart from its
+// output: Stderr is called for it in place of Output.
+type StderrTap interface {
+	Stderr(p []byte) error
+}
+
 // Why a session ended, for SessionTap.Close.
 const (
 	EndClient  = "client_closed"
@@ -96,6 +102,15 @@ type connTap struct {
 	SessionTap
 	ss   *session
 	slot *SessionSlot
+}
+
+// Stderr passes the server's stderr to the watch's Stderr, or its Output
+// when it doesn't tell them apart.
+func (c connTap) Stderr(p []byte) error {
+	if st, ok := c.SessionTap.(StderrTap); ok {
+		return st.Stderr(p)
+	}
+	return c.Output(p)
 }
 
 // tapped is a proxied session channel's watch: the user's channel, the

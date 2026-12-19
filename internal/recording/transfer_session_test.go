@@ -14,9 +14,8 @@ import (
 
 // Client messages of the transfer protocols.
 var (
-	scpFile   = []byte("C0644 5 notes.txt\nhello\x00")
-	sftpInitP = []byte{0, 0, 0, 5, 1, 0, 0, 0, 3}
-	rsyncHi   = []byte{31, 0, 0, 0}
+	scpFile = []byte("C0644 5 notes.txt\nhello\x00")
+	rsyncHi = []byte{31, 0, 0, 0}
 )
 
 // transfer runs cmd on c ("sftp" asks for the subsystem), with a
@@ -78,22 +77,15 @@ func TestRealTransfersAreNotRecorded(t *testing.T) {
 	ana := e.user("ana")
 	e.server(ana, "dev", PolicyOutputInput)
 	c := e.dial(ana, "dev")
-	for _, tr := range []struct {
-		cmd  string
-		in   []byte
-		want string
-	}{
-		{"scp -t /tmp", scpFile, "\x00" + string(scpFile)},
-		{"scp -f notes.txt", []byte{0}, "C0644 5 notes.txt\nhello\x00"},
-		{"sftp", append(sftpInitP, "more"...), "\x00\x00\x00\x05\x02\x00\x00\x00\x03more"},
-		{"rsync --server -vlogDtpre.iLsfxCIvu . /dest/", append(rsyncHi, "files"...), "\x1f\x00\x00\x00" + string(rsyncHi) + "files"},
-	} {
-		if out, err := transfer(t, c, tr.cmd, false, tr.in); err != nil || out != tr.want {
-			t.Errorf("%s = %q, %v", tr.cmd, out, err)
-		}
+	e.converse(c, "scp -t /tmp", script{steps: scpSteps(svs("\x00"), scpFileSteps(true, "notes.txt", "hello"))})
+	e.converse(c, "scp -f notes.txt", script{steps: scpSteps(cls("\x00"), scpFileSteps(false, "notes.txt", "hello"))})
+	e.converse(c, "sftp", script{steps: []step{sftpHello, sftpWelcome}})
+	if out, err := transfer(t, c, "rsync --server -vlogDtpre.iLsfxCIvu . /dest/", false, append(rsyncHi, "files"...)); err != nil ||
+		out != "\x1f\x00\x00\x00"+string(rsyncHi)+"files" {
+		t.Errorf("rsync = %q, %v", out, err)
 	}
 	for _, id := range e.waitEnded(4) {
-		if sess := e.session(id); sess.Recording != nil || sess.BytesIn == 0 || sess.BytesOut == 0 {
+		if sess := e.session(id); sess.Recording != nil || sess.BytesIn == 0 || sess.BytesOut == 0 || sess.FilesIncomplete {
 			t.Errorf("%s %q: %+v", sess.Kind, sess.Command, sess)
 		}
 	}

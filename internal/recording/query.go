@@ -15,7 +15,8 @@ import (
 const sessionQuery = `SELECT s.id, s.seq, s.target_kind, s.target_id, s.target_name, COALESCE(v.owner_id, ''), s.user_id,
 	COALESCE(u.username, ''), COALESCE(s.login, ''), s.kind, s.path, COALESCE(s.command, ''), s.pty, s.started_at, s.ended_at,
 	COALESCE(s.end_reason, ''), s.exit_status, COALESCE(s.client_addr, ''), s.bytes_in, s.bytes_out,
-	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0)
+	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0),
+	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted
 	FROM sessions s
 	LEFT JOIN vms v ON s.target_kind = 'vm' AND v.id = s.target_id
 	LEFT JOIN users u ON u.id = s.user_id
@@ -32,7 +33,7 @@ func scanSession(sc scanner) (Session, error) {
 	var incomplete bool
 	err := sc.Scan(&s.ID, &s.Seq, &s.TargetKind, &s.TargetID, &s.TargetName, &s.OwnerID, &s.UserID, &s.Username, &s.Login,
 		&s.Kind, &s.Path, &s.Command, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
-		&rid, &policy, &state, &path, &size, &sum, &incomplete)
+		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -137,6 +138,26 @@ func (s *Service) Get(ctx context.Context, id string) (Session, error) {
 // ByRecording returns the session a recording belongs to.
 func (s *Service) ByRecording(ctx context.Context, recordingID string) (Session, error) {
 	return scanSession(s.st.ReadDB().QueryRowContext(ctx, sessionQuery+` WHERE r.id = ?`, recordingID))
+}
+
+// Files returns the files a transfer session listed, in the order they
+// started: none while it runs, since they are kept when it ends.
+func (s *Service) Files(ctx context.Context, sessionID string) ([]TransferFile, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT path, direction, size_bytes, transferred_bytes, outcome,
+		COALESCE(error, '') FROM session_files WHERE session_id = ? ORDER BY seq`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []TransferFile{}
+	for rows.Next() {
+		var f TransferFile
+		if err := rows.Scan(&f.Path, &f.Direction, &f.Size, &f.Transferred, &f.Outcome, &f.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // OpenFile opens a recording's file for reading. A recording still being

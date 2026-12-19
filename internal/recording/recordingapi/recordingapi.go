@@ -135,7 +135,25 @@ func SessionJSON(s recording.Session) gen.Session {
 		}
 		out.Recording = &rec
 	}
+	if s.Transfer != "" {
+		out.Transfer = &gen.Transfer{Protocol: gen.TransferProtocol(s.Transfer)}
+		// The files are kept when the session ends, and rsync's aren't
+		// listed (§7.11.4).
+		if s.ListsFiles() && !s.Live() {
+			out.Transfer.Incomplete, out.Transfer.FilesOmitted = &s.FilesIncomplete, &s.FilesOmitted
+		}
+	}
 	return out
+}
+
+// FilesJSON is a transfer's files as the API shows them.
+func FilesJSON(files []recording.TransferFile) *[]gen.TransferFile {
+	out := make([]gen.TransferFile, len(files))
+	for i, f := range files {
+		out[i] = gen.TransferFile{Path: f.Path, Direction: gen.TransferFileDirection(f.Direction), SizeBytes: f.Size,
+			TransferredBytes: f.Transferred, Outcome: gen.TransferFileOutcome(f.Outcome), Error: optional(f.Error)}
+	}
+	return &out
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +205,16 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusOK, SessionJSON(s))
+	out := SessionJSON(s)
+	if out.Transfer != nil && out.Transfer.Incomplete != nil {
+		files, err := a.svc.Files(r.Context(), s.ID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		out.Transfer.Files = FilesJSON(files)
+	}
+	server.WriteJSON(w, http.StatusOK, out)
 }
 
 func (a *api) download(w http.ResponseWriter, r *http.Request) {

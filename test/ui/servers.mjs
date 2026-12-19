@@ -64,10 +64,10 @@ export async function reportStep(request, id, step, status, detail = "") {
 }
 
 // recordSession records a shell session of the member's on the server
-// (the uitest build's hook, which records it as the gateway would) and
-// returns it from the API.
-export async function recordSession(member, id) {
-  const answer = await member.context.request.post(`/test/vms/${id}/session`);
+// (the uitest build's hook, which records it as the gateway would), or
+// an sftp transfer when kind is "sftp", and returns it from the API.
+export async function recordSession(member, id, kind = "") {
+  const answer = await member.context.request.post(`/test/vms/${id}/session`, { form: { kind } });
   expect(answer.status()).toBe(204);
   const page = await (await member.context.request.get("/api/sessions?server=" + id)).json();
   expect(page.items.length).toBeGreaterThan(0);

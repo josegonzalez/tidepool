@@ -3625,7 +3625,7 @@ paths:
       operationId: getSession
       tags: [Sessions]
       summary: Read a session
-      description: A session the caller can see, with its recording when it has one; any other answers `404`.
+      description: A session the caller can see, with its recording when it has one and a file transfer's files; any other answers `404`.
       responses:
         "200":
           description: The session.
@@ -4146,6 +4146,56 @@ components:
           description: Bytes the user received.
         recording:
           $ref: "#/components/schemas/Recording"
+        transfer:
+          $ref: "#/components/schemas/Transfer"
+    Transfer:
+      type: object
+      required: [protocol]
+      description: A file transfer session's protocol and files (PRD §7.11.4), never their contents. Its files are kept when the session ends, so `incomplete`, `files_omitted` and `files` are left out while it runs, and for rsync, whose files aren't listed.
+      properties:
+        protocol:
+          type: string
+          enum: [scp, sftp, rsync]
+          x-enum-varnames: [TransferSCP, TransferSFTP, TransferRsync]
+        incomplete:
+          type: boolean
+          description: The file list misses files or outcomes, when the gateway couldn't follow the protocol, the session went past what the gateway tracks, or the control server stopped while the session ran.
+        files_omitted:
+          type: integer
+          description: How many files the session moved past the 1000 it lists.
+        files:
+          type: array
+          description: The files, in the order they started. Only in a session's detail (`GET /api/sessions/{id}`).
+          items:
+            $ref: "#/components/schemas/TransferFile"
+    TransferFile:
+      type: object
+      required: [path, direction, size_bytes, transferred_bytes, outcome]
+      description: A file an scp or sftp session moved, or tried to.
+      properties:
+        path:
+          type: string
+          description: The file's path on the server, cut to 1KiB.
+        direction:
+          type: string
+          enum: [upload, download]
+          x-enum-varnames: [TransferFileUpload, TransferFileDownload]
+        size_bytes:
+          type: integer
+          format: int64
+          description: The size scp announced, or for sftp the furthest offset read or written.
+        transferred_bytes:
+          type: integer
+          format: int64
+          description: The file's bytes that went through the gateway.
+        outcome:
+          type: string
+          enum: [complete, partial, failed, unknown]
+          x-enum-varnames: [TransferFileComplete, TransferFilePartial, TransferFileFailed, TransferFileUnknown]
+          description: "`partial` when the session or the client stopped before the file was done, `unknown` when the list stopped while it was being moved."
+        error:
+          type: string
+          description: The message of the side that failed it.
     Recording:
       type: object
       required: [id, policy, state, incomplete]
