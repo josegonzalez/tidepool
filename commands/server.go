@@ -43,6 +43,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
+	"github.com/josegonzalez/tidepool/internal/mosh"
 	"github.com/josegonzalez/tidepool/internal/oidc"
 	"github.com/josegonzalez/tidepool/internal/oidc/oidcapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -121,6 +122,11 @@ type ServerCommand struct {
 	clock     clock.Clock
 	// queueHook sees the job queue before it runs, to register kinds.
 	queueHook func(q *jobs.Queue)
+	// executable is this binary, which mosh-server runs as mosh-attach;
+	// os.Executable when nil. moshServer is mosh-server's path, looked
+	// up on PATH when empty.
+	executable func() (string, error)
+	moshServer string
 	// sshPort is the port of servers' sshd the gateway dials through
 	// their agents; gateway.SSHPort when zero.
 	sshPort int
@@ -430,9 +436,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if uiTest != nil && uiTest.dial != nil {
 		dial = uiTest.dial(hostKeys, dial)
 	}
+	// Mosh (§7.13.2): the gateway runs mosh-server itself on
+	// server.mosh_udp_ports, with this binary's mosh-attach in its
+	// terminal, which connects back for the session's SSH hop.
+	moshSvc, err := c.moshService(cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer moshSvc.Close()
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
-		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions,
+		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Permissions: authSvc.Permissions, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
@@ -594,6 +608,18 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	logger.Info("job queue started")
 	// The gateway serves beside the HTTP server; its failing stops the
 	// server like the HTTP listeners failing does.
+	moshDone := make(chan error, 1)
+	go func() {
+		// Mosh's socket failing stops the server like the gateway
+		// failing does, rather than refusing every bootstrap from then
+		// on as if the gateway were stopping.
+		merr := moshSvc.Serve(runCtx)
+		if merr != nil {
+			logger.Error("mosh: accepting mosh-attach connections failed; stopping", slog.String("error", merr.Error()))
+			stop()
+		}
+		moshDone <- merr
+	}()
 	gwDone := make(chan error, 1)
 	go func() {
 		gerr := gw.Serve(runCtx, sshLn)
@@ -608,6 +634,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if gerr := <-gwDone; gerr != nil && err == nil {
 		err = gerr
 	}
+	if merr := <-moshDone; merr != nil && err == nil {
+		err = merr
+	}
 	if qerr := <-queueDone; qerr != nil && err == nil {
 		err = fmt.Errorf("job queue: %w", qerr)
 	}
@@ -621,6 +650,37 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-enrollDone
 	<-reconcileDone
 	return err
+}
+
+// moshService is the gateway's mosh (§7.13.2): mosh-server on
+// server.mosh_udp_ports, bound to the gateway's listen address when it
+// names one, running this binary's mosh-attach.
+func (c *ServerCommand) moshService(cfg *config.Config, logger *slog.Logger) (*mosh.Service, error) {
+	self := c.executable
+	if self == nil {
+		self = os.Executable
+	}
+	bin, err := self()
+	if err != nil {
+		return nil, fmt.Errorf("finding the tidepool binary for mosh: %w", err)
+	}
+	return mosh.New(mosh.Options{Ports: cfg.Server.MoshUDPPorts, Bind: moshBind(cfg.Server.SSHListen),
+		Server: c.moshServer, Attach: []string{bin, "mosh-attach"}, Clock: c.clock, Logger: logger})
+}
+
+// moshBind is the address mosh-server binds to: the host of the
+// gateway's listen address when it is an IP other than the unspecified
+// one, and every address otherwise.
+func moshBind(listen string) string {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() {
+		return ""
+	}
+	return ip.String()
 }
 
 // defaults fills in the seams tests leave unset.

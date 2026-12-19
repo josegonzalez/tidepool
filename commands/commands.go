@@ -19,6 +19,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"agent": func() (cli.Command, error) {
 			return &AgentCommand{Meta: meta}, nil
 		},
+		"mosh-attach": func() (cli.Command, error) {
+			return &MoshAttachCommand{Meta: meta}, nil
+		},
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
 		},

@@ -171,8 +171,11 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 			// request of, unrecorded.
 			return refuseStart
 		}
-		if t.info.Web {
+		switch {
+		case t.info.Web:
 			return t.start(KindWeb, "")
+		case t.info.Mosh:
+			return t.start(KindMosh, "")
 		}
 		return t.start(KindSSH, "")
 	case "exec", "subsystem":
@@ -181,8 +184,12 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 			return refuseStart
 		}
 		kind := KindExec
-		if typ == "subsystem" && m.Command == "sftp" {
+		switch {
+		case typ == "subsystem" && m.Command == "sftp":
 			kind = KindSFTP
+		case t.info.Mosh:
+			// A mosh session's command (mosh host -- command).
+			kind = KindMosh
 		}
 		return t.start(kind, m.Command)
 	}
@@ -506,7 +513,7 @@ func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
 		return nil, "", err
 	}
 	h := Header{Width: t.width, Height: t.height, Timestamp: now.Unix(), Title: t.info.User.Username + " on " + t.info.Target.Name}
-	if t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
+	if t.sess.Command != "" && t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
 		h.Command = t.sess.Command
 	}
 	if t.term != "" {
@@ -538,8 +545,11 @@ func (t *tap) target() audit.Target {
 // be opened.
 func (s *Service) auditRefused(ctx context.Context, info gateway.TapInfo, kind string, err error) {
 	pattern := "ssh"
-	if info.Web {
+	switch {
+	case info.Web:
 		pattern = "web"
+	case info.Mosh:
+		pattern = "mosh"
 	}
 	actx := audit.WithRequest(ctx, audit.Request{ClientIP: info.ClientIP, Pattern: pattern})
 	if rerr := s.o.Recorder.Record(actx, audit.Entry{Action: auditStart, Outcome: audit.OutcomeFailure, Code: EndRecordingFailed,

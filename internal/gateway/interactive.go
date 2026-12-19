@@ -243,6 +243,21 @@ func (f *first) refuse(msg string) {
 // and one it refuses ends the session with its message.
 func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	f.pause()
+	if command, ok := f.ss.moshCommand(f.start.Type, f.start.Payload); ok {
+		// A mosh bootstrap starts here, with nothing sent to the server
+		// (mosh.go). The user's requests from now on are refused, so
+		// none waits on an answer while mosh-server starts.
+		go ssh.DiscardRequests(f.reqs)
+		var slot *SessionSlot
+		if ct, ok := tap.(connTap); ok {
+			slot = ct.slot
+		}
+		f.ss.startMosh(f.ss.ctx, f.ss.target, slot, command, f.ch)
+		_ = f.ch.Close()
+		f.done()
+		tap.Close(EndTarget)
+		return
+	}
 	up, upReqs, err := client.OpenChannel("session", f.extra)
 	if err != nil {
 		f.refuse("the server refused the session")
@@ -296,7 +311,7 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	if f.in != nil {
 		down = inputChannel{Channel: f.ch, in: f.in}
 	}
-	bridge(up, upReqs, down, f.reqs, tap)
+	bridge(up, upReqs, down, f.reqs, tap, true)
 }
 
 // inputChannel is a session channel whose input was read for the menu:

@@ -69,6 +69,9 @@ const (
 	KindSFTP = "sftp"
 	// KindWeb is a web terminal's shell (§7.14).
 	KindWeb = "web"
+	// KindMosh is a mosh session's shell, or its command, through the
+	// gateway (§7.13.2).
+	KindMosh = "mosh"
 	// KindForward and KindAgent are forwarded channels (§7.11.4):
 	// metadata only, with their direction and address as the command.
 	KindForward = gateway.ForwardPort

@@ -366,13 +366,14 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap) {
 		_ = up.Close()
 		return
 	}
-	bridge(up, upReqs, down, downReqs, tap)
+	bridge(up, upReqs, down, downReqs, tap, false)
 }
 
 // bridge relays an open session between the server's channel (up) and
-// the user's (down), with tap seeing all of it.
-func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap) {
-	t := &tapped{tap: tap, down: down, up: up}
+// the user's (down), with tap seeing all of it; started is set when the
+// session's shell, command or subsystem already started.
+func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, started bool) {
+	t := &tapped{tap: tap, down: down, up: up, started: started}
 	defer t.close()
 	t.bind()
 	var data sync.WaitGroup

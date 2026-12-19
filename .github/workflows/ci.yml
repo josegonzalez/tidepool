@@ -166,11 +166,12 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-ci-integration-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-ci-integration-
-      # The gateway's test runs the OpenSSH client, sftp and sshd; it
-      # fails rather than skips in CI when they're missing.
-      - name: Install OpenSSH
+      # The gateway's test runs the OpenSSH client, sftp and sshd, and
+      # mosh's client and mosh-server; it fails rather than skips in CI
+      # when they're missing.
+      - name: Install OpenSSH and mosh
         run: |
-          pkgs=(openssh-client openssh-server openssh-sftp-server)
+          pkgs=(openssh-client openssh-server openssh-sftp-server mosh)
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}" || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends "${pkgs[@]}"; }
       - name: Integration tests
         run: mise run integration

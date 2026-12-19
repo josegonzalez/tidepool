@@ -111,13 +111,13 @@ func (ss *session) routed(ctx context.Context, t Target) {
 const maxForwardingReads = 3
 
 // routeForwarding notes what the connection's user may forward: nothing
-// through the web terminal, which can't forward, and otherwise what
+// through the web terminal or mosh, which can't forward, and otherwise what
 // forwarding reads. An access change (AccessChanged) while it reads
 // makes it read again, the user included, so a permission taken away
 // meanwhile isn't kept.
 func (ss *session) routeForwarding(ctx context.Context) {
 	c := ss.c
-	if c.web {
+	if c.via != "" {
 		c.setPerms(ss.user, forwardPerms{})
 		return
 	}

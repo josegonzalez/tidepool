@@ -28,8 +28,10 @@ type TapInfo struct {
 	User     auth.User
 	Target   Target
 	ClientIP string
-	// Web is set for a web terminal's session (Server.OpenWeb, §7.14).
-	Web bool
+	// Web is set for a web terminal's session (Server.OpenWeb, §7.14),
+	// and Mosh for a mosh session's (Options.Mosh, §7.13.2).
+	Web  bool
+	Mosh bool
 	// Forward is set for a forwarded channel (ForwardPort or
 	// ForwardAgent), which is metadata only: Command names its
 	// direction and address, and Input and Output count its bytes. Its
@@ -88,7 +90,8 @@ func (noTap) Close(string)                       {}
 func (ss *session) openTap(ctx context.Context, t Target, slot *SessionSlot) SessionTap {
 	var st SessionTap = noTap{}
 	if ss.srv.o.Tap != nil {
-		if o := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Web: ss.c.web}); o != nil {
+		if o := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip,
+			Web: ss.c.via == viaWeb, Mosh: ss.c.via == viaMosh}); o != nil {
 			st = o
 		}
 	}
@@ -125,6 +128,11 @@ type tapped struct {
 	// turn orders the requests and answers relayed on the user's
 	// channel (bridge).
 	turn sync.Mutex
+	// started is set once the user asked to start a shell, command or
+	// subsystem, and moshed once that was a mosh bootstrap the gateway
+	// started itself, after which no request from the user goes on.
+	// forward reads the user's requests in order, and alone sets them.
+	started, moshed bool
 }
 
 // tapMessage is what the user sees when the watch ends a session for an
@@ -235,8 +243,21 @@ func (r tapReader) Read(p []byte) (int, error) {
 // it.
 func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 	return func(req *ssh.Request) bool {
-		if fromUser && !t.agentAllowed(req) {
-			return false
+		if fromUser {
+			if t.moshed {
+				// The channel was a mosh bootstrap's, which is over:
+				// nothing else starts on it.
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				return false
+			}
+			if !t.moshRequest(req) || !t.agentAllowed(req) {
+				return false
+			}
+			if startRequests[req.Type] {
+				t.started = true
+			}
 		}
 		if err := t.tap.Request(fromUser, req.Type, req.Payload); err != nil && fromUser {
 			// The request isn't passed on; the user reads why on

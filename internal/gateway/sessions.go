@@ -133,7 +133,7 @@ type SessionSlot struct {
 // starts its timers.
 func (s *Server) OpenSession(ctx context.Context, u auth.User, t Target, clientIP string) (*SessionSlot, error) {
 	return s.openSession(ctx, u, t, func(code string, details map[string]any) {
-		s.auditFrom(ctx, clientIP, false, &u, auditRefuse, t, code, details)
+		s.auditFrom(ctx, clientIP, "", &u, auditRefuse, t, code, details)
 	})
 }
 
@@ -302,6 +302,27 @@ func (l *SessionSlot) expire() {
 		config.FormatDuration(l.p.MaxDuration))})
 }
 
+// handOff moves the slot's count to a new slot, for a mosh session that
+// takes over its bootstrap's (mosh.go): this slot stops its timers and
+// no longer counts, as if closed, and the new one, not started yet,
+// counts from when this one opened. It returns nil for a slot that was
+// closed or doesn't count.
+func (l *SessionSlot) handOff() *SessionSlot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.uncounted {
+		return nil
+	}
+	l.closed = true
+	for _, t := range l.timers {
+		t.Stop()
+	}
+	if l.idle != nil {
+		l.idle.Stop()
+	}
+	return &SessionSlot{s: l.s, userID: l.userID, p: l.p, opened: l.opened}
+}
+
 // Reason is why the slot ended its session, EndMaxDuration or EndIdle,
 // or "" when it didn't.
 func (l *SessionSlot) Reason() string {
@@ -338,8 +359,13 @@ func (l *SessionSlot) Close() {
 }
 
 // openSlot opens the slot of a session of ss's to t, whose channel
-// opened at opened.
+// opened at opened. A mosh session's first session takes the slot its
+// bootstrap handed over instead, which counts from the bootstrap's
+// channel.
 func (ss *session) openSlot(ctx context.Context, t Target, opened time.Time) (*SessionSlot, error) {
+	if slot := ss.c.takeSlot(); slot != nil {
+		return slot, nil
+	}
 	slot, err := ss.srv.openSession(ctx, ss.user, t, func(code string, details map[string]any) {
 		ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, t, code, details)
 	})

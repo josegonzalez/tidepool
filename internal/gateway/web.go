@@ -30,7 +30,7 @@ type WebRequest struct {
 	Cols, Rows int
 }
 
-// WebSession is an open web terminal session. Read returns the
+// WebSession is an open web terminal or mosh session. Read returns the
 // terminal's output, its stdout and stderr in order, until the session
 // ends; Write sends the user's input.
 type WebSession struct {
@@ -56,35 +56,62 @@ type WebSession struct {
 // counts as closing it. A user with MaxPerUser connections open, or a
 // gateway that is stopping, is refused with a *Refusal.
 func (s *Server) OpenWeb(ctx context.Context, r WebRequest) (*WebSession, error) {
+	return s.openMem(ctx, memRequest{via: viaWeb, user: r.User, ip: r.ClientIP, server: r.Server, term: r.Term,
+		cols: r.Cols, rows: r.Rows})
+}
+
+// memRequest is a session to open over an in-memory connection: a web
+// terminal's or a mosh session's.
+type memRequest struct {
+	via    string
+	user   auth.User
+	ip     string
+	server string
+	// keyID and fp name the key that authenticated a mosh session's
+	// bootstrap; slot is the session slot it handed over.
+	keyID, fp  string
+	slot       *SessionSlot
+	term       string
+	cols, rows int
+	env        [][2]string
+	command    string
+}
+
+// openMem opens the session r over an in-memory connection into the
+// gateway, as OpenWeb describes.
+func (s *Server) openMem(ctx context.Context, r memRequest) (*WebSession, error) {
 	srvSide, cliSide := memPipe()
-	c, err := s.admitWeb(ctx, srvSide, r)
+	c, err := s.admitMem(ctx, srvSide, &r)
 	if err != nil {
 		_ = srvSide.Close()
 		_ = cliSide.Close()
+		if r.slot != nil {
+			r.slot.Close()
+		}
 		return nil, err
 	}
-	// admitWeb counted the goroutine in s.wg, under the lock that saw
+	// admitMem counted the goroutine in s.wg, under the lock that saw
 	// the gateway open, so a shutdown's Wait waits for it.
 	go func() {
 		defer s.wg.Done()
-		s.serveWeb(ctx, c, r.User)
+		s.serveMem(ctx, c, r)
 	}()
 
 	// The handshake is the gateway's own, in memory; it ends when ctx
 	// does.
 	stop := context.AfterFunc(ctx, func() { _ = cliSide.Close() })
 	defer stop()
-	cc, chans, reqs, err := ssh.NewClientConn(cliSide, "web", &ssh.ClientConfig{
-		User:            r.Server,
+	cc, chans, reqs, err := ssh.NewClientConn(cliSide, r.via, &ssh.ClientConfig{
+		User:            r.server,
 		HostKeyCallback: ssh.FixedHostKey(s.o.HostKey.PublicKey()),
 		ClientVersion:   s.o.Version,
 	})
 	if err != nil {
 		_ = cliSide.Close()
-		return nil, fmt.Errorf("gateway: opening a web terminal: %w", err)
+		return nil, fmt.Errorf("gateway: opening a %s session: %w", r.via, err)
 	}
 	client := ssh.NewClient(cc, chans, reqs)
-	w, err := startWeb(client, r)
+	w, err := startMem(client, r)
 	if err != nil {
 		_ = client.Close()
 		return nil, err
@@ -92,10 +119,10 @@ func (s *Server) OpenWeb(ctx context.Context, r WebRequest) (*WebSession, error)
 	return w, nil
 }
 
-// admitWeb counts a web terminal's connection as its user's, and its
+// admitMem counts an in-memory connection as its user's, and its
 // goroutine in s.wg, or refuses it.
-func (s *Server) admitWeb(ctx context.Context, raw net.Conn, r WebRequest) (*conn, error) {
-	c := &conn{srv: s, raw: raw, ip: r.ClientIP, web: true, webCtx: ctx, closers: []func(){}}
+func (s *Server) admitMem(ctx context.Context, raw net.Conn, r *memRequest) (*conn, error) {
+	c := &conn{srv: s, raw: raw, ip: r.ip, via: r.via, webCtx: ctx, slot: r.slot, closers: []func(){}}
 	s.mu.Lock()
 	switch {
 	case s.closed:
@@ -108,19 +135,33 @@ func (s *Server) admitWeb(ctx context.Context, raw net.Conn, r WebRequest) (*con
 	s.conns[c] = struct{}{}
 	s.wg.Add(1)
 	s.mu.Unlock()
-	if !s.authenticated(c, r.User.ID, "") {
+	if !s.authenticated(c, r.user.ID, r.keyID) {
 		s.forget(c)
 		s.wg.Done()
-		s.audit(ctx, c, &r.User, auditRefuse, Target{}, CodeTooMany, map[string]any{"requested": requested(r.Server)})
+		s.audit(ctx, c, &r.user, auditRefuse, Target{}, CodeTooMany, map[string]any{"requested": requested(r.server),
+			"key_fingerprint": r.fp})
 		return nil, &Refusal{Code: CodeTooMany, Message: s.tooManyMessage()}
+	}
+	if r.via == viaMosh {
+		if err := s.moshKeyValid(ctx, c, r); err != nil {
+			s.forget(c)
+			s.wg.Done()
+			return nil, err
+		}
 	}
 	return c, nil
 }
 
-// serveWeb serves a web terminal's connection, as serveConn does an
+// serveMem serves an in-memory connection, as serveConn does an
 // authenticated one's.
-func (s *Server) serveWeb(ctx context.Context, c *conn, u auth.User) {
+func (s *Server) serveMem(ctx context.Context, c *conn, r memRequest) {
 	c.onClose(func() { s.forget(c) })
+	// A slot no session took stops counting with the connection.
+	c.onClose(func() {
+		if slot := c.takeSlot(); slot != nil {
+			slot.Close()
+		}
+	})
 	defer c.close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -143,32 +184,42 @@ func (s *Server) serveWeb(ctx context.Context, c *conn, u auth.User) {
 		_ = sconn.Wait()
 		c.closeBy(byUser)
 	}()
-	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: u, globals: globals}
+	ss := &session{srv: s, c: c, sconn: sconn, chans: chans, user: r.user, keyID: r.keyID, fp: r.fp, globals: globals}
 	defer globals.serve(refuseGlobal)
 	if ss.allowed(ctx) {
 		ss.run(ctx)
 	}
 }
 
-// startWeb opens the session's terminal and shell.
-func startWeb(client *ssh.Client, r WebRequest) (*WebSession, error) {
+// startMem opens the session's terminal and its shell, or its command
+// when it has one.
+func startMem(client *ssh.Client, r memRequest) (*WebSession, error) {
 	sess, err := client.NewSession()
 	if err != nil {
-		return nil, fmt.Errorf("gateway: opening a web terminal: %w", err)
+		return nil, fmt.Errorf("gateway: opening a %s session: %w", r.via, err)
+	}
+	for _, kv := range r.env {
+		// A server whose sshd doesn't accept the variable goes on
+		// without it.
+		_ = sess.Setenv(kv[0], kv[1])
 	}
 	stdin, _ := sess.StdinPipe()
 	pr, pw := io.Pipe()
 	out := &lockedWriter{w: pw}
 	sess.Stdout, sess.Stderr = out, out
-	term := r.Term
+	term := r.term
 	if term == "" {
 		term = "xterm-256color"
 	}
 	// The gateway answers these itself while a connect flow runs, and
 	// the server's answer reaches it after.
-	_ = sess.RequestPty(term, max(r.Rows, 1), max(r.Cols, 1), ssh.TerminalModes{})
-	if err := sess.Shell(); err != nil {
-		return nil, fmt.Errorf("gateway: opening a web terminal: %w", err)
+	_ = sess.RequestPty(term, max(r.rows, 1), max(r.cols, 1), ssh.TerminalModes{})
+	start := sess.Shell
+	if r.command != "" {
+		start = func() error { return sess.Start(r.command) }
+	}
+	if err := start(); err != nil {
+		return nil, fmt.Errorf("gateway: opening a %s session: %w", r.via, err)
 	}
 	w := &WebSession{client: client, sess: sess, stdin: stdin, out: pr}
 	go func() {

@@ -78,9 +78,10 @@ func jumpHost(nc ssh.NewChannel) (string, bool) {
 }
 
 // jumpsOn reports whether the session's connection may carry ProxyJump
-// connections: not a web terminal's, which never opens one.
+// connections: not an in-memory one, a web terminal's or a mosh
+// session's, which never opens one.
 func (ss *session) jumpsOn() bool {
-	return ss.srv.o.Jump != nil && !ss.c.web
+	return ss.srv.o.Jump != nil && ss.c.via == ""
 }
 
 // jumps takes the ProxyJump channels off in, serving each as a nested
