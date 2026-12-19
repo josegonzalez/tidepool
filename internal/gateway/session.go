@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 
@@ -29,14 +30,28 @@ type session struct {
 	// first is the first session, when the route's connect flow ran on
 	// it.
 	first *first
+	// globals holds the connection's global requests until the hop
+	// opens (forward.go).
+	globals *globals
+	// ctx, target and policy are the connection's once it is routed:
+	// the target's session policy times its forwarded channels, which
+	// forwards counts (forward.go).
+	ctx      context.Context
+	target   Target
+	policy   SessionPolicy
+	forwards atomic.Int32
+	// remote counts the remote forwards asked for and not refused or
+	// canceled, and agent the agent forwarding requests: while one is 0,
+	// the server's forwarded or agent channels are refused.
+	remote, agent atomic.Int32
 }
 
 // toServer are the session requests a user may make of the server. X11
-// and agent forwarding are left out: the user's agent never reaches the
-// server.
+// forwarding is left out; agent forwarding goes on only for a user who
+// may forward their agent (tapped.agentAllowed).
 var toServer = map[string]bool{
 	"pty-req": true, "env": true, "shell": true, "exec": true, "subsystem": true, "window-change": true,
-	"signal": true, "break": true, "keepalive@openssh.com": true,
+	"signal": true, "break": true, "keepalive@openssh.com": true, reqAgent: true,
 }
 
 // toUser are the session requests the server may make of the user.
@@ -44,9 +59,13 @@ var toUser = map[string]bool{
 	"exit-status": true, "exit-signal": true, "eow@openssh.com": true, "keepalive@openssh.com": true,
 }
 
-// forwardingRefused is why channels other than sessions are refused.
-// M6.6 allows port forwarding per permission set (§7.11.4).
-const forwardingRefused = "port forwarding through the Tidepool gateway is not allowed"
+// forwardingRefused is why channels other than sessions are refused
+// before the hop opens, and channelRefused why channels the gateway
+// doesn't proxy are refused.
+const (
+	forwardingRefused = "port forwarding through the Tidepool gateway is not allowed before the server is connected"
+	channelRefused    = "the Tidepool gateway doesn't proxy this kind of channel"
+)
 
 // run routes the connection, opens the hop and proxies channels until
 // either side ends.
@@ -69,6 +88,7 @@ func (ss *session) run(ctx context.Context) {
 		ss.fail(ctx, t, err, "the gateway couldn't look up the server; try again in a moment")
 		return
 	}
+	ss.routed(ctx, t)
 	client, cert, err := s.hop(ctx, ss.c, ss.user, t)
 	if err != nil {
 		ss.fail(ctx, t, err, fmt.Sprintf("the gateway couldn't connect to server %q; try again in a moment", t.Name))
@@ -92,20 +112,42 @@ func (ss *session) run(ctx context.Context) {
 		ss.c.closeBy(byServer)
 	}()
 	var wg sync.WaitGroup
+	ss.serverForwards(ctx, t, &wg)
+	ss.globals.serve(func(req *ssh.Request) { ss.globalRequest(ctx, client, t, req) })
 	if ss.first != nil {
-		wg.Go(func() { ss.first.proxy(client, ss.openTap(ctx, t)) })
+		wg.Go(func() {
+			slot, err := ss.openSlot(ctx, t, ss.first.opened)
+			if err != nil {
+				ss.first.refuse(slotMessage(err))
+				return
+			}
+			defer slot.Close()
+			ss.first.proxy(client, ss.openTap(ctx, t, slot))
+		})
 	}
 	for nc := range ss.chans {
+		if ss.forwardChannel(ctx, client, t, nc, &wg) {
+			continue
+		}
 		if nc.ChannelType() != "session" {
-			_ = nc.Reject(ssh.Prohibited, forwardingRefused)
+			_ = nc.Reject(ssh.Prohibited, channelRefused)
 			continue
 		}
 		if !ss.claimChannel(nc) {
 			continue
 		}
+		opened := s.clock.Now()
 		wg.Go(func() {
 			defer ss.releaseChannel()
-			proxySession(client, nc, ss.openTap(ctx, t))
+			// Every session counts against its user's session limit
+			// and ends at its target's longest session (sessions.go).
+			slot, err := ss.openSlot(ctx, t, opened)
+			if err != nil {
+				_ = nc.Reject(ssh.ResourceShortage, slotMessage(err))
+				return
+			}
+			defer slot.Close()
+			proxySession(client, nc, ss.openTap(ctx, t, slot))
 		})
 	}
 	ss.c.closeBy(byUser)
@@ -158,6 +200,9 @@ func (ss *session) refusal(t Target, err error, msg string) *Refusal {
 // RefusalTimeout.
 func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
 	s := ss.srv
+	if ss.globals != nil {
+		ss.globals.serve(refuseGlobal)
+	}
 	s.audit(ctx, ss.c, &ss.user, auditRefuse, t, r.Code, map[string]any{"requested": requested(ss.sconn.User()),
 		"key_fingerprint": ss.fp})
 	s.log.Info("gateway: refused", slog.String("user", ss.user.Username), slog.String("code", r.Code),
@@ -242,6 +287,7 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap) {
 func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap) {
 	t := &tapped{tap: tap, down: down, up: up}
 	defer t.close()
+	t.bind()
 	var data sync.WaitGroup
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down, tap.Output}, up) })
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down.Stderr(), tap.Output}, up.Stderr()) })
@@ -259,15 +305,18 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// is answered, so an answer the server gave is relayed before the
 	// exit status that followed it, and before the channel closes.
 	go func() {
-		forward(downReqs, up, toServer, nil, t.request(true), &t.turn, true)
+		forward(downReqs, up, toServer, nil, t.request(true), t.answered, &t.turn, true)
 		_ = up.Close()
 	}()
 	// The exit status follows the output that came before it. A request
 	// from the server that waits for the user's answer, such as a
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
-	forward(upReqs, down, toUser, data.Wait, t.request(false), &t.turn, false)
+	forward(upReqs, down, toUser, data.Wait, t.request(false), nil, &t.turn, false)
 	data.Wait()
+	// An end under way finishes first, its exit status included, and
+	// none starts after.
+	t.ended.Do(func() {})
 	t.turn.Lock()
 	// The user's close is answered as it arrives, before anything it
 	// causes reaches the server, so the user's channel being closed
@@ -282,9 +331,11 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 // answers, and refuses the rest, each holding turn; one that wants an
 // answer holds it only when holdAnswers is set. before, when set, runs
 // before an exit status or signal is sent on; see sees each allowed
-// request first, and false drops it (see answers it).
+// request first, and false drops it (see answers it); answered, when
+// set, learns whether dst granted it (one that wants no answer is taken
+// as granted once sent).
 func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
-	turn *sync.Mutex, holdAnswers bool) {
+	answered func(*ssh.Request, bool), turn *sync.Mutex, holdAnswers bool) {
 	for req := range reqs {
 		if !allowed[req.Type] {
 			if req.WantReply {
@@ -305,6 +356,9 @@ func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool,
 		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
 		if req.WantReply {
 			_ = req.Reply(ok && err == nil, nil)
+		}
+		if answered != nil {
+			answered(req, err == nil && (ok || !req.WantReply))
 		}
 		if hold {
 			turn.Unlock()

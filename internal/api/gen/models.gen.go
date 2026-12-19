@@ -693,6 +693,8 @@ const (
 	ClientClosed    SessionEndReason = "client_closed"
 	Exit            SessionEndReason = "exit"
 	GatewayClosed   SessionEndReason = "gateway_closed"
+	IdleDisconnect  SessionEndReason = "idle_disconnect"
+	MaxDuration     SessionEndReason = "max_duration"
 	RecordingFailed SessionEndReason = "recording_failed"
 	ServerRestart   SessionEndReason = "server_restart"
 	Signal          SessionEndReason = "signal"
@@ -707,6 +709,10 @@ func (e SessionEndReason) Valid() bool {
 	case Exit:
 		return true
 	case GatewayClosed:
+		return true
+	case IdleDisconnect:
+		return true
+	case MaxDuration:
 		return true
 	case RecordingFailed:
 		return true
@@ -723,14 +729,16 @@ func (e SessionEndReason) Valid() bool {
 
 // Defines values for SessionKind.
 const (
-	DirectMosh SessionKind = "direct_mosh"
-	DirectSsh  SessionKind = "direct_ssh"
-	Exec       SessionKind = "exec"
-	Job        SessionKind = "job"
-	Mosh       SessionKind = "mosh"
-	Sftp       SessionKind = "sftp"
-	Ssh        SessionKind = "ssh"
-	Web        SessionKind = "web"
+	DirectMosh         SessionKind = "direct_mosh"
+	DirectSsh          SessionKind = "direct_ssh"
+	Exec               SessionKind = "exec"
+	Job                SessionKind = "job"
+	Mosh               SessionKind = "mosh"
+	SessionKindAgent   SessionKind = "agent"
+	SessionKindForward SessionKind = "forward"
+	Sftp               SessionKind = "sftp"
+	Ssh                SessionKind = "ssh"
+	Web                SessionKind = "web"
 )
 
 // Valid indicates whether the value is a known member of the SessionKind enum.
@@ -745,6 +753,10 @@ func (e SessionKind) Valid() bool {
 	case Job:
 		return true
 	case Mosh:
+		return true
+	case SessionKindAgent:
+		return true
+	case SessionKindForward:
 		return true
 	case Sftp:
 		return true
@@ -3001,10 +3013,12 @@ type Session struct {
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`
 
 	// EndedAt When it ended; absent while it runs.
-	EndedAt    *time.Time  `json:"ended_at,omitempty"`
-	ExitStatus *int        `json:"exit_status,omitempty"`
-	Id         string      `json:"id"`
-	Kind       SessionKind `json:"kind"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	ExitStatus *int       `json:"exit_status,omitempty"`
+	Id         string     `json:"id"`
+
+	// Kind What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command.
+	Kind SessionKind `json:"kind"`
 
 	// Login The account the session logged in to.
 	Login *string `json:"login,omitempty"`
@@ -3033,7 +3047,7 @@ type Session struct {
 // SessionEndReason Why it ended.
 type SessionEndReason string
 
-// SessionKind defines model for Session.Kind.
+// SessionKind What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command.
 type SessionKind string
 
 // SessionPath defines model for Session.Path.

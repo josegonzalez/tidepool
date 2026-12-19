@@ -4109,7 +4109,9 @@ components:
           description: The account the session logged in to.
         kind:
           type: string
-          enum: [ssh, exec, sftp, mosh, web, direct_ssh, direct_mosh, job]
+          description: What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command.
+          enum: [ssh, exec, sftp, mosh, web, direct_ssh, direct_mosh, job, forward, agent]
+          x-enum-varnames: [Ssh, Exec, Sftp, Mosh, Web, DirectSsh, DirectMosh, Job, SessionKindForward, SessionKindAgent]
         path:
           type: string
           enum: [gateway, direct]
@@ -4129,7 +4131,7 @@ components:
         end_reason:
           type: string
           description: Why it ended.
-          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart]
+          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart, max_duration, idle_disconnect]
         exit_status:
           type: integer
         client_addr:

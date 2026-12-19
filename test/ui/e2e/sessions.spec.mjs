@@ -60,3 +60,30 @@ test("a recorded session is listed and plays back", async ({ join, request }) =>
   await expect(other.page.getByRole("heading", { name: "No such session" })).toBeVisible();
   expect((await other.context.request.get(`/api/recordings/${session.recording.id}.cast`)).status()).toBe(404);
 });
+
+// Session limits and forwarding (#47): a port forward is kept as
+// metadata only, with its direction and address, and names why the
+// gateway ended it.
+test("a forwarded channel is listed as metadata", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page } = member;
+  const vm = await createServer(member, { name: "calm-heron" });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  const answer = await member.context.request.post(`/test/vms/${vm.id}/session?kind=forward`);
+  expect(answer.status()).toBe(204);
+  const list = await (await member.context.request.get("/api/sessions?server=" + vm.id)).json();
+  const session = list.items[0];
+  expect(session).toMatchObject({ kind: "forward", command: "direct-tcpip localhost:5432", end_reason: "max_duration",
+    bytes_in: 5, bytes_out: 4 });
+  expect(session.recording).toBeUndefined();
+
+  await page.goto("/vms/" + vm.id);
+  const row = page.locator(`[data-session="${session.id}"]`);
+  await expect(row).toContainText("forward via gateway");
+  await expect(row).toContainText("direct-tcpip localhost:5432");
+  await page.locator("section", { has: page.getByRole("heading", { name: "Sessions" }) })
+    .screenshot({ path: "test-results/screenshots/sessions-forward.png" });
+  await row.getByRole("link", { name: /^Details/ }).click();
+  await expect(page.locator(".session-meta")).toContainText("it reached the longest a session may last");
+});

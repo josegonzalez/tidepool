@@ -417,6 +417,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// a key or unlinking a proxy identity ends the connections they opened.
 	// The hop checks each server's SSH host key against the keys its agent
 	// reported, or an admin accepted, and refuses any other (§7.11.7).
+	// Sessions are limited by their server's template (§7.11.6), and
+	// port and agent forwarding by the user's permission sets (§7.11.4).
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	resolve := gateway.Connector(gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
 		Config: mgr.Current, Clock: c.clock, Logger: logger})
@@ -426,10 +428,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: resolve, Dial: dial, HostKeys: hostKeys,
-		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Clock: c.clock, Logger: logger})
+		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions,
+		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Permissions: authSvc.Permissions, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
+	authSvc.OnAccessChanged(gw.AccessChanged)
 
 	// The web UI's templates and static files are embedded; they are
 	// checked here, before the server listens. The feed's routes read as

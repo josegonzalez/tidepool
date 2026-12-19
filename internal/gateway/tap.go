@@ -6,10 +6,12 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 // Tap watches the session channels the gateway proxies, for session
@@ -28,6 +30,13 @@ type TapInfo struct {
 	ClientIP string
 	// Web is set for a web terminal's session (Server.OpenWeb, §7.14).
 	Web bool
+	// Forward is set for a forwarded channel (ForwardPort or
+	// ForwardAgent), which is metadata only: Command names its
+	// direction and address, and Input and Output count its bytes. Its
+	// only request is the channel's open, with the channel type and no
+	// payload, seen once before it is relayed; an error closes it.
+	Forward string
+	Command string
 }
 
 // SessionTap watches one session channel. Its methods are called from
@@ -68,22 +77,25 @@ func (noTap) Output([]byte) error                { return nil }
 func (noTap) Input([]byte) error                 { return nil }
 func (noTap) Close(string)                       {}
 
-// openTap returns the watcher of a session channel of ss to t.
-func (ss *session) openTap(ctx context.Context, t Target) SessionTap {
-	if ss.srv.o.Tap == nil {
-		return noTap{}
+// openTap returns the watcher of a session channel of ss to t, which
+// slot limits.
+func (ss *session) openTap(ctx context.Context, t Target, slot *SessionSlot) SessionTap {
+	var st SessionTap = noTap{}
+	if ss.srv.o.Tap != nil {
+		if o := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Web: ss.c.web}); o != nil {
+			st = o
+		}
 	}
-	if st := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Web: ss.c.web}); st != nil {
-		return connTap{SessionTap: st, ss: ss}
-	}
-	return noTap{}
+	return connTap{SessionTap: st, ss: ss, slot: slot}
 }
 
 // connTap is a session's watch with its connection, which tells close
-// whether the user's connection ended first.
+// whether the user's connection ended first, and its session slot,
+// which ends it at its limits (sessions.go).
 type connTap struct {
 	SessionTap
-	ss *session
+	ss   *session
+	slot *SessionSlot
 }
 
 // tapped is a proxied session channel's watch: the user's channel, the
@@ -113,15 +125,61 @@ func (t *tapped) end(err error) {
 		t.byTap.Store(true)
 		t.turn.Lock()
 		defer t.turn.Unlock()
-		msg := tapMessage
-		if r := (&Refusal{}); errors.As(err, &r) {
-			msg = r.Message
-		}
-		_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
-		_, _ = t.down.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
-		_ = t.up.Close()
-		_ = t.down.Close()
+		t.tell(err)
+		t.finish()
 	})
+}
+
+// limitEndWait is how long a session's limit, ending it, waits for the
+// turn before ending it anyway.
+const limitEndWait = 5 * time.Second
+
+// endLimit ends the session for err, which its slot returned at a limit,
+// as end does, but without waiting on the server: the message goes out
+// and the server's side is closed first, so a request waiting on its
+// answer fails rather than holding the turn, and a server that answers
+// nothing gets limitEndWait.
+func (t *tapped) endLimit(err error, clk clock.Clock) {
+	t.ended.Do(func() {
+		t.byTap.Store(true)
+		t.tell(err)
+		_ = t.up.Close()
+		got := make(chan struct{})
+		go func() {
+			t.turn.Lock()
+			close(got)
+		}()
+		timer := clk.NewTimer(limitEndWait)
+		select {
+		case <-got:
+			timer.Stop()
+			defer t.turn.Unlock()
+		case <-timer.C():
+			// The turn is let go of whenever it comes.
+			go func() {
+				<-got
+				t.turn.Unlock()
+			}()
+		}
+		t.finish()
+	})
+}
+
+// tell writes why the session ended, err's message, on the user's
+// stderr.
+func (t *tapped) tell(err error) {
+	msg := tapMessage
+	if r := (&Refusal{}); errors.As(err, &r) {
+		msg = r.Message
+	}
+	_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
+}
+
+// finish sends exit status 1 and closes both channels.
+func (t *tapped) finish() {
+	_, _ = t.down.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+	_ = t.up.Close()
+	_ = t.down.Close()
 }
 
 // output is the server's side as the user's channel is written to: what
@@ -162,6 +220,9 @@ func (r tapReader) Read(p []byte) (int, error) {
 // it.
 func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 	return func(req *ssh.Request) bool {
+		if fromUser && !t.agentAllowed(req) {
+			return false
+		}
 		if err := t.tap.Request(fromUser, req.Type, req.Payload); err != nil && fromUser {
 			// The request isn't passed on; the user reads why on
 			// stderr, with exit status 1, as for a refused connection.

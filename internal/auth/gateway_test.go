@@ -92,6 +92,41 @@ func TestOnUserDisabled(t *testing.T) {
 	}
 }
 
+// Changes to what users may do tell the OnAccessChanged functions which
+// users they reached.
+func TestOnAccessChanged(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	admin := e.addUser("ada", RoleAdmin, false)
+	dev := e.addUser("vera", RoleDeveloper, false)
+	var mu sync.Mutex
+	var got [][]string
+	e.svc.OnAccessChanged(func(ids []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, ids)
+	})
+	ps, err := e.svc.CreatePermissionSet(ctx, PermissionSetInput{Name: ptr("ops")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.SetAssigned(ctx, SubjectUser, dev.ID, ps.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	role := RoleAdmin
+	if _, err := e.svc.UpdateUser(ctx, &Principal{User: admin, Role: RoleAdmin}, dev.ID, UserChange{Role: &role}); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody reached: nothing is called.
+	e.svc.accessChanged(nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || len(got[0]) != 1 || got[0][0] != dev.ID || len(got[1]) != 1 || got[1][0] != dev.ID {
+		t.Errorf("access hooks saw %v", got)
+	}
+}
+
 func TestOnKeyDeleted(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)

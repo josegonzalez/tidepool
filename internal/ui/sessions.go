@@ -47,7 +47,7 @@ const PlayerContentSecurityPolicy = "default-src 'self'; " +
 
 // kindNames say a session's kind as the pages do.
 var kindNames = map[string]string{recording.KindSSH: "ssh", recording.KindExec: "exec", recording.KindSFTP: "sftp",
-	recording.KindWeb: "web"}
+	recording.KindWeb: "web", recording.KindForward: "forward", recording.KindAgent: "agent"}
 
 // policyNames say a recording policy as the pages do.
 var policyNames = map[string]string{recording.PolicyOutput: "output", recording.PolicyOutputInput: "output+input"}
@@ -61,6 +61,8 @@ var endNames = map[string]string{
 	"gateway_closed":             "Tidepool closed it",
 	recording.EndRecordingFailed: "recording failed",
 	recording.EndServerRestart:   "Tidepool restarted",
+	"max_duration":               "it reached the longest a session may last",
+	"idle_disconnect":            "it was idle too long",
 }
 
 // sessionView is a session as the pages show it.

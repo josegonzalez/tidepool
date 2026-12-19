@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -35,6 +36,9 @@ type first struct {
 	ch    ssh.Channel
 	reqs  <-chan *ssh.Request
 	extra []byte
+	// opened is when the channel opened: its session's longest time
+	// counts from it, the menu and the wait for the server included.
+	opened time.Time
 	// setup are its pty-req and env requests, in order, and start its
 	// shell, exec or subsystem request.
 	setup []*ssh.Request
@@ -86,7 +90,8 @@ func (ss *session) awaitSession(ctx context.Context) (*first, error) {
 			ss.releaseChannel()
 			return nil, err
 		}
-		f := &first{ss: ss, ch: ch, reqs: reqs, extra: nc.ExtraData(), stop: make(chan struct{}), watchDone: make(chan struct{})}
+		f := &first{ss: ss, ch: ch, reqs: reqs, extra: nc.ExtraData(), opened: s.clock.Now(), stop: make(chan struct{}),
+			watchDone: make(chan struct{})}
 		if err := f.readSetup(ctx, timer); err != nil {
 			close(f.watchDone)
 			f.done()
@@ -262,6 +267,9 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 		ok, err := up.SendRequest(r.Type, r.Type == "pty-req" || r.WantReply, r.Payload)
 		if r.Type == "pty-req" && err == nil && !ok {
 			_, _ = io.WriteString(f.ch.Stderr(), "tidepool: the server refused a terminal; the session goes on without one\r\n")
+		}
+		if r.Type == "pty-req" && err == nil && ok {
+			ptyGranted(tap)
 		}
 	}
 	if f.winch != nil {
