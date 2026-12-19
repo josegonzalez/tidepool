@@ -270,3 +270,32 @@ func TestAccessCorruptRows(t *testing.T) {
 		},
 	})
 }
+
+// TestDeleteGroupTakesItsQuotas checks a group's quota settings go with
+// it, and that a failure to remove them leaves the group.
+func TestDeleteGroupTakesItsQuotas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newAccessFixture(t)
+	db := f.e.st.DB()
+	if _, err := db.Exec(`INSERT INTO quotas (subject_kind, subject_id, quota, limit_value, action, updated_at)
+		VALUES ('group', ?, 'cost', '5', 'warn', ?), ('user', ?, 'cost', '5', 'warn', ?)`, f.group.ID, start, f.group.ID, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER fault BEFORE DELETE ON quotas BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.svc.DeleteGroup(ctx, f.group.ID); err == nil {
+		t.Fatal("DeleteGroup() succeeded without removing its quotas")
+	}
+	if _, err := db.Exec(`DROP TRIGGER fault`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.svc.DeleteGroup(ctx, f.group.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM quotas`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d quota rows left (%v), want the user's 1", n, err)
+	}
+}

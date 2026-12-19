@@ -1,0 +1,151 @@
+{{/* Admin: the fleet, quotas and cost (PRD §7.21, §14.6): every server
+     that isn't terminated with its estimated run rate, every user's quota
+     use, each template's cost this month, and the quota settings, with
+     the form that sets one for a user or a group. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    <section class="card" aria-labelledby="fleet-heading" data-fleet>
+      <div class="card-head"><h2 id="fleet-heading">Servers</h2><span class="grow"></span><span class="muted small">{{len .Servers}} servers</span></div>
+      {{- if .More}}
+      <p class="muted small">Showing the newest {{len .Servers}}.</p>
+      {{- end}}
+      {{- if .Servers}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th><th scope="col" role="columnheader">Owner</th><th scope="col" role="columnheader">Template</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader" title="The provider's hourly estimate over 730 hours">Est. $/mo</th><th scope="col" role="columnheader">Agent seen</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Servers}}
+          <tr role="row" data-server="{{.ID}}">
+            <td role="cell" data-label="Server"><a href="/vms/{{.ID}}">{{.Name}}</a></td>
+            <td role="cell" data-label="Owner">{{.Owner}}</td>
+            <td role="cell" data-label="Template">{{.Template}}</td>
+            <td role="cell" data-label="State">{{template "state" .State}}</td>
+            <td role="cell" data-label="Est. $/mo" class="mono">{{.Rate}}</td>
+            <td role="cell" data-label="Agent seen">{{.Agent}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="fleet">
+        <p class="empty-title">No servers</p>
+        <p class="muted">Servers show up here once someone creates one.</p>
+      </div>
+      {{- end}}
+    </section>
+    <section class="card" aria-labelledby="quota-use-heading" data-quota-use>
+      <div class="card-head"><h2 id="quota-use-heading">Quotas</h2><span class="grow"></span><span class="muted small">hours and cost count {{.Period}} (UTC)</span></div>
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">User</th><th scope="col" role="columnheader">Servers</th><th scope="col" role="columnheader">Storage</th><th scope="col" role="columnheader">Hours</th><th scope="col" role="columnheader">Est. cost</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Users}}
+          <tr role="row" data-user="{{.Username}}">
+            <td role="cell" data-label="User">{{.Username}}</td>
+            <td role="cell" data-label="Servers" class="mono">{{.Servers}}</td>
+            <td role="cell" data-label="Storage" class="mono">{{.Storage}}</td>
+            <td role="cell" data-label="Hours" class="mono">{{.Hours}}</td>
+            <td role="cell" data-label="Est. cost" class="mono">{{.Est}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      <p class="muted small">Servers count those running or starting. Storage counts volumes, which come with data volumes. A cost shows as - when no provider reported an estimate.</p>
+    </section>
+    {{- if .Templates}}
+    <section class="card" aria-labelledby="template-cost-heading" data-template-cost>
+      <div class="card-head"><h2 id="template-cost-heading">By template this month</h2></div>
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Template</th><th scope="col" role="columnheader">Hours</th><th scope="col" role="columnheader">Est. cost</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Templates}}
+          <tr role="row"><td role="cell" data-label="Template">{{.Name}}</td><td role="cell" data-label="Hours" class="mono">{{.Hours}}</td><td role="cell" data-label="Est. cost" class="mono">{{.Est}}</td></tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
+    <section class="card" aria-labelledby="quota-settings-heading" data-quota-settings>
+      <div class="card-head"><h2 id="quota-settings-heading">Quota settings</h2><span class="grow"></span><span class="muted small">hours and cost caps warn at {{.WarnAt}}</span></div>
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">For</th><th scope="col" role="columnheader">Quota</th><th scope="col" role="columnheader">Limit</th><th scope="col" role="columnheader">Action</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Defaults}}
+          <tr role="row" data-default="{{.Quota}}">
+            <td role="cell" data-label="For"><span class="muted">default</span></td>
+            <td role="cell" data-label="Quota">{{.Label}}</td>
+            <td role="cell" data-label="Limit" class="mono">{{.Limit}}</td>
+            <td role="cell" data-label="Action">{{.Action}}</td>
+            <td role="cell"></td>
+          </tr>
+          {{- end}}
+          {{- range .Overrides}}
+          <tr role="row" data-override="{{.Kind}}:{{.Subject}}:{{.Quota}}">
+            <td role="cell" data-label="For">{{.Kind}} {{if eq .Kind "group"}}<a href="/admin/groups/{{.SubjectID}}">{{.Subject}}</a>{{else}}<a href="/admin/users/{{.SubjectID}}">{{.Subject}}</a>{{end}}</td>
+            <td role="cell" data-label="Quota">{{.Label}}</td>
+            <td role="cell" data-label="Limit" class="mono">{{.Limit}}</td>
+            <td role="cell" data-label="Action">{{.Action}}</td>
+            <td role="cell" class="row-actions">
+              <form method="post" action="/admin/fleet/quotas/delete" data-confirm="Remove the {{.Label}} setting of {{.Kind}} {{.Subject}}? The defaults, or the user's groups' settings, apply again.">
+                <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="subject_id" value="{{.SubjectID}}"><input type="hidden" name="quota" value="{{.Quota}}">
+                <button class="btn btn-small" type="submit">Remove</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      <p class="muted small">A user's own setting wins over their groups'; between groups the most generous applies. Defaults are set in the configuration file's quotas block.</p>
+    </section>
+    <section class="card" aria-labelledby="set-quota-heading">
+      <div class="card-head"><h2 id="set-quota-heading">Set a quota</h2></div>
+      <form method="post" action="/admin/fleet/quotas">
+        <div class="form-row">
+          <label class="caption" for="quota_kind">For</label>
+          <div class="field">
+            <select id="quota_kind" name="kind">
+              <option value="user"{{if eq .Kind "user"}} selected{{end}}>User</option>
+              <option value="group"{{if eq .Kind "group"}} selected{{end}}>Group</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="quota_subject">Name</label>
+          <div class="field"><input id="quota_subject" type="text" name="subject" value="{{.Subject}}" required spellcheck="false" autocapitalize="none" placeholder="vera"><span class="muted small">The user's username or the group's name.</span></div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="quota_name">Quota</label>
+          <div class="field">
+            <select id="quota_name" name="quota">
+              {{- $q := .Quota}}
+              {{- range .Quotas}}
+              <option value="{{.Name}}"{{if eq .Name $q}} selected{{end}}>{{.Label}}</option>
+              {{- end}}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="quota_limit">Limit</label>
+          <div class="field"><input id="quota_limit" type="text" name="limit" value="{{.Limit}}" required spellcheck="false" autocapitalize="none" placeholder="5"><span class="muted small"><code>unlimited</code>, a number of servers, a size such as <code>200G</code>, or hours or dollars a month.</span></div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="quota_action">Action</label>
+          <div class="field">
+            <select id="quota_action" name="action">
+              <option value=""{{if eq .Action ""}} selected{{end}}>none (unlimited only)</option>
+              <option value="warn"{{if eq .Action "warn"}} selected{{end}}>warn</option>
+              <option value="block"{{if eq .Action "block"}} selected{{end}}>block new servers and starts</option>
+              <option value="stop"{{if eq .Action "stop"}} selected{{end}}>stop: also stop servers past an hours or cost cap</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit">Set quota</button></div>
+      </form>
+    </section>
+  </div>
+</div>
+{{- end}}
+{{- end}}

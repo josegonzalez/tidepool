@@ -54,6 +54,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
@@ -177,6 +178,12 @@ type VM struct {
 	// the first time it reached running, until its lifetime action
 	// stopped it.
 	LifetimeStartedAt time.Time
+	// Cost is the provider's last estimate for the server's instance
+	// (§7.21.2).
+	Cost Cost
+	// Warnings are the quota warnings (§7.21.1) of the create or start
+	// that returned the server; nothing stores them.
+	Warnings []string
 }
 
 // Event is one line of a server's progress log and lifecycle. A
@@ -229,6 +236,9 @@ type Options struct {
 	Providers *providers.Service
 	Templates *templates.Service
 	Enroll    *enroll.Service
+	// Quotas checks creates and starts against the owner's quotas
+	// (§7.21). Nil checks none.
+	Quotas *quotas.Service
 	// Config returns the configuration in effect. Required.
 	Config func() *config.Config
 	// SSHCAKey returns the active SSH CA public key in authorized_keys
@@ -248,6 +258,7 @@ type Service struct {
 	provs  *providers.Service
 	tpls   *templates.Service
 	enroll *enroll.Service
+	quotas *quotas.Service
 	cfg    func() *config.Config
 	clock  clock.Clock
 	log    *slog.Logger
@@ -267,7 +278,7 @@ type Service struct {
 // reads the installation's id, making it on first start.
 func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
-		enroll: o.Enroll, cfg: o.Config, sshCAKey: o.SSHCAKey, clock: o.Clock, log: o.Logger}
+		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -364,7 +375,7 @@ func newID() string { return strings.ToLower(rand.Text()) }
 const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.template_id, coalesce(t.name, v.template_id),
 	v.template_version, v.provider_id, v.region, v.arch, v.state, coalesce(v.instance_id, ''), coalesce(v.addresses, ''),
 	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at, v.agent_last_seen_at,
-	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at`
+	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at, v.cost_hourly_cents`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -374,11 +385,13 @@ func scanVM(r scanner) (VM, error) {
 	var v VM
 	var addrs string
 	var running, terminated, seen, active, lifetime sql.NullTime
+	var rate sql.NullFloat64
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
-		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime); err != nil {
+		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate); err != nil {
 		return VM{}, err
 	}
+	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}
 	if addrs != "" {
 		_ = json.Unmarshal([]byte(addrs), &v.Addresses)
 	}

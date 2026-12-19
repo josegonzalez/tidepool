@@ -41,6 +41,8 @@ type fakeFleet struct {
 	raceTo vms.State
 	// onCreate runs after Create makes a server, without the lock.
 	onCreate func(v vms.VM)
+	// warnings are the quota warnings Start and Create return.
+	warnings []string
 }
 
 func newFakeFleet(clk clock.Clock) *fakeFleet {
@@ -154,11 +156,13 @@ func (f *fakeFleet) Start(_ context.Context, id string) (vms.VM, jobs.Job, error
 	f.started = append(f.started, id)
 	v := f.setLocked(id, vms.StateBootstrapping, "")
 	hook := f.onStart
+	warnings := f.warnings
 	f.mu.Unlock()
 	f.hub.Publish(vms.StreamState, v)
 	if hook != nil {
 		hook(v)
 	}
+	v.Warnings = warnings
 	return v, jobs.Job{ID: "job-start"}, nil
 }
 

@@ -93,6 +93,12 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		} else if taken {
 			return ErrNameTaken
 		}
+		if s.quotas != nil {
+			var err error
+			if v.Warnings, err = s.quotas.CheckTx(ctx, tx, record, c.UserID, ""); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id,
 			region, arch, state, created_at, updated_at)
 			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -225,6 +231,9 @@ func (s *Service) transition(ctx context.Context, id string, from []State, to St
 // setStateTx writes the server's new state, and its error for failed.
 func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, errMsg string) (VM, error) {
 	now := s.clock.Now().UTC()
+	if err := s.accrueTx(ctx, tx, v.ID, to, now); err != nil {
+		return VM{}, err
+	}
 	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?`
 	args := []any{string(to), now, nullStr(errMsg)}
 	switch to {
@@ -278,11 +287,36 @@ func (s *Service) enqueue(ctx context.Context, kind string, job *jobs.Job, opts 
 }
 
 // Start starts a stopped server (§7.4.5): it is bootstrapping until its
-// agent connects again. Audited as vm.start.
+// agent connects again. The owner's quotas are checked first (§7.21):
+// one that refuses answers a *quotas.ExceededError, and the server's
+// Warnings hold the quota warnings. Audited as vm.start.
 func (s *Service) Start(ctx context.Context, id string) (VM, jobs.Job, error) {
 	var job jobs.Job
-	v, err := s.transition(ctx, id, []State{StateStopped}, StateBootstrapping, "vm.start", s.enqueue(ctx, KindStart, &job))
+	var warnings []string
+	enqueue := s.enqueue(ctx, KindStart, &job)
+	v, err := s.transition(ctx, id, []State{StateStopped}, StateBootstrapping, "vm.start", func(tx *sql.Tx, v VM) error {
+		if s.quotas != nil {
+			var err error
+			if warnings, err = s.quotas.CheckTx(ctx, tx, s.recorder(ctx, tx), v.OwnerID, v.ID); err != nil {
+				return err
+			}
+		}
+		return enqueue(tx, v)
+	})
+	v.Warnings = warnings
 	return v, job, err
+}
+
+// recorder returns an activity.RecordFunc that records entries in tx and
+// publishes them once it commits, as feed.Tx's does.
+func (s *Service) recorder(ctx context.Context, tx *sql.Tx) activity.RecordFunc {
+	return func(e activity.Entry) error {
+		e, err := s.feed.RecordTx(ctx, tx, e)
+		if err == nil {
+			s.st.AfterCommit(tx, func() { s.feed.Publish(e) })
+		}
+		return err
+	}
 }
 
 // Stop stops a running or bootstrapping server, keeping its disk.

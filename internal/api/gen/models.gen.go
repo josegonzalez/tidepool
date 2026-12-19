@@ -607,6 +607,96 @@ func (e ProviderCreateType) Valid() bool {
 	}
 }
 
+// Defines values for QuotaAction.
+const (
+	QuotaActionBlock QuotaAction = "block"
+	QuotaActionStop  QuotaAction = "stop"
+	QuotaActionWarn  QuotaAction = "warn"
+)
+
+// Valid indicates whether the value is a known member of the QuotaAction enum.
+func (e QuotaAction) Valid() bool {
+	switch e {
+	case QuotaActionBlock:
+		return true
+	case QuotaActionStop:
+		return true
+	case QuotaActionWarn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for QuotaInEffectSource.
+const (
+	QuotaInEffectSourceDefault QuotaInEffectSource = "default"
+	QuotaInEffectSourceGroup   QuotaInEffectSource = "group"
+	QuotaInEffectSourceUser    QuotaInEffectSource = "user"
+)
+
+// Valid indicates whether the value is a known member of the QuotaInEffectSource enum.
+func (e QuotaInEffectSource) Valid() bool {
+	switch e {
+	case QuotaInEffectSourceDefault:
+		return true
+	case QuotaInEffectSourceGroup:
+		return true
+	case QuotaInEffectSourceUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for QuotaName.
+const (
+	ConcurrentJobs QuotaName = "concurrent_jobs"
+	ConcurrentVms  QuotaName = "concurrent_vms"
+	Cost           QuotaName = "cost"
+	JobHours       QuotaName = "job_hours"
+	Storage        QuotaName = "storage"
+	VmHours        QuotaName = "vm_hours"
+)
+
+// Valid indicates whether the value is a known member of the QuotaName enum.
+func (e QuotaName) Valid() bool {
+	switch e {
+	case ConcurrentJobs:
+		return true
+	case ConcurrentVms:
+		return true
+	case Cost:
+		return true
+	case JobHours:
+		return true
+	case Storage:
+		return true
+	case VmHours:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for QuotaOverrideSubjectKind.
+const (
+	QuotaOverrideSubjectKindGroup QuotaOverrideSubjectKind = "group"
+	QuotaOverrideSubjectKindUser  QuotaOverrideSubjectKind = "user"
+)
+
+// Valid indicates whether the value is a known member of the QuotaOverrideSubjectKind enum.
+func (e QuotaOverrideSubjectKind) Valid() bool {
+	switch e {
+	case QuotaOverrideSubjectKindGroup:
+		return true
+	case QuotaOverrideSubjectKindUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RecordingPolicy.
 const (
 	RecordingPolicyOutput      RecordingPolicy = "output"
@@ -3006,6 +3096,88 @@ type ProviderUpdate struct {
 	Script *ProviderScriptInput `json:"script,omitempty"`
 }
 
+// QuotaAction defines model for QuotaAction.
+type QuotaAction string
+
+// QuotaInEffect A quota in effect and, in a status, its use.
+type QuotaInEffect struct {
+	Action *QuotaAction `json:"action,omitempty"`
+
+	// Enforced Whether creates and starts check it; job quotas wait for jobs.
+	Enforced bool `json:"enforced"`
+
+	// Group The group whose setting applies, for source `group`.
+	Group *string `json:"group,omitempty"`
+
+	// Limit The limit as the configuration file writes it, such as `3`, `200G`, `100` or `unlimited`. Hours and dollars count a month.
+	Limit     string              `json:"limit"`
+	Quota     QuotaName           `json:"quota"`
+	Source    QuotaInEffectSource `json:"source"`
+	Unlimited bool                `json:"unlimited"`
+
+	// Used The use in the limit's unit (servers, bytes, hours, dollars), rounded to 2 decimals.
+	Used *float64 `json:"used,omitempty"`
+}
+
+// QuotaInEffectSource defines model for QuotaInEffect.Source.
+type QuotaInEffectSource string
+
+// QuotaName defines model for QuotaName.
+type QuotaName string
+
+// QuotaOverride defines model for QuotaOverride.
+type QuotaOverride struct {
+	Action *QuotaAction `json:"action,omitempty"`
+	Limit  string       `json:"limit"`
+	Quota  QuotaName    `json:"quota"`
+
+	// Subject The user's username or the group's name.
+	Subject     string                   `json:"subject"`
+	SubjectId   string                   `json:"subject_id"`
+	SubjectKind QuotaOverrideSubjectKind `json:"subject_kind"`
+	Unlimited   bool                     `json:"unlimited"`
+	UpdatedAt   time.Time                `json:"updated_at"`
+}
+
+// QuotaOverrideSubjectKind defines model for QuotaOverride.SubjectKind.
+type QuotaOverrideSubjectKind string
+
+// QuotaOverview defines model for QuotaOverview.
+type QuotaOverview struct {
+	Defaults  []QuotaInEffect `json:"defaults"`
+	Overrides []QuotaOverride `json:"overrides"`
+	Period    string          `json:"period"`
+	Templates []TemplateCost  `json:"templates"`
+	Users     []QuotaStatus   `json:"users"`
+	WarnAt    float64         `json:"warn_at"`
+}
+
+// QuotaSettingInput defines model for QuotaSettingInput.
+type QuotaSettingInput struct {
+	Action *QuotaAction `json:"action,omitempty"`
+
+	// Limit `unlimited`, a whole number, a size such as `200G`, or a number of hours or dollars a month.
+	Limit string `json:"limit"`
+}
+
+// QuotaStatus defines model for QuotaStatus.
+type QuotaStatus struct {
+	// CostCents The estimated cost this month in cents, rounded to 2 decimals.
+	CostCents float64 `json:"cost_cents"`
+
+	// CostKnown Whether any provider reported an estimate this month; without one the cost is unknown and 0.
+	CostKnown bool `json:"cost_known"`
+
+	// Period The UTC month hours and cost count, as 2026-12.
+	Period   string          `json:"period"`
+	Quotas   []QuotaInEffect `json:"quotas"`
+	UserId   string          `json:"user_id"`
+	Username string          `json:"username"`
+
+	// WarnAt The share of an hours or cost cap that warns, in percent.
+	WarnAt float64 `json:"warn_at"`
+}
+
 // Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
 type Recording struct {
 	Id string `json:"id"`
@@ -3191,6 +3363,18 @@ type Template struct {
 
 // TemplateSource `config` templates are declared in the configuration file and win over a database template of the same name.
 type TemplateSource string
+
+// TemplateCost defines model for TemplateCost.
+type TemplateCost struct {
+	// CostCents Their estimated cost this month in cents, rounded to 2 decimals.
+	CostCents float64 `json:"cost_cents"`
+	CostKnown bool    `json:"cost_known"`
+
+	// Hours Its servers' hours this UTC month, rounded to 2 decimals.
+	Hours      float64 `json:"hours"`
+	Template   string  `json:"template"`
+	TemplateId string  `json:"template_id"`
+}
 
 // TemplateCreate defines model for TemplateCreate.
 type TemplateCreate struct {
@@ -3923,9 +4107,12 @@ type VM struct {
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
 
 	// AgentVersion The version the agent's last tunnel named.
-	AgentVersion *string   `json:"agent_version,omitempty"`
-	Arch         VMArch    `json:"arch"`
-	CreatedAt    time.Time `json:"created_at"`
+	AgentVersion *string `json:"agent_version,omitempty"`
+	Arch         VMArch  `json:"arch"`
+
+	// CostHourlyCents The hourly estimate the server's provider last reported for its instance, in cents (PRD §7.21.2); absent when it reported none.
+	CostHourlyCents *float64  `json:"cost_hourly_cents,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
 
 	// Error Why the server failed.
 	Error *string `json:"error,omitempty"`
@@ -3964,6 +4151,9 @@ type VMAction struct {
 	// JobId The job that carries the action out.
 	JobId string `json:"job_id"`
 	Vm    VM     `json:"vm"`
+
+	// Warnings The quota warnings of a create or start (PRD §7.21.1), absent when there are none.
+	Warnings *[]string `json:"warnings,omitempty"`
 }
 
 // VMAddresses defines model for VMAddresses.
@@ -4302,6 +4492,9 @@ type CreateProviderJSONRequestBody = ProviderCreate
 
 // UpdateProviderJSONRequestBody defines body for UpdateProvider for application/json ContentType.
 type UpdateProviderJSONRequestBody = ProviderUpdate
+
+// SetQuotaJSONRequestBody defines body for SetQuota for application/json ContentType.
+type SetQuotaJSONRequestBody = QuotaSettingInput
 
 // CreateTemplateJSONRequestBody defines body for CreateTemplate for application/json ContentType.
 type CreateTemplateJSONRequestBody = TemplateCreate

@@ -285,6 +285,9 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	var res providers.CreateResult
 	// The Service checked the result's shape.
 	_ = resp.Decode(&res)
+	if err := s.setRate(ctx, v.ID, resp.CostEstimate); err != nil {
+		return providers.CreateResult{}, "", err
+	}
 	return res, tok.ID, nil
 }
 
@@ -448,6 +451,9 @@ func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
 		return s.fail(ctx, v, job, StateBootstrapping, &secretError{err: err, secret: token})
 	}
 	s.event(ctx, v.ID, "start", "instance started")
+	if err := s.setRate(ctx, v.ID, resp.CostEstimate); err != nil {
+		return s.fail(ctx, v, job, StateBootstrapping, err)
+	}
 	var res providers.StartResult
 	// The Service checked the result's shape.
 	_ = resp.Decode(&res)

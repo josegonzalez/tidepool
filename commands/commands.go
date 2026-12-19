@@ -73,6 +73,21 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"tokens revoke": func() (cli.Command, error) {
 			return &TokensRevokeCommand{apiCommand: api()}, nil
 		},
+		"quotas show": func() (cli.Command, error) {
+			return &QuotasShowCommand{apiCommand: api()}, nil
+		},
+		"quotas list": func() (cli.Command, error) {
+			return &QuotasListCommand{apiCommand: api()}, nil
+		},
+		"quotas settings": func() (cli.Command, error) {
+			return &QuotasSettingsCommand{apiCommand: api()}, nil
+		},
+		"quotas set": func() (cli.Command, error) {
+			return &QuotasSetCommand{apiCommand: api()}, nil
+		},
+		"quotas clear": func() (cli.Command, error) {
+			return &QuotasClearCommand{apiCommand: api()}, nil
+		},
 		"groups list": func() (cli.Command, error) {
 			return &GroupsListCommand{apiCommand: api()}, nil
 		},

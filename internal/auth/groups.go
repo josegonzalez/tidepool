@@ -278,8 +278,8 @@ func (s *Service) UpdateGroup(ctx context.Context, id string, in GroupInput) (Gr
 	return g, err
 }
 
-// DeleteGroup deletes a group with its memberships and permission set
-// assignments, and ends its members' streams.
+// DeleteGroup deletes a group with its memberships, permission set
+// assignments and quota settings, and ends its members' streams.
 func (s *Service) DeleteGroup(ctx context.Context, id string) error {
 	var members []string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
@@ -291,6 +291,10 @@ func (s *Service) DeleteGroup(ctx context.Context, id string) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM subject_permission_sets WHERE subject_kind = 'group' AND subject_id = ?`, g.ID); err != nil {
+			return err
+		}
+		// Its quota settings (§7.21.1) go with it.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM quotas WHERE subject_kind = 'group' AND subject_id = ?`, g.ID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id = ?`, g.ID); err != nil {

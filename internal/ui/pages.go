@@ -16,8 +16,10 @@ import (
 // feed. Refused says a card's action was refused.
 type homeView struct {
 	Refused string
-	Cards   *cardsView
-	Feed    *feedView
+	// Warnings are the quota warnings of a card's start (§7.21.1).
+	Warnings []string
+	Cards    *cardsView
+	Feed     *feedView
 }
 
 // home serves the activity page (PRD §14.2): the user's server cards,
@@ -86,7 +88,8 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
 		return
 	}
-	u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: &homeView{Refused: u.homeRefusal(r), Cards: cards, Feed: feed}})
+	u.renderPage(w, r, "home", pageData{Title: "Activity", Nav: nav("Activity"), Page: &homeView{Refused: u.homeRefusal(r),
+		Warnings: u.homeWarnings(r), Cards: cards, Feed: feed}})
 }
 
 // renderPage fills in what every page shares (the theme and the account

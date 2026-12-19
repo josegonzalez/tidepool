@@ -60,6 +60,9 @@
   {{- with .Error}}
   <p id="vm-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
   {{- end}}
+  {{- range .Warnings}}
+  <p class="notice notice-warn" role="status" data-quota-warning>Quota warning: {{.}}.</p>
+  {{- end}}
   {{- if and (eq $vm.State "failed") $vm.Error}}
   <p class="server-failure">Failed: {{$vm.Error}}</p>
   {{- end}}

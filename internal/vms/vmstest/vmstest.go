@@ -27,6 +27,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -58,7 +59,9 @@ type Env struct {
 	Templates *templates.Service
 	PKI       *pki.PKI
 	Enroll    *enroll.Service
-	Service   *vms.Service
+	// Quotas checks the Service's creates and starts (§7.21).
+	Quotas  *quotas.Service
+	Service *vms.Service
 	// Ctx acts as ada.
 	Ctx context.Context
 	// Template is go-dev, on the Fake, with regions local and remote.
@@ -84,6 +87,9 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	cfg, err := config.LoadWith("", func(string) (string, bool) { return "", false })
 	check(tb, err)
 	cfg.Server.PublicURL = "https://tidepool.example.com"
+	// Tests make as many servers as they need; quotas' own tests set
+	// the limits they check.
+	cfg.Quotas.ConcurrentVMs.Limit = config.Unlimited
 	cfg.Providers = config.Providers{{Name: "fake", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: "/fake.sh"}}}
 	e.Config = cfg
 	conf := func() *config.Config { return e.Config }
@@ -99,8 +105,9 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.PKI, err = pki.Load(tb.Context(), pki.Options{Source: pkitest.Keys(tb), Store: e.Store, Clock: e.Clock})
 	check(tb, err)
 	e.Enroll = enroll.New(enroll.Options{Store: e.Store, Recorder: e.Recorder, PKI: e.PKI, Clock: e.Clock})
+	e.Quotas = quotas.New(quotas.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Config: conf, Clock: e.Clock})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
-		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
+		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
 		Clock: e.Clock})
 	check(tb, err)
 	for i, u := range []struct{ id, name, role string }{{Ada, "ada", "admin"}, {Bob, "bob", "developer"}} {

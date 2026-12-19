@@ -52,6 +52,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/providers/tofu"
+	"github.com/josegonzalez/tidepool/internal/quotas"
+	"github.com/josegonzalez/tidepool/internal/quotas/quotasapi"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/reconcile/reconcileapi"
 	"github.com/josegonzalez/tidepool/internal/recording"
@@ -388,13 +390,21 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// it listens. Their agents' bootstraps make them running, and the
 	// OIDC issuer names their owners and templates.
 	queue := jobs.New(st, jobs.Options{Clock: c.clock, Logger: logger, ShutdownTimeout: JobsShutdownTimeout})
+	// Quotas (§7.21) are checked on every create and start, and a sweep
+	// every 5 minutes stops the servers of users past a monthly `stop`
+	// cap, audited as vm.stop with reason quota.
+	quotaSvc := quotas.New(quotas.Options{Store: st, Recorder: rec, Feed: feed, Config: mgr.Current, Clock: c.clock, Logger: logger})
 	vmSvc, err := vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
-		Templates: tplSvc, Enroll: enrollSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey, Clock: c.clock,
+		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey, Clock: c.clock,
 		Logger: logger})
 	if err != nil {
 		return err
 	}
 	oidcOpts.Lookup = oidcLookup(vmSvc)
+	quotaSvc.OnStop(func(ctx context.Context, id string) error {
+		_, _, err := vmSvc.StopFor(ctx, id, "quota")
+		return err
+	})
 	// Reconciliation (§7.1.4) compares the providers' instances with the
 	// servers at startup and every reconcile.interval, in a job.
 	reconciler := reconcile.New(reconcile.Options{Store: st, Recorder: rec, Queue: queue, Providers: provSvc, VMs: vmSvc,
@@ -464,7 +474,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, Terminal: true})
+		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, Terminal: true})
 	if err != nil {
 		return err
 	}
@@ -515,6 +525,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
+			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: hostKeys, VMs: vmSvc})(r)
@@ -607,6 +618,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// queue's stop and terminate jobs.
 	timersDone := make(chan struct{})
 	go func() { vmSvc.RunTimers(runCtx); close(timersDone) }()
+	quotasDone := make(chan struct{})
+	go func() { quotaSvc.Run(runCtx); close(quotasDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -660,6 +673,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if ferr := vmSvc.FlushActivity(context.Background()); ferr != nil {
 		logger.Error("recording the gateway's last activity", "error", ferr.Error())
 	}
+	<-quotasDone
 	return err
 }
 

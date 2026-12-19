@@ -64,7 +64,7 @@ test("creating a server and following it through its life", async ({ join, reque
   await page.goto("/");
   const card = page.getByRole("article", { name });
   await expect(card).toContainText("running");
-  await expect(page.locator("#server-cards [data-count]")).toHaveText("1 server");
+  await expect(page.locator("#server-cards [data-count]")).toHaveText("1 of 3 servers in use");
 
   // Stop from the card: the card follows it to stopped and offers Start.
   await card.getByRole("button", { name: `Stop ${name}` }).click();
@@ -122,7 +122,7 @@ test("the cards stay when the session ends", async ({ join, request }) => {
   await agentConnected(request, vm.id);
   expect((await reload).status()).toBe(401);
   await expect(card).toContainText("bootstrapping");
-  await expect(page.locator("#server-cards [data-count]")).toHaveText("1 server");
+  await expect(page.locator("#server-cards [data-count]")).toHaveText("1 of 3 servers in use");
 });
 
 test("a refusal's message stays and focus stays on the page", async ({ join, request }) => {

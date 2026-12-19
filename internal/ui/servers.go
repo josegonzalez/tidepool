@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
@@ -281,6 +282,9 @@ func createError(err error) (status int, field, msg string) {
 	case errors.Is(err, vmsapi.ErrCreateLimited):
 		return http.StatusForbidden, "", "An API token limited to servers can't create one."
 	}
+	if qe, ok := errors.AsType[*quotas.ExceededError](err); ok {
+		return http.StatusConflict, "", "Over quota: " + qe.Message() + "."
+	}
 	return 0, "", ""
 }
 
@@ -311,7 +315,11 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
 		return
 	}
-	seeOther(w, serversPage+"/"+v.ID)
+	target := serversPage + "/" + v.ID
+	if len(v.Warnings) > 0 {
+		target += "?" + url.Values{warnedParam: {"1"}}.Encode()
+	}
+	seeOther(w, target)
 }
 
 // --- the detail page ------------------------------------------------------
@@ -343,6 +351,9 @@ type serverDetailView struct {
 	// next action.
 	ReloadURL string
 	Error     string
+	// Warnings are the quota warnings of the create or start that led
+	// here (§7.21.1).
+	Warnings []string
 	// Sessions are the server's latest sessions, when sessions are
 	// served; ShowSessions says they are.
 	Sessions     []sessionView
@@ -447,9 +458,17 @@ func (u *UI) serverDetail(w http.ResponseWriter, r *http.Request, v vms.VM, curs
 	// read, appending the lines that come after.
 	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: refusedMessage("The server", refused),
 		StreamURL: "/api/vms/" + url.PathEscape(v.ID) + "/stream?" + url.Values{events.AfterParam: {cursor}}.Encode()}
+	if refused == refusedQuota {
+		d.Error = u.quotaRefusal(r, "The server", v.OwnerID, v.ID)
+	}
 	d.ReloadURL = d.VM.Href
 	if d.Error != "" {
 		d.ReloadURL += "?" + url.Values{refusedParam: {refused}}.Encode()
+	}
+	if d.Error == "" && r.URL.Query().Get(warnedParam) != "" {
+		d.Warnings = u.quotaNotes(r, v.OwnerID, v.ID)
+		// The live reloads keep showing them.
+		d.ReloadURL += "?" + url.Values{warnedParam: {"1"}}.Encode()
 	}
 	d.VM.TerminalHref = u.terminalHref(auth.FromContext(r.Context()), v)
 	d.VM.Provider = v.ProviderID
@@ -516,13 +535,17 @@ func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Con
 			u.serversFailed(w, r, err)
 			return
 		}
-		if _, _, err := do(u.vms, ctx, v.ID); err != nil {
-			if !errors.Is(err, vms.ErrState) {
+		done, _, err := do(u.vms, ctx, v.ID)
+		if err != nil {
+			refused := action
+			if _, ok := errors.AsType[*quotas.ExceededError](err); ok {
+				refused = refusedQuota
+			} else if !errors.Is(err, vms.ErrState) {
 				u.serversFailed(w, r, err)
 				return
 			}
 			if r.Header.Get("HX-Request") != "true" {
-				back := url.Values{refusedParam: {action}}
+				back := url.Values{refusedParam: {refused}}
 				target := serversPage + "/" + v.ID
 				if r.PostForm.Get("back") == "home" {
 					back.Set("vm", v.ID)
@@ -535,14 +558,21 @@ func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Con
 			if cur, gerr := u.vms.Get(ctx, v.ID); gerr == nil {
 				v = cur
 			}
-			u.serverDetail(w, r, v, cursor, http.StatusConflict, action)
+			u.serverDetail(w, r, v, cursor, http.StatusConflict, refused)
 			return
+		}
+		query := ""
+		if len(done.Warnings) > 0 {
+			query = "?" + url.Values{warnedParam: {"1"}}.Encode()
 		}
 		if r.PostForm.Get("back") == "home" {
-			seeOther(w, "/")
+			if query != "" {
+				query = "?" + url.Values{warnedParam: {"1"}, "vm": {v.ID}}.Encode()
+			}
+			seeOther(w, "/"+query)
 			return
 		}
-		seeOther(w, serversPage+"/"+v.ID)
+		seeOther(w, serversPage+"/"+v.ID+query)
 	}
 }
 
@@ -550,9 +580,12 @@ func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Con
 
 // cardsView is the home page's server cards.
 type cardsView struct {
-	SignedIn  bool
-	Cards     []serverView
-	Count     int
+	SignedIn bool
+	Cards    []serverView
+	Count    int
+	// Quota is the line beside the heading: the servers in use of the
+	// user's quota, and the month's hours and cost (§7.21).
+	Quota     string
 	StreamURL string
 }
 
@@ -571,7 +604,8 @@ func (u *UI) serverCards(r *http.Request) (*cardsView, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &cardsView{SignedIn: true, Count: len(list), StreamURL: streamURL(url.Values{"mine": {"1"}}, cursor)}
+	c := &cardsView{SignedIn: true, Count: len(list), Quota: u.quotaLine(r, p.User.ID, len(list)),
+		StreamURL: streamURL(url.Values{"mine": {"1"}}, cursor)}
 	now := u.clock.Now()
 	for i, v := range list {
 		if i == maxCards {
@@ -595,7 +629,25 @@ func (u *UI) homeRefusal(r *http.Request) string {
 	if err != nil {
 		return ""
 	}
+	if q.Get(refusedParam) == refusedQuota {
+		return u.quotaRefusal(r, v.Name, v.OwnerID, v.ID)
+	}
 	return refusedMessage(v.Name, q.Get(refusedParam))
+}
+
+// homeWarnings are the quota warnings of the start a card on the home
+// page made, from the query it came back with (warned and vm).
+func (u *UI) homeWarnings(r *http.Request) []string {
+	q := r.URL.Query()
+	p := auth.FromContext(r.Context())
+	if u.vms == nil || p == nil || q.Get(warnedParam) == "" {
+		return nil
+	}
+	v, err := vmsapi.Visible(r.Context(), u.vms, p, q.Get("vm"))
+	if err != nil {
+		return nil
+	}
+	return u.quotaNotes(r, v.OwnerID, v.ID)
 }
 
 // --- the live stream ------------------------------------------------------
