@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,10 +29,12 @@ const (
 // probes are the held create jobs released as a degraded provider's
 // probe, by job id, with the provider's name and when each was released:
 // a provider with no list mode and no instance to ask about is probed by
-// its oldest waiting create.
+// the waiting create probed least recently. tried counts how many times
+// each create was the probe, and when it last was.
 type probes struct {
-	mu sync.Mutex
-	m  map[string]probe
+	mu    sync.Mutex
+	m     map[string]probe
+	tried map[string]tries
 }
 
 type probe struct {
@@ -39,13 +42,44 @@ type probe struct {
 	at       time.Time
 }
 
-// take reports whether the job is a probe, forgetting it.
-func (p *probes) take(id string) bool {
+type tries struct {
+	n    int
+	last time.Time
+}
+
+// take reports whether the job is a probe, forgetting it, and how many
+// times it has been the probe.
+func (p *probes) take(id string) (bool, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	_, ok := p.m[id]
 	delete(p.m, id)
-	return ok
+	return ok, p.tried[id].n
+}
+
+// last is when the job was last the probe; zero when it never was.
+func (p *probes) last(id string) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.tried[id].last
+}
+
+// tracked returns the jobs whose tries are kept.
+func (p *probes) tracked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]string, 0, len(p.tried))
+	for id := range p.tried {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// forget drops the job's tries.
+func (p *probes) forget(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.tried, id)
 }
 
 // of returns the job released as the provider's probe, and when.
@@ -64,17 +98,30 @@ func (p *probes) add(id, name string, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m == nil {
-		p.m = map[string]probe{}
+		p.m, p.tried = map[string]probe{}, map[string]tries{}
 	}
 	p.m[id] = probe{provider: name, at: at}
+	t := p.tried[id]
+	p.tried[id] = tries{n: t.n + 1, last: at}
 }
+
+type countedKey struct{}
+
+// counted reports whether a probe's failed calls count against its
+// create's attempts: it has been the probe retries.attempts times.
+func counted(ctx context.Context) bool { v, _ := ctx.Value(countedKey{}).(bool); return v }
 
 // hold reports whether the job must wait for its server's provider,
 // which is degraded (§7.34.4), and returns the context its calls run
 // with: a probe's, for the create released as the provider's probe.
 func (s *Service) hold(ctx context.Context, v VM, job jobs.Job) (context.Context, error) {
-	if s.probes.take(job.ID) {
-		return providers.WithProbe(ctx), nil
+	if ok, n := s.probes.take(job.ID); ok {
+		ctx = providers.WithProbe(ctx)
+		if job.MaxAttempts > 0 && n > job.MaxAttempts {
+			// It has had its probe tries: it fails as any create does.
+			ctx = context.WithValue(ctx, countedKey{}, true)
+		}
+		return ctx, nil
 	}
 	name, err := s.providerName(ctx, v)
 	if err != nil || s.provs.Health(name) != providers.HealthDegraded {
@@ -217,23 +264,37 @@ func (s *Service) Probe(ctx context.Context, name string) {
 		}
 		s.probes.take(id)
 	}
+	s.forgetProbes(ctx)
 	held, err := s.queue.Held(ctx, name)
 	if err != nil {
 		s.log.Error("vms: finding a create to probe a provider with", "provider", name, "error", err.Error())
 		return
 	}
+	// The create probed least recently goes first, so one whose call
+	// always fails doesn't keep the others from being tried.
+	held = slices.DeleteFunc(held, func(j jobs.Job) bool { return j.Kind != KindCreate })
+	slices.SortStableFunc(held, func(a, b jobs.Job) int { return s.probes.last(a.ID).Compare(s.probes.last(b.ID)) })
 	for _, j := range held {
-		if j.Kind != KindCreate {
-			continue
-		}
-		s.probes.add(j.ID, name, now)
 		if ok, err := s.queue.Wake(ctx, j.ID); err != nil || !ok {
-			s.probes.take(j.ID)
 			continue
 		}
+		// Should a worker take it before it is marked, it is held again
+		// and the stale mark is dropped by the next probe.
+		s.probes.add(j.ID, name, now)
 		s.log.Info("vms: probing a degraded provider with a waiting create", "provider", name, "vm", j.VMID)
 		s.probing(ctx, j, name)
 		return
+	}
+}
+
+// forgetProbes drops the tries of creates that no longer wait.
+func (s *Service) forgetProbes(ctx context.Context) {
+	for _, id := range s.probes.tracked() {
+		j, err := s.queue.Get(ctx, id)
+		if err == nil && (j.State == jobs.StatePending || j.State == jobs.StateRunning) {
+			continue
+		}
+		s.probes.forget(id)
 	}
 }
 

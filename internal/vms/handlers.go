@@ -137,9 +137,10 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	if errors.Is(err, providers.ErrUnsupported) {
 		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
 	}
-	if providers.IsProbe(ctx) && s.provs.Health(name) == providers.HealthDegraded {
+	if providers.IsProbe(ctx) && !counted(ctx) && s.provs.Health(name) == providers.HealthDegraded {
 		// A create released as the provider's probe whose call failed
-		// waits again without spending an attempt (§7.34.4).
+		// waits again without spending an attempt, until it has had
+		// retries.attempts probe tries (§7.34.4).
 		return providers.Response{}, jobs.Hold(name)
 	}
 	if _, ok := errors.AsType[*providers.Error](err); ok {

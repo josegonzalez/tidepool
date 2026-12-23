@@ -218,8 +218,10 @@ func (s *Service) failLate(ctx context.Context, v VM, msg string) error {
 // three heartbeats as missing, audited once as vm.agent_missing (§7.6.5),
 // and enqueues its offline check once it has been offline past the
 // template's grace and OfflineMargin, when its offline action is stop.
-// The time is counted from the service's start when that is later, so a
-// restart doesn't flag every running server.
+// The 90 seconds count from the service's start when that is later, so
+// a restart doesn't flag every running server; the grace counts from
+// when the agent was last seen, so a server its agent powered off while
+// the control server was down is checked soon after a restart.
 func (s *Service) checkAgent(ctx context.Context, cache versions, v VM) error {
 	now := s.clock.Now().UTC()
 	seen := latest(v.AgentLastSeenAt, v.RunningSince)
@@ -236,7 +238,7 @@ func (s *Service) checkAgent(ctx context.Context, cache versions, v VM) error {
 	if err != nil {
 		return fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 	}
-	if set.Agent.OfflineAction != ActionStop || now.Sub(since) < set.Agent.OfflineGrace.Std()+OfflineMargin ||
+	if set.Agent.OfflineAction != ActionStop || now.Sub(seen) < set.Agent.OfflineGrace.Std()+OfflineMargin ||
 		!s.offlineChecked.due(v.ID, now) {
 		return nil
 	}

@@ -95,10 +95,29 @@ func (e *env) due(id string) bool {
 	return !j.RunAt.After(e.clock.Now())
 }
 
-// TestProbeCreateFailsWithoutCounting: a create released as the probe
-// whose call fails waits again without spending an attempt, so probes
-// past its attempts don't fail the server.
-func TestProbeCreateFailsWithoutCounting(t *testing.T) {
+// probeRun runs the create released as the probe at its last attempt,
+// as the queue would see it, with its provider call failing.
+func (e *env) probeRun(id string) error {
+	e.t.Helper()
+	if !e.due(id) {
+		e.t.Fatalf("job %s wasn't released as the probe", id)
+	}
+	j, err := e.queue.Get(e.t.Context(), id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	j.Attempts = j.MaxAttempts
+	// Its retry's list isn't supported, so its create is the call.
+	e.fake.FailNext(providers.ModeList, unsupported)
+	e.fake.FailNext(providers.ModeCreate, errors.New("bad image"))
+	return e.svc.RunJob(e.t.Context(), j)
+}
+
+// TestProbeCreateTries: a create released as the probe whose call fails
+// waits again without spending an attempt for retries.attempts probe
+// tries; its next failed probe counts, so it fails with its error and
+// the next waiting create becomes the probe.
+func TestProbeCreateTries(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.probeByCreate()
@@ -107,39 +126,64 @@ func TestProbeCreateFailsWithoutCounting(t *testing.T) {
 		t.Fatal("the queued create wasn't held")
 	}
 	e.due(create.ID)
-	for i := range create.MaxAttempts + 2 {
+	for i := range create.MaxAttempts {
 		e.svc.Probe(e.t.Context(), "fake")
-		if !e.due(create.ID) {
-			t.Fatalf("probe %d didn't release the create", i)
-		}
-		j, err := e.queue.Get(e.t.Context(), create.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// As the queue would see the last attempt.
-		j.Attempts = j.MaxAttempts
-		// Its retry's list isn't supported, so its create is the call.
-		e.fake.FailNext(providers.ModeList, unsupported)
-		e.fake.FailNext(providers.ModeCreate, errors.New("still down"))
-		err = e.svc.RunJob(e.t.Context(), j)
-		if name, held := jobs.IsHold(err); !held || name != "fake" {
-			t.Fatalf("probe %d: the failed create wasn't held: %v", i, err)
+		if name, held := jobs.IsHold(e.probeRun(create.ID)); !held || name != "fake" {
+			t.Fatalf("probe %d: the failed create wasn't held", i)
 		}
 		if st := e.state(v.ID); st == vms.StateFailed {
 			t.Fatalf("probe %d failed the server", i)
 		}
 	}
-	if n := e.count(`SELECT count(*) FROM audit_events WHERE target_id = ? AND action = 'vm.probe'`, v.ID); n != create.MaxAttempts+2 {
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE target_id = ? AND action = 'vm.probe'`, v.ID); n != create.MaxAttempts {
 		t.Errorf("probes audited %d times", n)
 	}
 	if n := e.count(`SELECT count(*) FROM audit_events WHERE target_id = ? AND action = 'vm.wait'`, v.ID); n != 1 {
 		t.Errorf("hold audited %d times", n)
 	}
-	// The next probe that succeeds makes the server.
+	// Its tries are used up: the next failed probe fails it.
+	e.svc.Probe(e.t.Context(), "fake")
+	err := e.probeRun(create.ID)
+	if _, held := jobs.IsHold(err); held || err == nil {
+		t.Fatalf("a create past its probe tries = %v", err)
+	}
+	e.wantState(v.ID, vms.StateFailed)
+	if got, _ := e.svc.Get(e.t.Context(), v.ID); got.Error != "provider fake: create: exited with status 0" {
+		t.Errorf("error = %q", got.Error)
+	}
+	e.exec(`UPDATE jobs SET state = 'failed', held_by = NULL WHERE id = ?`, create.ID)
+	// The next waiting create is the probe, and a success makes it.
+	w, next := e.create(vms.CreateRequest{Queue: true})
+	e.exec(`UPDATE jobs SET held_by = 'fake', next_run_at = ? WHERE id = ?`, e.clock.Now().Add(time.Hour), next.ID)
 	e.svc.Probe(e.t.Context(), "fake")
 	e.fake.FailNext(providers.ModeList, unsupported)
-	e.runOK(create)
-	e.wantState(v.ID, vms.StateBootstrapping)
+	e.runOK(next)
+	e.wantState(w.ID, vms.StateBootstrapping)
+}
+
+// TestProbeCreatesAlternate: the waiting create probed least recently
+// is the next probe, so two take turns.
+func TestProbeCreatesAlternate(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.probeByCreate()
+	_, first := e.create(vms.CreateRequest{Queue: true})
+	_, second := e.create(vms.CreateRequest{Queue: true})
+	e.exec(`UPDATE jobs SET held_by = 'fake', next_run_at = ? WHERE kind = ?`, e.clock.Now().Add(time.Hour), vms.KindCreate)
+	for i, want := range []jobs.Job{first, second, first, second} {
+		e.clock.Advance(time.Second)
+		e.svc.Probe(e.t.Context(), "fake")
+		other := second
+		if want.ID == second.ID {
+			other = first
+		}
+		if e.due(other.ID) {
+			t.Fatalf("probe %d released the wrong create", i)
+		}
+		if _, held := jobs.IsHold(e.probeRun(want.ID)); !held {
+			t.Fatalf("probe %d wasn't held", i)
+		}
+	}
 }
 
 // TestProbeMarkerDropped: a create released as the probe that never runs
@@ -193,5 +237,30 @@ func TestReleaseRecovered(t *testing.T) {
 	e.svc.ReleaseRecovered(e.t.Context())
 	if !e.due(job.ID) {
 		t.Fatal("not released once the provider is healthy")
+	}
+}
+
+// TestOfflineCheckAfterRestart: a server whose agent went offline while
+// the control server was down is checked soon after a restart, as its
+// grace counts from when the agent was last seen.
+func TestOfflineCheckAfterRestart(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.running()
+	// go-dev's offline grace is 6 hours.
+	e.clock.Advance(7 * time.Hour)
+	conf := func() *config.Config { return *e.cfg }
+	again, err := vms.New(t.Context(), vms.Options{Store: e.st, Recorder: e.Recorder, Feed: e.Feed,
+		Queue: jobs.New(e.st, jobs.Options{Clock: e.clock}), Providers: e.Providers, Templates: e.tpls, Enroll: e.enroll,
+		Quotas: e.Quotas, Config: conf, Clock: e.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(91 * time.Second)
+	if err := again.CheckFailures(e.t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.jobsOf(v.ID, vms.KindOfflineCheck); len(got) != 1 {
+		t.Fatalf("offline checks = %d", len(got))
 	}
 }
