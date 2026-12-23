@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -277,20 +278,31 @@ func (s *Server) End(uid int, msg string) int {
 // Notify writes msg to the user of each running session, as a line on
 // its terminal or stderr, as a warning before the server's idle or
 // lifetime action (§7.22). It isn't recorded, and a file transfer's
-// session gets none. It returns how many it wrote to.
+// session gets none. It returns how many it wrote to. It writes outside
+// the server's lock, each write within noticeWriteTimeout, so a recorder
+// that stops reading holds up neither the server nor the other sessions
+// for long.
 func (s *Server) Notify(msg string) int {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	conns := maps.Clone(s.conns)
+	s.mu.Unlock()
 	n := 0
-	for c, l := range s.conns {
+	for c, l := range conns {
 		l.mu.Lock()
-		if l.started && !l.ended && !l.quiet && WriteJSON(c, FrameNotice, Message{Message: msg}) == nil {
-			n++
+		if l.started && !l.ended && !l.quiet {
+			_ = c.SetWriteDeadline(time.Now().Add(noticeWriteTimeout))
+			if WriteJSON(c, FrameNotice, Message{Message: msg}) == nil {
+				n++
+			}
+			_ = c.SetWriteDeadline(time.Time{})
 		}
 		l.mu.Unlock()
 	}
 	return n
 }
+
+// noticeWriteTimeout bounds writing a notice to one session's recorder.
+const noticeWriteTimeout = 5 * time.Second
 
 // liveOf is the live session of c.
 func (s *Server) liveOf(c *net.UnixConn) *live {

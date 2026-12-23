@@ -381,6 +381,11 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 		return 0, time.Time{}, err
 	}
 	list = append(list, stopped...)
+	listed := map[string]bool{}
+	for _, v := range list {
+		listed[v.ID] = true
+	}
+	s.pending.prune(listed)
 	cache := versions{}
 	ran := 0
 	var next time.Time

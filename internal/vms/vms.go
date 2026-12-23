@@ -291,6 +291,8 @@ type Service struct {
 	live liveSessions
 	// warned are told of each warning sent (warnings.go).
 	warned warnHooks
+	// pending are the pending warnings last published (warnings.go).
+	pending pendingWarnings
 	// agentRead, when set by a test, runs in Bootstrapped between its
 	// read and its write transaction.
 	agentRead func()

@@ -1025,17 +1025,21 @@ const noticeTimeout = 15 * time.Second
 func warningNotifier(gw interface{ Notify(vmID, msg string) int }, tunnels *tunnel.Hub, clk clock.Clock, log *slog.Logger) func(context.Context, vms.VM, vms.Warning) {
 	return func(ctx context.Context, v vms.VM, w vms.Warning) {
 		msg := w.Message(v.Name, clk.Now())
+		// The gateway writes in the background; the agent may take up to
+		// noticeTimeout, which the timer check doesn't wait for.
 		gw.Notify(v.ID, msg)
-		ctx, cancel := context.WithTimeout(ctx, noticeTimeout)
-		defer cancel()
-		err := tunnel.NoticeAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: v.ID}, msg)
-		switch {
-		case err == nil, errors.Is(err, tunnel.ErrNoTunnel):
-		case errors.Is(err, tunnel.ErrRefused):
-			log.Debug("vms: a server's agent doesn't take notices", slog.String("vm", v.ID))
-		default:
-			log.Warn("vms: telling a server's agent of a warning", slog.String("vm", v.ID), slog.String("error", err.Error()))
-		}
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, noticeTimeout)
+			defer cancel()
+			err := tunnel.NoticeAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: v.ID}, msg)
+			switch {
+			case err == nil, errors.Is(err, tunnel.ErrNoTunnel):
+			case errors.Is(err, tunnel.ErrRefused):
+				log.Debug("vms: a server's agent doesn't take notices", slog.String("vm", v.ID))
+			default:
+				log.Warn("vms: telling a server's agent of a warning", slog.String("vm", v.ID), slog.String("error", err.Error()))
+			}
+		}()
 	}
 }
 

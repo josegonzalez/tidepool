@@ -3,6 +3,7 @@ package vms_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,33 +14,45 @@ import (
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
-// warnings collects the warnings svc sends.
-func warnings(svc *vms.Service) chan vms.Warning {
-	got := make(chan vms.Warning, 32)
-	svc.OnWarning(func(_ context.Context, _ vms.VM, w vms.Warning) { got <- w })
-	return got
+// sentLog keeps the warnings a service sends, in order. The functions
+// told of a warning are called within the timer check, so a test reads
+// them once its check returns.
+type sentLog struct {
+	mu  sync.Mutex
+	got []vms.Warning
 }
 
-// nextWarning is the next warning sent; the functions told of it run in
-// goroutines of their own.
-func nextWarning(t *testing.T, got chan vms.Warning) vms.Warning {
+// warnings collects the warnings svc sends.
+func warnings(svc *vms.Service) *sentLog {
+	l := &sentLog{}
+	svc.OnWarning(func(_ context.Context, _ vms.VM, w vms.Warning) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.got = append(l.got, w)
+	})
+	return l
+}
+
+// nextWarning is the oldest warning sent that the test hasn't read.
+func nextWarning(t *testing.T, l *sentLog) vms.Warning {
 	t.Helper()
-	select {
-	case w := <-got:
-		return w
-	case <-time.After(10 * time.Second):
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.got) == 0 {
 		t.Fatal("no warning")
 	}
-	return vms.Warning{}
+	w := l.got[0]
+	l.got = l.got[1:]
+	return w
 }
 
-// noWarning checks that no warning was sent.
-func noWarning(t *testing.T, got chan vms.Warning) {
+// noWarning checks that no warning was sent that the test hasn't read.
+func noWarning(t *testing.T, l *sentLog) {
 	t.Helper()
-	select {
-	case w := <-got:
-		t.Fatalf("unexpected warning %+v", w)
-	default:
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.got) > 0 {
+		t.Fatalf("unexpected warnings %+v", l.got)
 	}
 }
 
@@ -185,20 +198,20 @@ func TestWarningsRestartAfterDeadline(t *testing.T) {
 	if after := e.until(45*time.Minute, v.ID); after != -1 {
 		t.Fatalf("an action ran after %s", after)
 	}
-	// The control server is down past the action: the last warning still
-	// gets its full lead once it is back.
+	// The control server is down past the action. The first warning
+	// stands, so the action isn't put back again: the last warning goes
+	// out and the action runs.
 	e.clock.Advance(30 * time.Minute)
 	e.restart()
 	got := warnings(e.svc)
 	e.beat(v.ID, vms.Heartbeat{})
-	now := e.clock.Now()
-	if ran := e.check(); ran != 0 {
-		t.Fatal("the action ran before its last warning")
+	start := v.RunningSince
+	if ran := e.check(); ran != 1 {
+		t.Fatalf("%d actions ran, want the idle action", ran)
 	}
-	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, now.Add(time.Minute), now)
-	if after := e.until(time.Minute, v.ID); after != time.Minute {
-		t.Fatalf("the action ran after %s, want 1m", after)
-	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, start.Add(time.Hour), e.clock.Now())
+	noWarning(t, got)
+	e.wantState(v.ID, vms.StateStopping)
 }
 
 func TestWarningsRearmOnActivity(t *testing.T) {
@@ -233,16 +246,19 @@ func TestWarningsRearmOnActivity(t *testing.T) {
 	if ts := e.timersOf(v.ID); ts.Warning != nil {
 		t.Fatalf("warning after activity = %+v", ts.Warning)
 	}
-	if e.sentRows(v.ID) != 0 {
-		t.Fatal("the moved deadline's warnings are kept")
-	}
-	// The new deadline gets its warnings again.
+	// The new deadline gets its warnings again; the old one's are kept
+	// until it passes.
 	active := e.clock.Now()
 	if after := e.until(time.Hour, v.ID); after != time.Hour {
 		t.Fatalf("the action ran after %s, want 1h", after)
 	}
 	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, active.Add(time.Hour), active.Add(45*time.Minute))
 	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, active.Add(time.Hour), active.Add(59*time.Minute))
+	noWarning(t, got)
+	e.check()
+	if n := e.sentRows(v.ID); n != 0 {
+		t.Fatalf("a stopping server keeps %d sent warnings", n)
+	}
 }
 
 func TestWarningsPause(t *testing.T) {
@@ -424,4 +440,149 @@ func TestHumanize(t *testing.T) {
 	if got := w.Message("brave-otter", now); got != "brave-otter terminates for being idle in 1 minute" {
 		t.Errorf("message = %q", got)
 	}
+}
+
+// shortLife makes a running server of a template whose lifetime, 2h,
+// ends before its idle timeout, 3h, and returns it.
+func (e *env) shortLife() vms.VM {
+	e.t.Helper()
+	e.template("short-life", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "max_lifetime": "2h",
+		"idle_timeout": "3h"}`)
+	v, job := e.create(vms.CreateRequest{Template: "short-life"})
+	e.runOK(job)
+	if err := e.Bootstrap(v.ID); err != nil {
+		e.t.Fatal(err)
+	}
+	v, _ = e.svc.Get(e.t.Context(), v.ID)
+	return v
+}
+
+// TestWarningsShortExtensions: extensions shorter than the warning's
+// lead, inside its window, add only their own length, and send no
+// warning again.
+func TestWarningsShortExtensions(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	got := warnings(e.svc)
+	v := e.shortLife()
+	start := v.RunningSince
+	if after := e.until(time.Hour+45*time.Minute, v.ID); after != -1 {
+		t.Fatalf("an action ran after %s", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, start.Add(2*time.Hour), start.Add(time.Hour+45*time.Minute))
+	for i := range 30 {
+		if _, _, err := e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Second, By: vmstest.Ada}); err != nil {
+			t.Fatal(err)
+		}
+		e.check()
+		ts := e.timersOf(v.ID)
+		if at := start.Add(2*time.Hour + time.Duration(i+1)*time.Second); !ts.LifetimeAt.Equal(at) || ts.Warning == nil || !ts.Warning.At.Equal(at) {
+			t.Fatalf("after %d extensions: lifetime at %s, warning %+v, want %s", i+1, ts.LifetimeAt, ts.Warning, at)
+		}
+	}
+	noWarning(t, got)
+	end := start.Add(2*time.Hour + 30*time.Second)
+	if after := e.until(16*time.Minute, v.ID); after != 15*time.Minute+30*time.Second {
+		t.Fatalf("the action ran after %s, want 15m30s", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, end, end.Add(-time.Minute))
+	noWarning(t, got)
+}
+
+// TestWarningsShortPauses: pauses shorter than the warning's lead, inside
+// its window, add only their own length.
+func TestWarningsShortPauses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	got := warnings(e.svc)
+	v := e.running()
+	start := v.RunningSince
+	if after := e.until(45*time.Minute, v.ID); after != -1 {
+		t.Fatalf("an action ran after %s", after)
+	}
+	nextWarning(t, got)
+	for range 30 {
+		e.pause(v.ID, vms.PauseRequest{Duration: time.Second})
+		e.check()
+		e.clock.Advance(time.Second)
+		e.check()
+	}
+	noWarning(t, got)
+	ts := e.timersOf(v.ID)
+	end := start.Add(time.Hour + 30*time.Second)
+	if !ts.IdleAt.Equal(end) || ts.Warning == nil || !ts.Warning.At.Equal(end) {
+		t.Fatalf("after the pauses: idle at %s, warning %+v, want %s", ts.IdleAt, ts.Warning, end)
+	}
+	// 45m30s have passed; the action runs at 1h0m30s.
+	if after := e.until(15*time.Minute+30*time.Second, v.ID); after != 15*time.Minute {
+		t.Fatalf("the action ran after %s, want 15m", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, end, end.Add(-time.Minute))
+	noWarning(t, got)
+}
+
+// TestWarningsPauseThenUnpause: a long pause removed soon after it was
+// set, near the deadline, gives back no full lead: the deadline moves by
+// the time the pause held it.
+func TestWarningsPauseThenUnpause(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	got := warnings(e.svc)
+	v := e.running()
+	start := v.RunningSince
+	if after := e.until(50*time.Minute, v.ID); after != -1 {
+		t.Fatalf("an action ran after %s", after)
+	}
+	nextWarning(t, got)
+	e.pause(v.ID, vms.PauseRequest{Duration: 2 * time.Hour})
+	e.check()
+	if ts := e.timersOf(v.ID); ts.Warning != nil {
+		t.Fatalf("warning while paused = %+v", ts.Warning)
+	}
+	e.clock.Advance(time.Minute)
+	if _, err := e.svc.Unpause(e.ctx, v.ID, vmstest.Ada); err != nil {
+		t.Fatal(err)
+	}
+	e.check()
+	noWarning(t, got)
+	end := start.Add(time.Hour + time.Minute)
+	ts := e.timersOf(v.ID)
+	if !ts.IdleAt.Equal(end) || ts.Warning == nil || !ts.Warning.At.Equal(end) {
+		t.Fatalf("after the unpause: idle at %s, warning %+v, want %s", ts.IdleAt, ts.Warning, end)
+	}
+	if after := e.until(10*time.Minute, v.ID); after != 10*time.Minute {
+		t.Fatalf("the action ran after %s, want 10m", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, end, end.Add(-time.Minute))
+	noWarning(t, got)
+}
+
+// TestWarningsRestartPastBoth: a control server down past both deadlines
+// sends only the lifetime's warning, whose action runs first.
+func TestWarningsRestartPastBoth(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.template("both", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "max_lifetime": "2h",
+		"idle_timeout": "1h"}`)
+	v, job := e.create(vms.CreateRequest{Template: "both"})
+	e.runOK(job)
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(3 * time.Hour)
+	e.restart()
+	got := warnings(e.svc)
+	e.beat(v.ID, vms.Heartbeat{})
+	now := e.clock.Now()
+	if ran := e.check(); ran != 0 {
+		t.Fatal("an action ran before its warning")
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, now.Add(15*time.Minute), now)
+	noWarning(t, got)
+	if after := e.until(15*time.Minute, v.ID); after != 15*time.Minute {
+		t.Fatalf("the action ran after %s, want 15m", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, now.Add(15*time.Minute), now.Add(14*time.Minute))
+	noWarning(t, got)
+	e.wantState(v.ID, vms.StateTerminating)
 }

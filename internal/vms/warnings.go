@@ -17,14 +17,14 @@ import (
 // Warnings before a server's idle and lifetime actions and before its
 // pause ends (§7.22, §7.7.2), at the template's warning times. A sent
 // warning is kept per server, reason, deadline and lead (vm_warnings),
-// so a restart neither sends one again nor skips one. An action never
-// runs before its warnings: when a deadline comes, or already passed,
-// before a warning was sent (a pause that ended past the idle timeout,
-// a control server that was down, timers that changed), the warning goes
-// out at once and the action waits its full lead, so the timers' times
-// already count it. A deadline that moves, as with activity, a pause or
-// an extension, has none of its warnings sent, so they are sent again
-// for the new one.
+// so a restart neither sends one again nor skips one. A warning stands
+// for its timer while the deadline moves later by less than its lead, or
+// moves earlier, so a short extension or pause doesn't arm it again; a
+// deadline that moves later by the lead or more has it sent again. An
+// action never runs before a warning that stands has had its lead, and a
+// timer none of whose warnings stands, as after a control server that
+// was down past the deadline or a pause that ended past it, has its
+// longest due warning sent at once and its action put back by that lead.
 
 // ReasonPause is a warning before a server's pause ends.
 const ReasonPause = "pause"
@@ -120,6 +120,14 @@ type sentWarning struct {
 // deadlineKey is a deadline as vm_warnings keeps it.
 func deadlineKey(t time.Time) int64 { return t.Unix() }
 
+// counts reports whether the sent warning r stands for the timer of its
+// reason whose deadline is now key: the deadline it warned of moved later
+// by less than its lead, or moved earlier. A deadline that moved later by
+// its lead or more arms it again.
+func (r sentWarning) counts(key int64) bool {
+	return r.deadline > key-int64(r.lead/time.Second)
+}
+
 // leadsOf are a template's warning times, longest first, each once.
 func leadsOf(set config.TemplateSettings) []time.Duration {
 	var out []time.Duration
@@ -142,10 +150,74 @@ type warnPlan struct {
 	// send: at most one for each reason.
 	record []sentWarning
 	send   []Warning
-	// stale are sent warnings of deadlines that moved, to delete.
+	// stale are sent warnings that stand for no timer any more and whose
+	// deadlines passed, to delete.
 	stale []sentWarning
 	// next is when the next warning is due, zero when none is.
 	next time.Time
+}
+
+// timerPlan is what a timer check does about the warnings of one timer.
+type timerPlan struct {
+	reason, action string
+	// at is when the action runs or the pause ends.
+	at time.Time
+	// rows are the timer's warnings that stand: those sent before and
+	// those recorded now.
+	rows, record []sentWarning
+	send         bool
+	next         time.Time
+}
+
+// warning is the timer's warning sent now.
+func (tp timerPlan) warning(now time.Time) Warning {
+	return Warning{Reason: tp.reason, Action: tp.action, At: tp.at, WarnedAt: now}
+}
+
+// planTimer works out the warnings of the timer of reason, whose deadline
+// is d, at the warning times leads (longest first), given the warnings
+// sent. With hold, the timer's action never runs before a warning that
+// stands has had its lead, and a timer none of whose warnings stands has
+// its longest due warning sent now and its action put back by that lead;
+// the shorter ones follow. Without hold, as for a pause's end, the
+// warnings due are recorded and one is sent.
+func planTimer(reason, action string, d time.Time, leads []time.Duration, sent []sentWarning, now time.Time, hold bool) timerPlan {
+	key := deadlineKey(d)
+	tp := timerPlan{reason: reason, action: action, at: d}
+	for _, r := range sent {
+		if r.reason == reason && r.counts(key) {
+			tp.rows = append(tp.rows, r)
+			if hold {
+				tp.at = latest(tp.at, r.sentAt.Add(r.lead))
+			}
+		}
+	}
+	warned := len(tp.rows) > 0
+	var due []time.Duration
+	for _, lead := range leads {
+		if !hasLead(tp.rows, lead) && !now.Before(tp.at.Add(-lead)) {
+			due = append(due, lead)
+		}
+	}
+	if hold && !warned && len(due) > 0 {
+		// Never warned, as after a restart past the deadline or a pause
+		// that ended past it: the longest due warning gets its full
+		// lead, and the shorter ones aren't due yet.
+		tp.at = latest(tp.at, now.Add(due[0]))
+		due = due[:1]
+	}
+	for _, lead := range due {
+		r := sentWarning{reason: reason, deadline: key, lead: lead, sentAt: now}
+		tp.rows = append(tp.rows, r)
+		tp.record = append(tp.record, r)
+	}
+	tp.send = len(due) > 0
+	for _, lead := range leads {
+		if !hasLead(tp.rows, lead) && now.Before(tp.at.Add(-lead)) {
+			tp.next = earliest(tp.next, tp.at.Add(-lead))
+		}
+	}
+	return tp
 }
 
 // planWarnings works out the warnings of a server whose timers at now
@@ -155,94 +227,62 @@ type warnPlan struct {
 // the pause, as when it was set.
 func planWarnings(t Timers, leads []time.Duration, running bool, sent []sentWarning, now time.Time) warnPlan {
 	p := warnPlan{t: t}
-	if len(leads) == 0 {
-		p.stale = sent
-		return p
+	var plans []timerPlan
+	if len(leads) > 0 {
+		var life *timerPlan
+		if !t.LifetimeAt.IsZero() {
+			lp := planTimer(ReasonLifetime, t.LifetimeAction, t.LifetimeAt, leads, sent, now, true)
+			p.t.LifetimeAt, life = lp.at, &lp
+			plans = append(plans, lp)
+		}
+		if !t.IdleAt.IsZero() {
+			// An idle action due no earlier than the lifetime's never runs:
+			// the lifetime's runs first, and only it is warned of. Its time
+			// stays no earlier than the lifetime's, so it doesn't run.
+			ip := planTimer(ReasonIdle, t.IdleAction, t.IdleAt, leads, sent, now, true)
+			if life == nil || ip.at.Before(life.at) {
+				plans = append(plans, ip)
+				p.t.IdleAt = ip.at
+			} else {
+				p.t.IdleAt = latest(t.IdleAt, life.at)
+			}
+		}
+		if pa := t.Pause; running && pa != nil && pa.End().After(now) && !sameTime(pa.End(), p.t.IdleAt) && !sameTime(pa.End(), p.t.LifetimeAt) {
+			// The end of a pause that an action follows at once is that
+			// action's warning's to say.
+			var short []time.Duration
+			for _, lead := range leads {
+				if lead < pa.End().Sub(pa.CreatedAt) {
+					short = append(short, lead)
+				}
+			}
+			plans = append(plans, planTimer(ReasonPause, "", pa.End(), short, sent, now, false))
+		}
 	}
-	armed := map[string]int64{}
-	// pending is the earliest deadline one of whose warnings was sent.
+	// pending is the earliest deadline to come one of whose warnings
+	// stands.
 	var pending *Warning
-	note := func(reason, action string, at time.Time, rows []sentWarning) {
+	standing := map[sentWarning]bool{}
+	for _, tp := range plans {
+		p.record = append(p.record, tp.record...)
+		p.next = earliest(p.next, tp.next)
+		if tp.send {
+			p.send = append(p.send, tp.warning(now))
+		}
 		var warned time.Time
-		for _, r := range rows {
+		for _, r := range tp.rows {
+			standing[r] = true
 			warned = latest(warned, r.sentAt)
 		}
-		if warned.IsZero() || !at.After(now) || (pending != nil && !at.Before(pending.At)) {
-			return
+		if !warned.IsZero() && tp.at.After(now) && (pending == nil || tp.at.Before(pending.At)) {
+			pending = &Warning{Reason: tp.reason, Action: tp.action, At: tp.at, WarnedAt: warned}
 		}
-		pending = &Warning{Reason: reason, Action: action, At: at, WarnedAt: warned}
 	}
-	// action puts back the action of reason, whose timer says d, so each
-	// of its warnings has its full lead, sending at most one now.
-	action := func(reason, act string, d time.Time) time.Time {
-		key := deadlineKey(d)
-		armed[reason] = key
-		rows := sentFor(sent, reason, key)
-		at := d
-		for _, r := range rows {
-			at = latest(at, r.sentAt.Add(r.lead))
-		}
-		sentNow := false
-		for _, lead := range leads {
-			if hasLead(rows, lead) {
-				continue
-			}
-			if now.Before(at.Add(-lead)) {
-				p.next = earliest(p.next, at.Add(-lead))
-				continue
-			}
-			// At most one is due: once sent, the rest are a lead away.
-			r := sentWarning{reason: reason, deadline: key, lead: lead, sentAt: now}
-			rows = append(rows, r)
-			p.record = append(p.record, r)
-			at = latest(at, now.Add(lead))
-			sentNow = true
-		}
-		if sentNow {
-			p.send = append(p.send, Warning{Reason: reason, Action: act, At: at, WarnedAt: now})
-		}
-		note(reason, act, at, rows)
-		return at
-	}
-	if !t.LifetimeAt.IsZero() {
-		p.t.LifetimeAt = action(ReasonLifetime, t.LifetimeAction, t.LifetimeAt)
-	}
-	// An idle action due no earlier than the lifetime's never runs: the
-	// lifetime's runs first.
-	if !t.IdleAt.IsZero() && (p.t.LifetimeAt.IsZero() || t.IdleAt.Before(p.t.LifetimeAt)) {
-		p.t.IdleAt = action(ReasonIdle, t.IdleAction, t.IdleAt)
-	}
-	if pa := t.Pause; running && pa != nil && pa.End().After(now) && !sameTime(pa.End(), p.t.IdleAt) && !sameTime(pa.End(), p.t.LifetimeAt) {
-		// The end of a pause that an action follows at once is that
-		// action's warning's to say.
-		end := pa.End()
-		key := deadlineKey(end)
-		armed[ReasonPause] = key
-		rows := sentFor(sent, ReasonPause, key)
-		var due []time.Duration
-		for _, lead := range leads {
-			switch {
-			case hasLead(rows, lead) || lead >= end.Sub(pa.CreatedAt):
-			case now.Before(end.Add(-lead)):
-				p.next = earliest(p.next, end.Add(-lead))
-			default:
-				due = append(due, lead)
-			}
-		}
-		// Of several due at once, as after a restart, the shortest is
-		// sent, and the others count as sent.
-		for _, lead := range due {
-			r := sentWarning{reason: ReasonPause, deadline: key, lead: lead, sentAt: now}
-			rows = append(rows, r)
-			p.record = append(p.record, r)
-		}
-		if len(due) > 0 {
-			p.send = append(p.send, Warning{Reason: ReasonPause, At: end, WarnedAt: now})
-		}
-		note(ReasonPause, "", end, rows)
-	}
+	// A warning that stands for no timer is kept while its deadline is to
+	// come, so a deadline that moves back, as when a pause is removed,
+	// finds it again.
 	for _, r := range sent {
-		if key, ok := armed[r.reason]; !ok || key != r.deadline {
+		if !standing[r] && r.deadline < now.Unix() {
 			p.stale = append(p.stale, r)
 		}
 	}
@@ -253,16 +293,6 @@ func planWarnings(t Timers, leads []time.Duration, running bool, sent []sentWarn
 // sameTime reports whether a and b are the same second, a not zero.
 func sameTime(a, b time.Time) bool {
 	return !a.IsZero() && !b.IsZero() && deadlineKey(a) == deadlineKey(b)
-}
-
-func sentFor(sent []sentWarning, reason string, key int64) []sentWarning {
-	var out []sentWarning
-	for _, r := range sent {
-		if r.reason == reason && r.deadline == key {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 func hasLead(rows []sentWarning, lead time.Duration) bool {
@@ -319,10 +349,13 @@ func sentWarnings(ctx context.Context, q querier, ids []string) (map[string][]se
 }
 
 // pruneWarnings deletes the sent warnings of servers that are neither
-// running nor stopped: they have no timers.
+// running nor stopped, which have no timers, and those of the idle timer
+// and pauses of servers that aren't running: a start begins a new idle
+// timer.
 func (s *Service) pruneWarnings(ctx context.Context) error {
 	_, err := s.st.DB().ExecContext(ctx, `DELETE FROM vm_warnings WHERE NOT EXISTS (SELECT 1 FROM vms v
-		WHERE v.id = vm_warnings.vm_id AND v.state IN (?, ?))`, StateRunning, StateStopped)
+		WHERE v.id = vm_warnings.vm_id AND (v.state = ? OR (v.state = ? AND vm_warnings.reason = ?)))`,
+		StateRunning, StateStopped, ReasonLifetime)
 	if err != nil {
 		return fmt.Errorf("vms: pruning sent warnings: %w", err)
 	}
@@ -331,11 +364,12 @@ func (s *Service) pruneWarnings(ctx context.Context) error {
 
 // applyWarnings records what p says for the server v: the warnings sent
 // now, with a lifecycle entry in the activity feed for the one sent, and
-// the deletion of those whose deadlines moved. It publishes the server's
+// the deletion of those that went stale. It publishes the server's
 // pending warning when it changed, and tells the OnWarning functions of
 // the warning sent.
 func (s *Service) applyWarnings(ctx context.Context, v VM, p warnPlan) error {
-	if len(p.record) == 0 && len(p.stale) == 0 {
+	changed := s.pending.changed(v.ID, p.t.Warning)
+	if len(p.record) == 0 && len(p.stale) == 0 && !changed {
 		return nil
 	}
 	now := s.clock.Now().UTC()
@@ -357,16 +391,63 @@ func (s *Service) applyWarnings(ctx context.Context, v VM, p warnPlan) error {
 				return err
 			}
 		}
-		s.publishTx(tx, StreamWarning, WarningEvent{VMID: v.ID, OwnerID: v.OwnerID, Warning: p.t.Warning})
+		if changed || len(p.send) > 0 {
+			s.publishTx(tx, StreamWarning, WarningEvent{VMID: v.ID, OwnerID: v.OwnerID, Warning: p.t.Warning})
+		}
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("vms: recording the warnings of %s: %w", v.ID, err)
 	}
+	s.pending.set(v.ID, p.t.Warning)
 	for _, w := range p.send {
 		s.warned.call(context.WithoutCancel(ctx), v, w)
 	}
 	return nil
+}
+
+// pendingWarnings are the pending warnings last published, by server, so
+// a check publishes one that changed, as when the deadline it warned of
+// moved, once.
+type pendingWarnings struct {
+	mu sync.Mutex
+	m  map[string]Warning
+}
+
+// changed reports whether w differs from the server's warning last
+// published.
+func (p *pendingWarnings) changed(id string, w *Warning) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	last, ok := p.m[id]
+	if w == nil {
+		return ok
+	}
+	return !ok || last.Reason != w.Reason || !last.At.Equal(w.At) || !last.WarnedAt.Equal(w.WarnedAt)
+}
+
+func (p *pendingWarnings) set(id string, w *Warning) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w == nil {
+		delete(p.m, id)
+		return
+	}
+	if p.m == nil {
+		p.m = map[string]Warning{}
+	}
+	p.m[id] = *w
+}
+
+// prune forgets the servers not in keep.
+func (p *pendingWarnings) prune(keep map[string]bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id := range p.m {
+		if !keep[id] {
+			delete(p.m, id)
+		}
+	}
 }
 
 // warnHooks are the functions told of each warning sent.
@@ -381,19 +462,20 @@ func (h *warnHooks) add(fn func(ctx context.Context, v VM, w Warning)) {
 	h.fns = append(h.fns, fn)
 }
 
-// call runs each function in a goroutine of its own, so a session or an
-// agent slow to take the notice holds up no timer.
+// call runs each function in turn.
 func (h *warnHooks) call(ctx context.Context, v VM, w Warning) {
 	h.mu.Lock()
 	fns := slices.Clone(h.fns)
 	h.mu.Unlock()
 	for _, fn := range fns {
-		go fn(ctx, v, w)
+		fn(ctx, v, w)
 	}
 }
 
 // OnWarning adds a function told of each warning a server is sent, once
 // it is recorded: the gateway and the server's agent write it into the
 // server's sessions (§7.22), and integrations (§7.32) will send it on.
-// Each runs in a goroutine of its own.
+// Each is called in turn from the timer check, so one that may block, as
+// on a session or an agent slow to take the notice, must hand the work
+// to a goroutine of its own.
 func (s *Service) OnWarning(fn func(ctx context.Context, v VM, w Warning)) { s.warned.add(fn) }
