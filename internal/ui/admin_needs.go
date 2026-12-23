@@ -41,6 +41,23 @@ type needsView struct {
 	ShowKeys  bool
 	Keys      []needsKey
 	KeysTotal int
+	// Stuck are the cleanup jobs that keep failing (§7.34.3), and
+	// Degraded the providers whose jobs wait for them to recover
+	// (§7.3.4).
+	Stuck    []needsStuck
+	Degraded []string
+}
+
+// needsStuck is a cleanup job that failed StuckAfter attempts in a row,
+// or for good.
+type needsStuck struct {
+	ID, Kind, State, Error, HeldBy string
+	Attempts                       int
+	VMID, VMName                   string
+	Instance, Provider             string
+	Since                          timeText
+	NextRun                        timeText
+	HasNextRun                     bool
 }
 
 // needsKey is an SSH host key a server presented that waits for an
@@ -190,6 +207,26 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 				Seen: timeOf(k.SeenAt), AgentVersion: k.AgentVersion, AgentCurrent: k.AgentCurrent})
 		}
 	}
+	stuck, err := u.reconcile.StuckJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, sj := range stuck {
+		j := sj.Job
+		row := needsStuck{ID: j.ID, Kind: j.Kind, State: string(j.State), Error: j.Error, HeldBy: j.HeldBy, Attempts: j.Attempts,
+			VMID: j.VMID, Instance: sj.InstanceID, Provider: sj.ProviderName, Since: timeOf(j.CreatedAt)}
+		if !j.StuckAt.IsZero() {
+			row.Since = timeOf(j.StuckAt)
+		}
+		if j.State == "pending" {
+			row.NextRun, row.HasNextRun = timeOf(j.RunAt), true
+		}
+		if sj.VM != nil {
+			row.VMName = sj.VM.Name
+		}
+		v.Stuck = append(v.Stuck, row)
+	}
+	v.Degraded = u.reconcile.DegradedProviders()
 	for _, c := range checks {
 		v.Checks = append(v.Checks, needsCheck{Provider: c.ProviderName, Checked: timeOf(c.CheckedAt), Error: c.Error,
 			Unsupported: c.Unsupported})
@@ -206,6 +243,7 @@ var needsNotices = map[string]string{
 	"relinked":  "The server is re-linked.",
 	"accepted":  "The host key is pinned. The gateway connects to the server when it presents that key.",
 	"dismissed": "The host key is dismissed. The gateway keeps refusing the server while it presents that key.",
+	"retried":   "The job runs again now. Reload the page in a moment to see whether it succeeded.",
 }
 
 func (u *UI) showNeeds(w http.ResponseWriter, r *http.Request, notice string, err error) {
@@ -269,6 +307,9 @@ func (u *UI) mountNeeds(r chi.Router) {
 			return err
 		}))
 	}
+	r.Post(adminNeedsPage+"/jobs/{id}/retry", u.needsAction("retried", func(r *http.Request) error {
+		return u.reconcile.RetryStuck(r.Context(), chi.URLParam(r, "id"))
+	}))
 	r.Post(adminNeedsPage+"/{id}/relink", u.needsAction("relinked", func(r *http.Request) error {
 		instance := r.PostForm.Get("instance_id")
 		if instance == "" {
@@ -290,6 +331,8 @@ func needsError(err error) (int, string) {
 		return http.StatusNotFound, "That item is no longer on the list: a check or another admin resolved it. Reload the page."
 	case errors.Is(err, hostkeys.ErrState):
 		return http.StatusConflict, "That host key is no longer waiting: another admin decided on it, or the server's agent reported its keys. Reload the page."
+	case errors.Is(err, reconcile.ErrNotStuck):
+		return http.StatusConflict, "That job is running, or no longer stuck. Reload the page."
 	case errors.Is(err, reconcile.ErrKind):
 		return http.StatusConflict, "That action doesn't resolve this kind of item."
 	case errors.Is(err, reconcile.ErrBusy):

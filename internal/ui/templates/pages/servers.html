@@ -63,7 +63,7 @@
   {{- end}}
   <td role="cell" data-label="Template">{{.Template}} <span class="muted">v{{.TemplateVersion}}</span></td>
   <td role="cell" data-label="Region">{{.Region}}</td>
-  <td role="cell" data-label="State">{{template "state" .State}}</td>
+  <td role="cell" data-label="State">{{template "state" .State}}{{template "flags" .}}</td>
   <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
 </tr>
 {{- end}}

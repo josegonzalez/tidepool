@@ -3,6 +3,7 @@ package commands
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -165,6 +166,35 @@ func TestServersCLI(t *testing.T) {
 	}
 	if out := fail(t, "info", "twin"); !strings.Contains(out, "more than one server") {
 		t.Errorf("an ambiguous name = %q", out)
+	}
+
+	// While the template's provider is degraded, a create is refused
+	// unless --queue asks to wait for it.
+	for range providers.DefaultDegradeAfter {
+		s.Fake.FailNext(providers.ModeRegions, errors.New("down"))
+		_, _ = s.Providers.Call(s.Ctx, "fake", "", providers.Request{Mode: providers.ModeRegions})
+	}
+	if out := fail(t, "create", "later", "--no-wait"); !strings.Contains(out, "degraded") {
+		t.Errorf("create while degraded = %q", out)
+	}
+	if out := ok(t, "create", "later", "--no-wait", "--queue"); !strings.Contains(out, "Created server later") {
+		t.Errorf("create --queue = %q", out)
+	}
+	if out := ok(t, "info", "later"); !strings.Contains(out, "Waiting:      for the template's provider to recover") {
+		t.Errorf("info of a waiting server = %q", out)
+	}
+	if out := ok(t, "list"); !strings.Contains(out, "(waiting for provider)") {
+		t.Errorf("list with a waiting server = %q", out)
+	}
+	_, err := s.Store.DB().Exec(`UPDATE vms SET state = 'running', agent_missing_at = ? WHERE name = 'later'`, s.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := ok(t, "info", "later"); !strings.Contains(out, "Agent:        missing") {
+		t.Errorf("info of a server whose agent is missing = %q", out)
+	}
+	if out := ok(t, "list"); !strings.Contains(out, "(agent missing)") {
+		t.Errorf("list with a missing agent = %q", out)
 	}
 }
 

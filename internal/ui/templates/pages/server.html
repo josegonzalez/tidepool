@@ -33,7 +33,7 @@
   <section class="server-head" aria-labelledby="server-heading">
     <div class="server-title">
       <h1 id="server-heading" tabindex="-1">{{$vm.Name}}</h1>
-      {{template "state" $vm.State}}
+      {{template "state" $vm.State}}{{template "flags" $vm}}
       <span class="muted server-meta">{{$vm.Template}} v{{$vm.TemplateVersion}} · {{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}} · {{$vm.Arch}}</span>
     </div>
     {{- if or $vm.TerminalHref $vm.CanStart $vm.CanStop $vm.CanTerminate}}

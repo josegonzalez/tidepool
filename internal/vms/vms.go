@@ -95,6 +95,11 @@ const (
 	KindStart     = "vm.start"
 	KindStop      = "vm.stop"
 	KindTerminate = "vm.terminate"
+	// KindCleanup destroys a failed server's instance (§7.34.2).
+	KindCleanup = "vm.cleanup"
+	// KindOfflineCheck asks the provider whether the instance of a server
+	// whose agent has been offline past its grace is stopped (§7.6.6).
+	KindOfflineCheck = "vm.offline_check"
 )
 
 // MaxName is the longest server name (§7.1.2).
@@ -190,6 +195,12 @@ type VM struct {
 	// Pauses are the server's pauses (§7.8), oldest first, including
 	// those that ended.
 	Pauses []Pause
+	// AgentMissing is set on a running server whose agent stopped
+	// sending heartbeats (§7.6.5).
+	AgentMissing bool
+	// WaitingForProvider is set while one of the server's jobs waits for
+	// its provider, which is degraded (§7.34.4).
+	WaitingForProvider bool
 }
 
 // Event is one line of a server's progress log and lifecycle. A
@@ -278,6 +289,14 @@ type Service struct {
 	// agentRead, when set by a test, runs in Bootstrapped between its
 	// read and its write transaction.
 	agentRead func()
+	// probes are the creates released as degraded providers' probes.
+	probes probes
+	// offlineChecked is when each server's offline check last ran.
+	offlineChecked offlineChecks
+	// started is when the service started: an agent isn't counted
+	// missing for the time the server was down, as heartbeats only reach
+	// a running server.
+	started time.Time
 }
 
 // New returns a Service and registers its job handlers on the queue. It
@@ -291,6 +310,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.started = s.clock.Now().UTC()
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT id FROM installation`).Scan(&s.installation)
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -382,7 +402,9 @@ const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.te
 	v.template_version, v.provider_id, v.region, v.arch, v.state, coalesce(v.instance_id, ''), coalesce(v.addresses, ''),
 	coalesce(v.error, ''), v.running_since, v.created_at, v.updated_at, v.terminated_at, v.agent_last_seen_at,
 	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at, v.cost_hourly_cents,
-	v.lifetime_extension_seconds`
+	v.lifetime_extension_seconds,
+	v.agent_missing_at IS NOT NULL AND v.state = 'running',
+	EXISTS (SELECT 1 FROM jobs j WHERE j.vm_id = v.id AND j.state = 'pending' AND j.held_by IS NOT NULL)`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -396,7 +418,8 @@ func scanVM(r scanner) (VM, error) {
 	var extension int64
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
-		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension); err != nil {
+		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension, &v.AgentMissing,
+		&v.WaitingForProvider); err != nil {
 		return VM{}, err
 	}
 	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}

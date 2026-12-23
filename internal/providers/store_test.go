@@ -212,7 +212,7 @@ func TestEnvSealed(t *testing.T) {
 	if a := h.actions(); !strings.Contains(a[0], `"env_reset":true`) || !strings.Contains(a[0], `"env_set":["KEY"]`) {
 		t.Errorf("audit = %v", a)
 	}
-	if _, err := other.Call(ctx, "aws", "", providers.Request{Mode: providers.ModeRegions}); err != nil {
+	if _, err := other.Call(providers.WithProbe(ctx), "aws", "", providers.Request{Mode: providers.ModeRegions}); err != nil {
 		t.Errorf("call after the reset: %v", err)
 	}
 	if err := other.Delete(ctx, p.ID); err != nil {
@@ -411,7 +411,11 @@ func TestCallDatabaseProvider(t *testing.T) {
 		t.Errorf("env no longer allowed: %v", err)
 	}
 	h.cfg.ProvidersAllowedEnv = allowed
-	if _, err := h.svc.Call(ctx, "aws", "", providers.Request{Mode: providers.ModeRegions}); err != nil {
+	// The failure degraded it, so only a probe calls it now (§7.34.4).
+	if _, err := h.svc.Call(ctx, "aws", "", providers.Request{Mode: providers.ModeRegions}); !errors.Is(err, providers.ErrDegraded) {
+		t.Errorf("call of a degraded provider: %v", err)
+	}
+	if _, err := h.svc.Call(providers.WithProbe(ctx), "aws", "", providers.Request{Mode: providers.ModeRegions}); err != nil {
 		t.Fatal(err)
 	}
 	// So is the script: one that became a link outside the folder is

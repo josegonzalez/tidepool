@@ -93,6 +93,11 @@ type Plan struct {
 	Backoff  time.Duration
 	// Heartbeat is what the agent's heartbeats report.
 	Heartbeat HeartbeatPlan
+	// OfflineGrace and OfflineAction are what the agent does when it
+	// can't reach the control server (§7.6.6): after the grace, stop
+	// powers the server off, and none keeps it running.
+	OfflineGrace  time.Duration
+	OfflineAction string
 }
 
 // Account is a user's account on a server.
@@ -170,6 +175,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	// A version stored before attempts were capped may hold more.
 	p.Attempts = min(max(set.Retries.Attempts, 1), config.MaxRetryAttempts)
 	p.Backoff = time.Duration(set.Retries.InitialBackoff)
+	p.OfflineGrace, p.OfflineAction = set.Agent.OfflineGrace.Std(), set.Agent.OfflineAction
 	p.Heartbeat = HeartbeatPlan{Interval: HeartbeatInterval, Signals: slices.Clone(set.ActivitySignals),
 		CPUPercent: set.AgentLoad.CPUPercent, Window: time.Duration(set.AgentLoad.Window),
 		Processes: slices.Clone(set.AgentLoad.Processes)}
@@ -452,8 +458,9 @@ func (s *Service) Heartbeat(ctx context.Context, id string, hb Heartbeat) error 
 	var state State
 	var tplID string
 	var tplVersion int
-	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT state, template_id, template_version FROM vms WHERE id = ?`, id).
-		Scan(&state, &tplID, &tplVersion)
+	var missing bool
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT state, template_id, template_version, agent_missing_at IS NOT NULL
+		FROM vms WHERE id = ?`, id).Scan(&state, &tplID, &tplVersion, &missing)
 	if errors.Is(err, sql.ErrNoRows) || state == StateTerminated {
 		return nil
 	}
@@ -475,6 +482,11 @@ func (s *Service) Heartbeat(ctx context.Context, id string, hb Heartbeat) error 
 	_, err = s.st.DB().ExecContext(ctx, q+` WHERE id = ?`, append(args, id)...)
 	if err != nil {
 		return fmt.Errorf("vms: recording the heartbeat of %s: %w", id, err)
+	}
+	if missing {
+		if err := s.st.Tx(ctx, func(tx *sql.Tx) error { return s.agentSeenTx(ctx, tx, id) }); err != nil {
+			return fmt.Errorf("vms: clearing the agent missing flag of %s: %w", id, err)
+		}
 	}
 	return nil
 }
@@ -523,8 +535,13 @@ func minTime(a, b time.Time) time.Time {
 // naming its version: the server is seen now. A server that is
 // terminated, or doesn't exist, is left.
 func (s *Service) AgentConnected(ctx context.Context, id, version string) error {
-	_, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET agent_last_seen_at = ?, agent_version = ?
-		WHERE id = ? AND state != 'terminated'`, s.clock.Now().UTC(), nullStr(agentVersion(version)), id)
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET agent_last_seen_at = ?, agent_version = ?
+			WHERE id = ? AND state != 'terminated'`, s.clock.Now().UTC(), nullStr(agentVersion(version)), id); err != nil {
+			return err
+		}
+		return s.agentSeenTx(ctx, tx, id)
+	})
 	if err != nil {
 		return fmt.Errorf("vms: recording the agent of %s: %w", id, err)
 	}

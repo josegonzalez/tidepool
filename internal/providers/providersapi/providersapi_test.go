@@ -114,7 +114,7 @@ func TestProviders(t *testing.T) {
 	ctx := context.Background()
 	h.fake.FailNext(providers.ModeRegions, errors.New("boom"))
 	_, _ = h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeRegions})
-	_, _ = h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeVolumeCreate})
+	_, _ = h.svc.Call(providers.WithProbe(ctx), "docker", "", providers.Request{Mode: providers.ModeVolumeCreate})
 
 	var list gen.ProviderList
 	h.send("ada", http.MethodGet, "/api/admin/providers", "", http.StatusOK).JSON(t, &list)

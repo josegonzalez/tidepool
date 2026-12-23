@@ -135,6 +135,8 @@ type Agent struct {
 	keys *hostKeyReporter
 	// sshd keeps sshd running where no service manager does (§7.3.5).
 	sshd *sshdSupervisor
+	// off takes the offline action (§7.6.6).
+	off *offliner
 }
 
 const (
@@ -190,6 +192,7 @@ func New(o Options) (*Agent, error) {
 	}
 	a.out = &sender{}
 	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
+	a.off = newOffliner(o.System, o.StateDir, a.clock, a.log, a.sshd.managed)
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
@@ -270,6 +273,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		a.log.Warn("agent: can't reach the control server; trying again", slog.String("error", err.Error()),
 			slog.String("wait", wait.String()))
+		// The offline action is checked at each failed attempt, which
+		// come at least a minute apart only after a Retry-After.
+		if a.off.due() {
+			a.off.poweroff(ctx)
+		}
 		a.sleep(ctx, wait)
 	}
 	return nil
@@ -448,11 +456,13 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	go func() { t.Serve(sctx, a.streams); close(served) }()
 	// The bootstrap and heartbeats use the tunnel while it is open.
 	a.out.use(t)
+	a.off.up()
 	a.keys.reset(t.ServerVersion() != "" && t.ServerVersion() == a.version)
 	worked := make(chan struct{})
 	go func() { a.tunnelWork(sctx, ctx, id); close(worked) }()
 	defer func() {
 		stop()
+		a.off.down()
 		a.out.use(nil)
 		_ = t.Close()
 		<-served

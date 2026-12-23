@@ -8,6 +8,46 @@
   <div id="admin-panel" class="admin-main account-panel" data-panel>
     {{template "admin-heading" .}}
     {{template "account-messages" .}}
+    {{- if .Degraded}}
+    <p class="notice notice-warn" role="status" data-degraded-providers>
+      <strong>Degraded {{if eq (len .Degraded) 1}}provider{{else}}providers{{end}}:</strong> {{range $i, $p := .Degraded}}{{if $i}}, {{end}}{{$p}}{{end}}.
+      Their jobs wait without using up their retries, and Tidepool probes each every minute until it answers.
+    </p>
+    {{- end}}
+    {{- if .Stuck}}
+    <section class="card" aria-labelledby="stuck-heading" data-stuck-jobs>
+      <div class="card-head">
+        <h2 id="stuck-heading">Stuck cleanups <span class="muted" data-stuck-count>({{len .Stuck}})</span></h2>
+      </div>
+      <p class="muted small needs-note">These cleanups keep failing. Tidepool keeps retrying the pending ones on their backoff; fix the cause, then retry one now.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Job</th><th scope="col" role="columnheader">Attempts</th><th scope="col" role="columnheader">Stuck since</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Stuck}}
+          <tr role="row" data-stuck-job="{{.ID}}">
+            <td role="cell" data-label="Job"><div class="needs-what">
+              {{- if eq .State "failed"}}<span class="chip chip-danger">failed</span>{{else}}<span class="chip chip-warn">retrying</span>{{end}}
+              <code>{{.Kind}}</code>
+              {{- if .VMID}} for <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{end}}
+              {{- if .Instance}} <span class="muted small">instance <code>{{.Instance}}</code>{{with .Provider}} at {{.}}{{end}}</span>{{end}}
+              {{- with .Error}}<div class="small needs-error">{{.}}</div>{{end}}
+              {{- if .HeldBy}}<div class="muted small">waiting for the provider {{.HeldBy}} to recover</div>{{else if .HasNextRun}}<div class="muted small">next try <time datetime="{{.NextRun.ISO}}">{{.NextRun.Text}}</time></div>{{end}}
+            </div></td>
+            <td role="cell" data-label="Attempts">{{.Attempts}}</td>
+            <td role="cell" data-label="Stuck since"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
+            <td role="cell" class="row-actions needs-actions">
+              {{- if ne .State "running"}}
+              <form method="post" action="/admin/needs-attention/jobs/{{.ID}}/retry">
+                <button class="btn btn-small" type="submit">Retry now</button>
+              </form>
+              {{- end}}
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
     {{- if .ShowKeys}}
     <section class="card" aria-labelledby="host-keys-heading" data-host-keys>
       <div class="card-head">

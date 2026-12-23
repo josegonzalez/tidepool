@@ -143,6 +143,7 @@ func TestAgentBootstrapRoute(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &p) != nil || !p.Bootstrap || p.Run == nil ||
 		p.Account.Login != "ada" || p.Account.Principal != "tidepool:"+v.ID+":ada" || !p.Account.Sudo || len(p.Steps) != 2 ||
 		p.Heartbeat.IntervalSeconds != 30 || len(p.Heartbeat.Signals) != 4 || p.Attempts != 5 || p.BackoffSeconds != 15 ||
+		p.Offline == nil || p.Offline.GraceSeconds != 6*3600 || p.Offline.Action != gen.AgentOfflinePlanActionStop ||
 		resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("bootstrap = %d %s", resp.StatusCode, resp.Body)
 	}

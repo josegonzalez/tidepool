@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -67,6 +68,10 @@ type serverView struct {
 	CanStart, CanStop  bool
 	CanTerminate       bool
 	Transitional, Gone bool
+	// AgentMissing says a running server's agent stopped sending
+	// heartbeats (§7.6.5); WaitingForProvider that a job of the server
+	// waits for its provider to recover (§7.3.4).
+	AgentMissing, WaitingForProvider bool
 	// TerminalHref is the web terminal's page, when the server offers one
 	// to the caller (terminal.go).
 	TerminalHref string
@@ -90,6 +95,7 @@ func viewServer(v vms.VM, now time.Time, admin bool) serverView {
 		CanTerminate: v.State != vms.StateTerminating && v.State != vms.StateTerminated,
 		Transitional: slices.Contains(transitional, v.State),
 		Gone:         v.State == vms.StateTerminated,
+		AgentMissing: v.AgentMissing, WaitingForProvider: v.WaitingForProvider,
 	}
 	if admin {
 		s.TemplateHref = templatesPage + "/" + v.TemplateID
@@ -220,7 +226,11 @@ type newServerView struct {
 	Regions   []option
 	// Blocked says why the caller can't create a server here.
 	Blocked string
-	Error   string
+	// Degraded names the picked template's provider when it is degraded
+	// (§7.3.4): a create is refused unless Queue asks to wait for it.
+	Degraded string
+	Queue    bool
+	Error    string
 	// Field names the field the error is about.
 	Field string
 }
@@ -258,6 +268,9 @@ func (u *UI) newServerForm(r *http.Request, name, template, region string) (*new
 	for i, reg := range picked.Settings.Regions {
 		v.Regions = append(v.Regions, option{Value: reg, Label: reg, Selected: reg == region || (region == "" && i == 0)})
 	}
+	if u.providers.Health(picked.Settings.Provider) == providers.HealthDegraded {
+		v.Degraded = picked.Settings.Provider
+	}
 	return v, nil
 }
 
@@ -285,6 +298,8 @@ func createError(err error) (status int, field, msg string) {
 		return http.StatusBadRequest, "template", "Choose a template."
 	case errors.Is(err, vmsapi.ErrCreateLimited):
 		return http.StatusForbidden, "", "An API token limited to servers can't create one."
+	case errors.Is(err, vms.ErrProviderDegraded):
+		return http.StatusConflict, "queue", "The template's provider is degraded. Tick the box to queue the server until it recovers, or try again later."
 	}
 	if qe, ok := errors.AsType[*quotas.ExceededError](err); ok {
 		return http.StatusConflict, "", "Over quota: " + qe.Message() + "."
@@ -300,6 +315,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	name, template, region := strings.TrimSpace(r.PostForm.Get("name")), r.PostForm.Get("template"), r.PostForm.Get("region")
 	pauseText := strings.TrimSpace(r.PostForm.Get("pause"))
+	queue := r.PostForm.Get("queue") != ""
 	p := auth.FromContext(ctx)
 	c, err := vmsapi.CreatorFor(ctx, p, u.perms)
 	var pause time.Duration
@@ -313,7 +329,8 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	}
 	var v vms.VM
 	if err == nil {
-		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region, Pause: pause, Admin: p.ActsAsAdmin()})
+		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region, Pause: pause, Admin: p.ActsAsAdmin(),
+			Queue: queue})
 	}
 	if err != nil {
 		status, field, msg := createError(err)
@@ -326,7 +343,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 			u.serversFailed(w, r, ferr)
 			return
 		}
-		form.Error, form.Field, form.Pause = msg, field, pauseText
+		form.Error, form.Field, form.Pause, form.Queue = msg, field, pauseText, queue
 		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
 		return
 	}

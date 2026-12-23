@@ -88,6 +88,24 @@ func (e AgentIdentityKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentOfflinePlanAction.
+const (
+	AgentOfflinePlanActionNone AgentOfflinePlanAction = "none"
+	AgentOfflinePlanActionStop AgentOfflinePlanAction = "stop"
+)
+
+// Valid indicates whether the value is a known member of the AgentOfflinePlanAction enum.
+func (e AgentOfflinePlanAction) Valid() bool {
+	switch e {
+	case AgentOfflinePlanActionNone:
+		return true
+	case AgentOfflinePlanActionStop:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditActorKind.
 const (
 	AuditActorKindAgent     AuditActorKind = "agent"
@@ -427,6 +445,27 @@ func (e NeedsAttentionKind) Valid() bool {
 	case OrphanRow:
 		return true
 	case StateMismatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NeedsAttentionStuckJobState.
+const (
+	NeedsAttentionStuckJobStateFailed  NeedsAttentionStuckJobState = "failed"
+	NeedsAttentionStuckJobStatePending NeedsAttentionStuckJobState = "pending"
+	NeedsAttentionStuckJobStateRunning NeedsAttentionStuckJobState = "running"
+)
+
+// Valid indicates whether the value is a known member of the NeedsAttentionStuckJobState enum.
+func (e NeedsAttentionStuckJobState) Valid() bool {
+	switch e {
+	case NeedsAttentionStuckJobStateFailed:
+		return true
+	case NeedsAttentionStuckJobStatePending:
+		return true
+	case NeedsAttentionStuckJobStateRunning:
 		return true
 	default:
 		return false
@@ -2100,6 +2139,9 @@ type AgentBootstrap struct {
 	CaBundle  string             `json:"ca_bundle"`
 	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
 
+	// Offline What the agent does when it can't reach the control server (PRD §7.6.6).
+	Offline *AgentOfflinePlan `json:"offline,omitempty"`
+
 	// Run The bootstrap run, which the agent's reports name; set when `bootstrap` is.
 	Run *string `json:"run,omitempty"`
 
@@ -2213,6 +2255,18 @@ type AgentJoinRequest struct {
 	// Token The join token, `tpj_` and 64 hex digits.
 	Token string `json:"token"`
 }
+
+// AgentOfflinePlan What the agent does when it can't reach the control server (PRD §7.6.6).
+type AgentOfflinePlan struct {
+	// Action `stop` powers the server off from inside; `none` keeps it running.
+	Action AgentOfflinePlanAction `json:"action"`
+
+	// GraceSeconds How long the agent goes without reaching the control server before it takes the action, in seconds.
+	GraceSeconds int `json:"grace_seconds"`
+}
+
+// AgentOfflinePlanAction `stop` powers the server off from inside; `none` keeps it running.
+type AgentOfflinePlanAction string
 
 // AgentRenewRequest defines model for AgentRenewRequest.
 type AgentRenewRequest struct {
@@ -2747,6 +2801,9 @@ type NeedsAttentionKind string
 type NeedsAttentionList struct {
 	Checks []NeedsAttentionCheck `json:"checks"`
 
+	// DegradedProviders The names of the providers that are degraded (PRD §7.3.4), whose jobs wait for them to recover.
+	DegradedProviders []string `json:"degraded_providers"`
+
 	// HostKeys The SSH host keys servers presented that wait for an admin to
 	// accept or dismiss them (PRD §7.11.7), oldest first; at most
 	// 500.
@@ -2758,6 +2815,11 @@ type NeedsAttentionList struct {
 	// Items The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
 	Items []NeedsAttentionItem `json:"items"`
 
+	// StuckJobs Cleanup jobs that keep failing (PRD §7.34.2): jobs that retry
+	// until they succeed and have failed 5 attempts in a row, or
+	// failed for good, oldest first.
+	StuckJobs []NeedsAttentionStuckJob `json:"stuck_jobs"`
+
 	// Total How many items there are; more than items holds when the list is cut at 500.
 	Total int `json:"total"`
 }
@@ -2766,6 +2828,40 @@ type NeedsAttentionList struct {
 type NeedsAttentionRelink struct {
 	InstanceId string `json:"instance_id"`
 }
+
+// NeedsAttentionStuckJob defines model for NeedsAttentionStuckJob.
+type NeedsAttentionStuckJob struct {
+	Attempts  int       `json:"attempts"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// Error The last attempt's error.
+	Error *string `json:"error,omitempty"`
+
+	// HeldBy The degraded provider the job waits for, if any.
+	HeldBy *string `json:"held_by,omitempty"`
+	Id     string  `json:"id"`
+
+	// InstanceId The instance a `reconcile.destroy` job destroys.
+	InstanceId *string `json:"instance_id,omitempty"`
+
+	// Kind The job's kind, such as `vm.terminate`, `vm.cleanup` or `reconcile.destroy`.
+	Kind string `json:"kind"`
+
+	// NextRunAt When a pending job next runs.
+	NextRunAt *time.Time `json:"next_run_at,omitempty"`
+
+	// Provider The provider of that instance.
+	Provider *string                     `json:"provider,omitempty"`
+	State    NeedsAttentionStuckJobState `json:"state"`
+
+	// StuckAt When it was found stuck.
+	StuckAt *time.Time `json:"stuck_at,omitempty"`
+	Vm      *VM        `json:"vm,omitempty"`
+	VmId    *string    `json:"vm_id,omitempty"`
+}
+
+// NeedsAttentionStuckJobState defines model for NeedsAttentionStuckJob.State.
+type NeedsAttentionStuckJobState string
 
 // OIDCDiscovery defines model for OIDCDiscovery.
 type OIDCDiscovery struct {
@@ -4183,6 +4279,9 @@ type VM struct {
 	// AgentLastSeenAt When the server's agent last opened its tunnel or sent a heartbeat.
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
 
+	// AgentMissing Set on a running server whose agent stopped sending heartbeats for three intervals (PRD §7.6.5); its direct sessions may not be recorded.
+	AgentMissing bool `json:"agent_missing"`
+
 	// AgentVersion The version the agent's last tunnel named.
 	AgentVersion *string `json:"agent_version,omitempty"`
 	Arch         VMArch  `json:"arch"`
@@ -4228,6 +4327,9 @@ type VM struct {
 	// whose template is gone.
 	Timers    *VMTimers `json:"timers,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// WaitingForProvider Set while one of the server's jobs waits for its provider, which is degraded, to recover (PRD §7.34.4).
+	WaitingForProvider bool `json:"waiting_for_provider"`
 }
 
 // VMArch defines model for VM.Arch.
@@ -4265,6 +4367,9 @@ type VMCreate struct {
 
 	// Preset Refused until presets arrive.
 	Preset *string `json:"preset,omitempty"`
+
+	// Queue Accept the create when the template's provider is degraded; the server waits, pending, for the provider to recover (PRD §7.34.4). Without it such a create answers `409 provider_degraded`.
+	Queue  *bool   `json:"queue,omitempty"`
 	Region *string `json:"region,omitempty"`
 
 	// Repo Refused until repo clones arrive.

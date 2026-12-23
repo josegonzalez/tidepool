@@ -371,3 +371,23 @@ func TestInternalErrors(t *testing.T) {
 	h.expect("bob", http.MethodGet, "/api/vms", "", http.StatusInternalServerError)
 	h.expect("bob", http.MethodGet, "/api/vms/"+id, "", http.StatusInternalServerError)
 }
+
+// TestCreateWhileDegraded: a create is refused while the template's
+// provider is degraded, unless it asks to be queued, and the queued
+// server shows it waits.
+func TestCreateWhileDegraded(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	for range providers.DefaultDegradeAfter {
+		h.Fake.FailNext(providers.ModeRegions, errors.New("down"))
+		_, _ = h.Providers.Call(h.Ctx, "fake", "", providers.Request{Mode: providers.ModeRegions})
+	}
+	if c := code(t, h.expect("bob", http.MethodPost, "/api/vms", `{"name":"later"}`, http.StatusConflict)); c != "provider_degraded" {
+		t.Errorf("code = %q", c)
+	}
+	out := h.create("bob", `{"name":"later","queue":true}`)
+	_ = h.Drain()
+	if v := h.get("bob", out.Vm.Id); !v.WaitingForProvider || v.AgentMissing {
+		t.Errorf("queued server = %+v", v)
+	}
+}

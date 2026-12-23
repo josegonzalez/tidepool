@@ -188,6 +188,7 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 		next          time.Time
 		registered    []claimed
 		expiredFailed bool
+		expiredStuck  []string
 	)
 	err := q.store.Tx(ctx, func(tx *sql.Tx) error {
 		now := q.clock.Now().UTC()
@@ -195,7 +196,7 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 		kindArgs := append(anys(kinds), anys(mine)...)
 
 		var err error
-		if expiredFailed, err = q.expire(ctx, tx, now, kindIn, kindArgs); err != nil {
+		if expiredFailed, expiredStuck, err = q.expire(ctx, tx, now, kindIn, kindArgs); err != nil {
 			return err
 		}
 
@@ -243,6 +244,9 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 			if j.State == StateRunning {
 				expired = 1
 			}
+			// The handler sees the provider the job was held for, if
+			// any, so it tells a recheck from a first hold; the row
+			// stops showing it while the attempt runs.
 			j.State = StateRunning
 			j.Attempts++
 			j.LeaseExpiries += expired
@@ -252,7 +256,7 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 			claimedIDs = append(claimedIDs, j.ID)
 			allow[j.Kind]--
 			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'running', attempts = ?, lease_token = ?,
-				lease_expires_at = ?, lease_expiries = ?, updated_at = ? WHERE id = ?`,
+				lease_expires_at = ?, lease_expiries = ?, updated_at = ?, held_by = NULL WHERE id = ?`,
 				j.Attempts, j.token, expires, j.LeaseExpiries, now, j.ID); err != nil {
 				return fmt.Errorf("claiming job %s: %w", j.ID, err)
 			}
@@ -306,6 +310,9 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 		}
 		return nil, time.Time{}, fmt.Errorf("jobs: %w", err)
 	}
+	for _, id := range expiredStuck {
+		q.stuck(ctx, id)
+	}
 	if expiredFailed {
 		q.mu.Lock()
 		hooks := slices.Clone(q.onExpire)
@@ -321,48 +328,58 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 // expired: one out of attempts is failed, and one that retries forever
 // goes back to pending after its backoff, so a job that keeps stopping its
 // worker doesn't run back to back. Others are claimed again by the caller.
-func (q *Queue) expire(ctx context.Context, tx *sql.Tx, now time.Time, kindIn string, kindArgs []any) (failed bool, err error) {
+func (q *Queue) expire(ctx context.Context, tx *sql.Tx, now time.Time, kindIn string, kindArgs []any) (failed bool, stuck []string, err error) {
 	// #nosec G202 -- kindIn holds only placeholders; every value is bound.
 	res, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'failed', error = ?,
 		lease_token = NULL, lease_expires_at = NULL, lease_expiries = lease_expiries + 1, updated_at = ?, finished_at = ?
 		WHERE state = 'running' AND lease_expires_at <= ? AND max_attempts > 0 AND attempts >= max_attempts
 		AND `+kindIn, append([]any{leaseExpiredMsg, now, now, now}, kindArgs...)...)
 	if err != nil {
-		return false, fmt.Errorf("failing expired jobs: %w", err)
+		return false, nil, fmt.Errorf("failing expired jobs: %w", err)
 	}
 	// SQLite always reports the rows an UPDATE changed.
 	n, _ := res.RowsAffected()
 	failed = n > 0
 	// #nosec G202 -- kindIn holds only placeholders; every value is bound.
-	rows, err := tx.QueryContext(ctx, `SELECT id, attempts FROM jobs WHERE state = 'running'
+	rows, err := tx.QueryContext(ctx, `SELECT id, attempts, initial_backoff_ms, stuck_at IS NOT NULL FROM jobs WHERE state = 'running'
 		AND lease_expires_at <= ? AND max_attempts = 0 AND `+kindIn, append([]any{now}, kindArgs...)...)
 	if err != nil {
-		return failed, fmt.Errorf("finding expired jobs: %w", err)
+		return failed, nil, fmt.Errorf("finding expired jobs: %w", err)
 	}
 	type expiredJob struct {
-		id       string
-		attempts int
+		id        string
+		attempts  int
+		backoffMS int64
+		wasStuck  bool
 	}
 	var expired []expiredJob
 	for rows.Next() {
 		var e expiredJob
-		if err := rows.Scan(&e.id, &e.attempts); err != nil {
+		if err := rows.Scan(&e.id, &e.attempts, &e.backoffMS, &e.wasStuck); err != nil {
 			_ = rows.Close()
-			return failed, fmt.Errorf("reading expired jobs: %w", err)
+			return failed, nil, fmt.Errorf("reading expired jobs: %w", err)
 		}
 		expired = append(expired, e)
 	}
 	if err := rows.Close(); err != nil {
-		return failed, fmt.Errorf("reading expired jobs: %w", err)
+		return failed, nil, fmt.Errorf("reading expired jobs: %w", err)
 	}
 	for _, e := range expired {
+		var stuckAt any
+		if e.attempts >= StuckAfter {
+			stuckAt = now
+			if !e.wasStuck {
+				stuck = append(stuck, e.id)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state = 'pending', next_run_at = ?, error = ?,
-			lease_token = NULL, lease_expires_at = NULL, lease_expiries = lease_expiries + 1, updated_at = ?
-			WHERE id = ?`, now.Add(q.backoff(e.attempts)), leaseExpiredMsg, now, e.id); err != nil {
-			return failed, fmt.Errorf("rescheduling expired job %s: %w", e.id, err)
+			lease_token = NULL, lease_expires_at = NULL, lease_expiries = lease_expiries + 1, updated_at = ?,
+			stuck_at = coalesce(stuck_at, ?) WHERE id = ?`,
+			now.Add(q.backoff(e.attempts, time.Duration(e.backoffMS)*time.Millisecond)), leaseExpiredMsg, now, stuckAt, e.id); err != nil {
+			return failed, nil, fmt.Errorf("rescheduling expired job %s: %w", e.id, err)
 		}
 	}
-	return failed, nil
+	return failed, stuck, nil
 }
 
 // start runs j's handler on a new goroutine, which sends on done when the
@@ -465,6 +482,9 @@ func (q *Queue) finish(j claimed, herr, cause error) {
 		args []any
 	)
 	var perm *permanentError
+	// A job that retries until it succeeds is stuck once it failed
+	// StuckAfter attempts in a row, or failed for good (OnStuck).
+	newlyStuck := false
 	switch {
 	case herr == nil:
 		set = `state = 'succeeded', error = NULL, finished_at = ?`
@@ -473,24 +493,44 @@ func (q *Queue) finish(j claimed, herr, cause error) {
 		log.Info("jobs: attempt interrupted by shutdown, will run again", "err", herr)
 		set = `state = 'pending', attempts = attempts - 1, next_run_at = ?, error = ?`
 		args = []any{now, q.storedError(log, herr)}
+	case isHold(herr):
+		provider, _ := IsHold(herr)
+		log.Info("jobs: attempt held for a degraded provider", "provider", provider)
+		// The error stays the last real failure's; held_by says it waits.
+		set = `state = 'pending', attempts = attempts - 1, next_run_at = ?, held_by = ?`
+		args = []any{now.Add(HoldRecheck), holdKey(provider)}
+	case isDefer(herr):
+		log.Info("jobs: attempt deferred", "reason", herr.Error())
+		set = `state = 'pending', attempts = attempts - 1, next_run_at = ?, error = ?`
+		args = []any{now.Add(DeferWait), herr.Error()}
 	case errors.As(herr, &perm) || (j.MaxAttempts > 0 && j.Attempts >= j.MaxAttempts):
 		log.Error("jobs: job failed", "err", herr)
 		set = `state = 'failed', error = ?, finished_at = ?`
 		args = []any{q.storedError(log, herr), now}
+		newlyStuck = j.MaxAttempts == 0 && j.StuckAt.IsZero()
 	default:
-		at := now.Add(q.backoff(j.Attempts))
+		at := now.Add(q.backoff(j.Attempts, j.InitialBackoff))
 		log.Warn("jobs: attempt failed, will retry", "err", herr, "retry_at", at)
 		set = `state = 'pending', next_run_at = ?, error = ?`
 		args = []any{at, q.storedError(log, herr)}
+		if j.MaxAttempts == 0 && j.Attempts >= StuckAfter {
+			set += `, stuck_at = coalesce(stuck_at, ?)`
+			args = append(args, now)
+			newlyStuck = j.StuckAt.IsZero()
+		}
 	}
 	args = append(args, now, j.ID, j.token)
 	query := `UPDATE jobs SET ` + set + `, lease_token = NULL, lease_expires_at = NULL, lease_expiries = 0,
 		updated_at = ? WHERE id = ? AND lease_token = ? AND state = 'running'`
 	for try := 1; ; try++ {
 		ctx, cancel := context.WithTimeout(context.Background(), q.dbTimeout())
-		_, err := q.store.DB().ExecContext(ctx, query, args...)
+		res, err := q.store.DB().ExecContext(ctx, query, args...)
 		cancel()
 		if err == nil {
+			// SQLite always reports the rows an UPDATE changed.
+			if n, _ := res.RowsAffected(); n > 0 && newlyStuck {
+				q.stuck(context.Background(), j.ID)
+			}
 			return
 		}
 		if try == finishTries {
@@ -533,10 +573,14 @@ func (q *Queue) storedError(log *slog.Logger, err error) string {
 	return msg
 }
 
-// backoff returns the wait after the given failed attempt: InitialBackoff
-// doubled attempt-1 times, at most MaxBackoff.
-func (q *Queue) backoff(attempt int) time.Duration {
+// backoff returns the wait after the given failed attempt: initial, or
+// the queue's InitialBackoff when zero, doubled attempt-1 times, at most
+// MaxBackoff.
+func (q *Queue) backoff(attempt int, initial time.Duration) time.Duration {
 	d := q.opts.InitialBackoff
+	if initial > 0 {
+		d = initial
+	}
 	for i := 1; i < attempt && d < q.opts.MaxBackoff; i++ {
 		d *= 2
 	}

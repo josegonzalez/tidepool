@@ -38,10 +38,16 @@ const (
 )
 
 func (s *Service) register() {
-	for kind, h := range map[string]func(context.Context, VM, jobs.Job) error{
-		KindCreate: s.runCreate, KindStart: s.runStart, KindStop: s.runStop, KindTerminate: s.runTerminate,
-	} {
+	for kind, h := range s.handlers() {
 		s.queue.Register(kind, s.handler(h), jobs.AttemptTimeout(AttemptTimeout))
+	}
+}
+
+// handlers are the server jobs' handlers, by kind.
+func (s *Service) handlers() map[string]func(context.Context, VM, jobs.Job) error {
+	return map[string]func(context.Context, VM, jobs.Job) error{
+		KindCreate: s.runCreate, KindStart: s.runStart, KindStop: s.runStop, KindTerminate: s.runTerminate,
+		KindCleanup: s.runCleanup, KindOfflineCheck: s.runOfflineCheck,
 	}
 }
 
@@ -49,16 +55,15 @@ func (s *Service) register() {
 // the queue would, without recording its outcome on the job: for tests
 // that drive the lifecycle step by step.
 func (s *Service) RunJob(ctx context.Context, job jobs.Job) error {
-	h := map[string]func(context.Context, VM, jobs.Job) error{
-		KindCreate: s.runCreate, KindStart: s.runStart, KindStop: s.runStop, KindTerminate: s.runTerminate,
-	}[job.Kind]
+	h := s.handlers()[job.Kind]
 	if h == nil {
 		return fmt.Errorf("vms: %s isn't a server job", job.Kind)
 	}
 	return s.handler(h)(ctx, job)
 }
 
-// handler reads the job's server and runs h as the system.
+// handler reads the job's server and runs h as the system, unless the
+// server's provider is degraded: the job then waits for it (§7.34.4).
 func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Handler {
 	return func(ctx context.Context, job jobs.Job) error {
 		var p jobPayload
@@ -72,7 +77,14 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 		if err != nil {
 			return err
 		}
-		return h(audit.WithActor(ctx, audit.System), v, job)
+		ctx, err = s.hold(ctx, v, job)
+		if err == nil {
+			err = h(audit.WithActor(ctx, audit.System), v, job)
+		}
+		if name, held := jobs.IsHold(err); held && job.HeldBy == "" {
+			s.held(ctx, v, job, name)
+		}
+		return err
 	}
 }
 
@@ -105,6 +117,10 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	if err == nil {
 		return resp, nil
 	}
+	if errors.Is(err, providers.ErrDegraded) {
+		// The provider degraded while the job ran: it waits from here.
+		return providers.Response{}, jobs.Hold(name)
+	}
 	detail := err.Error()
 	if perr, ok := errors.AsType[*providers.Error](err); ok && perr.Stderr != "" {
 		stderr := perr.Stderr
@@ -120,6 +136,12 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	}
 	if errors.Is(err, providers.ErrUnsupported) {
 		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
+	}
+	if providers.IsProbe(ctx) && !counted(ctx) && s.provs.Health(name) == providers.HealthDegraded {
+		// A create released as the provider's probe whose call failed
+		// waits again without spending an attempt, until it has had
+		// retries.attempts probe tries (§7.34.4).
+		return providers.Response{}, jobs.Hold(name)
 	}
 	if _, ok := errors.AsType[*providers.Error](err); ok {
 		return providers.Response{}, jobs.Safe(err)
@@ -162,7 +184,7 @@ var errTemplateGone = errors.New("the server's template version no longer exists
 // server is still in the state the job was for, then returns err. The
 // secret of a secretError is kept out of the server's error.
 func (s *Service) fail(ctx context.Context, v VM, job jobs.Job, in State, err error) error {
-	if !lastAttempt(ctx, job, err) {
+	if _, held := jobs.IsHold(err); held || !lastAttempt(ctx, job, err) {
 		return err
 	}
 	msg := "the provider call failed"
@@ -565,7 +587,7 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	if active, err := s.queue.ActiveForVM(ctx, v.ID); err != nil {
 		return err
 	} else if len(active) > 1 {
-		return jobs.Safe(errors.New("waiting for the server's other jobs to finish"))
+		return jobs.Defer("waiting for the server's other jobs to finish")
 	}
 	v, err := s.Get(ctx, v.ID)
 	if err != nil {
@@ -573,23 +595,8 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	}
 	// Every live instance list finds is destroyed besides the recorded
 	// one: a create that failed may have made one all the same.
-	found, err := s.findInstances(ctx, v)
-	if err != nil {
+	if _, err := s.destroyAll(ctx, v); err != nil {
 		return err
-	}
-	var ids []string
-	if v.InstanceID != "" {
-		ids = append(ids, v.InstanceID)
-	}
-	for _, id := range found {
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	for _, id := range ids {
-		if err := s.destroy(ctx, v, id); err != nil {
-			return err
-		}
 	}
 	if name, err := s.providerName(ctx, v); err == nil {
 		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
