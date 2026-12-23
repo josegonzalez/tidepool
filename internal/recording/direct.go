@@ -262,6 +262,9 @@ func (s *Service) direct(ctx context.Context, serverID, id string) (Session, err
 // recording, under the policy of the session's template. Each append is
 // fsynced before it is acknowledged. It returns the recording's size.
 func (s *Service) AppendDirect(ctx context.Context, serverID, id string, offset int64, r io.Reader, n int64) (int64, error) {
+	// Appends to one session, its end and a sweep closing it take turns,
+	// so none of them reads a file another is writing.
+	defer s.locks.lock(id)()
 	sess, err := s.direct(ctx, serverID, id)
 	if err != nil {
 		return 0, err
@@ -379,6 +382,9 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 			return ErrDirectInvalid
 		}
 	}
+	// A sweep closing the session (CloseGoneDirect) waits, or has
+	// finished it.
+	defer s.locks.lock(id)()
 	sess, err := s.direct(ctx, serverID, id)
 	if err != nil {
 		return err

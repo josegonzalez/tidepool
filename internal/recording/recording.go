@@ -176,6 +176,11 @@ type Service struct {
 	// sink keeps the sessions taps record: the Service itself, or a
 	// Spool's.
 	sink sink
+	// locks serializes the writes of a direct session's recording.
+	locks *sessionLocks
+	// beforeClose, when set, is called with each session's id as
+	// closeOpen comes to it, for tests.
+	beforeClose func(id string)
 }
 
 // New returns a Service.
@@ -184,7 +189,7 @@ func New(o Options) (*Service, error) {
 		return nil, errors.New("recording: Store, Recorder, Feed, Lookup and DataDir are required")
 	}
 	s := &Service{o: o, st: o.Store, clk: o.Clock, log: o.Logger,
-		create: func(path string) (File, error) { return openFile(path) }}
+		create: func(path string) (File, error) { return openFile(path) }, locks: &sessionLocks{}}
 	s.sink = s
 	if s.clk == nil {
 		s.clk = clock.New()
@@ -375,66 +380,90 @@ func (s *Service) closeOpen(ctx context.Context, cond, reason string) (int, erro
 	}
 	closed := 0
 	for _, sess := range open {
-		end := s.clk.Now()
-		// The session is claimed first, so one that ended meanwhile, as
-		// through EndDirect, isn't repaired or audited twice.
-		res0, err := s.st.DB().ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL`,
-			end.UTC(), reason, sess.ID)
+		if s.beforeClose != nil {
+			s.beforeClose(sess.ID)
+		}
+		ok, err := s.closeOne(ctx, sess.ID, reason)
 		if err != nil {
 			return closed, err
 		}
-		if n, _ := res0.RowsAffected(); n == 0 {
-			continue
+		if ok {
+			closed++
+			s.log.Info("recording: closed a session left open", slog.String("session", sess.ID))
 		}
-		r := sess.Recording
-		var res *Result
-		state := ""
-		if r != nil && r.State == StateRecording {
-			var mod time.Time
-			out, mt, err := s.repair(r.LocalPath)
-			switch {
-			case errors.Is(err, os.ErrNotExist):
-				state = StateDeleted
-			case err != nil:
-				s.log.Error("recording: repairing a recording left open; marking it incomplete", slog.String("recording", r.ID),
-					slog.String("error", err.Error()))
-				state = StateLocal
-			default:
-				state, res, mod = StateLocal, &out, mt
-			}
-			if !mod.IsZero() && mod.After(sess.StartedAt) && mod.Before(end) {
-				end = mod
-			}
-		}
-		err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-			// A transfer's files are kept when it ends, so one left open
-			// has an incomplete list.
-			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?,
-				files_incomplete = COALESCE(transfer IN ('scp', 'sftp'), 0) WHERE id = ?`,
-				end.UTC(), sess.ID); err != nil {
-				return err
-			}
-			if state != "" {
-				if err := finishRecording(ctx, tx, r.ID, state, res, true); err != nil {
-					return err
-				}
-			}
-			if sess.Kind == KindForward || sess.Kind == KindAgent {
-				// Forwarded channels are metadata only, never audited.
-				return nil
-			}
-			return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: end, Action: auditEnd,
-				Actor:   &audit.Actor{Kind: audit.KindSystem, Name: "system"},
-				Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
-				Details: map[string]any{"session_id": sess.ID, "kind": sess.Kind, "reason": reason, "user_id": sess.UserID}})
-		})
-		if err != nil {
-			return closed, err
-		}
-		closed++
-		s.log.Info("recording: closed a session left open", slog.String("session", sess.ID))
 	}
 	return closed, nil
+}
+
+// errClosed means a session closeOne came to had already ended.
+var errClosed = errors.New("recording: the session has already ended")
+
+// closeOne ends the session with the id, which closeOpen found open,
+// with reason. It holds the session's lock, so an agent's append or end
+// doesn't run meanwhile. The recording is repaired first, and the
+// session is then claimed and finished in one transaction, so a crash or
+// a failed transaction leaves it open for the next sweep or Recover. It
+// reports false for a session that ended meanwhile, as through
+// EndDirect, which is neither repaired nor audited again.
+func (s *Service) closeOne(ctx context.Context, id, reason string) (bool, error) {
+	defer s.locks.lock(id)()
+	// Read under the lock: an append may have made its recording since,
+	// or an end finished it.
+	sess, err := s.Get(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	end := s.clk.Now()
+	r := sess.Recording
+	var res *Result
+	state := ""
+	if r != nil && r.State == StateRecording {
+		var mod time.Time
+		out, mt, err := s.repair(r.LocalPath)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			state = StateDeleted
+		case err != nil:
+			s.log.Error("recording: repairing a recording left open; marking it incomplete", slog.String("recording", r.ID),
+				slog.String("error", err.Error()))
+			state = StateLocal
+		default:
+			state, res, mod = StateLocal, &out, mt
+		}
+		if !mod.IsZero() && mod.After(sess.StartedAt) && mod.Before(end) {
+			end = mod
+		}
+	}
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		// A transfer's files are kept when it ends, so one left open has
+		// an incomplete list.
+		claim, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ?,
+			files_incomplete = COALESCE(transfer IN ('scp', 'sftp'), 0) WHERE id = ? AND ended_at IS NULL`,
+			end.UTC(), reason, sess.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := claim.RowsAffected(); n == 0 {
+			return errClosed
+		}
+		if state != "" {
+			if err := finishRecording(ctx, tx, r.ID, state, res, true); err != nil {
+				return err
+			}
+		}
+		if sess.Kind == KindForward || sess.Kind == KindAgent {
+			// Forwarded channels are metadata only, never audited.
+			return nil
+		}
+		return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: end, Action: auditEnd,
+			Actor:   &audit.Actor{Kind: audit.KindSystem, Name: "system"},
+			Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
+			Details: map[string]any{"session_id": sess.ID, "kind": sess.Kind, "reason": reason, "user_id": sess.UserID}})
+	})
+	if errors.Is(err, errClosed) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // repair cuts a recording's file to its last whole line, fsyncs it, and
