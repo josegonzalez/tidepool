@@ -4587,7 +4587,7 @@ type VMPause struct {
 	SetById string `json:"set_by_id"`
 }
 
-// VMPauseRequest When the pause ends; give at most one. With neither it lasts the template's longest pause.
+// VMPauseRequest When the pause ends; give at most one. With neither it lasts as long as is allowed, the template's longest pause or what `pause.max_total` leaves when that is less.
 type VMPauseRequest struct {
 	// Duration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 	Duration  *Duration  `json:"duration,omitempty"`

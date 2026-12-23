@@ -449,6 +449,22 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 	s.TemplateDefaults.validate(ch, p)
 }
 
+// SaveProblems lists what keeps valid settings from being saved as a new
+// template version, each starting with its key. These rules are checked
+// only on saving, not by ResolveTemplate: settings are resolved when
+// read, so a version saved before a rule was added still loads and can
+// still be used.
+func (s TemplateSettings) SaveProblems() []string {
+	ch := &checker{}
+	// A pause with no duration asks for pause.max, which pause.max_total
+	// would always refuse (§7.8).
+	if p := s.Pause; p.Allowed && p.Max > p.MaxTotal {
+		ch.add("pause.max", "must be at most pause.max_total (%s); got %s",
+			FormatDuration(p.MaxTotal.Std()), FormatDuration(p.Max.Std()))
+	}
+	return ch.problems
+}
+
 // validate checks the options' names and values. What they mean is the
 // provider's to check.
 func (o ProviderOptions) validate(ch *checker, key string) {

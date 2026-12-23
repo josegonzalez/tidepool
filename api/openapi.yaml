@@ -2314,8 +2314,9 @@ paths:
       description: |
         Pauses the server's idle timer, and its lifetime timer when the
         template's `pause.holds_lifetime` is set, until `expires_at`, or
-        for `duration`, or with neither for the template's longest pause
-        (PRD §7.8). It replaces any pause in force. When the pause ends
+        for `duration`, or with neither for as long as is allowed: the
+        template's longest pause, or what `pause.max_total` leaves when
+        that is less (PRD §7.8). It replaces any pause in force. When the pause ends
         the timers resume where they were: they count none of the time it
         held them. The pause must end within the template's `pause.max`,
         and keep the time the server spends paused in its lifetime and in
@@ -4698,7 +4699,7 @@ components:
     VMPauseRequest:
       type: object
       additionalProperties: false
-      description: When the pause ends; give at most one. With neither it lasts the template's longest pause.
+      description: When the pause ends; give at most one. With neither it lasts as long as is allowed, the template's longest pause or what `pause.max_total` leaves when that is less.
       properties:
         expires_at:
           type: string
