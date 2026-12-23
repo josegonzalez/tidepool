@@ -227,34 +227,44 @@ func (sp *Spool) claim(id string) bool {
 // failed attempt leaves the session held until its window ends, unless
 // the window ended meanwhile, access was taken away or it was the last
 // attempt allowed, when the session ends. ok false means the attempt
-// succeeded but the session ends anyway, its access taken away.
-func (sp *Spool) release(id string, resumed, failed bool) bool {
+// succeeded but the session ends anyway, its access taken away: undo,
+// when given, then closes what the attempt opened before the session
+// ends, so its end describes the file as it is. A session that ends
+// stays held, its attempt busy, until its end is saved, so neither Sweep
+// nor its window's end ends it meanwhile.
+func (sp *Spool) release(id string, resumed, failed bool, undo func()) bool {
 	sp.mu.Lock()
 	h, ok := sp.held[id]
 	if !ok {
 		sp.mu.Unlock()
+		if resumed && undo != nil {
+			undo()
+		}
 		return false
 	}
-	h.busy = false
 	if failed {
 		h.fails++
 	}
 	end := (h.expired && !resumed) || h.gone || h.fails >= maxResumeFails || (!resumed && !failed)
-	if resumed && !end {
-		delete(sp.held, id)
-		h.timer.Stop()
-		sp.live[id] = true
+	if !end {
+		h.busy = false
+		if resumed {
+			delete(sp.held, id)
+			h.timer.Stop()
+			sp.live[id] = true
+		}
 		sp.mu.Unlock()
-		return true
-	}
-	if end {
-		delete(sp.held, id)
-		h.timer.Stop()
+		return resumed
 	}
 	sp.mu.Unlock()
-	if end {
-		sp.endID(id)
+	if resumed && undo != nil {
+		undo()
 	}
+	sp.endID(id)
+	sp.mu.Lock()
+	delete(sp.held, id)
+	h.timer.Stop()
+	sp.mu.Unlock()
 	return false
 }
 

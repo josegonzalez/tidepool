@@ -206,19 +206,21 @@ func (sp *Spool) finish(id string, t *tap, n uint64, err error) (gateway.Session
 	if errors.Is(err, errBadResume) {
 		// Another account's, or a wrong token: the session waits for its
 		// own wrapper, within its window and its attempts.
-		sp.release(id, false, true)
+		sp.release(id, false, true, nil)
 		return nil, 0, errNotResumable
 	}
 	if err != nil {
-		sp.release(id, false, false)
+		sp.release(id, false, false, nil)
 		return nil, 0, err
 	}
-	if !sp.release(id, true, false) {
-		// Its access was taken away meanwhile.
+	// When its access was taken away meanwhile, the recording is closed,
+	// with the marker the attempt wrote, before the session ends.
+	if !sp.release(id, true, false, func() {
 		t.suspended = true
 		if t.cast != nil {
 			_, _ = t.cast.Close()
 		}
+	}) {
 		return nil, 0, errNotResumable
 	}
 	return t, n, nil
