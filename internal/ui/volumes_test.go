@@ -41,6 +41,11 @@ func TestServerPageStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPage(t, s.send(http.MethodGet, "/volumes", nil), http.StatusOK, "available <span class=\"muted\">(boom)</span>")
+	// Once the holder is terminated, the notice says the home is free.
+	if _, err := s.Store.DB().Exec(`UPDATE vms SET state = 'terminated' WHERE id = ?`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, s.send(http.MethodGet, "/vms/"+second.ID, nil), http.StatusOK, "your next server gets it")
 }
 
 func TestServerPageWithoutVolumes(t *testing.T) {
@@ -76,4 +81,23 @@ func TestNewServerDataSize(t *testing.T) {
 	strict := s.CreateTemplate("strict", `{"provider": "fake", "image": "img", "regions": ["local"], "home": {"second_server": "refuse"}}`)
 	expectPage(t, s.send(http.MethodPost, "/vms", url.Values{"template": {strict.ID}}), http.StatusConflict,
 		"Volume in use: your home volume is attached to your server big")
+}
+
+// TestVolumesPageServerLimitedToken: a token limited to servers lists
+// only the data volumes attached to them, on /volumes and the server
+// page.
+func TestVolumesPageServerLimitedToken(t *testing.T) {
+	t.Parallel()
+	f := &providertest.Fake{Name: "fake", Volumes: true}
+	s := newVMSiteOn(t, f)
+	first := s.create("bob", "first")
+	s.running(first)
+	second := s.create("bob", "second")
+	s.running(second)
+	w := s.send(http.MethodGet, "/volumes", nil, "X-Test-Servers", second.ID)
+	expectPage(t, w, http.StatusOK, ">second<")
+	lacks(t, w, ">home<", `<a href="/vms/`+first.ID+`">first</a>`)
+	w = s.send(http.MethodGet, "/vms/"+first.ID, nil, "X-Test-Servers", first.ID)
+	expectPage(t, w, http.StatusOK, `<span class="mono">/workspace</span>`)
+	lacks(t, w, `<span class="mono">/home/bob</span>`)
 }

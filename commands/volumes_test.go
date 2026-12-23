@@ -60,9 +60,7 @@ func TestVolumesCLI(t *testing.T) {
 	if out := fail(t, "volumes", "grow", "alpha", "1G"); !strings.Contains(out, "larger") {
 		t.Errorf("shrink = %q", out)
 	}
-	// The same name in two regions is ambiguous; the default 200G
-	// storage quota would refuse a third data volume.
-	s.Config.Quotas.Storage.Limit = 1 << 40
+	// The same name in two regions is ambiguous.
 	if _, _, err := s.Service.Terminate(s.Ctx, ids["alpha"]); err != nil {
 		t.Fatal(err)
 	}

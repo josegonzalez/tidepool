@@ -159,14 +159,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		disabled     bool
 		pool         string
 		hasOwner     bool
+		claimPending bool
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
-		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner)
+		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
+			&claimPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -227,7 +229,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 			p.Steps = append(p.Steps, step)
 		}
 	}
-	if state != StateProvisioning && state != StateBootstrapping {
+	// A claim whose job hasn't attached the volumes yet starts no run:
+	// its steps would miss them (§7.5).
+	if (state != StateProvisioning && state != StateBootstrapping) || claimPending {
 		p.Steps = nil
 		return p, nil
 	}

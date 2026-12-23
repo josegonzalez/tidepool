@@ -85,7 +85,6 @@ func check(tb testing.TB, err error) {
 func New(tb testing.TB, p providers.Provider) *Env {
 	tb.Helper()
 	e := &Env{T: tb, Store: storetest.New(tb), Clock: clock.NewFake(Start), Fake: &providertest.Fake{Name: "fake"}}
-	warm := p == nil
 	if p == nil {
 		p = e.Fake
 	}
@@ -109,16 +108,6 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Queue = jobs.New(e.Store, jobs.Options{Clock: e.Clock})
 	e.Providers = providers.New(providers.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock,
 		New: func(config.Provider) (providers.Provider, error) { return p, nil }})
-	if warm {
-		// The default Fake has no volumes: the service learns it here, as
-		// it would from a create's first volume-create, so tests see only
-		// the calls they make.
-		_, err := e.Providers.Call(tb.Context(), "fake", "", providers.Request{Mode: providers.ModeVolumeCreate})
-		if !errors.Is(err, providers.ErrUnsupported) {
-			tb.Fatalf("the fake's volume-create = %v, want unsupported", err)
-		}
-		e.Fake.ForgetCalls()
-	}
 	e.Templates = templates.New(templates.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock})
 	e.PKI, err = pki.Load(tb.Context(), pki.Options{Source: pkitest.Keys(tb), Store: e.Store, Clock: e.Clock})
 	check(tb, err)

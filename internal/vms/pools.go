@@ -171,6 +171,11 @@ func (s *Service) runClaim(ctx context.Context, job jobs.Job) error {
 	} else if err != nil {
 		return err
 	}
+	// The volumes are attached: the agent's next plan read starts the
+	// run that mounts them.
+	if err := s.claimAttached(ctx, v.ID); err != nil {
+		return err
+	}
 	if s.refresh == nil {
 		return nil
 	}
@@ -477,7 +482,12 @@ func (s *Service) Refill(ctx context.Context) error {
 			}
 			short = 1
 		}
-		if s.installProblem(t) != "" || s.provs.Health(t.Settings.Provider) == providers.HealthDegraded || s.cantAttach(t.Settings.Provider) {
+		noAttach, err := s.cantAttach(ctx, s.st.ReadDB(), t.Settings.Provider)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if s.installProblem(t) != "" || s.provs.Health(t.Settings.Provider) == providers.HealthDegraded || noAttach {
 			continue
 		}
 		if !s.budgetLeft(spent) {

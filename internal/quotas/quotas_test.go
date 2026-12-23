@@ -122,7 +122,7 @@ func TestEffectiveDefaultsGroupsAndUser(t *testing.T) {
 	if q := eff[quotas.ConcurrentVMs]; q.Limit != 3 || q.Action != quotas.ActionBlock || q.Source != quotas.SourceDefault {
 		t.Errorf("default concurrent servers = %+v", q)
 	}
-	if q := eff[quotas.Storage]; q.LimitText() != "200G" {
+	if q := eff[quotas.Storage]; q.LimitText() != "500G" {
 		t.Errorf("default storage = %q", q.LimitText())
 	}
 	if !eff[quotas.VMHours].IsUnlimited() || eff[quotas.VMHours].LimitText() != "unlimited" {

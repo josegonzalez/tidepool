@@ -4199,7 +4199,8 @@ paths:
       summary: List your volumes
       description: >-
         The caller's home and data volumes (PRD §7.9, §13.3), homes first and then oldest first, attached or not.
-        Each counts toward the storage quota at its provisioned size (PRD §7.21.1).
+        Each counts toward the storage quota at its provisioned size (PRD §7.21.1). A token limited to servers lists
+        only the data volumes attached to them.
       responses:
         "200":
           description: The volumes.
@@ -4223,7 +4224,9 @@ paths:
       operationId: getVolume
       tags: [Volumes]
       summary: Read a volume
-      description: A volume of the caller's; admins read any. Another user's answers `404`.
+      description: >-
+        A volume of the caller's; admins read any. Another user's answers `404`, as does, for a token limited to
+        servers, a home volume or a data volume not attached to one of them.
       responses:
         "200":
           description: The volume.
@@ -4293,7 +4296,8 @@ paths:
         same provider and region, through the provider's `volume-attach` (PRD §7.9.4). The server must be stopped and
         have no data volume; its agent mounts the volume when it next starts. A provider that can't attach volumes to
         a server it has made, such as the Docker example, answers `409 unsupported`; a server or volume in another
-        state answers `409 conflict`. Audited as `volume.attach`. Needs the `vm_control` scope.
+        state answers `409 conflict`. Audited as `volume.attach`. Needs the `vm_control` scope; a token limited to
+        servers answers `403`.
       requestBody:
         required: true
         content:

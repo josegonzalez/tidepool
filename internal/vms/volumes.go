@@ -102,18 +102,23 @@ type VolumeCost struct {
 	Known        bool
 }
 
-// VolumeInUseError is a create or attach whose volume is attached to
-// another live server.
+// VolumeInUseError is a create whose volume is attached to another
+// live server, VMID, or, when Change is set, being changed (attaching,
+// detaching or resizing) at the provider.
 type VolumeInUseError struct {
 	Kind   string
 	VMID   string
 	VMName string
+	Change string
 }
 
 func (e *VolumeInUseError) Error() string { return "vms: " + e.Message() }
 
 // Message says which server holds the volume, safe to show.
 func (e *VolumeInUseError) Message() string {
+	if e.VMID == "" {
+		return fmt.Sprintf("your %s is %s; try again once that is done", volumeLabel(e.Kind), e.Change)
+	}
 	if e.Kind == VolumeHome {
 		return fmt.Sprintf("your home volume is attached to your server %s; terminate it first, or use a template whose second-server home isn't refuse", e.VMName)
 	}
@@ -195,11 +200,14 @@ type Home struct {
 	HolderName string
 }
 
-// HomeOf returns how the server got its home.
+// HomeOf returns how the server got its home. A fresh home names its
+// holder only while the holder is live: once it is terminated, the home
+// volume is free for the owner's next server.
 func (s *Service) HomeOf(ctx context.Context, vmID string) (Home, error) {
 	var h Home
-	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.home_mode, coalesce(v.home_holder_vm_id, ''), coalesce(h.name, '')
-		FROM vms v LEFT JOIN vms h ON h.id = v.home_holder_vm_id WHERE v.id = ?`, vmID).Scan(&h.Mode, &h.HolderID, &h.HolderName)
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.home_mode, coalesce(h.id, ''), coalesce(h.name, '')
+		FROM vms v LEFT JOIN vms h ON h.id = v.home_holder_vm_id AND h.state != 'terminated' WHERE v.id = ?`, vmID).
+		Scan(&h.Mode, &h.HolderID, &h.HolderName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Home{}, ErrNotFound
 	}
@@ -236,6 +244,9 @@ type volumePlan struct {
 	holder   string
 	// newBytes is what the volumes it makes add to the owner's storage.
 	newBytes int64
+	// probe is a plan for a provider whose volume-create answer isn't
+	// known: the create asks it.
+	probe bool
 }
 
 // planVolumesTx decides a create's volumes, in its transaction: the
@@ -245,10 +256,14 @@ type volumePlan struct {
 // answered volume-create unsupported gets none.
 func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, providerName, providerID, region, name string,
 	set config.TemplateSettings, dataSize int64) (volumePlan, error) {
-	if s.provs.Unsupported(providerName, providers.ModeVolumeCreate) {
+	known, err := s.volumeMode(ctx, tx, providerName, providers.ModeVolumeCreate)
+	if err != nil {
+		return volumePlan{}, err
+	}
+	if known == modeUnsupported {
 		return volumePlan{none: true}, nil
 	}
-	var p volumePlan
+	p := volumePlan{probe: known == modeUnknown}
 	if dataSize == 0 {
 		dataSize = int64(set.Data.Size)
 	}
@@ -282,36 +297,44 @@ func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, provider
 		p.data = &Volume{Kind: VolumeData, VMName: name, SizeBytes: dataSize}
 		p.newBytes += dataSize
 	case holder != nil:
-		return volumePlan{}, &VolumeInUseError{Kind: VolumeData, VMID: holder.ID, VMName: holder.Name}
+		return volumePlan{}, &VolumeInUseError{Kind: VolumeData, VMID: holder.ID, VMName: holder.Name, Change: holder.Change}
 	default:
 		p.data = data
 	}
 	return p, nil
 }
 
-// holderRef is the live server a volume is attached to.
-type holderRef struct{ ID, Name string }
+// holderRef is what holds a volume: the live server it is attached to
+// (ID and Name), or a change at the provider (Change), or both.
+type holderRef struct{ ID, Name, Change string }
 
-// findVolumeTx returns the volume where matches, and the live server it
-// is attached to, if any.
+// findVolumeTx returns the volume where matches, and what holds it: the
+// live server it is attached to, or a change being made to it.
 func (s *Service) findVolumeTx(ctx context.Context, tx *sql.Tx, where string, args ...any) (*Volume, *holderRef, error) {
 	list, err := queryVolumes(ctx, tx, where, args...)
 	if err != nil || len(list) == 0 {
 		return nil, nil, err
 	}
 	v := list[0]
-	if v.AttachedVMID == "" {
+	var h holderRef
+	if busy(v.State) {
+		h.Change = v.State
+	}
+	if v.AttachedVMID != "" {
+		var state string
+		err = tx.QueryRowContext(ctx, `SELECT state FROM vms WHERE id = ?`, v.AttachedVMID).Scan(&state)
+		switch {
+		case errors.Is(err, sql.ErrNoRows) || state == string(StateTerminated):
+		case err != nil:
+			return nil, nil, err
+		default:
+			h.ID, h.Name = v.AttachedVMID, v.AttachedVMName
+		}
+	}
+	if h == (holderRef{}) {
 		return &v, nil, nil
 	}
-	var state string
-	err = tx.QueryRowContext(ctx, `SELECT state FROM vms WHERE id = ?`, v.AttachedVMID).Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) || state == string(StateTerminated) {
-		return &v, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return &v, &holderRef{ID: v.AttachedVMID, Name: v.AttachedVMName}, nil
+	return &v, &h, nil
 }
 
 // applyVolumesTx attaches the plan's volumes to the server v in the
@@ -343,6 +366,10 @@ func (s *Service) applyVolumesTx(ctx context.Context, tx *sql.Tx, v VM, p volume
 			if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ?, state = ?, error = NULL, updated_at = ?
 				WHERE id = ?`, v.ID, state, now, vol.ID); err != nil {
 				return err
+			}
+			if vol.ProviderVolumeID == "" {
+				// Never made: the create makes it, and audits that.
+				continue
 			}
 			if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "volume.attach", Target: volumeTarget(*vol),
 				Details: map[string]any{"vm": v.ID, "vm_name": v.Name, "reason": "create"}}); err != nil {
@@ -388,6 +415,11 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 				Arch: v.Arch, ProviderOptions: set.ProviderOptions},
 			Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes, MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
 		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
+		if errors.Is(err, providers.ErrUnsupported) || err == nil {
+			if name, nerr := s.providerName(ctx, v); nerr == nil {
+				s.learnVolumeMode(ctx, name, providers.ModeVolumeCreate, err == nil)
+			}
+		}
 		if errors.Is(err, providers.ErrUnsupported) {
 			return false, s.noVolumes(ctx, v)
 		}
@@ -534,8 +566,9 @@ func (s *Service) detachVolumes(ctx context.Context, v VM) error {
 
 // releaseVolumesTx records the server's volumes as no longer attached,
 // once its instance is gone, each audited as volume.detach by the
-// system with reason. Volumes never made are kept as creating, for the
-// next create that picks them.
+// system with reason. Volumes never made are dropped: they hold no data,
+// and would count against the storage quota. A volume being changed
+// keeps its state; the change records its outcome (finish).
 func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason string) error {
 	vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ?`, v.ID)
 	if err != nil {
@@ -543,9 +576,18 @@ func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason
 	}
 	now := s.clock.Now().UTC()
 	for _, vol := range vols {
-		state := VolumeAvailable
 		if vol.ProviderVolumeID == "" {
-			state = VolumeCreating
+			if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE id = ?`, vol.ID); err != nil {
+				return err
+			}
+			if err := s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s was never made; it is dropped", volumeLabel(vol.Kind))); err != nil {
+				return err
+			}
+			continue
+		}
+		state := VolumeAvailable
+		if busy(vol.State) {
+			state = vol.State
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, last_detached_at = ?, updated_at = ?
 			WHERE id = ?`, state, now, now, vol.ID); err != nil {

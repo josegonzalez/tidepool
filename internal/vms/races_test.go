@@ -58,7 +58,7 @@ func TestLastAttemptThatTimesOutFailsTheServer(t *testing.T) {
 
 func TestAgentConnectsWhileTheCreateRuns(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{})
 	// Pending: nothing to note, and nothing written.
 	if err := e.Bootstrap(v.ID); err != nil {

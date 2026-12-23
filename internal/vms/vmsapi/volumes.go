@@ -77,15 +77,37 @@ func withVolumes(ctx context.Context, svc *vms.Service, out *gen.VM) error {
 	if err != nil {
 		return err
 	}
-	list, h := VolumesJSON(vols), HomeJSON(home)
+	// A token limited to servers sees only their data volumes.
+	p := auth.FromContext(ctx)
+	seen := vols[:0:0]
+	for _, v := range vols {
+		if p == nil || !serverLimited(p) || SeesVolume(p, v) {
+			seen = append(seen, v)
+		}
+	}
+	list, h := VolumesJSON(seen), HomeJSON(home)
 	out.Volumes, out.Home = &list, &h
 	return nil
 }
 
 // SeesVolume reports whether the principal may see and change the
-// volume: its owner, or an admin acting as one.
+// volume: its owner, or an admin acting as one. An API token limited to
+// servers sees only data volumes attached to a server it may use, never
+// a home volume or one that isn't attached.
 func SeesVolume(p *auth.Principal, v vms.Volume) bool {
-	return p.ActsAsAdmin() || v.OwnerID == p.User.ID
+	if !p.ActsAsAdmin() && v.OwnerID != p.User.ID {
+		return false
+	}
+	if serverLimited(p) {
+		return v.Kind == vms.VolumeData && v.AttachedVMID != "" && p.AllowsServer(v.AttachedVMID)
+	}
+	return true
+}
+
+// serverLimited reports whether the principal is an API token limited
+// to servers.
+func serverLimited(p *auth.Principal) bool {
+	return p.Method == auth.MethodToken && len(p.Servers) > 0
 }
 
 // visibleVolume returns the volume the route names, when the caller sees
@@ -130,7 +152,13 @@ func (a *api) volumes(w http.ResponseWriter, r *http.Request) {
 		writeVolumeErr(w, err)
 		return
 	}
-	server.WriteJSON(w, http.StatusOK, gen.VolumeList{Items: VolumesJSON(vols)})
+	seen := vols[:0:0]
+	for _, v := range vols {
+		if SeesVolume(p, v) {
+			seen = append(seen, v)
+		}
+	}
+	server.WriteJSON(w, http.StatusOK, gen.VolumeList{Items: VolumesJSON(seen)})
 }
 
 func (a *api) volume(w http.ResponseWriter, r *http.Request) {
@@ -166,6 +194,12 @@ func (a *api) growVolume(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) attachVolume(w http.ResponseWriter, r *http.Request) {
+	if serverLimited(auth.FromContext(r.Context())) {
+		// An attach moves a volume onto a server: the volume came from a
+		// server the token may not use.
+		server.WriteError(w, http.StatusForbidden, "forbidden", "A token limited to servers can't attach a volume.")
+		return
+	}
 	v, err := a.visibleVolume(r)
 	if err != nil {
 		writeVolumeErr(w, err)

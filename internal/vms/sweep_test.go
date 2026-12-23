@@ -17,7 +17,7 @@ import (
 // write: the write transaction sees bootstrapping and marks it running.
 func TestAgentConnectsAsTheCreateReturns(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{})
 	hang := e.fake.HangNext()
 	ran := make(chan error, 1)
@@ -73,7 +73,7 @@ func TestAgentConnectsAsTheCreateReturns(t *testing.T) {
 
 func TestCreateStopsWhenTheServerMovedOn(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{})
 	// The job read the server pending, and a terminate came before it
 	// moved it on.

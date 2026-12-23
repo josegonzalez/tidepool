@@ -574,7 +574,7 @@ func Default() *Config {
 		},
 		Quotas: Quotas{
 			ConcurrentVMs:   CountQuota{Limit: 3, Action: "block"},
-			Storage:         SizeQuota{Limit: 200 << 30, Action: "block"},
+			Storage:         SizeQuota{Limit: 500 << 30, Action: "block"},
 			VMHours:         AmountQuota{Limit: Unlimited},
 			Cost:            AmountQuota{Limit: Unlimited},
 			ConcurrentJobs:  CountQuota{Limit: 5, Action: "block"},

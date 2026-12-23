@@ -5,7 +5,10 @@
 -- name, provider and region (kind data). state is creating until the
 -- provider's volume-create reports provider_volume_id, then available,
 -- or attached while attached_vm_id holds it; attaching, detaching and
--- resizing mark a change the API is making at the provider. A volume a
+-- resizing mark a change the API is making at the provider. An attach
+-- sets attached_vm_id to its server as it begins, and a grow sets
+-- resize_bytes to the new size, which the storage quota counts, until
+-- the provider answers. A volume a
 -- create picks is attached to its server in the create's transaction,
 -- so two creates can't both take it. error is the last failed change's.
 -- monthly_cents is the provider's last monthly estimate for the volume,
@@ -22,6 +25,7 @@ CREATE TABLE volumes (
   region TEXT NOT NULL,
   provider_volume_id TEXT,
   size_bytes INTEGER NOT NULL,
+  resize_bytes INTEGER,
   state TEXT NOT NULL,
   attached_vm_id TEXT,
   last_detached_at TIMESTAMP,
@@ -44,3 +48,21 @@ CREATE INDEX volumes_attached ON volumes (attached_vm_id) WHERE attached_vm_id I
 -- was created.
 ALTER TABLE vms ADD COLUMN home_mode TEXT NOT NULL DEFAULT '';
 ALTER TABLE vms ADD COLUMN home_holder_vm_id TEXT;
+
+-- A claimed pool server whose claim job hasn't attached its volumes yet
+-- (§7.5): its agent gets no bootstrap run until the job clears it, so
+-- the run's mounts step names the volumes.
+ALTER TABLE vms ADD COLUMN claim_pending INTEGER NOT NULL DEFAULT 0;
+
+-- What a provider answered to its volume modes (§7.9.3), by the
+-- provider's name in lowercase: volume-create (supported 0: it has no
+-- volumes) and volume-attach (supported 0: it can't attach one to a
+-- running server). It outlives a restart; an unsupported answer is
+-- asked again a day after learned_at.
+CREATE TABLE provider_volume_modes (
+  provider TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  supported INTEGER NOT NULL,
+  learned_at TIMESTAMP NOT NULL,
+  PRIMARY KEY (provider, mode)
+);

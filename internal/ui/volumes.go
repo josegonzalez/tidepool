@@ -9,6 +9,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 )
 
 // The volumes (PRD §7.9): the server page's storage card lists the
@@ -85,8 +86,11 @@ func (u *UI) storage(ctx context.Context, v vms.VM) (*storageView, error) {
 	// A server whose template version is gone shows no mount paths.
 	mounts, _ := u.vms.MountPaths(ctx, v)
 	s := &storageView{}
+	p := auth.FromContext(ctx)
 	for _, vol := range vols {
-		s.Volumes = append(s.Volumes, u.viewVolume(ctx, vol, mounts))
+		if vmsapi.SeesVolume(p, vol) {
+			s.Volumes = append(s.Volumes, u.viewVolume(ctx, vol, mounts))
+		}
 	}
 	if home.Mode == vms.HomeFresh {
 		s.Fresh, s.Holder = true, home.HolderName
@@ -99,14 +103,18 @@ func (u *UI) storage(ctx context.Context, v vms.VM) (*storageView, error) {
 
 func (u *UI) volumesList(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	vols, err := u.vms.Volumes(ctx, auth.FromContext(ctx).User.ID)
+	p := auth.FromContext(ctx)
+	vols, err := u.vms.Volumes(ctx, p.User.ID)
 	if err != nil {
 		u.serversFailed(w, r, err)
 		return
 	}
 	data := &volumesListView{}
 	for _, v := range vols {
-		data.Volumes = append(data.Volumes, u.viewVolume(ctx, v, nil))
+		// A token limited to servers sees only their data volumes.
+		if vmsapi.SeesVolume(p, v) {
+			data.Volumes = append(data.Volumes, u.viewVolume(ctx, v, nil))
+		}
 	}
 	u.renderPage(w, r, "volumes", pageData{Title: "Volumes", Nav: nav("Servers"), Page: data})
 }

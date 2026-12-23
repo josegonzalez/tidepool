@@ -3,6 +3,7 @@ package vms
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/jobs"
@@ -19,13 +20,11 @@ import (
 // its volumes in the create request, as a create would make it, and the
 // pool server's instance is destroyed. Once a provider has answered so,
 // creates of its templates don't claim from pools and the refill doesn't
-// fill them (cantAttach).
-
-// cantAttach reports whether the named provider has volumes but answered
-// volume-attach unsupported, so a pool server can't get a user's volumes.
-func (s *Service) cantAttach(provider string) bool {
-	return s.provs.Unsupported(provider, providers.ModeVolumeAttach) && !s.provs.Unsupported(provider, providers.ModeVolumeCreate)
-}
+// fill them (cantAttach, volcaps.go).
+//
+// Until the claim job has attached the volumes, the server's claim is
+// pending (vms.claim_pending): its agent gets no bootstrap run, so the
+// run it gets after the job names the volumes in its mounts step.
 
 // attachClaimed makes the claimed server's new volumes and attaches each
 // of its volumes to its instance. An error that is ErrUnsupported means
@@ -51,11 +50,28 @@ func (s *Service) attachClaimed(ctx context.Context, v VM) error {
 			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes,
 				MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
 		if _, err := s.callOn(ctx, v, volumeResource(vol.ID), req, ""); err != nil {
+			if errors.Is(err, providers.ErrUnsupported) {
+				if name, nerr := s.providerName(ctx, v); nerr == nil {
+					s.learnVolumeMode(ctx, name, providers.ModeVolumeAttach, false)
+				}
+			}
 			return err
 		}
 		s.event(ctx, v.ID, "volumes", "the "+volumeLabel(vol.Kind)+" is attached")
 	}
+	if len(vols) > 0 {
+		if name, err := s.providerName(ctx, v); err == nil {
+			s.learnVolumeMode(ctx, name, providers.ModeVolumeAttach, true)
+		}
+	}
 	return nil
+}
+
+// claimAttached ends the server's pending claim, so its agent's next
+// plan read starts a run with its volumes.
+func (s *Service) claimAttached(ctx context.Context, id string) error {
+	_, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE vms SET claim_pending = 0 WHERE id = ?`, id)
+	return err
 }
 
 // reprovision gives a claimed server whose provider can't attach its
@@ -78,7 +94,7 @@ func (s *Service) reprovision(ctx context.Context, v VM) error {
 		if err != nil || cur.State != StateBootstrapping {
 			return err
 		}
-		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = NULL, addresses = NULL WHERE id = ?`, v.ID); err != nil {
+		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = NULL, addresses = NULL, claim_pending = 0 WHERE id = ?`, v.ID); err != nil {
 			return err
 		}
 		if cur, err = s.setStateTx(wctx, tx, cur, StateProvisioning, ""); err != nil {

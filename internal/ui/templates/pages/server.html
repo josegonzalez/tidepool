@@ -107,7 +107,7 @@
       <section class="card" aria-labelledby="storage-heading" data-storage>
         <div class="card-head"><h2 id="storage-heading">Storage</h2><span class="grow"></span><a class="muted small" href="/volumes">All your volumes</a></div>
         {{- if .Fresh}}
-        <p class="notice notice-warn" data-fresh-home>This server has a fresh, empty home of its own, discarded when it is terminated. Your home volume is on {{if .HolderHref}}<a href="{{.HolderHref}}">{{.Holder}}</a>{{else}}another server{{end}}.</p>
+        <p class="notice notice-warn" data-fresh-home>This server has a fresh, empty home of its own, discarded when it is terminated. {{if .HolderHref}}Your home volume is on <a href="{{.HolderHref}}">{{.Holder}}</a>.{{else}}The server that held your home volume is gone; your next server gets it.{{end}}</p>
         {{- end}}
         {{- if .Volumes}}
         <table class="rows-table volumes-table" role="table">

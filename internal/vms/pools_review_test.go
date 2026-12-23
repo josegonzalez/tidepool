@@ -42,7 +42,7 @@ func TestPoolSkipsServersWithoutAnAgent(t *testing.T) {
 
 func TestPoolClaimCooldown(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	tpl := e.warm(`{"mode": "fixed", "size": 3}`)
 	e.fill(tpl.ID)
 	v, _, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "warm"})

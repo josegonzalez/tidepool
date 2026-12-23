@@ -164,7 +164,7 @@ func TestDefaults(t *testing.T) {
 		"defaults.jobs.attach_volumes":             "false",
 		"quotas.concurrent_vms.limit":              "3",
 		"quotas.concurrent_vms.action":             "block",
-		"quotas.storage.limit":                     "200G",
+		"quotas.storage.limit":                     "500G",
 		"quotas.storage.action":                    "block",
 		"quotas.vm_hours.limit":                    "unlimited",
 		"quotas.vm_hours.action":                   "",

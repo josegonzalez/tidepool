@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
@@ -117,16 +118,29 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		}
 		if s.quotas != nil {
 			var err error
-			if v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", plan.newBytes); err != nil {
+			v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", plan.newBytes)
+			if qe, ok := errors.AsType[*quotas.ExceededError](err); ok && plan.probe && qe.Quota.Name == quotas.Storage {
+				// Asking a provider again whether it has volumes is no
+				// reason to refuse: past the storage quota, the create
+				// goes on without them, as before.
+				plan = volumePlan{none: true}
+				v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", 0)
+			}
+			if err != nil {
 				return err
 			}
 		}
 		// A create that matches the template's warm pool claims a ready
 		// server from it (§7.5), even while the provider is degraded,
-		// unless its volumes need attaching and the provider can't.
+		// unless its volumes need attaching and the provider can't, or
+		// its home is a fresh one, which only a new instance gets.
+		noAttach, err := s.cantAttach(ctx, tx, tpl.Settings.Provider)
+		if err != nil {
+			return err
+		}
 		ok := false
 		var claimed VM
-		if plan.none || !s.provs.Unsupported(tpl.Settings.Provider, providers.ModeVolumeAttach) {
+		if plan.none || (!noAttach && plan.homeMode != HomeFresh) {
 			if claimed, ok, err = s.claimTx(ctx, tx, c, tpl, region, v.Name); err != nil {
 				return err
 			}
@@ -136,6 +150,12 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 			v = claimed
 			if err := s.applyVolumesTx(ctx, tx, v, plan); err != nil {
 				return err
+			}
+			if !plan.none {
+				// Its agent waits for the claim job to attach them.
+				if _, err := tx.ExecContext(ctx, `UPDATE vms SET claim_pending = 1 WHERE id = ?`, v.ID); err != nil {
+					return err
+				}
 			}
 			return s.claimedTx(ctx, tx, record, c, tpl, &v, req, &job)
 		}

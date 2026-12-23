@@ -726,6 +726,8 @@ func TestCreateFails(t *testing.T) {
 		{vms.ErrNameTaken, `you have a server named "new-one" already; connect again to reach it`},
 		{&quotas.ExceededError{Quota: quotas.Quota{Name: quotas.ConcurrentVMs, Limit: 2}, Used: 2},
 			"the server can't be created: you have 2 of your 2 concurrent servers running or starting"},
+		{&vms.VolumeInUseError{Kind: vms.VolumeHome, VMID: "v1", VMName: "first"},
+			"the server can't be created: your home volume is attached to your server first"},
 		{errors.New("database is locked"), "the gateway couldn't create the server; try again in a moment"},
 	}
 	for _, c := range cases {

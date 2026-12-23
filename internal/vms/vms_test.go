@@ -45,6 +45,17 @@ type env struct {
 
 func newEnv(t *testing.T) *env { t.Helper(); return newEnvWith(t, nil) }
 
+// newEnvKnown is newEnv whose fake provider answered volume-create
+// unsupported before Tidepool restarted, as most tests want: their
+// creates make no volume-create call.
+func newEnvKnown(t *testing.T) *env {
+	t.Helper()
+	e := newEnvWith(t, nil)
+	e.exec(`INSERT INTO provider_volume_modes (provider, mode, supported, learned_at) VALUES ('fake', 'volume-create', 0, ?)`,
+		e.clock.Now().UTC())
+	return e
+}
+
 // newEnvWith uses p as the provider, or the env's Fake when nil.
 func newEnvWith(t *testing.T, p providers.Provider) *env {
 	t.Helper()
@@ -112,7 +123,7 @@ func (e *env) modes() []providers.Mode {
 
 func TestCreateProvisions(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{Name: "brave-otter"})
 	if v.State != vms.StatePending || v.Name != "brave-otter" || v.Region != "local" || v.Arch != "amd64" ||
 		v.TemplateName != "go-dev" || v.TemplateVersion != 1 || v.ProviderID != "config:fake" || job.Kind != vms.KindCreate || job.VMID != v.ID {
@@ -344,7 +355,7 @@ func TestCreateOvertaken(t *testing.T) {
 
 func TestCreateRecordsAnInstanceTerminatedMeanwhile(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{})
 	hang := e.fake.HangNext()
 	done := make(chan error, 1)
@@ -387,7 +398,7 @@ func TestCreateWithoutItsTemplateVersion(t *testing.T) {
 
 func TestStopAndStart(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v := e.running()
 	if v.RunningSince.IsZero() {
 		t.Error("running_since unset")
@@ -458,7 +469,7 @@ func TestStopAndStartFail(t *testing.T) {
 
 func TestJobsOvertakenDoNothing(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v := e.running()
 	_, stop, _ := e.svc.Stop(e.ctx, v.ID)
 	e.runOK(stop)

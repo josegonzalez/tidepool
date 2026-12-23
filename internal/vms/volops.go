@@ -19,7 +19,14 @@ import (
 // that checks it may, calls the provider, and records the outcome; a
 // provider that can't (the Docker example answers all three unsupported)
 // leaves the volume as it was and answers ErrVolumeUnsupported. Each is
-// audited.
+// audited. While a change is at the provider it holds what it changes:
+// an attach sets attached_vm_id to its server as it begins, so no create
+// or other attach takes the volume or the server, and a grow sets
+// resize_bytes, which the storage quota counts, so concurrent grows and
+// creates can't pass it together. A create that would reuse a volume
+// being changed is refused (findVolumeTx). The outcome is recorded from
+// a fresh read of the volume, so a terminate that released it during
+// the call (releaseVolumesTx) isn't undone.
 
 var (
 	// ErrVolumeUnsupported means the provider can't make the change.
@@ -37,6 +44,11 @@ func (e *VolumeStateError) Error() string { return "vms: " + e.Problem }
 
 // Unwrap makes it ErrVolumeState.
 func (e *VolumeStateError) Unwrap() error { return ErrVolumeState }
+
+// busy reports whether a change is at the provider for the volume.
+func busy(state string) bool {
+	return slices.Contains([]string{VolumeAttaching, VolumeDetaching, VolumeResizing}, state)
+}
 
 // stable is the state a volume returns to after a change: attached while
 // a server holds it.
@@ -62,7 +74,7 @@ func (s *Service) begin(ctx context.Context, id, state string, check func(tx *sq
 		if v.Kind != VolumeData {
 			return &VolumeStateError{Problem: "only a data volume can be changed; a home stays with its user"}
 		}
-		if v.ProviderVolumeID == "" || slices.Contains([]string{VolumeAttaching, VolumeDetaching, VolumeResizing}, v.State) {
+		if v.ProviderVolumeID == "" || busy(v.State) {
 			return &VolumeStateError{Problem: "the volume is " + v.State + "; try again once it is done"}
 		}
 		if err := check(tx, v); err != nil {
@@ -75,25 +87,38 @@ func (s *Service) begin(ctx context.Context, id, state string, check func(tx *sq
 }
 
 // finish records a change's outcome: then, when the provider call
-// succeeded, runs in the transaction that puts the volume back in a
-// stable state; a failure is recorded as the volume's error.
-func (s *Service) finish(ctx context.Context, v Volume, callErr error, then func(tx *sql.Tx) error) (Volume, error) {
+// succeeded, runs on a fresh read of the volume in the transaction that
+// puts it back in a stable state; a failure runs undo, to give back what
+// begin held, and is recorded as the volume's error.
+func (s *Service) finish(ctx context.Context, v Volume, callErr error, undo func(tx *sql.Tx) error,
+	then func(tx *sql.Tx, cur Volume) error) (Volume, error) {
 	ctx = context.WithoutCancel(ctx)
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.clock.Now().UTC()
 		if callErr != nil {
+			if err := undo(tx); err != nil {
+				return err
+			}
+			cur, err := getVolume(ctx, tx, v.ID)
+			if err != nil {
+				return err
+			}
 			msg := callErr.Error()
 			if errors.Is(callErr, providers.ErrUnsupported) {
 				msg = ""
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE volumes SET state = ?, error = ?, updated_at = ? WHERE id = ?`,
-				stable(v), nullStr(msg), now, v.ID)
+			_, err = tx.ExecContext(ctx, `UPDATE volumes SET state = ?, error = ?, updated_at = ? WHERE id = ?`,
+				stable(cur), nullStr(msg), now, v.ID)
+			return err
+		}
+		cur, err := getVolume(ctx, tx, v.ID)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET error = NULL, updated_at = ? WHERE id = ?`, now, v.ID); err != nil {
 			return err
 		}
-		return then(tx)
+		return then(tx, cur)
 	})
 	if err != nil {
 		return Volume{}, err
@@ -146,20 +171,31 @@ func (s *Service) AttachVolume(ctx context.Context, id, targetID string) (Volume
 		if n > 0 {
 			return &VolumeStateError{Problem: "the server has a data volume; detach it first"}
 		}
-		return nil
+		// The volume holds its server from here.
+		_, err = tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ? WHERE id = ?`, t.ID, v.ID)
+		return err
 	})
 	if err != nil {
 		return Volume{}, err
 	}
+	undo := func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL WHERE id = ? AND attached_vm_id = ?`, v.ID, t.ID)
+		return err
+	}
 	set, err := s.settings(ctx, versions{}, t)
 	if err != nil {
-		return s.finish(ctx, v, err, nil)
+		return s.finish(ctx, v, err, undo, nil)
 	}
 	_, err = s.volumeCall(ctx, v, providers.Request{Mode: providers.ModeVolumeAttach, InstanceID: t.InstanceID,
 		Volume: &providers.Volume{ID: v.ProviderVolumeID, Kind: v.Kind, SizeBytes: v.SizeBytes, MountPath: set.Data.MountPath}})
-	return s.finish(ctx, v, err, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = 'attached', attached_vm_id = ? WHERE id = ?`, t.ID, v.ID); err != nil {
+	return s.finish(ctx, v, err, undo, func(tx *sql.Tx, cur Volume) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = ? WHERE id = ?`, stable(cur), v.ID); err != nil {
 			return err
+		}
+		if cur.AttachedVMID != t.ID {
+			// The server was terminated during the call, which released
+			// the volume with its instance.
+			return nil
 		}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "volume.attach", Target: volumeTarget(v),
 			Details: map[string]any{"vm": t.ID, "vm_name": t.Name, "reason": "user"}}); err != nil {
@@ -191,11 +227,15 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 	}
 	_, err = s.volumeCall(ctx, v, providers.Request{Mode: providers.ModeVolumeDetach, InstanceID: t.InstanceID,
 		Volume: &providers.Volume{ID: v.ProviderVolumeID, Kind: v.Kind, SizeBytes: v.SizeBytes}})
-	return s.finish(ctx, v, err, func(tx *sql.Tx) error {
+	return s.finish(ctx, v, err, noUndo, func(tx *sql.Tx, cur Volume) error {
 		now := s.clock.Now().UTC()
 		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = 'available', attached_vm_id = NULL, last_detached_at = ?
 			WHERE id = ?`, now, v.ID); err != nil {
 			return err
+		}
+		if cur.AttachedVMID != t.ID {
+			// A terminate during the call released it already.
+			return nil
 		}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "volume.detach", Target: volumeTarget(v),
 			Details: map[string]any{"vm": t.ID, "vm_name": t.Name, "reason": "user"}}); err != nil {
@@ -215,9 +255,13 @@ func (s *Service) GrowVolume(ctx context.Context, id string, size int64) (Volume
 				config.FormatSize(v.SizeBytes), config.FormatSize(MaxVolumeSize))}
 		}
 		if s.quotas != nil {
-			return s.quotas.CheckStorageTx(ctx, tx, v.OwnerID, size-v.SizeBytes)
+			if err := s.quotas.CheckStorageTx(ctx, tx, v.OwnerID, size-v.SizeBytes); err != nil {
+				return err
+			}
 		}
-		return nil
+		// The new size counts against the quota from here.
+		_, err := tx.ExecContext(ctx, `UPDATE volumes SET resize_bytes = ? WHERE id = ?`, size, v.ID)
+		return err
 	})
 	if err != nil {
 		return Volume{}, err
@@ -230,9 +274,14 @@ func (s *Service) GrowVolume(ctx context.Context, id string, size int64) (Volume
 	}
 	resp, err := s.volumeCall(ctx, v, providers.Request{Mode: providers.ModeVolumeResize, InstanceID: instance,
 		Volume: &providers.Volume{ID: v.ProviderVolumeID, Kind: v.Kind, SizeBytes: size}})
-	return s.finish(ctx, v, err, func(tx *sql.Tx) error {
+	undo := func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE volumes SET resize_bytes = NULL WHERE id = ?`, v.ID)
+		return err
+	}
+	return s.finish(ctx, v, err, undo, func(tx *sql.Tx, cur Volume) error {
 		now := s.clock.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = ?, size_bytes = ? WHERE id = ?`, stable(v), size, v.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = ?, size_bytes = ?, resize_bytes = NULL WHERE id = ?`,
+			stable(cur), size, v.ID); err != nil {
 			return err
 		}
 		if rate, ok := s.volumeRate(v, v.ProviderVolumeID, resp); ok && (!v.Cost.Known || rate != v.Cost.MonthlyCents) {
@@ -245,13 +294,27 @@ func (s *Service) GrowVolume(ctx context.Context, id string, size int64) (Volume
 	})
 }
 
-// RecoverVolumes puts volumes a change left busy, as when the server
-// stopped during its provider call, back in their stable state, with an
-// error saying to try again. It runs at startup.
+// noUndo is a change's undo when begin held nothing.
+func noUndo(*sql.Tx) error { return nil }
+
+// RecoverVolumes puts volumes a change left busy, as when Tidepool
+// stopped during its provider call, back in a stable state with an
+// error saying what to do. It runs at startup. Whether the provider made
+// the change isn't asked: a grow keeps its old size, to be grown again,
+// and a detach keeps the volume attached, to be detached again. An
+// attach keeps the volume attached to its server, as the provider may
+// have attached it; the error says to detach and attach it again if the
+// server doesn't mount it.
 func (s *Service) RecoverVolumes(ctx context.Context) error {
 	_, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET state = CASE WHEN provider_volume_id IS NULL THEN 'creating'
 		WHEN attached_vm_id IS NOT NULL THEN 'attached' ELSE 'available' END,
-		error = 'the change was interrupted; try it again', updated_at = ?
-		WHERE state IN ('attaching', 'detaching', 'resizing')`, s.clock.Now().UTC())
+		error = CASE state WHEN 'attaching' THEN ? ELSE ? END, resize_bytes = NULL, updated_at = ?
+		WHERE state IN ('attaching', 'detaching', 'resizing')`, ErrorAttachInterrupted, ErrorChangeInterrupted, s.clock.Now().UTC())
 	return err
 }
+
+// The errors RecoverVolumes leaves on a volume.
+const (
+	ErrorAttachInterrupted = "the attach was interrupted; if the server doesn't mount the volume when it starts, detach it and attach it again"
+	ErrorChangeInterrupted = "the change was interrupted; try it again"
+)
