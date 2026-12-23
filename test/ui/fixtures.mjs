@@ -1,22 +1,35 @@
-// The test fixture every spec uses: it fails a test when the page logs a
+// The test fixture every spec uses: it fails a test when a page logs a
 // console error or throws, which is also how Content-Security-Policy
-// violations show up. A spec that expects an error, such as the browser's
-// note about a page answered with 401, lists it in expectedErrors.
+// violations show up. It watches every page of the test's browser
+// context, and watch(page) adds a page from a context the test made
+// itself. A spec that expects an error, such as the browser's note about
+// a page answered with 401, lists it in expectedErrors.
 import { test as base, expect } from "@playwright/test";
+
+// listen collects page's console errors and uncaught exceptions in errors.
+function listen(page, errors) {
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      errors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => errors.push(err.message));
+}
 
 export const test = base.extend({
   expectedErrors: [[], { option: true }],
-  page: async ({ page, expectedErrors }, use) => {
+  consoleErrors: async ({ expectedErrors }, use) => {
     const errors = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        errors.push(msg.text());
-      }
-    });
-    page.on("pageerror", (err) => errors.push(err.message));
-    await use(page);
+    await use(errors);
     const unexpected = errors.filter((text) => !expectedErrors.some((re) => re.test(text)));
     expect(unexpected, "console errors").toEqual([]);
+  },
+  context: async ({ context, consoleErrors }, use) => {
+    context.on("page", (page) => listen(page, consoleErrors));
+    await use(context);
+  },
+  watch: async ({ consoleErrors }, use) => {
+    await use((page) => listen(page, consoleErrors));
   },
 });
 

@@ -1,8 +1,11 @@
 // Signs in as the bootstrap admin through the sign-in page, chooses a new
 // password in place of the temporary one, and saves the session for the
 // other specs (playwright.config.mjs).
-import { test as setup, expect } from "@playwright/test";
+import { test as setup, expect } from "../fixtures.mjs";
 import { adminPassword, adminState, temporaryPassword } from "../accounts.mjs";
+
+// A retry finds the temporary password refused (401).
+setup.use({ expectedErrors: [/^Failed to load resource: the server responded with a status of 401 \(Unauthorized\)$/] });
 
 setup("sign in as the bootstrap admin", async ({ page }) => {
   await page.goto("/");

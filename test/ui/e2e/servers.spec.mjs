@@ -316,3 +316,24 @@ test("pausing, resuming and extending a server", async ({ join, request }) => {
   await expect(timers.locator("[data-pause]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
 });
+
+// A swap never applies an inline style (#206). htmx settles an element's
+// attributes from the one it replaces, and copying a style attribute that
+// a script left on the old element (Alpine's x-show, a browser extension,
+// a screenshot hiding the caret) is an inline style the policy blocks,
+// which the fixture fails the test on. An admin pauses a member's
+// bootstrapping server.
+test("an admin pauses a bootstrapping server without inline styles", async ({ join, request, page }) => {
+  const { member } = await serverMember(join, request);
+  const vm = await createServer(member, { name: attempt("bright-wren") });
+  await waitForState(member, vm.id, "bootstrapping");
+  await page.goto("/vms/" + vm.id);
+  await expect(state(page)).toHaveText("bootstrapping");
+  const duration = page.getByLabel("Pause for");
+  await duration.evaluate((el) => el.style.setProperty("caret-color", "transparent"));
+  await expect(duration).toHaveAttribute("style", /caret-color/);
+  await duration.fill("2h");
+  await swapPanel(page, page.getByRole("button", { name: "Pause", exact: true }));
+  await expect(page.locator("[data-timers] [data-pause]")).toContainText("paused until");
+  await expect(page.getByLabel("Change the pause to")).not.toHaveAttribute("style");
+});

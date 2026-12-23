@@ -2,11 +2,13 @@ package ui
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -288,6 +290,36 @@ func TestRenderWriteError(t *testing.T) {
 	}
 	if err := u.pages.render(failingWriter{}, "home", pageData{Theme: themeAuto}); err != io.ErrClosedPipe {
 		t.Errorf("render to a failing writer = %v", err)
+	}
+}
+
+// htmx runs within the Content-Security-Policy: no eval, no scripts in
+// swapped content, no injected indicator styles, and swaps never settle
+// a style attribute, which htmx would apply with setAttribute (#206).
+func TestHTMXConfigFitsTheContentSecurityPolicy(t *testing.T) {
+	t.Parallel()
+	h, _ := newRouter(t)
+	body := get(t, h, "/").Body.String()
+	m := regexp.MustCompile(`<meta name="htmx-config" content='([^']*)'>`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("no htmx-config meta element")
+	}
+	var config struct {
+		AllowEval              *bool    `json:"allowEval"`
+		AllowScriptTags        *bool    `json:"allowScriptTags"`
+		IncludeIndicatorStyles *bool    `json:"includeIndicatorStyles"`
+		AttributesToSettle     []string `json:"attributesToSettle"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &config); err != nil {
+		t.Fatalf("htmx-config %q: %v", m[1], err)
+	}
+	for name, v := range map[string]*bool{"allowEval": config.AllowEval, "allowScriptTags": config.AllowScriptTags, "includeIndicatorStyles": config.IncludeIndicatorStyles} {
+		if v == nil || *v {
+			t.Errorf("htmx-config %s is not false", name)
+		}
+	}
+	if config.AttributesToSettle == nil || slices.Contains(config.AttributesToSettle, "style") {
+		t.Errorf("htmx-config attributesToSettle = %q, want a list without style", config.AttributesToSettle)
 	}
 }
 
