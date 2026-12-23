@@ -41,6 +41,10 @@ const (
 	FrameRefuse byte = 'R'
 	FrameEnd    byte = 'E'
 	FrameAck    byte = 'K'
+	// FrameNotice carries a Message the wrapper writes, as `tidepool:
+	// <message>`, to the session's stderr, which is its terminal when it
+	// has one. A wrapper of a version without notices ignores it.
+	FrameNotice byte = 'N'
 )
 
 // MaxFrame is the most a frame carries.
@@ -116,7 +120,7 @@ type Close struct {
 	Reason string `json:"reason"`
 }
 
-// Message is a Refuse or End frame's message for the user.
+// Message is a Refuse, End or Notice frame's message for the user.
 type Message struct {
 	Message string `json:"message"`
 }

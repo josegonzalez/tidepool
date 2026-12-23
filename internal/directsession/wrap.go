@@ -162,6 +162,12 @@ type wrapper struct {
 	link *link
 }
 
+// notice writes the agent's notice on stderr, which is the session's
+// terminal when it has one: it isn't recorded.
+func (w *wrapper) notice(msg string) {
+	_, _ = fmt.Fprintf(w.o.Stderr, "tidepool: %s\r\n", msg)
+}
+
 // fail writes a refusal on stderr and returns exit status 1.
 func (w *wrapper) fail(msg string) int {
 	_, _ = fmt.Fprintf(w.o.Stderr, "tidepool: %s\r\n", msg)

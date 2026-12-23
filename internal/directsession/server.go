@@ -244,6 +244,9 @@ type live struct {
 	uid     int
 	ended   bool
 	started bool
+	// quiet is set for a file transfer's session, which takes no
+	// notices.
+	quiet bool
 }
 
 // EndedReason is why a session End ended went: its owner's access was
@@ -264,6 +267,24 @@ func (s *Server) End(uid int, msg string) int {
 			l.ended = true
 			_ = WriteJSON(c, FrameEnd, Message{Message: msg})
 			_ = c.Close()
+			n++
+		}
+		l.mu.Unlock()
+	}
+	return n
+}
+
+// Notify writes msg to the user of each running session, as a line on
+// its terminal or stderr, as a warning before the server's idle or
+// lifetime action (§7.22). It isn't recorded, and a file transfer's
+// session gets none. It returns how many it wrote to.
+func (s *Server) Notify(msg string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for c, l := range s.conns {
+		l.mu.Lock()
+		if l.started && !l.ended && !l.quiet && WriteJSON(c, FrameNotice, Message{Message: msg}) == nil {
 			n++
 		}
 		l.mu.Unlock()
@@ -361,6 +382,12 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		refuse(c, refusalMessage(err))
 		t.Close(gateway.EndTarget)
 		return
+	}
+	if h.Request == RequestSubsystem {
+		l := s.liveOf(c)
+		l.mu.Lock()
+		l.quiet = true
+		l.mu.Unlock()
 	}
 	var acc Accepted
 	if r, ok := t.(Resumable); ok {

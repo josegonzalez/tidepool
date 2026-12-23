@@ -31,8 +31,9 @@ func MountStreams(o StreamOptions) func(chi.Router) {
 
 // stream serves a server's state and progress log as Server-Sent Events
 // (§13.11), to a caller who sees the server as GET /api/vms/{id} checks:
-// a state event with the server each time its state changes, and a
-// progress event with each line added to its log. It has /api/events'
+// a state event with the server each time its state changes, a progress
+// event with each line added to its log, and a warning event each time
+// its pending warning changes (§7.22). It has /api/events'
 // resume, heartbeat, lifetime and limits, which the hub gives every
 // stream, and shares the caller's open-stream cap with it.
 func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
@@ -55,11 +56,14 @@ func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
 	})
 }
 
-// renderStream is a server stream event's data: the server, or the
-// progress line, as JSON.
+// renderStream is a server stream event's data: the server, the
+// progress line or the pending warning, as JSON.
 func renderStream(ev events.Event) ([]byte, error) {
-	if v, ok := ev.Data.(vms.VM); ok {
-		return json.Marshal(VMJSON(v))
+	switch d := ev.Data.(type) {
+	case vms.VM:
+		return json.Marshal(VMJSON(d))
+	case vms.WarningEvent:
+		return json.Marshal(gen.VMWarningEvent{Warning: WarningJSON(d.Warning)})
 	}
 	return json.Marshal(EventJSON(ev.Data.(vms.Line).Event))
 }

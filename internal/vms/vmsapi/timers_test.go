@@ -1,6 +1,7 @@
 package vmsapi_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -174,5 +175,46 @@ func TestTimersOfTerminatedWithoutTemplate(t *testing.T) {
 	h.expect("bob", http.MethodGet, "/api/vms?state=terminated", "", http.StatusOK).JSON(t, &page)
 	if len(page.Items) != 1 || page.Items[0].Timers != nil {
 		t.Fatalf("list = %+v", page.Items)
+	}
+}
+
+// TestWarningJSON: a server's pending warning (§7.22) is in its JSON and
+// on its stream.
+func TestWarningJSON(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	id := h.running()
+	if got := h.get("bob", id); got.Warning != nil {
+		t.Fatalf("a warning before any was sent: %+v", got.Warning)
+	}
+	next, end := h.openStream("bob", "/api/vms/"+id+"/stream", "")
+	// 15 minutes before the idle action, its first warning goes out.
+	h.Clock.Advance(45 * time.Minute)
+	if err := h.Service.Heartbeat(t.Context(), id, vms.Heartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.Service.CheckTimers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	evs := next(func(ev sseEvent) bool { return ev.typ == vms.StreamWarning })
+	ev := evs[len(evs)-1]
+	h.v.CheckSchema(t, "VMWarningEvent", []byte(ev.data))
+	var we gen.VMWarningEvent
+	if err := json.Unmarshal([]byte(ev.data), &we); err != nil {
+		t.Fatal(err)
+	}
+	at := h.Clock.Now().Add(15 * time.Minute)
+	if we.Warning == nil || we.Warning.Reason != gen.VMWarningReasonIdle || !we.Warning.At.Equal(at) {
+		t.Fatalf("event = %+v", we.Warning)
+	}
+	end()
+	got := h.get("bob", id)
+	w := got.Warning
+	if w == nil || w.Reason != gen.VMWarningReasonIdle || w.Action == nil || *w.Action != gen.VMWarningActionStop ||
+		!w.At.Equal(at) || !w.WarnedAt.Equal(h.Clock.Now()) || !got.Timers.IdleAt.Equal(at) {
+		t.Fatalf("warning = %+v, timers = %+v", w, got.Timers)
+	}
+	if pw := vmsapi.WarningJSON(&vms.Warning{Reason: vms.ReasonPause, At: at}); pw.Action != nil || pw.Reason != gen.VMWarningReasonPause {
+		t.Errorf("pause warning = %+v", pw)
 	}
 }

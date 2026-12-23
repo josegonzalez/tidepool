@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -94,6 +95,30 @@ func (t *Tunnel) Refresh(ctx context.Context) error {
 		return err
 	}
 	return c.Close()
+}
+
+// Notice asks the agent to write msg, cut to MaxNotice bytes, into the
+// server's direct sessions (PRD §7.22). It returns once the agent has
+// answered; an agent that doesn't take notices answers ErrRefused.
+func (t *Tunnel) Notice(ctx context.Context, msg string) error {
+	if len(msg) > MaxNotice {
+		msg = strings.ToValidUTF8(msg[:MaxNotice], "")
+	}
+	c, err := t.open(ctx, Header{Type: TypeNotice, Message: msg})
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// NoticeAgent is Notice for the agent's open tunnel, ErrNoTunnel when it
+// has none.
+func NoticeAgent(ctx context.Context, h *Hub, agent pki.Identity, msg string) error {
+	t, ok := h.Get(agent)
+	if !ok {
+		return ErrNoTunnel
+	}
+	return t.Notice(ctx, msg)
 }
 
 // open opens a stream with the header and returns it once the agent has

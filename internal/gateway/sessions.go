@@ -488,6 +488,7 @@ func (t *tapped) bind() {
 	ct.slot.Start(func(msg string) {
 		_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
 	}, func(r *Refusal) { t.endLimit(r, ct.ss.srv.clock) })
+	t.bindNotices(ct)
 }
 
 // answered learns what the server answered a request from the user: a

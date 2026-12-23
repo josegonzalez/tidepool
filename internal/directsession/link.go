@@ -135,8 +135,9 @@ func (l *link) current() net.Conn {
 	return l.conn
 }
 
-// watch reads the agent's frames: an Ack drops what it saved; an End, or
-// the agent going away for good, ends the session with a message.
+// watch reads the agent's frames: an Ack drops what it saved, a Notice
+// is written to the session's stderr, and an End, or the agent going away
+// for good, ends the session with a message.
 func (l *link) watch(ended chan<- string) {
 	for {
 		typ, b, err := ReadFrame(l.current())
@@ -156,6 +157,11 @@ func (l *link) watch(ended chan<- string) {
 			var a Ack
 			if json.Unmarshal(b, &a) == nil {
 				l.ack(a.Frames)
+			}
+		case FrameNotice:
+			var m Message
+			if json.Unmarshal(b, &m) == nil && m.Message != "" {
+				l.w.notice(m.Message)
 			}
 		case FrameEnd:
 			var m Message

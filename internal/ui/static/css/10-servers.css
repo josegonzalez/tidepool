@@ -47,6 +47,12 @@
 .timer-form { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }
 .timer-form-row { display: flex; gap: var(--space-2); }
 .timer-form-row input { flex: 1 1 auto; min-width: 0; }
+
+/* A server's pending warning (§7.22), on its page and its card: the
+   text, then the Pause and Extend buttons, which wrap under it. */
+.warning-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.warning-text { margin: 0; flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.warning-actions { display: flex; gap: var(--space-2); }
 .details .wrap { word-break: break-all; }
 
 /* The progress log: one line per step, a check for a finished one, a
@@ -85,7 +91,9 @@
   .server-meta { flex-basis: 100%; font-size: var(--text-sm); }
   .server-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .server-actions .btn, .server-card-actions .btn { width: 100%; min-height: var(--touch-target); }
-  .server-card-actions form { flex: 1; }
+  .server-card-actions form, .warning-actions form { flex: 1; }
+  .warning-actions { flex-basis: 100%; }
+  .warning-actions .btn { width: 100%; min-height: var(--touch-target); }
   .server-columns { gap: var(--space-3); }
   .progress-log { padding: 10px 14px; }
 }

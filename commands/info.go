@@ -124,6 +124,9 @@ func vmText(v gen.VM) string {
 			text += " (idle timer only)"
 		}
 	}
+	if w := v.Warning; w != nil {
+		text += "\nWarning:      " + warningText(*w) + " (warned " + timeValue(&w.WarnedAt) + ")"
+	}
 	if v.AgentMissing {
 		text += "\nAgent:        missing; the agent stopped sending heartbeats"
 	}
@@ -134,6 +137,24 @@ func vmText(v gen.VM) string {
 		text += "\nError:        " + *v.Error
 	}
 	return text
+}
+
+// warningText is a server's pending warning (§7.22) as `info` and
+// `list` print it: "stops for being idle at <time>", "terminates for
+// reaching its lifetime at <time>" or "pause ends at <time>".
+func warningText(w gen.VMWarning) string {
+	at := timeValue(&w.At)
+	if w.Reason == gen.VMWarningReasonPause {
+		return "pause ends at " + at
+	}
+	verb := "stops"
+	if w.Action != nil && *w.Action == gen.VMWarningActionTerminate {
+		verb = "terminates"
+	}
+	if w.Reason == gen.VMWarningReasonLifetime {
+		return verb + " for reaching its lifetime at " + at
+	}
+	return verb + " for being idle at " + at
 }
 
 // timerText is a timer as `info` prints it: when its action runs and

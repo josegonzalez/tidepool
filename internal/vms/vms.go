@@ -233,13 +233,16 @@ type Line struct {
 }
 
 // StreamVM returns the id of the server a hub event of the service is
-// about, and whether it is one: a StreamProgress or StreamState event.
+// about, and whether it is one: a StreamProgress, StreamState or
+// StreamWarning event.
 func StreamVM(ev events.Event) (string, bool) {
 	switch d := ev.Data.(type) {
 	case Line:
 		return d.VMID, ev.Type == StreamProgress
 	case VM:
 		return d.ID, ev.Type == StreamState
+	case WarningEvent:
+		return d.VMID, ev.Type == StreamWarning
 	}
 	return "", false
 }
@@ -286,6 +289,8 @@ type Service struct {
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
 	live liveSessions
+	// warned are told of each warning sent (warnings.go).
+	warned warnHooks
 	// agentRead, when set by a test, runs in Bootstrapped between its
 	// read and its write transaction.
 	agentRead func()

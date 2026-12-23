@@ -539,6 +539,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	warningActions(&d.VM, d.Forms, "")
 	d.Forms.Field, d.TimerError = derr.Field, derr.Message
 	d.Progress, d.ReadyIn = progress(evs, v.State)
 	d.Announce = v.Name + " is " + string(v.State) + "."
@@ -675,6 +676,16 @@ func (u *UI) serverCards(r *http.Request) (*cardsView, error) {
 	for i, v := range list {
 		s := viewServer(v, now, false)
 		s.Timers = viewTimers(ts[i], now)
+		if s.Timers != nil && s.Timers.Warning != nil {
+			// The cards are the viewer's own servers; only one with a
+			// warning reads its template's rules, for the banner's
+			// buttons.
+			f, err := u.timerForms(r, v, p.ActsAsAdmin())
+			if err != nil {
+				return nil, err
+			}
+			warningActions(&s, f, "home")
+		}
 		c.Cards = append(c.Cards, s)
 	}
 	return c, nil
@@ -716,10 +727,12 @@ func (u *UI) homeWarnings(r *http.Request) []string {
 
 // --- the live stream ------------------------------------------------------
 
-// serversStream serves GET /ui/vms/stream: an empty vm event whenever a
-// lifecycle entry about a server the caller sees is recorded, so a page
-// reloads its servers. vm limits it to one server, and mine to the
-// caller's own.
+// serversStream serves GET /ui/vms/stream: an activity event whenever a
+// lifecycle entry about a server the caller sees is recorded, and a
+// warning event whenever the pending warning of one changes (§7.22), as
+// when activity moves the deadline it warned of, so a page reloads its
+// servers. Each event's data is the server's id. vm limits it to one
+// server, and mine to the caller's own.
 func (u *UI) serversStream(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
 	if p == nil {
@@ -731,19 +744,31 @@ func (u *UI) serversStream(w http.ResponseWriter, r *http.Request) {
 	u.feed.Hub().Serve(w, r, events.StreamOptions{
 		Key: activity.StreamKey(activity.Viewer{ID: p.User.ID}, u.clientIP(r)),
 		Filter: func(ev events.Event) bool {
-			e, ok := ev.Data.(activity.Entry)
-			if !ok || ev.Type != activity.EventType || e.Kind != activity.KindLifecycle || e.TargetType != "vm" || e.TargetID == "" {
+			vmID, owner, ok := streamedServer(ev)
+			if !ok || (id != "" && vmID != id) || (mine && owner != p.User.ID) {
 				return false
 			}
-			if (id != "" && e.TargetID != id) || (mine && e.OwnerID != p.User.ID) {
-				return false
-			}
-			return vmsapi.Sees(p, vms.VM{ID: e.TargetID, OwnerID: e.OwnerID})
+			return vmsapi.Sees(p, vms.VM{ID: vmID, OwnerID: owner})
 		},
 		Render: func(ev events.Event) ([]byte, error) {
-			return []byte(ev.Data.(activity.Entry).TargetID), nil
+			vmID, _, _ := streamedServer(ev)
+			return []byte(vmID), nil
 		},
 	})
+}
+
+// streamedServer returns the server, and its owner, of a hub event the
+// servers' stream passes on: a lifecycle entry about a server, or a
+// change of a server's pending warning.
+func streamedServer(ev events.Event) (id, owner string, ok bool) {
+	switch d := ev.Data.(type) {
+	case activity.Entry:
+		ok = ev.Type == activity.EventType && d.Kind == activity.KindLifecycle && d.TargetType == "vm" && d.TargetID != ""
+		return d.TargetID, d.OwnerID, ok
+	case vms.WarningEvent:
+		return d.VMID, d.OwnerID, ev.Type == vms.StreamWarning
+	}
+	return "", "", false
 }
 
 // --- failures -------------------------------------------------------------

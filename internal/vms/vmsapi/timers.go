@@ -52,9 +52,23 @@ func withTimers(ctx context.Context, svc *vms.Service, vs []vms.VM) ([]gen.VM, e
 			continue
 		}
 		t, p := TimersJSON(ts[i])
-		out[i].Timers, out[i].Pause = &t, p
+		out[i].Timers, out[i].Pause, out[i].Warning = &t, p, WarningJSON(ts[i].Warning)
 	}
 	return out, nil
+}
+
+// WarningJSON is a server's pending warning as the API shows it, nil for
+// none.
+func WarningJSON(w *vms.Warning) *gen.VMWarning {
+	if w == nil {
+		return nil
+	}
+	out := &gen.VMWarning{Reason: gen.VMWarningReason(w.Reason), At: w.At, WarnedAt: w.WarnedAt}
+	if w.Action != "" {
+		a := gen.VMWarningAction(w.Action)
+		out.Action = &a
+	}
+	return out
 }
 
 // DetailJSON is a server as GET /api/vms/{id} shows it: with its timers

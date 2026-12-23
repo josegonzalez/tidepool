@@ -197,6 +197,11 @@ type Timers struct {
 	LifetimeExtension time.Duration
 	// Pause is the pause in force, nil when there is none.
 	Pause *Pause
+	// Warning is the server's pending warning (§7.22): the earliest
+	// deadline still ahead that a warning was sent for, nil when there
+	// is none. IdleAt and LifetimeAt already count the time an action
+	// waits for its warnings (warnings.go).
+	Warning *Warning
 }
 
 // Due returns the action a timer runs at now and why, ReasonIdle or
@@ -231,22 +236,16 @@ func timers(v VM, set config.TemplateSettings, l live, now time.Time) Timers {
 		t.Pause = &p
 	}
 	if !v.LifetimeStartedAt.IsZero() && (v.State == StateRunning || (v.State == StateStopped && set.LifetimeAction == ActionTerminate)) {
-		t.LifetimeAt = lifetimeEnd(v, set)
-		// A pause in force holds a timer that was already due, as one
-		// that waited for a degraded provider (§7.34.4), until it ends.
-		if t.Pause != nil && t.Pause.HoldsLifetime {
-			t.LifetimeAt = latest(t.LifetimeAt, t.Pause.End())
-		}
+		// A pause holds a timer that was already due, as one that
+		// waited for a degraded provider (§7.34.4), until it ends.
+		t.LifetimeAt = latest(lifetimeEnd(v, set), heldUntil(v.Pauses, v.LifetimeStartedAt, true))
 	}
 	if v.State != StateRunning {
 		return t
 	}
 	t.ActiveAt = latest(v.RunningSince, v.LastActivityAt, liveActive(set.ActivitySignals, l, now))
 	idle := set.IdleTimeout.Std()
-	t.IdleAt = t.ActiveAt.Add(addSat(idle, held(v.Pauses, t.ActiveAt, false)))
-	if t.Pause != nil {
-		t.IdleAt = latest(t.IdleAt, t.Pause.End())
-	}
+	t.IdleAt = latest(t.ActiveAt.Add(addSat(idle, held(v.Pauses, t.ActiveAt, false))), heldUntil(v.Pauses, t.ActiveAt, false))
 	if seen := latest(v.AgentLastSeenAt, v.RunningSince); now.Sub(seen) > offlineAfter {
 		t.Offline = true
 		t.IdleAt = latest(t.IdleAt, seen.Add(set.Agent.OfflineGrace.Std()))
@@ -307,10 +306,19 @@ func (s *Service) TimersOf(ctx context.Context, v VM) (Timers, error) {
 }
 
 // TimersOfAll returns the timers of each server now, in order, reading
-// each template version once. A terminated server has none, and nor has
-// a server whose template is gone.
+// each template version once, with the time each action waits for its
+// warnings and the pending warning. A terminated server has none, and
+// nor has a server whose template is gone.
 func (s *Service) TimersOfAll(ctx context.Context, vs []VM) ([]Timers, error) {
 	cache := versions{}
+	ids := make([]string, len(vs))
+	for i, v := range vs {
+		ids[i] = v.ID
+	}
+	sent, err := sentWarnings(ctx, s.st.ReadDB(), ids)
+	if err != nil {
+		return nil, err
+	}
 	now := s.clock.Now().UTC()
 	out := make([]Timers, len(vs))
 	for i, v := range vs {
@@ -325,7 +333,7 @@ func (s *Service) TimersOfAll(ctx context.Context, vs []VM) ([]Timers, error) {
 			return nil, fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 		}
 		l, _ := s.live.get(v.ID)
-		out[i] = timers(v, set, l, now)
+		out[i] = planWarnings(timers(v, set, l, now), leadsOf(set), v.State == StateRunning, sent[v.ID], now).t
 	}
 	return out, nil
 }
@@ -343,9 +351,11 @@ func (s *Service) Rules(ctx context.Context, v VM) (config.Pause, config.Extend,
 // it stops or terminates each running or stopped server whose timer
 // passed, as its template says, through the stop and terminate jobs,
 // audited with the system as actor. It first records in each running
-// server's last activity what the gateway saw of its sessions. It returns
-// how many actions it ran and the earliest time a timer of a server it
-// left runs, zero when none does.
+// server's last activity what the gateway saw of its sessions, and sends
+// the warnings that are due (§7.22), which put back an action whose
+// warnings haven't all had their lead. It returns how many actions it
+// ran and the earliest time a timer or warning of a server it left runs,
+// zero when none does.
 func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 	list, err := s.List(ctx, Filter{State: StateRunning})
 	if err != nil {
@@ -362,6 +372,13 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 	s.live.prune(running)
 	if err := s.prunePauses(ctx, s.clock.Now().UTC()); err != nil {
 		s.log.Error("vms: pruning ended pauses", "error", err.Error())
+	}
+	if err := s.pruneWarnings(ctx); err != nil {
+		s.log.Error("vms: pruning sent warnings", "error", err.Error())
+	}
+	sent, err := sentWarnings(ctx, s.st.ReadDB(), nil)
+	if err != nil {
+		return 0, time.Time{}, err
 	}
 	list = append(list, stopped...)
 	cache := versions{}
@@ -383,7 +400,14 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 				return ran, next, err
 			}
 		}
-		t := timers(v, set, l, now)
+		p := planWarnings(timers(v, set, l, now), leadsOf(set), v.State == StateRunning, sent[v.ID], now)
+		if err := s.applyWarnings(ctx, v, p); err != nil {
+			// No action runs before its warnings are recorded.
+			s.log.Error("vms: sending a server's warnings", "vm", v.ID, "error", err.Error())
+			continue
+		}
+		next = earliest(next, p.next)
+		t := p.t
 		if action, reason := t.Due(now); action != "" {
 			if s.providerDegraded(ctx, v) {
 				// The action waits for the provider to recover
@@ -400,9 +424,7 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 			}
 			continue
 		}
-		if n := t.next(); !n.IsZero() && (next.IsZero() || n.Before(next)) {
-			next = n
-		}
+		next = earliest(next, t.next())
 	}
 	return ran, next, nil
 }

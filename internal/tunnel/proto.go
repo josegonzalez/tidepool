@@ -98,13 +98,23 @@ const (
 	// §8.7.4): it answers and reads its plan again. It carries nothing
 	// after the header.
 	TypeRefresh = "refresh"
+	// TypeNotice asks the agent to write Message into the server's
+	// direct sessions (PRD §7.22), as a warning before an action. It
+	// carries nothing after the header; an agent of a version without
+	// notices refuses it.
+	TypeNotice = "notice"
 )
+
+// MaxNotice bounds a notice stream's message.
+const MaxNotice = 1 << 10
 
 // Header starts every stream.
 type Header struct {
 	Type string `json:"type"`
 	// Port is a dial stream's port.
 	Port int `json:"port,omitempty"`
+	// Message is a notice stream's message, at most MaxNotice bytes.
+	Message string `json:"message,omitempty"`
 }
 
 // Reply answers a stream the control server opens: OK, or why not.

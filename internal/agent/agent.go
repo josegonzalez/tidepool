@@ -177,7 +177,7 @@ func New(o Options) (*Agent, error) {
 		a.streams = tunnel.LoopbackDialer{Dial: gatewayPorts.dialer(nil)}
 	}
 	a.refresh = make(chan struct{}, 1)
-	a.streams = refreshStreams{refresh: a.refresh, next: a.streams}
+	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) }, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}

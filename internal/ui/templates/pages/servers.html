@@ -13,7 +13,7 @@
 {{with .Page -}}
 <div id="vms-panel" class="account-panel" data-panel{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
   {{- with .ReloadURL}}
-  <div hidden data-reload-rows hx-get="{{.}}" hx-trigger="sse:activity, sse:reset" hx-target="#vms-panel" hx-select="#vms-panel" hx-swap="outerHTML"></div>
+  <div hidden data-reload-rows hx-get="{{.}}" hx-trigger="sse:activity, sse:warning, sse:reset" hx-target="#vms-panel" hx-select="#vms-panel" hx-swap="outerHTML"></div>
   {{- end}}
   <div class="section-head">
     <h1>Servers</h1>

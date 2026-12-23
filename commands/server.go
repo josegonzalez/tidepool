@@ -490,6 +490,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			direct(id)
 		}
 	})
+	// Warnings before a server's actions (§7.22) are written into the
+	// sessions the gateway carries to it and, by its agent, into its
+	// direct sessions. Integrations (§7.32) will send them on here too.
+	vmSvc.OnWarning(warningNotifier(gw, tunnels, c.clock, logger))
 
 	// The web UI's templates and static files are embedded; they are
 	// checked here, before the server listens. The feed's routes read as
@@ -1009,6 +1013,29 @@ func directRefresherOf(ctx context.Context, list func(context.Context, vms.Filte
 			}
 			tunnel.RefreshAgents(ctx, tunnels, ids, clk, log)
 		}()
+	}
+}
+
+// noticeTimeout bounds asking an agent to write a notice.
+const noticeTimeout = 15 * time.Second
+
+// warningNotifier writes a warning a server was sent into its sessions:
+// the gateway's, and its direct sessions through its agent. An agent
+// without a tunnel, or of a version without notices, is skipped.
+func warningNotifier(gw interface{ Notify(vmID, msg string) int }, tunnels *tunnel.Hub, clk clock.Clock, log *slog.Logger) func(context.Context, vms.VM, vms.Warning) {
+	return func(ctx context.Context, v vms.VM, w vms.Warning) {
+		msg := w.Message(v.Name, clk.Now())
+		gw.Notify(v.ID, msg)
+		ctx, cancel := context.WithTimeout(ctx, noticeTimeout)
+		defer cancel()
+		err := tunnel.NoticeAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: v.ID}, msg)
+		switch {
+		case err == nil, errors.Is(err, tunnel.ErrNoTunnel):
+		case errors.Is(err, tunnel.ErrRefused):
+			log.Debug("vms: a server's agent doesn't take notices", slog.String("vm", v.ID))
+		default:
+			log.Warn("vms: telling a server's agent of a warning", slog.String("vm", v.ID), slog.String("error", err.Error()))
+		}
 	}
 }
 

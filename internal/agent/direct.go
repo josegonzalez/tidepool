@@ -315,6 +315,21 @@ func (d *directSessions) openSpool() error {
 // run serves the session recorders until ctx ends. A spool or a socket
 // it can't make is logged: the recorders then refuse every direct
 // session.
+// notice writes msg into the server's direct sessions, as a warning
+// before its idle or lifetime action (§7.22), through the recorders,
+// which own their terminals: never to every terminal on the machine.
+func (d *directSessions) notice(msg string) {
+	d.mu.Lock()
+	srv := d.srv
+	d.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	if n := srv.Notify(msg); n > 0 {
+		d.log.Info("agent: wrote a notice into direct sessions", slog.Int("sessions", n))
+	}
+}
+
 func (d *directSessions) run(ctx context.Context) {
 	if err := d.openSpool(); err != nil {
 		d.log.Error("agent: opening the spool of direct sessions; they are refused", slog.String("error", err.Error()))
