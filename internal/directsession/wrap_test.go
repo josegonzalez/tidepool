@@ -29,6 +29,27 @@ type pipeReader struct {
 	mu   sync.Mutex
 	b    strings.Builder
 	done chan struct{}
+	// wrote is signaled after each read.
+	wrote chan struct{}
+}
+
+// waitFor waits until what was read holds sub, or the pipe ends.
+func (p *pipeReader) waitFor(sub string) bool {
+	for {
+		p.mu.Lock()
+		has := strings.Contains(p.b.String(), sub)
+		p.mu.Unlock()
+		if has {
+			return true
+		}
+		select {
+		case <-p.wrote:
+		case <-p.done:
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return strings.Contains(p.b.String(), sub)
+		}
+	}
 }
 
 func (p *pipeReader) String() string {
@@ -39,7 +60,7 @@ func (p *pipeReader) String() string {
 }
 
 func collect(r *os.File) *pipeReader {
-	p := &pipeReader{done: make(chan struct{})}
+	p := &pipeReader{done: make(chan struct{}), wrote: make(chan struct{}, 1)}
 	go func() {
 		defer close(p.done)
 		buf := make([]byte, 4096)
@@ -48,6 +69,10 @@ func collect(r *os.File) *pipeReader {
 			p.mu.Lock()
 			p.b.Write(buf[:n])
 			p.mu.Unlock()
+			select {
+			case p.wrote <- struct{}{}:
+			default:
+			}
 			if err != nil {
 				return
 			}

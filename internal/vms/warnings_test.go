@@ -268,9 +268,7 @@ func TestWarningsPause(t *testing.T) {
 	got := warnings(e.svc)
 	v := e.running()
 	start := v.RunningSince
-	if after := e.until(45*time.Minute, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(45*time.Minute, v.ID)
 	nextWarning(t, got)
 	// A pause of 2h re-arms the idle warnings for 3h from the start,
 	// and its own end, at 2h45m, is warned of.
@@ -278,8 +276,14 @@ func TestWarningsPause(t *testing.T) {
 	if ts := e.timersOf(v.ID); ts.Warning != nil {
 		t.Fatalf("warning after the pause = %+v", ts.Warning)
 	}
-	if after := e.until(2*time.Hour+15*time.Minute, v.ID); after != 2*time.Hour+15*time.Minute {
-		t.Fatalf("the action ran after %s, want 2h15m", after)
+	e.jump(time.Hour+44*time.Minute, v.ID)
+	noWarning(t, got)
+	e.jump(time.Minute, v.ID)
+	e.jump(14*time.Minute, v.ID)
+	e.jump(time.Minute, v.ID)
+	e.jump(14*time.Minute, v.ID)
+	if after := e.until(time.Minute, v.ID); after != time.Minute {
+		t.Fatalf("the action ran after %s, want 1m", after)
 	}
 	end := start.Add(2*time.Hour + 45*time.Minute)
 	wantWarning(t, nextWarning(t, got), vms.ReasonPause, "", end, end.Add(-15*time.Minute))
@@ -353,9 +357,7 @@ func TestWarningsExtend(t *testing.T) {
 	}
 	v, _ = e.svc.Get(t.Context(), v.ID)
 	start := v.RunningSince
-	if after := e.until(time.Hour+45*time.Minute, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(time.Hour+45*time.Minute, v.ID)
 	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, start.Add(2*time.Hour), start.Add(time.Hour+45*time.Minute))
 	if _, _, err := e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Hour, By: vmstest.Ada}); err != nil {
 		t.Fatal(err)
@@ -365,8 +367,12 @@ func TestWarningsExtend(t *testing.T) {
 	}
 	// The idle action, due no earlier than the lifetime's, gets no
 	// warnings of its own.
-	if after := e.until(time.Hour+15*time.Minute, v.ID); after != time.Hour+15*time.Minute {
-		t.Fatalf("the action ran after %s, want 1h15m", after)
+	e.jump(59*time.Minute, v.ID)
+	noWarning(t, got)
+	e.jump(time.Minute, v.ID)
+	e.jump(14*time.Minute, v.ID)
+	if after := e.until(time.Minute, v.ID); after != time.Minute {
+		t.Fatalf("the action ran after %s, want 1m", after)
 	}
 	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, start.Add(3*time.Hour), start.Add(2*time.Hour+45*time.Minute))
 	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, start.Add(3*time.Hour), start.Add(2*time.Hour+59*time.Minute))
@@ -443,6 +449,21 @@ func TestHumanize(t *testing.T) {
 	}
 }
 
+// jump moves the clock d on at once, the server's agent seen when id is
+// given, and checks the timers, failing when an action runs: unlike
+// until, which checks every heartbeat, it suits a test that knows when
+// each warning is due.
+func (e *env) jump(d time.Duration, id ...string) {
+	e.t.Helper()
+	e.clock.Advance(d)
+	for _, v := range id {
+		e.beat(v, vms.Heartbeat{})
+	}
+	if ran := e.check(); ran != 0 {
+		e.t.Fatalf("%d actions ran", ran)
+	}
+}
+
 // shortLife makes a running server of a template whose lifetime, 2h,
 // ends before its idle timeout, 3h, and returns it.
 func (e *env) shortLife() vms.VM {
@@ -467,9 +488,7 @@ func TestWarningsShortExtensions(t *testing.T) {
 	got := warnings(e.svc)
 	v := e.shortLife()
 	start := v.RunningSince
-	if after := e.until(time.Hour+45*time.Minute, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(time.Hour+45*time.Minute, v.ID)
 	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, start.Add(2*time.Hour), start.Add(time.Hour+45*time.Minute))
 	for i := range 30 {
 		if _, _, err := e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Second, By: vmstest.Ada}); err != nil {
@@ -498,9 +517,7 @@ func TestWarningsShortPauses(t *testing.T) {
 	got := warnings(e.svc)
 	v := e.running()
 	start := v.RunningSince
-	if after := e.until(45*time.Minute, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(45*time.Minute, v.ID)
 	nextWarning(t, got)
 	for range 30 {
 		e.pause(v.ID, vms.PauseRequest{Duration: time.Second})
@@ -531,9 +548,8 @@ func TestWarningsPauseThenUnpause(t *testing.T) {
 	got := warnings(e.svc)
 	v := e.running()
 	start := v.RunningSince
-	if after := e.until(50*time.Minute, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(45*time.Minute, v.ID)
+	e.jump(5*time.Minute, v.ID)
 	nextWarning(t, got)
 	e.pause(v.ID, vms.PauseRequest{Duration: 2 * time.Hour})
 	e.check()
@@ -598,12 +614,9 @@ func TestWarningsPauseCycle(t *testing.T) {
 	got := warnings(e.svc)
 	v := e.shortLife()
 	start := v.RunningSince
-	if after := e.until(2*time.Hour-30*time.Second, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
-	e.clock.Advance(25 * time.Second)
-	e.beat(v.ID, vms.Heartbeat{})
-	e.check()
+	e.jump(time.Hour+45*time.Minute, v.ID)
+	e.jump(14*time.Minute, v.ID)
+	e.jump(55*time.Second, v.ID)
 	nextWarning(t, got)
 	nextWarning(t, got)
 	// 5s before the lifetime ends, a pause of 15m5s moves it 15m5s
@@ -646,9 +659,8 @@ func TestWarningsLongPauseRemoved(t *testing.T) {
 	got := warnings(e.svc)
 	v := e.shortLife()
 	start := v.RunningSince
-	if after := e.until(time.Hour+50*time.Minute, v.ID); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(time.Hour+45*time.Minute, v.ID)
+	e.jump(5*time.Minute, v.ID)
 	nextWarning(t, got)
 	e.pause(v.ID, vms.PauseRequest{Duration: 2 * time.Hour})
 	e.check()
@@ -680,9 +692,7 @@ func TestWarningsAgentBack(t *testing.T) {
 	start := v.RunningSince
 	// No heartbeat comes: the idle action waits for the offline grace of
 	// 6 hours, which is warned of.
-	if after := e.until(5*time.Hour + 45*time.Minute); after != -1 {
-		t.Fatalf("an action ran after %s", after)
-	}
+	e.jump(5*time.Hour + 45*time.Minute)
 	end := start.Add(6 * time.Hour)
 	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, end, start.Add(5*time.Hour+45*time.Minute))
 	// The agent comes back with no activity: the idle timeout passed long

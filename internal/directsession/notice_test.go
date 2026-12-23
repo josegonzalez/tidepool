@@ -56,6 +56,10 @@ func TestWrapNotice(t *testing.T) {
 		default:
 		}
 	}
+	// The wrapper writes it before the session ends.
+	if !s.stderr.waitFor(notice) {
+		t.Fatal("the notice never reached stderr")
+	}
 	// A notice without a message is ignored.
 	h.srv.mu.Lock()
 	for c, l := range h.srv.conns {
