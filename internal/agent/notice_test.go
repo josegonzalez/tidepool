@@ -55,12 +55,21 @@ func TestDirectNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.d.notice(notice)
+	// The wrapper writes the notice from a goroutine of its own, so the
+	// session ends only once it is on stderr.
+	want := "tidepool: " + notice + "\r\n"
+	got := make([]byte, 0, len(want))
+	chunk := make([]byte, len(want))
+	for !strings.Contains(string(got), want) {
+		n, err := errR.Read(chunk)
+		got = append(got, chunk[:n]...)
+		if err != nil {
+			t.Fatalf("stderr = %q: %v", got, err)
+		}
+	}
 	_, _ = inW.WriteString("\n")
 	if code := <-done; code != 0 {
 		t.Fatalf("code = %d", code)
-	}
-	if got, _ := io.ReadAll(errR); !strings.Contains(string(got), "tidepool: "+notice+"\r\n") {
-		t.Errorf("stderr = %q", got)
 	}
 	cancel()
 	<-ran
