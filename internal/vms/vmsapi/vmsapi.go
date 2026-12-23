@@ -161,6 +161,10 @@ func VMJSON(v vms.VM) gen.VM {
 	if v.Cost.Known {
 		out.CostHourlyCents = &v.Cost.HourlyCents
 	}
+	if v.Pool != "" {
+		ps := gen.VMPoolState(v.Pool)
+		out.PoolState = &ps
+	}
 	return out
 }
 

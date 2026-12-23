@@ -1552,6 +1552,68 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/admin/pools:
+    get:
+      operationId: listPools
+      tags: [Admin]
+      summary: List the warm pools
+      description: |
+        Every template's warm pool that is on, or still has servers, by
+        template name: its target now, how many servers are ready and
+        booting, its failures and its cost this UTC month, with the pool
+        budget and what unclaimed pool servers cost this month (PRD
+        §7.5). Admins only.
+      responses:
+        "200":
+          description: The pools.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PoolList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/pools/{template}/servers:
+    parameters:
+      - name: template
+        in: path
+        required: true
+        description: The template's id.
+        schema:
+          type: string
+    get:
+      operationId: listPoolServers
+      tags: [Admin]
+      summary: List a warm pool's servers
+      description: |
+        The template's unclaimed pool servers that aren't terminated,
+        oldest first (PRD §7.5). Admins only.
+      responses:
+        "200":
+          description: The pool's servers.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PoolServerList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/quotas:
     get:
       operationId: getQuotas
@@ -4649,6 +4711,12 @@ components:
         waiting_for_provider:
           type: boolean
           description: Set while one of the server's jobs waits for its provider, which is degraded, to recover (PRD §7.34.4).
+        pool_state:
+          type: string
+          enum: [unclaimed, claimed]
+          description: >-
+            `unclaimed` for a warm pool server no one has claimed, which has no owner, and `claimed` for one a create
+            claimed (PRD §7.5); absent for a server made for its owner.
     VMTimers:
       type: object
       required: [idle_action, lifetime_action, offline]
@@ -5061,6 +5129,97 @@ components:
           description: Their estimated cost this month in cents, rounded to 2 decimals.
         cost_known:
           type: boolean
+    PoolList:
+      type: object
+      required: [items, budget_cents, spend_cents, spend_known, exhausted]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pool"
+        budget_cents:
+          type: number
+          format: double
+          nullable: true
+          description: The pool budget a month in cents (`quotas.pool_budget_cents`), null when it is off.
+        spend_cents:
+          type: number
+          format: double
+          description: What unclaimed pool servers cost this UTC month, in cents, to two decimals.
+        spend_known:
+          type: boolean
+          description: Whether a provider gave an estimate for any of them; without one the spend is unknown.
+        exhausted:
+          type: boolean
+          description: Set when the budget is spent; pools don't refill until the month resets or it is raised.
+    Pool:
+      type: object
+      required: [template_id, template, template_version, mode, region, time_zone, target, peak, max_age, ready, booting,
+        failures, failing, spend_cents]
+      additionalProperties: false
+      properties:
+        template_id:
+          type: string
+        template:
+          type: string
+        template_version:
+          type: integer
+          description: The template's current version.
+        mode:
+          type: string
+          enum: ["off", fixed, schedule]
+          description: The pool's mode; off for a pool turned off whose servers are being terminated.
+        region:
+          type: string
+          description: The region the pool runs in.
+        time_zone:
+          type: string
+          description: The time zone a schedule's windows are in.
+        target:
+          type: integer
+          description: How many servers the pool keeps ready now.
+        peak:
+          type: integer
+          description: The most servers the pool keeps ready at any time.
+        max_age:
+          type: string
+          description: How old a pool server may get before it is replaced, as the configuration writes durations.
+        ready:
+          type: integer
+          description: Servers ready to be claimed.
+        booting:
+          type: integer
+          description: Servers being created or bootstrapped.
+        oldest_ready_at:
+          type: string
+          format: date-time
+          description: When the oldest ready server was made, absent when none is ready.
+        failures:
+          type: integer
+          description: How many pool servers failed in a row since one last became ready.
+        failing:
+          type: boolean
+          description: Set when the pool can't fill (3 failures in a row); it boots one server at a time until one succeeds.
+        last_error:
+          type: string
+          description: The last failed pool server's error.
+        failed_at:
+          type: string
+          format: date-time
+        spend_cents:
+          type: number
+          format: double
+          description: What the pool's unclaimed servers cost this UTC month, in cents, to two decimals.
+    PoolServerList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VM"
     QuotaOverview:
       type: object
       required: [period, warn_at, defaults, overrides, users, templates]
@@ -5635,9 +5794,17 @@ components:
           description: The provider has no list mode, so nothing is checked for it.
     NeedsAttentionList:
       type: object
-      required: [items, total, checks, host_keys, host_keys_total, stuck_jobs, degraded_providers]
+      required: [items, total, checks, host_keys, host_keys_total, stuck_jobs, degraded_providers, pool_budget_exhausted, failing_pools]
       additionalProperties: false
       properties:
+        pool_budget_exhausted:
+          type: boolean
+          description: Set when the pool budget is spent (PRD §7.5) while a pool is on; pools don't refill until the month resets or it is raised.
+        failing_pools:
+          type: array
+          description: The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row, by template name.
+          items:
+            $ref: "#/components/schemas/Pool"
         stuck_jobs:
           type: array
           description: |
@@ -7130,10 +7297,24 @@ components:
         pool:
           type: object
           additionalProperties: false
+          description: >-
+            The warm pool (PRD §7.5): its mode, the size a fixed pool keeps ready, a schedule's windows ("<days>
+            <from>-<to> <size>", such as "weekdays 08:00-18:00 3"), their time zone (server.time_zone when empty),
+            the region it runs in (the template's first when empty) and how old a pool server may get.
           properties:
             mode:
               type: string
               enum: ["off", fixed, schedule]
+            size:
+              type: integer
+            schedule:
+              type: array
+              items:
+                type: string
+            time_zone:
+              type: string
+            region:
+              type: string
             max_age:
               $ref: "#/components/schemas/Duration"
         retries:

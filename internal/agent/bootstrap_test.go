@@ -347,3 +347,33 @@ func TestBooterCapsTheAttempts(t *testing.T) {
 		t.Errorf("%d waits, want %d", len(b.waits), maxStepAttempts-1)
 	}
 }
+
+// TestAgentRunsAClaimedPlan: a pool server's agent bootstraps without
+// the account; once a create claims the server, the control server's
+// refresh makes it read the plan, whose new run makes the owner's
+// account (§7.5).
+func TestAgentRunsAClaimedPlan(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	m := agenttest.New(t)
+	b, _ := json.Marshal(testPlan("r1", gen.Sshd))
+	e.setPlan(http.StatusOK, string(b))
+	a := e.newAgentOn(t, t.TempDir(), HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill})
+	run(t, a)
+	e.tunnelSerial(t, "")
+	e.advanceUntil(t, "the pool bootstrap", time.Second, func() bool { return len(e.sent(tunnel.MessageBootstrap)) == 1 })
+	if got := m.Read(PrincipalsDir + "/ada"); got != "" {
+		t.Fatalf("a pool server has principals %q", got)
+	}
+	b, _ = json.Marshal(testPlan("r2", gen.Sshd, gen.Account))
+	e.setPlan(http.StatusOK, string(b))
+	tunnel.RefreshAll(t.Context(), e.hub, e.clock, slog.Default())
+	eventually(t, "the claim's bootstrap", func() bool { return len(e.sent(tunnel.MessageBootstrap)) == 2 })
+	if r := result(t, e.sent(tunnel.MessageBootstrap)[1]); !r.Ok || r.Run != "r2" {
+		t.Errorf("result = %+v", r)
+	}
+	if got := m.Read(PrincipalsDir + "/ada"); got != "tidepool:vm1:ada\n" {
+		t.Errorf("principals = %q", got)
+	}
+}

@@ -156,6 +156,13 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		out.StuckJobs[i] = StuckJSON(sj)
 	}
 	out.DegradedProviders = append([]string{}, a.svc.DegradedProviders()...)
+	exhausted, failing, err := a.svc.PoolProblems(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out.PoolBudgetExhausted = exhausted
+	out.FailingPools = vmsapi.PoolListJSON(vms.PoolsOverview{Pools: failing}).Items
 	server.WriteJSON(w, http.StatusOK, out)
 }
 

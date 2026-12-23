@@ -81,9 +81,7 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 	if err != nil {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: "the template's provider doesn't exist"}
 	}
-	if !req.Queue && s.provs.Health(tpl.Settings.Provider) == providers.HealthDegraded {
-		return VM{}, jobs.Job{}, ErrProviderDegraded
-	}
+	degraded := s.provs.Health(tpl.Settings.Provider) == providers.HealthDegraded
 	// Settings always hold an arch: the defaults' amd64 or the template's.
 	arch := tpl.Settings.Arch
 	now := s.clock.Now().UTC()
@@ -112,6 +110,20 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 				return err
 			}
 		}
+		// A create that matches the template's warm pool claims a ready
+		// server from it (§7.5), even while the provider is degraded.
+		claimed, ok, err := s.claimTx(ctx, tx, c, tpl, region, v.Name)
+		if err != nil {
+			return err
+		}
+		if ok {
+			claimed.Warnings = v.Warnings
+			v = claimed
+			return s.claimedTx(ctx, tx, record, c, tpl, &v, req, &job)
+		}
+		if !req.Queue && degraded {
+			return ErrProviderDegraded
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id,
 			region, arch, state, created_at, updated_at)
 			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -138,7 +150,6 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 			}
 			v.Pauses = paused.Pauses
 		}
-		var err error
 		job, _, err = s.queue.EnqueueTx(ctx, tx, KindCreate, jobPayload{VMID: v.ID},
 			append([]jobs.EnqueueOption{jobs.ForVM(v.ID)}, retryOptions(tpl.Settings)...)...)
 		return err
@@ -147,6 +158,37 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		return VM{}, jobs.Job{}, err
 	}
 	return v, job, nil
+}
+
+// claimedTx finishes a create that claimed the pool server v: it audits
+// the create as vm.create from the pool, records the feed's entry, sets
+// the pause asked for, enqueues the claim job, which tells the agent to
+// read its plan, and a refill, which replaces the server.
+func (s *Service) claimedTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, c Creator, tpl templates.Template,
+	v *VM, req CreateRequest, job *jobs.Job) error {
+	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.create", Target: target(*v), Details: map[string]any{
+		"owner": c.Username, "template": tpl.Name, "template_version": tpl.Version, "region": v.Region,
+		"from_pool": true}}); err != nil {
+		return err
+	}
+	if err := record(s.entry(ctx, *v, "vm.create", fmt.Sprintf("created from the warm pool  %s v%d", tpl.Name, tpl.Version))); err != nil {
+		return err
+	}
+	if req.Pause > 0 {
+		paused, _, err := s.pauseTx(ctx, tx, record, *v, tpl.Settings.Pause, PauseRequest{Duration: req.Pause, By: c.UserID, Admin: req.Admin})
+		if ie, ok := errors.AsType[*InvalidError](err); ok {
+			ie.Field = "pause"
+		}
+		if err != nil {
+			return err
+		}
+		v.Pauses = paused.Pauses
+	}
+	var err error
+	if *job, _, err = s.queue.EnqueueTx(ctx, tx, KindClaim, jobPayload{VMID: v.ID}, jobs.ForVM(v.ID)); err != nil {
+		return err
+	}
+	return s.enqueueRefillTx(ctx, tx)
 }
 
 // pickTemplate returns the template ref names, or the only one the
@@ -294,6 +336,11 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	}
 	if err := s.eventTx(ctx, tx, v.ID, "state", detail); err != nil {
 		return VM{}, err
+	}
+	if v.Pool == PoolUnclaimed {
+		if err := s.poolStatusTx(ctx, tx, v, to, errMsg); err != nil {
+			return VM{}, err
+		}
 	}
 	if to == StateFailed {
 		// A failed server's instance is destroyed (§7.34.2).

@@ -55,6 +55,12 @@ func (s *Service) handlers() map[string]func(context.Context, VM, jobs.Job) erro
 // the queue would, without recording its outcome on the job: for tests
 // that drive the lifecycle step by step.
 func (s *Service) RunJob(ctx context.Context, job jobs.Job) error {
+	switch job.Kind {
+	case KindPoolRefill:
+		return s.runRefill(ctx, job)
+	case KindClaim:
+		return s.runClaim(ctx, job)
+	}
 	h := s.handlers()[job.Kind]
 	if h == nil {
 		return fmt.Errorf("vms: %s isn't a server job", job.Kind)

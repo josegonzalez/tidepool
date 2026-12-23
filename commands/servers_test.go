@@ -73,6 +73,7 @@ func newServersAPI(t *testing.T) *serversAPI {
 			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)
 			quotasapi.Mount(quotasapi.Options{Service: s.Quotas})(r)
+			vmsapi.MountPools(s.Service)(r)
 		},
 		MountStreams: vmsapi.MountStreams(vmsapi.StreamOptions{Service: s.Service})})
 	hs := httptest.NewServer(srv.Handler())

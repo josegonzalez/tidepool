@@ -109,6 +109,7 @@ func newVMSite(t *testing.T) *vmSite {
 	// needs attention page is mounted on its own.
 	u.mountNeeds(r)
 	u.mountFleet(r)
+	u.mountPools(r)
 	s.h, s.u = r, u
 	return s
 }

@@ -201,7 +201,17 @@ type VM struct {
 	// WaitingForProvider is set while one of the server's jobs waits for
 	// its provider, which is degraded (§7.34.4).
 	WaitingForProvider bool
+	// Pool is the server's warm pool state (§7.5): PoolUnclaimed for a
+	// pool server no one has claimed, which has no owner, PoolClaimed for
+	// one a create claimed, and "" for a server made for its owner.
+	Pool string
 }
+
+// Warm pool states of a server (§7.5).
+const (
+	PoolUnclaimed = "unclaimed"
+	PoolClaimed   = "claimed"
+)
 
 // Event is one line of a server's progress log and lifecycle. A
 // bootstrap step's line (EventStep) names the step and its status.
@@ -265,8 +275,11 @@ type Options struct {
 	// form, which servers' sshd trusts (§7.11.3); a rotation changes it
 	// (§8.7.4). Nil leaves plans without one.
 	SSHCAKey func() string
-	Clock    clock.Clock
-	Logger   *slog.Logger
+	// Refresh, when set, tells the server's agent to read its plan
+	// again, through its tunnel, as a claimed pool server's must (§7.5).
+	Refresh func(ctx context.Context, vmID string) error
+	Clock   clock.Clock
+	Logger  *slog.Logger
 }
 
 // Service manages servers.
@@ -285,6 +298,7 @@ type Service struct {
 	// installation is the installation's id (§7.1.4).
 	installation string
 	sshCAKey     func() string
+	refresh      func(ctx context.Context, vmID string) error
 	beats        heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
@@ -310,7 +324,7 @@ type Service struct {
 // reads the installation's id, making it on first start.
 func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
-		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, clock: o.Clock, log: o.Logger}
+		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -331,6 +345,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		return nil, fmt.Errorf("vms: reading the installation's id: %w", err)
 	}
 	s.register()
+	s.registerPools()
 	s.sweepLogged(ctx)
 	s.queue.OnExpire(s.sweepLogged)
 	return s, nil
@@ -411,7 +426,8 @@ const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.te
 	v.last_activity_at, coalesce(v.agent_version, ''), v.lifetime_started_at, v.cost_hourly_cents,
 	v.lifetime_extension_seconds,
 	v.agent_missing_at IS NOT NULL AND v.state = 'running',
-	EXISTS (SELECT 1 FROM jobs j WHERE j.vm_id = v.id AND j.state = 'pending' AND j.held_by IS NOT NULL)`
+	EXISTS (SELECT 1 FROM jobs j WHERE j.vm_id = v.id AND j.state = 'pending' AND j.held_by IS NOT NULL),
+	coalesce(v.pool_state, '')`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -426,7 +442,7 @@ func scanVM(r scanner) (VM, error) {
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
 		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension, &v.AgentMissing,
-		&v.WaitingForProvider); err != nil {
+		&v.WaitingForProvider, &v.Pool); err != nil {
 		return VM{}, err
 	}
 	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}
@@ -485,7 +501,22 @@ type Filter struct {
 	Before int64
 	// Limit, when set, is the most servers listed.
 	Limit int
+	// Pool says whether unclaimed warm pool servers (§7.5) are listed:
+	// PoolExclude, the default, leaves them out, as they have no owner
+	// and aren't anyone's yet; PoolInclude lists them with the rest and
+	// PoolOnly lists only them.
+	Pool PoolFilter
 }
+
+// PoolFilter says whether List lists unclaimed pool servers.
+type PoolFilter int
+
+// The pool filters.
+const (
+	PoolExclude PoolFilter = iota
+	PoolInclude
+	PoolOnly
+)
 
 // List returns the servers the filter matches, newest first (by Seq).
 func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
@@ -510,6 +541,12 @@ func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
 	}
 	if f.TemplateID != "" {
 		where, args = append(where, "v.template_id = ?"), append(args, f.TemplateID)
+	}
+	switch f.Pool {
+	case PoolExclude:
+		where = append(where, "coalesce(v.pool_state, '') != 'unclaimed'")
+	case PoolOnly:
+		where = append(where, "v.pool_state = 'unclaimed'")
 	}
 	if f.IDs != nil {
 		if len(f.IDs) == 0 {

@@ -1,0 +1,82 @@
+{{/* Admin: the warm pools (PRD §7.5, §14.6): each template's pool with
+     its target, ready and booting servers, the oldest ready server's age
+     and its cost this month, the pool budget, and the pool servers. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="admin-layout">
+  {{template "admin-sidebar" .}}
+  <div id="admin-panel" class="admin-main account-panel" data-panel>
+    {{template "admin-heading" .}}
+    {{template "account-messages" .}}
+    {{- if .Exhausted}}
+    <p class="notice notice-warn" role="status" data-pool-budget-exhausted>
+      <strong>The pool budget is spent.</strong> Pools don't boot new servers until the month resets or the budget is raised; servers already warm stay and can be claimed.
+    </p>
+    {{- end}}
+    <section class="card" aria-labelledby="pool-budget-heading" data-pool-budget>
+      <div class="card-head"><h2 id="pool-budget-heading">Pool budget</h2><span class="grow"></span><span class="muted small">this month (UTC)</span></div>
+      <div class="card-body">
+        <p class="pool-budget"><span class="mono" data-pool-spent>{{.Spent}}</span> <span class="muted">of</span> <span class="mono" data-pool-budget-value>{{.Budget}}</span>{{if not .HasBudget}} <span class="muted small">(no budget: <code>quotas.pool_budget_cents</code> is off)</span>{{end}}</p>
+        {{- if .HasBudget}}
+        <meter class="pool-meter" min="0" max="100" low="80" high="99" optimum="0" value="{{.Share}}" aria-label="Share of the pool budget spent">{{.Share}}%</meter>
+        {{- end}}
+        <p class="muted small">Unclaimed pool servers count against this budget, not against any user; a claimed server counts against its user from the claim.</p>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="pools-heading" data-pools>
+      <div class="card-head"><h2 id="pools-heading">Pools</h2><span class="grow"></span><span class="muted small">{{len .Pools}} {{if eq (len .Pools) 1}}pool{{else}}pools{{end}}</span></div>
+      {{- if .Pools}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Template</th><th scope="col" role="columnheader">Mode</th><th scope="col" role="columnheader">Region</th><th scope="col" role="columnheader">Target</th><th scope="col" role="columnheader">Ready</th><th scope="col" role="columnheader">Booting</th><th scope="col" role="columnheader" title="How long ago the oldest ready server was made">Oldest</th><th scope="col" role="columnheader">Est. cost</th><th scope="col" role="columnheader">State</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Pools}}
+          <tr role="row" data-pool="{{.TemplateID}}">
+            <td role="cell" data-label="Template"><a href="/admin/templates/{{.TemplateID}}">{{.Template}}</a></td>
+            <td role="cell" data-label="Mode">{{.Mode}}{{if eq .Mode "schedule"}} <span class="muted small">{{.TimeZone}}</span>{{end}}</td>
+            <td role="cell" data-label="Region">{{.Region}}</td>
+            <td role="cell" data-label="Target" class="mono">{{.Target}}{{if and (eq .Mode "schedule") (ne .Peak .Target)}} <span class="muted small">(up to {{.Peak}})</span>{{end}}</td>
+            <td role="cell" data-label="Ready" class="mono" data-pool-ready>{{.Ready}}</td>
+            <td role="cell" data-label="Booting" class="mono">{{.Booting}}</td>
+            <td role="cell" data-label="Oldest" class="mono">{{.Oldest}} <span class="muted small">/ {{.MaxAge}}</span></td>
+            <td role="cell" data-label="Est. cost" class="mono">{{.Cost}}</td>
+            <td role="cell" data-label="State">
+              {{- if .Failing}}<span class="chip chip-danger" data-pool-failing>can't fill</span>
+              {{- else if .Off}}<span class="chip chip-warn">draining</span>
+              {{- else if .Short}}<span class="chip chip-warn">filling</span>
+              {{- else}}<span class="muted">ready</span>{{end}}
+              {{- if .Failures}}<div class="small needs-error">{{.Failures}} failed in a row{{with .LastError}}: {{.}}{{end}}</div>{{end}}
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <div class="empty-state" data-empty="pools">
+        <p class="empty-title">No warm pools</p>
+        <p class="muted">Set a template's <code>pool</code> to <code>fixed</code> or <code>schedule</code> to keep servers ready for creates.</p>
+      </div>
+      {{- end}}
+    </section>
+    {{- if .Servers}}
+    <section class="card" aria-labelledby="pool-servers-heading" data-pool-servers>
+      <div class="card-head"><h2 id="pool-servers-heading">Pool servers</h2><span class="grow"></span><span class="muted small">{{len .Servers}} unclaimed</span></div>
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th><th scope="col" role="columnheader">Template</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Age</th><th scope="col" role="columnheader">Agent seen</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Servers}}
+          <tr role="row" data-pool-server="{{.ID}}">
+            <td role="cell" data-label="Server"><a href="/vms/{{.ID}}">{{.Name}}</a></td>
+            <td role="cell" data-label="Template">{{.Template}} <span class="muted small">v{{.Version}}</span></td>
+            <td role="cell" data-label="State">{{template "state" .State}}</td>
+            <td role="cell" data-label="Age" class="mono">{{.Age}}</td>
+            <td role="cell" data-label="Agent seen">{{.Agent}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
+{{- end}}

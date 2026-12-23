@@ -192,7 +192,8 @@ func (s *Service) Run(ctx context.Context) {
 // many servers it stopped.
 func (s *Service) Sweep(ctx context.Context) (int, error) {
 	args := anys(AccruingStates)
-	users, err := s.strings(ctx, `SELECT DISTINCT owner_id FROM vms WHERE is_job = 0 AND state IN (`+
+	// Unclaimed pool servers have no owner: the pool budget covers them.
+	users, err := s.strings(ctx, `SELECT DISTINCT owner_id FROM vms WHERE is_job = 0 AND owner_id != '' AND state IN (`+
 		placeholders(len(AccruingStates))+`) ORDER BY owner_id`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("quotas: finding users to sweep: %w", err)

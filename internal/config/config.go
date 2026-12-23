@@ -368,10 +368,18 @@ type AgentDefaults struct {
 	OfflineAction string   `yaml:"offline_action"`
 }
 
-// Pool holds the warm pool settings (§7.5).
+// Pool holds the warm pool settings (§7.5): the mode (off, fixed or
+// schedule), the size a fixed pool keeps ready, a schedule pool's
+// windows, the time zone its windows are in (server.time_zone when
+// empty), the region the pool runs in (the template's first when empty)
+// and how old a pool server may get before it is replaced.
 type Pool struct {
-	Mode   string   `yaml:"mode"`
-	MaxAge Duration `yaml:"max_age"`
+	Mode     string       `yaml:"mode"`
+	Size     int          `yaml:"size"`
+	Schedule []PoolWindow `yaml:"schedule"`
+	TimeZone string       `yaml:"time_zone"`
+	Region   string       `yaml:"region"`
+	MaxAge   Duration     `yaml:"max_age"`
 }
 
 // MaxRetryAttempts is the most attempts a retry policy may give a call
@@ -402,6 +410,9 @@ type Quotas struct {
 	JobHours       AmountQuota `yaml:"job_hours"`
 	// WarnAt is the share of an hours or cost cap that warns.
 	WarnAt Percent `yaml:"warn_at"`
+	// PoolBudgetCents is what unclaimed warm pool servers may cost in a
+	// UTC calendar month, in cents (§7.5, §7.21.2), or Unlimited ("off").
+	PoolBudgetCents Budget `yaml:"pool_budget_cents"`
 }
 
 // CountQuota is a quota on a number of things.
@@ -557,18 +568,19 @@ func Default() *Config {
 			Network:   Network{Mode: "private", Reachability: "tunnel"},
 			Previews:  Previews{Access: "owner_choice", RateLimit: RateLimit{RPS: 100, Burst: 200}},
 			Agent:     AgentDefaults{OfflineGrace: Duration(6 * time.Hour), OfflineAction: "stop"},
-			Pool:      Pool{Mode: "off", MaxAge: Duration(Day)},
+			Pool:      Pool{Mode: "off", Schedule: []PoolWindow{}, MaxAge: Duration(Day)},
 			Retries:   Retries{Attempts: 5, InitialBackoff: Duration(15 * time.Second)},
 			Jobs:      Jobs{MaxRuntime: Duration(2 * time.Hour)},
 		},
 		Quotas: Quotas{
-			ConcurrentVMs:  CountQuota{Limit: 3, Action: "block"},
-			Storage:        SizeQuota{Limit: 200 << 30, Action: "block"},
-			VMHours:        AmountQuota{Limit: Unlimited},
-			Cost:           AmountQuota{Limit: Unlimited},
-			ConcurrentJobs: CountQuota{Limit: 5, Action: "block"},
-			JobHours:       AmountQuota{Limit: Unlimited},
-			WarnAt:         80,
+			ConcurrentVMs:   CountQuota{Limit: 3, Action: "block"},
+			Storage:         SizeQuota{Limit: 200 << 30, Action: "block"},
+			VMHours:         AmountQuota{Limit: Unlimited},
+			Cost:            AmountQuota{Limit: Unlimited},
+			ConcurrentJobs:  CountQuota{Limit: 5, Action: "block"},
+			JobHours:        AmountQuota{Limit: Unlimited},
+			WarnAt:          80,
+			PoolBudgetCents: Unlimited,
 		},
 		HostDefaults: HostDefaults{
 			Enforcement:       "gateway_only",

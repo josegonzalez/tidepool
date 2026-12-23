@@ -88,7 +88,7 @@ func TestCostLedgerUnknownRateAndPool(t *testing.T) {
 	if v.Cost.Known {
 		t.Errorf("cost without an estimate = %+v", v.Cost)
 	}
-	e.exec(`UPDATE vms SET pool_state = 'ready' WHERE id = ?`, v.ID)
+	e.exec(`UPDATE vms SET pool_state = 'unclaimed' WHERE id = ?`, v.ID)
 	e.clock.Advance(time.Hour)
 	if _, _, err := e.svc.Terminate(e.ctx, v.ID); err != nil {
 		t.Fatal(err)

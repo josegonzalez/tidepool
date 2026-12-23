@@ -406,8 +406,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		}
 	})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
-		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey, Clock: c.clock,
-		Logger: logger})
+		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
+		Refresh: agentRefresher(tunnels), Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -556,6 +556,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
+			vmsapi.MountPools(vmSvc)(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
@@ -658,6 +659,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { vmSvc.RunProbes(runCtx); close(probesDone) }()
 	failuresDone := make(chan struct{})
 	go func() { vmSvc.RunFailureChecks(runCtx); close(failuresDone) }()
+	// Warm pools (§7.5) are refilled every minute.
+	poolsDone := make(chan struct{})
+	go func() { vmSvc.RunPools(runCtx); close(poolsDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -714,7 +718,21 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-quotasDone
 	<-probesDone
 	<-failuresDone
+	<-poolsDone
 	return err
+}
+
+// agentRefresher returns the function that tells a server's agent to
+// read its plan again through its tunnel, as a claimed pool server's
+// must (§7.5). An agent without a tunnel reads it when its tunnel opens.
+func agentRefresher(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) error {
+	return func(ctx context.Context, vmID string) error {
+		t, ok := tunnels.Get(pki.Identity{Kind: pki.KindVM, ID: vmID})
+		if !ok {
+			return nil
+		}
+		return t.Refresh(ctx)
+	}
 }
 
 // moshService is the gateway's mosh (§7.13.2): mosh-server on

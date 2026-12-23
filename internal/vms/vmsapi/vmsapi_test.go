@@ -74,7 +74,10 @@ func newHarnessOn(t *testing.T, env *vmstest.Env) *harness {
 	cfg := func() *config.Config { return h.Config }
 	srv := server.New(server.Options{Config: cfg, Logger: slog.New(slog.DiscardHandler), Clock: h.Clock,
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
-		Mount:        func(r chi.Router) { vmsapi.Mount(vmsapi.Options{Service: h.Service, Permissions: perms})(r) },
+		Mount: func(r chi.Router) {
+			vmsapi.Mount(vmsapi.Options{Service: h.Service, Permissions: perms})(r)
+			vmsapi.MountPools(h.Service)(r)
+		},
 		MountStreams: vmsapi.MountStreams(vmsapi.StreamOptions{Service: h.Service})})
 	h.h = srv.Handler()
 	return h

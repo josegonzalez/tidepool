@@ -445,7 +445,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			uploaded := make(chan struct{})
 			go func() { a.direct.upload(ctx, a.directSender(&id.Cert)); close(uploaded) }()
 			defer func() { <-uploaded }()
-			a.refreshes(ctx, id)
+			a.refreshes(ctx, runCtx, id)
 			return
 		}
 		if ctx.Err() != nil {
@@ -471,9 +471,12 @@ func (a *Agent) replan() {
 
 // refreshes reads the plan again for its keys each time the control
 // server opens a refresh stream (§8.7.4), for the keys of direct access
-// (§7.12), and every planEvery, until ctx ends. A read that fails is
-// logged and tried again with the agent's backoff.
-func (a *Agent) refreshes(ctx context.Context, id Identity) {
+// (§7.12), and every planEvery, until ctx ends. A plan that names a
+// bootstrap run goes to the booter, which starts it when it is new, as
+// when a create claimed the agent's warm pool server (§7.5): its run
+// makes the owner's account. A read that fails is logged and tried
+// again with the agent's backoff.
+func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 	every := a.clock.NewTicker(planEvery)
 	defer every.Stop()
 	wait := Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand}
@@ -502,6 +505,9 @@ func (a *Agent) refreshes(ctx context.Context, id Identity) {
 		wait.Reset()
 		a.applyTrust(p)
 		a.direct.apply(p, serverID(id))
+		if p.Bootstrap {
+			a.boot.plan(runCtx, p)
+		}
 	}
 }
 

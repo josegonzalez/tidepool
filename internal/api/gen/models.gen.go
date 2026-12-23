@@ -649,6 +649,27 @@ func (e PermissionsServer) Valid() bool {
 	}
 }
 
+// Defines values for PoolMode.
+const (
+	PoolModeFixed    PoolMode = "fixed"
+	PoolModeOff      PoolMode = "off"
+	PoolModeSchedule PoolMode = "schedule"
+)
+
+// Valid indicates whether the value is a known member of the PoolMode enum.
+func (e PoolMode) Valid() bool {
+	switch e {
+	case PoolModeFixed:
+		return true
+	case PoolModeOff:
+		return true
+	case PoolModeSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProviderHealth.
 const (
 	Degraded ProviderHealth = "degraded"
@@ -1840,6 +1861,24 @@ func (e VMArch) Valid() bool {
 	}
 }
 
+// Defines values for VMPoolState.
+const (
+	Claimed   VMPoolState = "claimed"
+	Unclaimed VMPoolState = "unclaimed"
+)
+
+// Valid indicates whether the value is a known member of the VMPoolState enum.
+func (e VMPoolState) Valid() bool {
+	switch e {
+	case Claimed:
+		return true
+	case Unclaimed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VMState.
 const (
 	VMStateBootstrapping VMState = "bootstrapping"
@@ -3002,6 +3041,9 @@ type NeedsAttentionList struct {
 	// DegradedProviders The names of the providers that are degraded (PRD §7.3.4), whose jobs wait for them to recover.
 	DegradedProviders []string `json:"degraded_providers"`
 
+	// FailingPools The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row, by template name.
+	FailingPools []Pool `json:"failing_pools"`
+
 	// HostKeys The SSH host keys servers presented that wait for an admin to
 	// accept or dismiss them (PRD §7.11.7), oldest first; at most
 	// 500.
@@ -3012,6 +3054,9 @@ type NeedsAttentionList struct {
 
 	// Items The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
 	Items []NeedsAttentionItem `json:"items"`
+
+	// PoolBudgetExhausted Set when the pool budget is spent (PRD §7.5) while a pool is on; pools don't refill until the month resets or it is raised.
+	PoolBudgetExhausted bool `json:"pool_budget_exhausted"`
 
 	// StuckJobs Cleanup jobs that keep failing (PRD §7.34.2): jobs that retry
 	// until they succeed and have failed 5 attempts in a row, or
@@ -3252,6 +3297,78 @@ type Permissions struct {
 
 // PermissionsServer defines model for Permissions.Server.
 type PermissionsServer string
+
+// Pool defines model for Pool.
+type Pool struct {
+	// Booting Servers being created or bootstrapped.
+	Booting  int        `json:"booting"`
+	FailedAt *time.Time `json:"failed_at,omitempty"`
+
+	// Failing Set when the pool can't fill (3 failures in a row); it boots one server at a time until one succeeds.
+	Failing bool `json:"failing"`
+
+	// Failures How many pool servers failed in a row since one last became ready.
+	Failures int `json:"failures"`
+
+	// LastError The last failed pool server's error.
+	LastError *string `json:"last_error,omitempty"`
+
+	// MaxAge How old a pool server may get before it is replaced, as the configuration writes durations.
+	MaxAge string `json:"max_age"`
+
+	// Mode The pool's mode; off for a pool turned off whose servers are being terminated.
+	Mode PoolMode `json:"mode"`
+
+	// OldestReadyAt When the oldest ready server was made, absent when none is ready.
+	OldestReadyAt *time.Time `json:"oldest_ready_at,omitempty"`
+
+	// Peak The most servers the pool keeps ready at any time.
+	Peak int `json:"peak"`
+
+	// Ready Servers ready to be claimed.
+	Ready int `json:"ready"`
+
+	// Region The region the pool runs in.
+	Region string `json:"region"`
+
+	// SpendCents What the pool's unclaimed servers cost this UTC month, in cents, to two decimals.
+	SpendCents float64 `json:"spend_cents"`
+
+	// Target How many servers the pool keeps ready now.
+	Target     int    `json:"target"`
+	Template   string `json:"template"`
+	TemplateId string `json:"template_id"`
+
+	// TemplateVersion The template's current version.
+	TemplateVersion int `json:"template_version"`
+
+	// TimeZone The time zone a schedule's windows are in.
+	TimeZone string `json:"time_zone"`
+}
+
+// PoolMode The pool's mode; off for a pool turned off whose servers are being terminated.
+type PoolMode string
+
+// PoolList defines model for PoolList.
+type PoolList struct {
+	// BudgetCents The pool budget a month in cents (`quotas.pool_budget_cents`), null when it is off.
+	BudgetCents *float64 `json:"budget_cents"`
+
+	// Exhausted Set when the budget is spent; pools don't refill until the month resets or it is raised.
+	Exhausted bool   `json:"exhausted"`
+	Items     []Pool `json:"items"`
+
+	// SpendCents What unclaimed pool servers cost this UTC month, in cents, to two decimals.
+	SpendCents float64 `json:"spend_cents"`
+
+	// SpendKnown Whether a provider gave an estimate for any of them; without one the spend is unknown.
+	SpendKnown bool `json:"spend_known"`
+}
+
+// PoolServerList defines model for PoolServerList.
+type PoolServerList struct {
+	Items []VM `json:"items"`
+}
 
 // ProfileUpdate defines model for ProfileUpdate.
 type ProfileUpdate struct {
@@ -3863,10 +3980,16 @@ type TemplateSettings struct {
 		// MaxTotal A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		MaxTotal *Duration `json:"max_total,omitempty"`
 	} `json:"pause"`
+
+	// Pool The warm pool (PRD §7.5): its mode, the size a fixed pool keeps ready, a schedule's windows ("<days> <from>-<to> <size>", such as "weekdays 08:00-18:00 3"), their time zone (server.time_zone when empty), the region it runs in (the template's first when empty) and how old a pool server may get.
 	Pool struct {
 		// MaxAge A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
-		MaxAge *Duration                 `json:"max_age,omitempty"`
-		Mode   *TemplateSettingsPoolMode `json:"mode,omitempty"`
+		MaxAge   *Duration                 `json:"max_age,omitempty"`
+		Mode     *TemplateSettingsPoolMode `json:"mode,omitempty"`
+		Region   *string                   `json:"region,omitempty"`
+		Schedule *[]string                 `json:"schedule,omitempty"`
+		Size     *int                      `json:"size,omitempty"`
+		TimeZone *string                   `json:"time_zone,omitempty"`
 	} `json:"pool"`
 	Previews struct {
 		Access    *TemplateSettingsPreviewsAccess `json:"access,omitempty"`
@@ -4047,10 +4170,16 @@ type TemplateSpec struct {
 		// MaxTotal A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		MaxTotal *Duration `json:"max_total,omitempty"`
 	} `json:"pause,omitempty"`
+
+	// Pool The warm pool (PRD §7.5): its mode, the size a fixed pool keeps ready, a schedule's windows ("<days> <from>-<to> <size>", such as "weekdays 08:00-18:00 3"), their time zone (server.time_zone when empty), the region it runs in (the template's first when empty) and how old a pool server may get.
 	Pool *struct {
 		// MaxAge A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
-		MaxAge *Duration             `json:"max_age,omitempty"`
-		Mode   *TemplateSpecPoolMode `json:"mode,omitempty"`
+		MaxAge   *Duration             `json:"max_age,omitempty"`
+		Mode     *TemplateSpecPoolMode `json:"mode,omitempty"`
+		Region   *string               `json:"region,omitempty"`
+		Schedule *[]string             `json:"schedule,omitempty"`
+		Size     *int                  `json:"size,omitempty"`
+		TimeZone *string               `json:"time_zone,omitempty"`
 	} `json:"pool,omitempty"`
 	Previews *struct {
 		Access    *TemplateSpecPreviewsAccess `json:"access,omitempty"`
@@ -4504,10 +4633,13 @@ type VM struct {
 	OwnerId string `json:"owner_id"`
 
 	// Pause The pause in force (PRD §7.8).
-	Pause        *VMPause   `json:"pause,omitempty"`
-	ProviderId   string     `json:"provider_id"`
-	Region       string     `json:"region"`
-	RunningSince *time.Time `json:"running_since,omitempty"`
+	Pause *VMPause `json:"pause,omitempty"`
+
+	// PoolState `unclaimed` for a warm pool server no one has claimed, which has no owner, and `claimed` for one a create claimed (PRD §7.5); absent for a server made for its owner.
+	PoolState    *VMPoolState `json:"pool_state,omitempty"`
+	ProviderId   string       `json:"provider_id"`
+	Region       string       `json:"region"`
+	RunningSince *time.Time   `json:"running_since,omitempty"`
 
 	// State Where a server is in its life (PRD §7.1.1).
 	State VMState `json:"state"`
@@ -4541,6 +4673,9 @@ type VM struct {
 
 // VMArch defines model for VM.Arch.
 type VMArch string
+
+// VMPoolState `unclaimed` for a warm pool server no one has claimed, which has no owner, and `claimed` for one a create claimed (PRD §7.5); absent for a server made for its owner.
+type VMPoolState string
 
 // VMAction defines model for VMAction.
 type VMAction struct {

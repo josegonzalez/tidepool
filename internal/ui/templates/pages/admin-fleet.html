@@ -68,6 +68,16 @@
       </table>
     </section>
     {{- end}}
+    {{- if .Pools.Show}}
+    <section class="card" aria-labelledby="fleet-pools-heading" data-fleet-pools>
+      <div class="card-head"><h2 id="fleet-pools-heading">Warm pools this month</h2><span class="grow"></span><a class="small" href="/admin/pools">{{.Pools.Count}} {{if eq .Pools.Count 1}}pool{{else}}pools{{end}}</a></div>
+      <div class="card-body">
+        <p>Unclaimed pool servers cost <span class="mono" data-fleet-pool-spent>{{.Pools.Spent}}</span> of the <span class="mono">{{.Pools.Budget}}</span> pool budget.
+          {{- if .Pools.Exhausted}} <span class="chip chip-warn" data-fleet-pool-exhausted>budget spent: pools don't refill</span>{{end}}</p>
+        <p class="muted small">Pool servers count against no user; a claimed server counts against its user from the claim.</p>
+      </div>
+    </section>
+    {{- end}}
     <section class="card" aria-labelledby="quota-settings-heading" data-quota-settings>
       <div class="card-head"><h2 id="quota-settings-heading">Quota settings</h2><span class="grow"></span><span class="muted small">hours and cost caps warn at {{.WarnAt}}</span></div>
       <table class="rows-table" role="table">

@@ -155,7 +155,7 @@ var publicKeys = []string{
 	"defaults.idle_action", "defaults.lifetime_action", "defaults.activity_signals", "defaults.agent_load.processes",
 	"defaults.recording", "defaults.home.mode", "defaults.home.second_server", "defaults.home.excludes",
 	"defaults.data.mount_path", "defaults.snapshots.schedule", "defaults.network.mode", "defaults.network.reachability",
-	"defaults.previews.access", "defaults.agent.offline_action", "defaults.pool.mode",
+	"defaults.previews.access", "defaults.agent.offline_action", "defaults.pool.mode", "defaults.pool.time_zone", "defaults.pool.region",
 	"quotas.concurrent_vms.action", "quotas.storage.action", "quotas.vm_hours.action", "quotas.cost.action",
 	"quotas.concurrent_jobs.action", "quotas.job_hours.action",
 	"host_defaults.enforcement", "host_defaults.login_mode", "host_defaults.recording", "host_defaults.approvers",

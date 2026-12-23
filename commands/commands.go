@@ -88,6 +88,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"quotas show": func() (cli.Command, error) {
 			return &QuotasShowCommand{apiCommand: api()}, nil
 		},
+		"pools list": func() (cli.Command, error) {
+			return &PoolsListCommand{apiCommand: api()}, nil
+		},
 		"quotas list": func() (cli.Command, error) {
 			return &QuotasListCommand{apiCommand: api()}, nil
 		},
