@@ -143,6 +143,9 @@ func (s *Service) AddKey(ctx context.Context, userID, text, name string) (SSHKey
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "ssh_key.create", Target: audit.Target{Type: "ssh_key", ID: k.ID, Name: k.Name},
 			Details: map[string]any{"fingerprint": k.Fingerprint, "type": k.Type, "user_id": userID, "created_via": k.CreatedVia}})
 	})
+	if err == nil {
+		s.keyAdded(userID)
+	}
 	return k, err
 }
 

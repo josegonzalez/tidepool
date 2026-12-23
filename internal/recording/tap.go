@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
@@ -81,6 +80,14 @@ type tap struct {
 	// earlyLost is set when there was more than maxEarly of it.
 	early     []byte
 	earlyLost bool
+
+	// token resumes a direct session after its agent restarts, and
+	// resume is what was last saved for that (resume.go).
+	token  string
+	resume *SpoolResume
+	// suspended is set once the session is left for the next agent:
+	// closing the watch then changes nothing.
+	suspended bool
 }
 
 // maxEarly is the most input before a session starts that is kept for
@@ -310,7 +317,7 @@ func (t *tap) start(kind, command string) error {
 	}
 	s, ctx := t.s, t.ctx
 	target := t.info.Target
-	ti, err := s.o.Lookup(ctx, target)
+	ti, err := s.sink.lookup(ctx, target)
 	if err != nil {
 		s.log.Error("recording: looking up a session's target", slog.String("target", target.Agent.String()),
 			slog.String("error", err.Error()))
@@ -320,7 +327,7 @@ func (t *tap) start(kind, command string) error {
 	t.owner = ti.OwnerID
 	t.sess = Session{ID: newID(), TargetKind: target.Agent.Kind, TargetID: target.Agent.ID, TargetName: target.Name,
 		OwnerID: ti.OwnerID, UserID: t.info.User.ID, Username: t.info.User.Username, Login: target.Login, Kind: kind,
-		Path: PathGateway, Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
+		Path: s.sink.path(), Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
 	policy := ti.Policy
 	transfer := fileTransfer(kind, command, t.pty)
 	t.sess.Transfer = transfer
@@ -331,44 +338,16 @@ func (t *tap) start(kind, command string) error {
 	var abs string
 	if policy == PolicyOutput || policy == PolicyOutputInput {
 		rec = &Recording{ID: newID(), SessionID: t.sess.ID, Policy: policy, State: StateRecording}
-		rec.LocalPath = localPath(rec.ID, now)
 		if t.cast, abs, err = t.create(rec, now); err != nil {
 			s.log.Error("recording: opening a recording; refusing the session", slog.String("user", t.info.User.Username),
 				slog.String("target", target.Agent.String()), slog.String("error", err.Error()))
-			s.auditRefused(ctx, t.info, kind, err)
+			s.sink.refused(ctx, t.info, kind, err)
 			return refuseRecording
 		}
 		t.input = policy == PolicyOutputInput && t.pty
 		t.sess.Recording = rec
 	}
-	ret := s.o.Retention()
-	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind,
-			path, command, pty, started_at, client_addr, transfer)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			t.sess.ID, t.sess.TargetKind, t.sess.TargetID, t.sess.TargetName, t.sess.UserID, nullString(t.sess.Login),
-			kind, PathGateway, nullString(t.sess.Command), t.pty, now.UTC(), nullString(t.sess.ClientAddr),
-			nullString(transfer)); err != nil {
-			return err
-		}
-		details := map[string]any{"session_id": t.sess.ID, "kind": kind, "login": t.sess.Login, "policy": PolicyOff}
-		if rec != nil {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, session_id, policy, state, local_path, archive_after,
-				local_retention, archive_retention) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				rec.ID, t.sess.ID, rec.Policy, rec.State, rec.LocalPath, seconds(ret.ArchiveAfter), seconds(ret.Local),
-				seconds(ret.Archive)); err != nil {
-				return err
-			}
-			details["policy"], details["recording_id"] = rec.Policy, rec.ID
-		}
-		if err := s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: now, Action: auditStart, Actor: t.actor(),
-			Target: t.target(), Details: details}); err != nil {
-			return err
-		}
-		return record(activity.Entry{At: now, Kind: activity.KindSession, Action: auditStart, ActorID: t.sess.UserID,
-			ActorName: t.sess.Username, OwnerID: t.owner, TargetType: t.sess.TargetKind, TargetID: t.sess.TargetID,
-			TargetName: t.sess.TargetName, Summary: kind + " session started"})
-	})
+	err = s.sink.started(ctx, t, rec)
 	if err != nil {
 		s.log.Error("recording: starting a session", slog.String("error", err.Error()))
 		if t.cast != nil {
@@ -465,18 +444,9 @@ func (t *tap) recordLate(proto string, held []heldOutput, marker, logMsg string)
 	s, ctx := t.s, t.ctx
 	start := t.sess.StartedAt
 	rec := &Recording{ID: newID(), SessionID: t.sess.ID, Policy: t.policy, State: StateRecording}
-	rec.LocalPath = localPath(rec.ID, start)
 	c, abs, err := t.create(rec, start)
 	if err == nil {
-		ret := s.o.Retention()
-		err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, session_id, policy, state, local_path, archive_after,
-				local_retention, archive_retention) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				rec.ID, t.sess.ID, rec.Policy, rec.State, rec.LocalPath, seconds(ret.ArchiveAfter), seconds(ret.Local),
-				seconds(ret.Archive))
-			return err
-		})
-		if err != nil {
+		if err = s.sink.recorded(ctx, t, rec); err != nil {
 			_, _ = c.Close()
 			_ = os.Remove(abs)
 		}
@@ -501,7 +471,7 @@ func (t *tap) recordLate(proto string, held []heldOutput, marker, logMsg string)
 // create opens a recording's file and writes its header, for a session
 // that started at now.
 func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
-	abs, err := t.s.abs(rec.LocalPath)
+	abs, err := t.s.sink.file(rec, now)
 	if err != nil {
 		return nil, "", err
 	}
@@ -541,31 +511,12 @@ func (t *tap) target() audit.Target {
 	return audit.Target{Type: t.info.Target.Agent.Kind, ID: t.info.Target.Agent.ID, Name: t.info.Target.Name}
 }
 
-// auditRefused audits a session refused because its recording couldn't
-// be opened.
-func (s *Service) auditRefused(ctx context.Context, info gateway.TapInfo, kind string, err error) {
-	pattern := "ssh"
-	switch {
-	case info.Web:
-		pattern = "web"
-	case info.Mosh:
-		pattern = "mosh"
-	}
-	actx := audit.WithRequest(ctx, audit.Request{ClientIP: info.ClientIP, Pattern: pattern})
-	if rerr := s.o.Recorder.Record(actx, audit.Entry{Action: auditStart, Outcome: audit.OutcomeFailure, Code: EndRecordingFailed,
-		Actor:   &audit.Actor{Kind: audit.KindUser, ID: info.User.ID, Name: info.User.Username},
-		Target:  audit.Target{Type: info.Target.Agent.Kind, ID: info.Target.Agent.ID, Name: info.Target.Name},
-		Details: map[string]any{"kind": kind, "error": err.Error()}}); rerr != nil {
-		s.log.Error("recording: auditing a refused session", slog.String("error", rerr.Error()))
-	}
-}
-
 // Close ends the session: the recording gets a marker saying how it
 // ended and is flushed, fsynced and closed, and the row its end.
 func (t *tap) Close(reason string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.started {
+	if !t.started || t.suspended {
 		return
 	}
 	t.ended = true
@@ -594,6 +545,10 @@ func (t *tap) Close(reason string) {
 		label = "session ended: the client disconnected"
 	case reason == gateway.EndGateway:
 		label = "session ended: Tidepool closed the connection"
+	case reason == EndRecordingFailed:
+		label = "recording stopped: the agent that records the session stopped"
+	case reason == EndAccessRevoked:
+		label = "session ended: the owner's access to the server was taken away"
 	case reason == gateway.EndMaxDuration:
 		label = "session ended: it reached the longest a session may last"
 	case reason == gateway.EndIdle:
@@ -614,43 +569,7 @@ func (t *tap) Close(reason string) {
 		}
 		res, state = &out, StateLocal
 	}
-	dur := now.Sub(t.sess.StartedAt)
-	err := s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
-		var exit any
-		if t.exit != nil {
-			exit = *t.exit
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, end_reason = ?, exit_status = ?, bytes_in = ?,
-			bytes_out = ? WHERE id = ?`, now.UTC(), reason, exit, t.bytesIn, t.bytesOut, t.sess.ID); err != nil {
-			return err
-		}
-		if files != nil {
-			if err := saveFiles(ctx, tx, t.sess.ID, files); err != nil {
-				return err
-			}
-		}
-		details := map[string]any{"session_id": t.sess.ID, "kind": t.sess.Kind, "reason": reason, "bytes_in": t.bytesIn,
-			"bytes_out": t.bytesOut, "duration_seconds": int64(dur.Seconds())}
-		if t.exit != nil {
-			details["exit_status"] = *t.exit
-		}
-		if t.sess.Recording != nil {
-			if err := finishRecording(ctx, tx, t.sess.Recording.ID, state, res, reason == EndRecordingFailed); err != nil {
-				return err
-			}
-			details["recording_id"], details["size_bytes"], details["sha256"] = t.sess.Recording.ID, res.Size, res.SHA256
-		}
-		e := audit.Entry{At: now, Action: auditEnd, Actor: t.actor(), Target: t.target(), Details: details}
-		if reason == EndRecordingFailed {
-			e.Outcome, e.Code = audit.OutcomeFailure, EndRecordingFailed
-		}
-		if err := s.o.Recorder.RecordTx(ctx, tx, e); err != nil {
-			return err
-		}
-		return record(activity.Entry{At: now, Kind: activity.KindSession, Action: auditEnd, ActorID: t.sess.UserID,
-			ActorName: t.sess.Username, OwnerID: t.owner, TargetType: t.sess.TargetKind, TargetID: t.sess.TargetID,
-			TargetName: t.sess.TargetName, Summary: t.sess.Kind + " session ended  " + Short(dur)})
-	})
+	err := s.sink.ended(ctx, t, ending{at: now, reason: reason, files: files, res: res, state: state})
 	if err != nil {
 		// The row stays open; Recover closes it at the next start.
 		s.log.Error("recording: ending a session", slog.String("session", t.sess.ID), slog.String("error", err.Error()))

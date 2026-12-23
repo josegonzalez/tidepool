@@ -234,10 +234,12 @@ type Service struct {
 	templates func(ctx context.Context) ([]TemplateRef, error)
 	matches   declaredMatches
 	// The gateway's hooks (OnUserDisabled, OnKeyDeleted,
-	// OnProxyUnlinked and OnAccessChanged).
+	// OnProxyUnlinked and OnAccessChanged), and OnKeyAdded.
 	hooksMu       sync.Mutex
 	disabledHooks []func(userID string)
 	keyHooks      []func(userID, keyID string)
+	addedHooks    []func(userID string)
+	enabledHooks  []func(userID string)
 	unlinkHooks   []func(userID string)
 	accessHooks   []func(userIDs []string)
 }

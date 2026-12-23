@@ -257,6 +257,14 @@ func TestHelpers(t *testing.T) {
 	if got := svc.WithClock(other); got.clk != other || svc.clk == clock.Clock(other) {
 		t.Error("WithClock")
 	}
+	// A service that is its own sink stays so.
+	svc.sink = svc
+	if got := svc.WithClock(other); got.sink != sink(got) {
+		t.Error("WithClock kept the old sink")
+	}
+	if !(Session{Kind: KindExec, Command: "scp -t /tmp"}).UnlistedTransfer() || (Session{Kind: KindSSH}).UnlistedTransfer() {
+		t.Error("UnlistedTransfer")
+	}
 	for in, want := range map[uint32]int{0: 7, 5: 5, 5000: 1000} {
 		if got := size(in, 7); got != want {
 			t.Errorf("size(%d) = %d", in, got)

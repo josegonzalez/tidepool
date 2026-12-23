@@ -45,6 +45,10 @@ type agentEnv struct {
 	url  string
 	api  *apitest.Validator
 	logs *logtest.Buffer
+	// fwd answers the Forwarding hook, and direct the DirectAllowed
+	// hook.
+	fwd    func(userID string) (bool, bool, error)
+	direct func(userID string) (bool, error)
 }
 
 func newAgentEnv(t *testing.T) *agentEnv {
@@ -69,6 +73,16 @@ func newAgentEnv(t *testing.T) *agentEnv {
 		MountAgent: func(r chi.Router) {
 			vmsapi.MountAgent(vmsapi.AgentOptions{Service: e.Service, Logger: logger, Trust: func() ([]string, []byte) {
 				return e.PKI.SSHCAPublicKeys(), e.PKI.TLSCAPEM()
+			}, Forwarding: func(_ context.Context, userID string) (bool, bool, error) {
+				if e.fwd == nil {
+					return false, false, nil
+				}
+				return e.fwd(userID)
+			}, DirectAllowed: func(_ context.Context, userID string) (bool, error) {
+				if e.direct == nil {
+					return true, nil
+				}
+				return e.direct(userID)
 			}})(r)
 		},
 	})
@@ -132,6 +146,68 @@ func (e *agentEnv) server(t *testing.T) vms.VM {
 	}
 	e.RunOK(job)
 	return v
+}
+
+func TestAgentBootstrapDirectAccess(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	e.CreateTemplate("direct", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"],
+		"network": {"direct_access": true}, "recording": "off"}`)
+	if _, err := e.Store.DB().Exec(`INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, created_at) VALUES ('k1', ?, 'ssh-ed25519 AAAAx', 'SHA256:x', ?)`,
+		vmstest.Ada, e.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(job)
+	c := e.agent(t, v.ID)
+	var asked string
+	e.fwd = func(id string) (bool, bool, error) { asked = id; return true, false, nil }
+	var p gen.AgentBootstrap
+	resp := e.bootstrap(t, c)
+	if json.Unmarshal(resp.Body, &p) != nil || p.DirectKeys == nil || len(*p.DirectKeys) != 1 || p.Recording == nil ||
+		*p.Recording != gen.AgentBootstrapRecordingOff || !*p.DirectPortForwarding || *p.DirectAgentForwarding || asked != vmstest.Ada {
+		t.Fatalf("plan = %s", resp.Body)
+	}
+	// Permissions that can't be read fail the request: the agent keeps
+	// its last plan and asks again.
+	e.fwd = func(string) (bool, bool, error) { return true, true, errors.New("down") }
+	if resp = e.bootstrap(t, c); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("forwarding failed = %d %s", resp.StatusCode, resp.Body)
+	}
+	e.fwd = nil
+	// An owner whose proxy sign-in is stale gets no keys; one whose state
+	// can't be read fails the request.
+	e.direct = func(string) (bool, error) { return false, nil }
+	resp = e.bootstrap(t, c)
+	p = gen.AgentBootstrap{}
+	if json.Unmarshal(resp.Body, &p) != nil || p.DirectKeys == nil || len(*p.DirectKeys) != 0 {
+		t.Errorf("not allowed = %s", resp.Body)
+	}
+	e.direct = func(string) (bool, error) { return true, errors.New("down") }
+	if resp = e.bootstrap(t, c); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("allowed failed = %d %s", resp.StatusCode, resp.Body)
+	}
+	e.direct = nil
+	// A server without direct access has no keys, and says nothing of
+	// forwarding; an unknown policy records output.
+	w, wjob, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: "go-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(wjob)
+	resp = e.bootstrap(t, e.agent(t, w.ID))
+	p = gen.AgentBootstrap{}
+	if json.Unmarshal(resp.Body, &p) != nil || p.DirectKeys == nil || len(*p.DirectKeys) != 0 || p.DirectPortForwarding != nil {
+		t.Errorf("no direct access = %s", resp.Body)
+	}
+	if out := vmsapi.PlanJSON(vms.Plan{Recording: "loud"}); *out.Recording != gen.AgentBootstrapRecordingOutput {
+		t.Errorf("unknown policy = %v", *out.Recording)
+	}
 }
 
 func TestAgentBootstrapRoute(t *testing.T) {

@@ -59,7 +59,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M6.4 web terminal
 - [x] M6.5 mosh through the gateway
 - [x] M6.6 session limits and forwarding policy
-- [ ] M6.7 direct SSH and mosh through the agent
+- [x] M6.7 direct SSH and mosh through the agent
 - [x] M6.8 Docker end-to-end suite
 - [x] M6.9 gateway host key checks for servers
 - [x] M6.10 scp and sftp file names and sizes

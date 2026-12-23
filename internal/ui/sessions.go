@@ -61,6 +61,7 @@ var endNames = map[string]string{
 	"gateway_closed":             "Tidepool closed it",
 	recording.EndRecordingFailed: "recording failed",
 	recording.EndServerRestart:   "Tidepool restarted",
+	recording.EndAccessRevoked:   "access was taken away",
 	"max_duration":               "it reached the longest a session may last",
 	"idle_disconnect":            "it was idle too long",
 }
@@ -126,6 +127,11 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 	v := sessionView{ID: s.ID, Href: sessionsPage + "/" + s.ID, User: s.Username, Target: s.TargetName,
 		Kind: kindNames[s.Kind] + " via " + s.Path, Command: s.Command, Started: secondsOf(s.StartedAt), Live: s.Live(),
 		Recording: "not recorded"}
+	if s.Path == recording.PathDirect {
+		// Recorded on the server by its agent, not by the gateway
+		// (§7.12).
+		v.Kind = kindNames[s.Kind] + " direct, recorded by the server's agent"
+	}
 	if v.User == "" {
 		v.User = "a deleted user"
 	}

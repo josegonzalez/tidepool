@@ -439,8 +439,12 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 		if err == nil {
 			a.applyTrust(p)
 			a.off.set(p.Offline)
+			a.direct.apply(p, serverID(id))
 			a.boot.plan(runCtx, p)
 			plans <- p.Heartbeat
+			uploaded := make(chan struct{})
+			go func() { a.direct.upload(ctx, a.directSender(&id.Cert)); close(uploaded) }()
+			defer func() { <-uploaded }()
 			a.refreshes(ctx, id)
 			return
 		}
@@ -453,26 +457,51 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 	}
 }
 
+// planEvery is how often the agent reads its plan again while its tunnel
+// is open, for the keys of direct access, should a refresh be missed.
+const planEvery = 5 * time.Minute
+
+// replan asks the agent to read its plan again, as a refresh stream does.
+func (a *Agent) replan() {
+	select {
+	case a.refresh <- struct{}{}:
+	default:
+	}
+}
+
 // refreshes reads the plan again for its keys each time the control
-// server opens a refresh stream (§8.7.4), until ctx ends. A read that
-// fails is logged; the next tunnel's plan brings the keys.
+// server opens a refresh stream (§8.7.4), for the keys of direct access
+// (§7.12), and every planEvery, until ctx ends. A read that fails is
+// logged and tried again with the agent's backoff.
 func (a *Agent) refreshes(ctx context.Context, id Identity) {
+	every := a.clock.NewTicker(planEvery)
+	defer every.Stop()
+	wait := Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand}
+	var retry <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-a.refresh:
+		case <-every.C():
+		case <-retry:
 		}
+		retry = nil
 		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		p, err := a.readPlan(rctx, id)
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
-				a.log.Warn("agent: reading the plan after a refresh failed", slog.String("error", err.Error()))
+				d := wait.Next()
+				a.log.Warn("agent: reading the plan again failed; trying again", slog.String("error", err.Error()),
+					slog.String("wait", d.String()))
+				retry = a.clock.After(d)
 			}
 			continue
 		}
+		wait.Reset()
 		a.applyTrust(p)
+		a.direct.apply(p, serverID(id))
 	}
 }
 

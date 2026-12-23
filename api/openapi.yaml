@@ -3852,6 +3852,208 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /agent/sessions:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentSessionStart
+      tags: [Agent]
+      summary: Report a direct session
+      description: |
+        With its certificate as the TLS client certificate, a server's
+        agent reports a direct SSH or mosh session it recorded (PRD
+        §7.12, §7.13.4). The session is the server's the certificate
+        names, never another's, and belongs to its owner, whose account
+        `login` must name. `ref` is the agent's own name for the
+        session: a report sent again under the same `ref` answers the
+        session it made the first time, with the size of its recording so
+        far, so the agent sends the rest. A start time outside the
+        server's life is taken as now. A host's agent answers `403
+        not_a_server`, a server that doesn't exist, is terminating or is
+        terminated `404 unknown_server`, a report that breaks the rules
+        `400 bad_request`, and a server with 256 direct sessions open
+        `429 too_many_sessions`. An agent reports a burst of 64 starts
+        and ends, then one each 250 ms; past that it is refused with `429
+        rate_limited` and a `Retry-After`. Certificate refusals are as
+        for `/agent/renew`. Served on the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentSessionStart"
+      responses:
+        "200":
+          description: The session.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /agent/sessions/{id}/end:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentSessionEnd
+      tags: [Agent]
+      summary: Report how a direct session ended
+      description: |
+        The agent reports a direct session's end once it has sent its
+        recording. The control server cuts the recording to its last
+        whole line and keeps it with the size and SHA-256 it reads from
+        it, marked incomplete when the agent says so or when what
+        arrived isn't what the agent says it recorded. A session that
+        isn't a direct session of the agent's server answers `404
+        unknown_session`, as gateway sessions do, and one that already
+        ended `409 session_ended`, which tells the agent it is done. Ends
+        share the starts' budget, past which they answer `429
+        rate_limited` with a `Retry-After`. Served on the agent listener.
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentSessionEnd"
+      responses:
+        "204":
+          description: The session ended.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /agent/recordings/{session}:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentRecordingAppend
+      tags: [Agent]
+      summary: Send the next bytes of a direct session's recording
+      description: |
+        The agent sends a direct session's asciicast recording as it is
+        written, at most 1 MiB at a time, each at the `offset` where the
+        recording ends so far; the first bytes make the recording, under
+        the recording policy of the server's template. Each piece is
+        fsynced before it is acknowledged. An offset that isn't where the
+        recording ends answers `409 offset_mismatch` with the size in
+        `details.size`, from which the agent sends again. A session of
+        another server, or a gateway session, answers `404
+        unknown_session`; one that ended `409 session_ended`; one whose
+        template doesn't record `409 not_recorded`; a recording that
+        would pass 1 GiB `413 recording_too_large`. An agent sends at most
+        2 pieces at once, and a burst of 32 pieces, then one each 250 ms (up
+        to 4 MiB a second); past that it is refused with `429 rate_limited`
+        and a `Retry-After`. Served on
+        the agent listener.
+      security: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The recording's size now.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentRecordingSize"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /agent/download:
     get:
       operationId: agentDownload
@@ -4572,7 +4774,7 @@ components:
         end_reason:
           type: string
           description: Why it ended.
-          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart, max_duration, idle_disconnect]
+          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart, max_duration, idle_disconnect, access_revoked]
         exit_status:
           type: integer
         client_addr:
@@ -5013,6 +5215,119 @@ components:
           $ref: "#/components/schemas/AgentHeartbeatPlan"
         offline:
           $ref: "#/components/schemas/AgentOfflinePlan"
+        recording:
+          type: string
+          enum: [off, output, output_input]
+          x-enum-varnames: [AgentBootstrapRecordingOff, AgentBootstrapRecordingOutput, AgentBootstrapRecordingOutputInput]
+          description: The recording policy of the template version the server was made from, which the agent records direct sessions under (PRD §7.12).
+        direct_port_forwarding:
+          type: boolean
+          description: The direct keys allow port forwarding, as the owner's permissions do (PRD §7.11.4).
+        direct_agent_forwarding:
+          type: boolean
+          description: The direct keys allow agent forwarding, as the owner's permissions do.
+        direct_keys:
+          type: array
+          description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
+          items:
+            type: string
+    AgentSessionStart:
+      type: object
+      required: [ref, kind, login, pty, started_at]
+      description: A direct session as the server's agent reports it starting (PRD §7.12).
+      properties:
+        ref:
+          type: string
+          pattern: "^[a-z0-9]{1,64}$"
+          description: The agent's own name for the session, unique on its server.
+        kind:
+          type: string
+          enum: [ssh, exec, sftp, mosh]
+          x-enum-varnames: [AgentSessionStartKindSsh, AgentSessionStartKindExec, AgentSessionStartKindSftp, AgentSessionStartKindMosh]
+        login:
+          type: string
+          description: The account the session logged in to.
+        command:
+          type: string
+          description: The command line, or a subsystem's name.
+        pty:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        client_addr:
+          type: string
+          description: The client's address, from sshd's `SSH_CONNECTION`.
+        key_fingerprint:
+          type: string
+          description: The SHA256 fingerprint of the key the session logged in with, as the server read it from sshd's `SSH_USER_AUTH`. Best effort, since the user can change it; the audit entry marks it unverified.
+    AgentSession:
+      type: object
+      required: [id, recording_size]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: The session's id on the control server.
+        recording_size:
+          type: integer
+          format: int64
+          description: The bytes of its recording the control server holds, 0 when it has none yet.
+    AgentSessionEnd:
+      type: object
+      required: [ended_at, reason, bytes_in, bytes_out]
+      properties:
+        ended_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          enum: [exit, signal, client_closed, target_closed, recording_failed, access_revoked]
+          x-enum-varnames: [AgentSessionEndReasonExit, AgentSessionEndReasonSignal, AgentSessionEndReasonClientClosed, AgentSessionEndReasonTargetClosed, AgentSessionEndReasonRecordingFailed, AgentSessionEndReasonAccessRevoked]
+        exit_status:
+          type: integer
+        bytes_in:
+          type: integer
+          format: int64
+          minimum: 0
+        bytes_out:
+          type: integer
+          format: int64
+          minimum: 0
+        files:
+          type: array
+          maxItems: 1000
+          description: An scp or sftp session's files.
+          items:
+            $ref: "#/components/schemas/TransferFile"
+        files_incomplete:
+          type: boolean
+        files_omitted:
+          type: integer
+          minimum: 0
+        recording:
+          $ref: "#/components/schemas/AgentRecordingResult"
+    AgentRecordingResult:
+      type: object
+      required: [size_bytes, sha256, incomplete]
+      description: What the agent recorded, when the session had a recording.
+      properties:
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        incomplete:
+          type: boolean
+          description: The recording stopped early, or the agent couldn't send all of it.
+    AgentRecordingSize:
+      type: object
+      required: [size]
+      additionalProperties: false
+      properties:
+        size:
+          type: integer
+          format: int64
     AgentOfflinePlan:
       type: object
       required: [grace_seconds, action]

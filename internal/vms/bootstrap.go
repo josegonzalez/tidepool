@@ -98,6 +98,16 @@ type Plan struct {
 	// powers the server off, and none keeps it running.
 	OfflineGrace  time.Duration
 	OfflineAction string
+	// Recording is the recording policy of the template version the
+	// server was made from, which the agent records direct sessions
+	// under (§7.12).
+	Recording string
+	// DirectKeys are the owner's SSH public keys, which log in directly
+	// when the template allows direct access (§7.12); none when it
+	// doesn't, or the owner is disabled.
+	DirectKeys []string
+	// OwnerID is the server's owner, whose keys DirectKeys are.
+	OwnerID string
 }
 
 // Account is a user's account on a server.
@@ -139,11 +149,13 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		run          sql.NullString
 		runSteps     string
 		bootstrapped bool
+		ownerID      string
+		disabled     bool
 	)
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, u.username, u.uid, u.gid, v.template_id, v.template_version,
-		v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL FROM vms v
+		v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL, v.owner_id, u.disabled_at IS NOT NULL FROM vms v
 		JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
-		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped)
+		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -172,6 +184,13 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		p.CAKey = s.sshCAKey()
 	}
 	p.SetupScript = set.SetupScript
+	p.Recording = set.Recording
+	p.OwnerID = ownerID
+	if set.Network.DirectAccess && !disabled {
+		if p.DirectKeys, err = s.directKeys(ctx, ownerID); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the keys of %s's owner: %w", id, err)
+		}
+	}
 	// A version stored before attempts were capped may hold more.
 	p.Attempts = min(max(set.Retries.Attempts, 1), config.MaxRetryAttempts)
 	p.Backoff = time.Duration(set.Retries.InitialBackoff)
@@ -233,6 +252,24 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		p.Steps = nil
 	}
 	return p, nil
+}
+
+// directKeys are a user's SSH public keys, oldest first.
+func (s *Service) directKeys(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT public_key FROM ssh_keys WHERE user_id = ? ORDER BY created_at, rowid`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
 }
 
 // splitSteps is a run's steps as bootstrap_steps holds them.
