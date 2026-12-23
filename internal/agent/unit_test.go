@@ -375,11 +375,18 @@ func TestIdentityFiles(t *testing.T) {
 	if err := dropIdentity(d2); err == nil {
 		t.Error("dropIdentity of a full directory succeeded")
 	}
-	// A directory that can't be written.
+	// A state directory under a file can't be made.
+	d4 := filepath.Join(t.TempDir(), "file")
+	_ = os.WriteFile(d4, nil, 0o600)
+	if err := saveIdentity(filepath.Join(d4, "state"), id); err == nil {
+		t.Error("saveIdentity under a file succeeded")
+	}
+	// A directory that can't be written, except by root, who writes
+	// anywhere.
 	d5 := t.TempDir()
 	_ = os.Chmod(d5, 0o500)
 	t.Cleanup(func() { _ = os.Chmod(d5, 0o700) })
-	if err := saveIdentity(d5, id); err == nil {
+	if err := saveIdentity(d5, id); err == nil && os.Geteuid() != 0 {
 		t.Error("saveIdentity in a read-only directory succeeded")
 	}
 	if err := syncDir(filepath.Join(d5, "gone")); err == nil {

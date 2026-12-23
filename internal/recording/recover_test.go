@@ -236,18 +236,33 @@ func TestRecoverSweepsOrphans(t *testing.T) {
 		}
 	}
 
-	// A folder it can't read is logged, and Recover goes on.
+	// A recordings folder that is a file is logged, and Recover goes on.
 	e2 := newEnv(t)
-	locked := filepath.Join(e2.dir, Dir, "locked")
-	if err := os.MkdirAll(locked, 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(e2.dir, Dir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chmod(locked, 0)
-	defer func() { _ = os.Chmod(locked, 0o700) }()
 	if _, err := e2.svc.Recover(e2.ctx); err != nil {
 		t.Errorf("Recover = %v", err)
 	}
 	if !strings.Contains(e2.logs.String(), "sweeping recording files") {
 		t.Errorf("logs %s", e2.logs.String())
+	}
+
+	// So is a folder it can't read, except as root, who reads anywhere.
+	if os.Geteuid() == 0 {
+		return
+	}
+	e3 := newEnv(t)
+	locked := filepath.Join(e3.dir, Dir, "locked")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(locked, 0)
+	defer func() { _ = os.Chmod(locked, 0o700) }()
+	if _, err := e3.svc.Recover(e3.ctx); err != nil {
+		t.Errorf("Recover = %v", err)
+	}
+	if !strings.Contains(e3.logs.String(), "sweeping recording files") {
+		t.Errorf("logs %s", e3.logs.String())
 	}
 }

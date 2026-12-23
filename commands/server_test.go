@@ -425,6 +425,12 @@ func TestServerStartupErrors(t *testing.T) {
 			st.breakTable("users")
 		}, "users"},
 		{"provider run directory can't be cleared", func(st *serverTest) {
+			// Root removes files from a read-only folder, and no other
+			// way makes os.RemoveAll fail on a path under the data
+			// directory.
+			if os.Geteuid() == 0 {
+				st.t.Skip("root removes files from a read-only folder")
+			}
 			locked := filepath.Join(st.dir, "data", "provider-runs", "locked")
 			if err := os.MkdirAll(filepath.Join(locked, "left"), 0o700); err != nil {
 				st.t.Fatal(err)
@@ -521,7 +527,11 @@ func TestServerStartupErrors(t *testing.T) {
 			t.Parallel()
 			st := newServerTest(t, "")
 			tt.setup(st)
-			err := st.cmd.run(t.Context())
+			// A setup that doesn't break startup leaves the server
+			// running: stop it so the case fails instead of hanging.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			err := st.cmd.run(ctx)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("run = %v, want an error containing %q", err, tt.want)
 			}

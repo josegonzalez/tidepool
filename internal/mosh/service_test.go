@@ -756,21 +756,19 @@ func TestNew(t *testing.T) {
 		}
 	}
 	// Without a socket the Service refuses bootstraps rather than
-	// failing the server's start.
+	// failing the server's start. A folder under a file is one the
+	// socket can't be made in, even by root.
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, dir := range map[string]string{
 		"no folder":  "/nonexistent/folder",
 		"long path":  "/" + strings.Repeat("d", 200),
-		"not listen": t.TempDir(),
+		"not listen": filepath.Join(file, "folder"),
 	} {
 		o := base
 		o.Dir, o.Logger = dir, slog.New(slog.DiscardHandler)
-		if name == "not listen" {
-			// A folder the socket can't be made in.
-			if err := os.Chmod(dir, 0o500); err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = os.Chmod(dir, 0o700) }()
-		}
 		s, err := New(o)
 		if err != nil {
 			t.Fatalf("%s: New() = %v", name, err)
