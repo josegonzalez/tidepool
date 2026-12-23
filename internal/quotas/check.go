@@ -19,7 +19,7 @@ const (
 // over reports whether a create or start, adding one server, goes past
 // q given the use u: one more server than the limit, more storage than
 // it, or a month's hours or cost already at it.
-func over(q Quota, u Usage) bool {
+func over(q Quota, u Usage, add int64) bool {
 	if q.IsUnlimited() {
 		return false
 	}
@@ -27,7 +27,7 @@ func over(q Quota, u Usage) bool {
 	case ConcurrentVMs:
 		return float64(u.ConcurrentVMs+1) > q.Limit
 	case Storage:
-		return float64(u.StorageBytes) > q.Limit
+		return float64(u.StorageBytes+add) > q.Limit
 	case Cost:
 		// An unknown cost doesn't count toward the cap.
 		return u.CostKnown && u.Of(Cost) >= q.Limit
@@ -75,7 +75,14 @@ func (w warning) text(warnAt float64) string {
 // quotas.warn_at. Each warning is recorded in the audit log and the
 // activity feed (with record) the first time in the month.
 func (s *Service) CheckTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, userID, exclude string) ([]string, error) {
-	warns, exceeded, err := s.evaluate(ctx, tx, userID, exclude)
+	return s.CheckAddTx(ctx, tx, record, userID, exclude, 0)
+}
+
+// CheckAddTx is CheckTx for a create that also adds add bytes of new
+// volumes to the user's storage (§7.21.1): the storage quota counts
+// them as if they were made.
+func (s *Service) CheckAddTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, userID, exclude string, add int64) ([]string, error) {
+	warns, exceeded, err := s.evaluate(ctx, tx, userID, exclude, add)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +104,7 @@ func (s *Service) CheckTx(ctx context.Context, tx *sql.Tx, record activity.Recor
 // or start would get now, or the *ExceededError that would refuse it,
 // for a page that shows why after the fact.
 func (s *Service) Explain(ctx context.Context, userID, exclude string) ([]string, error) {
-	warns, exceeded, err := s.evaluate(ctx, s.st.ReadDB(), userID, exclude)
+	warns, exceeded, err := s.evaluate(ctx, s.st.ReadDB(), userID, exclude, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +121,7 @@ func (s *Service) Explain(ctx context.Context, userID, exclude string) ([]string
 
 // evaluate checks the user's enforced quotas for one more server: the
 // first `block` or `stop` quota it goes past, else the warnings.
-func (s *Service) evaluate(ctx context.Context, q Querier, userID, exclude string) ([]warning, *ExceededError, error) {
+func (s *Service) evaluate(ctx context.Context, q Querier, userID, exclude string, add int64) ([]warning, *ExceededError, error) {
 	eff, err := s.Effective(ctx, q, userID)
 	if err != nil {
 		return nil, nil, err
@@ -130,9 +137,9 @@ func (s *Service) evaluate(ctx context.Context, q Querier, userID, exclude strin
 			continue
 		}
 		switch {
-		case over(qu, u) && qu.Action != ActionWarn:
+		case over(qu, u, add) && qu.Action != ActionWarn:
 			return nil, &ExceededError{Quota: qu, Used: u.Of(qu.Name)}, nil
-		case over(qu, u):
+		case over(qu, u, add):
 			warns = append(warns, warning{quota: qu, level: LevelLimit, used: u.Of(qu.Name)})
 		case atWarn(qu, u, warnAt):
 			warns = append(warns, warning{quota: qu, level: LevelWarnAt, used: u.Of(qu.Name)})
@@ -230,7 +237,7 @@ func (s *Service) sweepUser(ctx context.Context, userID string) (int, error) {
 			continue
 		}
 		switch {
-		case over(q, u):
+		case over(q, u, 0):
 			warns = append(warns, warning{quota: q, level: LevelLimit, used: u.Of(q.Name)})
 			stop = stop || q.Action == ActionStop
 		case atWarn(q, u, warnAt):
@@ -269,4 +276,24 @@ func (s *Service) sweepUser(ctx context.Context, userID string) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// CheckStorageTx checks that growing the user's volumes by add bytes
+// keeps within a `block` or `stop` storage quota, in the transaction
+// that grows them, answering an *ExceededError when it doesn't.
+func (s *Service) CheckStorageTx(ctx context.Context, tx *sql.Tx, userID string, add int64) error {
+	eff, err := s.Effective(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	u, err := s.Usage(ctx, tx, userID, "")
+	if err != nil {
+		return err
+	}
+	for _, q := range eff {
+		if q.Name == Storage && q.Action != ActionWarn && over(q, u, add) {
+			return &ExceededError{Quota: q, Used: u.Of(Storage)}
+		}
+	}
+	return nil
 }

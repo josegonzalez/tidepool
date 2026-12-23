@@ -115,7 +115,7 @@ var poolSummaries = map[string]string{
 // registerPools registers the pools' jobs on the queue.
 func (s *Service) registerPools() {
 	s.queue.Register(KindPoolRefill, s.runRefill, jobs.AttemptTimeout(AttemptTimeout), jobs.Concurrency(1))
-	s.queue.Register(KindClaim, s.runClaim, jobs.AttemptTimeout(time.Minute))
+	s.queue.Register(KindClaim, s.runClaim, jobs.AttemptTimeout(AttemptTimeout))
 }
 
 // runRefill runs the refill job as the system.
@@ -144,13 +144,32 @@ func (s *Service) RunPools(ctx context.Context) {
 	}
 }
 
-// runClaim tells a claimed server's agent to read its plan, so its run
-// makes the owner's account at once rather than at its next periodic
-// read. An agent without a tunnel reads it when its tunnel opens.
+// runClaim attaches the claimed server's volumes to its instance and
+// tells its agent to read its plan, so its run mounts them and makes the
+// owner's account at once rather than at its next periodic read. An
+// agent without a tunnel reads it when its tunnel opens. A provider that
+// can't attach volumes to a running instance (the Docker example) gets
+// a new instance for the server instead, made with them (reprovision).
 func (s *Service) runClaim(ctx context.Context, job jobs.Job) error {
 	var p jobPayload
 	if err := job.Decode(&p); err != nil {
 		return jobs.Permanent(err)
+	}
+	v, err := s.Get(ctx, p.VMID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if v.State != StateBootstrapping {
+		return nil
+	}
+	ctx = audit.WithActor(ctx, audit.System)
+	if err := s.attachClaimed(ctx, v); errors.Is(err, providers.ErrUnsupported) {
+		return s.reprovision(ctx, v)
+	} else if err != nil {
+		return err
 	}
 	if s.refresh == nil {
 		return nil
@@ -458,7 +477,7 @@ func (s *Service) Refill(ctx context.Context) error {
 			}
 			short = 1
 		}
-		if s.installProblem(t) != "" || s.provs.Health(t.Settings.Provider) == providers.HealthDegraded {
+		if s.installProblem(t) != "" || s.provs.Health(t.Settings.Provider) == providers.HealthDegraded || s.cantAttach(t.Settings.Provider) {
 			continue
 		}
 		if !s.budgetLeft(spent) {

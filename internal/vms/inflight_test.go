@@ -82,7 +82,7 @@ func TestTerminateWaitsForAnInFlightCreate(t *testing.T) {
 	for _, c := range p.Calls() {
 		modes = append(modes, c.Mode)
 	}
-	if m := modes; !slices.Equal(m, []providers.Mode{providers.ModeCreate, providers.ModeList, providers.ModeDestroy, providers.ModeStatus}) {
+	if m := modes; !slices.Equal(m, []providers.Mode{providers.ModeVolumeCreate, providers.ModeCreate, providers.ModeList, providers.ModeDestroy, providers.ModeStatus}) {
 		t.Errorf("modes = %v", m)
 	}
 }

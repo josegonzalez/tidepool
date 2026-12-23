@@ -341,6 +341,12 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 		return func(ctx context.Context) (string, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
 	case gen.Account:
 		return func(ctx context.Context) (string, error) { return b.steps.account(ctx, p.Account) }, stepTimeout
+	case gen.Mounts:
+		var vols []gen.AgentVolume
+		if p.Volumes != nil {
+			vols = *p.Volumes
+		}
+		return func(ctx context.Context) (string, error) { return b.steps.mounts(ctx, p.Account, vols) }, stepTimeout
 	}
 	return func(context.Context) (string, error) {
 		return "", fmt.Errorf("the agent doesn't know the step %q", step)

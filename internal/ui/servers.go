@@ -220,10 +220,14 @@ func stateLabel(s vms.State) string {
 
 // newServerView is the new-server form.
 type newServerView struct {
-	Name      string
-	Pause     string
-	Templates []option
-	Regions   []option
+	Name  string
+	Pause string
+	// DataSize is the data volume size asked for, and DefaultSize the
+	// picked template's.
+	DataSize    string
+	DefaultSize string
+	Templates   []option
+	Regions     []option
 	// Blocked says why the caller can't create a server here.
 	Blocked string
 	// Degraded names the picked template's provider when it is degraded
@@ -265,6 +269,7 @@ func (u *UI) newServerForm(r *http.Request, name, template, region string) (*new
 	for _, t := range usable {
 		v.Templates = append(v.Templates, option{Value: t.ID, Label: t.Name, Selected: t.ID == picked.ID})
 	}
+	v.DefaultSize = config.FormatSize(int64(picked.Settings.Data.Size))
 	for i, reg := range picked.Settings.Regions {
 		v.Regions = append(v.Regions, option{Value: reg, Label: reg, Selected: reg == region || (region == "" && i == 0)})
 	}
@@ -304,6 +309,9 @@ func createError(err error) (status int, field, msg string) {
 	if qe, ok := errors.AsType[*quotas.ExceededError](err); ok {
 		return http.StatusConflict, "", "Over quota: " + qe.Message() + "."
 	}
+	if ue, ok := errors.AsType[*vms.VolumeInUseError](err); ok {
+		return http.StatusConflict, "", "Volume in use: " + ue.Message() + "."
+	}
 	return 0, "", ""
 }
 
@@ -315,6 +323,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	name, template, region := strings.TrimSpace(r.PostForm.Get("name")), r.PostForm.Get("template"), r.PostForm.Get("region")
 	pauseText := strings.TrimSpace(r.PostForm.Get("pause"))
+	sizeText := strings.TrimSpace(r.PostForm.Get("data_size"))
 	queue := r.PostForm.Get("queue") != ""
 	p := auth.FromContext(ctx)
 	c, err := vmsapi.CreatorFor(ctx, p, u.perms)
@@ -327,10 +336,16 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 			err = &vms.InvalidError{Field: "pause", Problem: "must be a duration above 0, such as 2h"}
 		}
 	}
+	var dataSize int64
+	if err == nil && sizeText != "" {
+		if dataSize, err = config.ParseSize(sizeText); err != nil || dataSize <= 0 {
+			err = &vms.InvalidError{Field: "data_size", Problem: "must be a size, such as 100G"}
+		}
+	}
 	var v vms.VM
 	if err == nil {
 		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region, Pause: pause, Admin: p.ActsAsAdmin(),
-			Queue: queue})
+			Queue: queue, DataSize: dataSize})
 	}
 	if err != nil {
 		status, field, msg := createError(err)
@@ -343,7 +358,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 			u.serversFailed(w, r, ferr)
 			return
 		}
-		form.Error, form.Field, form.Pause, form.Queue = msg, field, pauseText, queue
+		form.Error, form.Field, form.Pause, form.Queue, form.DataSize = msg, field, pauseText, queue, sizeText
 		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
 		return
 	}
@@ -390,6 +405,8 @@ type serverDetailView struct {
 	// served; ShowSessions says they are.
 	Sessions     []sessionView
 	ShowSessions bool
+	// Storage is the storage card, nil when the server has no volumes.
+	Storage *storageView
 	// Forms are the timers card's pause and extend forms, and
 	// TimerError why the last of them was refused.
 	Forms      timerForms
@@ -529,6 +546,10 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		return
 	}
 	d.ShowSessions = u.sessions != nil
+	if d.Storage, err = u.storage(r.Context(), v); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
 	t, err := u.vms.TimersOf(r.Context(), v)
 	if err != nil {
 		u.serversFailed(w, r, err)

@@ -136,7 +136,7 @@ func TestDefaults(t *testing.T) {
 		"defaults.sessions.idle_disconnect":        "off",
 		"defaults.home.mode":                       "block",
 		"defaults.home.size":                       "20G",
-		"defaults.home.second_server":              "refuse",
+		"defaults.home.second_server":              "fresh",
 		"defaults.home.excludes":                   "[~/.cache node_modules]",
 		"defaults.data.size":                       "50G",
 		"defaults.data.mount_path":                 "/workspace",

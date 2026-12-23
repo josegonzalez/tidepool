@@ -122,6 +122,13 @@ export default defineConfig({
           script: { path: path.join(import.meta.dirname, "provider.sh") },
           env: { UI_LIST_FILE: path.join(process.env.TIDEPOOL_UI_DATA, "ui-list") },
         },
+        // The same script with volumes, for the volumes spec.
+        {
+          name: "volumes",
+          type: "script",
+          script: { path: path.join(import.meta.dirname, "provider.sh") },
+          env: { UI_VOLUMES: "1" },
+        },
       ]),
     },
     reuseExistingServer: false,

@@ -1,0 +1,41 @@
+{{/* The volumes list (PRD §7.9, volumes.go): the caller's home
+     volumes, one per provider and region they have used, and data
+     volumes, attached or not, in the servers list's table style, each
+     row a card on phones. A data volume keeps the name of the server it
+     was made for, and a server made again with that name in its
+     provider and region gets it back. */}}
+{{define "content" -}}
+{{with .Page -}}
+<div id="volumes-panel" class="account-panel" data-panel>
+  <div class="section-head">
+    <h1>Volumes</h1>
+  </div>
+  <section class="card" aria-label="Volumes">
+    {{- if .Volumes}}
+    <table class="rows-table volumes-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Volume</th><th scope="col" role="columnheader">Server name</th><th scope="col" role="columnheader">Provider</th><th scope="col" role="columnheader">Region</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Attached to</th><th scope="col" role="columnheader">Cost</th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Volumes}}
+        <tr role="row" data-volume="{{.ID}}">
+          <td role="cell" data-label="Volume">{{.Kind}}</td>
+          <td role="cell" data-label="Server name">{{or .Name "-"}}</td>
+          <td role="cell" data-label="Provider">{{.Provider}}</td>
+          <td role="cell" data-label="Region">{{.Region}}</td>
+          <td role="cell" data-label="Size">{{.Size}}</td>
+          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
+          <td role="cell" data-label="Attached to">{{if .ServerHref}}<a href="{{.ServerHref}}">{{.Server}}</a>{{else}}-{{end}}</td>
+          <td role="cell" data-label="Cost">{{or .Cost "-"}}</td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="volumes">
+      <p class="empty-title">No volumes</p>
+      <p class="muted">Your servers' home and data volumes show here, and stay when a server is terminated.</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

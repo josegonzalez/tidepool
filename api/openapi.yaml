@@ -64,6 +64,8 @@ tags:
     description: The templates a user may make servers from (PRD §7.2, §7.26.4).
   - name: Servers
     description: Servers and their lifecycle (PRD §7.1, §7.4, §13.2).
+  - name: Volumes
+    description: Home and data volumes (PRD §7.9, §13.3).
   - name: Sessions
     description: Sessions and their recordings (PRD §7.15, §13.4).
   - name: OIDC
@@ -2197,10 +2199,16 @@ paths:
         (an adjective and an animal), the template is the one template
         the caller may use when they may use only one, and the region is
         the template's first. `pause` pauses the new server's timers for
-        that long, as `PUT /api/vms/{id}/pause` does. `data_size`, `repo`,
-        `branch` and `preset` come with their features and are refused for
-        now. A name
-        the caller already uses answers `409 name_taken`. The caller's
+        that long, as `PUT /api/vms/{id}/pause` does. `data_size` is the
+        size of a new data volume, such as `100G`: at least the template's
+        `data.size` and at most 16T; a data volume the name already has in
+        the provider and region is reattached at its own size (PRD §7.9.4).
+        `repo`, `branch` and `preset` come with their features and are
+        refused for now. A name
+        the caller already uses answers `409 name_taken`. A data volume, or
+        with the template's second-server home `refuse` the home volume,
+        attached to another live server answers `409 volume_in_use`, naming
+        the server in `details.vm_name`. The caller's
         quotas are checked (PRD §7.21.1): a `block` or `stop` quota the
         server would go past answers `409 quota_exceeded`, with
         `details.quota`, `details.limit`, `details.used` and
@@ -4184,6 +4192,172 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/volumes:
+    get:
+      operationId: listVolumes
+      tags: [Volumes]
+      summary: List your volumes
+      description: >-
+        The caller's home and data volumes (PRD §7.9, §13.3), homes first and then oldest first, attached or not.
+        Each counts toward the storage quota at its provisioned size (PRD §7.21.1).
+      responses:
+        "200":
+          description: The volumes.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/volumes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getVolume
+      tags: [Volumes]
+      summary: Read a volume
+      description: A volume of the caller's; admins read any. Another user's answers `404`.
+      responses:
+        "200":
+          description: The volume.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: growVolume
+      tags: [Volumes]
+      summary: Grow a data volume
+      description: >-
+        Grows a data volume to `size` (PRD §7.9.4), which must be larger than its size and at most 16T, through the
+        provider's `volume-resize`. The storage quota is checked as for a create (`409 quota_exceeded`). A provider
+        that can't resize volumes, such as the Docker example, answers `409 unsupported`; a home volume, or a volume
+        being made or changed, answers `409 conflict`. Audited as `volume.resize`. Needs the `vm_control` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VolumeGrow"
+      responses:
+        "200":
+          description: The grown volume.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/ProviderFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/volumes/{id}/attach:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: attachVolume
+      tags: [Volumes]
+      summary: Attach a data volume to another server
+      description: >-
+        Attaches a data volume that isn't attached to another of the owner's servers, named by id or name, in the
+        same provider and region, through the provider's `volume-attach` (PRD §7.9.4). The server must be stopped and
+        have no data volume; its agent mounts the volume when it next starts. A provider that can't attach volumes to
+        a server it has made, such as the Docker example, answers `409 unsupported`; a server or volume in another
+        state answers `409 conflict`. Audited as `volume.attach`. Needs the `vm_control` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VolumeAttach"
+      responses:
+        "200":
+          description: The attached volume.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/ProviderFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/volumes/{id}/detach:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: detachVolume
+      tags: [Volumes]
+      summary: Detach a data volume
+      description: >-
+        Detaches a data volume from its server, which must be stopped, through the provider's `volume-detach`
+        (PRD §7.9.4); the volume is kept. A provider that can't, such as the Docker example, answers
+        `409 unsupported`; a volume that isn't attached, or a server that isn't stopped, answers `409 conflict`.
+        Audited as `volume.detach`. Needs the `vm_control` scope.
+      responses:
+        "200":
+          description: The detached volume.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/ProviderFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/sessions:
     get:
       operationId: listSessions
@@ -4549,6 +4723,15 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    ProviderFailed:
+      description: The provider's call failed; the error names why.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     Conflict:
       description: The request conflicts with the resource's state.
       headers:
@@ -4717,6 +4900,13 @@ components:
           description: >-
             `unclaimed` for a warm pool server no one has claimed, which has no owner, and `claimed` for one a create
             claimed (PRD §7.5); absent for a server made for its owner.
+        volumes:
+          type: array
+          description: The volumes attached to the server (PRD §7.9); set by `GET /api/vms/{id}` and the actions.
+          items:
+            $ref: "#/components/schemas/Volume"
+        home:
+          $ref: "#/components/schemas/VMHome"
     VMTimers:
       type: object
       required: [idle_action, lifetime_action, offline]
@@ -5004,7 +5194,7 @@ components:
           type: string
         data_size:
           type: string
-          description: Refused until data volumes arrive.
+          description: A new data volume's size, such as `100G`, at least the template's `data.size`.
         repo:
           type: string
           description: Refused until repo clones arrive.
@@ -5289,7 +5479,7 @@ components:
     BootstrapStep:
       type: string
       description: A bootstrap step (PRD §7.4.1), in the order the agent runs them.
-      enum: [sshd, setup_script, account]
+      enum: [mounts, sshd, setup_script, account]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -5426,11 +5616,138 @@ components:
         direct_agent_forwarding:
           type: boolean
           description: The direct keys allow agent forwarding, as the owner's permissions do.
+        volumes:
+          type: array
+          description: >-
+            The volumes the `mounts` step sets up (PRD §7.9): the provider mounted each at `mount_path`, and the agent
+            gives the mount's root to the account's uid and gid. Empty when the server has none.
+          items:
+            $ref: "#/components/schemas/AgentVolume"
         direct_keys:
           type: array
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
           items:
             type: string
+    AgentVolume:
+      type: object
+      required: [kind, mount_path]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [home, data]
+          x-enum-varnames: [AgentVolumeKindHome, AgentVolumeKindData]
+        mount_path:
+          type: string
+          description: An absolute path, where the provider mounted the volume.
+    Volume:
+      type: object
+      required: [id, kind, owner_id, owner, provider_id, region, size_bytes, size, state, created_at, updated_at]
+      additionalProperties: false
+      description: A home or data volume (PRD §7.9).
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [home, data]
+          x-enum-varnames: [VolumeKindHome, VolumeKindData]
+          description: A user's home (one per provider and region) or a server name's data volume.
+        owner_id:
+          type: string
+        owner:
+          type: string
+          description: The owner's username.
+        vm_name:
+          type: string
+          description: The server name a data volume belongs to; absent for a home.
+        provider_id:
+          type: string
+        region:
+          type: string
+        provider_volume_id:
+          type: string
+          description: The provider's id of the volume, once it has made it.
+        size_bytes:
+          type: integer
+          format: int64
+        size:
+          type: string
+          description: The size written as a size, such as `50G`.
+        state:
+          type: string
+          enum: [creating, available, attached, attaching, detaching, resizing]
+          x-enum-varnames: [VolumeStateCreating, VolumeStateAvailable, VolumeStateAttached, VolumeStateAttaching, VolumeStateDetaching, VolumeStateResizing]
+          description: >-
+            `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server
+            holds it, and `attaching`, `detaching` and `resizing` while such a change runs.
+        attached_vm_id:
+          type: string
+          description: The server it is attached to.
+        attached_vm_name:
+          type: string
+        last_detached_at:
+          type: string
+          format: date-time
+        error:
+          type: string
+          description: The last failed change's error.
+        cost_monthly_cents:
+          type: number
+          format: double
+          description: The provider's last monthly estimate for the volume (PRD §7.21.2); absent when it gave none.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    VolumeList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Volume"
+    VolumeAttach:
+      type: object
+      required: [vm]
+      additionalProperties: false
+      properties:
+        vm:
+          type: string
+          minLength: 1
+          description: The server to attach the volume to, by id or by name.
+    VolumeGrow:
+      type: object
+      required: [size]
+      additionalProperties: false
+      properties:
+        size:
+          type: string
+          minLength: 1
+          description: The new size, such as `100G`.
+    VMHome:
+      type: object
+      required: [mode]
+      additionalProperties: false
+      description: How the server got its home (PRD §7.9.3).
+      properties:
+        mode:
+          type: string
+          enum: [none, volume, fresh]
+          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh]
+          description: >-
+            `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at
+            terminate, because the home volume was attached to another server, and `none` for a home on the server's
+            own disk (a template whose home mode isn't `block`, or a provider without volumes).
+        holder_id:
+          type: string
+          description: For `fresh`, the server that held the home volume.
+        holder_name:
+          type: string
     AgentSessionStart:
       type: object
       required: [ref, kind, login, pty, started_at]

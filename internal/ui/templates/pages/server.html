@@ -1,7 +1,9 @@
 {{/* A server's detail page (PRD §14.3, server detail layout B in
      docs/internals/ui-layout.md): the header with the state and the
      actions the state allows, then the progress log in the main column
-     and the details in the side column. Previews, storage,
+     and the details in the side column. The storage card lists the
+     server's home and data volumes (volumes.go), and says when its home
+     is a fresh one while the home volume is on another server. Previews,
      sharing and the other Connect buttons join with their features; Open web terminal shows on the caller's own servers that
      aren't terminating or terminated (terminal.go).
      The page follows the server's stream (GET /api/vms/{id}/stream,
@@ -98,6 +100,30 @@
           <p class="empty-title">No sessions yet</p>
           <p class="muted">Sessions through the gateway show here, with their recordings.</p>
         </div>
+        {{- end}}
+      </section>
+      {{- end}}
+      {{- with .Storage}}
+      <section class="card" aria-labelledby="storage-heading" data-storage>
+        <div class="card-head"><h2 id="storage-heading">Storage</h2><span class="grow"></span><a class="muted small" href="/volumes">All your volumes</a></div>
+        {{- if .Fresh}}
+        <p class="notice notice-warn" data-fresh-home>This server has a fresh, empty home of its own, discarded when it is terminated. Your home volume is on {{if .HolderHref}}<a href="{{.HolderHref}}">{{.Holder}}</a>{{else}}another server{{end}}.</p>
+        {{- end}}
+        {{- if .Volumes}}
+        <table class="rows-table volumes-table" role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Volume</th><th scope="col" role="columnheader">Mounted at</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Cost</th></tr></thead>
+          <tbody role="rowgroup">
+            {{- range .Volumes}}
+            <tr role="row" data-volume="{{.ID}}">
+              <td role="cell" data-label="Volume">{{.Kind}}</td>
+              <td role="cell" data-label="Mounted at"><span class="mono">{{or .Mount "-"}}</span></td>
+              <td role="cell" data-label="Size">{{.Size}}</td>
+              <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
+              <td role="cell" data-label="Cost">{{or .Cost "-"}}</td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
         {{- end}}
       </section>
       {{- end}}

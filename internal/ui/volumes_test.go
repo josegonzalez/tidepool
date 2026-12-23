@@ -1,0 +1,79 @@
+package ui
+
+import (
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/josegonzalez/tidepool/internal/providers/providertest"
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
+)
+
+func TestServerPageStorage(t *testing.T) {
+	t.Parallel()
+	f := &providertest.Fake{Name: "fake", Volumes: true}
+	s := newVMSiteOn(t, f)
+	f.SetVolumeMonthlyCents(250)
+	first := s.create("bob", "first")
+	s.running(first)
+	w := s.send(http.MethodGet, "/vms/"+first.ID, nil)
+	expectPage(t, w, http.StatusOK, `<h2 id="storage-heading">Storage</h2>`, `href="/volumes"`, `<span class="mono">/home/bob</span>`,
+		`<span class="mono">/workspace</span>`, ">50G<", ">20G<", "$2.50 a month")
+	lacks(t, w, "data-fresh-home")
+	// A second server gets a fresh home, and says where the real one is.
+	second := s.create("bob", "second")
+	s.running(second)
+	expectPage(t, s.send(http.MethodGet, "/vms/"+second.ID, nil), http.StatusOK, "data-fresh-home",
+		`Your home volume is on <a href="/vms/`+first.ID+`">first</a>`)
+
+	// The volumes list has all three.
+	w = s.send(http.MethodGet, "/volumes", nil)
+	expectPage(t, w, http.StatusOK, "<title>Volumes · Tidepool</title>", ">home<", ">first<", ">second<", `<a href="/vms/`+first.ID+`">first</a>`)
+	lacks(t, w, `data-empty="volumes"`)
+	expectPage(t, s.send(http.MethodGet, "/volumes", nil, "X-Test-User", "ada"), http.StatusOK, `data-empty="volumes"`)
+	// A detached volume shows no server.
+	vols, err := s.Service.Volumes(s.Ctx, vmstest.Bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB().Exec(`UPDATE volumes SET attached_vm_id = NULL, state = 'available', error = 'boom' WHERE id = ?`, vols[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, s.send(http.MethodGet, "/volumes", nil), http.StatusOK, "available <span class=\"muted\">(boom)</span>")
+}
+
+func TestServerPageWithoutVolumes(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	v := s.create("bob", "plain")
+	s.running(v)
+	lacks(t, s.send(http.MethodGet, "/vms/"+v.ID, nil), "storage-heading")
+}
+
+func TestNewServerDataSize(t *testing.T) {
+	t.Parallel()
+	f := &providertest.Fake{Name: "fake", Volumes: true}
+	s := newVMSiteOn(t, f)
+	expectPage(t, s.send(http.MethodGet, "/vms/new", nil), http.StatusOK, `id="server_data_size"`, `placeholder="50G"`)
+	w := s.send(http.MethodPost, "/vms", url.Values{"name": {"big"}, "template": {s.Template.ID}, "data_size": {"80G"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("create = %d: %s", w.Code, w.Body)
+	}
+	list, err := s.Service.List(s.Ctx, vms.Filter{Name: "big"})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("created %+v, %v", list, err)
+	}
+	vols, _ := s.Service.VMVolumes(s.Ctx, list[0].ID)
+	if len(vols) != 2 || vols[1].SizeBytes != 80<<30 {
+		t.Errorf("volumes = %+v", vols)
+	}
+	for _, size := range []string{"lots", "1G"} {
+		expectPage(t, s.send(http.MethodPost, "/vms", url.Values{"template": {s.Template.ID}, "data_size": {size}}),
+			http.StatusBadRequest, "The data_size is not valid", `value="`+size+`"`, `aria-describedby="server_data_size_hint new-server-error" aria-invalid="true"`)
+	}
+	// A template refusing a second server says whose the home is.
+	strict := s.CreateTemplate("strict", `{"provider": "fake", "image": "img", "regions": ["local"], "home": {"second_server": "refuse"}}`)
+	expectPage(t, s.send(http.MethodPost, "/vms", url.Values{"template": {strict.ID}}), http.StatusConflict,
+		"Volume in use: your home volume is attached to your server big")
+}

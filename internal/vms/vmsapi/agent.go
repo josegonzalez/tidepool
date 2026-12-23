@@ -139,6 +139,11 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		keys = []string{}
 	}
 	out.DirectKeys = &keys
+	vols := make([]gen.AgentVolume, len(p.Volumes))
+	for i, v := range p.Volumes {
+		vols[i] = gen.AgentVolume{Kind: gen.AgentVolumeKind(v.Kind), MountPath: v.MountPath}
+	}
+	out.Volumes = &vols
 	return out
 }
 

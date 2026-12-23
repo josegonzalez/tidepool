@@ -1,0 +1,94 @@
+package vms
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/providers"
+)
+
+// Volumes of claimed warm pool servers (§7.5). A pool server has no
+// owner and so no volumes; a claim picks the owner's home and the name's
+// data volume in the create's transaction, as a create does, and the
+// claim job has the provider make the new ones and attach them all to
+// the running instance (volume-attach) before the agent's run mounts
+// them. A provider that can't attach to a running instance answers
+// unsupported: the claimed server then gets a new instance, made with
+// its volumes in the create request, as a create would make it, and the
+// pool server's instance is destroyed. Once a provider has answered so,
+// creates of its templates don't claim from pools and the refill doesn't
+// fill them (cantAttach).
+
+// cantAttach reports whether the named provider has volumes but answered
+// volume-attach unsupported, so a pool server can't get a user's volumes.
+func (s *Service) cantAttach(provider string) bool {
+	return s.provs.Unsupported(provider, providers.ModeVolumeAttach) && !s.provs.Unsupported(provider, providers.ModeVolumeCreate)
+}
+
+// attachClaimed makes the claimed server's new volumes and attaches each
+// of its volumes to its instance. An error that is ErrUnsupported means
+// the provider can't attach.
+func (s *Service) attachClaimed(ctx context.Context, v VM) error {
+	set, err := s.settings(ctx, versions{}, v)
+	if err != nil {
+		return err
+	}
+	ok, err := s.createVolumes(ctx, v, set)
+	if err != nil || !ok {
+		return err
+	}
+	vols, err := s.VMVolumes(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	for _, vol := range vols {
+		if vol.ProviderVolumeID == "" {
+			continue
+		}
+		req := providers.Request{Mode: providers.ModeVolumeAttach, Region: v.Region, InstanceID: v.InstanceID,
+			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes,
+				MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
+		if _, err := s.callOn(ctx, v, volumeResource(vol.ID), req, ""); err != nil {
+			return err
+		}
+		s.event(ctx, v.ID, "volumes", "the "+volumeLabel(vol.Kind)+" is attached")
+	}
+	return nil
+}
+
+// reprovision gives a claimed server whose provider can't attach its
+// volumes a new instance: it destroys the pool server's instance and
+// moves the server back to provisioning with a create job, which makes
+// the instance with the volumes in its request.
+func (s *Service) reprovision(ctx context.Context, v VM) error {
+	s.event(ctx, v.ID, "pool", "the provider can't attach volumes to a running server; making a new instance with them")
+	if _, err := s.destroyAll(ctx, v); err != nil {
+		return err
+	}
+	if name, err := s.providerName(ctx, v); err == nil {
+		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
+			return err
+		}
+	}
+	wctx := context.WithoutCancel(ctx)
+	return s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		cur, err := get(wctx, tx, v.ID)
+		if err != nil || cur.State != StateBootstrapping {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = NULL, addresses = NULL WHERE id = ?`, v.ID); err != nil {
+			return err
+		}
+		if cur, err = s.setStateTx(wctx, tx, cur, StateProvisioning, ""); err != nil {
+			return err
+		}
+		if err := record(s.entry(wctx, cur, "vm.provisioning", "provisioning  a new instance for its volumes")); err != nil {
+			return err
+		}
+		opts := append([]jobs.EnqueueOption{jobs.ForVM(v.ID)}, s.retriesFor(wctx, cur)...)
+		_, _, err = s.queue.EnqueueTx(wctx, tx, KindCreate, jobPayload{VMID: v.ID}, opts...)
+		return err
+	})
+}

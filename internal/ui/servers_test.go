@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -52,9 +53,12 @@ type vmSite struct {
 	permsErr error
 }
 
-func newVMSite(t *testing.T) *vmSite {
+func newVMSite(t *testing.T) *vmSite { t.Helper(); return newVMSiteOn(t, nil) }
+
+// newVMSiteOn is newVMSite on the provider p, the Fake when nil.
+func newVMSiteOn(t *testing.T, p providers.Provider) *vmSite {
 	t.Helper()
-	s := &vmSite{Env: vmstest.New(t, nil), t: t, perms: permissions.Permissions{Templates: []string{permissions.Any}}}
+	s := &vmSite{Env: vmstest.New(t, p), t: t, perms: permissions.Permissions{Templates: []string{permissions.Any}}}
 	viewer := func(r *http.Request) (activity.Viewer, error) {
 		if p := auth.FromContext(r.Context()); p != nil {
 			return activity.Viewer{ID: p.User.ID, Admin: p.ActsAsAdmin()}, nil

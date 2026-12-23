@@ -29,6 +29,9 @@ type suite struct {
 	// login is the owner's account on vm, and dir a folder for the
 	// suite's files.
 	login, dir string
+	// installation is the Tidepool installation's id, from the
+	// container's labels, so the cleanup finds the volumes it made.
+	installation string
 }
 
 // step is one stage of the suite. Steps run in order against one server,
@@ -38,10 +41,7 @@ type step struct {
 	run  func(t *testing.T, s *suite)
 }
 
-// steps is the suite. Later milestones add theirs in place: M8.1 adds
-// recreate with the same volumes before "terminate" (a file written to
-// the home and data volumes, the server terminated and created again with
-// them, and the file read back).
+// steps is the suite. Later milestones add theirs in place.
 var steps = []step{
 	{"create", stepCreate},
 	{"connect", stepConnect},
@@ -52,6 +52,7 @@ var steps = []step{
 	{"start", stepStart},
 	{"reconnect", stepConnect},
 	{"stop on idle", stepIdle},
+	{"recreate", stepRecreate},
 	{"terminate", stepTerminate},
 }
 
@@ -123,6 +124,16 @@ func (s *suite) cleanup(t *testing.T) {
 			_ = exec.Command("docker", append([]string{"container", "rm", "--force", "--volumes"}, ids...)...).Run()
 		}
 	}
+	// Terminate keeps the volumes (§7.9); the suite's go at the end.
+	if s.installation == "" {
+		return
+	}
+	out, err = exec.Command("docker", "volume", "ls", "--quiet", "--filter", "label=tidepool.installation="+s.installation).Output()
+	if err == nil {
+		if names := strings.Fields(string(out)); len(names) > 0 {
+			_ = exec.Command("docker", append([]string{"volume", "rm", "--force"}, names...)...).Run()
+		}
+	}
 }
 
 // get reads the server again.
@@ -171,7 +182,7 @@ func stepCreate(t *testing.T, s *suite) {
 			succeeded[*e.Step] = true
 		}
 	}
-	for _, want := range []gen.BootstrapStep{gen.Sshd, gen.Account} {
+	for _, want := range []gen.BootstrapStep{gen.Mounts, gen.Sshd, gen.Account} {
 		if !succeeded[want] {
 			t.Errorf("no succeeded %s step in the events: %+v", want, events.Items)
 		}
@@ -189,6 +200,7 @@ func stepCreate(t *testing.T, s *suite) {
 	// The container made its own host key, and sshd left the agent's
 	// process for tini, PID 1, to reap.
 	name := s.container(t)
+	s.installation = dockerInspect(t, name, `{{index .Config.Labels "tidepool.installation"}}`)
 	dockerExec(t, name, "test", "-s", "/etc/ssh/ssh_host_ed25519_key")
 	// sshd logs to the agent's state folder, and takes no passwords.
 	dockerExec(t, name, "test", "-f", "/var/lib/tidepool-agent/sshd.log")
@@ -347,6 +359,58 @@ func stepStart(t *testing.T, s *suite) {
 	if st := containerState(t, before); st != "running" {
 		t.Errorf("the started server's container is %s, want running", st)
 	}
+}
+
+// stepRecreate writes a file to the home and data volumes, terminates
+// the server and creates it again with its name, and reads the files
+// back: the new server got both volumes again (§7.9).
+func stepRecreate(t *testing.T, s *suite) {
+	write := `echo kept-home > "$HOME/kept.txt" && echo kept-data > /workspace/kept.txt && ls -ld "$HOME" /workspace`
+	if stdout, stderr, err := s.ssh.run(s.vm.Name, write); err != nil {
+		t.Fatalf("ssh %s: %v\nstdout:\n%s\nstderr:\n%s", s.vm.Name, err, stdout, stderr)
+	}
+	s.sessions++
+	before := volumeIDs(s.get(t))
+	if before["home"] == "" || before["data"] == "" {
+		t.Fatalf("the server's volumes = %+v", before)
+	}
+	old := s.container(t)
+	stepTerminate(t, s)
+	var created gen.VMAction
+	s.api.do(t, http.MethodPost, "/api/vms", map[string]string{"name": "e2e", "template": templateName}, http.StatusAccepted, &created)
+	s.vm, s.sessions = created.Vm, 0
+	s.waitState(t, gen.VMStateRunning, 3*time.Minute)
+	if s.container(t) == old {
+		t.Fatalf("the new server has the old container %s", old)
+	}
+	if after := volumeIDs(s.get(t)); after["home"] != before["home"] || after["data"] != before["data"] {
+		t.Errorf("the new server's volumes are %+v, want %+v", after, before)
+	}
+	stdout, stderr, err := s.ssh.run(s.vm.Name, `cat "$HOME/kept.txt" /workspace/kept.txt`)
+	if err != nil {
+		t.Fatalf("ssh %s: %v\nstdout:\n%s\nstderr:\n%s", s.vm.Name, err, stdout, stderr)
+	}
+	s.sessions++
+	if got := strings.Fields(stdout); len(got) != 2 || got[0] != "kept-home" || got[1] != "kept-data" {
+		t.Errorf("the files read %q, want kept-home and kept-data", stdout)
+	}
+}
+
+// dockerInspect is what the container's inspect format prints.
+func dockerInspect(t *testing.T, name, format string) string {
+	t.Helper()
+	return run(t, "docker", "container", "inspect", "--format", format, name)
+}
+
+// volumeIDs are the server's volumes' ids, by kind.
+func volumeIDs(v gen.VM) map[string]string {
+	out := map[string]string{}
+	if v.Volumes != nil {
+		for _, vol := range *v.Volumes {
+			out[string(vol.Kind)] = vol.Id
+		}
+	}
+	return out
 }
 
 // stepTerminate terminates the server: its container goes.

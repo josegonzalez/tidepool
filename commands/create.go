@@ -29,6 +29,7 @@ type CreateCommand struct {
 	template    string
 	region      string
 	pause       string
+	dataSize    string
 	noWait      bool
 	queue       bool
 	waitTimeout time.Duration
@@ -51,6 +52,7 @@ func (c *CreateCommand) Examples() []command.Example {
 	return []command.Example{
 		{Description: "Create a server with a generated name from your only template", Command: fmt.Sprintf("%s %s", c.AppName(), c.Name())},
 		{Description: "Create brave-otter from go-dev in nyc3", Command: fmt.Sprintf("%s %s brave-otter --template go-dev --region nyc3", c.AppName(), c.Name())},
+		{Description: "Create brave-otter with a 100G data volume", Command: fmt.Sprintf("%s %s brave-otter --data-size 100G", c.AppName(), c.Name())},
 		{Description: "Create a server without waiting for it", Command: fmt.Sprintf("%s %s --no-wait", c.AppName(), c.Name())},
 		{Description: "Queue a server while its template's provider is degraded", Command: fmt.Sprintf("%s %s --queue --no-wait", c.AppName(), c.Name())},
 	}
@@ -67,6 +69,7 @@ func (c *CreateCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.template, "template", "", "the template's name or id; may be left out when you may use only one")
 	f.StringVar(&c.region, "region", "", "the region; the template's first when left out")
 	f.StringVar(&c.pause, "pause", "", "pause the new server's idle and lifetime timers for this long, such as 4h")
+	f.StringVar(&c.dataSize, "data-size", "", "the size of a new data volume, such as 100G; the template's when left out, and a kept one keeps its size")
 	f.BoolVar(&c.noWait, "no-wait", false, "return once the server is created, without following it until it is running")
 	f.BoolVar(&c.queue, "queue", false, "when the template's provider is degraded, queue the server to be made once it recovers rather than refusing")
 	f.DurationVar(&c.waitTimeout, "wait-timeout", 15*time.Minute, "how long to follow the server until it is running")
@@ -88,6 +91,9 @@ func (c *CreateCommand) Run(args []string) int {
 		}
 		if c.pause != "" {
 			body.Pause = &c.pause
+		}
+		if c.dataSize != "" {
+			body.DataSize = &c.dataSize
 		}
 		if c.queue {
 			body.Queue = &c.queue

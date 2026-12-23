@@ -76,6 +76,7 @@ func newHarnessOn(t *testing.T, env *vmstest.Env) *harness {
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
 			vmsapi.Mount(vmsapi.Options{Service: h.Service, Permissions: perms})(r)
+			vmsapi.MountVolumes(vmsapi.Options{Service: h.Service, Permissions: perms})(r)
 			vmsapi.MountPools(h.Service)(r)
 		},
 		MountStreams: vmsapi.MountStreams(vmsapi.StreamOptions{Service: h.Service})})
@@ -213,7 +214,8 @@ func TestCreateRefusals(t *testing.T) {
 		{`{"region":"mars"}`, http.StatusBadRequest, "bad_request", "region"},
 		{`{"template":"nope"}`, http.StatusBadRequest, "bad_request", "template"},
 		{`{"repo":"https://example.com/x.git"}`, http.StatusBadRequest, "bad_request", "repo"},
-		{`{"data_size":"50G"}`, http.StatusBadRequest, "bad_request", "data_size"},
+		{`{"data_size":"1G"}`, http.StatusBadRequest, "bad_request", "data_size"},
+		{`{"data_size":"lots"}`, http.StatusBadRequest, "bad_request", "data_size"},
 		{`{"bogus":1}`, http.StatusBadRequest, "bad_request", ""},
 	} {
 		resp := h.do("bob", http.MethodPost, "/api/vms", tc.body)

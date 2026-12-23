@@ -2,6 +2,7 @@ package quotas_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"strings"
@@ -391,12 +392,43 @@ func TestCostCapMessages(t *testing.T) {
 	}
 }
 
-func TestStorageQuotaCountsNoVolumesYet(t *testing.T) {
+func TestStorageQuotaCountsVolumes(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.set(quotas.SubjectUser, vmstest.Bob, quotas.Storage, "0", quotas.ActionBlock)
 	if _, err := e.create("a"); err != nil {
 		t.Errorf("a storage quota of 0 refused a create without volumes: %v", err)
+	}
+	// Bob's home volume and a detached data volume count, at their
+	// provisioned sizes; ada's doesn't.
+	for _, v := range []struct {
+		id, kind, owner, name string
+		size                  int64
+	}{{"h1", "home", vmstest.Bob, "", 20 << 30}, {"d1", "data", vmstest.Bob, "old", 50 << 30}, {"d2", "data", vmstest.Ada, "x", 1 << 40}} {
+		e.exec(`INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, provider_volume_id, size_bytes, state,
+			created_at, updated_at) VALUES (?, ?, ?, nullif(?, ''), 'config:fake', 'local', ?, ?, 'available', ?, ?)`,
+			v.id, v.kind, v.owner, v.name, "p-"+v.id, v.size, vmstest.Start, vmstest.Start)
+	}
+	st, err := e.Quotas.Status(e.Ctx, vmstest.Bob)
+	e.check(err)
+	if st.Usage.StorageBytes != 70<<30 {
+		t.Errorf("storage = %d", st.Usage.StorageBytes)
+	}
+	e.set(quotas.SubjectUser, vmstest.Bob, quotas.Storage, "100G", quotas.ActionBlock)
+	err = e.Store.Tx(e.Ctx, func(tx *sql.Tx) error { return e.Quotas.CheckStorageTx(e.Ctx, tx, vmstest.Bob, 30<<30) })
+	if err != nil {
+		t.Errorf("growing to the limit = %v", err)
+	}
+	err = e.Store.Tx(e.Ctx, func(tx *sql.Tx) error { return e.Quotas.CheckStorageTx(e.Ctx, tx, vmstest.Bob, 31<<30) })
+	var qe *quotas.ExceededError
+	if !errors.As(err, &qe) || qe.Used != 70<<30 {
+		t.Errorf("growing past the limit = %v", err)
+	}
+	// A warn quota doesn't refuse.
+	e.set(quotas.SubjectUser, vmstest.Bob, quotas.Storage, "1G", quotas.ActionWarn)
+	err = e.Store.Tx(e.Ctx, func(tx *sql.Tx) error { return e.Quotas.CheckStorageTx(e.Ctx, tx, vmstest.Bob, 1<<30) })
+	if err != nil {
+		t.Errorf("a warn quota refused = %v", err)
 	}
 	msg := (&quotas.ExceededError{Quota: quotas.Quota{Name: quotas.Storage, Limit: 1 << 30}, Used: 2 << 30}).Message()
 	if !strings.Contains(msg, "2G of your 1G storage quota") {

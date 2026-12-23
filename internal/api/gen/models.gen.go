@@ -181,6 +181,24 @@ func (e AgentSessionStartKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentVolumeKind.
+const (
+	AgentVolumeKindData AgentVolumeKind = "data"
+	AgentVolumeKindHome AgentVolumeKind = "home"
+)
+
+// Valid indicates whether the value is a known member of the AgentVolumeKind enum.
+func (e AgentVolumeKind) Valid() bool {
+	switch e {
+	case AgentVolumeKindData:
+		return true
+	case AgentVolumeKindHome:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditActorKind.
 const (
 	AuditActorKindAgent     AuditActorKind = "agent"
@@ -268,6 +286,7 @@ func (e BootstrapStatus) Valid() bool {
 // Defines values for BootstrapStep.
 const (
 	Account     BootstrapStep = "account"
+	Mounts      BootstrapStep = "mounts"
 	SetupScript BootstrapStep = "setup_script"
 	Sshd        BootstrapStep = "sshd"
 )
@@ -276,6 +295,8 @@ const (
 func (e BootstrapStep) Valid() bool {
 	switch e {
 	case Account:
+		return true
+	case Mounts:
 		return true
 	case SetupScript:
 		return true
@@ -1053,16 +1074,16 @@ func (e TemplateSource) Valid() bool {
 
 // Defines values for TemplateHomeSeedMode.
 const (
-	Files  TemplateHomeSeedMode = "files"
-	Volume TemplateHomeSeedMode = "volume"
+	TemplateHomeSeedModeFiles  TemplateHomeSeedMode = "files"
+	TemplateHomeSeedModeVolume TemplateHomeSeedMode = "volume"
 )
 
 // Valid indicates whether the value is a known member of the TemplateHomeSeedMode enum.
 func (e TemplateHomeSeedMode) Valid() bool {
 	switch e {
-	case Files:
+	case TemplateHomeSeedModeFiles:
 		return true
-	case Volume:
+	case TemplateHomeSeedModeVolume:
 		return true
 	default:
 		return false
@@ -1879,6 +1900,27 @@ func (e VMPoolState) Valid() bool {
 	}
 }
 
+// Defines values for VMHomeMode.
+const (
+	VMHomeModeFresh  VMHomeMode = "fresh"
+	VMHomeModeNone   VMHomeMode = "none"
+	VMHomeModeVolume VMHomeMode = "volume"
+)
+
+// Valid indicates whether the value is a known member of the VMHomeMode enum.
+func (e VMHomeMode) Valid() bool {
+	switch e {
+	case VMHomeModeFresh:
+		return true
+	case VMHomeModeNone:
+		return true
+	case VMHomeModeVolume:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VMState.
 const (
 	VMStateBootstrapping VMState = "bootstrapping"
@@ -1987,6 +2029,54 @@ func (e VMWarningReason) Valid() bool {
 	case VMWarningReasonLifetime:
 		return true
 	case VMWarningReasonPause:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VolumeKind.
+const (
+	VolumeKindData VolumeKind = "data"
+	VolumeKindHome VolumeKind = "home"
+)
+
+// Valid indicates whether the value is a known member of the VolumeKind enum.
+func (e VolumeKind) Valid() bool {
+	switch e {
+	case VolumeKindData:
+		return true
+	case VolumeKindHome:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VolumeState.
+const (
+	VolumeStateAttached  VolumeState = "attached"
+	VolumeStateAttaching VolumeState = "attaching"
+	VolumeStateAvailable VolumeState = "available"
+	VolumeStateCreating  VolumeState = "creating"
+	VolumeStateDetaching VolumeState = "detaching"
+	VolumeStateResizing  VolumeState = "resizing"
+)
+
+// Valid indicates whether the value is a known member of the VolumeState enum.
+func (e VolumeState) Valid() bool {
+	switch e {
+	case VolumeStateAttached:
+		return true
+	case VolumeStateAttaching:
+		return true
+	case VolumeStateAvailable:
+		return true
+	case VolumeStateCreating:
+		return true
+	case VolumeStateDetaching:
+		return true
+	case VolumeStateResizing:
 		return true
 	default:
 		return false
@@ -2324,6 +2414,9 @@ type AgentBootstrap struct {
 
 	// Steps The steps to run, in order; empty when `bootstrap` isn't set.
 	Steps []BootstrapStep `json:"steps"`
+
+	// Volumes The volumes the `mounts` step sets up (PRD §7.9): the provider mounted each at `mount_path`, and the agent gives the mount's root to the account's uid and gid. Empty when the server has none.
+	Volumes *[]AgentVolume `json:"volumes,omitempty"`
 }
 
 // AgentBootstrapRecording The recording policy of the template version the server was made from, which the agent records direct sessions under (PRD §7.12).
@@ -2520,6 +2613,17 @@ type AgentStepMessage struct {
 	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
 	Step BootstrapStep `json:"step"`
 }
+
+// AgentVolume defines model for AgentVolume.
+type AgentVolume struct {
+	Kind AgentVolumeKind `json:"kind"`
+
+	// MountPath An absolute path, where the provider mounted the volume.
+	MountPath string `json:"mount_path"`
+}
+
+// AgentVolumeKind defines model for AgentVolume.Kind.
+type AgentVolumeKind string
 
 // AuditActor defines model for AuditActor.
 type AuditActor struct {
@@ -4622,7 +4726,10 @@ type VM struct {
 
 	// Error Why the server failed.
 	Error *string `json:"error,omitempty"`
-	Id    string  `json:"id"`
+
+	// Home How the server got its home (PRD §7.9.3).
+	Home *VMHome `json:"home,omitempty"`
+	Id   string  `json:"id"`
 
 	// InstanceId The provider's id of the instance, once it exists.
 	InstanceId *string `json:"instance_id,omitempty"`
@@ -4660,6 +4767,9 @@ type VM struct {
 	// whose template is gone.
 	Timers    *VMTimers `json:"timers,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Volumes The volumes attached to the server (PRD §7.9); set by `GET /api/vms/{id}` and the actions.
+	Volumes *[]Volume `json:"volumes,omitempty"`
 
 	// WaitingForProvider Set while one of the server's jobs waits for its provider, which is degraded, to recover (PRD §7.34.4).
 	WaitingForProvider bool `json:"waiting_for_provider"`
@@ -4701,7 +4811,7 @@ type VMCreate struct {
 	// Branch Refused until repo clones arrive.
 	Branch *string `json:"branch,omitempty"`
 
-	// DataSize Refused until data volumes arrive.
+	// DataSize A new data volume's size, such as `100G`, at least the template's `data.size`.
 	DataSize *string `json:"data_size,omitempty"`
 
 	// Name At most 32 lowercase letters, digits and hyphens, starting with a letter or digit, not ending with a hyphen and not shaped like a server id (26 of `a-z` and `2-7`).
@@ -4750,6 +4860,19 @@ type VMExtendRequest struct {
 	// Duration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 	Duration Duration `json:"duration"`
 }
+
+// VMHome How the server got its home (PRD §7.9.3).
+type VMHome struct {
+	// HolderId For `fresh`, the server that held the home volume.
+	HolderId   *string `json:"holder_id,omitempty"`
+	HolderName *string `json:"holder_name,omitempty"`
+
+	// Mode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
+	Mode VMHomeMode `json:"mode"`
+}
+
+// VMHomeMode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
+type VMHomeMode string
 
 // VMPage defines model for VMPage.
 type VMPage struct {
@@ -4858,6 +4981,68 @@ type VMWarningEvent struct {
 	Warning *VMWarning `json:"warning,omitempty"`
 }
 
+// Volume A home or data volume (PRD §7.9).
+type Volume struct {
+	// AttachedVmId The server it is attached to.
+	AttachedVmId   *string `json:"attached_vm_id,omitempty"`
+	AttachedVmName *string `json:"attached_vm_name,omitempty"`
+
+	// CostMonthlyCents The provider's last monthly estimate for the volume (PRD §7.21.2); absent when it gave none.
+	CostMonthlyCents *float64  `json:"cost_monthly_cents,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+
+	// Error The last failed change's error.
+	Error *string `json:"error,omitempty"`
+	Id    string  `json:"id"`
+
+	// Kind A user's home (one per provider and region) or a server name's data volume.
+	Kind           VolumeKind `json:"kind"`
+	LastDetachedAt *time.Time `json:"last_detached_at,omitempty"`
+
+	// Owner The owner's username.
+	Owner      string `json:"owner"`
+	OwnerId    string `json:"owner_id"`
+	ProviderId string `json:"provider_id"`
+
+	// ProviderVolumeId The provider's id of the volume, once it has made it.
+	ProviderVolumeId *string `json:"provider_volume_id,omitempty"`
+	Region           string  `json:"region"`
+
+	// Size The size written as a size, such as `50G`.
+	Size      string `json:"size"`
+	SizeBytes int64  `json:"size_bytes"`
+
+	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs.
+	State     VolumeState `json:"state"`
+	UpdatedAt time.Time   `json:"updated_at"`
+
+	// VmName The server name a data volume belongs to; absent for a home.
+	VmName *string `json:"vm_name,omitempty"`
+}
+
+// VolumeKind A user's home (one per provider and region) or a server name's data volume.
+type VolumeKind string
+
+// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs.
+type VolumeState string
+
+// VolumeAttach defines model for VolumeAttach.
+type VolumeAttach struct {
+	// Vm The server to attach the volume to, by id or by name.
+	Vm string `json:"vm"`
+}
+
+// VolumeGrow defines model for VolumeGrow.
+type VolumeGrow struct {
+	// Size The new size, such as `100G`.
+	Size string `json:"size"`
+}
+
+// VolumeList defines model for VolumeList.
+type VolumeList struct {
+	Items []Volume `json:"items"`
+}
+
 // ActivityKindParam defines model for ActivityKindParam.
 type ActivityKindParam = ActivityKind
 
@@ -4926,6 +5111,9 @@ type NotFound = Error
 
 // PayloadTooLarge The body of every error response.
 type PayloadTooLarge = Error
+
+// ProviderFailed The body of every error response.
+type ProviderFailed = Error
 
 // TooManyRequests The body of every error response.
 type TooManyRequests = Error
@@ -5195,3 +5383,9 @@ type ExtendVMJSONRequestBody = VMExtendRequest
 
 // PauseVMJSONRequestBody defines body for PauseVM for application/json ContentType.
 type PauseVMJSONRequestBody = VMPauseRequest
+
+// GrowVolumeJSONRequestBody defines body for GrowVolume for application/json ContentType.
+type GrowVolumeJSONRequestBody = VolumeGrow
+
+// AttachVolumeJSONRequestBody defines body for AttachVolume for application/json ContentType.
+type AttachVolumeJSONRequestBody = VolumeAttach

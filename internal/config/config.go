@@ -559,7 +559,7 @@ func Default() *Config {
 			Home: Home{
 				Mode:         "block",
 				Size:         20 << 30,
-				SecondServer: "refuse",
+				SecondServer: "fresh",
 				Excludes:     []string{"~/.cache", "node_modules"},
 			},
 			Data:      Data{Size: 50 << 30, MountPath: "/workspace", Expiry: Duration(30 * Day)},

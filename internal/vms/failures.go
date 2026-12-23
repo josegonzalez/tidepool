@@ -377,6 +377,9 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 	} else if len(active) > 1 {
 		return jobs.Defer("waiting for the server's other jobs to finish")
 	}
+	if err := s.detachVolumes(ctx, v); err != nil {
+		return err
+	}
 	ids, err := s.destroyAll(ctx, v)
 	if err != nil {
 		return err
@@ -397,6 +400,11 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 		}
 		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = NULL, addresses = NULL, updated_at = ? WHERE id = ?`,
 			s.clock.Now().UTC(), v.ID); err != nil {
+			return err
+		}
+		// With the instance gone its volumes are free for the next
+		// create (§7.9).
+		if err := s.releaseVolumesTx(wctx, tx, cur, "cleanup"); err != nil {
 			return err
 		}
 		if len(ids) == 0 {

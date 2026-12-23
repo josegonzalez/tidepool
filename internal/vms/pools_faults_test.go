@@ -99,8 +99,20 @@ func TestPoolClaimJob(t *testing.T) {
 	}
 	boom := errors.New("no tunnel")
 	e.svc.SetRefresh(func(context.Context, string) error { return boom })
+	// A server that is gone, or no longer bootstrapping, has nothing to
+	// read.
 	j = e.enqueue(vms.KindClaim, "x")
-	if err := e.svc.RunJob(e.ctx, j); !errors.Is(err, boom) {
+	if err := e.svc.RunJob(e.ctx, j); err != nil {
+		t.Errorf("claim job of a missing server = %v", err)
+	}
+	v := e.stopped()
+	if err := e.svc.RunJob(e.ctx, e.enqueue(vms.KindClaim, v.ID)); err != nil {
+		t.Errorf("claim job of a stopped server = %v", err)
+	}
+	if _, _, err := e.svc.Start(e.ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RunJob(e.ctx, e.enqueue(vms.KindClaim, v.ID)); !errors.Is(err, boom) {
 		t.Errorf("claim job = %v", err)
 	}
 }

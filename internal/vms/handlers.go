@@ -298,6 +298,15 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 		bootstrap_token = NULL, bootstrap_lines = 0 WHERE id = ?`, v.ID); err != nil {
 		return providers.CreateResult{}, "", err
 	}
+	// The provider makes the server's new volumes first; the create
+	// request names every volume it mounts (§7.9).
+	if _, err := s.createVolumes(ctx, v, set); err != nil {
+		return providers.CreateResult{}, "", err
+	}
+	vols, err := s.volumeSpecs(ctx, v, set)
+	if err != nil {
+		return providers.CreateResult{}, "", err
+	}
 	token, tok, err := s.enroll.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: v.ID})
 	if err != nil {
 		return providers.CreateResult{}, "", err
@@ -305,7 +314,7 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	req := providers.Request{Mode: providers.ModeCreate, VM: &providers.VM{ID: v.ID, Name: v.Name, Owner: v.OwnerName},
 		Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
 			Arch: v.Arch, ProviderOptions: set.ProviderOptions},
-		Region: v.Region, Labels: s.labels(v), UserData: s.userData(v, set, token)}
+		Region: v.Region, Labels: s.labels(v), UserData: s.userData(v, set, token), Volumes: vols}
 	resp, err := s.call(ctx, v, req, token)
 	if err != nil {
 		return providers.CreateResult{}, "", &secretError{err: err, secret: token}
@@ -314,6 +323,7 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	// The Service checked the result's shape.
 	_ = resp.Decode(&res)
 	s.setRate(ctx, v.ID, resp)
+	s.setVolumeRates(ctx, v.ID, resp)
 	return res, tok.ID, nil
 }
 
@@ -599,6 +609,10 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
+	// The volumes are detached first, where the provider can, and kept.
+	if err := s.detachVolumes(ctx, v); err != nil {
+		return err
+	}
 	// Every live instance list finds is destroyed besides the recorded
 	// one: a create that failed may have made one all the same.
 	if _, err := s.destroyAll(ctx, v); err != nil {
@@ -612,6 +626,18 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
 		return err
 	}
-	_, err = s.setIf(context.WithoutCancel(ctx), v, StateTerminating, StateTerminated, "")
-	return err
+	wctx := context.WithoutCancel(ctx)
+	return s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		cur, err := get(wctx, tx, v.ID)
+		if err != nil || cur.State != StateTerminating {
+			return err
+		}
+		if err := s.releaseVolumesTx(wctx, tx, cur, "terminate"); err != nil {
+			return err
+		}
+		if cur, err = s.setStateTx(wctx, tx, cur, StateTerminated, ""); err != nil {
+			return err
+		}
+		return record(s.entry(wctx, cur, "vm."+string(StateTerminated), string(StateTerminated)))
+	})
 }

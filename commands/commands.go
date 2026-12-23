@@ -91,6 +91,18 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"pools list": func() (cli.Command, error) {
 			return &PoolsListCommand{apiCommand: api()}, nil
 		},
+		"volumes list": func() (cli.Command, error) {
+			return &VolumesListCommand{apiCommand: api()}, nil
+		},
+		"volumes attach": func() (cli.Command, error) {
+			return &VolumesAttachCommand{apiCommand: api()}, nil
+		},
+		"volumes release": func() (cli.Command, error) {
+			return &VolumesReleaseCommand{apiCommand: api()}, nil
+		},
+		"volumes grow": func() (cli.Command, error) {
+			return &VolumesGrowCommand{apiCommand: api()}, nil
+		},
 		"quotas list": func() (cli.Command, error) {
 			return &QuotasListCommand{apiCommand: api()}, nil
 		},

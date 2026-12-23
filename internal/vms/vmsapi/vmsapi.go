@@ -19,6 +19,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -72,6 +73,11 @@ func writeErr(w http.ResponseWriter, err error) {
 	if ie, ok := errors.AsType[*vms.InvalidError](err); ok {
 		server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
 			Message: "The " + ie.Field + " is not valid: " + ie.Problem + ".", Details: &map[string]any{"field": ie.Field}}})
+		return
+	}
+	if ue, ok := errors.AsType[*vms.VolumeInUseError](err); ok {
+		server.WriteJSON(w, http.StatusConflict, gen.Error{Error: gen.ErrorBody{Code: "volume_in_use",
+			Message: "Volume in use: " + ue.Message() + ".", Details: &map[string]any{"kind": ue.Kind, "vm_id": ue.VMID, "vm_name": ue.VMName}}})
 		return
 	}
 	switch {
@@ -260,7 +266,7 @@ func unsupported(b gen.VMCreate) string {
 	for _, f := range []struct {
 		name string
 		v    *string
-	}{{"data_size", b.DataSize}, {"repo", b.Repo}, {"branch", b.Branch}, {"preset", b.Preset}} {
+	}{{"repo", b.Repo}, {"branch", b.Branch}, {"preset", b.Preset}} {
 		if f.v != nil {
 			return f.name
 		}
@@ -297,13 +303,21 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	var dataSize int64
+	if body.DataSize != nil {
+		if dataSize, err = config.ParseSize(*body.DataSize); err != nil || dataSize <= 0 {
+			writeErr(w, &vms.InvalidError{Field: "data_size", Problem: "must be a size, such as 100G"})
+			return
+		}
+	}
 	c, err := CreatorFor(r.Context(), p, a.perms)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template),
-		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin(), Queue: body.Queue != nil && *body.Queue})
+		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin(), Queue: body.Queue != nil && *body.Queue,
+		DataSize: dataSize})
 	if err != nil {
 		writeErr(w, err)
 		return
