@@ -3,6 +3,9 @@ package directsession
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
 const notice = "brave-otter stops for being idle in 15 minutes"
@@ -67,5 +70,45 @@ func TestWrapNotice(t *testing.T) {
 	}
 	if got := s.stderr.String(); got != "tidepool: "+notice+"\r\n" {
 		t.Errorf("stderr = %q", got)
+	}
+}
+
+// TestNoticeStalls: a recorder that stops reading has its notice's write
+// time out, which may leave part of a frame behind, so its connection is
+// closed and the session ends as the client's; the other sessions, and
+// the server, go on.
+func TestNoticeStalls(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 1000)
+	h.srv.noticeTimeout = 20 * time.Millisecond
+	stuck := h.dial()
+	_ = WriteJSON(stuck, FrameHello, Hello{Request: RequestShell, PTY: true})
+	expect(t, stuck, FrameAccept)
+	tap := <-h.taps.taps
+	// The stuck recorder reads nothing more, so its socket fills.
+	long := strings.Repeat("x", 900)
+	for i := 0; h.srv.Notify(long) == 1; i++ {
+		if i > 100000 {
+			t.Fatal("the notices never stalled")
+		}
+	}
+	select {
+	case r := <-tap.closed:
+		if r != gateway.EndClient {
+			t.Errorf("reason = %q, want %q", r, gateway.EndClient)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stalled session didn't end")
+	}
+	if n := h.srv.Notify(notice); n != 0 {
+		t.Errorf("notified %d sessions after the stall", n)
+	}
+	// A new session still gets them.
+	sh := h.dial()
+	_ = WriteJSON(sh, FrameHello, Hello{Request: RequestShell, PTY: true})
+	expect(t, sh, FrameAccept)
+	<-h.taps.taps
+	if n := h.srv.Notify(notice); n != 1 {
+		t.Errorf("notified %d sessions, want 1", n)
 	}
 }

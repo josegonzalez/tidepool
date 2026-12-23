@@ -1,6 +1,7 @@
 package directsession
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,6 +100,10 @@ type ServerOptions struct {
 type Server struct {
 	o   ServerOptions
 	log *slog.Logger
+
+	// noticeTimeout bounds a notice's write; noticeWriteTimeout but in
+	// tests.
+	noticeTimeout time.Duration
 
 	mu    sync.Mutex
 	ln    *net.UnixListener
@@ -248,6 +253,10 @@ type live struct {
 	// quiet is set for a file transfer's session, which takes no
 	// notices.
 	quiet bool
+	// dropped is set for a session whose notice couldn't be written in
+	// time, part of a frame perhaps: its connection is closed, and the
+	// session ends as the client's.
+	dropped bool
 }
 
 // EndedReason is why a session End ended went: its owner's access was
@@ -281,7 +290,9 @@ func (s *Server) End(uid int, msg string) int {
 // session gets none. It returns how many it wrote to. It writes outside
 // the server's lock, each write within noticeWriteTimeout, so a recorder
 // that stops reading holds up neither the server nor the other sessions
-// for long.
+// for long. A write that fails may leave part of a frame behind, so it
+// closes the session's connection, and the session ends as the client's
+// (client_closed).
 func (s *Server) Notify(msg string) int {
 	s.mu.Lock()
 	conns := maps.Clone(s.conns)
@@ -289,9 +300,12 @@ func (s *Server) Notify(msg string) int {
 	n := 0
 	for c, l := range conns {
 		l.mu.Lock()
-		if l.started && !l.ended && !l.quiet {
-			_ = c.SetWriteDeadline(time.Now().Add(noticeWriteTimeout))
-			if WriteJSON(c, FrameNotice, Message{Message: msg}) == nil {
+		if l.started && !l.ended && !l.quiet && !l.dropped {
+			_ = c.SetWriteDeadline(time.Now().Add(cmp.Or(s.noticeTimeout, noticeWriteTimeout)))
+			if err := WriteJSON(c, FrameNotice, Message{Message: msg}); err != nil {
+				l.dropped = true
+				_ = c.Close()
+			} else {
 				n++
 			}
 			_ = c.SetWriteDeadline(time.Time{})
@@ -515,11 +529,13 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 	step := func(typ byte, b []byte, err error) (string, bool) {
 		if err != nil {
 			l.mu.Lock()
-			closed := l.ended
+			closed, dropped := l.ended, l.dropped
 			l.mu.Unlock()
 			switch {
 			case closed:
 				return EndedReason, true
+			case dropped:
+				return gateway.EndClient, true
 			case ctx.Err() != nil && r != nil && r.Suspend(n) == nil:
 				// The agent is stopping: the next one resumes the
 				// session.

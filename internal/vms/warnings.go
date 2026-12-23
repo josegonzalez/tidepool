@@ -21,7 +21,9 @@ import (
 // for its timer while the deadline moves later by less than its lead, or
 // moves earlier, so a short extension or pause doesn't arm it again; a
 // deadline that moves later by the lead or more has it sent again. An
-// action never runs before a warning that stands has had its lead, and a
+// action never runs before a warning that stands, sent for its deadline
+// or an earlier one, has had its lead (a deadline brought forward, as by
+// removing a pause, runs as it is now), and a
 // timer none of whose warnings stands, as after a control server that
 // was down past the deadline or a pause that ended past it, has its
 // longest due warning sent at once and its action put back by that lead.
@@ -115,6 +117,9 @@ type sentWarning struct {
 	deadline int64
 	lead     time.Duration
 	sentAt   time.Time
+	// held is a warning that put its action back, sent when none of the
+	// timer's stood: the action waits until it has had its lead.
+	held bool
 }
 
 // deadlineKey is a deadline as vm_warnings keeps it.
@@ -177,7 +182,8 @@ func (tp timerPlan) warning(now time.Time) Warning {
 // planTimer works out the warnings of the timer of reason, whose deadline
 // is d, at the warning times leads (longest first), given the warnings
 // sent. With hold, the timer's action never runs before a warning that
-// stands has had its lead, and a timer none of whose warnings stands has
+// stands, sent for its deadline or an earlier one, has had its lead, and
+// a timer none of whose warnings stands has
 // its longest due warning sent now and its action put back by that lead;
 // the shorter ones follow. Without hold, as for a pause's end, the
 // warnings due are recorded and one is sent.
@@ -187,7 +193,11 @@ func planTimer(reason, action string, d time.Time, leads []time.Duration, sent [
 	for _, r := range sent {
 		if r.reason == reason && r.counts(key) {
 			tp.rows = append(tp.rows, r)
-			if hold {
+			// Only a warning that put the action back holds it. One of
+			// a later deadline, one that moved earlier as when its pause
+			// was removed, never holds the action past the deadline it
+			// has now: the user brought it forward.
+			if hold && r.held && r.deadline <= key {
 				tp.at = latest(tp.at, r.sentAt.Add(r.lead))
 			}
 		}
@@ -199,7 +209,8 @@ func planTimer(reason, action string, d time.Time, leads []time.Duration, sent [
 			due = append(due, lead)
 		}
 	}
-	if hold && !warned && len(due) > 0 {
+	held := hold && !warned && len(due) > 0
+	if held {
 		// Never warned, as after a restart past the deadline or a pause
 		// that ended past it: the longest due warning gets its full
 		// lead, and the shorter ones aren't due yet.
@@ -207,7 +218,7 @@ func planTimer(reason, action string, d time.Time, leads []time.Duration, sent [
 		due = due[:1]
 	}
 	for _, lead := range due {
-		r := sentWarning{reason: reason, deadline: key, lead: lead, sentAt: now}
+		r := sentWarning{reason: reason, deadline: key, lead: lead, sentAt: now, held: held}
 		tp.rows = append(tp.rows, r)
 		tp.record = append(tp.record, r)
 	}
@@ -315,7 +326,7 @@ const warningChunk = 500
 func sentWarnings(ctx context.Context, q querier, ids []string) (map[string][]sentWarning, error) {
 	out := map[string][]sentWarning{}
 	read := func(where string, args ...any) error {
-		rows, err := q.QueryContext(ctx, `SELECT vm_id, reason, deadline, lead_seconds, sent_at FROM vm_warnings`+where, args...)
+		rows, err := q.QueryContext(ctx, `SELECT vm_id, reason, deadline, lead_seconds, sent_at, held FROM vm_warnings`+where, args...)
 		if err != nil {
 			return fmt.Errorf("vms: reading sent warnings: %w", err)
 		}
@@ -324,7 +335,7 @@ func sentWarnings(ctx context.Context, q querier, ids []string) (map[string][]se
 			var id string
 			var r sentWarning
 			var lead int64
-			if err := rows.Scan(&id, &r.reason, &r.deadline, &lead, &r.sentAt); err != nil {
+			if err := rows.Scan(&id, &r.reason, &r.deadline, &lead, &r.sentAt, &r.held); err != nil {
 				return fmt.Errorf("vms: reading sent warnings: %w", err)
 			}
 			r.lead = time.Duration(lead) * time.Second
@@ -381,8 +392,8 @@ func (s *Service) applyWarnings(ctx context.Context, v VM, p warnPlan) error {
 			}
 		}
 		for _, r := range p.record {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO vm_warnings (vm_id, reason, deadline, lead_seconds, sent_at)
-				VALUES (?, ?, ?, ?, ?)`, v.ID, r.reason, r.deadline, int64(r.lead/time.Second), r.sentAt); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO vm_warnings (vm_id, reason, deadline, lead_seconds, sent_at, held)
+				VALUES (?, ?, ?, ?, ?, ?)`, v.ID, r.reason, r.deadline, int64(r.lead/time.Second), r.sentAt, r.held); err != nil {
 				return err
 			}
 		}

@@ -586,3 +586,84 @@ func TestWarningsRestartPastBoth(t *testing.T) {
 	noWarning(t, got)
 	e.wantState(v.ID, vms.StateTerminating)
 }
+
+// TestWarningsPauseCycle: a pause long enough to have a warning sent for
+// its later deadline, removed at once, holds the lifetime only for the
+// time it was in force: the warning of the later deadline doesn't hold
+// the action past the deadline brought forward.
+func TestWarningsPauseCycle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	got := warnings(e.svc)
+	v := e.shortLife()
+	start := v.RunningSince
+	if after := e.until(2*time.Hour-30*time.Second, v.ID); after != -1 {
+		t.Fatalf("an action ran after %s", after)
+	}
+	e.clock.Advance(25 * time.Second)
+	e.beat(v.ID, vms.Heartbeat{})
+	e.check()
+	nextWarning(t, got)
+	nextWarning(t, got)
+	// 5s before the lifetime ends, a pause of 15m5s moves it 15m5s
+	// later, and 10s on, its 15m warning goes out.
+	e.pause(v.ID, vms.PauseRequest{Duration: 15*time.Minute + 5*time.Second})
+	e.check()
+	e.clock.Advance(10 * time.Second)
+	e.check()
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, start.Add(2*time.Hour+15*time.Minute+5*time.Second), e.clock.Now())
+	// The pause's own end, 15m on, is warned of too.
+	wantWarning(t, nextWarning(t, got), vms.ReasonPause, "", start.Add(2*time.Hour+15*time.Minute), e.clock.Now())
+	// Removing it brings the lifetime back to 10s past its end, the time
+	// the pause held it, and the action runs then.
+	if _, err := e.svc.Unpause(e.ctx, v.ID, vmstest.Ada); err != nil {
+		t.Fatal(err)
+	}
+	if ran := e.check(); ran != 0 {
+		t.Fatal("the action ran before its deadline")
+	}
+	// The last warning, whose time passed with the first deadline, says
+	// so again.
+	end := start.Add(2*time.Hour + 10*time.Second)
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, end, e.clock.Now())
+	if ts := e.timersOf(v.ID); !ts.LifetimeAt.Equal(end) {
+		t.Fatalf("lifetime at %s, want %s", ts.LifetimeAt, end)
+	}
+	e.clock.Advance(5 * time.Second)
+	if ran := e.check(); ran != 1 {
+		t.Fatalf("%d actions ran at the deadline, want 1", ran)
+	}
+	noWarning(t, got)
+	e.wantState(v.ID, vms.StateTerminating)
+}
+
+// TestWarningsLongPauseRemoved: a 2h pause of the lifetime removed after
+// a minute, in the warning window, moves the deadline by that minute.
+func TestWarningsLongPauseRemoved(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	got := warnings(e.svc)
+	v := e.shortLife()
+	start := v.RunningSince
+	if after := e.until(time.Hour+50*time.Minute, v.ID); after != -1 {
+		t.Fatalf("an action ran after %s", after)
+	}
+	nextWarning(t, got)
+	e.pause(v.ID, vms.PauseRequest{Duration: 2 * time.Hour})
+	e.check()
+	e.clock.Advance(time.Minute)
+	if _, err := e.svc.Unpause(e.ctx, v.ID, vmstest.Ada); err != nil {
+		t.Fatal(err)
+	}
+	e.check()
+	noWarning(t, got)
+	end := start.Add(2*time.Hour + time.Minute)
+	if ts := e.timersOf(v.ID); !ts.LifetimeAt.Equal(end) || ts.Warning == nil || !ts.Warning.At.Equal(end) {
+		t.Fatalf("lifetime at %s, warning %+v, want %s", ts.LifetimeAt, ts.Warning, end)
+	}
+	if after := e.until(10*time.Minute, v.ID); after != 10*time.Minute {
+		t.Fatalf("the action ran after %s, want 10m", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, end, end.Add(-time.Minute))
+	noWarning(t, got)
+}
