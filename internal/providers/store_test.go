@@ -545,14 +545,17 @@ func TestEnvKey(t *testing.T) {
 	if _, err := providers.LoadEnvKey(filepath.Join(blocked, "keys", providers.EnvKeyFile), false); err == nil {
 		t.Error("made a key under a file")
 	}
+	// Nor can a read-only directory, except for root, who writes
+	// anywhere.
 	ro := filepath.Join(t.TempDir(), "keys")
 	if err := os.Mkdir(ro, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := providers.LoadEnvKey(filepath.Join(ro, providers.EnvKeyFile), false); err == nil {
+	root := os.Geteuid() == 0
+	if _, err := providers.LoadEnvKey(filepath.Join(ro, providers.EnvKeyFile), false); err == nil && !root {
 		t.Error("made a key in a read-only directory")
 	}
-	if _, err := providers.LoadEnvKey(filepath.Join(ro, "keys", providers.EnvKeyFile), false); err == nil {
+	if _, err := providers.LoadEnvKey(filepath.Join(ro, "keys", providers.EnvKeyFile), false); err == nil && !root {
 		t.Error("made a keys directory in a read-only one")
 	}
 }

@@ -21,6 +21,7 @@ To change a tool's version, edit `mise.toml`, run `mise lock --platform linux-ar
 | `mise run build` | Builds `bin/tidepool` (static, `CGO_ENABLED=0`), with `git describe` as its version. |
 | `mise run test` | Runs every unit test with the race detector. |
 | `mise run test:quick [packages...]` | Runs the unit tests of the packages given (default `./...`), for example `mise run test:quick ./internal/clock/...`. |
+| `mise run test:root` | Runs every unit test as root in the `golang` image of mise's Go version, through the local Docker, with the module and build caches in Docker volumes. Root can write to read-only folders, so a test that makes a failure with permissions must make it another way, such as a file where a folder goes, or skip that case when `os.Geteuid() == 0`. CI doesn't run it. |
 | `mise run coverage` | Runs every unit test with the race detector and a coverage profile, and fails below 95% in total (see [the coverage gate](#the-coverage-gate)). |
 | `mise run lint` | Runs golangci-lint (`lint:go`), shellcheck (`lint:shell`) on `scripts/`, `test/bats/` and `test/image/`, and `tofu fmt -check` and `tofu validate` (`lint:tofu`) on the example modules in `examples/providers/`, which downloads their providers from the OpenTofu registry. |
 | `mise run generate` | Regenerates generated code (`go generate ./...`), such as the API models (see [the HTTP API](#the-http-api)). Run it after changing a generator's input, and commit the result. |

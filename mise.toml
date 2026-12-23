@@ -43,6 +43,26 @@ description = "Run unit tests for the packages given (default ./...)"
 usage = 'arg "[packages]..." var=#true default="./..." help="Packages to test"'
 run = "go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -count=1 -timeout 3m ${usage_packages?}"
 
+# Root can write to read-only and permission-locked folders, so tests that
+# build a failure that way must work as root too (#199). This runs the unit
+# tests as root in the golang image of mise's Go version, with the module
+# and build caches in Docker volumes of their own. Not part of CI. The
+# tests' temporary folders go under /root, since the providers refuse
+# scripts in a folder others can write to, as the image's /tmp is.
+[tasks."test:root"]
+description = "Run the unit tests as root in a golang container"
+run = '''
+set -eu
+version=$(go env GOVERSION)
+docker run --rm \
+  -v "$PWD:/src" -w /src \
+  -v tidepool-root-gomod:/go/pkg/mod \
+  -v tidepool-root-gocache:/root/.cache/go-build \
+  -e TMPDIR=/root/tmp \
+  "golang:${version#go}" \
+  sh -c "mkdir -m 700 -p /root/tmp && exec go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -count=1 -timeout 5m ./..."
+'''
+
 [tasks.coverage]
 description = "Run unit tests and fail below 95% total coverage"
 run = "./scripts/coverage.sh"
