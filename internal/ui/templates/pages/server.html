@@ -135,7 +135,7 @@
             <input id="vm-pause-duration" type="text" name="duration" placeholder="{{$f.PauseMax}}" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="vm-pause-hint{{if eq $f.Field "pause"}} vm-timer-error{{end}}"{{if eq $f.Field "pause"}} aria-invalid="true"{{end}}>
             <button id="vm-pause" class="btn" type="submit">{{if .Paused}}Change pause{{else}}Pause{{end}}</button>
           </div>
-          <span id="vm-pause-hint" class="muted small">{{if $f.PauseOff}}The template doesn't allow pausing; as an admin you may pause it anyway, as an override.{{else}}Up to {{$f.PauseMax}}, the template's longest pause; empty for all of it. At most {{$f.PauseTotal}} paused in all in a lifetime and in a month.{{if $f.Admin}} As an admin you may go past it, as an override.{{end}}{{end}}</span>
+          <span id="vm-pause-hint" class="muted small">{{if $f.PauseOff}}The template doesn't allow pausing; as an admin you may pause it anyway, as an override.{{else}}Up to {{$f.PauseMax}}, the template's longest pause; empty for as long as is allowed. At most {{$f.PauseTotal}} paused in all in a lifetime and in a month.{{if $f.Admin}} As an admin you may go past it, as an override.{{end}}{{end}}</span>
         </form>
         {{- end}}
         {{- if .Paused}}

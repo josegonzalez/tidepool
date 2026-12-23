@@ -3,6 +3,7 @@ package templatesapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -143,6 +144,14 @@ func TestAdminTemplates(t *testing.T) {
 	resp.JSON(t, &e)
 	if (*e.Error.Details)["field"] != "bogus" || len((*e.Error.Details)["problems"].([]any)) != 2 {
 		t.Errorf("problems = %+v", e.Error)
+	}
+	// A pause.max past pause.max_total is refused on its field.
+	resp = h.expect("ada", http.MethodPost, "/api/admin/templates", `{"name":"x","spec":{"provider":"docker","pause":{"max":"2d","max_total":"30h"}}}`,
+		http.StatusBadRequest)
+	resp.JSON(t, &e)
+	if (*e.Error.Details)["field"] != "pause.max" ||
+		fmt.Sprint((*e.Error.Details)["problems"]) != "[pause.max: must be at most pause.max_total (30h); got 2d]" {
+		t.Errorf("pause.max problems = %+v", e.Error)
 	}
 	h.expect("ada", http.MethodPost, "/api/admin/templates", `{"name":"x","bogus":1}`, http.StatusBadRequest)
 

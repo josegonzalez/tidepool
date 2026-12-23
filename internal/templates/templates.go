@@ -455,6 +455,14 @@ func checkSpec(c *config.Config, spec config.TemplateSpec) (config.TemplateSetti
 	return settings, nil
 }
 
+// checkSave refuses valid settings that can't be saved as a new version.
+func checkSave(settings config.TemplateSettings) error {
+	if problems := settings.SaveProblems(); len(problems) > 0 {
+		return &InvalidError{Problems: problems}
+	}
+	return nil
+}
+
 func target(t Template) audit.Target { return audit.Target{Type: "template", ID: t.ID, Name: t.Name} }
 
 func insertVersion(ctx context.Context, tx *sql.Tx, id string, version int, spec config.TemplateSpec, by string, at time.Time, apply bool) error {
@@ -482,7 +490,11 @@ func (s *Service) Create(ctx context.Context, by, name string, spec config.Templ
 		if err != nil {
 			return err
 		}
-		if _, err := checkSpec(c, spec); err != nil {
+		settings, err := checkSpec(c, spec)
+		if err != nil {
+			return err
+		}
+		if err := checkSave(settings); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO templates (id, name, source, current_version, created_at, updated_at)
@@ -620,6 +632,11 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 			did, renamed = true, true
 		}
 		if c.Spec != nil && *c.Spec != t.Spec {
+			// Only a new version must meet the saving rules, so a version
+			// saved before them can still be renamed.
+			if err := checkSave(next); err != nil {
+				return err
+			}
 			version := t.Version + 1
 			if err := insertVersion(ctx, tx, id, version, *c.Spec, by, now, c.ApplyPolicy); err != nil {
 				return err

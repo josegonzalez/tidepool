@@ -234,7 +234,9 @@ func monthStart(t time.Time) time.Time {
 }
 
 // PauseRequest is what a pause asks for: an expiry, or a duration from
-// now, or neither for the template's longest pause.
+// now, or neither for as long as is allowed: the template's longest
+// pause, or what its pause.max_total leaves when that is less (the full
+// longest pause for an admin).
 type PauseRequest struct {
 	ExpiresAt time.Time
 	Duration  time.Duration
@@ -316,12 +318,32 @@ func (s *Service) pauseTx(ctx context.Context, tx *sql.Tx, record activity.Recor
 	if !rules.Allowed && !req.Admin {
 		return VM{}, nil, ErrPauseOff
 	}
+	// The pauses the totals count, read only when the template allows
+	// pausing, since only then do its limits apply.
+	var ps []Pause
+	if rules.Allowed {
+		since := monthStart(now)
+		if !v.LifetimeStartedAt.IsZero() && v.LifetimeStartedAt.Before(since) {
+			since = v.LifetimeStartedAt
+		}
+		var err error
+		if ps, err = pausesSince(ctx, tx, v.ID, since); err != nil {
+			return VM{}, nil, err
+		}
+	}
 	field, expires := "duration", now.Add(req.Duration)
 	switch {
 	case !req.ExpiresAt.IsZero():
 		field, expires = "expires_at", req.ExpiresAt.UTC()
 	case req.Duration == 0 && rules.Max <= 0:
 		return VM{}, nil, &InvalidError{Field: field, Problem: "is needed, since the template turns pausing off and sets no longest pause"}
+	case req.Duration == 0 && rules.Allowed && !req.Admin:
+		// No duration asks for as long as is allowed: the longest pause,
+		// or less when the totals leave less. When they leave nothing, a
+		// second is asked for, which the totals refuse below, saying
+		// whether the lifetime or the month has nothing left.
+		left := max(pauseLeft(ps, v.LifetimeStartedAt, now, rules.MaxTotal.Std()), time.Second)
+		expires = now.Add(min(rules.Max.Std(), left))
 	case req.Duration == 0:
 		expires = now.Add(rules.Max.Std())
 	}
@@ -341,14 +363,6 @@ func (s *Service) pauseTx(ctx context.Context, tx *sql.Tx, record activity.Recor
 				return VM{}, nil, &InvalidError{Field: field, Problem: "is longer than the template's longest pause of " + config.FormatDuration(rules.Max.Std())}
 			}
 			ov = ov.pass("pause.max", config.FormatDuration(rules.Max.Std()))
-		}
-		since := monthStart(now)
-		if !v.LifetimeStartedAt.IsZero() && v.LifetimeStartedAt.Before(since) {
-			since = v.LifetimeStartedAt
-		}
-		ps, err := pausesSince(ctx, tx, v.ID, since)
-		if err != nil {
-			return VM{}, nil, err
 		}
 		if problem := totalProblem(ps, v.LifetimeStartedAt, now, expires, rules.MaxTotal.Std()); problem != "" {
 			if !req.Admin {
@@ -409,18 +423,15 @@ func (s *Service) pauseTx(ctx context.Context, tx *sql.Tx, record activity.Recor
 // new pause's part of it is within the lifetime's total. It returns why
 // the pause would pass the total, "" when it wouldn't.
 func totalProblem(ps []Pause, lifetime, now, expires time.Time, maxTotal time.Duration) string {
-	plan := make([]Pause, 0, len(ps)+1)
-	for _, p := range ps {
-		if p.activeAt(now) {
-			p.RemovedAt = now
-		}
-		plan = append(plan, p)
-	}
-	plan = append(plan, Pause{CreatedAt: now, ExpiresAt: expires})
+	plan := append(replaced(ps, now), Pause{CreatedAt: now, ExpiresAt: expires})
 	added := plan[len(plan)-1:]
 	limit := config.FormatDuration(maxTotal)
 	left := func(total, part time.Duration) string {
-		return config.FormatDuration(max(maxTotal-(total-part), 0))
+		if l := maxTotal - (total - part); l > 0 {
+			return config.FormatDuration(l)
+		}
+		// FormatDuration says "off" for 0.
+		return "0s"
 	}
 	from := now
 	if !lifetime.IsZero() {
@@ -437,6 +448,41 @@ func totalProblem(ps []Pause, lifetime, now, expires time.Time, maxTotal time.Du
 			left(total, heldIn(added, m, next, false)), limit)
 	}
 	return ""
+}
+
+// replaced returns a copy of ps, with room for one more, in which the
+// pause in force at now is removed at now, as a new pause replaces it.
+func replaced(ps []Pause, now time.Time) []Pause {
+	out := make([]Pause, 0, len(ps)+1)
+	for _, p := range ps {
+		if p.activeAt(now) {
+			p.RemovedAt = now
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// pauseLeft is the longest pause from now, in whole seconds, that
+// totalProblem allows: what pause.max_total leaves of the lifetime that
+// began at lifetime and, when the pause would end within the current
+// calendar month, of that month. It is 0 or less when nothing is left.
+func pauseLeft(ps []Pause, lifetime, now time.Time, maxTotal time.Duration) time.Duration {
+	plan := replaced(ps, now)
+	from := now
+	if !lifetime.IsZero() {
+		from = lifetime
+	}
+	left := maxTotal - held(plan, from, false)
+	m := monthStart(now)
+	next := m.AddDate(0, 1, 0)
+	// Only the part of the pause before next counts toward this month,
+	// so what the month leaves limits the pause only when it would end
+	// before next.
+	if month := maxTotal - heldIn(plan, m, next, false); now.Add(month).Before(next) {
+		left = min(left, month)
+	}
+	return left.Truncate(time.Second)
 }
 
 // Unpause removes the server's pause in force, so its timers resume

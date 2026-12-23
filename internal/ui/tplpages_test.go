@@ -155,6 +155,15 @@ func TestTemplatePages(t *testing.T) {
 	bad.Set("f.idle_timeout", "soon")
 	expectPage(t, s.send(http.MethodPost, "/admin/templates", bad), http.StatusBadRequest, "fix the fields below",
 		`tf tf-set tf-error" data-key="idle_timeout"`, `value="soon"`)
+	// So does a longest pause past the pause total, which only saving
+	// refuses.
+	long := editorForm(base)
+	long.Set("name", "long")
+	long.Set("f.provider", "docker")
+	long.Set("f.pause.max", "2d")
+	long.Set("f.pause.max_total", "30h")
+	expectPage(t, s.send(http.MethodPost, "/admin/templates", long), http.StatusBadRequest, "fix the fields below",
+		`tf tf-set tf-error" data-key="pause.max"`, "must be at most pause.max_total (30h); got 2d")
 	taken := editorForm(base)
 	taken.Set("name", "GO-DEV")
 	taken.Set("f.provider", "docker")

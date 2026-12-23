@@ -31,7 +31,7 @@ func (c *PauseCommand) Help() string { return command.CommandHelp(c) }
 // Examples returns example invocations.
 func (c *PauseCommand) Examples() []command.Example {
 	return []command.Example{
-		{Description: "Pause brave-otter for the template's longest pause", Command: fmt.Sprintf("%s %s brave-otter", c.AppName(), c.Name())},
+		{Description: "Pause brave-otter for as long as the template allows", Command: fmt.Sprintf("%s %s brave-otter", c.AppName(), c.Name())},
 		{Description: "Pause it for 4 hours", Command: fmt.Sprintf("%s %s brave-otter --for 4h", c.AppName(), c.Name())},
 		{Description: "Pause it until a time", Command: fmt.Sprintf("%s %s brave-otter --until 2026-12-20T18:00:00Z", c.AppName(), c.Name())},
 	}
@@ -43,7 +43,7 @@ func (c *PauseCommand) Arguments() []command.Argument { return []command.Argumen
 // FlagSet returns the command's flags.
 func (c *PauseCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
-	f.StringVar(&c.duration, "for", "", "how long to pause, such as 4h or 1d; the template's longest pause when left out")
+	f.StringVar(&c.duration, "for", "", "how long to pause, such as 4h or 1d; as long as the template allows when left out")
 	f.StringVar(&c.until, "until", "", "when the pause ends, as an RFC 3339 time")
 	return f
 }
