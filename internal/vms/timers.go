@@ -333,7 +333,7 @@ func (s *Service) TimersOfAll(ctx context.Context, vs []VM) ([]Timers, error) {
 			return nil, fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 		}
 		l, _ := s.live.get(v.ID)
-		out[i] = planWarnings(timers(v, set, l, now), leadsOf(set), v.State == StateRunning, sent[v.ID], now).t
+		out[i] = planWarnings(timers(v, set, l, now), v.Pauses, leadsOf(set), v.State == StateRunning, sent[v.ID], now).t
 	}
 	return out, nil
 }
@@ -405,7 +405,7 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 				return ran, next, err
 			}
 		}
-		p := planWarnings(timers(v, set, l, now), leadsOf(set), v.State == StateRunning, sent[v.ID], now)
+		p := planWarnings(timers(v, set, l, now), v.Pauses, leadsOf(set), v.State == StateRunning, sent[v.ID], now)
 		if err := s.applyWarnings(ctx, v, p); err != nil {
 			// No action runs before its warnings are recorded.
 			s.log.Error("vms: sending a server's warnings", "vm", v.ID, "error", err.Error())

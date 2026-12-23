@@ -62,7 +62,8 @@ type Warning struct {
 // "stops for being idle in 15 minutes", "terminates for reaching its
 // lifetime in 1 minute" or "pause ends in 15 minutes".
 func (w Warning) Phrase(now time.Time) string {
-	left := Humanize(w.At.Sub(now))
+	// A warning never says "in 0 seconds".
+	left := Humanize(max(w.At.Sub(now), time.Second))
 	verb := "stops"
 	if w.Action == ActionTerminate {
 		verb = "terminates"
@@ -186,18 +187,26 @@ func (tp timerPlan) warning(now time.Time) Warning {
 // a timer none of whose warnings stands has
 // its longest due warning sent now and its action put back by that lead;
 // the shorter ones follow. Without hold, as for a pause's end, the
-// warnings due are recorded and one is sent.
-func planTimer(reason, action string, d time.Time, leads []time.Duration, sent []sentWarning, now time.Time, hold bool) timerPlan {
+// warnings due are recorded and one is sent. removed reports whether a
+// pause of this timer was removed early after a time, which releases the
+// hold of a warning sent before then for a later deadline. A warning
+// whose deadline has passed isn't sent: the action runs.
+func planTimer(reason, action string, d time.Time, leads []time.Duration, sent []sentWarning, now time.Time, hold bool,
+	removed func(after time.Time) bool) timerPlan {
 	key := deadlineKey(d)
 	tp := timerPlan{reason: reason, action: action, at: d}
 	for _, r := range sent {
 		if r.reason == reason && r.counts(key) {
 			tp.rows = append(tp.rows, r)
-			// Only a warning that put the action back holds it. One of
-			// a later deadline, one that moved earlier as when its pause
-			// was removed, never holds the action past the deadline it
-			// has now: the user brought it forward.
-			if hold && r.held && r.deadline <= key {
+			// A warning of this deadline or an earlier one holds the
+			// action only when it put the action back. One of a later
+			// deadline, one that moved earlier, holds it to its lead,
+			// as when an offline agent came back, unless a pause removed
+			// since it was sent brought the deadline forward: then the
+			// user brought it forward.
+			switch {
+			case !hold:
+			case r.deadline <= key && r.held, r.deadline > key && !removed(r.sentAt):
 				tp.at = latest(tp.at, r.sentAt.Add(r.lead))
 			}
 		}
@@ -222,7 +231,7 @@ func planTimer(reason, action string, d time.Time, leads []time.Duration, sent [
 		tp.rows = append(tp.rows, r)
 		tp.record = append(tp.record, r)
 	}
-	tp.send = len(due) > 0
+	tp.send = len(due) > 0 && tp.at.Sub(now) >= time.Second
 	for _, lead := range leads {
 		if !hasLead(tp.rows, lead) && now.Before(tp.at.Add(-lead)) {
 			tp.next = earliest(tp.next, tp.at.Add(-lead))
@@ -236,13 +245,13 @@ func planTimer(reason, action string, d time.Time, leads []time.Duration, sent [
 // first), given the warnings it was sent. Warnings before a pause ends
 // are sent only to a running server, and only for times shorter than
 // the pause, as when it was set.
-func planWarnings(t Timers, leads []time.Duration, running bool, sent []sentWarning, now time.Time) warnPlan {
+func planWarnings(t Timers, pauses []Pause, leads []time.Duration, running bool, sent []sentWarning, now time.Time) warnPlan {
 	p := warnPlan{t: t}
 	var plans []timerPlan
 	if len(leads) > 0 {
 		var life *timerPlan
 		if !t.LifetimeAt.IsZero() {
-			lp := planTimer(ReasonLifetime, t.LifetimeAction, t.LifetimeAt, leads, sent, now, true)
+			lp := planTimer(ReasonLifetime, t.LifetimeAction, t.LifetimeAt, leads, sent, now, true, removedAfter(pauses, true))
 			p.t.LifetimeAt, life = lp.at, &lp
 			plans = append(plans, lp)
 		}
@@ -250,7 +259,7 @@ func planWarnings(t Timers, leads []time.Duration, running bool, sent []sentWarn
 			// An idle action due no earlier than the lifetime's never runs:
 			// the lifetime's runs first, and only it is warned of. Its time
 			// stays no earlier than the lifetime's, so it doesn't run.
-			ip := planTimer(ReasonIdle, t.IdleAction, t.IdleAt, leads, sent, now, true)
+			ip := planTimer(ReasonIdle, t.IdleAction, t.IdleAt, leads, sent, now, true, removedAfter(pauses, false))
 			if life == nil || ip.at.Before(life.at) {
 				plans = append(plans, ip)
 				p.t.IdleAt = ip.at
@@ -267,7 +276,7 @@ func planWarnings(t Timers, leads []time.Duration, running bool, sent []sentWarn
 					short = append(short, lead)
 				}
 			}
-			plans = append(plans, planTimer(ReasonPause, "", pa.End(), short, sent, now, false))
+			plans = append(plans, planTimer(ReasonPause, "", pa.End(), short, sent, now, false, nil))
 		}
 	}
 	// pending is the earliest deadline to come one of whose warnings
@@ -299,6 +308,17 @@ func planWarnings(t Timers, leads []time.Duration, running bool, sent []sentWarn
 	}
 	p.t.Warning = pending
 	return p
+}
+
+// removedAfter reports whether one of the pauses that hold the lifetime
+// (with lifetime) or the idle timer was removed or replaced before it
+// expired, at or after a time.
+func removedAfter(pauses []Pause, lifetime bool) func(after time.Time) bool {
+	return func(after time.Time) bool {
+		return slices.ContainsFunc(pauses, func(p Pause) bool {
+			return (!lifetime || p.HoldsLifetime) && !p.RemovedAt.IsZero() && p.RemovedAt.Before(p.ExpiresAt) && !p.RemovedAt.Before(after)
+		})
+	}
 }
 
 // sameTime reports whether a and b are the same second, a not zero.

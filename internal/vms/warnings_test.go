@@ -199,18 +199,19 @@ func TestWarningsRestartAfterDeadline(t *testing.T) {
 		t.Fatalf("an action ran after %s", after)
 	}
 	// The control server is down past the action. The first warning
-	// stands, so the action isn't put back again: the last warning goes
-	// out and the action runs.
+	// stands, so the action isn't put back again: it runs, with no last
+	// warning saying "in 0 seconds".
 	e.clock.Advance(30 * time.Minute)
 	e.restart()
 	got := warnings(e.svc)
 	e.beat(v.ID, vms.Heartbeat{})
-	start := v.RunningSince
 	if ran := e.check(); ran != 1 {
 		t.Fatalf("%d actions ran, want the idle action", ran)
 	}
-	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, start.Add(time.Hour), e.clock.Now())
 	noWarning(t, got)
+	if feed := e.feedWarnings(v.ID); len(feed) != 1 {
+		t.Fatalf("feed = %q", feed)
+	}
 	e.wantState(v.ID, vms.StateStopping)
 }
 
@@ -666,4 +667,41 @@ func TestWarningsLongPauseRemoved(t *testing.T) {
 	}
 	wantWarning(t, nextWarning(t, got), vms.ReasonLifetime, vms.ActionTerminate, end, end.Add(-time.Minute))
 	noWarning(t, got)
+}
+
+// TestWarningsAgentBack: an idle deadline the offline grace held, which
+// comes forward when the agent comes back, still waits for the warning
+// sent for it.
+func TestWarningsAgentBack(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	got := warnings(e.svc)
+	v := e.running()
+	start := v.RunningSince
+	// No heartbeat comes: the idle action waits for the offline grace of
+	// 6 hours, which is warned of.
+	if after := e.until(5*time.Hour + 45*time.Minute); after != -1 {
+		t.Fatalf("an action ran after %s", after)
+	}
+	end := start.Add(6 * time.Hour)
+	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, end, start.Add(5*time.Hour+45*time.Minute))
+	// The agent comes back with no activity: the idle timeout passed long
+	// ago, but the action still runs at the warned time.
+	e.clock.Advance(5 * time.Minute)
+	e.beat(v.ID, vms.Heartbeat{})
+	if ran := e.check(); ran != 0 {
+		t.Fatal("the action ran before the warned time")
+	}
+	noWarning(t, got)
+	if ts := e.timersOf(v.ID); !ts.IdleAt.Equal(end) || ts.Warning == nil || !ts.Warning.At.Equal(end) {
+		t.Fatalf("idle at %s, warning %+v, want %s", ts.IdleAt, ts.Warning, end)
+	}
+	if after := e.until(10*time.Minute, v.ID); after != 10*time.Minute {
+		t.Fatalf("the action ran after %s, want 10m", after)
+	}
+	wantWarning(t, nextWarning(t, got), vms.ReasonIdle, vms.ActionStop, end, end.Add(-time.Minute))
+	noWarning(t, got)
+	if feed := e.feedWarnings(v.ID); len(feed) != 2 || feed[1] != "warning  stops for being idle in 1 minute" {
+		t.Fatalf("feed = %q", feed)
+	}
 }
