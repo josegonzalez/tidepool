@@ -2,6 +2,9 @@ package recording
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,7 +89,7 @@ func TestSpoolResumeIsNeverSwept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sp.release(id, true, false) {
+	if !sp.release(id, true, false, nil) {
 		t.Fatal("not released")
 	}
 	sp.mu.Lock()
@@ -100,8 +103,71 @@ func TestSpoolResumeIsNeverSwept(t *testing.T) {
 		t.Errorf("swept a live session: %d", n)
 	}
 	tp.Close(gateway.EndTarget)
-	if sp.release("none", true, false) {
-		t.Error("released a session not held")
+	undone := false
+	if sp.release("none", true, false, func() { undone = true }) || !undone {
+		t.Errorf("released a session not held, undone %v", undone)
+	}
+}
+
+// TestSpoolResumeRevokedEndsTheFile takes access away while an attempt
+// resumes a session successfully: the session ends with the size and
+// hash of its file as it is, the marker the attempt wrote included.
+func TestSpoolResumeRevokedEndsTheFile(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(start)
+	sp, id, token := heldSpool(t, clk, 0, "x")
+	sp.claim(id)
+	sp.EndHeld("ada")
+	tp, n, err := sp.resume(context.Background(), id, token, "ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.finish(id, tp, n, nil); err == nil {
+		t.Fatal("resumed after access went")
+	}
+	e, err := sp.read(id)
+	if err != nil || e.End == nil {
+		t.Fatalf("not ended: %+v, %v", e, err)
+	}
+	b, err := os.ReadFile(sp.CastPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	if e.End.Size != int64(len(b)) || e.End.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("end saved %d %s, the file is %d %x", e.End.Size, e.End.SHA256, len(b), sum)
+	}
+	if !strings.Contains(string(b), "recording resumed") {
+		t.Errorf("the file lacks the marker: %q", b)
+	}
+	sp.mu.Lock()
+	_, held := sp.held[id]
+	live := sp.live[id]
+	sp.mu.Unlock()
+	if held || live {
+		t.Errorf("held %v live %v", held, live)
+	}
+
+	// While the attempt closes what it opened, the session is still
+	// held: Sweep and its window's end leave it to the attempt.
+	sp, id, token = heldSpool(t, clk, 0, "x")
+	sp.claim(id)
+	sp.EndHeld("ada")
+	tp, _, err = sp.resume(context.Background(), id, token, "ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.release(id, true, false, func() {
+		_, _ = tp.cast.Close()
+		clk.Advance(time.Minute)
+		if got := sp.Sweep(); got != 0 || ended(t, sp, id) {
+			t.Errorf("ended a session being ended: %d", got)
+		}
+	}) {
+		t.Error("resumed after access went")
+	}
+	if !ended(t, sp, id) {
+		t.Error("not ended")
 	}
 }
 
@@ -168,7 +234,7 @@ func TestSpoolResumeEndsMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sp.release(id, true, false) {
+	if !sp.release(id, true, false, nil) {
 		t.Error("an attempt that began in time wasn't resumed")
 	}
 	tp.Close(gateway.EndTarget)
@@ -176,7 +242,7 @@ func TestSpoolResumeEndsMeanwhile(t *testing.T) {
 	sp, id, _ = heldSpool(t, clk, 0, "x")
 	sp.claim(id)
 	clk.Advance(time.Minute)
-	sp.release(id, false, true)
+	sp.release(id, false, true, nil)
 	if !ended(t, sp, id) {
 		t.Error("a failed attempt past the window left it open")
 	}
