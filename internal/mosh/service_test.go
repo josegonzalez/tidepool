@@ -647,7 +647,12 @@ func TestRelayProtocolErrors(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			c := manual(t, f)
-			if err := (&frameWriter{w: c}).write(tc.typ, tc.frame); err != nil {
+			// The frame goes in one write: frameWriter writes the header
+			// and then the payload, even an empty one, and the Service
+			// may read a frame without a payload from its header alone
+			// and close the connection before the second write.
+			b := append([]byte{tc.typ, 0, 0, 0, byte(len(tc.frame))}, tc.frame...)
+			if _, err := c.Write(b); err != nil {
 				t.Fatal(err)
 			}
 			<-f.sess.closed

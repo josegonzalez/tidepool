@@ -31,12 +31,20 @@ func policyEnv(t *testing.T, p SessionPolicy, mods ...func(*envConfig)) (*env, a
 }
 
 // settledWaiters is how many timers wait on the clock once c's hop is
-// open and its timer stopped, which a first command makes sure of.
+// open and its timer stopped, which a first command makes sure of. The
+// command's own session slot may still hold its timers after the client
+// saw it exit, so this waits for the slot to close too: Close stops a
+// slot's timers before it stops counting the session.
 func (e *env) settledWaiters(c *ssh.Client) int {
 	e.t.Helper()
 	if _, _, status := run(e.t, c, "whoami"); status != 0 {
 		e.t.Fatalf("whoami status %d", status)
 	}
+	eventually(e.t, "the first command's session slot to close", func() bool {
+		e.gw.mu.Lock()
+		defer e.gw.mu.Unlock()
+		return len(e.gw.userSessions) == 0
+	})
 	return e.clock.Waiters()
 }
 
