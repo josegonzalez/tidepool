@@ -14,6 +14,31 @@
       Their jobs wait without using up their retries, and Tidepool probes each every minute until it answers.
     </p>
     {{- end}}
+    {{- if .PoolBudgetExhausted}}
+    <p class="notice notice-warn" role="status" data-pool-budget-exhausted>
+      <strong>The warm pool budget is spent.</strong> Pools don't boot new servers until the month resets or <code>quotas.pool_budget_cents</code> is raised; servers already warm stay and can be claimed. <a href="/admin/pools">See the pools</a>.
+    </p>
+    {{- end}}
+    {{- if .FailingPools}}
+    <section class="card" aria-labelledby="failing-pools-heading" data-failing-pools>
+      <div class="card-head">
+        <h2 id="failing-pools-heading">Pools that can't fill <span class="muted">({{len .FailingPools}})</span></h2>
+      </div>
+      <p class="muted small needs-note">Their servers failed several times in a row, or they can't make servers at all. A pool whose servers failed boots one server at a time until one becomes ready; fix the cause, such as the template's image or setup script.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Pool</th><th scope="col" role="columnheader">Failures</th><th scope="col" role="columnheader">Last failure</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .FailingPools}}
+          <tr role="row" data-failing-pool="{{.TemplateID}}">
+            <td role="cell" data-label="Pool"><div class="needs-what"><a href="/admin/pools">{{.Template}}</a>{{with .Problem}}<div class="small needs-error">{{.}}</div>{{else}}{{with .LastError}}<div class="small needs-error">{{.}}</div>{{end}}{{end}}</div></td>
+            <td role="cell" data-label="Failures">{{if .Failures}}{{.Failures}} in a row{{else}}-{{end}}</td>
+            <td role="cell" data-label="Last failure">{{if .Failures}}<time datetime="{{.FailedAt.ISO}}">{{.FailedAt.Text}}</time>{{else}}-{{end}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
     {{- if .Stuck}}
     <section class="card" aria-labelledby="stuck-heading" data-stuck-jobs>
       <div class="card-head">

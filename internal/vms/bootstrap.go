@@ -151,18 +151,24 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		bootstrapped bool
 		ownerID      string
 		disabled     bool
+		pool         string
+		hasOwner     bool
 	)
-	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, u.username, u.uid, u.gid, v.template_id, v.template_version,
-		v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL, v.owner_id, u.disabled_at IS NOT NULL FROM vms v
-		JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
-		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled)
+	// An unclaimed pool server has no owner (§7.5): its run sets up the
+	// server without an account, which a claim's run makes.
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
+		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL FROM vms v
+		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
+		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
 	if err != nil {
 		return Plan{}, fmt.Errorf("vms: reading %s: %w", id, err)
 	}
-	if state == StateTerminating || state == StateTerminated {
+	unclaimed := pool == PoolUnclaimed
+	if state == StateTerminating || state == StateTerminated || (!hasOwner && !unclaimed) {
 		return Plan{}, ErrUnknown
 	}
 	ver, err := s.tpls.Version(ctx, tplID, tplVersion)
@@ -179,14 +185,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		return Plan{}, fmt.Errorf("vms: reading the template of %s: %w", id, err)
 	}
 	sudo := cur.Settings.Sudo
-	p.Account = Account{Login: login, UID: uid, GID: gid, Principal: Principal(id, login), Sudo: sudo}
+	if !unclaimed {
+		p.Account = Account{Login: login, UID: uid, GID: gid, Principal: Principal(id, login), Sudo: sudo}
+	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()
 	}
 	p.SetupScript = set.SetupScript
 	p.Recording = set.Recording
 	p.OwnerID = ownerID
-	if set.Network.DirectAccess && !disabled {
+	if set.Network.DirectAccess && !disabled && !unclaimed {
 		if p.DirectKeys, err = s.directKeys(ctx, ownerID); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the keys of %s's owner: %w", id, err)
 		}
@@ -201,7 +209,11 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	// The setup script runs once per server: a server that bootstrapped
 	// before, as one started again, runs the other steps only.
 	for _, step := range Steps {
-		if step != StepSetupScript || (p.SetupScript != "" && !bootstrapped) {
+		switch {
+		case step == StepSetupScript && (p.SetupScript == "" || bootstrapped):
+		case step == StepAccount && unclaimed:
+			// A pool server waits for its user: a claim makes the account.
+		default:
 			p.Steps = append(p.Steps, step)
 		}
 	}

@@ -65,6 +65,7 @@ var adminSections = []link{
 	{Label: "Permission sets", Href: adminSetsPage},
 	{Label: "Templates", Href: templatesPage},
 	{Label: "Providers", Href: adminProvidersPage},
+	{Label: "Warm pools", Href: adminPoolsPage},
 	{Label: "Fleet", Href: adminFleetPage},
 	{Label: "Needs attention", Href: adminNeedsPage},
 	{Label: "Keys", Href: adminKeysPage},
@@ -79,7 +80,7 @@ func (u *UI) newFrame(section, heading string) adminFrame {
 		if (l.Href == adminAuditPage && u.audit == nil) || (l.Href == templatesPage && u.templates == nil) ||
 			(l.Href == adminProvidersPage && u.providers == nil) || (l.Href == adminNeedsPage && u.reconcile == nil) ||
 			(l.Href == adminKeysPage && u.keys == nil) ||
-			(l.Href == adminFleetPage && (u.quotas == nil || u.vms == nil)) {
+			(l.Href == adminFleetPage && (u.quotas == nil || u.vms == nil)) || (l.Href == adminPoolsPage && u.vms == nil) {
 			continue
 		}
 		l.Active = l.Href == section
@@ -142,6 +143,9 @@ func (u *UI) mountAdmin(r chi.Router) {
 	}
 	if u.quotas != nil && u.vms != nil {
 		u.mountFleet(r)
+	}
+	if u.vms != nil {
+		u.mountPools(r)
 	}
 	if u.keys != nil {
 		u.mountKeys(r)

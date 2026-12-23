@@ -32,3 +32,7 @@ func (s *Service) TimerAction(ctx context.Context, v VM, reason string) (bool, e
 	}
 	return s.timerAction(ctx, v.ID, set, reason)
 }
+
+// SetRefresh sets the function the claim job tells an agent to read its
+// plan with.
+func (s *Service) SetRefresh(fn func(ctx context.Context, vmID string) error) { s.refresh = fn }

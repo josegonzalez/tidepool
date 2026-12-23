@@ -233,9 +233,12 @@ var DefaultRules = map[string]Rule{
 	// and from a browser session on the fleet page.
 	"GET /api/me/quotas":                           ruleRead,
 	"GET /api/admin/quotas":                        ruleAdmin,
+	"GET /api/admin/pools":                         ruleAdmin,
+	"GET /api/admin/pools/{template}/servers":      ruleAdmin,
 	"PUT /api/admin/quotas/{kind}/{id}/{quota}":    ruleAdmin,
 	"DELETE /api/admin/quotas/{kind}/{id}/{quota}": ruleAdmin,
 	"GET /admin/fleet":                             ruleAdmin,
+	"GET /admin/pools":                             ruleAdmin,
 	"POST /admin/fleet/quotas":                     ruleAdminBrowser,
 	"POST /admin/fleet/quotas/delete":              ruleAdminBrowser,
 

@@ -39,6 +39,19 @@ type fleetView struct {
 	Quotas []fleetQuota
 	// The form's values, kept when it is refused.
 	Kind, Subject, Quota, Limit, Action string
+	// Pools is what unclaimed warm pool servers cost this month against
+	// the pool budget (§7.5).
+	Pools fleetPools
+}
+
+// fleetPools is the warm pools' cost this month against the budget.
+type fleetPools struct {
+	// Show is set when a pool is on or has servers, or there is a budget.
+	Show bool
+	// Spent is "-" when unknown, and Budget "off" without one.
+	Spent, Budget string
+	Exhausted     bool
+	Count         int
 }
 
 // fleetServer is a row of the fleet table.
@@ -153,6 +166,18 @@ func (u *UI) loadFleet(r *http.Request) (*fleetView, error) {
 	}
 	for _, n := range quotas.All {
 		v.Quotas = append(v.Quotas, fleetQuota{Name: string(n), Label: n.Label()})
+	}
+	pools, err := u.vms.Pools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v.Pools = fleetPools{Show: len(pools.Pools) > 0 || pools.HasBudget, Spent: "-", Budget: "off", Exhausted: pools.Exhausted,
+		Count: len(pools.Pools)}
+	if pools.SpendKnown {
+		v.Pools.Spent = quotas.Dollars(pools.SpendCents)
+	}
+	if pools.HasBudget {
+		v.Pools.Budget = quotas.Dollars(pools.BudgetCents)
 	}
 	return v, nil
 }

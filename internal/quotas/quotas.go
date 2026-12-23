@@ -487,7 +487,7 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 		return spend{}, err
 	}
 	rows, err = q.QueryContext(ctx, `SELECT id, accrued_at, cost_hourly_cents FROM vms
-		WHERE owner_id = ? AND accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'ready'`, userID)
+		WHERE owner_id = ? AND accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'unclaimed'`, userID)
 	if err != nil {
 		return spend{}, fmt.Errorf("quotas: reading open periods: %w", err)
 	}
@@ -620,7 +620,7 @@ func (s *Service) TemplateCosts(ctx context.Context) ([]TemplateCost, error) {
 		return nil, err
 	}
 	rows, err = q.QueryContext(ctx, `SELECT template_id, accrued_at, cost_hourly_cents FROM vms
-		WHERE accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'ready'`)
+		WHERE accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'unclaimed'`)
 	if err != nil {
 		return nil, fmt.Errorf("quotas: reading open periods: %w", err)
 	}
@@ -688,4 +688,66 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 		return Overview{}, err
 	}
 	return ov, nil
+}
+
+// PoolSpend is what unclaimed warm pool servers (§7.5) cost in a UTC
+// month: in all and by template, in cents.
+type PoolSpend struct {
+	Cents      float64
+	Known      bool
+	ByTemplate map[string]float64
+}
+
+// PoolSpend returns what unclaimed pool servers have cost in now's UTC
+// month: the ledger's periods billed to the pool and the open periods of
+// the pool servers that accrue now.
+func (s *Service) PoolSpend(ctx context.Context) (PoolSpend, error) {
+	q := s.st.ReadDB()
+	now := s.clock.Now().UTC()
+	start := MonthStart(now)
+	out := PoolSpend{ByTemplate: map[string]float64{}}
+	rows, err := q.QueryContext(ctx, `SELECT template_id, hourly_cents IS NOT NULL, estimate_cents FROM cost_ledger
+		WHERE billed_to = 'pool' AND volume_id IS NULL AND period_end > ?`, start)
+	if err != nil {
+		return PoolSpend{}, fmt.Errorf("quotas: reading the pool's cost: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		var known bool
+		var cents float64
+		if err := rows.Scan(&id, &known, &cents); err != nil {
+			_ = rows.Close()
+			return PoolSpend{}, err
+		}
+		out.Cents += cents
+		out.ByTemplate[id] += cents
+		out.Known = out.Known || known
+	}
+	if err := rows.Close(); err != nil {
+		return PoolSpend{}, err
+	}
+	rows, err = q.QueryContext(ctx, `SELECT template_id, accrued_at, cost_hourly_cents FROM vms
+		WHERE accrued_at IS NOT NULL AND pool_state = 'unclaimed'`)
+	if err != nil {
+		return PoolSpend{}, fmt.Errorf("quotas: reading the pool's open periods: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		var from time.Time
+		var rate sql.NullFloat64
+		if err := rows.Scan(&id, &from, &rate); err != nil {
+			return PoolSpend{}, err
+		}
+		if from.Before(start) {
+			from = start
+		}
+		if rate.Valid && now.After(from) {
+			c := now.Sub(from).Hours() * rate.Float64
+			out.Cents += c
+			out.ByTemplate[id] += c
+			out.Known = true
+		}
+	}
+	return out, rows.Err()
 }

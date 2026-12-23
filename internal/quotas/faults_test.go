@@ -223,7 +223,7 @@ func TestReadyPoolServersCostNoOne(t *testing.T) {
 	e := newEnv(t)
 	e.Fake.SetHourlyCents(10)
 	v := e.running("pooled")
-	e.exec(`UPDATE vms SET pool_state = 'ready' WHERE id = ?`, v.ID)
+	e.exec(`UPDATE vms SET pool_state = 'unclaimed' WHERE id = ?`, v.ID)
 	e.Clock.Advance(time.Hour)
 	if u := e.usage(vmstest.Bob); u.VMHours != 0 || u.CostCents != 0 {
 		t.Errorf("usage = %+v", u)

@@ -446,6 +446,9 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 		}
 	}
 	ch.oneOf(p+"connect.on_stopped", s.Connect.OnStopped, "create", "prompt", "refuse")
+	if s.Pool.Region != "" && !slices.Contains(s.Regions, s.Pool.Region) {
+		ch.add(p+"pool.region", "must be one of the template's regions; got %q", s.Pool.Region)
+	}
 	s.TemplateDefaults.validate(ch, p)
 }
 

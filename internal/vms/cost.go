@@ -58,7 +58,7 @@ func (s *Service) closePeriodTx(ctx context.Context, tx *sql.Tx, id string, now 
 		return nil
 	}
 	billed := owner
-	if pool.String == "ready" {
+	if pool.String == PoolUnclaimed {
 		billed = "pool"
 	}
 	start, end := from.Time.UTC(), now.UTC()

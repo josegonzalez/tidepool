@@ -339,7 +339,7 @@ func (s *Service) confirm(ctx context.Context, name string, f found, r row) (fou
 
 // rows reads every server by id, for comparing with providers' lists.
 func (s *Service) rows(ctx context.Context) (map[string]row, error) {
-	list, err := s.vms.List(ctx, vms.Filter{Terminated: true})
+	list, err := s.vms.List(ctx, vms.Filter{Terminated: true, Pool: vms.PoolInclude})
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +522,7 @@ func (s *Service) fill(ctx context.Context, items []Item, jobIDs []string) error
 			ids = append(ids, it.VMID)
 		}
 	}
-	servers, err := s.vms.List(ctx, vms.Filter{IDs: ids, Terminated: true})
+	servers, err := s.vms.List(ctx, vms.Filter{IDs: ids, Terminated: true, Pool: vms.PoolInclude})
 	if err != nil {
 		return err
 	}

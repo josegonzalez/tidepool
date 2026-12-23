@@ -132,8 +132,10 @@ var editorRows = []rowDef{
 	}},
 	{Label: "Connect", Fields: []fieldDef{choice("connect.on_stopped", "When stopped", "create", "prompt", "refuse")}},
 	{Label: "Pool", Fields: []fieldDef{
-		choice("pool.mode", "Mode", "off", "fixed", "schedule"), text("pool.max_age", "max age", widthShort),
-	}},
+		choice("pool.mode", "Mode", "off", "fixed", "schedule"), number("pool.size", "size"),
+		text("pool.schedule", "schedule", widthLong), text("pool.time_zone", "time zone", widthMid),
+		text("pool.region", "region", widthShort), text("pool.max_age", "max age", widthShort),
+	}, Note: "a schedule is windows separated by commas, such as weekdays 08:00-18:00 3"},
 	{Label: "Jobs", Fields: []fieldDef{
 		text("jobs.max_runtime", "Longest", widthShort), check("jobs.use_pool", "use the pool"),
 		check("jobs.attach_volumes", "attach volumes"), number("retries.attempts", "Attempts"),

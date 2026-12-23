@@ -143,11 +143,11 @@ func (s *Service) RunFailureChecks(ctx context.Context) {
 // flags running servers whose agent is missing, and enqueues the offline
 // checks of those whose agent has been offline past its grace.
 func (s *Service) CheckFailures(ctx context.Context) error {
-	booting, err := s.List(ctx, Filter{State: StateBootstrapping})
+	booting, err := s.List(ctx, Filter{State: StateBootstrapping, Pool: PoolInclude})
 	if err != nil {
 		return err
 	}
-	running, err := s.List(ctx, Filter{State: StateRunning})
+	running, err := s.List(ctx, Filter{State: StateRunning, Pool: PoolInclude})
 	if err != nil {
 		return err
 	}

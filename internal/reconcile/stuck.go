@@ -44,7 +44,7 @@ func (s *Service) StuckJobs(ctx context.Context) ([]StuckJob, error) {
 			ids = append(ids, j.VMID)
 		}
 	}
-	servers, err := s.vms.List(ctx, vms.Filter{IDs: ids, Terminated: true})
+	servers, err := s.vms.List(ctx, vms.Filter{IDs: ids, Terminated: true, Pool: vms.PoolInclude})
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +66,12 @@ func (s *Service) StuckJobs(ctx context.Context) ([]StuckJob, error) {
 		}
 	}
 	return out, nil
+}
+
+// PoolProblems returns whether the pool budget is spent while a pool is
+// on, and the pools that can't fill (§7.5).
+func (s *Service) PoolProblems(ctx context.Context) (bool, []vms.PoolInfo, error) {
+	return s.vms.PoolProblems(ctx)
 }
 
 // DegradedProviders returns the names of the degraded providers

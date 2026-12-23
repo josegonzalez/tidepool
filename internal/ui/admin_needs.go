@@ -46,6 +46,17 @@ type needsView struct {
 	// (§7.3.4).
 	Stuck    []needsStuck
 	Degraded []string
+	// PoolBudgetExhausted is set when the pool budget is spent while a
+	// pool is on, and FailingPools are the pools that can't fill (§7.5).
+	PoolBudgetExhausted bool
+	FailingPools        []needsPool
+}
+
+// needsPool is a warm pool that can't fill.
+type needsPool struct {
+	TemplateID, Template, LastError, Problem string
+	Failures                                 int
+	FailedAt                                 timeText
 }
 
 // needsStuck is a cleanup job that failed StuckAfter attempts in a row,
@@ -227,6 +238,15 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 		v.Stuck = append(v.Stuck, row)
 	}
 	v.Degraded = u.reconcile.DegradedProviders()
+	exhausted, failing, err := u.reconcile.PoolProblems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v.PoolBudgetExhausted = exhausted
+	for _, p := range failing {
+		v.FailingPools = append(v.FailingPools, needsPool{TemplateID: p.TemplateID, Template: p.TemplateName, LastError: p.LastError, Problem: p.Problem,
+			Failures: p.Failures, FailedAt: timeOf(p.FailedAt)})
+	}
 	for _, c := range checks {
 		v.Checks = append(v.Checks, needsCheck{Provider: c.ProviderName, Checked: timeOf(c.CheckedAt), Error: c.Error,
 			Unsupported: c.Unsupported})
