@@ -51,8 +51,7 @@ func newEnv(t *testing.T) *env { t.Helper(); return newEnvWith(t, nil) }
 func newEnvKnown(t *testing.T) *env {
 	t.Helper()
 	e := newEnvWith(t, nil)
-	e.exec(`INSERT INTO provider_volume_modes (provider, mode, supported, learned_at) VALUES ('fake', 'volume-create', 0, ?)`,
-		e.clock.Now().UTC())
+	e.KnownWithoutVolumes()
 	return e
 }
 

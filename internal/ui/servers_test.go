@@ -218,6 +218,7 @@ func TestServersList(t *testing.T) {
 func TestServersListPages(t *testing.T) {
 	t.Parallel()
 	s := newVMSite(t)
+	s.KnownWithoutVolumes()
 	for i := range serversPageSize + 1 {
 		s.create("ada", fmt.Sprintf("server-%02d", i))
 	}

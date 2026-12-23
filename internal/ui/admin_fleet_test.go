@@ -69,6 +69,7 @@ func TestFleetPage(t *testing.T) {
 func TestFleetPageListsAtMost(t *testing.T) {
 	t.Parallel()
 	s := newVMSite(t)
+	s.KnownWithoutVolumes()
 	for range maxFleet + 1 {
 		s.create("bob", "")
 	}

@@ -130,6 +130,19 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	return e
 }
 
+// KnownWithoutVolumes records that the fake provider answered
+// volume-create unsupported before, as a test that makes many servers
+// without running their jobs wants: a provider never asked has each
+// create's volumes counted against the storage quota. New doesn't, so
+// tests cover the cold start.
+func (e *Env) KnownWithoutVolumes() {
+	e.T.Helper()
+	if _, err := e.Store.DB().Exec(`INSERT INTO provider_volume_modes (provider, mode, supported, learned_at)
+		VALUES ('fake', 'volume-create', 0, ?)`, e.Clock.Now().UTC()); err != nil {
+		e.T.Fatal(err)
+	}
+}
+
 // CreateTemplate creates a database template from a JSON spec.
 func (e *Env) CreateTemplate(name, spec string) templates.Template {
 	e.T.Helper()

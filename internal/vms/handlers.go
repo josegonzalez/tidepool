@@ -478,6 +478,13 @@ func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
 	if err != nil {
 		return s.fail(ctx, v, job, StateBootstrapping, jobs.Permanent(jobs.Safe(errTemplateGone)))
 	}
+	// A claimed server stopped before its claim job ran gets its volumes
+	// attached to the stopped instance first (§7.5).
+	if ok, err := s.finishClaim(audit.WithActor(ctx, audit.System), v); err != nil {
+		return s.fail(ctx, v, job, StateBootstrapping, err)
+	} else if !ok {
+		return nil
+	}
 	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
 		return s.fail(ctx, v, job, StateBootstrapping, fmt.Errorf("%w: %w", errStartToken, err))
 	}

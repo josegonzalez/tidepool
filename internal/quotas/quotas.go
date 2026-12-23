@@ -438,9 +438,10 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 		return Usage{}, fmt.Errorf("quotas: counting servers: %w", err)
 	}
 	// Every home and data volume counts at its provisioned size,
-	// attached or not, and one being grown at its new size.
+	// attached or not, and one being grown at its new size; a lost one
+	// (the provider's answer to making it never came) doesn't.
 	if err := q.QueryRowContext(ctx, `SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes
-		WHERE owner_id = ?`, userID).
+		WHERE owner_id = ? AND state != 'lost'`, userID).
 		Scan(&u.StorageBytes); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)
 	}

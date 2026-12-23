@@ -15,7 +15,6 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
-	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
@@ -118,15 +117,7 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		}
 		if s.quotas != nil {
 			var err error
-			v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", plan.newBytes)
-			if qe, ok := errors.AsType[*quotas.ExceededError](err); ok && plan.probe && qe.Quota.Name == quotas.Storage {
-				// Asking a provider again whether it has volumes is no
-				// reason to refuse: past the storage quota, the create
-				// goes on without them, as before.
-				plan = volumePlan{none: true}
-				v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", 0)
-			}
-			if err != nil {
+			if v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", plan.newBytes); err != nil {
 				return err
 			}
 		}

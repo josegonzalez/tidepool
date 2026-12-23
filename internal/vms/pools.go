@@ -162,18 +162,14 @@ func (s *Service) runClaim(ctx context.Context, job jobs.Job) error {
 		}
 		return err
 	}
+	// A server stopped meanwhile keeps its claim pending for its start.
 	if v.State != StateBootstrapping {
 		return nil
 	}
 	ctx = audit.WithActor(ctx, audit.System)
-	if err := s.attachClaimed(ctx, v); errors.Is(err, providers.ErrUnsupported) {
-		return s.reprovision(ctx, v)
-	} else if err != nil {
-		return err
-	}
-	// The volumes are attached: the agent's next plan read starts the
-	// run that mounts them.
-	if err := s.claimAttached(ctx, v.ID); err != nil {
+	// Once the volumes are attached, the agent's next plan read starts
+	// the run that mounts them.
+	if ok, err := s.finishClaim(ctx, v); err != nil || !ok {
 		return err
 	}
 	if s.refresh == nil {

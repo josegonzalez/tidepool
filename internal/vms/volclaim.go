@@ -24,7 +24,10 @@ import (
 //
 // Until the claim job has attached the volumes, the server's claim is
 // pending (vms.claim_pending): its agent gets no bootstrap run, so the
-// run it gets after the job names the volumes in its mounts step.
+// run it gets after the job names the volumes in its mounts step. A
+// claimed server stopped before its claim job ran keeps the claim
+// pending: its next start attaches the volumes to the stopped instance
+// before starting it.
 
 // attachClaimed makes the claimed server's new volumes and attaches each
 // of its volumes to its instance. An error that is ErrUnsupported means
@@ -65,6 +68,30 @@ func (s *Service) attachClaimed(ctx context.Context, v VM) error {
 		}
 	}
 	return nil
+}
+
+// claimPending reports whether the server's claim still waits for its
+// volumes.
+func (s *Service) claimPending(ctx context.Context, id string) (bool, error) {
+	var pending bool
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT claim_pending FROM vms WHERE id = ?`, id).Scan(&pending)
+	return pending, err
+}
+
+// finishClaim attaches the volumes of a claimed server whose claim waits
+// for them and ends the wait. It reports false when the provider can't
+// attach and the server was provisioned again in place instead.
+func (s *Service) finishClaim(ctx context.Context, v VM) (bool, error) {
+	pending, err := s.claimPending(ctx, v.ID)
+	if err != nil || !pending {
+		return true, err
+	}
+	if err := s.attachClaimed(ctx, v); errors.Is(err, providers.ErrUnsupported) {
+		return false, s.reprovision(ctx, v)
+	} else if err != nil {
+		return false, err
+	}
+	return true, s.claimAttached(ctx, v.ID)
 }
 
 // claimAttached ends the server's pending claim, so its agent's next

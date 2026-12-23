@@ -45,23 +45,22 @@ func (e *env) asked(from int, mode providers.Mode) bool {
 }
 
 // TestColdStartWithoutVolumes: a provider without volumes, never asked
-// before, isn't refused by the storage quota, and what it answers
-// outlives a restart until it is asked again a day later.
+// before, has a create's volumes counted against the storage quota until
+// a create asks it, and what it answers outlives a restart until it is
+// asked again a day later.
 func TestColdStartWithoutVolumes(t *testing.T) {
 	t.Parallel()
 	e := newEnvWith(t, &providertest.Fake{Name: "fake"})
 	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: 50 << 30, Action: "block"}
-	v, job, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{})
-	if err != nil {
+	if _, _, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{}); !isQuota(err) {
 		t.Fatalf("create on a cold start = %v", err)
-	}
-	e.runOK(job)
-	if n := e.count(`SELECT count(*) FROM volumes`); n != 0 {
-		t.Errorf("%d volume rows for %s", n, v.Name)
 	}
 	// Within the quota, the create asks, and learns.
 	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: config.Unlimited, Action: "block"}
-	e.running()
+	v := e.running()
+	if n := e.count(`SELECT count(*) FROM volumes`); n != 0 {
+		t.Errorf("%d volume rows for %s", n, v.Name)
+	}
 	if n := e.count(`SELECT count(*) FROM provider_volume_modes WHERE provider = 'fake' AND mode = 'volume-create' AND supported = 0`); n != 1 {
 		t.Fatalf("learned %d modes", n)
 	}
@@ -330,8 +329,10 @@ func TestFailedChangesGiveBack(t *testing.T) {
 	}
 }
 
-// TestFailedCreateDropsUnmadeVolumes: the volumes of a failed create that
-// the provider never made don't stay to count against storage.
+// TestFailedCreateDropsUnmadeVolumes: of a failed create's volumes the
+// provider never reported making, one never asked for is dropped, and
+// one whose volume-create was called is kept as lost, without counting
+// against storage or being used again.
 func TestFailedCreateDropsUnmadeVolumes(t *testing.T) {
 	t.Parallel()
 	e := volEnv(t, false)
@@ -344,14 +345,116 @@ func TestFailedCreateDropsUnmadeVolumes(t *testing.T) {
 	e.wantState(v.ID, vms.StateFailed)
 	e.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, job.ID)
 	e.runOK(e.jobsOf(v.ID, vms.KindCleanup)[0])
-	if n := e.count(`SELECT count(*) FROM volumes`); n != 0 {
-		t.Errorf("%d volume rows", n)
+	list, err := e.svc.Volumes(e.ctx, vmstest.Ada)
+	if err != nil || len(list) != 1 || list[0].Kind != vms.VolumeHome || list[0].State != vms.VolumeLost ||
+		list[0].Error != vms.ErrorVolumeLost || list[0].AttachedVMID != "" {
+		t.Fatalf("volumes = %+v, %v", list, err)
 	}
-	if !strings.Contains(e.eventLog(v.ID), "never made") {
-		t.Errorf("events = %s", e.eventLog(v.ID))
+	log := e.eventLog(v.ID)
+	if !strings.Contains(log, "data volume was never made") || !strings.Contains(log, "kept as lost") {
+		t.Errorf("events = %s", log)
 	}
 	if st, _ := e.Quotas.Status(e.ctx, vmstest.Ada); st.Usage.StorageBytes != 0 {
 		t.Errorf("storage = %d", st.Usage.StorageBytes)
+	}
+	// The next create makes a new home.
+	w := e.running()
+	if home := e.volumesOf(w.ID)[vms.VolumeHome]; home.ID == list[0].ID || home.ProviderVolumeID == "" {
+		t.Errorf("new home = %+v", home)
+	}
+	if n := e.count(`SELECT count(*) FROM volumes WHERE state = 'lost'`); n != 1 {
+		t.Errorf("%d lost volumes", n)
+	}
+}
+
+// TestColdStartWithVolumes: a provider with volumes, never asked before,
+// has a create's volumes counted: past the storage quota the create is
+// refused, not made without them.
+func TestColdStartWithVolumes(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: 50 << 30, Action: "block"}
+	for range 2 {
+		if _, _, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{}); !isQuota(err) {
+			t.Fatalf("create past the quota = %v", err)
+		}
+	}
+	if n := e.count(`SELECT count(*) FROM vms`); n != 0 {
+		t.Errorf("%d servers made", n)
+	}
+	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: config.Unlimited, Action: "block"}
+	if v := e.running(); len(e.volumesOf(v.ID)) != 2 {
+		t.Errorf("volumes = %+v", e.volumesOf(v.ID))
+	}
+}
+
+// claimThenStop claims the warm template's pool server and stops it
+// before its claim job runs, then runs both jobs.
+func (e *env) claimThenStop(pooledID string) vms.VM {
+	e.t.Helper()
+	v, claim, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "warm", Name: "quick"})
+	if err != nil || v.ID != pooledID {
+		e.t.Fatalf("claim = %+v, %v", v, err)
+	}
+	_, stop, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.runOK(claim)
+	e.runOK(stop)
+	e.wantState(v.ID, vms.StateStopped)
+	_, start, err := e.svc.Start(e.ctx, v.ID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.runOK(start)
+	return v
+}
+
+// TestClaimStoppedBeforeItsJob: a claimed server stopped before its claim
+// job ran keeps its claim pending, and its start attaches the volumes to
+// the stopped instance before it boots, so its run mounts them.
+func TestClaimStoppedBeforeItsJob(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	tpl := e.warm(`{"mode": "fixed", "size": 1}`)
+	pooled := e.fill(tpl.ID)[0]
+	e.beatPool(tpl.ID)
+	v := e.claimThenStop(pooled.ID)
+	got, _ := e.svc.Get(e.ctx, v.ID)
+	vols := e.volumesOf(v.ID)
+	if len(vols) != 2 {
+		t.Fatalf("volumes = %+v", vols)
+	}
+	for _, vol := range vols {
+		if fv, _ := e.fake.Volume(vol.ProviderVolumeID); fv.Instance != got.InstanceID {
+			t.Errorf("%s isn't attached to %s: %+v", vol.Kind, got.InstanceID, fv)
+		}
+	}
+	p := e.plan(v.ID)
+	if !p.Bootstrap || len(p.Steps) == 0 || p.Steps[0] != vms.StepMounts || len(p.Volumes) != 2 {
+		t.Errorf("plan after the start = %+v", p)
+	}
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wantState(v.ID, vms.StateRunning)
+}
+
+// TestClaimStoppedWithoutAttach: where the provider can't attach, the
+// start of a claimed server stopped before its claim job provisions it
+// again with its volumes.
+func TestClaimStoppedWithoutAttach(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, true)
+	tpl := e.warm(`{"mode": "fixed", "size": 1}`)
+	pooled := e.fill(tpl.ID)[0]
+	e.beatPool(tpl.ID)
+	v := e.claimThenStop(pooled.ID)
+	e.wantState(v.ID, vms.StateProvisioning)
+	e.RunAll()
+	if got, _ := e.svc.Get(e.ctx, v.ID); got.InstanceID == pooled.InstanceID || got.State != vms.StateBootstrapping {
+		t.Errorf("reprovisioned = %+v", got)
 	}
 }
 

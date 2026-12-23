@@ -2060,6 +2060,7 @@ const (
 	VolumeStateAvailable VolumeState = "available"
 	VolumeStateCreating  VolumeState = "creating"
 	VolumeStateDetaching VolumeState = "detaching"
+	VolumeStateLost      VolumeState = "lost"
 	VolumeStateResizing  VolumeState = "resizing"
 )
 
@@ -2075,6 +2076,8 @@ func (e VolumeState) Valid() bool {
 	case VolumeStateCreating:
 		return true
 	case VolumeStateDetaching:
+		return true
+	case VolumeStateLost:
 		return true
 	case VolumeStateResizing:
 		return true
@@ -5012,7 +5015,7 @@ type Volume struct {
 	Size      string `json:"size"`
 	SizeBytes int64  `json:"size_bytes"`
 
-	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs.
+	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume the provider was asked to make whose answer never came, as when the call timed out: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again.
 	State     VolumeState `json:"state"`
 	UpdatedAt time.Time   `json:"updated_at"`
 
@@ -5023,7 +5026,7 @@ type Volume struct {
 // VolumeKind A user's home (one per provider and region) or a server name's data volume.
 type VolumeKind string
 
-// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs.
+// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume the provider was asked to make whose answer never came, as when the call timed out: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again.
 type VolumeState string
 
 // VolumeAttach defines model for VolumeAttach.

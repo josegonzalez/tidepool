@@ -8,7 +8,10 @@
 -- resizing mark a change the API is making at the provider. An attach
 -- sets attached_vm_id to its server as it begins, and a grow sets
 -- resize_bytes to the new size, which the storage quota counts, until
--- the provider answers. A volume a
+-- the provider answers. create_called_at is when volume-create was first
+-- called for it: a volume whose call never recorded an id is lost when
+-- its server goes (the provider may have made it), kept for expiry and
+-- offboarding, while one never asked for is dropped. A volume a
 -- create picks is attached to its server in the create's transaction,
 -- so two creates can't both take it. error is the last failed change's.
 -- monthly_cents is the provider's last monthly estimate for the volume,
@@ -30,6 +33,7 @@ CREATE TABLE volumes (
   attached_vm_id TEXT,
   last_detached_at TIMESTAMP,
   error TEXT,
+  create_called_at TIMESTAMP,
   monthly_cents REAL,
   accrued_at TIMESTAMP,
   write_lease_vm_id TEXT,
@@ -37,8 +41,8 @@ CREATE TABLE volumes (
   created_at TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL
 );
-CREATE UNIQUE INDEX volumes_home ON volumes (owner_id, provider_id, region) WHERE kind = 'home';
-CREATE UNIQUE INDEX volumes_data ON volumes (owner_id, vm_name, provider_id, region) WHERE kind = 'data';
+CREATE UNIQUE INDEX volumes_home ON volumes (owner_id, provider_id, region) WHERE kind = 'home' AND state != 'lost';
+CREATE UNIQUE INDEX volumes_data ON volumes (owner_id, vm_name, provider_id, region) WHERE kind = 'data' AND state != 'lost';
 CREATE INDEX volumes_attached ON volumes (attached_vm_id) WHERE attached_vm_id IS NOT NULL;
 
 -- How a server got its home (§7.9.3): '' for none (a provider without

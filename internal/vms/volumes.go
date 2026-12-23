@@ -51,6 +51,11 @@ const (
 	VolumeAttaching = "attaching"
 	VolumeDetaching = "detaching"
 	VolumeResizing  = "resizing"
+	// VolumeLost is a volume whose volume-create was called but whose
+	// answer never came: the provider may have made it. It is kept, with
+	// its provider state, for expiry and offboarding, and isn't counted
+	// toward storage or used again.
+	VolumeLost = "lost"
 )
 
 // How a server got its home (vms.home_mode).
@@ -244,9 +249,6 @@ type volumePlan struct {
 	holder   string
 	// newBytes is what the volumes it makes add to the owner's storage.
 	newBytes int64
-	// probe is a plan for a provider whose volume-create answer isn't
-	// known: the create asks it.
-	probe bool
 }
 
 // planVolumesTx decides a create's volumes, in its transaction: the
@@ -263,12 +265,14 @@ func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, provider
 	if known == modeUnsupported {
 		return volumePlan{none: true}, nil
 	}
-	p := volumePlan{probe: known == modeUnknown}
+	// A provider that hasn't answered is planned volumes: its first
+	// create asks it, and the storage quota counts them meanwhile.
+	var p volumePlan
 	if dataSize == 0 {
 		dataSize = int64(set.Data.Size)
 	}
 	if set.Home.Mode == "block" {
-		home, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'home' AND o.owner_id = ? AND o.provider_id = ? AND o.region = ?`,
+		home, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'home' AND o.owner_id = ? AND o.provider_id = ? AND o.region = ? AND o.state != 'lost'`,
 			owner, providerID, region)
 		if err != nil {
 			return volumePlan{}, err
@@ -287,7 +291,7 @@ func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, provider
 			p.homeMode, p.holder = HomeFresh, holder.ID
 		}
 	}
-	data, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'data' AND o.owner_id = ? AND o.vm_name = ? AND o.provider_id = ? AND o.region = ?`,
+	data, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'data' AND o.owner_id = ? AND o.vm_name = ? AND o.provider_id = ? AND o.region = ? AND o.state != 'lost'`,
 		owner, name, providerID, region)
 	if err != nil {
 		return volumePlan{}, err
@@ -414,6 +418,11 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
 				Arch: v.Arch, ProviderOptions: set.ProviderOptions},
 			Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes, MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
+		// From here the provider may make it even if its answer is lost.
+		if _, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = coalesce(create_called_at, ?) WHERE id = ?`,
+			s.clock.Now().UTC(), vol.ID); err != nil {
+			return false, err
+		}
 		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
 		if errors.Is(err, providers.ErrUnsupported) || err == nil {
 			if name, nerr := s.providerName(ctx, v); nerr == nil {
@@ -577,10 +586,7 @@ func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason
 	now := s.clock.Now().UTC()
 	for _, vol := range vols {
 		if vol.ProviderVolumeID == "" {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE id = ?`, vol.ID); err != nil {
-				return err
-			}
-			if err := s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s was never made; it is dropped", volumeLabel(vol.Kind))); err != nil {
+			if err := s.dropUnmadeTx(ctx, tx, v, vol, now); err != nil {
 				return err
 			}
 			continue
@@ -603,6 +609,32 @@ func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason
 	}
 	return nil
 }
+
+// dropUnmadeTx releases a volume of the server the provider never
+// reported making: one never asked for is deleted, and one whose
+// volume-create was called is kept as lost, with its provider state, as
+// the provider may have made it before its answer was lost.
+func (s *Service) dropUnmadeTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume, now time.Time) error {
+	var called sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT create_called_at FROM volumes WHERE id = ?`, vol.ID).Scan(&called); err != nil {
+		return err
+	}
+	if !called.Valid {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE id = ?`, vol.ID); err != nil {
+			return err
+		}
+		return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s was never made; it is dropped", volumeLabel(vol.Kind)))
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, error = ?, last_detached_at = ?, updated_at = ?
+		WHERE id = ?`, VolumeLost, ErrorVolumeLost, now, now, vol.ID); err != nil {
+		return err
+	}
+	return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s may have been made, but the provider's answer was lost; "+
+		"it is kept as lost", volumeLabel(vol.Kind)))
+}
+
+// ErrorVolumeLost is a lost volume's error.
+const ErrorVolumeLost = "the provider was asked to make it, but its answer never came; it may exist at the provider"
 
 // volumeRate is the monthly rate the provider's estimate gives the
 // volume, keyed by its provider id or its kind, or the estimate's only

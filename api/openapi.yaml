@@ -5680,11 +5680,13 @@ components:
           description: The size written as a size, such as `50G`.
         state:
           type: string
-          enum: [creating, available, attached, attaching, detaching, resizing]
-          x-enum-varnames: [VolumeStateCreating, VolumeStateAvailable, VolumeStateAttached, VolumeStateAttaching, VolumeStateDetaching, VolumeStateResizing]
+          enum: [creating, available, attached, attaching, detaching, resizing, lost]
+          x-enum-varnames: [VolumeStateCreating, VolumeStateAvailable, VolumeStateAttached, VolumeStateAttaching, VolumeStateDetaching, VolumeStateResizing, VolumeStateLost]
           description: >-
             `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server
-            holds it, and `attaching`, `detaching` and `resizing` while such a change runs.
+            holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume the
+            provider was asked to make whose answer never came, as when the call timed out: the provider may have made
+            it, so it is kept for expiry and offboarding, without counting toward storage or being used again.
         attached_vm_id:
           type: string
           description: The server it is attached to.

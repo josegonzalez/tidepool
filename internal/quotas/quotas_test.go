@@ -395,6 +395,7 @@ func TestCostCapMessages(t *testing.T) {
 func TestStorageQuotaCountsVolumes(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	e.KnownWithoutVolumes()
 	e.set(quotas.SubjectUser, vmstest.Bob, quotas.Storage, "0", quotas.ActionBlock)
 	if _, err := e.create("a"); err != nil {
 		t.Errorf("a storage quota of 0 refused a create without volumes: %v", err)
