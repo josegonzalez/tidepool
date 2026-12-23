@@ -283,10 +283,8 @@ func TestForwardLimits(t *testing.T) {
 			c.tap = tap
 			c.limits.MaxForwards = 1
 		})
-	// The hop is open, and its timer stopped.
-	run(t, c, "whoami")
+	before := e.settledWaiters(c)
 	_ = tap.waitClosed(t)
-	before := e.clock.Waiters()
 	conn, err := c.Dial("tcp", "127.0.0.1:80")
 	if err != nil {
 		t.Fatal(err)
