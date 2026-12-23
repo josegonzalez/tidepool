@@ -63,6 +63,7 @@ func PoolListJSON(ov vms.PoolsOverview) gen.PoolList {
 		j := gen.Pool{TemplateId: p.TemplateID, Template: p.TemplateName, TemplateVersion: p.Version, Mode: gen.PoolMode(p.Mode),
 			Region: p.Region, TimeZone: p.TimeZone, Target: p.Target, Peak: p.Peak, MaxAge: config.FormatDuration(p.MaxAge),
 			Ready: p.Ready, Booting: p.Booting, Failures: p.Failures, Failing: p.Failing, LastError: optional(p.LastError),
+			Problem:    optional(p.Problem),
 			SpendCents: cents2(p.SpendCents)}
 		if !p.Oldest.IsZero() {
 			t := p.Oldest

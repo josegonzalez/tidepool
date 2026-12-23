@@ -35,7 +35,7 @@ type poolsView struct {
 type poolRow struct {
 	TemplateID, Template, Mode, Region, TimeZone string
 	Target, Peak, Ready, Booting, Failures       int
-	Oldest, MaxAge, Cost, LastError              string
+	Oldest, MaxAge, Cost, LastError, Problem     string
 	Failing, Off, Short                          bool
 }
 
@@ -78,7 +78,7 @@ func (u *UI) loadPools(r *http.Request) (*poolsView, error) {
 	for _, p := range ov.Pools {
 		row := poolRow{TemplateID: p.TemplateID, Template: p.TemplateName, Mode: p.Mode, Region: dash(p.Region),
 			TimeZone: p.TimeZone, Target: p.Target, Peak: p.Peak, Ready: p.Ready, Booting: p.Booting, Failures: p.Failures,
-			Oldest: "-", MaxAge: config.FormatDuration(p.MaxAge), Cost: "-", LastError: p.LastError, Failing: p.Failing,
+			Oldest: "-", MaxAge: config.FormatDuration(p.MaxAge), Cost: "-", LastError: p.LastError, Problem: p.Problem, Failing: p.Failing,
 			Off: p.Mode == "off", Short: p.Ready < p.Target}
 		if !p.Oldest.IsZero() {
 			row.Oldest = ageText(now, p.Oldest)

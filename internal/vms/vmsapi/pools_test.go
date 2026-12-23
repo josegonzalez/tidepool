@@ -7,6 +7,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 func TestPools(t *testing.T) {
@@ -50,7 +51,12 @@ func TestPools(t *testing.T) {
 		p.MaxAge != "1d" || p.SpendCents != list.SpendCents || !list.SpendKnown || list.SpendCents < 72 {
 		t.Fatalf("pool = %+v, list %+v", p, list)
 	}
-	// A claimed server shows its state.
+	// A claimed server shows its state; its agent was seen a moment ago.
+	for _, s := range servers.Items {
+		if err := h.Service.Heartbeat(h.Ctx, s.Id, vms.Heartbeat{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	created := h.create("ada", `{"template":"warm"}`)
 	if created.Vm.PoolState == nil || *created.Vm.PoolState != gen.Claimed {
 		t.Fatalf("claimed = %+v", created.Vm)

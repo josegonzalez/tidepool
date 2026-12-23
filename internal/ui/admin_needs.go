@@ -54,9 +54,9 @@ type needsView struct {
 
 // needsPool is a warm pool that can't fill.
 type needsPool struct {
-	TemplateID, Template, LastError string
-	Failures                        int
-	FailedAt                        timeText
+	TemplateID, Template, LastError, Problem string
+	Failures                                 int
+	FailedAt                                 timeText
 }
 
 // needsStuck is a cleanup job that failed StuckAfter attempts in a row,
@@ -244,7 +244,7 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 	}
 	v.PoolBudgetExhausted = exhausted
 	for _, p := range failing {
-		v.FailingPools = append(v.FailingPools, needsPool{TemplateID: p.TemplateID, Template: p.TemplateName, LastError: p.LastError,
+		v.FailingPools = append(v.FailingPools, needsPool{TemplateID: p.TemplateID, Template: p.TemplateName, LastError: p.LastError, Problem: p.Problem,
 			Failures: p.Failures, FailedAt: timeOf(p.FailedAt)})
 	}
 	for _, c := range checks {

@@ -63,7 +63,7 @@ func (c *PoolsListCommand) Run(args []string) int {
 			switch {
 			case p.Mode == gen.PoolModeOff:
 				state = "draining"
-			case p.Failing:
+			case p.Failing || p.Problem != nil:
 				state = "can't fill"
 			case list.Exhausted && p.Ready+p.Booting < p.Target:
 				state = "budget spent"

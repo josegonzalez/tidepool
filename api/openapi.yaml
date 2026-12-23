@@ -5201,6 +5201,9 @@ components:
         failing:
           type: boolean
           description: Set when the pool can't fill (3 failures in a row); it boots one server at a time until one succeeds.
+        problem:
+          type: string
+          description: Why the pool can't make servers at all, such as a cloud_init template without an https server.public_url.
         last_error:
           type: string
           description: The last failed pool server's error.
@@ -5802,7 +5805,7 @@ components:
           description: Set when the pool budget is spent (PRD §7.5) while a pool is on; pools don't refill until the month resets or it is raised.
         failing_pools:
           type: array
-          description: The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row, by template name.
+          description: The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row or they can't make servers (`problem`), by template name.
           items:
             $ref: "#/components/schemas/Pool"
         stuck_jobs:

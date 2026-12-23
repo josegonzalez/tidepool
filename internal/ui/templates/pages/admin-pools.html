@@ -40,10 +40,11 @@
             <td role="cell" data-label="Oldest" class="mono">{{.Oldest}} <span class="muted small">/ {{.MaxAge}}</span></td>
             <td role="cell" data-label="Est. cost" class="mono">{{.Cost}}</td>
             <td role="cell" data-label="State">
-              {{- if .Failing}}<span class="chip chip-danger" data-pool-failing>can't fill</span>
+              {{- if or .Failing .Problem}}<span class="chip chip-danger" data-pool-failing>can't fill</span>
               {{- else if .Off}}<span class="chip chip-warn">draining</span>
               {{- else if .Short}}<span class="chip chip-warn">filling</span>
               {{- else}}<span class="muted">ready</span>{{end}}
+              {{- with .Problem}}<div class="small needs-error" data-pool-problem>{{.}}</div>{{end}}
               {{- if .Failures}}<div class="small needs-error">{{.Failures}} failed in a row{{with .LastError}}: {{.}}{{end}}</div>{{end}}
             </td>
           </tr>

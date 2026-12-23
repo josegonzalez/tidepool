@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -73,9 +72,8 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		return VM{}, jobs.Job{}, &InvalidError{Field: "name",
 			Problem: "must be at most 32 lowercase letters, digits and hyphens, starting with a letter or digit, not ending with a hyphen and not shaped like a server id"}
 	}
-	if u, err := url.Parse(s.cfg().Server.PublicURL); tpl.Settings.AgentInstall == InstallCloudInit && (err != nil || u.Scheme != "https") {
-		return VM{}, jobs.Job{}, &InvalidError{Field: "template",
-			Problem: "the template downloads the agent with cloud_init, which needs an https server.public_url"}
+	if problem := s.installProblem(tpl); problem != "" {
+		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: problem}
 	}
 	providerID, err := s.provs.ID(ctx, tpl.Settings.Provider)
 	if err != nil {

@@ -3041,7 +3041,7 @@ type NeedsAttentionList struct {
 	// DegradedProviders The names of the providers that are degraded (PRD §7.3.4), whose jobs wait for them to recover.
 	DegradedProviders []string `json:"degraded_providers"`
 
-	// FailingPools The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row, by template name.
+	// FailingPools The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row or they can't make servers (`problem`), by template name.
 	FailingPools []Pool `json:"failing_pools"`
 
 	// HostKeys The SSH host keys servers presented that wait for an admin to
@@ -3324,6 +3324,9 @@ type Pool struct {
 
 	// Peak The most servers the pool keeps ready at any time.
 	Peak int `json:"peak"`
+
+	// Problem Why the pool can't make servers at all, such as a cloud_init template without an https server.public_url.
+	Problem *string `json:"problem,omitempty"`
 
 	// Ready Servers ready to be claimed.
 	Ready int `json:"ready"`

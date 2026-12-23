@@ -96,6 +96,15 @@ func (e *env) fill(id string) []vms.VM {
 	return e.bootPool(id)
 }
 
+// beatPool has the agent of each of the pool's servers send a heartbeat,
+// so a create may claim them.
+func (e *env) beatPool(id string) {
+	e.t.Helper()
+	for _, v := range e.live(id) {
+		e.beat(v.ID, vms.Heartbeat{})
+	}
+}
+
 func states(list []vms.VM) []string {
 	var out []string
 	for _, v := range list {
@@ -159,6 +168,7 @@ func TestPoolClaim(t *testing.T) {
 	ready := e.fill(tpl.ID)
 	oldest := ready[0]
 	e.clock.Advance(time.Hour)
+	e.beatPool(tpl.ID)
 
 	v, job, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "warm", Name: "quick"})
 	if err != nil {
@@ -438,6 +448,7 @@ func TestPoolBudget(t *testing.T) {
 	tpl := e.warm(`{"mode": "fixed", "size": 1}`)
 	ready := e.fill(tpl.ID)
 	e.clock.Advance(2 * time.Hour)
+	e.beatPool(tpl.ID)
 	ov, err := e.svc.Pools(e.ctx)
 	if err != nil || !ov.Exhausted || !ov.HasBudget || !ov.SpendKnown || ov.SpendCents < 150 || ov.Pools[0].SpendCents != ov.SpendCents {
 		t.Fatalf("pools = %+v, %v", ov, err)

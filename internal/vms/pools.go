@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -64,7 +66,27 @@ const (
 	refillKey = "pools"
 	// poolNamePrefix starts a pool server's name until it is claimed.
 	poolNamePrefix = "pool-"
+	// ClaimCooldown is how long after a user terminated a server claimed
+	// from a pool their creates provision fresh instead of claiming, so
+	// claiming and terminating in a loop doesn't drain the pool budget
+	// with replacements: those boots count against the user.
+	ClaimCooldown = 10 * time.Minute
+	// claimSeen is how recently a pool server's agent must have been
+	// seen for a create to claim it.
+	claimSeen = offlineAfter
 )
+
+// installNeedsHTTPS is why a template that installs the agent with
+// cloud_init can't make servers without an https server.public_url.
+const installNeedsHTTPS = "the template downloads the agent with cloud_init, which needs an https server.public_url"
+
+// installProblem returns why the template can't make servers now, or "".
+func (s *Service) installProblem(t templates.Template) string {
+	if u, err := url.Parse(s.cfg().Server.PublicURL); t.Settings.AgentInstall == InstallCloudInit && (err != nil || u.Scheme != "https") {
+		return installNeedsHTTPS
+	}
+	return ""
+}
 
 // Why the refill job terminated a pool server, in its audit entry.
 const (
@@ -74,16 +96,20 @@ const (
 	ReasonPoolVersion = "pool_version"
 	ReasonPoolRegion  = "pool_region"
 	ReasonPoolShrink  = "pool_shrink"
+	// ReasonPoolAgentMissing is a pool server whose agent stopped
+	// sending heartbeats.
+	ReasonPoolAgentMissing = "pool_agent_missing"
 )
 
 // poolSummaries are the feed's lines for each reason.
 var poolSummaries = map[string]string{
-	ReasonPoolOff:     "the template's warm pool is off",
-	ReasonPoolFailed:  "the pool server failed or stopped",
-	ReasonPoolMaxAge:  "the pool server reached the pool's max age",
-	ReasonPoolVersion: "the template has a new version",
-	ReasonPoolRegion:  "the pool runs in another region",
-	ReasonPoolShrink:  "the pool's target is smaller",
+	ReasonPoolOff:          "the template's warm pool is off",
+	ReasonPoolFailed:       "the pool server failed or stopped",
+	ReasonPoolMaxAge:       "the pool server reached the pool's max age",
+	ReasonPoolVersion:      "the template has a new version",
+	ReasonPoolRegion:       "the pool runs in another region",
+	ReasonPoolShrink:       "the pool's target is smaller",
+	ReasonPoolAgentMissing: "the pool server's agent is missing",
 }
 
 // registerPools registers the pools' jobs on the queue.
@@ -170,8 +196,22 @@ func (s *Service) claimTx(ctx context.Context, tx *sql.Tx, c Creator, tpl templa
 		return VM{}, false, nil
 	}
 	now := s.clock.Now().UTC()
+	// A user who terminated a server claimed from a pool a moment ago
+	// provisions fresh.
+	var cooling int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM audit_events a JOIN vms v ON v.id = a.target_id
+		WHERE a.action = 'vm.terminate' AND a.actor_kind IN ('user', 'token') AND a.actor_id = ? AND a.at >= ?
+		AND a.target_type = 'vm' AND v.pool_state = 'claimed' AND v.owner_id = a.actor_id`, c.UserID, now.Add(-ClaimCooldown)).Scan(&cooling); err != nil {
+		return VM{}, false, err
+	}
+	if cooling > 0 {
+		return VM{}, false, nil
+	}
+	// Only a server whose agent was seen a moment ago is claimed: one
+	// whose agent is gone would fail at its bootstrap deadline.
 	rows, err := tx.QueryContext(ctx, `SELECT id, template_version, created_at FROM vms WHERE pool_state = 'unclaimed'
-		AND state = 'running' AND template_id = ? AND region = ? ORDER BY created_at, seq`, tpl.ID, region)
+		AND state = 'running' AND template_id = ? AND region = ? AND agent_missing_at IS NULL
+		AND coalesce(agent_last_seen_at, running_since) >= ? ORDER BY created_at, seq`, tpl.ID, region, now.Add(-claimSeen))
 	if err != nil {
 		return VM{}, false, err
 	}
@@ -213,6 +253,12 @@ func (s *Service) claimTx(ctx context.Context, tx *sql.Tx, c Creator, tpl templa
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
+		}
+		// Nothing set on the pool server carries over to the owner.
+		for _, q := range []string{`DELETE FROM pauses WHERE vm_id = ?`, `DELETE FROM vm_warnings WHERE vm_id = ?`} {
+			if _, err := tx.ExecContext(ctx, q, cd.id); err != nil {
+				return VM{}, false, err
+			}
 		}
 		v, err := get(ctx, tx, cd.id)
 		if err != nil {
@@ -332,6 +378,23 @@ func (s *Service) budgetLeft(spent float64) bool {
 	return b.IsUnlimited() || spent < float64(b)
 }
 
+// auditExhausted audits that the pool budget is spent, once each UTC
+// month, as the system, with the budget and the spend.
+func (s *Service) auditExhausted(ctx context.Context, spent float64) error {
+	now := s.clock.Now().UTC()
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE action = 'pool.budget_exhausted' AND at >= ?`,
+			month).Scan(&n); err != nil || n > 0 {
+			return err
+		}
+		return s.rec.RecordTx(audit.WithActor(ctx, audit.System), tx, audit.Entry{Action: "pool.budget_exhausted",
+			Details: map[string]any{"budget_cents": int64(s.cfg().Quotas.PoolBudgetCents), "spend_cents": math.Round(spent*100) / 100,
+				"month": month.Format("2006-01")}})
+	})
+}
+
 // ready reports whether a pool server is ready to be claimed.
 func ready(v VM) bool { return v.State == StateRunning }
 
@@ -395,7 +458,11 @@ func (s *Service) Refill(ctx context.Context) error {
 			}
 			short = 1
 		}
-		if s.provs.Health(t.Settings.Provider) == providers.HealthDegraded || !s.budgetLeft(spent) {
+		if s.installProblem(t) != "" || s.provs.Health(t.Settings.Provider) == providers.HealthDegraded {
+			continue
+		}
+		if !s.budgetLeft(spent) {
+			errs = append(errs, s.auditExhausted(ctx, spent))
 			continue
 		}
 		providerID, err := s.provs.ID(ctx, t.Settings.Provider)
@@ -445,6 +512,8 @@ func (s *Service) recycle(ctx context.Context, t templates.Template, list []VM, 
 			continue
 		case v.State == StateFailed || v.State == StateStopping || v.State == StateStopped:
 			reason = ReasonPoolFailed
+		case v.AgentMissing:
+			reason = ReasonPoolAgentMissing
 		case v.Region != region:
 			reason = ReasonPoolRegion
 		case !s.poolCompatible(ctx, cache, t, v.TemplateVersion):
@@ -515,6 +584,9 @@ type PoolInfo struct {
 	LastError string
 	FailedAt  time.Time
 	Failing   bool
+	// Problem is why the pool can't make servers at all, such as a
+	// cloud_init template without an https server.public_url, or "".
+	Problem string
 	// SpendCents is what its unclaimed servers cost this month.
 	SpendCents float64
 	// Servers are its unclaimed servers that aren't terminated, oldest
@@ -581,6 +653,9 @@ func (s *Service) Pools(ctx context.Context) (PoolsOverview, error) {
 		}
 		st := statuses[t.ID]
 		p.Failures, p.LastError, p.FailedAt, p.Failing = st.failures, st.lastError, st.failedAt, st.failures >= PoolFailing
+		if poolOn(t) {
+			p.Problem = s.installProblem(t)
+		}
 		slices.Reverse(list)
 		for _, v := range list {
 			switch {
@@ -630,7 +705,7 @@ func (s *Service) PoolProblems(ctx context.Context) (bool, []PoolInfo, error) {
 	var failing []PoolInfo
 	for _, p := range ov.Pools {
 		on = on || p.Mode != "off"
-		if p.Failing && p.Mode != "off" {
+		if (p.Failing || p.Problem != "") && p.Mode != "off" {
 			p.Servers = nil
 			failing = append(failing, p)
 		}

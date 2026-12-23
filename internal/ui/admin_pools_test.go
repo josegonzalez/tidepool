@@ -101,3 +101,15 @@ func TestAgeText(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolProblemShows(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	s.CreateTemplate("warm", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"],
+		"agent_install": "cloud_init", "pool": {"mode": "fixed", "size": 1}}`)
+	s.Config.Server.PublicURL = "http://tidepool.example.com"
+	expectPage(t, s.send(http.MethodGet, "/admin/pools", nil, "X-Test-User", "ada"), http.StatusOK,
+		"data-pool-failing", "data-pool-problem", "needs an https server.public_url")
+	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK,
+		"Pools that can't fill", "needs an https server.public_url")
+}
