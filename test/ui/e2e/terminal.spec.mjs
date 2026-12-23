@@ -73,7 +73,13 @@ test("a web terminal reaches the server and is recorded", async ({ join, request
   await expect(state).toHaveText("Connected");
   await expect(reconnect).toBeHidden();
 
-  // Both sessions are listed on the server's page as web sessions.
+  // Both sessions are listed on the server's page as web sessions. The
+  // page says Connected once the WebSocket opens, before the server
+  // starts the session and records it, so the page is loaded only once
+  // the API lists both.
+  await expect
+    .poll(async () => (await (await member.context.request.get("/api/sessions?server=" + vm.id)).json()).items.length)
+    .toBe(2);
   await page.goto("/vms/" + vm.id);
   const card = page.locator("section", { has: page.getByRole("heading", { name: "Sessions" }) });
   await expect(card.locator("[data-session]")).toHaveCount(2);
