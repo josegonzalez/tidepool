@@ -40,7 +40,7 @@ async function throughProxy(browser, baseURL, name) {
   });
 }
 
-test("a built-in account is linked to a proxy identity and unlinked", async ({ page, request, join, browser, baseURL }) => {
+test("a built-in account is linked to a proxy identity and unlinked", async ({ page, request, join, browser, baseURL, watch }) => {
   const member = await join();
   const id = await userID(request, member.username);
   await page.goto("/admin/users/" + id);
@@ -65,6 +65,7 @@ test("a built-in account is linked to a proxy identity and unlinked", async ({ p
   const other = await throughProxy(browser, baseURL, unique("other"));
   try {
     const wrong = await other.newPage();
+    watch(wrong);
     await wrong.goto(target.pathname + target.search);
     await expect(wrong.locator("[data-link-blocked]")).toContainText("This invite is for another proxy name");
     await expect(wrong.getByRole("button", { name: "Link account" })).toHaveCount(0);
@@ -77,6 +78,7 @@ test("a built-in account is linked to a proxy identity and unlinked", async ({ p
   const context = await throughProxy(browser, baseURL, proxyName);
   try {
     const proxied = await context.newPage();
+    watch(proxied);
     await proxied.goto(target.pathname + target.search);
     await expect(proxied.getByRole("heading", { name: "Link your account" })).toBeVisible();
     await expect(proxied.locator(".auth-card")).toContainText(`links the Tidepool account ${member.username} to your proxy identity ${proxyName}`);

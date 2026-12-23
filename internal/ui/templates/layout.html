@@ -6,9 +6,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   {{/* htmx's settings for the Content-Security-Policy (headers.go): no
        eval, no scripts in swapped content, and its indicator styles come
-       from app.css instead of an inline style element. Back and forward reload
-       the page instead of restoring a snapshot. */ -}}
-  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
+       from app.css instead of an inline style element. A swap settles
+       class, width and height but not style: htmx would copy a style
+       attribute a script left on the old element (Alpine's x-show, a
+       browser extension) onto the new one, an inline style the policy
+       blocks. Back and forward reload the page instead of restoring a
+       snapshot. */ -}}
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"],"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
   <title>{{.Title}} · Tidepool</title>
   {{/* Browsers ask for /favicon.ico unless a page names its icon. */ -}}
   <link rel="icon" href="{{asset "img/favicon.svg"}}" type="image/svg+xml">
