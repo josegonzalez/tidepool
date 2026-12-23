@@ -15,8 +15,12 @@ func TestDegradedHoldsTimers(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	v := e.running()
+	// The idle action's warnings are sent on time (§7.22).
+	if got := e.until(59*time.Minute+30*time.Second, v.ID); got != -1 {
+		t.Fatalf("an action ran after %s", got)
+	}
 	e.degrade()
-	e.clock.Advance(2 * time.Hour)
+	e.clock.Advance(time.Hour)
 	// The agent is seen, so the idle action doesn't wait for the
 	// offline grace.
 	e.beat(v.ID, vms.Heartbeat{})
@@ -33,10 +37,8 @@ func TestDegradedHoldsTimers(t *testing.T) {
 		t.Fatalf("timers of a paused server after recovery = %d, %v", ran, err)
 	}
 	e.wantState(v.ID, vms.StateRunning)
-	// Once the pause ends, the action runs.
-	e.clock.Advance(time.Hour + time.Minute)
-	e.beat(v.ID, vms.Heartbeat{})
-	if ran, _, err := e.svc.CheckTimers(e.t.Context()); err != nil || ran != 1 {
-		t.Fatalf("timers after the pause = %d, %v", ran, err)
+	// Once the pause ends, the action runs, its warnings sent before.
+	if got := e.until(time.Hour+time.Minute, v.ID); got != time.Hour {
+		t.Fatalf("the action ran after %s, want 1h", got)
 	}
 }

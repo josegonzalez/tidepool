@@ -7,15 +7,15 @@ import crypto from "node:crypto";
 import { expect } from "./fixtures.mjs";
 
 // serverMember joins a new developer (the join fixture) who may use a
-// template of their own, made for them with the regions nyc3 and sfo3,
-// and returns the member and the template's name.
-export async function serverMember(join, request, options = {}) {
+// template of their own, made for them with the regions nyc3 and sfo3
+// and the fields of spec, and returns the member and the template's name.
+export async function serverMember(join, request, options = {}, spec = {}) {
   const suffix = crypto.randomBytes(4).toString("hex");
   const template = "go-dev-" + suffix;
   let answer = await request.post("/api/admin/templates", {
     data: {
       name: template,
-      spec: { provider: "docker", image: "tidepool-go", regions: ["nyc3", "sfo3"], agent_install: "prebaked" },
+      spec: { provider: "docker", image: "tidepool-go", regions: ["nyc3", "sfo3"], agent_install: "prebaked", ...spec },
     },
   });
   expect(answer.status()).toBe(201);
@@ -53,6 +53,13 @@ export async function waitForState(member, id, state) {
 // an admin (the uitest build's hook).
 export async function agentConnected(request, id) {
   const answer = await request.post(`/test/vms/${id}/agent`);
+  expect(answer.status()).toBe(204);
+}
+
+// checkTimers runs the timers now, as an admin (the uitest build's
+// hook), sending the warnings that are due.
+export async function checkTimers(request) {
+  const answer = await request.post("/test/timers");
   expect(answer.status()).toBe(204);
 }
 

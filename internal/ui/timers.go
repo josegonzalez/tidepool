@@ -38,6 +38,46 @@ type timersView struct {
 	PausedBy      string
 	PauseOverride bool
 	HoldsLifetime bool
+	// IdleChip and LifeChip are the chips' warning classes (§7.22): amber
+	// once the timer's warning was sent, red in its last minute.
+	IdleChip, LifeChip string
+	// Warning is the banner of the server's pending warning, nil when it
+	// has none.
+	Warning *warningView
+}
+
+// warningView is the banner of a server's pending warning (§7.22), from
+// the first warning until the action runs or the deadline moves.
+type warningView struct {
+	// Reason is idle, lifetime or pause, and Text what the banner says:
+	// "Stops for being idle in 15 minutes".
+	Reason, Text string
+	// At is when the action runs or the pause ends.
+	At, AtText string
+	// Pause and Extend show the banner's buttons, which the viewer may
+	// use and the template allows: Pause pauses for as long as is
+	// allowed, and Extend extends the lifetime by ExtendBy.
+	Pause, Extend bool
+	ExtendBy      string
+	// ID and Href are the server's, for the buttons' ids and forms, and
+	// Back is the page the forms go back to: "home" from a card.
+	ID, Href, Back string
+}
+
+// extendStep is how far the banner's Extend button extends a lifetime,
+// at most what the template's extend.max_total leaves.
+const extendStep = time.Hour
+
+// chipClass is a timer chip's warning class at now for a timer at at:
+// "chip-danger" in its last minute and "chip-warn" once warned, "" else.
+func chipClass(at time.Time, warned bool, now time.Time) string {
+	switch {
+	case !warned:
+		return ""
+	case at.Sub(now) <= time.Minute:
+		return "chip-danger"
+	}
+	return "chip-warn"
 }
 
 // left writes how long until a timer as its chip does: 45s, 52m, 3h 5m,
@@ -76,7 +116,37 @@ func viewTimers(t vms.Timers, now time.Time) *timersView {
 		v.Paused, v.PausedBy, v.PauseOverride, v.HoldsLifetime = true, p.SetByName, p.Override, p.HoldsLifetime
 		v.PausedUntil, v.PausedUntilAt = at.Format("Jan 2 15:04 UTC"), at.Format(time.RFC3339)
 	}
+	if w := t.Warning; w != nil {
+		at := w.At.UTC()
+		text := w.Phrase(now)
+		if w.Reason == vms.ReasonPause {
+			text = "The " + text
+		} else {
+			text = strings.ToUpper(text[:1]) + text[1:]
+		}
+		v.Warning = &warningView{Reason: w.Reason, Text: text, At: at.Format(time.RFC3339), AtText: at.Format("15:04 UTC")}
+		v.IdleChip = chipClass(t.IdleAt, w.Reason == vms.ReasonIdle, now)
+		v.LifeChip = chipClass(t.LifetimeAt, w.Reason == vms.ReasonLifetime, now)
+	}
 	return v
+}
+
+// warningActions shows the banner's buttons that the forms f allow and
+// the template's rules allow, without an admin's override, which the
+// timers card's forms offer: Pause before an idle action or the end of a
+// pause, and before a lifetime action when a pause holds the lifetime;
+// Extend before a lifetime action, by extendStep or what the template
+// leaves.
+func warningActions(s *serverView, f timerForms, back string) {
+	if s.Timers == nil || s.Timers.Warning == nil {
+		return
+	}
+	w := s.Timers.Warning
+	w.ID, w.Href, w.Back = s.ID, s.Href, back
+	w.Pause = f.CanPause && !f.PauseOff && (w.Reason != vms.ReasonLifetime || f.PauseHoldsLifetime)
+	if by := min(extendStep, f.extendLeft); w.Reason == vms.ReasonLifetime && f.CanExtend && !f.ExtendOff && by > 0 {
+		w.Extend, w.ExtendBy = true, config.FormatDuration(by)
+	}
 }
 
 // timerForms are the detail page's pause and extend forms.
@@ -93,6 +163,10 @@ type timerForms struct {
 	// doesn't allow extending.
 	ExtendLeft, ExtendMax string
 	ExtendOff             bool
+	// extendLeft is ExtendLeft as a duration.
+	extendLeft time.Duration
+	// PauseHoldsLifetime says a pause holds the lifetime timer too.
+	PauseHoldsLifetime bool
 	// Admin says the caller may pass the limits, as an override.
 	Admin bool
 	// Field names the form an error is about: pause or extend.
@@ -110,13 +184,14 @@ func (u *UI) timerForms(r *http.Request, v vms.VM, admin bool) (timerForms, erro
 	if err != nil {
 		return f, err
 	}
-	f.PauseOff, f.ExtendOff = !pause.Allowed, !extend.Allowed
+	f.PauseOff, f.ExtendOff, f.PauseHoldsLifetime = !pause.Allowed, !extend.Allowed, pause.HoldsLifetime
 	f.CanPause = pause.Allowed || admin
 	f.PauseMax = config.FormatDuration(pause.Max.Std())
 	f.PauseTotal = config.FormatDuration(pause.MaxTotal.Std())
 	f.CanExtend = !v.LifetimeStartedAt.IsZero() && (extend.Allowed || admin)
 	f.ExtendMax = config.FormatDuration(extend.MaxTotal.Std())
-	f.ExtendLeft = config.FormatDuration(max(extend.MaxTotal.Std()-v.LifetimeExtension, 0))
+	f.extendLeft = max(extend.MaxTotal.Std()-v.LifetimeExtension, 0)
+	f.ExtendLeft = config.FormatDuration(f.extendLeft)
 	return f, nil
 }
 
@@ -183,6 +258,10 @@ func (u *UI) timerAction(field string, do func(r *http.Request, v vms.VM, p *aut
 				v = cur
 			}
 			u.serverDetailWith(w, r, v, cursor, status, "", detailError{Message: msg, Field: field})
+			return
+		}
+		if r.PostForm.Get("back") == "home" {
+			seeOther(w, "/")
 			return
 		}
 		seeOther(w, serversPage+"/"+v.ID)

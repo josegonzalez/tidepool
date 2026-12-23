@@ -506,15 +506,23 @@ func (a *Agent) refreshes(ctx context.Context, id Identity) {
 }
 
 // refreshStreams serves the control server's refresh streams, which say
-// the keys the agent trusts changed (§8.7.4), and hands every other
-// stream to next.
+// the keys the agent trusts changed (§8.7.4), and its notice streams,
+// whose message goes to the server's direct sessions (§7.22), and hands
+// every other stream to next.
 type refreshStreams struct {
 	refresh chan struct{}
+	notice  func(msg string)
 	next    tunnel.StreamHandler
 }
 
 // ServeStream implements tunnel.StreamHandler.
 func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
+	if h.Type == tunnel.TypeNotice && r.notice != nil {
+		if err := s.Accept(); err == nil && h.Message != "" {
+			r.notice(h.Message)
+		}
+		return
+	}
 	if h.Type != tunnel.TypeRefresh {
 		r.next.ServeStream(ctx, h, s)
 		return

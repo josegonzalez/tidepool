@@ -173,6 +173,7 @@ func (t *tapped) moshRequest(req *ssh.Request) bool {
 		return true
 	}
 	t.started, t.moshed = true, true
+	t.quiet.Store(true)
 	if req.WantReply {
 		_ = req.Reply(true, nil)
 	}

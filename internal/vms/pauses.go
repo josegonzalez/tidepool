@@ -128,6 +128,20 @@ func heldIn(pauses []Pause, from, to time.Time, lifetime bool) time.Duration {
 	return d
 }
 
+// heldUntil is when the last of the pauses that hold a timer and end
+// after from ends, in force or not, zero when none does: a timer that
+// passed while a pause held it is due when the pause ends, and stays so
+// after, so the warnings sent for that time stand (§7.22).
+func heldUntil(pauses []Pause, from time.Time, lifetime bool) time.Time {
+	var out time.Time
+	for _, p := range pauses {
+		if (!lifetime || p.HoldsLifetime) && p.End().After(from) {
+			out = latest(out, p.End())
+		}
+	}
+	return out
+}
+
 // held is how long the pauses hold a timer that began at from.
 func held(pauses []Pause, from time.Time, lifetime bool) time.Duration {
 	return heldIn(pauses, from, time.Time{}, lifetime)

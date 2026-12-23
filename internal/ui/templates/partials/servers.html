@@ -12,17 +12,39 @@
 {{- if .AgentMissing}} <span class="chip chip-danger" data-agent-missing title="Its agent stopped sending heartbeats">agent missing</span>{{end}}
 {{- end}}
 
+{{/* A server's pending warning (§7.22), on its page and its home card:
+     what runs and when, from the first warning until the action runs or
+     the deadline moves, with the Pause and Extend buttons the viewer may
+     use and the template allows. The buttons post plain forms, which go
+     back to the page they came from. */}}
+{{define "warning-banner" -}}
+<div class="notice notice-warn warning-banner" role="status" data-warning="{{.Reason}}">
+  <p class="warning-text">{{.Text}}, at <time datetime="{{.At}}" data-local>{{.AtText}}</time>.</p>
+  {{- if or .Pause .Extend}}
+  <div class="warning-actions">
+    {{- if .Pause}}
+    <form method="post" action="{{.Href}}/pause">{{if .Back}}<input type="hidden" name="back" value="{{.Back}}">{{end}}<button id="{{if .Back}}card-{{end}}warning-pause-{{.ID}}" class="btn" type="submit">Pause</button></form>
+    {{- end}}
+    {{- if .Extend}}
+    <form method="post" action="{{.Href}}/extend"><input type="hidden" name="duration" value="{{.ExtendBy}}">{{if .Back}}<input type="hidden" name="back" value="{{.Back}}">{{end}}<button id="{{if .Back}}card-{{end}}warning-extend-{{.ID}}" class="btn" type="submit">Extend {{.ExtendBy}}</button></form>
+    {{- end}}
+  </div>
+  {{- end}}
+</div>
+{{- end}}
+
 {{/* The home page's cards: the user's servers, newest first, then the
      new-server tile. A card's chips show how long a stopped server has
      been stopped, the pause in force with who set it, and how long
-     until the idle and lifetime actions run. The section reloads itself when one of them
+     until the idle and lifetime actions run, amber once warned and red
+     in the last minute, and a pending warning shows as its banner. The section reloads itself when one of them
      changes, from the live stream it opens, asking for the cards alone;
      its links and buttons have ids so htmx keeps their focus. A card's
      Start and Stop post a plain form and come back to the home page. */}}
 {{define "server-cards" -}}
 <section id="server-cards" class="servers" aria-labelledby="servers-heading"{{with .StreamURL}} hx-ext="sse" sse-connect="{{.}}"{{end}}>
   {{- if .StreamURL}}
-  <div hidden hx-get="/" hx-trigger="sse:activity, sse:reset" hx-target="#server-cards" hx-select="#server-cards" hx-swap="outerHTML"></div>
+  <div hidden hx-get="/" hx-trigger="sse:activity, sse:warning, sse:reset" hx-target="#server-cards" hx-select="#server-cards" hx-swap="outerHTML"></div>
   {{- end}}
   <div class="section-head">
     <h1 id="servers-heading">My servers</h1>
@@ -43,11 +65,12 @@
         {{- with .Since}}<span class="chip">{{.}}</span>{{end}}
         {{- with .Timers}}
         {{- if .Paused}}<span class="chip chip-warn" data-pause>paused until&nbsp;<time datetime="{{.PausedUntilAt}}" data-local>{{.PausedUntil}}</time>&nbsp;by {{.PausedBy}}</span>{{end}}
-        {{- with .Idle}}<span class="chip" data-timer="idle">idle {{.}}</span>{{end}}
-        {{- with .Life}}<span class="chip" data-timer="life">life {{.}}</span>{{end}}
+        {{- if .Idle}}<span class="chip{{with .IdleChip}} {{.}}{{end}}" data-timer="idle">idle {{.Idle}}</span>{{end}}
+        {{- if .Life}}<span class="chip{{with .LifeChip}} {{.}}{{end}}" data-timer="life">life {{.Life}}</span>{{end}}
         {{- end}}
       </div>
       {{- end}}
+      {{- with .Timers}}{{with .Warning}}{{template "warning-banner" .}}{{end}}{{end}}
       {{- if or .CanStart (eq .State "running")}}
       <div class="server-card-actions">
         {{- if .CanStart}}

@@ -2607,10 +2607,12 @@ paths:
         A server's state and progress log (PRD §7.4.1, §13.11) as
         Server-Sent Events, to a caller who may read the server
         (`GET /api/vms/{id}`): a `state` event with the server each time
-        its state changes, and a `progress` event with each line added to
-        its progress log, once it is stored. Read the server and its log
-        first, then follow the stream; a line's `id` tells a line already
-        read from a new one.
+        its state changes, a `progress` event with each line added to its
+        progress log, once it is stored, and a `warning` event each time
+        its pending warning changes (PRD §7.22): a warning was sent, or the
+        deadline one warned of moved. Read the server and its log first,
+        then follow the stream; a line's `id` tells a line already read
+        from a new one.
 
         The stream resumes, beats and ends as `/api/events` does: each
         event's `id` is opaque, and a client that reconnects sends the
@@ -2642,8 +2644,8 @@ paths:
         "200":
           description: |
             The event stream. Events are `state` (data: VM), `progress`
-            (data: VMEvent) and `reset` (data: `{}`); comments are
-            heartbeats.
+            (data: VMEvent), `warning` (data: VMWarningEvent) and `reset`
+            (data: `{}`); comments are heartbeats.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
@@ -4639,6 +4641,8 @@ components:
           $ref: "#/components/schemas/VMTimers"
         pause:
           $ref: "#/components/schemas/VMPause"
+        warning:
+          $ref: "#/components/schemas/VMWarning"
         agent_missing:
           type: boolean
           description: Set on a running server whose agent stopped sending heartbeats for three intervals (PRD §7.6.5); its direct sessions may not be recorded.
@@ -4674,6 +4678,39 @@ components:
           enum: [stop, terminate]
         lifetime_extended:
           $ref: "#/components/schemas/Duration"
+    VMWarning:
+      type: object
+      required: [reason, at, warned_at]
+      description: |
+        The server's pending warning (PRD §7.22): the earliest deadline
+        still ahead that a warning was sent for, before its idle or
+        lifetime action runs or its pause ends. Absent when there is none,
+        and, as `timers`, left out of the stream's state events. An action
+        never runs before its warnings, so `at` may be later than the
+        timer alone would say; the matching time in `timers` already
+        counts it.
+      properties:
+        reason:
+          type: string
+          enum: [idle, lifetime, pause]
+        action:
+          type: string
+          enum: [stop, terminate]
+          description: What runs at `at`; absent for a pause, which only ends.
+        at:
+          type: string
+          format: date-time
+          description: When the action runs or the pause ends, if nothing changes.
+        warned_at:
+          type: string
+          format: date-time
+          description: When the latest warning for `at` was sent.
+    VMWarningEvent:
+      type: object
+      description: A server stream's `warning` event, sent when the server's pending warning changes.
+      properties:
+        warning:
+          $ref: "#/components/schemas/VMWarning"
     VMPause:
       type: object
       required: [set_by_id, set_by, holds_lifetime, override, created_at, expires_at]

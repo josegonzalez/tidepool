@@ -148,6 +148,11 @@ type tapped struct {
 	// started itself, after which no request from the user goes on.
 	// forward reads the user's requests in order, and alone sets them.
 	started, moshed bool
+	// quiet is set once the session is a file transfer's or a mosh
+	// bootstrap's, which take no notices (notices.go); unbind stops the
+	// notices to the session.
+	quiet  atomic.Bool
+	unbind func()
 }
 
 // tapMessage is what the user sees when the watch ends a session for an
@@ -272,6 +277,9 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 			}
 			if startRequests[req.Type] {
 				t.started = true
+				if req.Type == "subsystem" {
+					t.quiet.Store(true)
+				}
 			}
 		}
 		if err := t.tap.Request(fromUser, req.Type, req.Payload); err != nil && fromUser {
@@ -291,6 +299,9 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 // first: the connection's, when it was closed, since closing it ends
 // both sides of the channel in either order; otherwise the channel's.
 func (t *tapped) close() {
+	if t.unbind != nil {
+		t.unbind()
+	}
 	reason := EndTarget
 	if t.userClosed.Load() && !t.byTap.Load() {
 		reason = EndClient

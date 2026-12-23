@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"net/http"
@@ -33,6 +34,7 @@ func init() {
 		"POST /test/vms/{id}/step":     {},
 		"POST /test/vms/{id}/session":  {},
 		"POST /test/vms/{id}/host-key": {},
+		"POST /test/timers":            {},
 	}}
 }
 
@@ -74,6 +76,8 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //   - POST /test/vms/{id}/host-key reports the form value report as the
 //     server's host keys, as its agent would, when set, and has the
 //     server present the form value present to the gateway, when set.
+//   - POST /test/timers runs the idle and lifetime timers now, sending
+//     the warnings that are due, rather than at their next wake-up.
 func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service, keys *hostkeys.Service) func(chi.Router) {
 	var seed sync.Once
 	return func(r chi.Router) {
@@ -109,6 +113,17 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 				err = svc.Bootstrapped(r.Context(), id, vms.Result{Run: p.Run, OK: true})
 			}
 			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/timers", func(w http.ResponseWriter, r *http.Request) {
+			// The timers run now, sending the warnings that are due,
+			// rather than at the timers' next wake-up. They run with no
+			// actor, as the timers' own loop does, so the feed's entries
+			// read as they would.
+			if _, _, err := svc.CheckTimers(context.Background()); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

@@ -206,6 +206,9 @@ function followServer() {
     appendLine(line);
   });
   source.addEventListener("state", reloadPanel);
+  // A warning sent, or one whose deadline moved, shows or drops the
+  // banner (§7.22).
+  source.addEventListener("warning", reloadPanel);
   source.addEventListener("reset", reloadPanel);
 }
 

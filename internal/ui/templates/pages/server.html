@@ -19,7 +19,9 @@
      card shows the idle and lifetime timers and the pause in force, with
      who set it, and the pause, resume and extend forms the template and
      the caller allow (timers.go); an admin's forms say they may pass the
-     template's limits, as an override. */}}
+     template's limits, as an override. A pending warning (§7.22) shows
+     as a banner above the columns, with Pause and Extend where allowed,
+     and a warning event on the stream reloads the panel. */}}
 {{define "content" -}}
 {{with .Page -}}
 {{- $vm := .VM}}
@@ -66,6 +68,7 @@
   {{- range .Warnings}}
   <p class="notice notice-warn" role="status" data-quota-warning>Quota warning: {{.}}.</p>
   {{- end}}
+  {{- with $vm.Timers}}{{with .Warning}}{{template "warning-banner" .}}{{end}}{{end}}
   {{- if and (eq $vm.State "failed") $vm.Error}}
   <p class="server-failure">Failed: {{$vm.Error}}</p>
   {{- end}}
@@ -119,8 +122,8 @@
       <section class="card side-card" aria-labelledby="timers-heading" data-timers>
         <h2 id="timers-heading" class="caption">Timers</h2>
         <dl class="details timers">
-          <dt class="muted">Idle</dt><dd>{{if .Idle}}<span class="chip" data-timer="idle">{{.Idle}} left</span> then {{.IdleAction}}{{if .Offline}} <span class="muted">(agent offline: waits for its grace)</span>{{end}}{{else}}<span class="muted">not running</span>{{end}}</dd>
-          <dt class="muted">Lifetime</dt><dd>{{if .Life}}<span class="chip" data-timer="life">{{.Life}} left</span> then {{.LifeAction}}{{else}}<span class="muted">-</span>{{end}}{{with .Extended}} <span class="muted">(extended by {{.}})</span>{{end}}</dd>
+          <dt class="muted">Idle</dt><dd>{{if .Idle}}<span class="chip{{with .IdleChip}} {{.}}{{end}}" data-timer="idle">{{.Idle}} left</span> then {{.IdleAction}}{{if .Offline}} <span class="muted">(agent offline: waits for its grace)</span>{{end}}{{else}}<span class="muted">not running</span>{{end}}</dd>
+          <dt class="muted">Lifetime</dt><dd>{{if .Life}}<span class="chip{{with .LifeChip}} {{.}}{{end}}" data-timer="life">{{.Life}} left</span> then {{.LifeAction}}{{else}}<span class="muted">-</span>{{end}}{{with .Extended}} <span class="muted">(extended by {{.}})</span>{{end}}</dd>
           {{- if .Paused}}
           <dt class="muted">Paused</dt><dd data-pause><span class="chip chip-warn">paused until&nbsp;<time datetime="{{.PausedUntilAt}}" data-local>{{.PausedUntil}}</time></span> by {{.PausedBy}}{{if .PauseOverride}} <span class="muted">(admin override)</span>{{end}}{{if not .HoldsLifetime}} <span class="muted">(idle timer only)</span>{{end}}</dd>
           {{- end}}

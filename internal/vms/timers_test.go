@@ -391,7 +391,12 @@ func TestTimersFaults(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	v := e.running()
-	e.clock.Advance(2 * time.Hour)
+	// The warnings are sent on time, so the action is due at the idle
+	// timeout.
+	if got := e.until(59*time.Minute+30*time.Second, v.ID); got != -1 {
+		t.Fatalf("an action ran after %s", got)
+	}
+	e.clock.Advance(30 * time.Second)
 	e.beat(v.ID, vms.Heartbeat{})
 	for _, event := range []string{"INSERT ON audit_events", "INSERT ON activity_events", "INSERT ON jobs", "INSERT ON vm_events"} {
 		drop := e.fault(event, "")

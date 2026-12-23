@@ -82,6 +82,9 @@ func (c *ListCommand) Run(args []string) int {
 			if v.AgentMissing {
 				state += " (agent missing)"
 			}
+			if v.Warning != nil {
+				state += " (" + warningText(*v.Warning) + ")"
+			}
 			rows = append(rows, []string{v.Id, v.Name, v.Owner, v.Template, v.Region, state})
 		}
 		return c.OutputTable([]string{"ID", "Name", "Owner", "Template", "Region", "State"}, rows)

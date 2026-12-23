@@ -258,8 +258,10 @@ type Server struct {
 	userChannels map[string]int
 	userSessions map[string]int
 	refusals     map[string]refusalWindow
-	wg           sync.WaitGroup
-	listener     net.Listener
+	// notices are the sessions each server's notices go to.
+	notices  notices
+	wg       sync.WaitGroup
+	listener net.Listener
 }
 
 // refusalWindow counts a user's audited refusals in the current minute.

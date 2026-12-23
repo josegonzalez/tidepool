@@ -1915,6 +1915,45 @@ func (e VMTimersLifetimeAction) Valid() bool {
 	}
 }
 
+// Defines values for VMWarningAction.
+const (
+	VMWarningActionStop      VMWarningAction = "stop"
+	VMWarningActionTerminate VMWarningAction = "terminate"
+)
+
+// Valid indicates whether the value is a known member of the VMWarningAction enum.
+func (e VMWarningAction) Valid() bool {
+	switch e {
+	case VMWarningActionStop:
+		return true
+	case VMWarningActionTerminate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VMWarningReason.
+const (
+	VMWarningReasonIdle     VMWarningReason = "idle"
+	VMWarningReasonLifetime VMWarningReason = "lifetime"
+	VMWarningReasonPause    VMWarningReason = "pause"
+)
+
+// Valid indicates whether the value is a known member of the VMWarningReason enum.
+func (e VMWarningReason) Valid() bool {
+	switch e {
+	case VMWarningReasonIdle:
+		return true
+	case VMWarningReasonLifetime:
+		return true
+	case VMWarningReasonPause:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivityWhoParam.
 const (
 	ActivityWhoParamAll  ActivityWhoParam = "all"
@@ -4489,6 +4528,15 @@ type VM struct {
 
 	// WaitingForProvider Set while one of the server's jobs waits for its provider, which is degraded, to recover (PRD §7.34.4).
 	WaitingForProvider bool `json:"waiting_for_provider"`
+
+	// Warning The server's pending warning (PRD §7.22): the earliest deadline
+	// still ahead that a warning was sent for, before its idle or
+	// lifetime action runs or its pause ends. Absent when there is none,
+	// and, as `timers`, left out of the stream's state events. An action
+	// never runs before its warnings, so `at` may be later than the
+	// timer alone would say; the matching time in `timers` already
+	// counts it.
+	Warning *VMWarning `json:"warning,omitempty"`
 }
 
 // VMArch defines model for VM.Arch.
@@ -4634,6 +4682,43 @@ type VMTimersIdleAction string
 
 // VMTimersLifetimeAction defines model for VMTimers.LifetimeAction.
 type VMTimersLifetimeAction string
+
+// VMWarning The server's pending warning (PRD §7.22): the earliest deadline
+// still ahead that a warning was sent for, before its idle or
+// lifetime action runs or its pause ends. Absent when there is none,
+// and, as `timers`, left out of the stream's state events. An action
+// never runs before its warnings, so `at` may be later than the
+// timer alone would say; the matching time in `timers` already
+// counts it.
+type VMWarning struct {
+	// Action What runs at `at`; absent for a pause, which only ends.
+	Action *VMWarningAction `json:"action,omitempty"`
+
+	// At When the action runs or the pause ends, if nothing changes.
+	At     time.Time       `json:"at"`
+	Reason VMWarningReason `json:"reason"`
+
+	// WarnedAt When the latest warning for `at` was sent.
+	WarnedAt time.Time `json:"warned_at"`
+}
+
+// VMWarningAction What runs at `at`; absent for a pause, which only ends.
+type VMWarningAction string
+
+// VMWarningReason defines model for VMWarning.Reason.
+type VMWarningReason string
+
+// VMWarningEvent A server stream's `warning` event, sent when the server's pending warning changes.
+type VMWarningEvent struct {
+	// Warning The server's pending warning (PRD §7.22): the earliest deadline
+	// still ahead that a warning was sent for, before its idle or
+	// lifetime action runs or its pause ends. Absent when there is none,
+	// and, as `timers`, left out of the stream's state events. An action
+	// never runs before its warnings, so `at` may be later than the
+	// timer alone would say; the matching time in `timers` already
+	// counts it.
+	Warning *VMWarning `json:"warning,omitempty"`
+}
 
 // ActivityKindParam defines model for ActivityKindParam.
 type ActivityKindParam = ActivityKind
