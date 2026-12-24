@@ -15,7 +15,7 @@
 # and Dependabot moves both. The image has no host keys: each container makes
 # its own the first time the agent starts sshd. It runs no service but tini,
 # the agent and sshd.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # openssh-server is sshd; sudo is for the owner's account (§7.9.2); tini is
 # PID 1, reaping sshd, which leaves the agent's process as a daemon, and
