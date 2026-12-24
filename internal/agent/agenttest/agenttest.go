@@ -37,6 +37,8 @@ type Machine struct {
 	lastPID int
 	// installs maps a package manager to the commands it installs.
 	installs map[string][]string
+	// handlers fake commands as tests say (Handle).
+	handlers map[string]func(ctx context.Context, out io.Writer, args []string) error
 }
 
 // Commands are the image's commands, under /usr/sbin and /usr/bin.
@@ -132,12 +134,23 @@ func (m *Machine) Ran() []string {
 	return slices.Clone(m.commands)
 }
 
+// Handle makes the command named name (its base name) run fn, with its
+// arguments, rather than what Run fakes for it. Fail still wins.
+func (m *Machine) Handle(name string, fn func(ctx context.Context, out io.Writer, args []string) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.handlers == nil {
+		m.handlers = map[string]func(context.Context, io.Writer, []string) error{}
+	}
+	m.handlers[name] = fn
+}
+
 // Run fakes a command, as agent.HostSystem's Command.
 func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...string) error {
 	base := filepath.Base(name)
 	m.mu.Lock()
 	m.commands = append(m.commands, strings.Join(append([]string{base}, args...), " "))
-	err, output := m.fail[base], m.output[base]
+	err, output, h := m.fail[base], m.output[base], m.handlers[base]
 	m.mu.Unlock()
 	if output != "" {
 		_, _ = io.WriteString(out, output)
@@ -147,6 +160,9 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if h != nil {
+		return h(ctx, out, args)
 	}
 	// The agent's commands name the account last, after their flags.
 	a := func(i int) string {

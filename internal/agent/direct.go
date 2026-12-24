@@ -74,6 +74,9 @@ type directSessions struct {
 	// gateway keeps the ports of the agent's loopback connections, which
 	// carry the gateway's sessions.
 	gateway *portSet
+	// homeNotice, when set, is the line written into each new direct
+	// session, "" for none, as a temporary home's warning (§7.9.6).
+	homeNotice func() string
 
 	mu  sync.Mutex
 	cfg directConfig
@@ -343,7 +346,7 @@ func (d *directSessions) run(ctx context.Context) {
 				return nil
 			}
 			return []directsession.Account{{Login: c.Login, UID: c.UID}}
-		}, Logger: d.log, Clock: d.clock})
+		}, Notice: d.homeNotice, Logger: d.log, Clock: d.clock})
 	if err == nil {
 		err = srv.Listen()
 	}

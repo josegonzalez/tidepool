@@ -4,6 +4,8 @@
 - [Development](development.md) - setting up, tasks, test tiers, the coverage gate and the code layout, for people working on Tidepool.
 - [Docker provider](../examples/providers/docker/README.md) - installing and configuring the Docker example provider: hosts, sizes and the options templates choose.
 - [OpenTofu Docker module](../examples/providers/opentofu-docker/README.md) - installing and configuring the OpenTofu Docker example module: its host, sizes, the options templates choose and what it doesn't support yet.
+- [NFS network homes](../examples/storage/nfs/README.md) - mount and unmount scripts that give a template's servers shared homes on an NFS export.
+- [JuiceFS network homes](../examples/storage/juicefs/README.md) - mount and unmount scripts that give a template's servers shared homes on a JuiceFS volume.
 
 ## Internals
 

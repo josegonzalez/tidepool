@@ -100,9 +100,21 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 				keys, bundle := o.Trust()
 				out.SshCaKey, out.SshCaKeys, out.CaBundle = keys[0], keys, string(bundle)
 			}
-			server.WriteJSON(w, http.StatusOK, out)
+			WritePlan(w, out)
 		})
 	}
+}
+
+// WritePlan writes a plan as GET /agent/bootstrap's answer. Its scripts
+// keep <, > and & as they are rather than escaped six bytes each, so
+// the largest plan fits what the agent reads (§7.9.6.1).
+func WritePlan(w http.ResponseWriter, out gen.AgentBootstrap) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(out)
 }
 
 // seconds is d in whole seconds, rounded up, so a wait of less than a
@@ -112,8 +124,7 @@ func seconds(d time.Duration) int { return int(math.Ceil(d.Seconds())) }
 // PlanJSON is a plan as the agent reads it.
 func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	out := gen.AgentBootstrap{Bootstrap: p.Bootstrap, Run: optional(p.Run), Steps: make([]gen.BootstrapStep, len(p.Steps)),
-		Account: gen.AgentAccount{Login: p.Account.Login, Uid: p.Account.UID, Gid: p.Account.GID,
-			Principal: p.Account.Principal, Sudo: p.Account.Sudo},
+		Account:  AccountJSON(p.Account),
 		SshCaKey: p.CAKey, SshCaKeys: []string{p.CAKey}, SetupScript: p.SetupScript, Attempts: p.Attempts, BackoffSeconds: seconds(p.Backoff),
 		Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: seconds(p.Heartbeat.Interval),
 			Signals: make([]gen.AgentHeartbeatPlanSignals, len(p.Heartbeat.Signals)), CpuPercent: p.Heartbeat.CPUPercent,
@@ -148,6 +159,35 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		out.Sync = &gen.AgentSyncPlan{Home: p.Sync.Home, PushIntervalSeconds: max(seconds(p.Sync.PushInterval), 1),
 			Excludes: list(p.Sync.Excludes), MaxBytes: p.Sync.MaxBytes}
 	}
+	out.NetworkHome = NetworkHomeJSON(p.NetworkHome)
+	return out
+}
+
+// AccountJSON is an account as the agent reads it.
+func AccountJSON(a vms.Account) gen.AgentAccount {
+	return gen.AgentAccount{Login: a.Login, Uid: a.UID, Gid: a.GID, Principal: a.Principal, Sudo: a.Sudo}
+}
+
+// NetworkHomeJSON is a network home's plan as the agent reads it, in its
+// plan and in an unmount request, nil for none. Its credential values
+// are the owner's secrets: never logged.
+func NetworkHomeJSON(n *vms.NetworkHomePlan) *gen.AgentNetworkHome {
+	if n == nil {
+		return nil
+	}
+	unreachable := gen.AgentNetworkHomeUnreachableFail
+	if n.Local {
+		unreachable = gen.AgentNetworkHomeUnreachableLocal
+	}
+	out := &gen.AgentNetworkHome{Home: n.Home, MountScript: n.MountScript, UnmountScript: n.UnmountScript,
+		Unreachable: unreachable, Credentials: list(n.Credentials), CredentialValues: map[string][]byte{}}
+	for k, v := range n.Values {
+		out.CredentialValues[k] = v
+	}
+	if n.Mode != "" {
+		m := gen.AgentNetworkHomeMode(n.Mode)
+		out.Mode = &m
+	}
 	return out
 }
 
@@ -158,8 +198,14 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
 	return map[string]tunnel.MessageType{
 		tunnel.MessageStep: {MaxBody: tunnel.MaxStepBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentStepMessage) error {
-			return svc.ReportStep(ctx, id, vms.StepReport{Run: m.Run, Step: string(m.Step), Status: string(m.Status),
-				Detail: deref(m.Detail)})
+			r := vms.StepReport{Run: m.Run, Step: string(m.Step), Status: string(m.Status), Detail: deref(m.Detail)}
+			if m.Home != nil {
+				r.Home = string(*m.Home)
+			}
+			return svc.ReportStep(ctx, id, r)
+		})},
+		tunnel.MessageHome: {MaxBody: tunnel.MaxHomeBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentHomeMessage) error {
+			return svc.ReportHome(ctx, id, vms.HomeReport{Home: string(m.Home), Detail: deref(m.Detail), Tunnel: tunnel.From(ctx)})
 		})},
 		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
 			step := ""
@@ -217,6 +263,14 @@ func AgentOpened(svc *vms.Service, log *slog.Logger) func(ctx context.Context, a
 		}
 		if err := svc.AgentConnected(context.WithoutCancel(ctx), agent.ID, h.Version); err != nil {
 			log.Error("vms: recording a server's agent", slog.String("vm", agent.ID), slog.String("error", err.Error()))
+		}
+		// The tunnel may report the server's home once, until it closes.
+		if t := tunnel.From(ctx); t != nil {
+			svc.HomeTunnelOpened(agent.ID, t)
+			go func() {
+				<-t.Done()
+				svc.HomeTunnelClosed(agent.ID, t)
+			}()
 		}
 	}
 }

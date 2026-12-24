@@ -113,6 +113,9 @@ var DefaultRules = map[string]Rule{
 	"GET /api/users":                                         ruleAdmin,
 	"GET /api/users/{id}":                                    ruleAdmin,
 	"GET /api/users/{id}/keys":                               ruleAdmin,
+	"GET /api/users/{id}/home-credentials":                   ruleAdmin,
+	"PUT /api/users/{id}/home-credentials/{name}":            ruleAdmin,
+	"DELETE /api/users/{id}/home-credentials/{name}":         ruleAdmin,
 	"GET /api/invites":                                       ruleAdmin,
 	"POST /api/users":                                        ruleAdminBrowser,
 	"PATCH /api/users/{id}":                                  ruleAdminBrowser,
@@ -345,11 +348,13 @@ var DefaultRules = map[string]Rule{
 	// Linking built-in accounts to proxy identities (#99): a link invite
 	// is made on the invites or the user's admin page, and admins unlink
 	// from a browser session.
-	"DELETE /api/users/{id}/proxy-link":           ruleAdminBrowser,
-	"DELETE /api/users/{id}/keys/{key_id}":        ruleAdminBrowser,
-	"POST /admin/users/{id}/keys/{key_id}/remove": ruleAdminBrowser,
-	"POST /admin/users/{id}/link-invite":          ruleAdminBrowser,
-	"POST /admin/users/{id}/proxy-link/remove":    ruleAdminBrowser,
+	"DELETE /api/users/{id}/proxy-link":                    ruleAdminBrowser,
+	"DELETE /api/users/{id}/keys/{key_id}":                 ruleAdminBrowser,
+	"POST /admin/users/{id}/keys/{key_id}/remove":          ruleAdminBrowser,
+	"POST /admin/users/{id}/home-credentials":              ruleAdminBrowser,
+	"POST /admin/users/{id}/home-credentials/{name}/unset": ruleAdminBrowser,
+	"POST /admin/users/{id}/link-invite":                   ruleAdminBrowser,
+	"POST /admin/users/{id}/proxy-link/remove":             ruleAdminBrowser,
 
 	// The agent listener (§13.12, #36): joining takes a join token, and
 	// everything else the agent's certificate.

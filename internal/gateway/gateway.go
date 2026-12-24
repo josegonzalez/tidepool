@@ -225,6 +225,10 @@ type Options struct {
 	// auth.Service.Permissions); without it developers may forward
 	// nothing. Admins may forward both.
 	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
+	// Notice, when set, returns a line written on the stderr of each
+	// session to the target that starts a shell or a command, "" for
+	// none, as a temporary home's warning (ServerNotice, §7.9.6).
+	Notice func(ctx context.Context, t Target) string
 	// Limiter counts failed keys and stalled connections per address and
 	// network; a new one when nil.
 	Limiter *auth.GatewayLimiter

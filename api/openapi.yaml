@@ -1240,6 +1240,98 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/users/{id}/home-credentials:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listHomeCredentials
+      tags: [Users]
+      summary: List a user's home credentials
+      description: |
+        The user's home credentials (PRD §7.9.6.1) by name: each one a
+        template's `home_network.credentials` names, and each one set,
+        with whether it is set and when. Values are never shown. Admins
+        only.
+      responses:
+        "200":
+          description: The credentials.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeCredentialList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/home-credentials/{name}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/HomeCredentialNamePath"
+    put:
+      operationId: setHomeCredential
+      tags: [Users]
+      summary: Set a user's home credential
+      description: |
+        Sets the user's home credential of the name, replacing any value
+        it had (PRD §7.9.6.1): the bytes in `value`, in base64, at most
+        64 KiB, sealed at rest with the provider environment key. The
+        agent of a server the user owns gets it in its plan, for the
+        network home's scripts. The audit log names the credential,
+        never its value. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeCredentialSet"
+      responses:
+        "204":
+          description: The credential is set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: unsetHomeCredential
+      tags: [Users]
+      summary: Unset a user's home credential
+      description: Removes the user's home credential of the name; 404 when it isn't set. Admins only.
+      responses:
+        "204":
+          description: The credential is unset.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/users/{id}/tokens:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -4949,6 +5041,13 @@ components:
       description: The object's id.
       schema:
         type: string
+    HomeCredentialNamePath:
+      name: name
+      in: path
+      required: true
+      description: The home credential's name, as templates name it.
+      schema:
+        type: string
     KeyIDPath:
       name: key_id
       in: path
@@ -5899,8 +5998,10 @@ components:
           $ref: "#/components/schemas/BootstrapStatus"
     BootstrapStep:
       type: string
-      description: A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
-      enum: [mounts, sshd, setup_script, account, sync_restore]
+      description: >-
+        A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD
+        §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
+      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -6051,6 +6152,53 @@ components:
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
           items:
             type: string
+        network_home:
+          $ref: "#/components/schemas/AgentNetworkHome"
+    AgentNetworkHome:
+      type: object
+      required: [home, mount_script, unmount_script, unreachable, credentials, credential_values]
+      additionalProperties: false
+      description: >-
+        A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount
+        script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`,
+        `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and
+        `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount
+        stream's request, with the account, so an agent that restarted can unmount.
+      properties:
+        home:
+          type: string
+          description: The home's path, an absolute path, where the mount script mounts it.
+        mount_script:
+          type: string
+        unmount_script:
+          type: string
+        unreachable:
+          type: string
+          enum: [fail, local]
+          x-enum-varnames: [AgentNetworkHomeUnreachableFail, AgentNetworkHomeUnreachableLocal]
+          description: >-
+            What a server gets when the mount script fails its last attempt: `fail` fails the bootstrap, and `local`
+            a temporary home on the server's own disk.
+        credentials:
+          type: array
+          description: The owner's home credentials the template names (PRD §7.9.6.1).
+          items:
+            type: string
+        credential_values:
+          type: object
+          description: >-
+            The owner's values of those credentials that are set, in base64, by name: never logged. The agent writes
+            each to a file of its own in a root-only folder, `TIDEPOOL_HOME_CREDENTIALS`, for the script's run only.
+          additionalProperties:
+            type: string
+            format: byte
+        mode:
+          type: string
+          enum: [network, local, unmounted]
+          x-enum-varnames: [AgentNetworkHomeModeNetwork, AgentNetworkHomeModeLocal, AgentNetworkHomeModeUnmounted]
+          description: >-
+            The home the server has now, absent before its first mount: the agent tells its direct sessions of a
+            temporary or missing home after it restarts.
     AgentSyncPlan:
       type: object
       required: [home, push_interval_seconds, excludes, max_bytes]
@@ -6468,14 +6616,16 @@ components:
       properties:
         mode:
           type: string
-          enum: [none, volume, fresh, copy]
-          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh, VMHomeModeCopy]
+          enum: [none, volume, fresh, copy, network, local]
+          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh, VMHomeModeCopy, VMHomeModeNetwork, VMHomeModeLocal]
           description: >-
             `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at
             terminate, because the home volume was attached to another server, `copy` for a writable copy of the home
             from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written
-            back, and `none` for a home on the server's
-            own disk (a template whose home mode isn't `block`, or a provider without volumes).
+            back, `network` for a network home the template's mount script mounts (PRD §7.9.6), `local` for a
+            network home's temporary stand-in on the server's own disk, as the mount script failed at the last boot,
+            and `none` for a home on the server's own disk (a template whose home mode isn't `block` or `network`,
+            or a provider without volumes).
         holder_id:
           type: string
           description: For `fresh` and `copy`, the server that held the home volume.
@@ -6642,6 +6792,29 @@ components:
           $ref: "#/components/schemas/BootstrapStep"
         status:
           $ref: "#/components/schemas/BootstrapStatus"
+        detail:
+          type: string
+        home:
+          type: string
+          enum: [network, local]
+          x-enum-varnames: [AgentStepMessageHomeNetwork, AgentStepMessageHomeLocal]
+          description: >-
+            On a `network_mount` step's success, the home the server got: `network` for the network home, or `local`
+            for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
+    AgentHomeMessage:
+      type: object
+      description: >-
+        The control stream's `home` message (PRD §7.9.6): the agent found the network home unmounted at a tunnel
+        open outside a bootstrap run, as after a reboot Tidepool didn't make, and mounted it again (`network`), gave
+        the server a temporary home (`local`) or couldn't (`unmounted`), with the mount's output or error in
+        `detail`. At most 8 KiB.
+      required: [home]
+      additionalProperties: false
+      properties:
+        home:
+          type: string
+          enum: [network, local, unmounted]
+          x-enum-varnames: [AgentHomeMessageHomeNetwork, AgentHomeMessageHomeLocal, AgentHomeMessageHomeUnmounted]
         detail:
           type: string
     AgentBootstrapMessage:
@@ -7494,6 +7667,45 @@ components:
         created_at:
           type: string
           format: date-time
+    HomeCredentialList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeCredential"
+    HomeCredential:
+      type: object
+      required: [name, set, templates]
+      additionalProperties: false
+      description: A user's home credential, without its value (PRD §7.9.6.1).
+      properties:
+        name:
+          type: string
+        set:
+          type: boolean
+        set_at:
+          type: string
+          format: date-time
+        set_by:
+          type: string
+          description: The admin who set it.
+        templates:
+          type: array
+          description: The templates whose network home names it.
+          items:
+            type: string
+    HomeCredentialSet:
+      type: object
+      required: [value]
+      additionalProperties: false
+      properties:
+        value:
+          type: string
+          format: byte
+          description: The credential's bytes, in base64, at most 64 KiB.
     SSHKeyList:
       type: object
       required: [items]
@@ -8230,6 +8442,35 @@ components:
           enum: [prebaked, cloud_init]
         setup_script:
           type: string
+        home_network:
+          type: object
+          additionalProperties: false
+          description: >-
+            How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which
+            only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the
+            mount script keeps failing.
+          properties:
+            mount_script:
+              type: string
+              description: Mounts the owner's home at `$TIDEPOOL_HOME` at every boot.
+            unmount_script:
+              type: string
+              description: Unmounts it before a stop or terminate.
+            unreachable:
+              type: string
+              enum: [fail, local]
+              description: >-
+                `fail` (the default) fails the bootstrap when the mount script fails its last attempt, and `local`
+                gives the server a temporary home on its own disk, with a warning in every session and on its page.
+            credentials:
+              type: array
+              maxItems: 8
+              description: >-
+                The names of the owner's home credentials the scripts need (PRD §7.9.6.1), such as `keytab`: lowercase
+                letters, digits and underscores, starting with a letter, at most 32 long. Admins set each user's
+                values; the agent gets them only on that user's servers.
+              items:
+                type: string
         home_seed:
           $ref: "#/components/schemas/TemplateHomeSeed"
         data_seed:
@@ -8463,7 +8704,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
-          required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_seed,
+          required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_network, home_seed,
             data_seed, devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]

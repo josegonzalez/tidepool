@@ -12,6 +12,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/query"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
@@ -107,6 +108,10 @@ func (u *UI) mountAdmin(r chi.Router) {
 	r.Post(adminUsersPage+"/{id}/link-invite", u.createUserLinkInvite)
 	r.Post(adminUsersPage+"/{id}/proxy-link/remove", u.unlinkUserProxy)
 	r.Post(adminUsersPage+"/{id}/keys/{key_id}/remove", u.removeUserKey)
+	if u.homeCreds != nil {
+		r.Post(adminUsersPage+"/{id}/home-credentials", u.setHomeCredential)
+		r.Post(adminUsersPage+"/{id}/home-credentials/{name}/unset", u.unsetHomeCredential)
+	}
 
 	r.Get(adminInvitesPage, u.invitesPage)
 	r.Post(adminInvitesPage, u.createInvite)
@@ -193,7 +198,14 @@ func adminError(err error) (int, string) {
 	if status, msg := quotaError(err); status != 0 {
 		return status, msg
 	}
+	if ie, ok := errors.AsType[*homecreds.InputError](err); ok {
+		return http.StatusBadRequest, "The credential's " + ie.Field + " " + ie.Msg + "."
+	}
 	switch {
+	case errors.Is(err, errBadBase64):
+		return http.StatusBadRequest, "The value is marked base64 but isn't valid base64."
+	case errors.Is(err, homecreds.ErrNotSet):
+		return http.StatusNotFound, "The user has no home credential of that name."
 	case errors.Is(err, auth.ErrSelf):
 		return http.StatusConflict, "You can't change your own role or disable yourself. Ask another admin."
 	case errors.Is(err, auth.ErrLastAdmin):

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"sync"
 
@@ -60,6 +61,49 @@ func (t *tapped) bindNotices(ct connTap) {
 		return
 	}
 	t.unbind = ct.ss.srv.notices.add(ct.ss.target.Agent.ID, t)
+}
+
+// startNotice writes the line Options.Notice gives the session's server,
+// if any, on the stderr of a session that starts a shell or a command,
+// as a network home's temporary stand-in's warning (§7.9.6). It runs in
+// a goroutine of its own, as Notify's writes do, so neither the lookup
+// nor a client that reads slowly holds up the session's requests; it
+// returns a channel closed once it is done.
+func (t *tapped) startNotice() <-chan struct{} {
+	done := make(chan struct{})
+	ct, ok := t.tap.(connTap)
+	if !ok || ct.ss.srv.o.Notice == nil {
+		close(done)
+		return done
+	}
+	ctx := ct.ss.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		defer close(done)
+		if msg := ct.ss.srv.o.Notice(ctx, ct.ss.target); msg != "" {
+			_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
+		}
+	}()
+	return done
+}
+
+// HomeNoticer finds the line written into each new session on a server
+// (vms.Service).
+type HomeNoticer interface {
+	HomeNotice(ctx context.Context, vmID string) string
+}
+
+// ServerNotice returns the Options.Notice of servers: their home's
+// warning, as a temporary local home's (§7.9.6). Hosts get none.
+func ServerNotice(servers HomeNoticer) func(ctx context.Context, t Target) string {
+	return func(ctx context.Context, t Target) string {
+		if t.Agent.Kind != pki.KindVM {
+			return ""
+		}
+		return servers.HomeNotice(ctx, t.Agent.ID)
+	}
 }
 
 // Notify writes msg, as `tidepool: <msg>`, on the stderr of each session

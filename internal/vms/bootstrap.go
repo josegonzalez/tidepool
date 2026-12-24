@@ -23,9 +23,10 @@ import (
 // and data volumes the provider mounted are given to the owner (only
 // when the server has volumes, on every run so a start remounts them),
 // sshd trusts Tidepool's SSH CA, the template's setup script runs as
-// root before the user exists (§7.20.2), the owner's account is made,
-// and a sync home is restored into it (§7.9.5, StepSyncRestore in
-// sync.go), only for a sync home server.
+// root before the user exists (§7.20.2), a network home is mounted
+// (§7.9.6, StepNetworkMount in networkhome.go, only for a network home),
+// the owner's account is made, and a sync home is restored into it
+// (§7.9.5, StepSyncRestore in sync.go), only for a sync home server.
 const (
 	StepMounts      = "mounts"
 	StepSSHD        = "sshd"
@@ -34,7 +35,7 @@ const (
 )
 
 // Steps lists the steps in order.
-var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepAccount, StepSyncRestore}
+var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore}
 
 // A step's statuses in the progress log.
 const (
@@ -118,6 +119,9 @@ type Plan struct {
 	// Sync is a sync home server's sync settings (§7.9.5), nil for any
 	// other.
 	Sync *SyncPlan
+	// NetworkHome is how the network_mount step mounts a network home
+	// (§7.9.6), nil for any other home.
+	NetworkHome *NetworkHomePlan
 }
 
 // Account is a user's account on a server.
@@ -164,15 +168,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		pool         string
 		hasOwner     bool
 		claimPending bool
+		homeMode     string
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0 FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
 		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
-			&claimPending)
+			&claimPending, &homeMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -205,6 +210,12 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		if p.Sync, err = s.syncPlan(ctx, ownerID, login, set); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the sync home of %s: %w", id, err)
 		}
+		// The owner's home credentials go only to a server they own:
+		// never to an unclaimed pool server (§7.9.6.1).
+		p.NetworkHome = networkHomePlan(set, login)
+		if err := s.fillNetworkHome(ctx, p.NetworkHome, ownerID, homeMode); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the network home of %s: %w", id, err)
+		}
 	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()
@@ -231,6 +242,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		case step == StepSetupScript && (p.SetupScript == "" || bootstrapped):
 		case step == StepMounts && len(p.Volumes) == 0:
 		case step == StepSyncRestore && p.Sync == nil:
+		case step == StepNetworkMount && p.NetworkHome == nil:
 		case step == StepAccount && unclaimed:
 			// A pool server waits for its user: a claim makes the account.
 		default:
@@ -269,7 +281,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 			}
 			run = sql.NullString{String: newID(), Valid: true}
 			if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrap_run = ?, bootstrap_steps = ?, bootstrap_token = ?,
-				bootstrap_lines = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
+				bootstrap_lines = 0, home_lines = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
 				return err
 			}
 			if err := s.eventTx(ctx, tx, id, eventBootstrap, "the agent connected and is bootstrapping the server"); err != nil {
@@ -320,6 +332,9 @@ type StepReport struct {
 	Step   string
 	Status string
 	Detail string
+	// Home is the home a network_mount step's success got: HomeNetwork,
+	// or HomeLocal for a temporary home (§7.9.6); "" otherwise.
+	Home string
 }
 
 // ReportStep adds a step's line to the progress log of the server's
@@ -327,19 +342,31 @@ type StepReport struct {
 // MaxDetail bytes. A report for another run, or for a server that
 // isn't provisioning or bootstrapping, is dropped, and so is every line
 // past a run's MaxRunLines. An unknown status, or a step that isn't
-// one of the run's, is ErrBadReport.
+// one of the run's, is ErrBadReport, and so is a home on any report but
+// a network_mount step's success. The home a network_mount step got is
+// recorded even past the run's lines (networkHomeTx).
 func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error {
 	if !slices.Contains(Steps, r.Step) || !slices.Contains(Statuses, r.Status) {
 		return ErrBadReport
 	}
+	if r.Home != "" && (r.Step != StepNetworkMount || r.Status != StatusSucceeded || (r.Home != HomeNetwork && r.Home != HomeLocal)) {
+		return ErrBadReport
+	}
 	detail := Printable(r.Detail, MaxDetail)
-	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+	local := false
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		local = false
 		ru, ok, err := s.runOf(ctx, tx, id, r.Run)
 		if err != nil || !ok {
 			return err
 		}
 		if !slices.Contains(ru.steps, r.Step) {
 			return ErrBadReport
+		}
+		if r.Home != "" {
+			if local, err = s.networkHomeTx(ctx, tx, id, r.Home); err != nil {
+				return err
+			}
 		}
 		lines := ru.lines
 		if lines > MaxRunLines {
@@ -353,6 +380,10 @@ func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error
 		}
 		return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Detail: detail, Step: r.Step, Status: r.Status})
 	})
+	if err == nil && local {
+		s.homeNotice(ctx, id, LocalHomeMessage)
+	}
+	return err
 }
 
 // bootstrapRun is the server's current bootstrap run: how many lines it
@@ -618,6 +649,15 @@ func (s *Service) AgentConnected(ctx context.Context, id, version string) error 
 	}
 	return nil
 }
+
+// HomeTunnelOpened lets the agent's tunnel, any comparable value naming
+// it, report the server's home once (§7.9.6), in place of any tunnel
+// before it.
+func (s *Service) HomeTunnelOpened(id string, tunnel any) { s.homeOpen.Store(id, tunnel) }
+
+// HomeTunnelClosed drops what HomeTunnelOpened allowed the tunnel, when
+// it is still the server's latest.
+func (s *Service) HomeTunnelClosed(id string, tunnel any) { s.homeOpen.CompareAndDelete(id, tunnel) }
 
 // versionRE is a version an agent may name.
 var versionRE = regexp.MustCompile(`^[0-9A-Za-z.+_-]{1,64}$`)

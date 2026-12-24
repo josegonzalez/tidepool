@@ -291,6 +291,9 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 			t.end(err)
 			return false
 		}
+		if fromUser && startRequests[req.Type] && !t.quiet.Load() {
+			t.startNotice()
+		}
 		return true
 	}
 }

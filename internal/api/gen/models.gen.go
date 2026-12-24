@@ -91,6 +91,27 @@ func (e AgentHeartbeatPlanSignals) Valid() bool {
 	}
 }
 
+// Defines values for AgentHomeMessageHome.
+const (
+	AgentHomeMessageHomeLocal     AgentHomeMessageHome = "local"
+	AgentHomeMessageHomeNetwork   AgentHomeMessageHome = "network"
+	AgentHomeMessageHomeUnmounted AgentHomeMessageHome = "unmounted"
+)
+
+// Valid indicates whether the value is a known member of the AgentHomeMessageHome enum.
+func (e AgentHomeMessageHome) Valid() bool {
+	switch e {
+	case AgentHomeMessageHomeLocal:
+		return true
+	case AgentHomeMessageHomeNetwork:
+		return true
+	case AgentHomeMessageHomeUnmounted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentIdentityKind.
 const (
 	AgentKindHost AgentIdentityKind = "host"
@@ -103,6 +124,45 @@ func (e AgentIdentityKind) Valid() bool {
 	case AgentKindHost:
 		return true
 	case AgentKindVM:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentNetworkHomeMode.
+const (
+	AgentNetworkHomeModeLocal     AgentNetworkHomeMode = "local"
+	AgentNetworkHomeModeNetwork   AgentNetworkHomeMode = "network"
+	AgentNetworkHomeModeUnmounted AgentNetworkHomeMode = "unmounted"
+)
+
+// Valid indicates whether the value is a known member of the AgentNetworkHomeMode enum.
+func (e AgentNetworkHomeMode) Valid() bool {
+	switch e {
+	case AgentNetworkHomeModeLocal:
+		return true
+	case AgentNetworkHomeModeNetwork:
+		return true
+	case AgentNetworkHomeModeUnmounted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentNetworkHomeUnreachable.
+const (
+	AgentNetworkHomeUnreachableFail  AgentNetworkHomeUnreachable = "fail"
+	AgentNetworkHomeUnreachableLocal AgentNetworkHomeUnreachable = "local"
+)
+
+// Valid indicates whether the value is a known member of the AgentNetworkHomeUnreachable enum.
+func (e AgentNetworkHomeUnreachable) Valid() bool {
+	switch e {
+	case AgentNetworkHomeUnreachableFail:
+		return true
+	case AgentNetworkHomeUnreachableLocal:
 		return true
 	default:
 		return false
@@ -175,6 +235,24 @@ func (e AgentSessionStartKind) Valid() bool {
 	case AgentSessionStartKindSftp:
 		return true
 	case AgentSessionStartKindSsh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentStepMessageHome.
+const (
+	AgentStepMessageHomeLocal   AgentStepMessageHome = "local"
+	AgentStepMessageHomeNetwork AgentStepMessageHome = "network"
+)
+
+// Valid indicates whether the value is a known member of the AgentStepMessageHome enum.
+func (e AgentStepMessageHome) Valid() bool {
+	switch e {
+	case AgentStepMessageHomeLocal:
+		return true
+	case AgentStepMessageHomeNetwork:
 		return true
 	default:
 		return false
@@ -348,11 +426,12 @@ func (e BootstrapStatus) Valid() bool {
 
 // Defines values for BootstrapStep.
 const (
-	Account     BootstrapStep = "account"
-	Mounts      BootstrapStep = "mounts"
-	SetupScript BootstrapStep = "setup_script"
-	Sshd        BootstrapStep = "sshd"
-	SyncRestore BootstrapStep = "sync_restore"
+	Account      BootstrapStep = "account"
+	Mounts       BootstrapStep = "mounts"
+	NetworkMount BootstrapStep = "network_mount"
+	SetupScript  BootstrapStep = "setup_script"
+	Sshd         BootstrapStep = "sshd"
+	SyncRestore  BootstrapStep = "sync_restore"
 )
 
 // Valid indicates whether the value is a known member of the BootstrapStep enum.
@@ -361,6 +440,8 @@ func (e BootstrapStep) Valid() bool {
 	case Account:
 		return true
 	case Mounts:
+		return true
+	case NetworkMount:
 		return true
 	case SetupScript:
 		return true
@@ -1381,6 +1462,24 @@ func (e TemplateSettingsHomeSecondServer) Valid() bool {
 	}
 }
 
+// Defines values for TemplateSettingsHomeNetworkUnreachable.
+const (
+	TemplateSettingsHomeNetworkUnreachableFail  TemplateSettingsHomeNetworkUnreachable = "fail"
+	TemplateSettingsHomeNetworkUnreachableLocal TemplateSettingsHomeNetworkUnreachable = "local"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSettingsHomeNetworkUnreachable enum.
+func (e TemplateSettingsHomeNetworkUnreachable) Valid() bool {
+	switch e {
+	case TemplateSettingsHomeNetworkUnreachableFail:
+		return true
+	case TemplateSettingsHomeNetworkUnreachableLocal:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TemplateSettingsIdleAction.
 const (
 	TemplateSettingsIdleActionStop      TemplateSettingsIdleAction = "stop"
@@ -1654,6 +1753,24 @@ func (e TemplateSpecHomeSecondServer) Valid() bool {
 	case TemplateSpecHomeSecondServerRequireNetwork:
 		return true
 	case TemplateSpecHomeSecondServerSnapshotCopy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TemplateSpecHomeNetworkUnreachable.
+const (
+	TemplateSpecHomeNetworkUnreachableFail  TemplateSpecHomeNetworkUnreachable = "fail"
+	TemplateSpecHomeNetworkUnreachableLocal TemplateSpecHomeNetworkUnreachable = "local"
+)
+
+// Valid indicates whether the value is a known member of the TemplateSpecHomeNetworkUnreachable enum.
+func (e TemplateSpecHomeNetworkUnreachable) Valid() bool {
+	switch e {
+	case TemplateSpecHomeNetworkUnreachableFail:
+		return true
+	case TemplateSpecHomeNetworkUnreachableLocal:
 		return true
 	default:
 		return false
@@ -2049,10 +2166,12 @@ func (e VMPoolState) Valid() bool {
 
 // Defines values for VMHomeMode.
 const (
-	VMHomeModeCopy   VMHomeMode = "copy"
-	VMHomeModeFresh  VMHomeMode = "fresh"
-	VMHomeModeNone   VMHomeMode = "none"
-	VMHomeModeVolume VMHomeMode = "volume"
+	VMHomeModeCopy    VMHomeMode = "copy"
+	VMHomeModeFresh   VMHomeMode = "fresh"
+	VMHomeModeLocal   VMHomeMode = "local"
+	VMHomeModeNetwork VMHomeMode = "network"
+	VMHomeModeNone    VMHomeMode = "none"
+	VMHomeModeVolume  VMHomeMode = "volume"
 )
 
 // Valid indicates whether the value is a known member of the VMHomeMode enum.
@@ -2061,6 +2180,10 @@ func (e VMHomeMode) Valid() bool {
 	case VMHomeModeCopy:
 		return true
 	case VMHomeModeFresh:
+		return true
+	case VMHomeModeLocal:
+		return true
+	case VMHomeModeNetwork:
 		return true
 	case VMHomeModeNone:
 		return true
@@ -2571,6 +2694,9 @@ type AgentBootstrap struct {
 	DirectPortForwarding *bool              `json:"direct_port_forwarding,omitempty"`
 	Heartbeat            AgentHeartbeatPlan `json:"heartbeat"`
 
+	// NetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount stream's request, with the account, so an agent that restarted can unmount.
+	NetworkHome *AgentNetworkHome `json:"network_home,omitempty"`
+
 	// Offline What the agent does when it can't reach the control server (PRD §7.6.6).
 	Offline *AgentOfflinePlan `json:"offline,omitempty"`
 
@@ -2608,7 +2734,7 @@ type AgentBootstrapMessage struct {
 	Ok    bool    `json:"ok"`
 	Run   string  `json:"run"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -2658,6 +2784,15 @@ type AgentHeartbeatPlan struct {
 // AgentHeartbeatPlanSignals defines model for AgentHeartbeatPlan.Signals.
 type AgentHeartbeatPlanSignals string
 
+// AgentHomeMessage The control stream's `home` message (PRD §7.9.6): the agent found the network home unmounted at a tunnel open outside a bootstrap run, as after a reboot Tidepool didn't make, and mounted it again (`network`), gave the server a temporary home (`local`) or couldn't (`unmounted`), with the mount's output or error in `detail`. At most 8 KiB.
+type AgentHomeMessage struct {
+	Detail *string              `json:"detail,omitempty"`
+	Home   AgentHomeMessageHome `json:"home"`
+}
+
+// AgentHomeMessageHome defines model for AgentHomeMessage.Home.
+type AgentHomeMessageHome string
+
 // AgentHostKeysMessage The control stream's `host_keys` message (PRD §7.11.7): the
 // server's sshd host keys, sent once the `sshd` step has run, when
 // each tunnel opens and whenever they change. The set replaces the
@@ -2699,6 +2834,32 @@ type AgentJoinRequest struct {
 	// Token The join token, `tpj_` and 64 hex digits.
 	Token string `json:"token"`
 }
+
+// AgentNetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount stream's request, with the account, so an agent that restarted can unmount.
+type AgentNetworkHome struct {
+	// CredentialValues The owner's values of those credentials that are set, in base64, by name: never logged. The agent writes each to a file of its own in a root-only folder, `TIDEPOOL_HOME_CREDENTIALS`, for the script's run only.
+	CredentialValues map[string][]byte `json:"credential_values"`
+
+	// Credentials The owner's home credentials the template names (PRD §7.9.6.1).
+	Credentials []string `json:"credentials"`
+
+	// Home The home's path, an absolute path, where the mount script mounts it.
+	Home string `json:"home"`
+
+	// Mode The home the server has now, absent before its first mount: the agent tells its direct sessions of a temporary or missing home after it restarts.
+	Mode          *AgentNetworkHomeMode `json:"mode,omitempty"`
+	MountScript   string                `json:"mount_script"`
+	UnmountScript string                `json:"unmount_script"`
+
+	// Unreachable What a server gets when the mount script fails its last attempt: `fail` fails the bootstrap, and `local` a temporary home on the server's own disk.
+	Unreachable AgentNetworkHomeUnreachable `json:"unreachable"`
+}
+
+// AgentNetworkHomeMode The home the server has now, absent before its first mount: the agent tells its direct sessions of a temporary or missing home after it restarts.
+type AgentNetworkHomeMode string
+
+// AgentNetworkHomeUnreachable What a server gets when the mount script fails its last attempt: `fail` fails the bootstrap, and `local` a temporary home on the server's own disk.
+type AgentNetworkHomeUnreachable string
 
 // AgentOfflinePlan What the agent does when it can't reach the control server (PRD §7.6.6).
 type AgentOfflinePlan struct {
@@ -2786,13 +2947,19 @@ type AgentSessionStartKind string
 
 // AgentStepMessage The control stream's `step` message (PRD §7.6.2): a step's progress, for the progress log. At most 8 KiB.
 type AgentStepMessage struct {
-	Detail *string         `json:"detail,omitempty"`
-	Run    string          `json:"run"`
-	Status BootstrapStatus `json:"status"`
+	Detail *string `json:"detail,omitempty"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
+	// Home On a `network_mount` step's success, the home the server got: `network` for the network home, or `local` for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
+	Home   *AgentStepMessageHome `json:"home,omitempty"`
+	Run    string                `json:"run"`
+	Status BootstrapStatus       `json:"status"`
+
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
 	Step BootstrapStep `json:"step"`
 }
+
+// AgentStepMessageHome On a `network_mount` step's success, the home the server got: `network` for the network home, or `local` for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
+type AgentStepMessageHome string
 
 // AgentSyncLease defines model for AgentSyncLease.
 type AgentSyncLease struct {
@@ -3027,7 +3194,7 @@ type AuditTarget struct {
 // BootstrapStatus defines model for BootstrapStatus.
 type BootstrapStatus string
 
-// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
+// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
 type BootstrapStep string
 
 // CheckStatus defines model for CheckStatus.
@@ -3122,6 +3289,30 @@ type Health struct {
 	// Checks The result of each subsystem check, by name, such as `database`.
 	Checks map[string]CheckStatus `json:"checks"`
 	Status CheckStatus            `json:"status"`
+}
+
+// HomeCredential A user's home credential, without its value (PRD §7.9.6.1).
+type HomeCredential struct {
+	Name  string     `json:"name"`
+	Set   bool       `json:"set"`
+	SetAt *time.Time `json:"set_at,omitempty"`
+
+	// SetBy The admin who set it.
+	SetBy *string `json:"set_by,omitempty"`
+
+	// Templates The templates whose network home names it.
+	Templates []string `json:"templates"`
+}
+
+// HomeCredentialList defines model for HomeCredentialList.
+type HomeCredentialList struct {
+	Items []HomeCredential `json:"items"`
+}
+
+// HomeCredentialSet defines model for HomeCredentialSet.
+type HomeCredentialSet struct {
+	// Value The credential's bytes, in base64, at most 64 KiB.
+	Value []byte `json:"value"`
 }
 
 // HostKey defines model for HostKey.
@@ -4424,6 +4615,21 @@ type TemplateSettings struct {
 		Size *Size `json:"size,omitempty"`
 	} `json:"home"`
 
+	// HomeNetwork How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the mount script keeps failing.
+	HomeNetwork struct {
+		// Credentials The names of the owner's home credentials the scripts need (PRD §7.9.6.1), such as `keytab`: lowercase letters, digits and underscores, starting with a letter, at most 32 long. Admins set each user's values; the agent gets them only on that user's servers.
+		Credentials *[]string `json:"credentials,omitempty"`
+
+		// MountScript Mounts the owner's home at `$TIDEPOOL_HOME` at every boot.
+		MountScript *string `json:"mount_script,omitempty"`
+
+		// UnmountScript Unmounts it before a stop or terminate.
+		UnmountScript *string `json:"unmount_script,omitempty"`
+
+		// Unreachable `fail` (the default) fails the bootstrap when the mount script fails its last attempt, and `local` gives the server a temporary home on its own disk, with a warning in every session and on its page.
+		Unreachable *TemplateSettingsHomeNetworkUnreachable `json:"unreachable,omitempty"`
+	} `json:"home_network"`
+
 	// HomeSeed How a new home gets its contents (PRD §7.9.2.1).
 	HomeSeed   TemplateHomeSeed           `json:"home_seed"`
 	IdleAction TemplateSettingsIdleAction `json:"idle_action"`
@@ -4544,6 +4750,9 @@ type TemplateSettingsHomeMode string
 // TemplateSettingsHomeSecondServer defines model for TemplateSettings.Home.SecondServer.
 type TemplateSettingsHomeSecondServer string
 
+// TemplateSettingsHomeNetworkUnreachable `fail` (the default) fails the bootstrap when the mount script fails its last attempt, and `local` gives the server a temporary home on its own disk, with a warning in every session and on its page.
+type TemplateSettingsHomeNetworkUnreachable string
+
 // TemplateSettingsIdleAction defines model for TemplateSettings.IdleAction.
 type TemplateSettingsIdleAction string
 
@@ -4621,6 +4830,21 @@ type TemplateSpec struct {
 		// Size A binary size such as `20G` (20 GiB) or `512M`.
 		Size *Size `json:"size,omitempty"`
 	} `json:"home,omitempty"`
+
+	// HomeNetwork How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the mount script keeps failing.
+	HomeNetwork *struct {
+		// Credentials The names of the owner's home credentials the scripts need (PRD §7.9.6.1), such as `keytab`: lowercase letters, digits and underscores, starting with a letter, at most 32 long. Admins set each user's values; the agent gets them only on that user's servers.
+		Credentials *[]string `json:"credentials,omitempty"`
+
+		// MountScript Mounts the owner's home at `$TIDEPOOL_HOME` at every boot.
+		MountScript *string `json:"mount_script,omitempty"`
+
+		// UnmountScript Unmounts it before a stop or terminate.
+		UnmountScript *string `json:"unmount_script,omitempty"`
+
+		// Unreachable `fail` (the default) fails the bootstrap when the mount script fails its last attempt, and `local` gives the server a temporary home on its own disk, with a warning in every session and on its page.
+		Unreachable *TemplateSpecHomeNetworkUnreachable `json:"unreachable,omitempty"`
+	} `json:"home_network,omitempty"`
 
 	// HomeSeed How a new home gets its contents (PRD §7.9.2.1).
 	HomeSeed   *TemplateHomeSeed       `json:"home_seed,omitempty"`
@@ -4741,6 +4965,9 @@ type TemplateSpecHomeMode string
 
 // TemplateSpecHomeSecondServer defines model for TemplateSpec.Home.SecondServer.
 type TemplateSpecHomeSecondServer string
+
+// TemplateSpecHomeNetworkUnreachable `fail` (the default) fails the bootstrap when the mount script fails its last attempt, and `local` gives the server a temporary home on its own disk, with a warning in every session and on its page.
+type TemplateSpecHomeNetworkUnreachable string
 
 // TemplateSpecIdleAction defines model for TemplateSpec.IdleAction.
 type TemplateSpecIdleAction string
@@ -5240,7 +5467,7 @@ type VMEvent struct {
 	Kind   string           `json:"kind"`
 	Status *BootstrapStatus `json:"status,omitempty"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -5261,11 +5488,11 @@ type VMHome struct {
 	HolderId   *string `json:"holder_id,omitempty"`
 	HolderName *string `json:"holder_name,omitempty"`
 
-	// Mode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, `copy` for a writable copy of the home from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written back, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
+	// Mode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, `copy` for a writable copy of the home from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written back, `network` for a network home the template's mount script mounts (PRD §7.9.6), `local` for a network home's temporary stand-in on the server's own disk, as the mount script failed at the last boot, and `none` for a home on the server's own disk (a template whose home mode isn't `block` or `network`, or a provider without volumes).
 	Mode VMHomeMode `json:"mode"`
 }
 
-// VMHomeMode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, `copy` for a writable copy of the home from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written back, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
+// VMHomeMode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, `copy` for a writable copy of the home from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written back, `network` for a network home the template's mount script mounts (PRD §7.9.6), `local` for a network home's temporary stand-in on the server's own disk, as the mount script failed at the last boot, and `none` for a home on the server's own disk (a template whose home mode isn't `block` or `network`, or a provider without volumes).
 type VMHomeMode string
 
 // VMPage defines model for VMPage.
@@ -5507,6 +5734,9 @@ type AuditToParam = time.Time
 
 // Cursor defines model for Cursor.
 type Cursor = string
+
+// HomeCredentialNamePath defines model for HomeCredentialNamePath.
+type HomeCredentialNamePath = string
 
 // HostKeyIDPath defines model for HostKeyIDPath.
 type HostKeyIDPath = string
@@ -5833,6 +6063,9 @@ type CreateUserJSONRequestBody = UserCreate
 
 // UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
 type UpdateUserJSONRequestBody = UserUpdate
+
+// SetHomeCredentialJSONRequestBody defines body for SetHomeCredential for application/json ContentType.
+type SetHomeCredentialJSONRequestBody = HomeCredentialSet
 
 // CreateUserTokenJSONRequestBody defines body for CreateUserToken for application/json ContentType.
 type CreateUserTokenJSONRequestBody = TokenCreate

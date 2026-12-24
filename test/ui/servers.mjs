@@ -64,9 +64,10 @@ export async function checkTimers(request) {
 }
 
 // reportStep reports a bootstrap step of the server's run, as an admin
-// (the uitest build's hook): a progress line that changes no state.
-export async function reportStep(request, id, step, status, detail = "") {
-  const answer = await request.post(`/test/vms/${id}/step`, { form: { step, status, detail } });
+// (the uitest build's hook): a progress line that changes no state, but
+// for a network_mount step's home (network or local, §7.9.6).
+export async function reportStep(request, id, step, status, detail = "", home = "") {
+  const answer = await request.post(`/test/vms/${id}/step`, { form: { step, status, detail, home } });
   expect(answer.status()).toBe(204);
 }
 

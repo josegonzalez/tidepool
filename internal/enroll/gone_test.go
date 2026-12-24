@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 // insertVM adds a server row in the state.
@@ -44,6 +45,38 @@ func TestJoinAcceptsLiveServers(t *testing.T) {
 	v, _ := e.vmToken(t, "vm1")
 	if _, err := e.svc.Join(t.Context(), v, newCSR(t)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRenewRefusesTerminatingServers: a terminating server's agent keeps
+// its certificate only to unmount a network home (§7.9.6), and can't
+// renew it.
+func TestRenewRefusesTerminatingServers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.insertVM(t, "vm1", "running")
+	_, cert := e.join(t, "vm1")
+	a, err := e.svc.Authenticate(t.Context(), cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().ExecContext(t.Context(), `UPDATE vms SET state = 'terminating' WHERE id = 'vm1'`); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(pki.AgentCertLifetime / 2)
+	if _, err := e.svc.Renew(t.Context(), a, newCSR(t)); !errors.Is(err, enroll.ErrCertInvalid) {
+		t.Fatalf("Renew = %v, want ErrCertInvalid", err)
+	}
+	got := e.actions(t)
+	if last := got[len(got)-1]; !strings.Contains(last, "agent_cert.renew failure") || !strings.Contains(last, "server terminating") {
+		t.Errorf("last audit entry = %q", last)
+	}
+	// A store that can't be read fails the renewal.
+	if _, err := e.st.DB().ExecContext(t.Context(), `DROP TABLE vms`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Renew(t.Context(), a, newCSR(t)); err == nil || errors.Is(err, enroll.ErrCertInvalid) {
+		t.Errorf("Renew = %v, want a database error", err)
 	}
 }
 

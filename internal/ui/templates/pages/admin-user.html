@@ -267,6 +267,50 @@
       <div class="empty-state" data-empty="keys"><p class="muted">No SSH keys.</p></div>
       {{- end}}
     </section>
+    {{- if .HomeCredsOn}}
+    <section class="card" aria-labelledby="home-creds-heading" data-home-credentials>
+      <div class="card-head"><h2 id="home-creds-heading">Home credentials</h2><span class="grow"></span><span class="muted small">Values are never shown</span></div>
+      <div class="card-body"><p class="muted small">The secrets a network home's scripts need to mount {{.Username}}'s home, such as a keytab. Only the agent of a server {{.Username}} owns gets them.</p></div>
+      {{- if .HomeCreds}}
+      <table class="rows-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Named by</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .HomeCreds}}
+          <tr role="row" data-credential="{{.Name}}">
+            <td role="cell" data-label="Name" class="mono">{{.Name}}</td>
+            <td role="cell" data-label="State">{{if .Set}}set <time datetime="{{.SetAt.ISO}}">{{.SetAt.Text}}</time>{{with .SetBy}} by {{.}}{{end}}{{else}}<span class="chip chip-warn">not set</span>{{end}}</td>
+            <td role="cell" data-label="Named by">{{if .Templates}}{{.Templates}}{{else}}<span class="muted">No template</span>{{end}}</td>
+            <td role="cell" class="row-actions">
+              {{- if .Set}}
+              <form method="post" action="/admin/users/{{$.Page.ID}}/home-credentials/{{.Name}}/unset" hx-post="/admin/users/{{$.Page.ID}}/home-credentials/{{.Name}}/unset" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+                    hx-confirm="Unset this home credential? The network home can't be mounted without it.">
+                <button class="btn btn-danger" type="submit" aria-label="Unset {{.Name}}">Unset</button>
+              </form>
+              {{- end}}
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- end}}
+      <form method="post" action="/admin/users/{{.ID}}/home-credentials" hx-post="/admin/users/{{.ID}}/home-credentials" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="home-cred-name">Set</label>
+          <div class="field inline-row">
+            <input id="home-cred-name" name="name" class="mono" required maxlength="32" placeholder="keytab" autocomplete="off">
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="caption" for="home-cred-value">Value</label>
+          <div class="field">
+            <textarea id="home-cred-value" name="value" class="mono" rows="3" required autocomplete="off" spellcheck="false"></textarea>
+            <label class="check"><input type="checkbox" name="base64" value="1"> the value is base64, as for a binary file such as a keytab (<span class="mono">base64 -w0 file</span>)</label>
+            <button class="btn" type="submit">Set</button>
+          </div>
+        </div>
+      </form>
+    </section>
+    {{- end}}
     {{- end}}
   </div>
 </div>

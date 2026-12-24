@@ -2,6 +2,8 @@ package ui
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
@@ -85,6 +88,10 @@ type userView struct {
 
 	Keys []keyRow
 
+	// HomeCredsOn shows the home credentials (§7.9.6.1), HomeCreds.
+	HomeCredsOn bool
+	HomeCreds   []homeCredRow
+
 	Tokens       []tokenRow
 	ActiveTokens int
 	MaxTokens    int
@@ -97,6 +104,15 @@ type userView struct {
 	Scope       string
 	ExpiresDays string
 	Servers     string
+}
+
+// homeCredRow is a user's home credential, without its value.
+type homeCredRow struct {
+	Name      string
+	Set       bool
+	SetAt     dateText
+	SetBy     string
+	Templates string
 }
 
 // setRef names a permission set.
@@ -202,7 +218,9 @@ var userNotices = map[string]string{
 	"revoked":    "The token is revoked. Anything using it is refused from now on.",
 	"unlinked": "The account is unlinked: its proxy identity no longer signs into it. The API tokens made through the proxy " +
 		"are revoked, it left the groups the proxy put it in, and its proxy event streams ended. Review the SSH keys added while it was linked.",
-	"key_removed": "The SSH key is removed.",
+	"key_removed":      "The SSH key is removed.",
+	"home_value_set":   "The home credential is set. Servers get it when they next read their plan.",
+	"home_value_unset": "The home credential is unset.",
 }
 
 // loadUser reads a user's page, or returns an error.
@@ -301,6 +319,21 @@ func (u *UI) loadUser(r *http.Request, id string) (*userView, error) {
 			v.ActiveTokens++
 		}
 		v.Tokens = append(v.Tokens, row)
+	}
+	if u.homeCreds != nil {
+		tpls, err := u.templates.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		es, err := u.homeCreds.Overview(ctx, id, tpls)
+		if err != nil {
+			return nil, err
+		}
+		v.HomeCredsOn = true
+		for _, e := range es {
+			v.HomeCreds = append(v.HomeCreds, homeCredRow{Name: e.Name, Set: e.Set, SetAt: dateOf(e.SetAt), SetBy: e.SetBy,
+				Templates: strings.Join(e.Templates, ", ")})
+		}
 	}
 	switch {
 	case v.Self:
@@ -441,4 +474,43 @@ func (u *UI) revokeUserToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userSaved(w, r, "revoked")
+}
+
+// errBadBase64 is a home credential's value marked base64 that isn't.
+var errBadBase64 = errors.New("ui: the value isn't valid base64")
+
+// setHomeCredential sets one of the user's home credentials, from the
+// form's text, or its base64 for a binary value.
+func (u *UI) setHomeCredential(w http.ResponseWriter, r *http.Request) {
+	if fp := parseForm(w, r, homeCredFormBody); fp != nil {
+		u.showUser(w, r, "", "", fp, nil)
+		return
+	}
+	f := r.PostForm
+	value := []byte(f.Get("value"))
+	if f.Get("base64") != "" {
+		b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(f.Get("value")), ""))
+		if err != nil {
+			u.showUser(w, r, "", "", errBadBase64, nil)
+			return
+		}
+		value = b
+	}
+	if err := u.homeCreds.Set(r.Context(), chi.URLParam(r, "id"), strings.TrimSpace(f.Get("name")), value); err != nil {
+		u.showUser(w, r, "", "", err, nil)
+		return
+	}
+	userSaved(w, r, "home_value_set")
+}
+
+// homeCredFormBody caps the home credential form: a value of
+// homecreds.MaxValue bytes in base64, with room for the rest.
+const homeCredFormBody = homecreds.MaxValue*2 + 4<<10
+
+func (u *UI) unsetHomeCredential(w http.ResponseWriter, r *http.Request) {
+	if err := u.homeCreds.Unset(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "name")); err != nil {
+		u.showUser(w, r, "", "", err, nil)
+		return
+	}
+	userSaved(w, r, "home_value_unset")
 }

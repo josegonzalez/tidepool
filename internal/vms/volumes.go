@@ -297,11 +297,11 @@ func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, provider
 		if dataSnapshot != "" {
 			return volumePlan{}, &InvalidError{Field: "data_snapshot", Problem: "the template's provider has no volumes"}
 		}
-		return volumePlan{none: true}, nil
+		return volumePlan{none: true, homeMode: networkHomeMode(set)}, nil
 	}
 	// A provider that hasn't answered is planned volumes: its first
 	// create asks it, and the storage quota counts them meanwhile.
-	var p volumePlan
+	p := volumePlan{homeMode: networkHomeMode(set)}
 	if dataSize == 0 {
 		dataSize = int64(set.Data.Size)
 	}
@@ -449,7 +449,12 @@ func (s *Service) findVolumeTx(ctx context.Context, tx *sql.Tx, where string, ar
 // create's actor; a home that is fresh is noted in the progress log.
 func (s *Service) applyVolumesTx(ctx context.Context, tx *sql.Tx, v VM, p volumePlan) error {
 	if p.none {
-		return nil
+		// A network home needs no volume (§7.9.6).
+		if p.homeMode == "" {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ? WHERE id = ?`, p.homeMode, v.ID)
+		return err
 	}
 	now := s.clock.Now().UTC()
 	for _, vol := range []*Volume{p.home, p.data} {
@@ -651,11 +656,13 @@ func (s *Service) noVolumes(ctx context.Context, v VM) error {
 			WHERE attached_vm_id = ?`, s.clock.Now().UTC(), v.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = '', home_holder_vm_id = NULL WHERE id = ?`, v.ID); err != nil {
+		// A network home isn't a volume, and stays (§7.9.6).
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = CASE WHEN home_mode IN ('network', 'local') THEN home_mode ELSE '' END,
+			home_holder_vm_id = NULL WHERE id = ?`, v.ID); err != nil {
 			return err
 		}
-		return s.eventTx(ctx, tx, v.ID, "volumes", "the provider has no volumes: the home and data are on the server's own disk, "+
-			"and go when it is terminated")
+		return s.eventTx(ctx, tx, v.ID, "volumes", "the provider has no volumes: the data, and a home that isn't a network home, "+
+			"are on the server's own disk, and go when it is terminated")
 	})
 }
 

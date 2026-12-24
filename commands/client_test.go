@@ -308,6 +308,7 @@ templates:
 	testTemplatesCLI(t, veraFile, vera.Id)
 	testProvidersCLI(t, filepath.Join(st.dir, "data"), veraFile)
 	testKeysCLI(t, st.cmd.clock.(*clock.Fake), veraFile)
+	testHomeCredentialsCLI(t, veraFile)
 
 	ok(t, "groups", "remove-member", "infra", "vera")
 	fail(t, "groups", "remove-member", "infra", "vera")

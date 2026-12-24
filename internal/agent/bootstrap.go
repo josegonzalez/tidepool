@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -112,6 +113,12 @@ type booter struct {
 	sshdDone func()
 	// syncRestore is the sync_restore step (§7.9.5).
 	syncRestore func(ctx context.Context) (string, error)
+	// homes is the server's network home (networkhome.go), lastNew
+	// whether the run's mount found its home new, and homeNotice writes
+	// a temporary home's warning into the direct sessions.
+	homes      *homeState
+	lastNew    bool
+	homeNotice func(msg string)
 }
 
 // deferredPlan is a plan that came while an upgrade held the booter.
@@ -291,13 +298,21 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 
 // step runs one step with its retries, reporting each attempt.
 func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p gen.AgentBootstrap) error {
+	// home is what a network_mount step's success reports.
+	var home *gen.AgentStepMessageHome
 	report := func(status gen.BootstrapStatus, head, tail string) {
 		head, tail = keepStart(head, maxReportedError), keepEnd(tail, maxStepOutput)
 		b.out.sendRaw(tunnel.MessageStep, fit(tunnel.MaxStepBody, head, tail, func(d string) any {
-			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d}
+			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home}
 		}))
 	}
 	fn, timeout := b.stepFunc(step, p)
+	// mountedBefore is whether a network home was mounted before the
+	// step's first attempt: what a failed attempt mounts is undone.
+	mountedBefore := false
+	if step == gen.NetworkMount && p.NetworkHome != nil {
+		mountedBefore, _ = b.steps.mounted(p.NetworkHome.Home)
+	}
 	report(gen.BootstrapStatusStarted, "", "")
 	attempts := min(max(p.Attempts, 1), maxStepAttempts)
 	wait := min(time.Duration(p.BackoffSeconds)*time.Second, maxStepWait)
@@ -309,6 +324,9 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		}
 		cancel()
 		if err == nil {
+			if step == gen.NetworkMount {
+				home = b.homeMounted(false)
+			}
 			report(gen.BootstrapStatusSucceeded, "", out)
 			if step == gen.Sshd && b.sshdDone != nil {
 				b.sshdDone()
@@ -320,8 +338,27 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		}
 		b.log.Warn("agent: a bootstrap step failed", slog.String("step", string(step)), slog.Int("attempt", n),
 			slog.String("error", err.Error()))
-		if n >= attempts {
+		if step == gen.NetworkMount && p.NetworkHome != nil {
+			b.unmountFailed(ctx, p.NetworkHome.Home, mountedBefore)
+		}
+		// A failure another attempt can't mend, such as a missing home
+		// credential, is the last.
+		if n >= attempts || isPermanent(err) {
 			msg, output := details(err)
+			if step == gen.NetworkMount && p.NetworkHome != nil && p.NetworkHome.Unreachable == gen.AgentNetworkHomeUnreachableLocal {
+				// The template gives a temporary home instead (§7.9.6),
+				// unless the network home turns out to be mounted.
+				if out, mounted, lerr := b.localHome(ctx, p); lerr == nil {
+					home = b.homeMounted(!mounted)
+					if !mounted {
+						out += "\n" + msg + "\n" + output
+					}
+					report(gen.BootstrapStatusSucceeded, "", strings.TrimSpace(out))
+					return nil
+				} else if ctx.Err() == nil {
+					msg += "; making a temporary home failed too: " + lerr.Error()
+				}
+			}
 			report(gen.BootstrapStatusFailed, msg, output)
 			return err
 		}
@@ -346,6 +383,8 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 		return func(ctx context.Context) (string, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
 	case gen.Account:
 		return func(ctx context.Context) (string, error) { return b.steps.account(ctx, p.Account) }, stepTimeout
+	case gen.NetworkMount:
+		return func(ctx context.Context) (string, error) { return b.networkMount(ctx, p) }, stepTimeout
 	case gen.Mounts:
 		var vols []gen.AgentVolume
 		if p.Volumes != nil {
@@ -454,9 +493,15 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 		if err == nil {
 			a.applyTrust(p)
 			a.off.set(p.Offline)
+			a.homes.set(p, serverID(id))
 			a.direct.apply(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p)
+			// A network home a reboot Tidepool didn't make left
+			// unmounted is mounted again (§7.9.6).
+			remounted := make(chan struct{})
+			go func() { a.boot.remountHome(ctx, p); close(remounted) }()
+			defer func() { <-remounted }()
 			plans <- p.Heartbeat
 			uploaded := make(chan struct{})
 			go func() { a.direct.upload(ctx, a.directSender(&id.Cert)); close(uploaded) }()
@@ -520,6 +565,7 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 		}
 		wait.Reset()
 		a.applyTrust(p)
+		a.homes.set(p, serverID(id))
 		a.direct.apply(p, serverID(id))
 		a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 		if p.Bootstrap {
@@ -530,21 +576,27 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 
 // refreshStreams serves the control server's refresh streams, which say
 // the keys the agent trusts changed (§8.7.4), and its notice streams,
-// whose message goes to the server's direct sessions (§7.22), and hands
+// whose message goes to the server's direct sessions (§7.22), and its
+// unmount streams, which unmount a network home (§7.9.6), and hands
 // every other stream to next.
 type refreshStreams struct {
 	refresh chan struct{}
 	notice  func(msg string)
 	// sync serves a sync stream: a push the control server asks for
 	// (§7.9.5).
-	sync func(ctx context.Context, s *tunnel.Stream)
-	next tunnel.StreamHandler
+	sync    func(ctx context.Context, s *tunnel.Stream)
+	unmount func(ctx context.Context, s *tunnel.Stream)
+	next    tunnel.StreamHandler
 }
 
 // ServeStream implements tunnel.StreamHandler.
 func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
 	if h.Type == tunnel.TypeSync && r.sync != nil {
 		r.sync(ctx, s)
+		return
+	}
+	if h.Type == tunnel.TypeUnmount && r.unmount != nil {
+		r.unmount(ctx, s)
 		return
 	}
 	if h.Type == tunnel.TypeNotice && r.notice != nil {

@@ -21,10 +21,15 @@ import (
 // spec. Regions are kept in order, as the first is the default.
 var SetKeys = []string{"warnings", "activity_signals", "agent_load.processes", "home.excludes"}
 
+// ScriptKeys are the template's scripts, by dotted key: they can hold
+// anything, credentials included, so logs and the audit log get their
+// digests, and their line endings are stored as LF.
+var ScriptKeys = []string{"setup_script", "home_network.mount_script", "home_network.unmount_script"}
+
 // canonicalSpec rewrites the fields of m, as decoded from JSON, in the
 // spelling a spec stores, so equal settings make equal specs: durations
 // and sizes as their MarshalText writes them ("120m" is "2h"), the lists
-// in SetKeys sorted, and the setup script's line endings as LF. A value
+// in SetKeys sorted, and the scripts' line endings as LF. A value
 // that doesn't parse is left as it is, for validation to report.
 func canonicalSpec(t reflect.Type, m map[string]any, prefix string) {
 	fields := specFields(t)
@@ -36,7 +41,7 @@ func canonicalSpec(t reflect.Type, m map[string]any, prefix string) {
 		key := prefix + k
 		ft := f.Type
 		switch {
-		case key == "setup_script":
+		case slices.Contains(ScriptKeys, key):
 			if s, ok := v.(string); ok {
 				m[k] = strings.ReplaceAll(s, "\r\n", "\n")
 			}
@@ -118,18 +123,40 @@ func sortSet(elem reflect.Type, list []any) {
 	})
 }
 
-// Redacted returns the spec with its setup script replaced by its size
-// and SHA-256, for logs and the configuration's redacted view: a script
+// Redacted returns the spec with its scripts replaced by their sizes
+// and SHA-256s, for logs and the configuration's redacted view: a script
 // can hold anything, credentials included.
 func (s TemplateSpec) Redacted() TemplateSpec {
 	m := s.Map()
-	script, ok := m["setup_script"].(string)
-	if !ok {
+	if !digestScripts(m) {
 		return s
 	}
-	m["setup_script"] = ScriptDigest(script)
 	out, _ := specFromMap(m)
 	return out
+}
+
+// digestScripts replaces each script m holds (ScriptKeys) with its
+// digest, and reports whether there was one.
+func digestScripts(m map[string]any) bool {
+	found := false
+	for _, key := range ScriptKeys {
+		parent := m
+		head, leaf, nested := strings.Cut(key, ".")
+		if nested {
+			sub, ok := m[head].(map[string]any)
+			if !ok {
+				continue
+			}
+			parent = sub
+		} else {
+			leaf = head
+		}
+		if script, ok := parent[leaf].(string); ok {
+			parent[leaf] = ScriptDigest(script)
+			found = true
+		}
+	}
+	return found
 }
 
 // ScriptDigest describes a script without its content: its size in bytes
@@ -139,13 +166,11 @@ func ScriptDigest(script string) map[string]any {
 	return map[string]any{"size": json.Number(strconv.Itoa(len(script))), "sha256": hex.EncodeToString(sum[:])}
 }
 
-// AuditMap returns the spec's fields for the audit log, with the setup
+// AuditMap returns the spec's fields for the audit log, with each
 // script as its digest.
 func (s TemplateSpec) AuditMap() map[string]any {
 	m := s.Map()
-	if script, ok := m["setup_script"].(string); ok {
-		m["setup_script"] = ScriptDigest(script)
-	}
+	digestScripts(m)
 	return m
 }
 

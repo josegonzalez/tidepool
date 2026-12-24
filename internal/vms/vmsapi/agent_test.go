@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +394,77 @@ func TestAgentMessages(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestAgentBootstrapNetworkHome: a network home's plan names its scripts
+// and network_mount step, and the step's report records the home it got
+// (§7.9.6).
+func TestAgentBootstrapNetworkHome(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	e.CreateTemplate("net", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "home": {"mode": "network"},
+		"home_network": {"mount_script": "mount", "unmount_script": "umount", "unreachable": "local", "credentials": ["keytab", "realm"]}}`)
+	if err := e.HomeCreds.Set(e.Ctx, vmstest.Ada, "keytab", []byte{0, 0xff}); err != nil {
+		t.Fatal(err)
+	}
+	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: "net"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(job)
+	resp := e.bootstrap(t, e.agent(t, v.ID))
+	var p gen.AgentBootstrap
+	if err := json.Unmarshal(resp.Body, &p); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("plan = %d %s", resp.StatusCode, resp.Body)
+	}
+	// The owner's credential is in the plan, in base64; the one unset
+	// isn't.
+	network := gen.AgentNetworkHomeModeNetwork
+	want := gen.AgentNetworkHome{Home: "/home/ada", MountScript: "mount", UnmountScript: "umount",
+		Unreachable: gen.AgentNetworkHomeUnreachableLocal, Credentials: []string{"keytab", "realm"},
+		CredentialValues: map[string][]byte{"keytab": {0, 0xff}}, Mode: &network}
+	if p.NetworkHome == nil || !reflect.DeepEqual(*p.NetworkHome, want) || !slices.Contains(p.Steps, gen.NetworkMount) || p.Run == nil {
+		t.Fatalf("plan = %+v", p.NetworkHome)
+	}
+	if !strings.Contains(string(resp.Body), `"credential_values":{"keytab":"AP8="}`) {
+		t.Errorf("body = %s", resp.Body)
+	}
+	got := vmsapi.PlanJSON(vms.Plan{NetworkHome: &vms.NetworkHomePlan{Home: "/home/x"}})
+	if got.NetworkHome.Unreachable != gen.AgentNetworkHomeUnreachableFail || got.NetworkHome.Mode != nil ||
+		got.NetworkHome.Credentials == nil || got.NetworkHome.CredentialValues == nil {
+		t.Errorf("network home = %+v", got.NetworkHome)
+	}
+	msgs := vmsapi.AgentMessages(e.Service)
+	b, _ := json.Marshal(gen.AgentStepMessage{Run: *p.Run, Step: gen.NetworkMount, Status: gen.BootstrapStatusSucceeded,
+		Home: ptr(gen.AgentStepMessageHomeLocal)})
+	if err := msgs[tunnel.MessageStep].Handle(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, b); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := e.Service.HomeOf(t.Context(), v.ID); err != nil || h.Mode != vms.HomeLocal {
+		t.Errorf("home = %+v, %v", h, err)
+	}
+	// A home message from a running server records the home it has.
+	if msgs[tunnel.MessageHome].MaxBody != tunnel.MaxHomeBody {
+		t.Errorf("home's limit = %d", msgs[tunnel.MessageHome].MaxBody)
+	}
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The tunnel's open lets it report once.
+	tun := &tunnel.Tunnel{}
+	e.Service.HomeTunnelOpened(v.ID, tun)
+	b, _ = json.Marshal(gen.AgentHomeMessage{Home: gen.AgentHomeMessageHomeUnmounted, Detail: ptr("no route")})
+	if err := msgs[tunnel.MessageHome].Handle(tunnel.WithTunnel(t.Context(), tun), pki.Identity{Kind: pki.KindVM, ID: v.ID}, b); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := e.Service.HomeOf(t.Context(), v.ID); err != nil || h.Mode != vms.HomeUnmounted {
+		t.Errorf("home = %+v, %v", h, err)
+	}
+	b, _ = json.Marshal(map[string]string{"home": "volume"})
+	if err := msgs[tunnel.MessageHome].Handle(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, b); !errors.Is(err, tunnel.ErrProtocol) {
+		t.Errorf("unknown home = %v", err)
+	}
+}
 
 func TestAgentOpened(t *testing.T) {
 	t.Parallel()

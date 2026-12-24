@@ -59,6 +59,31 @@ func TestSpecRedacted(t *testing.T) {
 	if m := plain.AuditMap(); m["setup_script"] != nil {
 		t.Errorf("audit map = %v", m)
 	}
+	// A network home's scripts are redacted too, and stored with LF line
+	// endings.
+	net, err := ParseTemplateSpec([]byte(`{"provider":"docker","home":{"mode":"network"},
+		"home_network":{"mount_script":"mount -o password=hunter2\r\n","unmount_script":"umount secret-share","unreachable":"local"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(net), `"mount_script":"mount -o password=hunter2\n"`) {
+		t.Errorf("spec = %s", net)
+	}
+	red = string(net.Redacted())
+	if strings.Contains(red, "hunter2") || strings.Contains(red, "secret-share") || !strings.Contains(red, `"unreachable":"local"`) ||
+		strings.Count(red, `"sha256":"`) != 2 {
+		t.Errorf("redacted = %s", red)
+	}
+	m := net.AuditMap()
+	hn, _ := m["home_network"].(map[string]any)
+	if mount, _ := hn["mount_script"].(map[string]any); mount["size"] != json.Number("26") || hn["unreachable"] != "local" {
+		t.Errorf("audit map = %v", m)
+	}
+	// A home_network that isn't an object is left for validation.
+	odd, _ := ParseTemplateSpec([]byte(`{"provider":"docker","home_network":"x"}`))
+	if odd.Redacted() != odd {
+		t.Errorf("redacted = %s", odd.Redacted())
+	}
 
 	// The configuration's log value shows a declared template without its
 	// script.

@@ -173,6 +173,21 @@ func TestEnvSealed(t *testing.T) {
 	if sealed, err := providers.HasSealedEnv(ctx, h.st); err != nil || sealed {
 		t.Errorf("sealed with no variables = %v, %v", sealed, err)
 	}
+	// A user's home credential is sealed with the key too.
+	if _, err := h.st.DB().ExecContext(ctx, `INSERT INTO users (id, username, role, source, uid, gid, created_at)
+		VALUES ('u1', 'jose', 'developer', 'builtin', 10001, 10001, CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.DB().ExecContext(ctx, `INSERT INTO home_credentials (user_id, name, value, set_at)
+		VALUES ('u1', 'keytab', 'v1:x', CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if sealed, err := providers.HasSealedEnv(ctx, h.st); err != nil || !sealed {
+		t.Errorf("sealed with a home credential = %v, %v", sealed, err)
+	}
+	if _, err := h.st.DB().ExecContext(ctx, `DELETE FROM home_credentials`); err != nil {
+		t.Fatal(err)
+	}
 	p := h.create("aws", "aws.sh", map[string]*string{"KEY": ptr("s3cret-value")})
 	if sealed, err := providers.HasSealedEnv(ctx, h.st); err != nil || !sealed {
 		t.Errorf("sealed = %v, %v", sealed, err)

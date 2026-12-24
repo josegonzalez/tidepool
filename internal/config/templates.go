@@ -49,10 +49,12 @@ type TemplateSettings struct {
 	// AgentInstall is prebaked or cloud_init (§7.4.3).
 	AgentInstall string `yaml:"agent_install"`
 	// SetupScript runs as root on every new server (§7.20.2).
-	SetupScript   string   `yaml:"setup_script"`
-	HomeSeed      HomeSeed `yaml:"home_seed"`
-	DataSeed      DataSeed `yaml:"data_seed"`
-	Devcontainers bool     `yaml:"devcontainers"`
+	SetupScript string `yaml:"setup_script"`
+	// HomeNetwork is how a network home is mounted (§7.9.6).
+	HomeNetwork   HomeNetwork `yaml:"home_network"`
+	HomeSeed      HomeSeed    `yaml:"home_seed"`
+	DataSeed      DataSeed    `yaml:"data_seed"`
+	Devcontainers bool        `yaml:"devcontainers"`
 	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
 	// unless the template turns it off.
 	Sudo    bool            `yaml:"sudo"`
@@ -85,6 +87,33 @@ type HomeSeed struct {
 	// volume.
 	UserSnapshots bool `yaml:"user_snapshots"`
 }
+
+// HomeNetwork is how a network home is mounted (§7.9.6): the scripts
+// the agent runs as root to mount the owner's home and to unmount it,
+// and what a server gets when the mount script keeps failing.
+type HomeNetwork struct {
+	MountScript   string `yaml:"mount_script"`
+	UnmountScript string `yaml:"unmount_script"`
+	// Unreachable is fail, which fails the bootstrap, or local, which
+	// gives the server a temporary home on its own disk.
+	Unreachable string `yaml:"unreachable"`
+	// Credentials name the owner's home credentials the scripts need
+	// (§7.9.6.1), such as keytab: an admin sets each user's values, and
+	// the agent gets them only on that user's servers.
+	Credentials []string `yaml:"credentials"`
+}
+
+// MaxHomeCredentials is how many home credentials a template may name.
+const MaxHomeCredentials = 8
+
+// MaxHomeCredentialBytes bounds the bytes of a user's values of the
+// credentials one template names, so the plan that carries them fits
+// what the agent reads.
+const MaxHomeCredentialBytes = 256 << 10
+
+// HomeCredentialNameRE is a home credential's name: lowercase letters,
+// digits and underscores, starting with a letter, at most 32 long.
+var HomeCredentialNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // DataSeed is where a new data volume's contents come from (§7.29).
 type DataSeed struct {
@@ -254,6 +283,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 		Regions:          []string{},
 		ProviderOptions:  ProviderOptions{},
 		AgentInstall:     "cloud_init",
+		HomeNetwork:      HomeNetwork{Unreachable: "fail", Credentials: []string{}},
 		HomeSeed:         HomeSeed{Mode: "files"},
 		Sudo:             true,
 		Connect:          TemplateConnect{OnStopped: c.Connect.OnStopped},
@@ -442,6 +472,7 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 	if len(s.SetupScript) > MaxSetupScript || !scriptText(s.SetupScript) {
 		ch.add(p+"setup_script", "must be UTF-8 text of at most 64 KiB, without control characters other than tab and line endings")
 	}
+	s.HomeNetwork.validate(ch, p, s.Home.Mode)
 	ch.oneOf(p+"home_seed.mode", s.HomeSeed.Mode, "files", "volume")
 	ch.providerIdent(p+"home_seed.snapshot", s.HomeSeed.Snapshot)
 	switch s.HomeSeed.Mode {
@@ -469,6 +500,38 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 		ch.add(p+"pool.region", "must be one of the template's regions; got %q", s.Pool.Region)
 	}
 	s.TemplateDefaults.validate(ch, p)
+}
+
+// validate checks a network home's settings: a network home needs a
+// mount script, and the scripts belong to network homes only.
+func (n HomeNetwork) validate(ch *checker, p, mode string) {
+	for _, sc := range []struct{ key, v string }{{"mount_script", n.MountScript}, {"unmount_script", n.UnmountScript}} {
+		if len(sc.v) > MaxSetupScript || !scriptText(sc.v) {
+			ch.add(p+"home_network."+sc.key, "must be UTF-8 text of at most 64 KiB, without control characters other than tab and line endings")
+		}
+		if sc.v != "" && mode != "network" {
+			ch.add(p+"home_network."+sc.key, "applies only to home.mode network; got %q", mode)
+		}
+	}
+	ch.oneOf(p+"home_network.unreachable", n.Unreachable, "fail", "local")
+	if mode == "network" && strings.TrimSpace(n.MountScript) == "" {
+		ch.add(p+"home_network.mount_script", "must be set for home.mode network")
+	}
+	if len(n.Credentials) > 0 && mode != "network" {
+		ch.add(p+"home_network.credentials", "applies only to home.mode network; got %q", mode)
+	}
+	if len(n.Credentials) > MaxHomeCredentials {
+		ch.add(p+"home_network.credentials", "must have at most %d entries", MaxHomeCredentials)
+	}
+	for i, c := range n.Credentials {
+		key := fmt.Sprintf("%shome_network.credentials[%d]", p, i)
+		switch {
+		case !HomeCredentialNameRE.MatchString(c):
+			ch.add(key, "must be lowercase letters, digits and underscores, starting with a letter, at most 32 long; got %q", c)
+		case slices.Index(n.Credentials, c) < i:
+			ch.add(key, "%q is named twice", c)
+		}
+	}
 }
 
 // SaveProblems lists what keeps valid settings from being saved as a new

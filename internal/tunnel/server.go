@@ -81,6 +81,23 @@ func (t *Tunnel) Close() error { return t.sess.Close() }
 // Done is closed when the tunnel has ended.
 func (t *Tunnel) Done() <-chan struct{} { return t.sess.CloseChan() }
 
+// tunnelKey is the context key of the tunnel a control message or an
+// open came through.
+type tunnelKey struct{}
+
+// WithTunnel returns ctx carrying the tunnel, as the handlers of its
+// control messages get it.
+func WithTunnel(ctx context.Context, t *Tunnel) context.Context {
+	return context.WithValue(ctx, tunnelKey{}, t)
+}
+
+// From returns the tunnel the context of a control message's handler,
+// or of HandlerOptions.Opened, belongs to, nil for none.
+func From(ctx context.Context) *Tunnel {
+	t, _ := ctx.Value(tunnelKey{}).(*Tunnel)
+	return t
+}
+
 // Dial opens a stream to port on the agent's loopback, such as sshd's,
 // and returns it once the agent has connected it.
 func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
@@ -157,6 +174,57 @@ func NoticeAgent(ctx context.Context, h *Hub, agent pki.Identity, msg string) er
 		return ErrNoTunnel
 	}
 	return t.Notice(ctx, msg)
+}
+
+// ErrUnmountFailed is an unmount the agent ran and that failed; its
+// message is the agent's, cut.
+var ErrUnmountFailed = errors.New("tunnel: the unmount script failed")
+
+// Unmount asks the agent to run its network home's unmount script (PRD
+// §7.9.6) with the request and returns the end of its output once it
+// has, or ctx ends. A script that failed answers ErrUnmountFailed with
+// its error and output; an agent without unmount streams answers
+// ErrRefused.
+func (t *Tunnel) Unmount(ctx context.Context, req UnmountRequest) (string, error) {
+	c, err := t.open(ctx, Header{Type: TypeUnmount})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = c.Close() }()
+	// open's streams are slotConns, whose expire is safe after Close.
+	stop := context.AfterFunc(ctx, c.(*slotConn).expire)
+	defer stop()
+	if err := WriteUnmountRequest(c, req); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("tunnel: writing the unmount's request: %w", err)
+	}
+	var r UnmountResult
+	if err := readFrame(c, &r, MaxUnmountResult); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("tunnel: reading the unmount's result: %w", err)
+	}
+	if !r.OK {
+		msg := r.Error
+		if r.Output != "" {
+			msg += "\n" + r.Output
+		}
+		return "", fmt.Errorf("%w: %s", ErrUnmountFailed, strings.ToValidUTF8(msg, ""))
+	}
+	return r.Output, nil
+}
+
+// UnmountAgent is Unmount for the agent's open tunnel, ErrNoTunnel when
+// it has none.
+func UnmountAgent(ctx context.Context, h *Hub, agent pki.Identity, req UnmountRequest) (string, error) {
+	t, ok := h.Get(agent)
+	if !ok {
+		return "", ErrNoTunnel
+	}
+	return t.Unmount(ctx, req)
 }
 
 // open opens a stream with the header and returns it once the agent has
@@ -374,6 +442,7 @@ func Handler(o HandlerOptions) http.Handler {
 		sess, _ := yamux.Server(newFrameGuard(mux, time.Now), muxConfig(o.Logger))
 		addr := audit.RequestFrom(r.Context()).ClientIP
 		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, mux: mux, slots: make(slots, MaxStreams)}
+		ctx = WithTunnel(ctx, t)
 		log := o.Logger.With(slog.String("agent", agent.String()), slog.String("serial", serial), slog.String("client_ip", addr))
 		// The tunnel is dialable, and replaces the agent's earlier one,
 		// only once the agent has said hello, within helloTimeout.

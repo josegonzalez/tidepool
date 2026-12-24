@@ -114,6 +114,12 @@ var editorRows = []rowDef{
 		text("snapshots.schedule", "Snapshots", widthMid), number("snapshots.keep", "keep"),
 		text("data_seed.snapshot", "data seed snapshot", widthMid), text("sync.push_interval", "sync every", widthShort),
 	}},
+	{Label: "Network home", Fields: []fieldDef{
+		choice("home_network.unreachable", "When unreachable", "fail", "local"),
+		text("home_network.credentials", "credentials", widthMid),
+		{Key: "home_network.mount_script", Label: "Mount script, run as root at every boot", Input: inputTextarea},
+		{Key: "home_network.unmount_script", Label: "Unmount script, run as root at stop and terminate", Input: inputTextarea},
+	}, Note: "for home mode network; local gives a temporary home on the server's disk, with a warning in every session"},
 	{Label: "Home seed", Fields: []fieldDef{
 		choice("home_seed.mode", "Seed", "files", "volume"), text("home_seed.snapshot", "snapshot", widthMid),
 		check("home_seed.user_snapshots", "users may seed from snapshots"),

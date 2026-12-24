@@ -498,12 +498,24 @@ func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, job
 // terminated follows a server's move to terminating: it cancels the
 // server's other pending jobs and revokes its join tokens and
 // certificates, unless its sync home's final push needs its agent: the
-// terminate job revokes them after the push.
+// terminate job revokes them after the push. A network home's agent
+// keeps its certificate until the terminate job has asked it to unmount
+// the home, and at most UnmountTimeout, when a timer revokes it whatever
+// happened (§7.9.6); meanwhile it gets no plan and can't renew it.
 func (s *Service) terminated(ctx context.Context, v VM, job jobs.Job) {
+	s.homeOpen.Delete(v.ID)
 	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
 		s.log.Error("vms: cancelling a terminated server's jobs", "vm", v.ID, "error", err.Error())
 	}
 	if must, err := s.needsFinalPush(ctx, v); err == nil && must {
+		return
+	}
+	if s.holdsAgentForUnmount(ctx, v) {
+		s.clock.AfterFunc(UnmountTimeout, func() {
+			if _, _, err := s.enroll.RevokeServer(context.WithoutCancel(ctx), v.ID); err != nil {
+				s.log.Error("vms: revoking a terminated server's agent", "vm", v.ID, "error", err.Error())
+			}
+		})
 		return
 	}
 	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {

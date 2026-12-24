@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,6 +122,8 @@ type harness struct {
 	path string
 	uid  int
 	done chan struct{}
+	// notice is the Notice line, "" for none.
+	notice atomic.Pointer[string]
 }
 
 // newHarness serves a Server whose callers are uid, the account ada of
@@ -131,6 +134,12 @@ func newHarness(t *testing.T, uid int) *harness {
 	h.path = filepath.Join(socketDir(t), "run", "s.sock")
 	srv, err := NewServer(ServerOptions{Path: h.path, ServerID: func() string { return "vm-1" }, Taps: h.taps,
 		Accounts: func() []Account { return []Account{{Login: "ada", UID: 1000}} }, Logger: slog.New(slog.DiscardHandler),
+		Notice: func() string {
+			if m := h.notice.Load(); m != nil {
+				return *m
+			}
+			return ""
+		},
 		peer: func(*net.UnixConn) (int, error) {
 			if h.uid < 0 {
 				return 0, errors.New("no creds")
