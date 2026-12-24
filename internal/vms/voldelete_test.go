@@ -283,11 +283,22 @@ func TestExpiryOfVolumesWithoutOne(t *testing.T) {
 	if _, err := e.svc.CheckExpiry(e.t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// Two days from its detach would skip the 7-day warning, so it gets
+	// 7 days from now.
 	got, _ := e.svc.GetVolume(e.ctx, data.ID)
-	if !got.DeleteAfter.Equal(data.LastDetachedAt.Add(2 * day)) {
-		t.Errorf("delete after = %v, want %v", got.DeleteAfter, data.LastDetachedAt.Add(2*day))
+	if want := e.clock.Now().UTC().Add(7 * day); !got.DeleteAfter.Equal(want) {
+		t.Errorf("delete after = %v, want %v", got.DeleteAfter, want)
 	}
-	// Two days is within the 7-day warning.
+	// A long expiry keeps its own date.
+	(*e.cfg).Defaults.Data.Expiry = config.Duration(60 * day)
+	e.exec(`UPDATE volumes SET delete_after = NULL WHERE id = ?`, data.ID)
+	if _, err := e.svc.CheckExpiry(e.t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.svc.GetVolume(e.ctx, data.ID); !got.DeleteAfter.Equal(data.LastDetachedAt.Add(60 * day)) {
+		t.Errorf("delete after = %v, want %v", got.DeleteAfter, data.LastDetachedAt.Add(60*day))
+	}
+	// The 7-day warning went out.
 	if c := e.count(`SELECT count(*) FROM activity_events WHERE action = 'volume.expiry_warning'`); c != 1 {
 		t.Errorf("warnings = %d", c)
 	}

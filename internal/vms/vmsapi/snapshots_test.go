@@ -64,7 +64,7 @@ func TestSnapshotsAPI(t *testing.T) {
 	var vol gen.Volume
 	h.expect("bob", http.MethodPost, "/api/snapshots/"+n.Id+"/restore", `{"kind":"data","name":"copy","size":"60G"}`,
 		http.StatusAccepted).JSON(t, &vol)
-	if vol.State != gen.VolumeStateCreating || *vol.SourceSnapshotId != n.Id || vol.Size != "60G" || vol.DeleteAfter == nil {
+	if vol.State != gen.VolumeStateCreating || *vol.SourceSnapshotId != n.Id || vol.Size != "60G" {
 		t.Errorf("restored = %+v", vol)
 	}
 	h.expect("bob", http.MethodDelete, "/api/snapshots/"+n.Id, "", http.StatusConflict)

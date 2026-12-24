@@ -301,10 +301,12 @@ func mayHaveMade(err error) bool {
 	return ok && !definite(perr)
 }
 
-// runSnapshotCreate has the provider take the snapshot. A failure the
-// provider answered drops it, with a line in the owner's feed; one whose
-// answer never came leaves it lost. A scheduled snapshot that succeeds
-// prunes the volume's oldest scheduled ones past its keep.
+// runSnapshotCreate has the provider take the snapshot. A failed call
+// is tried again until the job's last attempt; then a failure the
+// provider answered drops it, with a line in the owner's feed, and one
+// whose answer never came leaves it lost. A provider that can't take
+// snapshots fails it at once. A scheduled snapshot that succeeds prunes
+// the volume's oldest scheduled ones past its keep.
 func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 	ctx = audit.WithActor(ctx, audit.System)
 	var p snapshotPayload
@@ -340,6 +342,8 @@ func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 		msg := err.Error()
 		if errors.Is(err, providers.ErrUnsupported) {
 			msg = "the provider can't take snapshots"
+		} else if !lastAttempt(ctx, job, err) {
+			return err
 		}
 		return s.snapshotFailed(ctx, n, msg, mayHaveMade(err))
 	}
@@ -375,14 +379,38 @@ func (s *Service) snapshotMade(ctx context.Context, n Snapshot, res providers.Sn
 
 // pruneTx deletes the volume's available scheduled snapshots past the
 // newest keep (snapshots.keep), audited as snapshot.delete by the
-// system with the reason keep.
+// system with the reason keep. One a volume is being made from is kept
+// until a later prune.
 func (s *Service) pruneTx(ctx context.Context, tx *sql.Tx, volumeID string, keep int) error {
 	list, err := querySnapshots(ctx, tx, `n.volume_id = ? AND n.scheduled = 1 AND n.state = 'available'`, volumeID)
 	if err != nil {
 		return err
 	}
-	for i := keep; i < len(list); i++ {
-		if err := s.deleteSnapshotTx(ctx, tx, list[i], "keep"); err != nil {
+	if len(list) <= keep {
+		return nil
+	}
+	restoring, err := tx.QueryContext(ctx, `SELECT DISTINCT source_snapshot_id FROM volumes WHERE state = 'creating'
+		AND source_snapshot_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	inUse := map[string]bool{}
+	for restoring.Next() {
+		var id string
+		if err := restoring.Scan(&id); err != nil {
+			_ = restoring.Close()
+			return err
+		}
+		inUse[id] = true
+	}
+	if err := errors.Join(restoring.Err(), restoring.Close()); err != nil {
+		return err
+	}
+	for _, n := range list[keep:] {
+		if inUse[n.ID] {
+			continue
+		}
+		if err := s.deleteSnapshotTx(ctx, tx, n, "keep"); err != nil {
 			return err
 		}
 	}
@@ -648,14 +676,9 @@ func (s *Service) RestoreSnapshot(ctx context.Context, id string, r RestoreReque
 		now := s.clock.Now().UTC()
 		vol = Volume{ID: newID(), Kind: r.Kind, OwnerID: n.OwnerID, OwnerName: n.OwnerName, VMName: r.Name, ProviderID: n.ProviderID,
 			Region: n.Region, SizeBytes: size, State: VolumeCreating, SourceSnapshotID: n.ID, CreatedAt: now, UpdatedAt: now}
-		var expires any
-		if r.Kind == VolumeData {
-			vol.DeleteAfter = now.Add(s.cfg().Defaults.Data.Expiry.Std())
-			expires = vol.DeleteAfter
-		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, size_bytes, state,
-			source_snapshot_id, delete_after, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			vol.ID, vol.Kind, vol.OwnerID, nullStr(vol.VMName), vol.ProviderID, vol.Region, vol.SizeBytes, vol.State, n.ID, expires,
+			source_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			vol.ID, vol.Kind, vol.OwnerID, nullStr(vol.VMName), vol.ProviderID, vol.Region, vol.SizeBytes, vol.State, n.ID,
 			now, now); err != nil {
 			return err
 		}
@@ -673,9 +696,11 @@ func (s *Service) RestoreSnapshot(ctx context.Context, id string, r RestoreReque
 }
 
 // runVolumeRestore has the provider make a restore's new volume from
-// its snapshot. A failure the provider answered drops the volume, and
-// one whose answer never came leaves it lost; each with a line in the
-// owner's feed.
+// its snapshot, which must still be available. A failed call is tried
+// again until the job's last attempt; then a failure the provider
+// answered drops the volume, and one whose answer never came leaves it
+// lost, each with a line in the owner's feed. A data volume no server
+// has taken expires the global data.expiry after it is made.
 func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 	ctx = audit.WithActor(ctx, audit.System)
 	var p volumePayload
@@ -693,7 +718,7 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		return nil
 	}
 	n, err := s.GetSnapshot(ctx, vol.SourceSnapshotID)
-	if err != nil || n.ProviderSnapshotID == "" {
+	if err != nil || n.ProviderSnapshotID == "" || n.State != SnapshotAvailable {
 		return s.restoreFailed(ctx, vol, "its snapshot is gone", false)
 	}
 	if _, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = coalesce(create_called_at, ?) WHERE id = ?`,
@@ -711,6 +736,8 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		msg := err.Error()
 		if errors.Is(err, providers.ErrUnsupported) {
 			msg = "the provider can't make a volume from a snapshot"
+		} else if !lastAttempt(ctx, job, err) {
+			return err
 		}
 		return s.restoreFailed(ctx, vol, msg, mayHaveMade(err))
 	}
@@ -723,8 +750,12 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		if r, ok := s.volumeRate(vol, res.VolumeID, resp); ok {
 			rate = r
 		}
+		var expires any
+		if vol.Kind == VolumeData && vol.AttachedVMID == "" {
+			expires = now.Add(s.cfg().Defaults.Data.Expiry.Std())
+		}
 		if _, err := tx.ExecContext(wctx, `UPDATE volumes SET provider_volume_id = ?, state = 'available', monthly_cents = ?,
-			accrued_at = ?, updated_at = ? WHERE id = ?`, res.VolumeID, rate, now, now, vol.ID); err != nil {
+			accrued_at = ?, delete_after = ?, updated_at = ? WHERE id = ?`, res.VolumeID, rate, now, expires, now, vol.ID); err != nil {
 			return err
 		}
 		vol.ProviderVolumeID = res.VolumeID

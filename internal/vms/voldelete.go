@@ -166,8 +166,14 @@ func (s *Service) runVolumeDelete(ctx context.Context, job jobs.Job) error {
 		Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}})
 	wctx := context.WithoutCancel(ctx)
 	if errors.Is(err, providers.ErrUnsupported) {
-		_, err := s.st.DB().ExecContext(wctx, `UPDATE volumes SET state = CASE WHEN provider_volume_id IS NULL THEN 'lost'
-			ELSE 'available' END, error = ?, updated_at = ? WHERE id = ?`, ErrorDeleteUnsupported, s.clock.Now().UTC(), vol.ID)
+		// Back to available, unless it was never made, or a new volume
+		// has taken its home or server name meanwhile: then it is lost,
+		// for an admin to delete at the provider.
+		_, err := s.st.DB().ExecContext(wctx, `UPDATE volumes SET state = CASE WHEN provider_volume_id IS NULL OR EXISTS (
+			SELECT 1 FROM volumes o WHERE o.id != volumes.id AND o.kind = volumes.kind AND o.owner_id = volumes.owner_id
+			AND o.provider_id = volumes.provider_id AND o.region = volumes.region AND coalesce(o.vm_name, '') = coalesce(volumes.vm_name, '')
+			AND `+liveVolume+`) THEN 'lost' ELSE 'available' END, error = ?, updated_at = ? WHERE id = ?`,
+			ErrorDeleteUnsupported, s.clock.Now().UTC(), vol.ID)
 		return err
 	}
 	if err != nil {
@@ -233,7 +239,8 @@ func (s *Service) CheckExpiry(ctx context.Context) (int, error) {
 
 // setMissingExpiries gives each unattached data volume without an
 // expiry the global data.expiry from when it was detached, or last
-// changed.
+// changed, but at least the longest warning's lead from now, so its
+// owner gets every warning.
 func (s *Service) setMissingExpiries(ctx context.Context) error {
 	vols, err := queryVolumes(ctx, s.st.ReadDB(), `o.kind = 'data' AND o.scratch = 0 AND o.attached_vm_id IS NULL
 		AND o.delete_after IS NULL AND o.state IN ('available', 'lost')`)
@@ -246,8 +253,9 @@ func (s *Service) setMissingExpiries(ctx context.Context) error {
 		if from.IsZero() {
 			from = v.UpdatedAt
 		}
+		at := maxTime(from.UTC().Add(expiry), s.clock.Now().UTC().Add(ExpiryWarnings[0]))
 		if _, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET delete_after = ? WHERE id = ? AND delete_after IS NULL
-			AND attached_vm_id IS NULL`, from.UTC().Add(expiry), v.ID); err != nil {
+			AND attached_vm_id IS NULL`, at, v.ID); err != nil {
 			return err
 		}
 	}
@@ -306,7 +314,20 @@ func (s *Service) expire(ctx context.Context, e expiring, now time.Time) (bool, 
 	if e.warned.Valid && time.Duration(e.warned.Int64)*time.Second <= lead {
 		return false, nil
 	}
-	return false, s.warnExpiry(ctx, e, lead, e.vol.DeleteAfter)
+	at := e.vol.DeleteAfter
+	if lead == last {
+		// The last warning gets its full lead.
+		at = maxTime(at, now.Add(last))
+	}
+	return false, s.warnExpiry(ctx, e, lead, at)
+}
+
+// maxTime is the later of a and b.
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 var errExpiryMoved = errors.New("vms: the volume's expiry moved")

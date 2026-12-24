@@ -55,6 +55,25 @@ func (e *env) runKind(kind string) {
 	}
 }
 
+// runKindAll runs each pending job of kind attempts times, the last as
+// its last attempt, ignoring their errors, as the queue would; a job
+// that succeeds is marked so.
+func (e *env) runKindAll(kind string, attempts int) {
+	e.t.Helper()
+	for _, j := range e.pending(kind) {
+		for i := 1; i <= attempts; i++ {
+			j.Attempts = i
+			if i == attempts {
+				j.Attempts = max(i, j.MaxAttempts)
+			}
+			if e.svc.RunJob(e.t.Context(), j) == nil {
+				e.exec(`UPDATE jobs SET state = 'succeeded' WHERE id = ?`, j.ID)
+				break
+			}
+		}
+	}
+}
+
 // withData makes a running server with its volumes and returns it and
 // its data volume.
 func (e *env) withData() (vms.VM, vms.Volume) {
@@ -178,12 +197,25 @@ func TestSnapshotFailures(t *testing.T) {
 	e := snapEnv(t)
 	_, data := e.withData()
 	// A failure the provider answered drops it, with a feed line.
-	e.fake.FailNext(providers.ModeSnapshotCreate, errors.New("no room"))
+	// A failure is tried again until the last attempt.
+	e.fake.FailNext(providers.ModeSnapshotCreate, errors.New("busy"))
 	n, err := e.svc.TakeSnapshot(e.ctx, data.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := e.run(e.pending(vms.KindSnapshotCreate)[0]); err == nil {
+		t.Fatal("a failed first attempt succeeded")
+	}
 	e.runKind(vms.KindSnapshotCreate)
+	if got, _ := e.svc.GetSnapshot(e.ctx, n.ID); got.State != vms.SnapshotAvailable {
+		t.Fatalf("retried = %+v", got)
+	}
+	e.fake.FailNext(providers.ModeSnapshotCreate, errors.New("no room"))
+	n, err = e.svc.TakeSnapshot(e.ctx, data.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runKindAll(vms.KindSnapshotCreate, 1)
 	if _, err := e.svc.GetSnapshot(e.ctx, n.ID); !errors.Is(err, vms.ErrSnapshotNotFound) {
 		t.Errorf("failed snapshot = %v", err)
 	}
@@ -192,13 +224,14 @@ func TestSnapshotFailures(t *testing.T) {
 	}
 	// One whose answer never came is kept as lost, and not counted.
 	before := e.storage(vmstest.Ada)
-	e.fake.FailNext(providers.ModeSnapshotCreate, &providers.Error{Provider: "fake", Mode: providers.ModeSnapshotCreate,
-		Kind: providers.KindTimeout, Err: errors.New("timed out")})
+	timeout := &providers.Error{Provider: "fake", Mode: providers.ModeSnapshotCreate, Kind: providers.KindTimeout,
+		Err: errors.New("timed out")}
+	e.fake.FailNext(providers.ModeSnapshotCreate, timeout)
 	n, err = e.svc.TakeSnapshot(e.ctx, data.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.runKind(vms.KindSnapshotCreate)
+	e.runKindAll(vms.KindSnapshotCreate, 1)
 	lost, err := e.svc.GetSnapshot(e.ctx, n.ID)
 	if err != nil || lost.State != vms.SnapshotLost || !strings.HasPrefix(lost.Error, vms.ErrorSnapshotLost) {
 		t.Fatalf("lost = %+v, %v", lost, err)
@@ -359,9 +392,9 @@ func TestRestoreSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := vmstest.Start.Add(30 * 24 * time.Hour)
+	// Its expiry starts when it is made.
 	if vol.State != vms.VolumeCreating || vol.SizeBytes != 100<<30 || vol.SourceSnapshotID != n.ID || vol.VMName != "copy" ||
-		!vol.DeleteAfter.Equal(want) {
+		!vol.DeleteAfter.IsZero() {
 		t.Errorf("restored = %+v", vol)
 	}
 	// A create of the name meanwhile is refused while it is made.
@@ -372,9 +405,11 @@ func TestRestoreSnapshot(t *testing.T) {
 	if _, err := e.svc.DeleteSnapshot(e.ctx, n.ID); !errors.Is(err, vms.ErrVolumeState) {
 		t.Errorf("deleting a snapshot being restored = %v", err)
 	}
+	e.clock.Advance(time.Hour)
 	e.runKind(vms.KindVolumeRestore)
 	vol, err = e.svc.GetVolume(e.ctx, vol.ID)
-	if err != nil || vol.State != vms.VolumeAvailable || vol.ProviderVolumeID == "" {
+	if err != nil || vol.State != vms.VolumeAvailable || vol.ProviderVolumeID == "" ||
+		!vol.DeleteAfter.Equal(vmstest.Start.Add(30*24*time.Hour+time.Hour)) {
 		t.Fatalf("restored = %+v, %v", vol, err)
 	}
 	if fv, _ := e.fake.Volume(vol.ProviderVolumeID); fv.Snapshot != n.ProviderSnapshotID {
@@ -408,7 +443,7 @@ func TestRestoreHomeAndFailures(t *testing.T) {
 	}
 	// A failure the provider answered drops the volume.
 	e.fake.FailNext(providers.ModeVolumeFromSnapshot, errors.New("no room"))
-	e.runKind(vms.KindVolumeRestore)
+	e.runKindAll(vms.KindVolumeRestore, 1)
 	if _, err := e.svc.GetVolume(e.ctx, vol.ID); !errors.Is(err, vms.ErrVolumeNotFound) {
 		t.Errorf("failed restore = %v", err)
 	}
@@ -417,9 +452,10 @@ func TestRestoreHomeAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.fake.FailNext(providers.ModeVolumeFromSnapshot, &providers.Error{Provider: "fake", Mode: providers.ModeVolumeFromSnapshot,
-		Kind: providers.KindTimeout, Err: errors.New("timed out")})
-	e.runKind(vms.KindVolumeRestore)
+	rtimeout := &providers.Error{Provider: "fake", Mode: providers.ModeVolumeFromSnapshot, Kind: providers.KindTimeout,
+		Err: errors.New("timed out")}
+	e.fake.FailNext(providers.ModeVolumeFromSnapshot, rtimeout)
+	e.runKindAll(vms.KindVolumeRestore, 1)
 	if got, _ := e.svc.GetVolume(e.ctx, vol.ID); got.State != vms.VolumeLost {
 		t.Errorf("lost restore = %+v", got)
 	}

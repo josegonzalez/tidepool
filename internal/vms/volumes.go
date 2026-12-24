@@ -352,11 +352,16 @@ func (s *Service) planHomeTx(ctx context.Context, tx *sql.Tx, p *volumePlan, own
 	case holder == nil:
 		p.home, p.homeMode = home, HomeVolume
 		return nil
+	case holder.ID == "" && home.State == VolumeCreating:
+		// A restore is making the home (§7.29): there is no server to
+		// name, nor a home to copy.
+		return &VolumeStateError{Problem: "your home is being restored; try again once it is made"}
+	case holder.ID == "":
+		// A change to the unattached home: no server holds it.
+		return &VolumeStateError{Problem: "your home volume is " + holder.Change + "; try again once it is done"}
 	case set.Home.SecondServer == "refuse":
 		return &VolumeInUseError{Kind: VolumeHome, VMID: holder.ID, VMName: holder.Name}
 	}
-	// A create while a change holds the home volume, with no server,
-	// gets a fresh home as when a server holds it.
 	p.homeMode, p.holder = HomeFresh, holder.ID
 	if set.Home.SecondServer != "snapshot_copy" {
 		// fresh; require_network is refused with block by validation.
@@ -390,8 +395,8 @@ func (s *Service) planDataSourceTx(ctx context.Context, tx *sql.Tx, vol *Volume,
 		if id = set.DataSeed.Snapshot; id == "" {
 			return nil
 		}
-		check = RestoreCheck{UserID: owner, ProviderID: providerID, Region: region, AdminOwned: true, Field: "template",
-			Seed: true}
+		check = RestoreCheck{UserID: owner, ProviderID: providerID, Region: region, Kind: VolumeData, AdminOwned: true,
+			Field: "template", Seed: true}
 	}
 	snap, err := s.RestorableSnapshotTx(ctx, tx, id, check)
 	if err != nil {
@@ -538,9 +543,12 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			// Made from a snapshot (§7.29): the provider's id comes from
 			// the snapshot's row, never from a request.
 			snap, err := s.GetSnapshot(ctx, vol.SourceSnapshotID)
-			if err != nil || snap.ProviderSnapshotID == "" {
-				return false, jobs.Safe(fmt.Errorf("the snapshot %s the %s is made from is gone", vol.SourceSnapshotID,
-					volumeLabel(vol.Kind)))
+			if err != nil && !errors.Is(err, ErrSnapshotNotFound) {
+				return false, err
+			}
+			if err != nil || snap.ProviderSnapshotID == "" || snap.State != SnapshotAvailable {
+				return false, jobs.Permanent(jobs.Safe(fmt.Errorf("the snapshot %s the %s is made from is gone", vol.SourceSnapshotID,
+					volumeLabel(vol.Kind))))
 			}
 			req.Mode, req.SnapshotID = providers.ModeVolumeFromSnapshot, snap.ProviderSnapshotID
 		}
