@@ -26,6 +26,10 @@
 //     a second read connection; enough of those at once use up the pool of
 //     four and wait for each other forever.
 //
+// Each connection keeps the statements it runs, prepared, and runs a later
+// statement with the same SQL on the one it kept (stmtcache.go), so SQLite
+// doesn't parse and plan it again.
+//
 // Times are written in UTC in SQLite's text format (_time_format=sqlite),
 // so TIMESTAMP columns sort as text and scan into time.Time.
 //
@@ -67,8 +71,8 @@ import (
 	"sync"
 	"time"
 
-	// The pure-Go SQLite driver, registered as "sqlite".
-	_ "modernc.org/sqlite"
+	// The pure-Go SQLite driver, which also registers it as "sqlite".
+	"modernc.org/sqlite"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/store/internal/storeseam"
@@ -113,6 +117,9 @@ type options struct {
 	migrations fs.FS
 	writerDSN  func(abs string) string
 	readerDSN  func(abs string) string
+	// stmtCache is how many statements each connection keeps; zero
+	// keeps none.
+	stmtCache int
 }
 
 // WithClock sets the clock that stamps applied migrations. The default is
@@ -142,6 +149,12 @@ func withMigrations(fsys fs.FS) Option {
 	return func(o *options) { o.migrations = fsys }
 }
 
+// withStmtCache sets how many prepared statements each connection keeps,
+// for tests; zero keeps none.
+func withStmtCache(n int) Option {
+	return func(o *options) { o.stmtCache = n }
+}
+
 // withDSNs replaces the connection strings of the pools, for tests.
 func withDSNs(writer, reader func(abs string) string) Option {
 	return func(o *options) { o.writerDSN, o.readerDSN = writer, reader }
@@ -151,7 +164,7 @@ func withDSNs(writer, reader func(abs string) string) Option {
 // doesn't exist (its directory must), and applies pending migrations. The
 // caller closes the Store.
 func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
-	o := options{clock: clock.New(), migrations: embedded, writerDSN: writerDSN, readerDSN: readerDSN}
+	o := options{clock: clock.New(), migrations: embedded, writerDSN: writerDSN, readerDSN: readerDSN, stmtCache: stmtCacheSize}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -178,7 +191,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	_ = f.Close()
 
 	s := &Store{path: abs, clock: o.clock}
-	if s.db, err = openPool(ctx, o.writerDSN(abs), 1); err != nil {
+	if s.db, err = openPool(ctx, o.writerDSN(abs), 1, o.stmtCache); err != nil {
 		return nil, fmt.Errorf("store: opening database %s: %w", abs, err)
 	}
 	if err := checkWAL(ctx, s.db); err != nil {
@@ -191,7 +204,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 	// The readers open after the writer has put the file in WAL mode,
 	// which persists in the file; a query_only connection can't set it.
-	if s.rdb, err = openPool(ctx, o.readerDSN(abs), readers); err != nil {
+	if s.rdb, err = openPool(ctx, o.readerDSN(abs), readers, o.stmtCache); err != nil {
 		_ = s.db.Close()
 		return nil, fmt.Errorf("store: opening read pool for %s: %w", abs, err)
 	}
@@ -211,12 +224,17 @@ func checkWAL(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// openPool opens a pool of at most n connections and checks it works.
-func openPool(ctx context.Context, dsn string, n int) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dsn)
+// openPool opens a pool of at most n connections, each keeping up to
+// cache prepared statements (stmtcache.go), and checks it works.
+func openPool(ctx context.Context, dsn string, n, cache int) (*sql.DB, error) {
+	c, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
+	if cache > 0 {
+		c = stmtCacheConnector{Connector: c, size: cache}
+	}
+	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(n)
 	db.SetMaxIdleConns(n)
 	db.SetConnMaxLifetime(0)

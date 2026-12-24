@@ -177,7 +177,7 @@ func TestOpenWorkingDirectoryWithQuestionMark(t *testing.T) {
 func TestCheckWAL(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db, err := openPool(ctx, filepath.Join(t.TempDir(), "rollback.db"), 1)
+	db, err := openPool(ctx, filepath.Join(t.TempDir(), "rollback.db"), 1, stmtCacheSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +654,7 @@ func TestMigrateErrors(t *testing.T) {
 	c := clock.NewFake(time.Unix(0, 0))
 	open := func(t *testing.T) *sql.DB {
 		t.Helper()
-		db, err := openPool(ctx, writerDSN(tempPath(t)), 1)
+		db, err := openPool(ctx, writerDSN(tempPath(t)), 1, stmtCacheSize)
 		if err != nil {
 			t.Fatal(err)
 		}

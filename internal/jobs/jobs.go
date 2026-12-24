@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -524,14 +523,14 @@ func (q *Queue) Get(ctx context.Context, id string) (Job, error) {
 // were cancelled: a cancelled handler may not have returned yet.
 func (q *Queue) ActiveForVM(ctx context.Context, vmID string) ([]Job, error) {
 	q.mu.Lock()
-	args := []any{vmID}
+	running := make([]string, 0, len(q.running))
 	for id := range q.running {
-		args = append(args, id)
+		running = append(running, id)
 	}
 	q.mu.Unlock()
 	rows, err := q.store.ReadDB().QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs
-		WHERE vm_id = ? AND (state IN ('pending', 'running') OR id IN (`+strings.Repeat("?, ", len(args)-1)+`NULL))
-		ORDER BY created_at, rowid`, args...)
+		WHERE vm_id = ? AND (state IN ('pending', 'running') OR id IN (SELECT value FROM json_each(?)))
+		ORDER BY created_at, rowid`, vmID, jsonList(running))
 	if err != nil {
 		return nil, fmt.Errorf("jobs: listing the jobs of %s: %w", vmID, err)
 	}

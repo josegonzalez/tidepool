@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -192,8 +193,11 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 	)
 	err := q.store.Tx(ctx, func(tx *sql.Tx) error {
 		now := q.clock.Now().UTC()
-		kindIn := `kind IN (` + placeholders(len(kinds)) + `) AND id NOT IN (` + placeholders(len(mine)) + `)`
-		kindArgs := append(anys(kinds), anys(mine)...)
+		// The lists are bound as JSON arrays, so each query's SQL is the
+		// same however many kinds and jobs there are, and the store's
+		// statement cache reuses it.
+		kindIn := `kind IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))`
+		kindArgs := []any{jsonList(kinds), jsonList(mine)}
 
 		var err error
 		if expiredFailed, expiredStuck, err = q.expire(ctx, tx, now, kindIn, kindArgs); err != nil {
@@ -204,11 +208,10 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 			if allow[k] <= 0 {
 				continue
 			}
-			// #nosec G202 -- only placeholders are joined in; every value is bound.
 			rows, err := tx.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE kind = ?
-				AND id NOT IN (`+placeholders(len(mine))+`)
+				AND id NOT IN (SELECT value FROM json_each(?))
 				AND ((state = 'pending' AND next_run_at <= ?) OR (state = 'running' AND lease_expires_at <= ?))
-				ORDER BY next_run_at, created_at, id LIMIT ?`, append(append([]any{k}, anys(mine)...), now, now, allow[k])...)
+				ORDER BY next_run_at, created_at, id LIMIT ?`, k, jsonList(mine), now, now, allow[k])
 			if err != nil {
 				return fmt.Errorf("finding due jobs: %w", err)
 			}
@@ -279,8 +282,8 @@ func (q *Queue) claim(ctx context.Context, base context.Context, n int) ([]claim
 		if len(out) == n || len(open) == 0 {
 			return nil
 		}
-		filter := `kind IN (` + placeholders(len(open)) + `) AND id NOT IN (` + placeholders(len(mine)+len(claimedIDs)) + `)`
-		filterArgs := append(append(anys(open), anys(mine)...), anys(claimedIDs)...)
+		filter := `kind IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))`
+		filterArgs := []any{jsonList(open), jsonList(slices.Concat(mine, claimedIDs))}
 		for _, query := range []string{
 			`SELECT next_run_at FROM jobs WHERE state = 'pending' AND ` + filter + ` ORDER BY next_run_at LIMIT 1`,
 			`SELECT lease_expires_at FROM jobs WHERE state = 'running' AND ` + filter + ` ORDER BY lease_expires_at LIMIT 1`,
@@ -587,17 +590,8 @@ func (q *Queue) backoff(attempt int, initial time.Duration) time.Duration {
 	return min(d, q.opts.MaxBackoff)
 }
 
-func placeholders(n int) string {
-	if n == 0 {
-		return ""
-	}
-	return strings.Repeat("?, ", n-1) + "?"
-}
-
-func anys(ss []string) []any {
-	out := make([]any, len(ss))
-	for i, s := range ss {
-		out[i] = s
-	}
-	return out
+// jsonList returns ss as a JSON array, for json_each(?) in a query.
+func jsonList(ss []string) string {
+	b, _ := json.Marshal(append([]string{}, ss...))
+	return string(b)
 }
