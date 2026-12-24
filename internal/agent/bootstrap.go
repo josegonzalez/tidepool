@@ -121,9 +121,9 @@ type booter struct {
 	homes      *homeState
 	lastNew    bool
 	homeNotice func(msg string)
-	// homeNew is what the run's sync restore found (§7.9.5): whether the
-	// owner's home was new, nil before a restore says. A home_seed step
-	// that runs only if the home is new reads it.
+	// homeNew is what the run's sync restore (§7.9.5) or network mount
+	// (§7.9.6) found: whether the owner's home was new, nil before one
+	// says. A home_seed step that runs only if the home is new reads it.
 	homeNew atomic.Pointer[bool]
 }
 
@@ -410,17 +410,19 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	}, stepTimeout
 }
 
-// noteHomeNew records what the run's sync restore found: whether the
-// owner's home was new (§7.9.5). The sync_restore step calls it.
+// noteHomeNew records what the run's sync restore or network mount
+// found: whether the owner's home was new. The sync_restore and
+// network_mount steps call it.
 func (b *booter) noteHomeNew(isNew bool) { b.homeNew.Store(&isNew) }
 
 // homeSeed is the home_seed step (§7.9.2.1): the owner's home seed,
-// written into their new home. In sync mode it waits on the restore's
-// word that the home is new, and does nothing otherwise.
+// written into their new home. In sync and network modes it waits on
+// the restore's or mount's word that the home is new, and does nothing
+// otherwise.
 func (b *booter) homeSeed(ctx context.Context, p gen.AgentBootstrap) (string, error) {
 	if hs := p.HomeSeed; hs != nil && hs.OnlyIfNew != nil && *hs.OnlyIfNew {
 		if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
-			return "the home was restored, so it isn't seeded", nil
+			return "the home isn't new, so it isn't seeded", nil
 		}
 	}
 	res, err := b.steps.seeder.apply(ctx, p.Account, false, nil)

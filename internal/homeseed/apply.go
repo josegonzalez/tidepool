@@ -182,13 +182,7 @@ func (s *Stream) Archive(r io.ReaderAt, size int64) ([]Skip, error) {
 		if err != nil {
 			return fmt.Errorf("reading %q: %w", e.Path, err)
 		}
-		if err := s.add(e.Path, false, e.Mode, e.Size, er); err != nil {
-			return err
-		}
-		if c, ok := er.(io.Closer); ok {
-			return c.Close()
-		}
-		return nil
+		return closeReader(er, s.add(e.Path, false, e.Mode, e.Size, er))
 	})
 	return skipped, err
 }

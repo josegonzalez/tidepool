@@ -2862,7 +2862,7 @@ type AgentHomeSeed struct {
 
 // AgentHomeSeedPlan How the `home_seed` step seeds the owner's home (PRD §7.9.2.1).
 type AgentHomeSeedPlan struct {
-	// OnlyIfNew Seed only when the run's sync restore found the home new (sync mode, PRD §7.9.5); otherwise the control server decided the home is new.
+	// OnlyIfNew Seed only when the run found the home new: its sync restore, by the write lease's holder (sync mode, PRD §7.9.5), or its network mount (network mode, PRD §7.9.6). Otherwise the control server decided the home is new.
 	OnlyIfNew *bool `json:"only_if_new,omitempty"`
 }
 

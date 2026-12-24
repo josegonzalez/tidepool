@@ -225,6 +225,20 @@ func (s *sharedLimit) Read(p []byte) (int, error) {
 	return s.l.Read(p)
 }
 
+// Close closes the entry's reader.
+func (s *sharedLimit) Close() error { return closeReader(s.r, nil) }
+
+// closeReader closes r when it can be closed, as a zip entry's reader,
+// and returns err, or the close's error when err is nil.
+func closeReader(r io.Reader, err error) error {
+	if c, ok := r.(io.Closer); ok {
+		if cerr := c.Close(); err == nil {
+			err = cerr
+		}
+	}
+	return err
+}
+
 func (l *inflateLimit) Read(p []byte) (int, error) {
 	if l.left <= 0 {
 		return 0, ErrTooBig
@@ -373,6 +387,7 @@ func Check(r io.ReaderAt, size int64) (Summary, error) {
 		rd, err := e.Open()
 		if err == nil {
 			_, err = io.Copy(io.Discard, rd)
+			err = closeReader(rd, err)
 		}
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", e.Path, err)

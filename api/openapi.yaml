@@ -7027,7 +7027,9 @@ components:
       properties:
         only_if_new:
           type: boolean
-          description: Seed only when the run's sync restore found the home new (sync mode, PRD §7.9.5); otherwise the control server decided the home is new.
+          description: >-
+            Seed only when the run found the home new: its sync restore, by the write lease's holder (sync mode, PRD
+            §7.9.5), or its network mount (network mode, PRD §7.9.6). Otherwise the control server decided the home is new.
     AgentHomeSeed:
       type: object
       required: [files, archives]

@@ -305,7 +305,8 @@ func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.Age
 // network home couldn't be mounted: the home's folder, owned by the
 // owner with mode 0700. A home that is a mount point is left as it is,
 // and reported mounted: the network home is there after all. It reports
-// whether the folder is new.
+// whether the folder is new: missing, or empty, as the mount point an
+// attempt of the mount script made.
 func (s steps) localHome(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome) (msg string, isNew, mounted bool, err error) {
 	if err := checkNetworkHome(a, nh); err != nil {
 		return "", false, false, err
@@ -313,10 +314,17 @@ func (s steps) localHome(ctx context.Context, a gen.AgentAccount, nh *gen.AgentN
 	if ok, err := s.mounted(nh.Home); err != nil || ok {
 		return "the network home is mounted at " + nh.Home, false, ok, err
 	}
-	_, err = s.sys.Stat(nh.Home)
+	info, err := s.sys.Stat(nh.Home)
 	isNew = errors.Is(err, fs.ErrNotExist)
 	if err != nil && !isNew {
 		return "", false, false, err
+	}
+	if err == nil && info.IsDir() {
+		entries, err := s.sys.ReadDir(nh.Home)
+		if err != nil {
+			return "", false, false, err
+		}
+		isNew = len(entries) == 0
 	}
 	if err := s.sys.MkdirAll(nh.Home, 0o700); err != nil {
 		return "", false, false, err
@@ -513,6 +521,9 @@ func (b *booter) homeMounted(local bool) *gen.AgentStepMessageHome {
 		home = gen.AgentStepMessageHomeLocal
 	}
 	b.recordHome(string(home), b.lastNew)
+	// The home_seed step after it seeds the home, network or temporary,
+	// the mount found new (§7.9.2.1); a mount outside a run never does.
+	b.noteHomeNew(b.lastNew)
 	b.steps.recordBoot()
 	return &home
 }

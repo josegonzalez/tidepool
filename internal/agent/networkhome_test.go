@@ -243,7 +243,12 @@ func TestLocalHome(t *testing.T) {
 	if got := m.Ran(); !slices.Equal(got, []string{"chown -h 10000:10000 /home/ada"}) {
 		t.Errorf("ran %q", got)
 	}
-	// It isn't new the next time.
+	// An empty folder, as the mount point a failed mount attempt made,
+	// is new still; one with files isn't.
+	if _, isNew, _, err := s.localHome(t.Context(), ada(false), nh); err != nil || !isNew {
+		t.Errorf("empty = %v, %v", isNew, err)
+	}
+	m.Write("/home/ada/.profile", "x")
 	if _, isNew, _, err := s.localHome(t.Context(), ada(false), nh); err != nil || isNew {
 		t.Errorf("again = %v, %v", isNew, err)
 	}
@@ -365,6 +370,10 @@ func TestBooterMountsNetworkHome(t *testing.T) {
 	if b.homes.notice() != "" || b.homes.isNew == nil || !*b.homes.isNew {
 		t.Errorf("state = %+v", b.homes)
 	}
+	// The home_seed step after it seeds the new home.
+	if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+		t.Errorf("home new = %v", isNew)
+	}
 }
 
 func TestBooterFallsBackToLocalHome(t *testing.T) {
@@ -389,6 +398,10 @@ func TestBooterFallsBackToLocalHome(t *testing.T) {
 	}
 	if b.home().notice() != localHomeNotice || !slices.Equal(noticed, []string{localHomeNotice}) {
 		t.Errorf("notice = %q, noticed %q", b.home().notice(), noticed)
+	}
+	// A fresh temporary home is new, so the home_seed step seeds it.
+	if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+		t.Errorf("home new = %v", isNew)
 	}
 	// A plan without a network home ends the warning.
 	b.home().set(gen.AgentBootstrap{}, "")
@@ -697,6 +710,10 @@ func TestRemountHome(t *testing.T) {
 			}
 			if got := b.home().notice(); got != tc.notice || (tc.notice != "" && !slices.Equal(noticed, []string{tc.notice})) {
 				t.Errorf("notice = %q, noticed %q", got, noticed)
+			}
+			// A mount outside a run never seeds, even a new home.
+			if isNew := b.homeNew.Load(); isNew != nil {
+				t.Errorf("home new = %v", *isNew)
 			}
 		})
 	}

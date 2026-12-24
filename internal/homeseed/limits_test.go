@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,5 +245,58 @@ func TestZipDirectoryEdges(t *testing.T) {
 	}
 	if got := (Preview{Overwritten: []string{"a"}}).Allow(); !got["a"] || len(got) != 1 {
 		t.Errorf("Allow = %v", got)
+	}
+}
+
+// closer is a reader that records its close.
+type closer struct {
+	io.Reader
+	closed int
+	err    error
+}
+
+func (c *closer) Close() error {
+	c.closed++
+	return c.err
+}
+
+// TestEntryReadersClose: a zip entry's reader is closed through the
+// limit that wraps it, and a close's error is kept only when nothing
+// failed before it.
+func TestEntryReadersClose(t *testing.T) {
+	t.Parallel()
+	c := &closer{Reader: strings.NewReader("x")}
+	r := (&inflateLimit{left: 10}).share(c)
+	if err := closeReader(r, nil); err != nil || c.closed != 1 {
+		t.Errorf("close = %v, closed %d", err, c.closed)
+	}
+	c.err = errors.New("close failed")
+	if err := closeReader(r, nil); !errors.Is(err, c.err) {
+		t.Errorf("close error = %v", err)
+	}
+	first := errors.New("read failed")
+	if err := closeReader(r, first); !errors.Is(err, first) || c.closed != 3 {
+		t.Errorf("kept error = %v, closed %d", err, c.closed)
+	}
+	if err := closeReader(strings.NewReader("x"), nil); err != nil {
+		t.Errorf("plain reader = %v", err)
+	}
+	// Walk hands out zip entry readers that can be closed.
+	data := manyZip(t, 1)
+	err := Walk(bytes.NewReader(data), int64(len(data)), &Budget{}, func(e Entry) error {
+		if e.Open == nil {
+			return nil
+		}
+		rd, err := e.Open()
+		if err != nil {
+			return err
+		}
+		if _, ok := rd.(io.Closer); !ok {
+			t.Errorf("zip entry reader %T can't be closed", rd)
+		}
+		return closeReader(rd, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

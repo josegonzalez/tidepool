@@ -170,6 +170,47 @@ func TestSyncRestoreStep(t *testing.T) {
 	}
 }
 
+// TestSyncRestoreNotesNew: the restore says whether the home is new for
+// the home_seed step, and only the writer's can be: a reader, as a
+// snapshot_copy one, never pushes what it would seed.
+func TestSyncRestoreNotesNew(t *testing.T) {
+	t.Parallel()
+	r := &fakeRunner{}
+	s, _ := newSyncer(r, clock.NewFake(time.Now()))
+	var notes []bool
+	s.noteNew = func(isNew bool) { notes = append(notes, isNew) }
+	c := &syncControl{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.configure(ctx, testSyncPlan("/home/ada"), c.req, "vm-1")
+	defer s.stop()
+	for _, tc := range []struct {
+		lease gen.AgentSyncLease
+		isNew bool
+		want  bool
+	}{
+		{gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}, true, true},
+		{gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}, false, false},
+		{gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleReader}, true, false},
+		{gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter, Unpushed: true, Ready: true}, true, false},
+	} {
+		notes = nil
+		c.lease, r.res = tc.lease, homesync.Result{New: tc.isNew}
+		if _, err := s.restore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(notes) != 1 || notes[0] != tc.want {
+			t.Errorf("%+v new %v: notes %v", tc.lease, tc.isNew, notes)
+		}
+	}
+	// A restore that fails says nothing.
+	notes = nil
+	c.lease, r.err = gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}, errors.New("down")
+	if _, err := s.restore(t.Context()); err == nil || len(notes) != 0 {
+		t.Errorf("failed restore = %v, notes %v", err, notes)
+	}
+}
+
 func TestSyncPushes(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewFake(time.Now())

@@ -120,7 +120,9 @@ func (s *Service) homeSeedPlan(ctx context.Context, id string, set config.Templa
 		return nil, nil
 	}
 	switch {
-	case set.Home.Mode == "sync":
+	case set.Home.Mode == "sync" || set.Home.Mode == "network":
+		// The agent knows whether the home is new: a sync restore that
+		// found no manifest, or the mount script's TIDEPOOL_HOME_NEW.
 		if vmSeeded.Valid {
 			return nil, nil
 		}
@@ -137,11 +139,13 @@ func (s *Service) homeSeedPlan(ctx context.Context, id string, set config.Templa
 
 // homeSeededTx records that the server's home is no longer new: its
 // home volume's, and its own. An unclaimed pool server's run makes no
-// home, so it changes nothing.
+// home, so it changes nothing, and nor does a run whose network_mount
+// got a temporary local home (§7.9.6): the network home it couldn't
+// mount gets its own answer when a later run mounts it.
 func (s *Service) homeSeededTx(ctx context.Context, tx *sql.Tx, id string) error {
 	now := s.clock.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE vms SET home_seeded_at = coalesce(home_seeded_at, ?) WHERE id = ? AND coalesce(owner_id, '') != ''
-		AND coalesce(pool_state, '') != ?`, now, id, PoolUnclaimed)
+		AND coalesce(pool_state, '') != ? AND home_mode != ?`, now, id, PoolUnclaimed, HomeLocal)
 	if err != nil {
 		return err
 	}

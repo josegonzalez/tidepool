@@ -231,6 +231,7 @@ func New(o Options) (*Agent, error) {
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
 	a.boot.syncRestore = a.sync.restore
+	a.sync.noteNew = a.boot.noteHomeNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice = a.homes.notice

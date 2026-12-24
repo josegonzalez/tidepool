@@ -101,6 +101,59 @@ func TestHomeSeedPlanSync(t *testing.T) {
 	}
 }
 
+// TestHomeSeedNetworkLocalFallback: a network home's run seeds only if
+// the agent finds the home new, and a run that got a temporary local
+// home never marks the network home seeded, so the run that mounts it
+// later still gets the step.
+func TestHomeSeedNetworkLocalFallback(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if _, err := e.Homes.CreateFile(t.Context(), vmstest.Ada, homeseed.File{Path: ".profile", Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	e.template("net", networkSpec("local"))
+	v, job := e.create(vms.CreateRequest{Template: "net"})
+	e.runOK(job)
+	seeded := func() int {
+		return e.count(`SELECT count(*) FROM vms WHERE id = ? AND home_seeded_at IS NOT NULL`, v.ID)
+	}
+	run := func(home string) {
+		t.Helper()
+		p, err := e.svc.Plan(t.Context(), v.ID, e.AgentSerial(v.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mount, seed := slices.Index(p.Steps, vms.StepNetworkMount), slices.Index(p.Steps, vms.StepHomeSeed)
+		if mount < 0 || seed < mount || p.HomeSeed == nil || !p.HomeSeed.OnlyIfNew {
+			t.Fatalf("plan = %v, %+v", p.Steps, p.HomeSeed)
+		}
+		for _, r := range []vms.StepReport{{Step: vms.StepNetworkMount, Status: vms.StatusSucceeded, Home: home},
+			{Step: vms.StepHomeSeed, Status: vms.StatusSucceeded}} {
+			r.Run = p.Run
+			if err := e.svc.ReportStep(t.Context(), v.ID, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := e.svc.Bootstrapped(t.Context(), v.ID, vms.Result{Run: p.Run, OK: true}); err != nil {
+			t.Fatal(err)
+		}
+		e.wantState(v.ID, vms.StateRunning)
+	}
+	run(vms.HomeLocal)
+	if n := seeded(); n != 0 {
+		t.Errorf("a temporary home's run marked the home seeded: %d", n)
+	}
+	e.stop(v.ID)
+	e.start(v.ID)
+	run(vms.HomeNetwork)
+	if n := seeded(); n != 1 {
+		t.Errorf("the network home's run didn't mark it seeded: %d", n)
+	}
+	if p := e.plan(v.ID); p.HomeSeed != nil {
+		t.Errorf("plan after seeding = %+v", p.HomeSeed)
+	}
+}
+
 func TestHomeSeedRendersTheSeed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
