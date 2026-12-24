@@ -91,3 +91,37 @@ func TestProfileHomeExcludes(t *testing.T) {
 	expectPage(t, v.send(http.MethodPost, "/account", url.Values{"home_excludes": {" node_modules/ \r\n\n~/.cache/\n"}}),
 		http.StatusOK, "Your profile is saved.", ">node_modules/\n~/.cache/</textarea>")
 }
+
+func TestProfileLoginShell(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	v := signedInAdmin(t, s)
+	expectPage(t, v.send(http.MethodGet, "/account", nil), http.StatusOK, `id="login_shell"`,
+		`<option value="" selected>Default (bash, or sh)</option>`, `<option value="fish">fish</option>`)
+	expectPage(t, v.send(http.MethodPost, "/account", url.Values{"login_shell": {"zsh"}}), http.StatusOK, "Your profile is saved.",
+		`<option value="zsh" selected>zsh</option>`)
+	w := v.send(http.MethodPost, "/account", url.Values{"login_shell": {"/bin/sh"}})
+	// A refused save shows the stored shell, without a hint.
+	expectPage(t, w, http.StatusBadRequest, "The login shell must be empty or one of bash, zsh, fish", `<option value="zsh" selected>zsh</option>`)
+	lacks(t, w, "data-retired-shell")
+	// The hint is only for the user's stored shell.
+	view := &accountView{LoginShells: []string{"bash"}}
+	if view.setLoginShell("zsh", "bash"); view.LoginShell != "" || view.RetiredShell != "" {
+		t.Errorf("another shell = %+v", view)
+	}
+	if view.setLoginShell("zsh", "zsh"); view.LoginShell != "" || view.RetiredShell != "zsh" {
+		t.Errorf("the stored shell = %+v", view)
+	}
+	if view.setLoginShell("bash", "zsh"); view.LoginShell != "bash" || view.RetiredShell != "" {
+		t.Errorf("an offered shell = %+v", view)
+	}
+	// A shell the configuration stopped offering shows as the default,
+	// with a hint, and saving other fields works.
+	s.cfg.Users.LoginShells = []string{"bash", "fish"}
+	w = v.send(http.MethodGet, "/account", nil)
+	expectPage(t, w, http.StatusOK, `<option value="" selected>`, "data-retired-shell", "is no longer offered")
+	lacks(t, w, `value="zsh"`)
+	w = v.send(http.MethodPost, "/account", url.Values{"display_name": {"Admin"}})
+	expectPage(t, w, http.StatusOK, "Your profile is saved.", `<option value="" selected>`)
+	lacks(t, w, "data-retired-shell")
+}

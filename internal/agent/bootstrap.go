@@ -389,7 +389,17 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	case gen.SetupScript:
 		return func(ctx context.Context) (string, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
 	case gen.Account:
-		return func(ctx context.Context) (string, error) { return b.steps.account(ctx, p.Account) }, stepTimeout
+		run := ""
+		if p.Run != nil {
+			run = *p.Run
+		}
+		b.steps.installs.startRun(run)
+		timeout := stepTimeout
+		if b.steps.mayInstallShell(p.Account) {
+			// Installing the login shell has a limit of its own (§7.9.2).
+			timeout += shellInstallTimeout
+		}
+		return func(ctx context.Context) (string, error) { return b.steps.account(ctx, p.Account) }, timeout
 	case gen.NetworkMount:
 		return func(ctx context.Context) (string, error) { return b.networkMount(ctx, p) }, stepTimeout
 	case gen.HomeSeed:

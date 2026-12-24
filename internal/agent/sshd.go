@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,25 +79,113 @@ const (
 // than fail at once.
 var aptOptions = []string{"-o", "DPkg::Lock::Timeout=60"}
 
-// sshdPackages are the package managers the agent installs sshd with
-// when a container's image has none (§7.3.5), in the order it looks for
-// them, each with the commands it runs. apt first finishes what an
-// earlier, interrupted install left unconfigured.
-var sshdPackages = []struct {
+// packageManagers are the package managers the agent installs a
+// package with, as sshd when a container's image has none (§7.3.5) or
+// the owner's login shell (§7.9.2), in the order it looks for them,
+// each with the commands it runs for the package. apt first finishes
+// what an earlier, interrupted install left unconfigured.
+var packageManagers = []struct {
 	name string
-	cmds [][]string
+	cmds func(pkg string) [][]string
 }{
-	{"apk", [][]string{{"apk", "add", "--no-cache", "openssh-server"}}},
-	{"apt-get", [][]string{
-		{"env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--configure", "-a"},
-		append(append([]string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get"}, aptOptions...), "update"),
-		append(append([]string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get"}, aptOptions...),
-			"install", "-y", "--no-install-recommends", "openssh-server"),
+	{"apk", func(pkg string) [][]string { return [][]string{{"apk", "add", "--no-cache", pkg}} }},
+	{"apt-get", func(pkg string) [][]string {
+		return [][]string{
+			{"env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--configure", "-a"},
+			append(append([]string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get"}, aptOptions...), "update"),
+			append(append([]string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get"}, aptOptions...),
+				"install", "-y", "--no-install-recommends", pkg),
+		}
 	}},
-	{"dnf", [][]string{{"dnf", "install", "-y", "openssh-server"}}},
-	{"microdnf", [][]string{{"microdnf", "install", "-y", "openssh-server"}}},
-	{"yum", [][]string{{"yum", "install", "-y", "openssh-server"}}},
-	{"zypper", [][]string{{"zypper", "--non-interactive", "install", "openssh-server"}}},
+	{"dnf", func(pkg string) [][]string { return [][]string{{"dnf", "install", "-y", pkg}} }},
+	{"microdnf", func(pkg string) [][]string { return [][]string{{"microdnf", "install", "-y", pkg}} }},
+	{"yum", func(pkg string) [][]string { return [][]string{{"yum", "install", "-y", pkg}} }},
+	{"zypper", func(pkg string) [][]string { return [][]string{{"zypper", "--non-interactive", "install", pkg}} }},
+}
+
+// errNoPackageManager means the machine has none of packageManagers, and
+// errStillMissing that a package manager installed the package without
+// what it should provide.
+var (
+	errNoPackageManager = errors.New("the agent found no package manager it knows (apk, apt-get, dnf, microdnf, yum or zypper)")
+	errStillMissing     = errors.New("still no")
+)
+
+// dpkgLockWait bounds how long an install waits for dpkg's lock, which
+// another package manager, such as apt's daily run or cloud-init at
+// boot, may hold: dpkg itself doesn't wait, as apt-get does with its
+// DPkg::Lock::Timeout. dpkgLockPoll is how often it tries again.
+const (
+	dpkgLockWait = 60 * time.Second
+	dpkgLockPoll = 2 * time.Second
+)
+
+// dpkgLockRE finds dpkg's report that another process holds its lock.
+var dpkgLockRE = regexp.MustCompile(`(?i)\block(ed)?\b`)
+
+// isDpkg reports whether a package manager's command runs dpkg.
+func isDpkg(c []string) bool {
+	return len(c) > 2 && c[0] == "env" && c[2] == "dpkg"
+}
+
+// installPackage installs pkg, which provides what, with the first of
+// packageManagers the machine has, and names it. installed reports
+// whether what is there once the package manager is done.
+func (s steps) installPackage(ctx context.Context, what, pkg string, installed func() bool) (string, error) {
+	for _, p := range packageManagers {
+		if _, err := s.sys.LookPath(p.name); err != nil {
+			continue
+		}
+		out := newTail(maxStepOutput)
+		for _, c := range p.cmds(pkg) {
+			bin, err := s.sys.LookPath(c[0])
+			if err != nil {
+				return p.name, fmt.Errorf("installing %s with %s needs %s: %w", what, p.name, c[0], err)
+			}
+			if err := s.runWaitingForDpkg(ctx, out, bin, c); err != nil {
+				return p.name, &outputError{err: fmt.Errorf("installing %s with %s failed: %w", what, p.name, err), output: out.String()}
+			}
+		}
+		if !installed() {
+			return p.name, &outputError{err: fmt.Errorf("%s installed %s but there is %w %s", p.name, pkg, errStillMissing, what),
+				output: out.String()}
+		}
+		return p.name, nil
+	}
+	return "", errNoPackageManager
+}
+
+// runWaitingForDpkg runs a package manager's command c, at bin, and when
+// it is dpkg and reports its lock held, runs it again every
+// dpkgLockPoll for up to dpkgLockWait. out gets the last attempt's
+// output, after how long it waited.
+func (s steps) runWaitingForDpkg(ctx context.Context, out io.Writer, bin string, c []string) error {
+	if !isDpkg(c) {
+		return s.sys.Run(ctx, out, bin, c[1:]...)
+	}
+	clk := s.clock
+	if clk == nil {
+		clk = clock.New()
+	}
+	start := clk.Now()
+	for tries := 1; ; tries++ {
+		attempt := newTail(maxStepOutput)
+		err := s.sys.Run(ctx, attempt, bin, c[1:]...)
+		if err == nil || !dpkgLockRE.MatchString(attempt.String()) || clk.Since(start) >= dpkgLockWait || ctx.Err() != nil {
+			if tries > 1 {
+				waited := clk.Since(start)
+				_, _ = fmt.Fprintf(out, "waited %ds for dpkg's lock\n", int(waited/time.Second))
+			}
+			_, _ = io.WriteString(out, attempt.String())
+			return err
+		}
+		t := clk.NewTimer(dpkgLockPoll)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+		case <-t.C():
+		}
+	}
 }
 
 // sshdSupervisor runs sshd on a machine where no service manager does,
@@ -368,24 +457,15 @@ func (s steps) needsInstall() bool {
 func (s steps) installSSHD(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sshdInstallTimeout)
 	defer cancel()
-	for _, p := range sshdPackages {
-		if _, err := s.sys.LookPath(p.name); err != nil {
-			continue
-		}
-		out := newTail(maxStepOutput)
-		for _, c := range p.cmds {
-			bin, err := s.sys.LookPath(c[0])
-			if err != nil {
-				return "", fmt.Errorf("installing sshd with %s needs %s: %w", p.name, c[0], err)
-			}
-			if err := s.sys.Run(ctx, out, bin, c[1:]...); err != nil {
-				return "", &outputError{err: fmt.Errorf("installing sshd with %s failed: %w", p.name, err), output: out.String()}
-			}
-		}
-		if _, err := s.sys.LookPath("sshd"); err != nil {
-			return "", &outputError{err: fmt.Errorf("%s installed openssh-server but there is still no sshd", p.name), output: out.String()}
-		}
-		return "installed sshd with " + p.name, nil
+	name, err := s.installPackage(ctx, "sshd", "openssh-server", func() bool {
+		_, err := s.sys.LookPath("sshd")
+		return err == nil
+	})
+	if errors.Is(err, errNoPackageManager) {
+		return "", errors.New("sshd isn't installed and " + errNoPackageManager.Error() + " to install it with; use an image with openssh-server")
 	}
-	return "", errors.New("sshd isn't installed and the agent found no package manager it knows (apk, apt-get, dnf, microdnf, yum or zypper) to install it with; use an image with openssh-server")
+	if err != nil {
+		return "", err
+	}
+	return "installed sshd with " + name, nil
 }

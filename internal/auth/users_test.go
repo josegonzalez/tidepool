@@ -111,6 +111,40 @@ func TestUpdateUserAndProfile(t *testing.T) {
 		got.HomeExcludes[1] != "~/.cache/" {
 		t.Errorf("excludes = %+v, %+v, %v %v", p.HomeExcludes, got.HomeExcludes, err, gerr)
 	}
+	// The login shell (§7.9.2): a name users.login_shells offers, or ""
+	// for the default.
+	if p, err = e.svc.UpdateProfile(ctx, dev.ID, Profile{LoginShell: ptr("zsh")}); err != nil || p.LoginShell != "zsh" {
+		t.Errorf("login shell = %q, %v", p.LoginShell, err)
+	}
+	if got, _ := e.svc.GetUser(ctx, dev.ID); got.LoginShell != "zsh" {
+		t.Errorf("stored login shell = %q", got.LoginShell)
+	}
+	for _, bad := range []string{"/bin/zsh", "tcsh", "ZSH"} {
+		var in *InputError
+		if _, err := e.svc.UpdateProfile(ctx, dev.ID, Profile{LoginShell: ptr(bad)}); !errors.As(err, &in) || in.Field != "login_shell" ||
+			in.Msg != "must be empty or one of bash, zsh, fish" {
+			t.Errorf("login shell %q: %v", bad, err)
+		}
+	}
+	// A shell the configuration stopped offering stays while the user
+	// changes other fields, and can't be chosen again once left.
+	e.cfg.Users.LoginShells = []string{"bash"}
+	if p, err = e.svc.UpdateProfile(ctx, dev.ID, Profile{DisplayName: ptr("Vera"), LoginShell: ptr("zsh")}); err != nil ||
+		p.LoginShell != "zsh" || p.DisplayName != "Vera" {
+		t.Errorf("kept login shell = %+v, %v", p, err)
+	}
+	if p, err = e.svc.UpdateProfile(ctx, dev.ID, Profile{LoginShell: ptr("")}); err != nil || p.LoginShell != "" {
+		t.Errorf("default login shell = %q, %v", p.LoginShell, err)
+	}
+	if _, err := e.svc.UpdateProfile(ctx, dev.ID, Profile{LoginShell: ptr("zsh")}); err == nil {
+		t.Error("chose a shell no longer offered")
+	}
+	e.cfg.Users.LoginShells = nil
+	var in *InputError
+	if _, err := e.svc.UpdateProfile(ctx, dev.ID, Profile{LoginShell: ptr("bash")}); !errors.As(err, &in) ||
+		in.Msg != "must be empty: no login shell is offered" {
+		t.Errorf("none offered: %v", err)
+	}
 	for _, bad := range []Profile{
 		{Email: ptr("Vera <v@example.com>")},
 		{Email: ptr(strings.Repeat("a", 250) + "@example.com")},

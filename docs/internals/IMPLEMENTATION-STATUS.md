@@ -81,6 +81,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M8.2 sync home mode
 - [x] M8.3 network home mode and examples
 - [x] M8.4 home seeding
+- [x] M8.4.1 the user's chosen login shell (#214)
 - [x] M8.5 snapshots, cloning and expiry
 - [x] M8.5.1 snapshots of sync homes (#215)
 - [x] M8.6 offboarding

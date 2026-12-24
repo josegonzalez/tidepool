@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -30,9 +31,13 @@ const (
 	// links it to its binary.
 	ShellName = "tidepool-shell"
 	ShellPath = "/usr/local/bin/" + ShellName
-	// ShellFile names the account's own shell, which the login shell and
-	// the recorder run.
+	// ShellFile names the server's default shell, which the login shell
+	// and the recorder run for an account without a file in ShellsDir.
 	ShellFile = "/etc/tidepool/shell"
+	// ShellsDir holds the shell each account's owner chose (§7.9.2), a
+	// file named by the account's uid, which the kernel gives the login
+	// shell, so nothing the user controls picks the file.
+	ShellsDir = "/etc/tidepool/shells"
 	// recordCommand is the recorder's command.
 	recordCommand = "session-record"
 )
@@ -49,6 +54,12 @@ func IsRecorderCommand(command string) bool {
 	return len(f) == 2 && path.IsAbs(f[0]) && f[1] == recordCommand && command == f[0]+" "+f[1]
 }
 
+// AccountShellFile is the file in dir that names the shell of the
+// account with the uid.
+func AccountShellFile(dir string, uid int) string {
+	return filepath.Join(dir, strconv.Itoa(uid))
+}
+
 // IsShell reports whether the binary was run as Tidepool's login shell:
 // its name, with the dash sshd puts before a login shell's.
 func IsShell(argv0 string) bool {
@@ -60,8 +71,8 @@ func IsShell(argv0 string) bool {
 var ErrShellFile = errors.New("directsession: the account's shell file isn't one root keeps, or names no shell")
 
 // ReadShellFile reads the account's shell from a file only root may
-// change: owned by root, and written by no one else. Tidepool's own
-// shell is refused.
+// change: owned by root and written by no one else, in a folder that is
+// the same. Tidepool's own shell is refused.
 func ReadShellFile(file string) (string, error) {
 	f, err := os.Open(file) //nolint:gosec // G304: the agent's own file, checked below
 	if err != nil {
@@ -72,11 +83,22 @@ func ReadShellFile(file string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 || !info.Mode().IsRegular() || info.Size() > 4096 {
+	if !rootOnly(info) || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return "", ErrShellFile
+	}
+	// Its folder too, or another user could put a file of their own in
+	// its place.
+	if dir, err := os.Stat(filepath.Dir(file)); err != nil || !rootOnly(dir) || !dir.IsDir() {
 		return "", ErrShellFile
 	}
 	return parseShellFile(f)
+}
+
+// rootOnly reports whether root owns the file and nobody else may write
+// it.
+func rootOnly(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0 && info.Mode().Perm()&0o022 == 0
 }
 
 // parseShellFile reads a shell file's first line: an absolute path that

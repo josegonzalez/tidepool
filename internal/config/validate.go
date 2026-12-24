@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/josegonzalez/tidepool/internal/loginshell"
+
 	// Embedded so server.time_zone works on hosts and images without a
 	// zoneinfo database.
 	_ "time/tzdata"
@@ -225,6 +227,13 @@ func validAgentURL(s string) bool {
 func (u Users) validate(ch *checker) {
 	if u.UIDBase < MinUIDBase || u.UIDBase > MaxUIDBase {
 		ch.add("users.uid_base", "must be from %d to %d; got %d", MinUIDBase, MaxUIDBase, u.UIDBase)
+	}
+	for i, name := range u.LoginShells {
+		if _, ok := loginshell.Lookup(name); !ok {
+			ch.add(fmt.Sprintf("users.login_shells[%d]", i), "must be one of %s; got %q", strings.Join(loginshell.Names(), ", "), name)
+		} else if slices.Contains(u.LoginShells[:i], name) {
+			ch.add(fmt.Sprintf("users.login_shells[%d]", i), "lists %s twice", name)
+		}
 	}
 	if d := u.Preview.Domain; d != "" && !hostnameRE.MatchString(d) {
 		ch.add("users.preview.domain", "must be a domain name such as preview.example.com; got %q", d)

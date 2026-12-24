@@ -7844,6 +7844,12 @@ components:
         sudo:
           type: boolean
           description: The account gets passwordless sudo.
+        shell:
+          type: string
+          maxLength: 16
+          description: >-
+            The owner's chosen login shell (PRD §7.9.2), which the agent installs when it is missing and runs for the
+            account's sessions; empty or absent for the image's default.
     AgentHeartbeatPlan:
       type: object
       required: [interval_seconds, signals, cpu_percent, window_seconds, processes]
@@ -8598,7 +8604,7 @@ components:
       x-enum-varnames: [RoleDeveloper, RoleAdmin]
     User:
       type: object
-      required: [id, username, role, source, uid, gid, disabled, must_change_password, created_at, home_excludes]
+      required: [id, username, role, source, uid, gid, disabled, must_change_password, created_at, home_excludes, login_shell]
       additionalProperties: false
       properties:
         id:
@@ -8663,6 +8669,12 @@ components:
           description: The user's own exclude patterns for their sync home and home snapshots (PRD §7.9.5).
           items:
             type: string
+        login_shell:
+          type: string
+          description: >-
+            The user's chosen login shell on their servers (PRD §7.9.2), a name such as `zsh`, or empty for the
+            image's default (bash, or sh). A shell the configuration no longer offers is still shown here, and their
+            servers use the default instead.
         must_change_password:
           type: boolean
           description: |
@@ -8801,6 +8813,14 @@ components:
           items:
             type: string
             maxLength: 256
+        login_shell:
+          type: string
+          maxLength: 16
+          description: >-
+            The login shell of the user's accounts on their servers (PRD §7.9.2): one of the names
+            `users.login_shells` offers (by default `bash`, `zsh` and `fish`), or an empty string for the image's
+            default. The user's current shell is accepted even when it is no longer offered. Servers take a change
+            at their next start.
     PasswordChange:
       type: object
       required: [new_password]

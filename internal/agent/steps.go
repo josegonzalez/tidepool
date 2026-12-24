@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/directsession"
 )
 
@@ -78,6 +79,13 @@ type steps struct {
 	accountReady func()
 	// seeder applies the owner's home seed (§7.9.2.1).
 	seeder *homeSeeder
+	// installs remembers the login shells whose install failed for good
+	// (§7.9.2); each install is tried on every run when nil.
+	installs *shellInstalls
+	// clock times the waits for dpkg's lock; the real clock when nil.
+	clock clock.Clock
+	// rootUID is root's uid, for tests (ownedByRoot).
+	rootUID uint32
 }
 
 // shell is the login shell's setup.
@@ -86,7 +94,7 @@ func (s steps) shell() loginShell {
 	if self == "" {
 		self = DefaultExecutable
 	}
-	return loginShell{sys: s.sys, self: self}
+	return loginShell{sys: s.sys, self: self, rootUID: s.rootUID}
 }
 
 // caKeysFile is the TrustedUserCAKeys file of the SSH CA's keys, one per
@@ -512,6 +520,10 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 	if err := s.shell().ensure(ctx, a.Login); err != nil {
 		return "", fmt.Errorf("setting the account's login shell: %w", err)
 	}
+	shell, err := s.chooseShell(ctx, a)
+	if err != nil {
+		return "", fmt.Errorf("naming the account's own shell: %w", err)
+	}
 	if err := s.sys.MkdirAll(PrincipalsDir, 0o755); err != nil {
 		return "", err
 	}
@@ -525,7 +537,7 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 	if s.accountReady != nil {
 		s.accountReady()
 	}
-	return fmt.Sprintf("account %s (uid %d, gid %d) %s; %s", a.Login, a.Uid, a.Gid, made, sudo), nil
+	return fmt.Sprintf("account %s (uid %d, gid %d) %s; %s; %s", a.Login, a.Uid, a.Gid, made, sudo, shell), nil
 }
 
 // ids are the names and ids of /etc/passwd or /etc/group.
@@ -598,7 +610,7 @@ func (s steps) addGroup(ctx context.Context, a gen.AgentAccount) error {
 // has it and sh otherwise, and no password.
 func (s steps) addUser(ctx context.Context, a gen.AgentAccount) error {
 	sh := s.shell()
-	if err := sh.prepare(sh.named()); err != nil {
+	if err := sh.prepare(ctx, sh.named()); err != nil {
 		return err
 	}
 	shell := directsession.ShellPath

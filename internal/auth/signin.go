@@ -69,6 +69,7 @@ func userView(u User) map[string]any {
 		"id": u.ID, "username": u.Username, "role": u.Role, "source": u.Source,
 		"display_name": u.DisplayName, "email": u.Email, "disabled": u.Disabled(),
 		"must_change_password": u.MustChangePassword, "proxy_name": u.ProxyName, "home_excludes": u.HomeExcludes,
+		"login_shell": u.LoginShell,
 	}
 }
 

@@ -221,6 +221,13 @@ func TestAgentBootstrapDirectAccess(t *testing.T) {
 	if out := vmsapi.PlanJSON(vms.Plan{Recording: "loud"}); *out.Recording != gen.AgentBootstrapRecordingOutput {
 		t.Errorf("unknown policy = %v", *out.Recording)
 	}
+	// The owner's login shell, absent for the default (§7.9.2).
+	if out := vmsapi.AccountJSON(vms.Account{Login: "ada", Shell: "zsh"}); out.Shell == nil || *out.Shell != "zsh" {
+		t.Errorf("shell = %v", out.Shell)
+	}
+	if out := vmsapi.AccountJSON(vms.Account{Login: "ada"}); out.Shell != nil {
+		t.Errorf("default shell = %v", *out.Shell)
+	}
 }
 
 func TestAgentBootstrapRoute(t *testing.T) {

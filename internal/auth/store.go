@@ -74,6 +74,9 @@ type User struct {
 	// HomeExcludes are the user's own exclude patterns for their sync
 	// home and home snapshots (§7.9.5).
 	HomeExcludes []string
+	// LoginShell is the user's chosen login shell (§7.9.2), a catalog
+	// name, or "" for the image's default.
+	LoginShell string
 	// Offboarding (§7.26.2): the lead of the last warning admins were
 	// given before VolumesDeleteAfter, and when; the hold that keeps the
 	// data past it, with its reason, admin and time; and when the
@@ -147,7 +150,7 @@ const userColumns = `id, username, role, source, display_name, email, password_h
 	uid, gid, disabled_at, volumes_delete_after, last_seen_at, last_proxy_sign_in_at, proxy_name, proxy_linked_at,
 	proxy_linked_by, unlinked_proxy_name, unlinked_proxy_linked_at, proxy_unlinked_at, created_at, home_excludes,
 	offboard_warned, offboard_warned_at, offboard_hold_reason, offboard_hold_by, offboard_hold_at, offboarded_at,
-	coalesce(offboard_kept, '')`
+	coalesce(offboard_kept, ''), login_shell`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -162,7 +165,7 @@ func scanUser(s scanner) (User, error) {
 	err := s.Scan(&u.ID, &u.Username, &u.Role, &u.Source, &display, &email, &hash, &u.MustChangePassword,
 		&u.UID, &u.GID, &disabled, &volumes, &seen, &proxied, &proxyName, &linked,
 		&linkedBy, &oldName, &oldLinked, &unlinked, &u.CreatedAt, &excludes,
-		&warned, &warnedAt, &holdReason, &holdBy, &holdAt, &offboarded, &kept)
+		&warned, &warnedAt, &holdReason, &holdBy, &holdAt, &offboarded, &kept, &u.LoginShell)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -230,14 +233,15 @@ func updateUser(ctx context.Context, tx *sql.Tx, u User) error {
 		must_change_password = ?, disabled_at = ?, volumes_delete_after = ?, proxy_name = ?, proxy_linked_at = ?,
 		proxy_linked_by = ?, unlinked_proxy_name = ?, unlinked_proxy_linked_at = ?, proxy_unlinked_at = ?, home_excludes = ?,
 		offboard_warned = ?, offboard_warned_at = ?, offboard_hold_reason = ?, offboard_hold_by = ?, offboard_hold_at = ?,
-		offboarded_at = ?, offboard_kept = ?
+		offboarded_at = ?, offboard_kept = ?, login_shell = ?
 		WHERE id = ?`,
 		u.Role, u.Source, nullString(u.DisplayName), nullString(u.Email), nullString(u.PasswordHash),
 		u.MustChangePassword, nullTime(u.DisabledAt), nullTime(u.VolumesDeleteAfter), nullString(u.ProxyName),
 		nullTime(u.ProxyLinkedAt), nullString(u.ProxyLinkedBy), nullString(u.UnlinkedProxyName),
 		nullTime(u.UnlinkedProxyLinkedAt), nullTime(u.ProxyUnlinkedAt), excludesJSON(u.HomeExcludes),
 		sql.NullInt64{Int64: int64(u.OffboardWarned / time.Second), Valid: u.OffboardWarned != 0}, nullTime(u.OffboardWarnedAt),
-		nullString(u.HoldReason), nullString(u.HoldBy), nullTime(u.HoldAt), nullTime(u.OffboardedAt), keptJSON(u.OffboardKept), u.ID)
+		nullString(u.HoldReason), nullString(u.HoldBy), nullTime(u.HoldAt), nullTime(u.OffboardedAt), keptJSON(u.OffboardKept),
+		u.LoginShell, u.ID)
 	return err
 }
 

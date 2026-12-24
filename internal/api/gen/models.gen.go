@@ -2705,6 +2705,9 @@ type AgentAccount struct {
 	// Principal The SSH certificate principal that logs in as the account, `tidepool:<server id>:<login>`.
 	Principal string `json:"principal"`
 
+	// Shell The owner's chosen login shell (PRD §7.9.2), which the agent installs when it is missing and runs for the account's sessions; empty or absent for the image's default.
+	Shell *string `json:"shell,omitempty"`
+
 	// Sudo The account gets passwordless sudo.
 	Sudo bool `json:"sudo"`
 	Uid  int  `json:"uid"`
@@ -4187,6 +4190,9 @@ type ProfileUpdate struct {
 
 	// HomeExcludes The user's own exclude patterns, added to the template's for sync pushes and home snapshots (PRD §7.9.5): at most 100, each relative to the home ("~/" for its top), without "..", "!" or "**".
 	HomeExcludes *[]string `json:"home_excludes,omitempty"`
+
+	// LoginShell The login shell of the user's accounts on their servers (PRD §7.9.2): one of the names `users.login_shells` offers (by default `bash`, `zsh` and `fish`), or an empty string for the image's default. The user's current shell is accepted even when it is no longer offered. Servers take a change at their next start.
+	LoginShell *string `json:"login_shell,omitempty"`
 }
 
 // Provider A provider (PRD §7.3): a configured way to create and destroy
@@ -5500,6 +5506,9 @@ type User struct {
 	HomeExcludes []string   `json:"home_excludes"`
 	Id           string     `json:"id"`
 	LastSeenAt   *time.Time `json:"last_seen_at,omitempty"`
+
+	// LoginShell The user's chosen login shell on their servers (PRD §7.9.2), a name such as `zsh`, or empty for the image's default (bash, or sh). A shell the configuration no longer offers is still shown here, and their servers use the default instead.
+	LoginShell string `json:"login_shell"`
 
 	// MustChangePassword The password is temporary and must be changed before anything
 	// else in a password session. Signing in through the auth proxy

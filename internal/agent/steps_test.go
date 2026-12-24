@@ -296,7 +296,7 @@ func TestAccountStep(t *testing.T) {
 	s, m := newSteps(t)
 	m.Write(SudoersFile, "bob"+sudoersLineSufix+"\n")
 	out, err := s.account(t.Context(), ada(true))
-	if err != nil || out != "account ada (uid 10000, gid 10000) made; passwordless sudo" {
+	if err != nil || out != "account ada (uid 10000, gid 10000) made; passwordless sudo; login shell /bin/bash (the default)" {
 		t.Fatalf("account = %q %v", out, err)
 	}
 	want := []string{"groupadd -g 10000 ada", "useradd -m -d /home/ada -u 10000 -g 10000 -s /usr/local/bin/tidepool-shell ada",
@@ -317,7 +317,7 @@ func TestAccountStep(t *testing.T) {
 		t.Error("the check's copy is left")
 	}
 	// Again: nothing to do.
-	if out, err := s.account(t.Context(), ada(true)); err != nil || out != "account ada (uid 10000, gid 10000) exists; passwordless sudo" {
+	if out, err := s.account(t.Context(), ada(true)); err != nil || out != "account ada (uid 10000, gid 10000) exists; passwordless sudo; login shell /bin/bash (the default)" {
 		t.Errorf("again = %q %v", out, err)
 	}
 	// The account's password is "*", not locked, so sshd without PAM
@@ -329,7 +329,7 @@ func TestAccountStep(t *testing.T) {
 		t.Errorf("ran %d commands", n)
 	}
 	// Without sudo, the line goes; the last line takes the file.
-	if out, err := s.account(t.Context(), ada(false)); err != nil || !strings.HasSuffix(out, "; no sudo") {
+	if out, err := s.account(t.Context(), ada(false)); err != nil || !strings.Contains(out, "; no sudo;") {
 		t.Errorf("no sudo = %q %v", out, err)
 	}
 	if got := m.Read(SudoersFile); got != "bob"+sudoersLineSufix+"\n" {
@@ -367,7 +367,7 @@ func TestAccountStepBusybox(t *testing.T) {
 	}
 	// No sudo installed.
 	m.RemoveAll("/usr/bin/sudo")
-	if out, err := s.account(t.Context(), ada(true)); err != nil || !strings.HasSuffix(out, "; sudo isn't installed") {
+	if out, err := s.account(t.Context(), ada(true)); err != nil || !strings.Contains(out, "; sudo isn't installed;") {
 		t.Errorf("no sudo = %q %v", out, err)
 	}
 	// Neither tool.

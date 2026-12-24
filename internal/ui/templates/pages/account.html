@@ -1,4 +1,4 @@
-{{/* The account's Profile tab (PRD §7.26.2): display name, email and home excludes (§7.9.5). */}}
+{{/* The account's Profile tab (PRD §7.26.2): display name, email, login shell (§7.9.2) and home excludes (§7.9.5). */}}
 {{define "content" -}}
 {{with .Page -}}
 {{template "account-head" .}}
@@ -23,6 +23,21 @@
         <div class="field">
           <input id="email" type="email" name="email" value="{{.Email}}" maxlength="254" autocomplete="email" placeholder="you@example.com">
           <span class="muted small">Optional. Without one, email notices are skipped.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="login_shell">Login shell</label>
+        <div class="field">
+          <select id="login_shell" name="login_shell" data-login-shell>
+            <option value=""{{if eq .LoginShell ""}} selected{{end}}>Default (bash, or sh)</option>
+            {{- range .LoginShells}}
+            <option value="{{.}}"{{if eq $.Page.LoginShell .}} selected{{end}}>{{.}}</option>
+            {{- end}}
+          </select>
+          {{- if .RetiredShell}}
+          <span class="muted small" data-retired-shell><span class="mono">{{.RetiredShell}}</span> is no longer offered, so your servers use the default. Saving keeps the default.</span>
+          {{- end}}
+          <span class="muted small">The shell your sessions run on your servers, from each server's next start. A server whose image lacks it installs it; when it can't, the server uses the default and its progress log says why.</span>
         </div>
       </div>
       <div class="form-row">

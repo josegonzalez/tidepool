@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/loginshell"
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
@@ -136,6 +137,9 @@ type Account struct {
 	Principal string
 	// Sudo gives the account passwordless sudo.
 	Sudo bool
+	// Shell is the owner's chosen login shell (§7.9.2), a catalog name
+	// users.login_shells still offers, or "" for the image's default.
+	Shell string
 }
 
 // HeartbeatPlan is what the agent's heartbeats report: the template's
@@ -172,15 +176,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		hasOwner     bool
 		claimPending bool
 		homeMode     string
+		loginShell   string
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, '') FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
 		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
-			&claimPending, &homeMode)
+			&claimPending, &homeMode, &loginShell)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -207,6 +212,11 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	sudo := cur.Settings.Sudo
 	if !unclaimed {
 		p.Account = Account{Login: login, UID: uid, GID: gid, Principal: Principal(id, login), Sudo: sudo}
+		// A shell the configuration no longer offers falls back to the
+		// image's default (§7.9.2).
+		if loginshell.Offered(loginShell, s.cfg().Users.LoginShells) {
+			p.Account.Shell = loginShell
+		}
 		if p.Volumes, err = s.planVolumes(ctx, id, login, set); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the volumes of %s: %w", id, err)
 		}

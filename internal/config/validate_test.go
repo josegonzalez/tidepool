@@ -119,6 +119,8 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Server.TimeZone = "Local" }, "server.time_zone"},
 		{func(c *Config) { c.Users.UIDBase = 0 }, "users.uid_base: must be from 1000 to 1073741824; got 0"},
 		{func(c *Config) { c.Users.UIDBase = 1 << 31 }, "users.uid_base"},
+		{func(c *Config) { c.Users.LoginShells = []string{"tcsh"} }, `users.login_shells[0]: must be one of bash, zsh, fish; got "tcsh"`},
+		{func(c *Config) { c.Users.LoginShells = []string{"zsh", "zsh"} }, "users.login_shells[1]: lists zsh twice"},
 		{func(c *Config) { c.Users.Preview.Domain = "https://preview.example.com" }, "users.preview.domain"},
 		{func(c *Config) { c.Users.Preview.TLSCertFile = "/c" }, "users.preview.tls_cert_file: must be set together"},
 		{func(c *Config) { c.Storage.DataDir = "data" }, `storage.data_dir: must be an absolute path; got "data"`},
