@@ -3,6 +3,69 @@
      button that fetches an archived recording back, with its progress.
      While a fetch is queued or running the card polls itself every
      second; the answer once the copy has landed reloads the page. */}}
+{{define "session-hold" -}}
+<section id="session-hold" class="card session-hold" aria-labelledby="hold-heading" data-held="{{.Held}}">
+  <div class="card-head"><h2 id="hold-heading">Legal hold</h2></div>
+  <div class="card-body">
+  {{- if .Held}}
+  <p data-hold-status>Held{{with .By}} by {{.}}{{end}}{{with .Since.ISO}} since <time datetime="{{.}}">{{$.Since.Text}}</time>{{end}}: no retention deletes it until the hold is lifted.</p>
+  <p class="session-hold-reason" data-hold-reason><span class="muted">Reason:</span> {{.Reason}}</p>
+  {{- else if .Deleting}}
+  <p class="muted" data-hold-status>The recording is being or was deleted under its retention, so it can't be held.</p>
+  {{- else}}
+  <p class="muted" data-hold-status>Not held: the recording follows its retention. A hold keeps it from every deletion until it is lifted.</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert" data-hold-error>{{.}}</p>
+  {{- end}}
+  {{- if or .Held (not .Deleting)}}
+  <form class="session-hold-form" method="post" action="{{.Href}}" hx-post="{{.Href}}" hx-target="#session-hold" hx-swap="outerHTML">
+    <input type="hidden" name="action" value="{{if .Held}}lift{{else}}place{{end}}">
+    <label for="hold_reason">{{if .Held}}Why it is lifted{{else}}Reason{{end}}</label>
+    <input id="hold_reason" name="reason" type="text" maxlength="{{.MaxReason}}" value="{{.Value}}" required placeholder="{{if .Held}}case 4411 settled{{else}}case 4411{{end}}">
+    <button id="session-hold-submit" class="btn" type="submit">{{if .Held}}Lift hold{{else}}Place hold{{end}}</button>
+  </form>
+  {{- end}}
+  </div>
+</section>
+{{- end}}
+{{define "sessions-hold" -}}
+<section id="sessions-hold" class="card session-hold" aria-labelledby="sessions-hold-heading">
+  <div class="card-head"><h2 id="sessions-hold-heading">Legal hold</h2></div>
+  <div class="card-body">
+  {{- with .Done}}
+  <p class="notice" role="status" data-hold-done>{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert" data-hold-error>{{.}}</p>
+  {{- end}}
+  {{- if .Confirm}}
+  {{- if .Count}}
+  <p data-hold-confirm>{{if eq .Action "lift"}}Lift the legal hold of{{else}}Place under legal hold{{end}} the {{.Count}} recording{{if ne .Count 1}}s{{end}} this search selects{{if eq .Action "place"}} that aren't held yet{{end}}, saying <q>{{.Reason}}</q>?</p>
+  <form class="session-hold-form" method="post" action="/sessions/holds">
+    <input type="hidden" name="q" value="{{.Query}}">
+    <input type="hidden" name="action" value="{{.Action}}">
+    <input type="hidden" name="reason" value="{{.Reason}}">
+    <input type="hidden" name="expected_count" value="{{.Count}}">
+    <button id="sessions-hold-confirm" class="btn btn-primary" type="submit">{{if eq .Action "lift"}}Lift {{.Count}} hold{{if ne .Count 1}}s{{end}}{{else}}Hold {{.Count}} recording{{if ne .Count 1}}s{{end}}{{end}}</button>
+    <a class="btn" href="/sessions?q={{.Query}}">Cancel</a>
+  </form>
+  {{- else}}
+  <p class="muted" data-hold-confirm>No recordings to change: the search selects none {{if eq .Action "lift"}}under legal hold{{else}}that can be held{{end}}.</p>
+  {{- end}}
+  {{- else}}
+  <p class="muted">Place or lift the legal hold of every recording this search selects, after counting them.</p>
+  <form class="session-hold-form" method="post" action="/sessions/holds">
+    <input type="hidden" name="q" value="{{.Query}}">
+    <label for="sessions_hold_reason">Reason</label>
+    <input id="sessions_hold_reason" name="reason" type="text" maxlength="{{.MaxReason}}" value="{{.Reason}}" required placeholder="case 4411">
+    <button class="btn" type="submit" name="action" value="place">Hold all</button>
+    <button class="btn" type="submit" name="action" value="lift">Lift all</button>
+  </form>
+  {{- end}}
+  </div>
+</section>
+{{- end}}
 {{define "session-archive" -}}
 <section id="session-archive" class="card session-archive" aria-labelledby="archive-heading" data-archive-state="{{.State}}"
   {{- if and .Fetch .Fetch.Polling}} hx-get="{{.Href}}" hx-trigger="every 1s" hx-swap="outerHTML"{{end}}>

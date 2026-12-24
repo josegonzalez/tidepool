@@ -111,7 +111,8 @@ const eventStream = "text/event-stream"
 // send sends a request to the API, accepting the media type accept, and
 // returns a successful response for the caller to read and close. An
 // error response becomes a UserError with the server's message. A
-// stream (accept eventStream) has no timeout but ctx's.
+// stream (accept eventStream) and an export bundle (bundleType) have no
+// timeout but ctx's.
 func (c *apiCommand) send(ctx context.Context, method, path string, in any, accept string) (*http.Response, error) {
 	base, err := c.baseURL()
 	if err != nil {
@@ -146,7 +147,9 @@ func (c *apiCommand) send(ctx context.Context, method, path string, in any, acce
 	// A redirect would carry the token elsewhere; report it instead.
 	noRedirects := *client
 	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if accept == eventStream {
+	// A stream, and an export bundle read from the archive, take as
+	// long as they take.
+	if accept == eventStream || accept == bundleType {
 		noRedirects.Timeout = 0
 	}
 	resp, err := noRedirects.Do(req)

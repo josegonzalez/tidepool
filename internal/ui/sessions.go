@@ -90,8 +90,11 @@ type sessionView struct {
 	End                 string
 	// Recording is the policy as the page says it ("output+input"), or
 	// "not recorded".
-	Recording  string
-	CastURL    string
+	Recording string
+	CastURL   string
+	// ExportURL downloads the recording's signed export bundle
+	// (§7.30.3), once it is closed and until it is deleted.
+	ExportURL  string
 	Size       string
 	Incomplete bool
 	// Waiting says why there is nothing to play yet, or at all.
@@ -99,8 +102,10 @@ type sessionView struct {
 	// Query and StartAt come from a search match the player was opened
 	// from: the search to fill in, and the time to start at, in seconds.
 	Query, StartAt string
-	// Archive is the archive card of the session page (§7.16).
+	// Archive is the archive card of the session page (§7.16), and
+	// Hold its legal hold card, for admins (§7.30.4).
 	Archive *archiveView
+	Hold    *holdView
 	// Transfer is a file transfer's protocol (scp, sftp or rsync), and
 	// Files its files on the session page (§7.11.4).
 	Transfer        string
@@ -260,6 +265,10 @@ func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Archive = u.archiveOf(r, s)
 	u.liveLinks(r, &v)
+	v.Hold = holdOf(r, s)
+	if rec := s.Recording; rec != nil && rec.State != recording.StateRecording && rec.State != recording.StateDeleted {
+		v.ExportURL = "/api/recordings/" + rec.ID + "/export"
+	}
 	// rsync's files aren't listed (§7.11.4).
 	if s.ListsFiles() && !s.Live() {
 		files, err := u.sessions.Files(r.Context(), s.ID)

@@ -51,6 +51,18 @@ func TestJoinsAreRecorded(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("markers %q, want %q", got, want)
 	}
+	// The audit entries name the terminal session as "session", which
+	// the audit log keeps, and the live view's name its recording too.
+	e.rec.Flush()
+	for action, rid := range map[string]string{"session.start": sess.Recording.ID, "session.end": sess.Recording.ID,
+		"session.join": sess.Recording.ID, "session.leave": sess.Recording.ID} {
+		var n int
+		if err := e.st.DB().QueryRow(`SELECT count(*) FROM audit_events WHERE action = ?
+			AND json_extract(details, '$.session') = ? AND json_extract(details, '$.recording_id') = ?`,
+			action, sess.ID, rid).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%d %s entries naming the session, %v", n, action, err)
+		}
+	}
 }
 
 func TestLiveTapBeforeAndAfter(t *testing.T) {
@@ -61,5 +73,8 @@ func TestLiveTapBeforeAndAfter(t *testing.T) {
 	}
 	if err := tp.Marker("nothing"); err != nil {
 		t.Errorf("Marker without a recording: %v", err)
+	}
+	if id := tp.LiveRecording(); id != "" {
+		t.Errorf("LiveRecording without a recording = %q", id)
 	}
 }

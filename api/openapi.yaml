@@ -5683,8 +5683,10 @@ paths:
         `q` searches them (PRD §7.30.1) in the search language of the
         audit log: metadata fields (`user`, `user_id`, `server`,
         `server_id`, `template`, `kind`, `path`, `command`, `login`, `ip`,
-        `reason`, `policy`, and the number fields `exit` and `duration`
-        in seconds), and words and phrases matched in the recorded text,
+        `reason`, `policy`, `held` for admins and users with
+        `recordings.export: all`, refused with `400` for anyone else,
+        and the number fields `exit` and `duration` in seconds), and
+        words and phrases matched in the recorded text,
         free text in output or typed command lines, `output:` in output
         only and `commands:` (or `cmd:`) in command lines only. A word
         may end in `*` for a prefix, with at least two letters or digits
@@ -6035,6 +6037,244 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /api/recordings/{id}/export:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: exportRecording
+      tags: [Sessions]
+      summary: Download a recording's signed export bundle
+      description: |
+        Streams the recording's export bundle (PRD §7.30.3), a gzipped
+        tar of `session.json` (the session and recording as the API
+        shows them, with who exported it and when), `audit.jsonl` (the
+        audit entries about the session and its recording, oldest first,
+        at most 10,000: every one for admins, every one but silent
+        watches for users with `recordings.export: all`, and for anyone
+        else only the session's
+        start, end, joins, leaves and rehydrates, without the client
+        addresses, token ids and request ids), `recording.cast`, `manifest.json` (each file's
+        name, size and SHA-256, and the signing key) and `manifest.sig`,
+        an SSH signature of the manifest (`ssh-keygen -Y sign` format,
+        namespace `tidepool-recording-export`) by the gateway host key
+        (`GET /api/recordings/export-key`). An archived recording is read
+        from the archive, without a rehydrate. Whoever sees the session
+        may export it, and so may a user whose permission sets give
+        `recordings.export: all`, for any recording; a read token may,
+        and a token limited to servers never exports a host's session.
+        A user runs at most 2 exports at once and the installation 8
+        (`429 rate_limited` with `Retry-After`), and one takes at most
+        5 minutes plus a second for each 256 KiB, up to 30 minutes.
+        Signing out, disabling the user or revoking the token ends it.
+        HEAD is refused with 405. Audited as `recording.export` with the
+        manifest's SHA-256. Reading through the archive script without
+        room for its copy above the disk reserve answers
+        `503 disk_full`. A
+        recording still being recorded answers `409 conflict`, one
+        deleted under its retention `409 recording_deleted`, and one in
+        an archive backend that isn't configured
+        `409 archive_unavailable`. A recording that doesn't match its
+        recorded SHA-256 ends the response early, without a manifest.
+      responses:
+        "200":
+          description: The bundle.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Content-Disposition:
+              description: "`attachment` with the file name `<recording id>.tidepool-export.tar.gz`."
+              required: true
+              schema:
+                type: string
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          description: The disk has no room to read the recording through the archive script (`disk_full`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/recordings/export-key:
+    get:
+      operationId: getExportKey
+      tags: [Sessions]
+      summary: The key that signs export bundles
+      description: |
+        The public key that signs recordings' export bundles
+        (PRD §7.30.3): the gateway host key, which users' SSH clients
+        already know the gateway by and which is never rotated, with an
+        `allowed_signers` line for `ssh-keygen -Y verify`. Any signed-in
+        user may read it.
+      responses:
+        "200":
+          description: The key.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingSigningKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/recordings/{id}/hold:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    put:
+      operationId: holdRecording
+      tags: [Sessions]
+      summary: Place a recording under legal hold
+      description: |
+        Exempts the recording from every retention deletion until the
+        hold is lifted (PRD §7.30.4), with a reason. Placing it again
+        changes the reason and keeps who placed it and when; the same
+        reason changes nothing. Audited as `recording.hold`. A recording
+        whose deletion from the archive has begun answers
+        `409 recording_deleting`, as its archived copy may be gone
+        already, and one deleted under its retention
+        `409 recording_deleted`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordingHoldRequest"
+      responses:
+        "200":
+          description: The recording.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recording"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: releaseRecording
+      tags: [Sessions]
+      summary: Lift a recording's legal hold
+      description: |
+        Lifts the hold, so the recording's retention applies again: a
+        deletion already due runs at the next hourly sweep. The body
+        says why, as placing a hold does. `409 not_held` without a hold.
+        Audited as `recording.release`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordingReleaseRequest"
+      responses:
+        "200":
+          description: The recording.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recording"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/recordings/holds:
+    post:
+      operationId: holdRecordings
+      tags: [Sessions]
+      summary: Place or lift the legal holds of the recordings a search finds
+      description: |
+        Places (`hold: true`) or lifts (`hold: false`) the legal hold of
+        every recording of the sessions a search selects (PRD §7.30.4),
+        with `q` in the session search language (§7.30.1) and `from`
+        and `to` on when they started; it needs `q` or a range, never
+        every recording at once. Only recordings that change count:
+        those not held yet, and not being or already deleted, for a
+        hold, and those held for a release. A dry run answers how many
+        would change; the real request must send that count as
+        `expected_count`, and answers `409 count_mismatch` when a
+        different number match, changing nothing. At most 10,000
+        recordings change at once (`409 too_many`). Each recording's
+        hold or release is audited on its own. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordingHoldsRequest"
+      responses:
+        "200":
+          description: What changed, or would change.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordingHoldsResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: The search took longer than 10 seconds and was stopped (`search_timeout`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   securitySchemes:
@@ -6809,6 +7049,101 @@ components:
           $ref: "#/components/schemas/RecordingRetention"
         rehydrate:
           $ref: "#/components/schemas/RehydrateStatus"
+        legal_hold:
+          $ref: "#/components/schemas/RecordingHold"
+    RecordingHold:
+      type: object
+      required: [reason, at]
+      description: |
+        A recording's legal hold (PRD §7.30.4), shown only to admins and
+        users with `recordings.export: all`; for anyone else a held
+        recording shows none, and the deletion dates it would have
+        without the hold.
+      properties:
+        reason:
+          type: string
+        by:
+          type: string
+          description: The username of the admin who placed it, when they still exist.
+        by_id:
+          type: string
+        at:
+          type: string
+          format: date-time
+    RecordingHoldRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why the recording is held, such as a case or matter.
+    RecordingReleaseRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why the hold is lifted.
+    RecordingHoldsRequest:
+      type: object
+      required: [hold]
+      additionalProperties: false
+      properties:
+        hold:
+          type: boolean
+          description: "`true` places holds, `false` lifts them."
+        q:
+          type: string
+          description: A search in the session search language (PRD §7.30.1).
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          maxLength: 500
+          description: Why the holds are placed or lifted, required unless `dry_run`.
+        dry_run:
+          type: boolean
+        expected_count:
+          type: integer
+          minimum: 0
+          description: The count the dry run answered, required unless `dry_run`.
+    RecordingHoldsResult:
+      type: object
+      required: [matched, changed, dry_run]
+      properties:
+        matched:
+          type: integer
+          description: How many recordings change, or would change.
+        changed:
+          type: integer
+        dry_run:
+          type: boolean
+    RecordingSigningKey:
+      type: object
+      required: [public_key, fingerprint, namespace, allowed_signers]
+      properties:
+        public_key:
+          type: string
+          description: The key in authorized_keys form.
+        fingerprint:
+          type: string
+          description: Its SHA-256 fingerprint, as `ssh-keygen -l` prints it.
+        namespace:
+          type: string
+          description: The SSH signature namespace of bundles' manifests.
+        allowed_signers:
+          type: string
+          description: A line for an `allowed_signers` file, with the principal `tidepool`.
     RehydrateStatus:
       type: object
       required: [state, fetched_bytes, size_bytes]

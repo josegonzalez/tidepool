@@ -4539,6 +4539,12 @@ type Recording struct {
 	// Incomplete The recording stopped early, when a write failed or the control server stopped while it ran.
 	Incomplete bool `json:"incomplete"`
 
+	// LegalHold A recording's legal hold (PRD §7.30.4), shown only to admins and
+	// users with `recordings.export: all`; for anyone else a held
+	// recording shows none, and the deletion dates it would have
+	// without the hold.
+	LegalHold *RecordingHold `json:"legal_hold,omitempty"`
+
 	// LocalDeleteAt When its local copy is deleted, once it is archived or rehydrated and isn't under legal hold.
 	LocalDeleteAt *time.Time `json:"local_delete_at,omitempty"`
 
@@ -4575,6 +4581,59 @@ type RecordingState string
 // RecordingAccess `shared` (on servers shared with the user) or `all`.
 type RecordingAccess string
 
+// RecordingHold A recording's legal hold (PRD §7.30.4), shown only to admins and
+// users with `recordings.export: all`; for anyone else a held
+// recording shows none, and the deletion dates it would have
+// without the hold.
+type RecordingHold struct {
+	At time.Time `json:"at"`
+
+	// By The username of the admin who placed it, when they still exist.
+	By     *string `json:"by,omitempty"`
+	ById   *string `json:"by_id,omitempty"`
+	Reason string  `json:"reason"`
+}
+
+// RecordingHoldRequest defines model for RecordingHoldRequest.
+type RecordingHoldRequest struct {
+	// Reason Why the recording is held, such as a case or matter.
+	Reason string `json:"reason"`
+}
+
+// RecordingHoldsRequest defines model for RecordingHoldsRequest.
+type RecordingHoldsRequest struct {
+	DryRun *bool `json:"dry_run,omitempty"`
+
+	// ExpectedCount The count the dry run answered, required unless `dry_run`.
+	ExpectedCount *int       `json:"expected_count,omitempty"`
+	From          *time.Time `json:"from,omitempty"`
+
+	// Hold `true` places holds, `false` lifts them.
+	Hold bool `json:"hold"`
+
+	// Q A search in the session search language (PRD §7.30.1).
+	Q *string `json:"q,omitempty"`
+
+	// Reason Why the holds are placed or lifted, required unless `dry_run`.
+	Reason *string    `json:"reason,omitempty"`
+	To     *time.Time `json:"to,omitempty"`
+}
+
+// RecordingHoldsResult defines model for RecordingHoldsResult.
+type RecordingHoldsResult struct {
+	Changed int  `json:"changed"`
+	DryRun  bool `json:"dry_run"`
+
+	// Matched How many recordings change, or would change.
+	Matched int `json:"matched"`
+}
+
+// RecordingReleaseRequest defines model for RecordingReleaseRequest.
+type RecordingReleaseRequest struct {
+	// Reason Why the hold is lifted.
+	Reason string `json:"reason"`
+}
+
 // RecordingRetention How long recordings are kept (PRD §7.16): archived `archive_after`
 // their session ended, the local copy deleted `local` after it, and
 // the archived copy `archive` after it. A value a template leaves
@@ -4590,6 +4649,21 @@ type RecordingRetention struct {
 
 	// Local A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 	Local *Duration `json:"local,omitempty"`
+}
+
+// RecordingSigningKey defines model for RecordingSigningKey.
+type RecordingSigningKey struct {
+	// AllowedSigners A line for an `allowed_signers` file, with the principal `tidepool`.
+	AllowedSigners string `json:"allowed_signers"`
+
+	// Fingerprint Its SHA-256 fingerprint, as `ssh-keygen -l` prints it.
+	Fingerprint string `json:"fingerprint"`
+
+	// Namespace The SSH signature namespace of bundles' manifests.
+	Namespace string `json:"namespace"`
+
+	// PublicKey The key in authorized_keys form.
+	PublicKey string `json:"public_key"`
 }
 
 // RehydrateStatus How fetching an archived recording back from the archive is going (PRD §7.16).
@@ -6602,6 +6676,15 @@ type ChangeMyPasswordJSONRequestBody = PasswordChange
 
 // CreateMyTokenJSONRequestBody defines body for CreateMyToken for application/json ContentType.
 type CreateMyTokenJSONRequestBody = TokenCreate
+
+// HoldRecordingsJSONRequestBody defines body for HoldRecordings for application/json ContentType.
+type HoldRecordingsJSONRequestBody = RecordingHoldsRequest
+
+// ReleaseRecordingJSONRequestBody defines body for ReleaseRecording for application/json ContentType.
+type ReleaseRecordingJSONRequestBody = RecordingReleaseRequest
+
+// HoldRecordingJSONRequestBody defines body for HoldRecording for application/json ContentType.
+type HoldRecordingJSONRequestBody = RecordingHoldRequest
 
 // SignInJSONRequestBody defines body for SignIn for application/json ContentType.
 type SignInJSONRequestBody = SignInRequest

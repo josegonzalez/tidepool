@@ -433,7 +433,7 @@ func TestPurgeStopsPartWay(t *testing.T) {
 
 func TestToAPIAndDefaults(t *testing.T) {
 	t.Parallel()
-	ev := toAPI(audit.Event{ID: 7, At: start, Details: "not json", LastAt: start.Add(time.Second), RepeatCount: 3,
+	ev := EventJSON(audit.Event{ID: 7, At: start, Details: "not json", LastAt: start.Add(time.Second), RepeatCount: 3,
 		Actor: audit.Actor{Kind: audit.KindAnonymous, Name: "anonymous"}, Action: "a.b", Outcome: audit.OutcomeFailure})
 	if ev.Id != "7" || ev.Details != nil || ev.LastAt == nil || !ev.LastAt.Equal(start.Add(time.Second)) {
 		t.Errorf("toAPI = %+v", ev)

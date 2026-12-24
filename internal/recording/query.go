@@ -19,11 +19,13 @@ const sessionQuery = `SELECT s.id, s.seq, s.target_kind, s.target_id, s.target_n
 	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0),
 	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted,
 	r.archive_ref, r.archived_at, r.rehydrated_at, r.deleted_at, COALESCE(r.legal_hold, 0), r.archive_after,
-	r.local_retention, r.archive_retention, r.archive_error
+	r.local_retention, r.archive_retention, r.archive_error, COALESCE(r.legal_hold_reason, ''), COALESCE(r.legal_hold_by, ''),
+	COALESCE(hu.username, ''), r.legal_hold_at, r.deleting_at
 	FROM sessions s
 	LEFT JOIN vms v ON s.target_kind = 'vm' AND v.id = s.target_id
 	LEFT JOIN users u ON u.id = s.user_id
-	LEFT JOIN recordings r ON r.session_id = s.id`
+	LEFT JOIN recordings r ON r.session_id = s.id
+	LEFT JOIN users hu ON hu.id = r.legal_hold_by`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -35,12 +37,14 @@ func scanSession(sc scanner) (Session, error) {
 	var size sql.NullInt64
 	var incomplete, hold bool
 	var ref, archErr sql.NullString
-	var archivedAt, rehydratedAt, deletedAt sql.NullTime
+	var archivedAt, rehydratedAt, deletedAt, heldAt, deletingAt sql.NullTime
+	var holdReason, holdBy, holdByName string
 	var after, local, arch sql.NullInt64
 	err := sc.Scan(&s.ID, &s.Seq, &s.TargetKind, &s.TargetID, &s.TargetName, &s.OwnerID, &s.UserID, &s.Username, &s.Login,
 		&s.Kind, &s.Path, &s.Command, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
 		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted,
-		&ref, &archivedAt, &rehydratedAt, &deletedAt, &hold, &after, &local, &arch, &archErr)
+		&ref, &archivedAt, &rehydratedAt, &deletedAt, &hold, &after, &local, &arch, &archErr,
+		&holdReason, &holdBy, &holdByName, &heldAt, &deletingAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -58,7 +62,9 @@ func scanSession(sc scanner) (Session, error) {
 		s.Recording = &Recording{ID: rid.String, SessionID: s.ID, Policy: policy.String, State: state.String,
 			LocalPath: path.String, Size: size.Int64, SHA256: sum.String, Incomplete: incomplete,
 			ArchiveRef: ref.String, ArchivedAt: archivedAt.Time, RehydratedAt: rehydratedAt.Time, DeletedAt: deletedAt.Time,
-			LegalHold: hold, ArchiveError: archErr.String,
+			DeletingAt: deletingAt.Time,
+			LegalHold:  hold, ArchiveError: archErr.String,
+			Hold:      Hold{Reason: holdReason, ByID: holdBy, ByName: holdByName, At: heldAt.Time},
 			Retention: Retention{ArchiveAfter: secs(after), Local: secs(local), Archive: secs(arch)}}
 	}
 	return s, nil
@@ -110,6 +116,36 @@ type Filter struct {
 
 // List returns the sessions f selects, newest first.
 func (s *Service) List(ctx context.Context, f Filter) ([]Session, error) {
+	cond, args := f.where()
+	var where []string
+	if cond != "" {
+		where = append(where, cond)
+	}
+	if f.Before > 0 {
+		where = append(where, "s.seq < ?")
+		args = append(args, f.Before)
+	}
+	q := sessionQuery
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	q += " ORDER BY s.seq DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.st.ReadDB().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanSessions(rows)
+}
+
+// where returns f's conditions as SQL over the list's aliases, with
+// their arguments, "" when it has none. Before and Limit aren't part of
+// it.
+func (f Filter) where() (string, []any) {
 	var where []string
 	var args []any
 	if f.TargetID != "" {
@@ -142,25 +178,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Session, error) {
 		where = append(where, "("+f.Where+")")
 		args = append(args, f.Args...)
 	}
-	if f.Before > 0 {
-		where = append(where, "s.seq < ?")
-		args = append(args, f.Before)
-	}
-	q := sessionQuery
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	q += " ORDER BY s.seq DESC LIMIT ?"
-	args = append(args, limit)
-	rows, err := s.st.ReadDB().QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	return scanSessions(rows)
+	return strings.Join(where, " AND "), args
 }
 
 // Get returns a session.

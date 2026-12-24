@@ -184,7 +184,7 @@ func (s *Service) Rehydrate(ctx context.Context, sess Session, actor *audit.Acto
 	if !deduped {
 		if err := s.o.Recorder.Record(ctx, audit.Entry{Action: auditRehydrate, Actor: actor,
 			Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
-			Details: map[string]any{"recording_id": r.ID, "session_id": sess.ID}}); err != nil {
+			Details: map[string]any{"recording_id": r.ID, "session": sess.ID}}); err != nil {
 			s.log.Error("recording: auditing a rehydrate", slog.String("error", err.Error()))
 		}
 	}
@@ -380,6 +380,13 @@ func (s *Service) OpenContent(ctx context.Context, r Recording) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
+	// A script's get writes its copy under the data directory first, so
+	// it must leave the whole reserve free, as a rehydrate does.
+	if b.Name() == archive.BackendScript {
+		if st := s.CheckDisk(ctx); st.Reserve > 0 && st.Err == "" && st.Free-r.Size < st.Reserve {
+			return nil, ErrNoRoom
+		}
+	}
 	rc, err := b.Open(ctx, r.ArchiveRef, r.Size)
 	if errors.Is(err, archive.ErrTooLarge) {
 		return nil, errMismatch
@@ -389,6 +396,10 @@ func (s *Service) OpenContent(ctx context.Context, r Recording) (io.ReadCloser, 
 	}
 	return &checked{rc: rc, sum: sha256.New(), size: r.Size, want: r.SHA256}, nil
 }
+
+// ErrNoRoom means reading an archived copy through the archive script
+// would leave less than the disk reserve free.
+var ErrNoRoom = errors.New("recording: the control server's disk has no room for the archive script's copy")
 
 // errMismatch means an archived copy doesn't match its recording.
 var errMismatch = errors.New("recording: the archived copy doesn't match the recording")

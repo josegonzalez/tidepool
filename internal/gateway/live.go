@@ -40,6 +40,9 @@ type LiveTap interface {
 	// Marker writes text into the session's recording as a marker
 	// (§7.15.2); nothing when it isn't recorded.
 	Marker(text string) error
+	// LiveRecording returns the id of the session's recording, and ""
+	// when it isn't recorded, for the live view's audit entries.
+	LiveRecording() string
 }
 
 // The limits of live sessions.
@@ -486,11 +489,27 @@ func (ls *liveSession) audit(ctx context.Context, r JoinRequest, action, code st
 	if details == nil {
 		details = map[string]any{}
 	}
-	details["session_id"] = ls.info.ID
+	// The terminal session's id is "session": the audit log drops a
+	// key named session_id as a secret (§7.27).
+	details["session"] = ls.info.ID
+	if id := ls.recordingID(); id != "" {
+		details["recording_id"] = id
+	}
 	details["session_user"] = ls.info.Username
 	details["mode"] = mode(r.Write)
 	u := r.User
 	ls.srv.auditFrom(ctx, r.ClientIP, r.Via, &u, action, ls.info.Target, code, details)
+}
+
+// recordingID returns the id of the session's recording, "" when it
+// isn't recorded.
+func (ls *liveSession) recordingID() string {
+	if ct, ok := ls.t.tap.(connTap); ok {
+		if lt, ok := ct.SessionTap.(LiveTap); ok {
+			return lt.LiveRecording()
+		}
+	}
+	return ""
 }
 
 // ask queues a join request and waits for the session user's answer.

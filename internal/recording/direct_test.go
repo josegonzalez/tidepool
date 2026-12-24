@@ -93,7 +93,8 @@ func TestDirectSessionFlow(t *testing.T) {
 	}
 	var details string
 	_ = e.st.DB().QueryRow(`SELECT details FROM audit_events WHERE action = 'session.start'`).Scan(&details)
-	if !strings.Contains(details, `"key_fingerprint":"SHA256:abc"`) || !strings.Contains(details, `"key_fingerprint_verified":false`) {
+	if !strings.Contains(details, `"key_fingerprint":"SHA256:abc"`) || !strings.Contains(details, `"key_fingerprint_verified":false`) ||
+		!strings.Contains(details, `"session":"`+s.ID+`"`) {
 		t.Errorf("details = %s", details)
 	}
 }

@@ -90,7 +90,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 - [x] M9.1 archive, rehydrate, retention and disk reserve
 - [x] M9.2 recording search
-- [ ] M9.3 export bundles and legal hold
+- [x] M9.3 export bundles and legal hold
 - [x] M9.4 live view, join approvals and silent watching
 - [x] M9.5 recording retention per template and host profile (host profiles take it with M11, §7.35.2)
 

@@ -286,8 +286,11 @@ var DefaultRules = map[string]Rule{
 	"GET /api/sessions/{id}":         {},
 	"GET /api/sessions/{id}/matches": {},
 	"GET /api/recordings/{id}.cast":  {},
-	"GET /sessions":                  ruleRead,
-	"GET /sessions/{id}":             ruleRead,
+	// Export bundles (§7.30.3): the handler checks who may export.
+	"GET /api/recordings/{id}/export": {},
+	"GET /api/recordings/export-key":  {},
+	"GET /sessions":                   ruleRead,
+	"GET /sessions/{id}":              ruleRead,
 	// Fetching an archived recording back (§7.16) is part of reading
 	// it: a POST that a read token may make, one of the exceptions to
 	// write methods needing a wider scope (§7.26.3). The page's button
@@ -301,6 +304,12 @@ var DefaultRules = map[string]Rule{
 	"GET /api/sessions/{id}/live":      ruleBrowser,
 	"GET /sessions/{id}/live":          ruleBrowser,
 	"POST /sessions/{id}/joins/{join}": ruleBrowser,
+	"POST /sessions/{id}/hold":         ruleAdminBrowser,
+	"POST /sessions/holds":             ruleAdminBrowser,
+	// Legal hold (§7.30.4) is for admins.
+	"PUT /api/recordings/{id}/hold":    ruleAdmin,
+	"DELETE /api/recordings/{id}/hold": ruleAdmin,
+	"POST /api/recordings/holds":       ruleAdmin,
 
 	// Quotas (PRD §7.21): any token reads its user's own; admins read
 	// everyone's and set them, through the API with an admin-scope token

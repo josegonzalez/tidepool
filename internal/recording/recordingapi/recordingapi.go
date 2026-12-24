@@ -147,12 +147,18 @@ type api struct {
 func Mount(o Options) func(chi.Router) {
 	a := &api{svc: o.Service, index: o.Index, perms: o.Permissions}
 	return func(r chi.Router) {
-		r.Get("/api/sessions", a.list)
-		r.Get("/api/sessions/{id}", a.get)
-		r.Get("/api/sessions/{id}/matches", a.matches)
-		r.Get("/api/recordings/{id}.cast", a.download)
-		r.Post("/api/recordings/{id}/rehydrate", a.rehydrate)
-		r.Get("/api/recordings/{id}/rehydrate", a.rehydrateStatus)
+		r.Group(func(r chi.Router) {
+			r.Use(holdsMiddleware(o.Permissions))
+			r.Get("/api/sessions", a.list)
+			r.Get("/api/sessions/{id}", a.get)
+			r.Get("/api/sessions/{id}/matches", a.matches)
+			r.Get("/api/recordings/{id}.cast", a.download)
+			r.Post("/api/recordings/{id}/rehydrate", a.rehydrate)
+			r.Get("/api/recordings/{id}/rehydrate", a.rehydrateStatus)
+			r.Put("/api/recordings/{id}/hold", a.hold)
+			r.Delete("/api/recordings/{id}/hold", a.release)
+			r.Post("/api/recordings/holds", a.holds)
+		})
 	}
 }
 
@@ -176,6 +182,9 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusConflict, "recording_deleted", "The recording was deleted under its retention.")
 	case errors.Is(err, recording.ErrNoArchive):
 		server.WriteError(w, http.StatusConflict, "conflict", "The recording can't be fetched from the archive on this server.")
+	case errors.Is(err, recording.ErrNoRoom):
+		server.WriteError(w, http.StatusServiceUnavailable, "disk_full",
+			"The control server's disk has no room to read the recording from the archive now; try again later.")
 	case errors.Is(err, recording.ErrArchiveUnavailable):
 		server.WriteError(w, http.StatusConflict, "archive_unavailable",
 			"The recording is in an archive backend that isn't configured now, so it can't be fetched back until it is.")
@@ -245,11 +254,19 @@ func RecordingJSON(ctx context.Context, svc *recording.Service, s recording.Sess
 	if rec == nil {
 		return nil
 	}
-	sch := svc.Schedule(s)
+	// Those who don't see holds see a held recording's dates as if it
+	// weren't held.
+	sch := svc.UnheldSchedule(s)
+	if SeesHolds(ctx) {
+		sch = svc.Schedule(s)
+	}
 	rec.LocalDeleteAt, rec.DeleteAt = optionalTime(sch.LocalDeleteAt), optionalTime(sch.DeleteAt)
 	eff := svc.Effective(*s.Recording)
 	rec.Retention = &gen.RecordingRetention{ArchiveAfter: optional(config.FormatDuration(eff.ArchiveAfter)),
 		Local: optional(config.FormatDuration(eff.Local)), Archive: optional(config.FormatDuration(eff.Archive))}
+	if SeesHolds(ctx) {
+		rec.LegalHold = HoldJSON(s.Recording)
+	}
 	if st := svc.RehydrateStatus(ctx, s); st.State != "" && st.State != recording.RehydrateDone ||
 		s.Recording.State == recording.StateRehydrated {
 		rec.Rehydrate = rehydrateJSON(ctx, st)
@@ -292,6 +309,8 @@ type Search struct {
 	Where      string
 	Args       []any
 	Highlights string
+	// Held is set when the search names the held field.
+	Held bool
 }
 
 // ParseSearch parses and compiles q for the session list. An empty q is
@@ -305,7 +324,17 @@ func ParseSearch(q string) (Search, error) {
 	if err != nil {
 		return Search{}, err
 	}
-	return Search{Where: c.Where, Args: c.Args, Highlights: search.Schema.Highlights(n)}, nil
+	return Search{Where: c.Where, Args: c.Args, Highlights: search.Schema.Highlights(n), Held: usesHeld(n)}, nil
+}
+
+// ParseSearchAs is ParseSearch for the caller in ctx, refusing the held
+// field to a caller who doesn't see legal holds (SeesHolds).
+func ParseSearchAs(ctx context.Context, q string) (Search, error) {
+	srch, err := ParseSearch(q)
+	if err == nil && srch.Held && !SeesHolds(ctx) {
+		return Search{}, errors.New(HeldRefusal)
+	}
+	return srch, err
 }
 
 // ParseTime reads an optional RFC 3339 time.
@@ -335,7 +364,7 @@ func Snippets(ctx context.Context, index *search.Index, list []recording.Session
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := recording.Filter{UserID: q.Get("user"), Limit: defaultLimit}
-	srch, err := ParseSearch(q.Get("q"))
+	srch, err := ParseSearchAs(r.Context(), q.Get("q"))
 	if err != nil {
 		badRequest(w, "q", err.Error())
 		return
@@ -431,7 +460,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) matches(w http.ResponseWriter, r *http.Request) {
-	srch, err := ParseSearch(r.URL.Query().Get("q"))
+	srch, err := ParseSearchAs(r.Context(), r.URL.Query().Get("q"))
 	if err == nil && srch.Highlights == "" {
 		err = errors.New("it needs words or phrases to find")
 	}

@@ -212,7 +212,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := gen.AuditEventPage{Items: make([]gen.AuditEvent, 0, len(page.Events))}
 	for _, ev := range page.Events {
-		out.Items = append(out.Items, toAPI(ev))
+		out.Items = append(out.Items, EventJSON(ev))
 	}
 	if page.NextCursor != "" {
 		out.NextCursor = &page.NextCursor
@@ -220,8 +220,8 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	server.WriteJSON(w, http.StatusOK, out)
 }
 
-// toAPI converts an entry to its API shape.
-func toAPI(ev audit.Event) gen.AuditEvent {
+// EventJSON is an entry as the API shows it.
+func EventJSON(ev audit.Event) gen.AuditEvent {
 	out := gen.AuditEvent{
 		Id:          strconv.FormatInt(ev.ID, 10),
 		At:          ev.At,

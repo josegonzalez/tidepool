@@ -130,6 +130,15 @@ func (s *fakeSessionTap) LiveSession() (id, ownerID string) {
 	return s.id, owner
 }
 
+func (s *fakeSessionTap) LiveRecording() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.id == "" {
+		return ""
+	}
+	return "r-" + s.id
+}
+
 func (s *fakeSessionTap) Marker(text string) error {
 	s.f.record("marker " + text)
 	return nil

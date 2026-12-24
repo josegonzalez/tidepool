@@ -94,7 +94,7 @@ var directEnds = []string{EndExit, EndSignal, gateway.EndClient, gateway.EndTarg
 // directDetails are a direct session's start audit details; a key
 // fingerprint is marked unverified, as the server reported it.
 func directDetails(sess Session, policy, key string) map[string]any {
-	d := map[string]any{"session_id": sess.ID, "kind": sess.Kind, "login": sess.Login, "path": PathDirect, "policy": policy}
+	d := map[string]any{"session": sess.ID, "kind": sess.Kind, "login": sess.Login, "path": PathDirect, "policy": policy}
 	if key != "" {
 		d["key_fingerprint"], d["key_fingerprint_verified"] = cut(key, maxAddr), false
 	}
@@ -446,7 +446,7 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 				return err
 			}
 		}
-		details := map[string]any{"session_id": sess.ID, "kind": sess.Kind, "path": PathDirect, "reason": reason,
+		details := map[string]any{"session": sess.ID, "kind": sess.Kind, "path": PathDirect, "reason": reason,
 			"bytes_in": e.BytesIn, "bytes_out": e.BytesOut, "duration_seconds": int64(dur.Seconds())}
 		if e.ExitStatus != nil {
 			details["exit_status"] = *e.ExitStatus
