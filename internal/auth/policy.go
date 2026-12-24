@@ -132,6 +132,10 @@ var DefaultRules = map[string]Rule{
 	"GET /api/users/{id}/home-credentials":                   ruleAdmin,
 	"PUT /api/users/{id}/home-credentials/{name}":            ruleAdmin,
 	"DELETE /api/users/{id}/home-credentials/{name}":         ruleAdmin,
+	"PUT /api/users/{id}/offboarding":                        ruleAdmin,
+	"PUT /api/users/{id}/offboarding/hold":                   ruleAdmin,
+	"DELETE /api/users/{id}/offboarding/hold":                ruleAdmin,
+	"POST /api/users/{id}/volumes/transfer":                  ruleAdmin,
 	"GET /api/invites":                                       ruleAdmin,
 	"POST /api/users":                                        ruleAdminBrowser,
 	"PATCH /api/users/{id}":                                  ruleAdminBrowser,
@@ -386,6 +390,13 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/users/{id}/home-credentials/{name}/unset": ruleAdminBrowser,
 	"POST /admin/users/{id}/link-invite":                   ruleAdminBrowser,
 	"POST /admin/users/{id}/proxy-link/remove":             ruleAdminBrowser,
+
+	// Offboarding (#61): a disabled user's deletion date, hold and
+	// volume transfer.
+	"POST /admin/users/{id}/offboarding": ruleAdminBrowser,
+	"POST /admin/users/{id}/hold":        ruleAdminBrowser,
+	"POST /admin/users/{id}/release":     ruleAdminBrowser,
+	"POST /admin/users/{id}/transfer":    ruleAdminBrowser,
 
 	// The agent listener (§13.12, #36): joining takes a join token, and
 	// everything else the agent's certificate.

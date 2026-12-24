@@ -121,6 +121,11 @@ var errUnchanged = errors.New("auth: unchanged")
 // fn returning an error rolls everything back; errUnchanged skips the
 // write and the entry.
 func (s *Service) change(ctx context.Context, id, action string, fn func(tx *sql.Tx, u *User) error) (User, error) {
+	return s.changeDetails(ctx, id, action, func(tx *sql.Tx, u *User, _ map[string]any) error { return fn(tx, u) })
+}
+
+// changeDetails is change whose fn also fills the audit entry's details.
+func (s *Service) changeDetails(ctx context.Context, id, action string, fn func(tx *sql.Tx, u *User, details map[string]any) error) (User, error) {
 	var u User
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -128,13 +133,18 @@ func (s *Service) change(ctx context.Context, id, action string, fn func(tx *sql
 			return err
 		}
 		before := userView(u)
-		if err := fn(tx, &u); err != nil {
+		details := map[string]any{}
+		if err := fn(tx, &u, details); err != nil {
 			return err
 		}
 		if err := updateUser(ctx, tx, u); err != nil {
 			return err
 		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: userTarget(u), Before: before, After: userView(u)})
+		if len(details) == 0 {
+			details = nil
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: userTarget(u), Before: before, After: userView(u),
+			Details: details})
 	})
 	if errors.Is(err, errUnchanged) {
 		audit.Skip(ctx)
@@ -236,13 +246,17 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 		action = "user.disable"
 	}
 	var revoked []string
-	u, err := s.change(ctx, id, action, func(tx *sql.Tx, u *User) error {
+	u, err := s.changeDetails(ctx, id, action, func(tx *sql.Tx, u *User, details map[string]any) error {
 		if u.Disabled() == disabled {
 			return errUnchanged
 		}
 		if !disabled {
-			u.DisabledAt, u.VolumesDeleteAfter = time.Time{}, time.Time{}
-			return nil
+			u.DisabledAt = time.Time{}
+			// What enabling clears is kept in the entry (§7.26.2).
+			if cleared := u.clearOffboarding(); cleared != nil {
+				details["offboarding_cleared"] = cleared
+			}
+			return noteSyncHomeDeletingTx(ctx, tx, u.ID, details)
 		}
 		if u.ID == by.User.ID {
 			return ErrSelf

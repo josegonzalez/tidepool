@@ -19,9 +19,6 @@
         <div><dt>UID and GID</dt><dd class="mono">{{.UID}} / {{.GID}}</dd></div>
         <div><dt>Joined</dt><dd><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></dd></div>
         <div><dt>Last seen</dt><dd>{{.LastSeen}}</dd></div>
-        {{- if .Disabled}}
-        <div><dt>Volumes deleted</dt><dd><time datetime="{{.VolumesDelete.ISO}}">{{.VolumesDelete.Text}}</time></dd></div>
-        {{- end}}
       </dl>
       <form method="post" action="/admin/users/{{.ID}}/role" hx-post="/admin/users/{{.ID}}/role" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
         <div class="form-row">
@@ -39,20 +36,97 @@
       {{- if not .Self}}
       <div class="card-foot">
         {{- if .Disabled}}
-        <span class="muted small">Enabling the user again keeps their volumes.</span><span class="grow"></span>
-        <form method="post" action="/admin/users/{{.ID}}/enable" hx-post="/admin/users/{{.ID}}/enable" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <span class="muted small">{{if and .Offboard .Offboard.Done}}Their data was deleted: enabling them again gives them back nothing but the account.{{else}}Enabling the user again keeps their data and cancels its deletion.{{end}}</span><span class="grow"></span>
+        <form method="post" action="/admin/users/{{.ID}}/enable" hx-post="/admin/users/{{.ID}}/enable" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+              {{- if and .Offboard .Offboard.Done}} hx-confirm="Enable {{.Username}}? Their servers, volumes, snapshots, home and SSH keys were deleted: nothing is left but the account."{{end}}>
           <button class="btn" type="submit">Enable {{.Username}}</button>
         </form>
         {{- else}}
-        <span class="muted small">Disabling ends their sessions, revokes their API tokens and schedules their volumes for deletion.</span><span class="grow"></span>
+        <span class="muted small">Disabling ends their sessions, revokes their API tokens, stops their servers and schedules their data for deletion.</span><span class="grow"></span>
         <form method="post" action="/admin/users/{{.ID}}/disable" hx-post="/admin/users/{{.ID}}/disable" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
-              hx-confirm="Disable {{.Username}}? Their sessions end, their API tokens are revoked and their volumes are deleted after the retention period.">
+              hx-confirm="Disable {{.Username}}? Their sessions end, their API tokens are revoked, their servers stop, and their servers, volumes, snapshots, home and SSH keys are deleted after the retention period.">
           <button class="btn btn-danger" type="submit">Disable {{.Username}}</button>
         </form>
         {{- end}}
       </div>
       {{- end}}
     </section>
+
+    {{- if .HomeDeleting}}
+    <p class="notice notice-warn" role="status" data-home-deleting>Offboarding is deleting the sync home: once started, its deletion finishes even if the user is held or enabled again.</p>
+    {{- end}}
+    {{- with .Offboard}}
+    <section class="card" aria-labelledby="offboard-heading" data-offboarding>
+      <div class="card-head"><h2 id="offboard-heading">Offboarding</h2><span class="grow"></span>
+        {{- if .Done}}<span class="chip">data deleted</span>{{else if .Held}}<span class="chip chip-warn">held</span>{{end}}</div>
+      <dl class="facts">
+        {{- if .Done}}
+        <div><dt>Data deleted</dt><dd><time datetime="{{.Offboarded.ISO}}">{{.Offboarded.Text}}</time></dd></div>
+        {{- else}}
+        <div><dt>Data deleted</dt><dd>{{if .Held}}<span class="muted">not while held</span>{{else}}<time datetime="{{.DeleteAt.ISO}}">{{.DeleteAt.Text}}</time>{{end}}</dd></div>
+        {{- if .Held}}
+        <div><dt>Held</dt><dd>{{.HoldReason}} <span class="muted small">by {{if .HoldBy}}{{.HoldBy}}{{else}}an admin{{end}}, <time datetime="{{.HoldAt.ISO}}">{{.HoldAt.Text}}</time></span></dd></div>
+        {{- end}}
+        {{- if .Counted}}
+        <div><dt>Holds now</dt><dd>{{.Servers}} server(s), {{.Volumes}} volume(s), {{.Snapshots}} snapshot(s)</dd></div>
+        {{- end}}
+        {{- end}}
+      </dl>
+      {{- if .Kept}}
+      <div class="card-body">
+        <p class="muted small">Kept, for an admin to deal with:</p>
+        <ul class="kept-list">{{range .Kept}}<li class="mono small">{{.}}</li>{{end}}</ul>
+      </div>
+      {{- end}}
+      {{- if not .Done}}
+      <div class="card-body"><p class="muted small">At the date their servers are terminated and their volumes, snapshots, sync home, home credentials, home files and SSH keys are deleted, and they leave their groups and permission sets. Admins are warned 7 days and 1 day before; recordings, the audit log and the cost ledger are kept.</p></div>
+      {{- if not .Held}}
+      <form method="post" action="/admin/users/{{$.Page.ID}}/offboarding" hx-post="/admin/users/{{$.Page.ID}}/offboarding" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="offboard-date">Delete on</label>
+          <div class="field inline-row">
+            <input id="offboard-date" type="date" name="delete_after" value="{{.DeleteDay}}" required>
+            <button class="btn" type="submit">Move the date</button>
+          </div>
+        </div>
+      </form>
+      {{- end}}
+      {{- if .Held}}
+      <form method="post" action="/admin/users/{{$.Page.ID}}/release" hx-post="/admin/users/{{$.Page.ID}}/release" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+            hx-confirm="Release the hold on {{$.Page.Username}}? Their data is deleted at the date, and never sooner than a day after a fresh warning.">
+        <div class="form-actions"><button class="btn" type="submit">Release the hold</button></div>
+      </form>
+      {{- else}}
+      <form method="post" action="/admin/users/{{$.Page.ID}}/hold" hx-post="/admin/users/{{$.Page.ID}}/hold" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
+        <div class="form-row">
+          <label class="caption" for="offboard-reason">Hold</label>
+          <div class="field inline-row">
+            <input id="offboard-reason" type="text" name="reason" maxlength="500" required placeholder="legal hold, case 4411">
+            <button class="btn" type="submit">Hold the data</button>
+          </div>
+        </div>
+      </form>
+      {{- end}}
+      <form method="post" action="/admin/users/{{$.Page.ID}}/transfer" hx-post="/admin/users/{{$.Page.ID}}/transfer" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
+            hx-confirm="Transfer {{$.Page.Username}}'s volumes, volume snapshots and sync home? They are no longer deleted with the rest.">
+        <div class="form-row">
+          <label class="caption" for="offboard-transfer">Transfer to</label>
+          <div class="field inline-row">
+            <input id="offboard-transfer" type="text" name="to" value="{{.Transfer}}" maxlength="128" required spellcheck="false" autocapitalize="none" placeholder="username">
+            <button class="btn" type="submit">Transfer volumes</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <span class="caption"></span>
+          <div class="field">
+            <label class="check"><input type="checkbox" name="override_quota"> even past their storage quota (audited)</label>
+            <span class="muted small">Gives their home and data volumes, volume snapshots and sync home to an enabled user who has none of the same. Terminate their servers first.</span>
+          </div>
+        </div>
+      </form>
+      {{- end}}
+    </section>
+    {{- end}}
 
     {{- if not .Proxy}}
     <section class="card" aria-labelledby="proxy-heading">

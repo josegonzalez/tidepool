@@ -38,6 +38,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/offboard"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
@@ -120,6 +121,9 @@ type Options struct {
 	// Home files tab manages (§7.9.2.1). Without them the tab isn't
 	// mounted.
 	Homes *homefiles.Service
+	// Offboard lists the disabled users whose data is deleted soon, or
+	// held, on the needs attention page (§7.26.2).
+	Offboard *offboard.Service
 	// Terminal, when set, serves the web terminal (§7.14): its page, and
 	// the Open web terminal button on the user's own servers' pages. The
 	// WebSocket it opens is internal/terminal's. Needs VMs.
@@ -147,6 +151,7 @@ type UI struct {
 	sessions  *recording.Service
 	homeCreds *homecreds.Service
 	homes     *homefiles.Service
+	offboard  *offboard.Service
 	terminal  bool
 	assets    *assets
 	pages     *pages
@@ -170,7 +175,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
-		terminal: o.Terminal, homes: o.Homes}
+		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}

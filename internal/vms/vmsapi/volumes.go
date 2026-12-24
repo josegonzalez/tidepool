@@ -43,6 +43,7 @@ func MountVolumes(o Options) func(chi.Router) {
 		r.Post("/api/snapshots/{id}/restore-home", a.restoreHome)
 		r.Post("/api/me/home/snapshots", a.takeMyHomeSnapshot)
 		r.Post("/api/users/{id}/home/snapshots", a.takeUserHomeSnapshot)
+		r.Post("/api/users/{id}/volumes/transfer", a.transferVolumes)
 	}
 }
 

@@ -101,6 +101,10 @@ func (u *UI) mountAdmin(r chi.Router) {
 	r.Post(adminUsersPage+"/{id}/role", u.setRole)
 	r.Post(adminUsersPage+"/{id}/disable", u.disableUser)
 	r.Post(adminUsersPage+"/{id}/enable", u.enableUser)
+	r.Post(adminUsersPage+"/{id}/offboarding", u.setOffboardDate)
+	r.Post(adminUsersPage+"/{id}/hold", u.holdOffboarding)
+	r.Post(adminUsersPage+"/{id}/release", u.releaseOffboarding)
+	r.Post(adminUsersPage+"/{id}/transfer", u.transferVolumes)
 	r.Post(adminUsersPage+"/{id}/permission-sets", u.assignUserSet)
 	r.Post(adminUsersPage+"/{id}/permission-sets/{set_id}/remove", u.unassignUserSet)
 	r.Post(adminUsersPage+"/{id}/tokens", u.createUserToken)
@@ -196,6 +200,9 @@ func adminError(err error) (int, string) {
 		return status, msg
 	}
 	if status, msg := quotaError(err); status != 0 {
+		return status, msg
+	}
+	if status, msg := offboardError(err); status != 0 {
 		return status, msg
 	}
 	if ie, ok := errors.AsType[*homecreds.InputError](err); ok {

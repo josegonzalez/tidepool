@@ -262,6 +262,9 @@ type homeSnap struct {
 // have failed; its job drops it when the home has no manifest.
 func (s *Service) takeHomeSnapshotTx(ctx context.Context, tx *sql.Tx, userID string, o homeSnap) (Snapshot, error) {
 	keep := o.keep
+	if err := homeMovingTx(ctx, tx, userID); err != nil {
+		return Snapshot{}, err
+	}
 	var username string
 	if err := tx.QueryRowContext(ctx, `SELECT username FROM users WHERE id = ?`, userID).Scan(&username); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -832,6 +835,9 @@ func (s *Service) RestoreHome(ctx context.Context, id string) (HomeRestore, erro
 // live server holds its write lease, and no server of theirs whose home
 // is a sync home is starting, as it would take the lease.
 func (s *Service) homeRestorableTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	if err := homeMovingTx(ctx, tx, userID); err != nil {
+		return err
+	}
 	r, err := s.ensureSyncRowTx(ctx, tx, userID)
 	if err != nil {
 		return err
@@ -904,7 +910,7 @@ func homeRestoringTx(ctx context.Context, tx *sql.Tx, userID string) error {
 	if restoring.Valid {
 		return &VolumeStateError{Problem: "your sync home is being restored from a snapshot; try again once it is done"}
 	}
-	return nil
+	return homeMovingTx(ctx, tx, userID)
 }
 
 // runHomeRestore copies a snapshot into its owner's sync home: the

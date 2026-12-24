@@ -107,6 +107,10 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		CreatedAt: now, UpdatedAt: now}
 	var job jobs.Job
 	err = s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		// A disabled user makes no servers (§7.26.2).
+		if err := ownerEnabledTx(ctx, tx, c.UserID); err != nil {
+			return err
+		}
 		v.Name = req.Name
 		for tries := 0; v.Name == ""; tries++ {
 			name := generateName(tries)
@@ -434,6 +438,9 @@ func (s *Service) Start(ctx context.Context, id string) (VM, jobs.Job, error) {
 	var warnings []string
 	enqueue := s.enqueue(ctx, KindStart, &job)
 	v, err := s.transition(ctx, id, []State{StateStopped}, StateBootstrapping, "vm.start", func(tx *sql.Tx, v VM) error {
+		if err := ownerEnabledTx(ctx, tx, v.OwnerID); err != nil {
+			return err
+		}
 		if set, err := s.settings(ctx, versions{}, v); err == nil && set.Home.Mode == "sync" && v.OwnerID != "" {
 			if err := homeRestoringTx(ctx, tx, v.OwnerID); err != nil {
 				return err
@@ -580,8 +587,14 @@ type sysAction struct {
 	// still due for the server as it is then; when it isn't, or the
 	// server's state doesn't allow the action, nothing happens.
 	due func(v VM) bool
+	// dueTx, when set, is asked the same in the transaction, and may
+	// fail it.
+	dueTx func(tx *sql.Tx, v VM) (bool, error)
 	// then, when set, runs in the transaction once the state moved.
 	then func(tx *sql.Tx, v VM) error
+	// force, for a terminate, drops a sync home's write lease without a
+	// push, as ForceTerminate does.
+	force bool
 }
 
 // actFor moves the server to to, stopping or terminating, for the
@@ -612,13 +625,22 @@ func (s *Service) actFor(ctx context.Context, id string, to State, a sysAction) 
 		if a.due != nil && (!allowed || !a.due(v)) {
 			return nil
 		}
+		if a.dueTx != nil {
+			if !allowed {
+				return nil
+			}
+			ok, err := a.dueTx(tx, v)
+			if err != nil || !ok {
+				return err
+			}
+		}
 		if !allowed {
 			return ErrState
 		}
 		if to == StateTerminating {
 			// A stopped holder with unpushed changes is skipped, not
 			// acted on: nothing is lost, and the user is warned once.
-			if err := s.syncTerminateTx(ctx, tx, v, false, true); errors.Is(err, errSyncSkipped) {
+			if err := s.syncTerminateTx(ctx, tx, v, a.force, true); errors.Is(err, errSyncSkipped) {
 				return s.syncSkippedTx(ctx, tx, v, a.reason)
 			} else if err != nil {
 				return err

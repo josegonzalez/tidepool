@@ -56,7 +56,7 @@ func (s *Service) DeleteVolume(ctx context.Context, id string) (Volume, error) {
 
 // deleteVolume deletes the volume with reason; check, when set, runs on
 // it in the transaction first.
-func (s *Service) deleteVolume(ctx context.Context, id, reason string, check func(Volume) error) (Volume, error) {
+func (s *Service) deleteVolume(ctx context.Context, id, reason string, check func(tx *sql.Tx, vol Volume) error) (Volume, error) {
 	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		vol, err := getVolume(ctx, tx, id)
 		if err != nil {
@@ -71,7 +71,7 @@ func (s *Service) deleteVolume(ctx context.Context, id, reason string, check fun
 			return &VolumeStateError{Problem: "the volume is being made; try again once it is done"}
 		}
 		if check != nil {
-			if err := check(vol); err != nil {
+			if err := check(tx, vol); err != nil {
 				return err
 			}
 		}
@@ -292,7 +292,7 @@ func (s *Service) expire(ctx context.Context, e expiring, now time.Time) (bool, 
 	left := e.vol.DeleteAfter.Sub(now)
 	if left <= 0 {
 		if e.warned.Valid && time.Duration(e.warned.Int64)*time.Second == last && now.Sub(e.warnedAt.Time) >= last {
-			_, err := s.deleteVolume(ctx, e.vol.ID, ReasonDeleteExpiry, func(cur Volume) error {
+			_, err := s.deleteVolume(ctx, e.vol.ID, ReasonDeleteExpiry, func(_ *sql.Tx, cur Volume) error {
 				// Only as long as nothing changed since it was read.
 				if !cur.DeleteAfter.Equal(e.vol.DeleteAfter) {
 					return errExpiryMoved

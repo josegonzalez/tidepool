@@ -121,7 +121,7 @@ func TestUserPage(t *testing.T) {
 
 	// Disable and enable.
 	expectRedirect(t, admin.send(http.MethodPost, page+"/disable", url.Values{}), page+"?saved=disabled")
-	expectPage(t, admin.send(http.MethodGet, page+"?saved=disabled", nil), http.StatusOK, "The user is disabled", "Volumes deleted",
+	expectPage(t, admin.send(http.MethodGet, page+"?saved=disabled", nil), http.StatusOK, "The user is disabled", "Offboarding", "Data deleted",
 		"Enable vera", "A disabled user can&#39;t have tokens.")
 	expectRedirect(t, admin.send(http.MethodPost, page+"/enable", url.Values{}), page+"?saved=enabled")
 	expectPage(t, admin.send(http.MethodPost, "/admin/users/"+me.ID+"/disable", url.Values{}), http.StatusConflict, "disable yourself")

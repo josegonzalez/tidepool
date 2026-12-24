@@ -49,8 +49,13 @@ type userView struct {
 	UID, GID                               int
 	Created                                dateText
 	LastSeen                               string
-	// VolumesDelete is when a disabled user's volumes are deleted.
+	// VolumesDelete is when a disabled user's data is deleted, and
+	// Offboard the offboarding card of their page.
 	VolumesDelete dateText
+	Offboard      *offboardView
+	// HomeDeleting is set while offboarding finishes deleting the
+	// user's sync home, which a hold or an enable doesn't stop.
+	HomeDeleting bool
 	// Self is the admin's own account, whose role and state they can't
 	// change.
 	Self bool
@@ -210,12 +215,17 @@ func (u *UI) usersPage(w http.ResponseWriter, r *http.Request) {
 // userNotices are the notices of the changes that redirect to a user's
 // page, by the value of its saved parameter.
 var userNotices = map[string]string{
-	"role":       "The role is saved.",
-	"disabled":   "The user is disabled: their sessions ended and their API tokens are revoked.",
-	"enabled":    "The user is enabled again.",
-	"assigned":   "The permission set is assigned.",
-	"unassigned": "The permission set is no longer assigned.",
-	"revoked":    "The token is revoked. Anything using it is refused from now on.",
+	"role": "The role is saved.",
+	"disabled": "The user is disabled: their sessions ended, their API tokens are revoked and their running servers are stopping. " +
+		"Their data is deleted at the date below.",
+	"enabled":       "The user is enabled again.",
+	"offboard_date": "The deletion date is moved. Admins are warned 7 days and 1 day before it.",
+	"held":          "The user's data is held: nothing is deleted until the hold is released.",
+	"released":      "The hold is released. Nothing is deleted before a day after a fresh warning.",
+	"transferred":   "The volumes are transferred. A sync home moves in the background.",
+	"assigned":      "The permission set is assigned.",
+	"unassigned":    "The permission set is no longer assigned.",
+	"revoked":       "The token is revoked. Anything using it is refused from now on.",
 	"unlinked": "The account is unlinked: its proxy identity no longer signs into it. The API tokens made through the proxy " +
 		"are revoked, it left the groups the proxy put it in, and its proxy event streams ended. Review the SSH keys added while it was linked.",
 	"key_removed":      "The SSH key is removed.",
@@ -260,6 +270,14 @@ func (u *UI) loadUser(r *http.Request, id string) (*userView, error) {
 	}
 	if us.Disabled() {
 		v.VolumesDelete = dateOf(us.VolumesDeleteAfter)
+		if err := u.loadOffboard(ctx, v, us); err != nil {
+			return nil, err
+		}
+	}
+	if u.vms != nil {
+		if v.HomeDeleting, err = u.vms.SyncHomeDeleting(ctx, id); err != nil {
+			return nil, err
+		}
 	}
 	access, err := u.auth.UserAccess(ctx, id)
 	if err != nil {

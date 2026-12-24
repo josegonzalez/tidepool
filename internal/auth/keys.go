@@ -162,7 +162,12 @@ func scanKey(sc scanner) (SSHKey, error) {
 
 // ListKeys returns the user's keys, oldest first.
 func (s *Service) ListKeys(ctx context.Context, userID string) ([]SSHKey, error) {
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT `+keyColumns+`
+	return listKeys(ctx, s.st.ReadDB(), userID)
+}
+
+// listKeys returns the user's keys, oldest first.
+func listKeys(ctx context.Context, q querier, userID string) ([]SSHKey, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+keyColumns+`
 		FROM ssh_keys WHERE user_id = ? ORDER BY created_at, rowid`, userID)
 	if err != nil {
 		return nil, err

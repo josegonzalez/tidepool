@@ -780,7 +780,8 @@ func TestBootstrapUnlinks(t *testing.T) {
 		NewToken{Name: "for bob", Scope: ScopeRead, ExpiresAt: start.Add(24 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.st.DB().Exec(`UPDATE users SET disabled_at = ? WHERE username IN ('old', 'jose')`, start); err != nil {
+	if _, err := e.st.DB().Exec(`UPDATE users SET disabled_at = ?, volumes_delete_after = ?, offboard_hold_reason = 'legal'
+		WHERE username IN ('old', 'jose')`, start, start); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.Bootstrap(ctx); err != nil {
@@ -799,7 +800,8 @@ func TestBootstrapUnlinks(t *testing.T) {
 	if err := e.st.ReadDB().QueryRow(`SELECT revoked_at IS NOT NULL FROM invites WHERE token_hash = ?`, hashToken(pending)).Scan(&revoked); err != nil || !revoked {
 		t.Errorf("pending link invite revoked = %v, %v", revoked, err)
 	}
-	if d := e.lastDetails("auth.bootstrap", "success"); !strings.Contains(d, `"groups_removed":["platform"]`) {
+	if d := e.lastDetails("auth.bootstrap", "success"); !strings.Contains(d, `"groups_removed":["platform"]`) ||
+		!strings.Contains(d, `"offboarding_cleared"`) || !strings.Contains(d, `"hold_reason":"legal"`) {
 		t.Errorf("details = %s", d)
 	}
 }
