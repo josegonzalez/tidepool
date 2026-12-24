@@ -43,8 +43,11 @@ type apiCommand struct {
 
 // flagSet returns the flags every API command takes, plus --json and,
 // for lists, --plain.
-func (c *apiCommand) flagSet(name string, list bool) *flag.FlagSet {
+func (c *apiCommand) flagSet(name string, list bool, extra ...command.FlagSetFlags) *flag.FlagSet {
 	bits := command.FlagSetClient | command.FlagSetJSON
+	for _, b := range extra {
+		bits |= b
+	}
 	if list {
 		bits |= command.FlagSetPlain
 	}

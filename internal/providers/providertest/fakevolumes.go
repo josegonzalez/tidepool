@@ -16,6 +16,8 @@ type FakeVolume struct {
 	// Instance is the instance it is attached to, "" for none.
 	Instance string
 	Labels   map[string]string
+	// Snapshot is the snapshot it was restored from, "" for none.
+	Snapshot string
 }
 
 // SetVolumeMonthlyCents makes volume-create and volume-resize report a

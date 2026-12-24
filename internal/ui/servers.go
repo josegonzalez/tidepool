@@ -226,8 +226,12 @@ type newServerView struct {
 	// picked template's.
 	DataSize    string
 	DefaultSize string
-	Templates   []option
-	Regions     []option
+	// Snapshots are the caller's data volume snapshots a new data volume
+	// may be restored from, DataSnapshot the one picked.
+	Snapshots    []option
+	DataSnapshot string
+	Templates    []option
+	Regions      []option
 	// Blocked says why the caller can't create a server here.
 	Blocked string
 	// Degraded names the picked template's provider when it is degraded
@@ -275,6 +279,16 @@ func (u *UI) newServerForm(r *http.Request, name, template, region string) (*new
 	}
 	if u.providers.Health(picked.Settings.Provider) == providers.HealthDegraded {
 		v.Degraded = picked.Settings.Provider
+	}
+	snaps, err := u.vms.Snapshots(ctx, c.UserID)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range snaps {
+		if n.Kind == vms.VolumeData && n.State == vms.SnapshotAvailable {
+			v.Snapshots = append(v.Snapshots, option{Value: n.ID, Label: n.VMName + ", " + n.Region + ", " +
+				n.CreatedAt.UTC().Format("2006-01-02 15:04") + " UTC"})
+		}
 	}
 	return v, nil
 }
@@ -324,6 +338,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	name, template, region := strings.TrimSpace(r.PostForm.Get("name")), r.PostForm.Get("template"), r.PostForm.Get("region")
 	pauseText := strings.TrimSpace(r.PostForm.Get("pause"))
 	sizeText := strings.TrimSpace(r.PostForm.Get("data_size"))
+	snapshot := r.PostForm.Get("data_snapshot")
 	queue := r.PostForm.Get("queue") != ""
 	p := auth.FromContext(ctx)
 	c, err := vmsapi.CreatorFor(ctx, p, u.perms)
@@ -345,7 +360,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	var v vms.VM
 	if err == nil {
 		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region, Pause: pause, Admin: p.ActsAsAdmin(),
-			Queue: queue, DataSize: dataSize})
+			Queue: queue, DataSize: dataSize, DataSnapshot: snapshot})
 	}
 	if err != nil {
 		status, field, msg := createError(err)
@@ -359,6 +374,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		form.Error, form.Field, form.Pause, form.Queue, form.DataSize = msg, field, pauseText, queue, sizeText
+		form.DataSnapshot = snapshot
 		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
 		return
 	}

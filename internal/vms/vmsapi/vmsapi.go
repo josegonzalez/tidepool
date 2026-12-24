@@ -317,7 +317,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	}
 	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template),
 		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin(), Queue: body.Queue != nil && *body.Queue,
-		DataSize: dataSize})
+		DataSize: dataSize, DataSnapshot: deref(body.DataSnapshot)})
 	if err != nil {
 		writeErr(w, err)
 		return

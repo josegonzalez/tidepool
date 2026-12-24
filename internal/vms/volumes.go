@@ -9,6 +9,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
 
@@ -56,7 +57,16 @@ const (
 	// its provider state, for expiry and offboarding, and isn't counted
 	// toward storage or used again.
 	VolumeLost = "lost"
+	// VolumeDeleting is a volume whose delete job is deleting it at the
+	// provider (§7.29). It no longer holds its home or server name: a
+	// create meanwhile makes a new one.
+	VolumeDeleting = "deleting"
 )
+
+// liveVolume selects the volumes that hold the owner's home or a server
+// name's data volume: not lost, not being deleted, and not a server's
+// scratch copy.
+const liveVolume = `o.state NOT IN ('lost', 'deleting') AND o.scratch = 0`
 
 // How a server got its home (vms.home_mode).
 const (
@@ -66,6 +76,10 @@ const (
 	// terminate, as the owner's home volume was attached to another
 	// server when it was created.
 	HomeFresh = "fresh"
+	// HomeCopy is a copy of the owner's home made from its latest
+	// snapshot (snapshot_copy, §7.9.3), the server's own, never written
+	// back and deleted at terminate.
+	HomeCopy = "copy"
 )
 
 // MaxVolumeSize is the largest volume a user may ask for: 16 TiB, the
@@ -96,9 +110,18 @@ type Volume struct {
 	// Error is the last failed change's, safe to show.
 	Error string
 	// Cost is the provider's last monthly estimate for the volume.
-	Cost      VolumeCost
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Cost VolumeCost
+	// SourceSnapshotID is the snapshot the volume is made from (§7.29),
+	// "" for an empty one.
+	SourceSnapshotID string
+	// Scratch marks a snapshot_copy home: a server's own copy of the
+	// owner's home, deleted at its terminate (§7.9.3).
+	Scratch bool
+	// DeleteAfter is when an unattached data volume expires (§7.29),
+	// zero for none.
+	DeleteAfter time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // VolumeCost is a volume's estimated cost (§7.21.2).
@@ -136,19 +159,21 @@ var ErrVolumeNotFound = errors.New("vms: no such volume")
 
 const volumeColumns = `o.id, o.kind, o.owner_id, coalesce(u.username, ''), coalesce(o.vm_name, ''), o.provider_id, o.region,
 	coalesce(o.provider_volume_id, ''), o.size_bytes, o.state, coalesce(o.attached_vm_id, ''), coalesce(a.name, ''),
-	o.last_detached_at, coalesce(o.error, ''), o.monthly_cents, o.created_at, o.updated_at`
+	o.last_detached_at, coalesce(o.error, ''), o.monthly_cents, coalesce(o.source_snapshot_id, ''), o.scratch, o.delete_after,
+	o.created_at, o.updated_at`
 
 const volumeFrom = ` FROM volumes o LEFT JOIN users u ON u.id = o.owner_id LEFT JOIN vms a ON a.id = o.attached_vm_id`
 
 func scanVolume(r scanner) (Volume, error) {
 	var v Volume
-	var detached sql.NullTime
+	var detached, deleteAfter sql.NullTime
 	var rate sql.NullFloat64
 	if err := r.Scan(&v.ID, &v.Kind, &v.OwnerID, &v.OwnerName, &v.VMName, &v.ProviderID, &v.Region, &v.ProviderVolumeID,
-		&v.SizeBytes, &v.State, &v.AttachedVMID, &v.AttachedVMName, &detached, &v.Error, &rate, &v.CreatedAt, &v.UpdatedAt); err != nil {
+		&v.SizeBytes, &v.State, &v.AttachedVMID, &v.AttachedVMName, &detached, &v.Error, &rate, &v.SourceSnapshotID, &v.Scratch,
+		&deleteAfter, &v.CreatedAt, &v.UpdatedAt); err != nil {
 		return Volume{}, err
 	}
-	v.LastDetachedAt = detached.Time
+	v.LastDetachedAt, v.DeleteAfter = detached.Time, deleteAfter.Time
 	v.Cost = VolumeCost{MonthlyCents: rate.Float64, Known: rate.Valid}
 	return v, nil
 }
@@ -244,9 +269,12 @@ type volumePlan struct {
 	none bool
 	home *Volume
 	data *Volume
-	// homeMode is HomeVolume, HomeFresh or "".
+	// homeMode is HomeVolume, HomeFresh, HomeCopy or "".
 	homeMode string
 	holder   string
+	// noCopy is set on a snapshot_copy home that fell back to a fresh
+	// one, as the home volume had no snapshot yet.
+	noCopy bool
 	// newBytes is what the volumes it makes add to the owner's storage.
 	newBytes int64
 }
@@ -254,15 +282,21 @@ type volumePlan struct {
 // planVolumesTx decides a create's volumes, in its transaction: the
 // owner's home volume in the provider and region when the template's
 // home mode is block, and the data volume of the server name there,
-// dataSize (0 for the template's default) when it is new. A provider that
-// answered volume-create unsupported gets none.
+// dataSize (0 for the template's default) when it is new. A new data
+// volume is restored from dataSnapshot, the user's own snapshot of a
+// data volume, when one is given (cloning), and otherwise from the
+// template's data_seed.snapshot (§7.29). A provider that answered
+// volume-create unsupported gets none.
 func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, providerName, providerID, region, name string,
-	set config.TemplateSettings, dataSize int64) (volumePlan, error) {
+	set config.TemplateSettings, dataSize int64, dataSnapshot string) (volumePlan, error) {
 	known, err := s.volumeMode(ctx, tx, providerName, providers.ModeVolumeCreate)
 	if err != nil {
 		return volumePlan{}, err
 	}
 	if known == modeUnsupported {
+		if dataSnapshot != "" {
+			return volumePlan{}, &InvalidError{Field: "data_snapshot", Problem: "the template's provider has no volumes"}
+		}
 		return volumePlan{none: true}, nil
 	}
 	// A provider that hasn't answered is planned volumes: its first
@@ -272,26 +306,11 @@ func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, provider
 		dataSize = int64(set.Data.Size)
 	}
 	if set.Home.Mode == "block" {
-		home, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'home' AND o.owner_id = ? AND o.provider_id = ? AND o.region = ? AND o.state != 'lost'`,
-			owner, providerID, region)
-		if err != nil {
+		if err := s.planHomeTx(ctx, tx, &p, owner, providerID, region, set); err != nil {
 			return volumePlan{}, err
 		}
-		switch {
-		case home == nil:
-			p.home = &Volume{Kind: VolumeHome, SizeBytes: int64(set.Home.Size)}
-			p.homeMode, p.newBytes = HomeVolume, int64(set.Home.Size)
-		case holder == nil:
-			p.home, p.homeMode = home, HomeVolume
-		case set.Home.SecondServer == "refuse":
-			return volumePlan{}, &VolumeInUseError{Kind: VolumeHome, VMID: holder.ID, VMName: holder.Name}
-		default:
-			// fresh: an empty home for this server only. snapshot_copy
-			// and require_network are refused by template validation.
-			p.homeMode, p.holder = HomeFresh, holder.ID
-		}
 	}
-	data, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'data' AND o.owner_id = ? AND o.vm_name = ? AND o.provider_id = ? AND o.region = ? AND o.state != 'lost'`,
+	data, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'data' AND o.owner_id = ? AND o.vm_name = ? AND o.provider_id = ? AND o.region = ? AND `+liveVolume,
 		owner, name, providerID, region)
 	if err != nil {
 		return volumePlan{}, err
@@ -299,13 +318,92 @@ func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, provider
 	switch {
 	case data == nil:
 		p.data = &Volume{Kind: VolumeData, VMName: name, SizeBytes: dataSize}
-		p.newBytes += dataSize
+		if err := s.planDataSourceTx(ctx, tx, p.data, owner, providerID, region, set, dataSnapshot); err != nil {
+			return volumePlan{}, err
+		}
+		p.newBytes += p.data.SizeBytes
+	case dataSnapshot != "":
+		return volumePlan{}, &InvalidError{Field: "data_snapshot",
+			Problem: "the server name already has a data volume in the region; delete it, or clone into a server of another name"}
 	case holder != nil:
 		return volumePlan{}, &VolumeInUseError{Kind: VolumeData, VMID: holder.ID, VMName: holder.Name, Change: holder.Change}
 	default:
 		p.data = data
 	}
 	return p, nil
+}
+
+// planHomeTx plans a block home: the owner's home volume in the provider
+// and region, made when there is none, or, when another live server
+// holds it, what the template's home.second_server gives: a refusal, a
+// fresh home, or a copy from the home's latest snapshot.
+func (s *Service) planHomeTx(ctx context.Context, tx *sql.Tx, p *volumePlan, owner, providerID, region string,
+	set config.TemplateSettings) error {
+	home, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'home' AND o.owner_id = ? AND o.provider_id = ? AND o.region = ? AND `+liveVolume,
+		owner, providerID, region)
+	if err != nil {
+		return err
+	}
+	switch {
+	case home == nil:
+		p.home = &Volume{Kind: VolumeHome, SizeBytes: int64(set.Home.Size)}
+		p.homeMode, p.newBytes = HomeVolume, int64(set.Home.Size)
+		return nil
+	case holder == nil:
+		p.home, p.homeMode = home, HomeVolume
+		return nil
+	case holder.ID == "" && home.State == VolumeCreating:
+		// A restore is making the home (§7.29): there is no server to
+		// name, nor a home to copy.
+		return &VolumeStateError{Problem: "your home is being restored; try again once it is made"}
+	case holder.ID == "":
+		// A change to the unattached home: no server holds it.
+		return &VolumeStateError{Problem: "your home volume is " + holder.Change + "; try again once it is done"}
+	case set.Home.SecondServer == "refuse":
+		return &VolumeInUseError{Kind: VolumeHome, VMID: holder.ID, VMName: holder.Name}
+	}
+	p.homeMode, p.holder = HomeFresh, holder.ID
+	if set.Home.SecondServer != "snapshot_copy" {
+		// fresh; require_network is refused with block by validation.
+		return nil
+	}
+	snap, err := latestSnapshotTx(ctx, tx, home.ID)
+	if err != nil {
+		return err
+	}
+	if snap == nil {
+		// No snapshot yet: a fresh home, and the log says why.
+		p.noCopy = true
+		return nil
+	}
+	size := max(int64(set.Home.Size), snap.SourceSizeBytes)
+	p.home = &Volume{Kind: VolumeHome, SizeBytes: size, SourceSnapshotID: snap.ID, Scratch: true}
+	p.homeMode, p.newBytes = HomeCopy, p.newBytes+size
+	return nil
+}
+
+// planDataSourceTx sets the snapshot a new data volume is restored from:
+// dataSnapshot, which must be the owner's snapshot of a data volume in
+// the provider and region, or else the template's seed snapshot, an
+// admin's in the provider and region. The volume is made at least the
+// snapshot's source size.
+func (s *Service) planDataSourceTx(ctx context.Context, tx *sql.Tx, vol *Volume, owner, providerID, region string,
+	set config.TemplateSettings, dataSnapshot string) error {
+	check := RestoreCheck{UserID: owner, ProviderID: providerID, Region: region, Kind: VolumeData, Field: "data_snapshot"}
+	id := dataSnapshot
+	if id == "" {
+		if id = set.DataSeed.Snapshot; id == "" {
+			return nil
+		}
+		check = RestoreCheck{UserID: owner, ProviderID: providerID, Region: region, Kind: VolumeData, AdminOwned: true,
+			Field: "template", Seed: true}
+	}
+	snap, err := s.RestorableSnapshotTx(ctx, tx, id, check)
+	if err != nil {
+		return err
+	}
+	vol.SourceSnapshotID, vol.SizeBytes = snap.ID, max(vol.SizeBytes, snap.SourceSizeBytes)
+	return nil
 }
 
 // holderRef is what holds a volume: the live server it is attached to
@@ -321,8 +419,12 @@ func (s *Service) findVolumeTx(ctx context.Context, tx *sql.Tx, where string, ar
 	}
 	v := list[0]
 	var h holderRef
-	if busy(v.State) {
+	switch {
+	case busy(v.State):
 		h.Change = v.State
+	case v.State == VolumeCreating && v.AttachedVMID == "":
+		// A restore into a new volume is making it (§7.29).
+		h.Change = "being restored from a snapshot"
 	}
 	if v.AttachedVMID != "" {
 		var state string
@@ -357,18 +459,25 @@ func (s *Service) applyVolumesTx(ctx context.Context, tx *sql.Tx, v VM, p volume
 		if vol.ID == "" {
 			vol.ID, vol.OwnerID, vol.ProviderID, vol.Region, vol.State = newID(), v.OwnerID, v.ProviderID, v.Region, VolumeCreating
 			if _, err := tx.ExecContext(ctx, `INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, size_bytes,
-				state, attached_vm_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				state, attached_vm_id, source_snapshot_id, scratch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				vol.ID, vol.Kind, v.OwnerID, nullStr(vol.VMName), v.ProviderID, v.Region, vol.SizeBytes, VolumeCreating,
-				v.ID, now, now); err != nil {
+				v.ID, nullStr(vol.SourceSnapshotID), vol.Scratch, now, now); err != nil {
 				return err
+			}
+			if vol.SourceSnapshotID != "" {
+				if err := s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s is made from snapshot %s", volumeLabel(vol.Kind),
+					vol.SourceSnapshotID)); err != nil {
+					return err
+				}
 			}
 		} else {
 			state := VolumeAttached
 			if vol.ProviderVolumeID == "" {
 				state = VolumeCreating
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ?, state = ?, error = NULL, updated_at = ?
-				WHERE id = ?`, v.ID, state, now, vol.ID); err != nil {
+			// Attached, it no longer expires (§7.29).
+			if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ?, state = ?, error = NULL, `+noExpiry+`,
+				updated_at = ? WHERE id = ?`, v.ID, state, now, vol.ID); err != nil {
 				return err
 			}
 			if vol.ProviderVolumeID == "" {
@@ -389,15 +498,27 @@ func (s *Service) applyVolumesTx(ctx context.Context, tx *sql.Tx, v VM, p volume
 		p.homeMode, nullStr(p.holder), v.ID); err != nil {
 		return err
 	}
-	if p.homeMode == HomeFresh {
+	if p.homeMode == HomeFresh || p.homeMode == HomeCopy {
 		var holder string
 		if err := tx.QueryRowContext(ctx, `SELECT name FROM vms WHERE id = ?`, p.holder).Scan(&holder); err != nil {
 			return err
+		}
+		switch {
+		case p.homeMode == HomeCopy:
+			return s.eventTx(ctx, tx, v.ID, "volumes", "a copy of your home from its latest snapshot, never written back: "+
+				"your home volume is on "+holder)
+		case p.noCopy:
+			return s.eventTx(ctx, tx, v.ID, "volumes", "a fresh home: your home volume is on "+holder+
+				", and has no snapshot to copy yet")
 		}
 		return s.eventTx(ctx, tx, v.ID, "volumes", "a fresh home: your home volume is on "+holder)
 	}
 	return nil
 }
+
+// noExpiry clears a volume's expiry and its warnings (§7.29), as an
+// UPDATE's SET clause.
+const noExpiry = `delete_after = NULL, expiry_warned = NULL, expiry_warned_at = NULL`
 
 // createVolumes has the provider make the server's volumes that are
 // still creating, for its create (or claim), and records each one's id.
@@ -418,6 +539,19 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
 				Arch: v.Arch, ProviderOptions: set.ProviderOptions},
 			Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes, MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
+		if vol.SourceSnapshotID != "" {
+			// Made from a snapshot (§7.29): the provider's id comes from
+			// the snapshot's row, never from a request.
+			snap, err := s.GetSnapshot(ctx, vol.SourceSnapshotID)
+			if err != nil && !errors.Is(err, ErrSnapshotNotFound) {
+				return false, err
+			}
+			if err != nil || snap.ProviderSnapshotID == "" || snap.State != SnapshotAvailable {
+				return false, jobs.Permanent(jobs.Safe(fmt.Errorf("the snapshot %s the %s is made from is gone", vol.SourceSnapshotID,
+					volumeLabel(vol.Kind))))
+			}
+			req.Mode, req.SnapshotID = providers.ModeVolumeFromSnapshot, snap.ProviderSnapshotID
+		}
 		// From here the provider may make it even if its answer is lost.
 		first, err := s.markCreateCalled(ctx, vol.ID)
 		if err != nil {
@@ -430,6 +564,9 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 				vol.ID); err != nil {
 				return false, err
 			}
+		}
+		if req.Mode == providers.ModeVolumeFromSnapshot && errors.Is(err, providers.ErrUnsupported) {
+			return false, jobs.Permanent(jobs.Safe(errors.New("the provider can't make a volume from a snapshot")))
 		}
 		if errors.Is(err, providers.ErrUnsupported) || err == nil {
 			if name, nerr := s.providerName(ctx, v); nerr == nil {
@@ -605,16 +742,25 @@ func (s *Service) detachVolumes(ctx context.Context, v VM) error {
 // once its instance is gone, each audited as volume.detach by the
 // system with reason. Volumes never made are dropped: they hold no data,
 // and would count against the storage quota. A volume being changed
-// keeps its state; the change records its outcome (finish).
+// keeps its state; the change records its outcome (finish). A data
+// volume expires the template's data.expiry from now (§7.29), and a
+// snapshot_copy home, the server's own, is deleted.
 func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason string) error {
 	vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ?`, v.ID)
 	if err != nil {
 		return err
 	}
 	now := s.clock.Now().UTC()
+	expires := now.Add(s.dataExpiry(ctx, v))
 	for _, vol := range vols {
+		if vol.Scratch {
+			if err := s.dropCopyTx(ctx, tx, v, vol); err != nil {
+				return err
+			}
+			continue
+		}
 		if vol.ProviderVolumeID == "" {
-			if err := s.dropUnmadeTx(ctx, tx, v, vol, now); err != nil {
+			if err := s.dropUnmadeTx(ctx, tx, v, vol, now, expires); err != nil {
 				return err
 			}
 			continue
@@ -623,8 +769,9 @@ func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason
 		if busy(vol.State) {
 			state = vol.State
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, last_detached_at = ?, updated_at = ?
-			WHERE id = ?`, state, now, now, vol.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, last_detached_at = ?, updated_at = ?,
+			expiry_warned = NULL, expiry_warned_at = NULL, delete_after = CASE kind WHEN 'data' THEN ? END WHERE id = ?`,
+			state, now, now, expires, vol.ID); err != nil {
 			return err
 		}
 		if err := s.rec.RecordTx(audit.WithActor(ctx, audit.System), tx, audit.Entry{Action: "volume.detach",
@@ -642,7 +789,7 @@ func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason
 // reported making: one never asked for is deleted, and one whose
 // volume-create was called is kept as lost, with its provider state, as
 // the provider may have made it before its answer was lost.
-func (s *Service) dropUnmadeTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume, now time.Time) error {
+func (s *Service) dropUnmadeTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume, now, expires time.Time) error {
 	var called sql.NullTime
 	if err := tx.QueryRowContext(ctx, `SELECT create_called_at FROM volumes WHERE id = ?`, vol.ID).Scan(&called); err != nil {
 		return err
@@ -653,8 +800,10 @@ func (s *Service) dropUnmadeTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume
 		}
 		return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s was never made; it is dropped", volumeLabel(vol.Kind)))
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, error = ?, last_detached_at = ?, updated_at = ?
-		WHERE id = ?`, VolumeLost, ErrorVolumeLost, now, now, vol.ID); err != nil {
+	// A lost data volume expires as any other, which deletes whatever the
+	// provider made.
+	if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, error = ?, last_detached_at = ?, updated_at = ?,
+		delete_after = CASE kind WHEN 'data' THEN ? END WHERE id = ?`, VolumeLost, ErrorVolumeLost, now, now, expires, vol.ID); err != nil {
 		return err
 	}
 	return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s may have been made, but the provider's answer was lost; "+

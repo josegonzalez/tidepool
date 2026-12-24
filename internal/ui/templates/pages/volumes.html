@@ -1,30 +1,52 @@
-{{/* The volumes list (PRD §7.9, volumes.go): the caller's home
+{{/* The volumes list (PRD §7.9, §7.29, volumes.go): the caller's home
      volumes, one per provider and region they have used, and data
      volumes, attached or not, in the servers list's table style, each
      row a card on phones. A data volume keeps the name of the server it
      was made for, and a server made again with that name in its
-     provider and region gets it back. */}}
+     provider and region gets it back. Each volume takes a snapshot, and
+     one that isn't attached can be deleted, after a confirmation. The
+     snapshots card lists the caller's snapshots, each restored into a
+     new volume or deleted. */}}
 {{define "content" -}}
 {{with .Page -}}
 <div id="volumes-panel" class="account-panel" data-panel>
   <div class="section-head">
     <h1>Volumes</h1>
   </div>
+  {{- with .Error}}
+  <p id="volumes-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
+  {{- end}}
+  {{- with .Notice}}
+  <p class="notice" role="status" data-volumes-notice>{{.}}</p>
+  {{- end}}
   <section class="card" aria-label="Volumes">
     {{- if .Volumes}}
     <table class="rows-table volumes-table" role="table">
-      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Volume</th><th scope="col" role="columnheader">Server name</th><th scope="col" role="columnheader">Provider</th><th scope="col" role="columnheader">Region</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Attached to</th><th scope="col" role="columnheader">Cost</th></tr></thead>
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Volume</th><th scope="col" role="columnheader">Server name</th><th scope="col" role="columnheader">Provider</th><th scope="col" role="columnheader">Region</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Attached to</th><th scope="col" role="columnheader">Cost</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
       <tbody role="rowgroup">
         {{- range .Volumes}}
         <tr role="row" data-volume="{{.ID}}">
-          <td role="cell" data-label="Volume">{{.Kind}}</td>
+          <td role="cell" data-label="Volume">{{.Kind}}{{if .Copy}} <span class="muted">(copy)</span>{{end}}</td>
           <td role="cell" data-label="Server name">{{or .Name "-"}}</td>
           <td role="cell" data-label="Provider">{{.Provider}}</td>
           <td role="cell" data-label="Region">{{.Region}}</td>
           <td role="cell" data-label="Size">{{.Size}}</td>
-          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
+          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}{{if .Expires}}<br><span class="muted small" data-expires>deleted after <time datetime="{{.ExpiresISO}}">{{.Expires}}</time> unless attached</span>{{end}}</td>
           <td role="cell" data-label="Attached to">{{if .ServerHref}}<a href="{{.ServerHref}}">{{.Server}}</a>{{else}}-{{end}}</td>
           <td role="cell" data-label="Cost">{{or .Cost "-"}}</td>
+          <td role="cell" class="row-actions"><div class="volume-actions">
+            {{- if .CanSnapshot}}
+            <form method="post" action="/volumes/{{.ID}}/snapshot" hx-post="/volumes/{{.ID}}/snapshot" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors>
+              <button class="btn btn-small" type="submit" aria-label="Take a snapshot of {{.Label}}">Snapshot</button>
+            </form>
+            {{- end}}
+            {{- if .CanDelete}}
+            <form method="post" action="/volumes/{{.ID}}/delete" hx-post="/volumes/{{.ID}}/delete" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors
+                  hx-confirm="Delete {{.Label}}? Everything on it is lost; its snapshots are kept.">
+              <button class="btn btn-small btn-danger" type="submit" aria-label="Delete {{.Label}}">Delete</button>
+            </form>
+            {{- end}}
+          </div></td>
         </tr>
         {{- end}}
       </tbody>
@@ -33,6 +55,52 @@
     <div class="empty-state" data-empty="volumes">
       <p class="empty-title">No volumes</p>
       <p class="muted">Your servers' home and data volumes show here, and stay when a server is terminated.</p>
+    </div>
+    {{- end}}
+  </section>
+  <section class="card" aria-labelledby="snapshots-heading" data-snapshots>
+    <div class="card-head"><h2 id="snapshots-heading">Snapshots</h2></div>
+    {{- if .Snapshots}}
+    {{- $limited := .Limited}}
+    <table class="rows-table snapshots-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Of</th><th scope="col" role="columnheader">Server name</th><th scope="col" role="columnheader">Region</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Taken by</th><th scope="col" role="columnheader">Taken</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Snapshots}}
+        <tr role="row" data-snapshot="{{.ID}}">
+          <td role="cell" data-label="Of">{{.Kind}}</td>
+          <td role="cell" data-label="Server name">{{or .Name "-"}}</td>
+          <td role="cell" data-label="Region">{{.Region}}</td>
+          <td role="cell" data-label="Size">{{.Size}}</td>
+          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
+          <td role="cell" data-label="Taken by">{{or .By "-"}}</td>
+          <td role="cell" data-label="Taken"><time datetime="{{.TakenISO}}">{{.Taken}}</time></td>
+          <td role="cell" class="row-actions"><div class="volume-actions">
+            {{- if .CanRestore}}
+            <form method="post" action="/snapshots/{{.ID}}/restore" hx-post="/snapshots/{{.ID}}/restore" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors>
+              <input type="hidden" name="kind" value="{{.Kind}}">
+              {{- if eq .Kind "data"}}
+              <label class="visually-hidden" for="restore-name-{{.ID}}">Server name for the restored volume</label>
+              <input id="restore-name-{{.ID}}" type="text" name="name" required placeholder="server name" autocomplete="off" spellcheck="false" autocapitalize="none" size="12">
+              {{- end}}
+              <button class="btn btn-small" type="submit" aria-label="Restore the snapshot of {{if eq .Kind "data"}}{{.Name}}{{else}}your home{{end}} into a new volume">Restore</button>
+            </form>
+            {{- end}}
+            {{- if .CanDelete}}
+            <form method="post" action="/snapshots/{{.ID}}/delete" hx-post="/snapshots/{{.ID}}/delete" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors
+                  hx-confirm="Delete this snapshot of {{if eq .Kind "data"}}{{.Name}}{{else}}your home{{end}}, taken {{.Taken}}?">
+              <button class="btn btn-small btn-danger" type="submit" aria-label="Delete the snapshot taken {{.Taken}}">Delete</button>
+            </form>
+            {{- end}}
+          </div></td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- if $limited}}<p class="muted small">A token limited to servers can't restore snapshots.</p>{{end}}
+    {{- else}}
+    <div class="empty-state" data-empty="snapshots">
+      <p class="empty-title">No snapshots</p>
+      <p class="muted">Take a snapshot of a volume to keep a copy of it; a new server's data volume, or a new volume, can be restored from one.</p>
     </div>
     {{- end}}
   </section>

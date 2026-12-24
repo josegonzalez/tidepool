@@ -1054,6 +1054,66 @@ func (e SessionTargetKind) Valid() bool {
 	}
 }
 
+// Defines values for SnapshotKind.
+const (
+	SnapshotKindData SnapshotKind = "data"
+	SnapshotKindHome SnapshotKind = "home"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotKind enum.
+func (e SnapshotKind) Valid() bool {
+	switch e {
+	case SnapshotKindData:
+		return true
+	case SnapshotKindHome:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SnapshotState.
+const (
+	SnapshotStateAvailable SnapshotState = "available"
+	SnapshotStateCreating  SnapshotState = "creating"
+	SnapshotStateDeleting  SnapshotState = "deleting"
+	SnapshotStateLost      SnapshotState = "lost"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotState enum.
+func (e SnapshotState) Valid() bool {
+	switch e {
+	case SnapshotStateAvailable:
+		return true
+	case SnapshotStateCreating:
+		return true
+	case SnapshotStateDeleting:
+		return true
+	case SnapshotStateLost:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SnapshotRestoreKind.
+const (
+	SnapshotRestoreKindData SnapshotRestoreKind = "data"
+	SnapshotRestoreKindHome SnapshotRestoreKind = "home"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotRestoreKind enum.
+func (e SnapshotRestoreKind) Valid() bool {
+	switch e {
+	case SnapshotRestoreKindData:
+		return true
+	case SnapshotRestoreKindHome:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TemplateSource.
 const (
 	TemplateSourceConfig   TemplateSource = "config"
@@ -1902,6 +1962,7 @@ func (e VMPoolState) Valid() bool {
 
 // Defines values for VMHomeMode.
 const (
+	VMHomeModeCopy   VMHomeMode = "copy"
 	VMHomeModeFresh  VMHomeMode = "fresh"
 	VMHomeModeNone   VMHomeMode = "none"
 	VMHomeModeVolume VMHomeMode = "volume"
@@ -1910,6 +1971,8 @@ const (
 // Valid indicates whether the value is a known member of the VMHomeMode enum.
 func (e VMHomeMode) Valid() bool {
 	switch e {
+	case VMHomeModeCopy:
+		return true
 	case VMHomeModeFresh:
 		return true
 	case VMHomeModeNone:
@@ -2059,6 +2122,7 @@ const (
 	VolumeStateAttaching VolumeState = "attaching"
 	VolumeStateAvailable VolumeState = "available"
 	VolumeStateCreating  VolumeState = "creating"
+	VolumeStateDeleting  VolumeState = "deleting"
 	VolumeStateDetaching VolumeState = "detaching"
 	VolumeStateLost      VolumeState = "lost"
 	VolumeStateResizing  VolumeState = "resizing"
@@ -2074,6 +2138,8 @@ func (e VolumeState) Valid() bool {
 	case VolumeStateAvailable:
 		return true
 	case VolumeStateCreating:
+		return true
+	case VolumeStateDeleting:
 		return true
 	case VolumeStateDetaching:
 		return true
@@ -3873,6 +3939,78 @@ type SignInRequest struct {
 // Size A binary size such as `20G` (20 GiB) or `512M`.
 type Size = string
 
+// Snapshot A snapshot of a home or data volume (PRD §7.29).
+type Snapshot struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// CreatedBy The user who took it; absent for a scheduled one.
+	CreatedBy     *string `json:"created_by,omitempty"`
+	CreatedByName *string `json:"created_by_name,omitempty"`
+	Error         *string `json:"error,omitempty"`
+
+	// Id The snapshot's id, as templates and `data_snapshot` name it.
+	Id         string       `json:"id"`
+	Kind       SnapshotKind `json:"kind"`
+	Owner      string       `json:"owner"`
+	OwnerId    string       `json:"owner_id"`
+	ProviderId string       `json:"provider_id"`
+
+	// ProviderSnapshotId The provider's id of the snapshot, once it has taken it.
+	ProviderSnapshotId *string `json:"provider_snapshot_id,omitempty"`
+	Region             string  `json:"region"`
+
+	// Scheduled Taken by the template's `snapshots.schedule`; the oldest past `snapshots.keep` are deleted.
+	Scheduled bool `json:"scheduled"`
+
+	// Size `size_bytes` written as a size, such as `50G`.
+	Size string `json:"size"`
+
+	// SizeBytes What it counts toward the storage quota.
+	SizeBytes int64 `json:"size_bytes"`
+
+	// SizeReported Whether the provider reported its size; when it didn't, it counts at the volume's size.
+	SizeReported bool `json:"size_reported"`
+
+	// SourceSizeBytes The volume's size when it was taken; a volume restored from it is at least this size.
+	SourceSizeBytes int64 `json:"source_size_bytes"`
+
+	// State `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without counting toward storage or being restored.
+	State     SnapshotState `json:"state"`
+	UpdatedAt time.Time     `json:"updated_at"`
+
+	// VmName The server name of the data volume it was taken of.
+	VmName *string `json:"vm_name,omitempty"`
+
+	// VolumeId The volume it was taken of, which may since have been deleted.
+	VolumeId string `json:"volume_id"`
+}
+
+// SnapshotKind defines model for Snapshot.Kind.
+type SnapshotKind string
+
+// SnapshotState `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without counting toward storage or being restored.
+type SnapshotState string
+
+// SnapshotList defines model for SnapshotList.
+type SnapshotList struct {
+	Items []Snapshot `json:"items"`
+}
+
+// SnapshotRestore defines model for SnapshotRestore.
+type SnapshotRestore struct {
+	// Kind The new volume's kind; `data` by default.
+	Kind *SnapshotRestoreKind `json:"kind,omitempty"`
+
+	// Name For a data volume, the server name it belongs to.
+	Name *string `json:"name,omitempty"`
+
+	// Size The new volume's size, such as `100G`; the snapshot's source size by default.
+	Size *string `json:"size,omitempty"`
+}
+
+// SnapshotRestoreKind The new volume's kind; `data` by default.
+type SnapshotRestoreKind string
+
 // Template defines model for Template.
 type Template struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -4033,6 +4171,12 @@ type TemplateSettings struct {
 		// Size A binary size such as `20G` (20 GiB) or `512M`.
 		Size *Size `json:"size,omitempty"`
 	} `json:"data"`
+
+	// DataSeed Where every new data volume's contents come from (PRD §7.29).
+	DataSeed struct {
+		// Snapshot The id of an admin's snapshot every new data volume of the template is restored from, in the snapshot's provider and region; empty for an empty volume.
+		Snapshot *string `json:"snapshot,omitempty"`
+	} `json:"data_seed"`
 	Description   string `json:"description"`
 	Devcontainers bool   `json:"devcontainers"`
 
@@ -4137,6 +4281,8 @@ type TemplateSettings struct {
 	// Size The provider's instance size.
 	Size      string `json:"size"`
 	Snapshots struct {
+		// Keep How many scheduled snapshots of each volume are kept; the oldest goes when a new one succeeds.
+		Keep     *int    `json:"keep,omitempty"`
 		Schedule *string `json:"schedule,omitempty"`
 	} `json:"snapshots"`
 
@@ -4223,6 +4369,12 @@ type TemplateSpec struct {
 		// Size A binary size such as `20G` (20 GiB) or `512M`.
 		Size *Size `json:"size,omitempty"`
 	} `json:"data,omitempty"`
+
+	// DataSeed Where every new data volume's contents come from (PRD §7.29).
+	DataSeed *struct {
+		// Snapshot The id of an admin's snapshot every new data volume of the template is restored from, in the snapshot's provider and region; empty for an empty volume.
+		Snapshot *string `json:"snapshot,omitempty"`
+	} `json:"data_seed,omitempty"`
 	Description   *string `json:"description,omitempty"`
 	Devcontainers *bool   `json:"devcontainers,omitempty"`
 
@@ -4327,6 +4479,8 @@ type TemplateSpec struct {
 	// Size The provider's instance size.
 	Size      *string `json:"size,omitempty"`
 	Snapshots *struct {
+		// Keep How many scheduled snapshots of each volume are kept; the oldest goes when a new one succeeds.
+		Keep     *int    `json:"keep,omitempty"`
 		Schedule *string `json:"schedule,omitempty"`
 	} `json:"snapshots,omitempty"`
 
@@ -4817,6 +4971,9 @@ type VMCreate struct {
 	// DataSize A new data volume's size, such as `100G`, at least the template's `data.size`.
 	DataSize *string `json:"data_size,omitempty"`
 
+	// DataSnapshot The id of one of your snapshots of a data volume, in the server's provider and region, that the new data volume is restored from (PRD §7.29). Refused when the server name already has a data volume.
+	DataSnapshot *string `json:"data_snapshot,omitempty"`
+
 	// Name At most 32 lowercase letters, digits and hyphens, starting with a letter or digit, not ending with a hyphen and not shaped like a server id (26 of `a-z` and `2-7`).
 	Name *string `json:"name,omitempty"`
 
@@ -4866,15 +5023,15 @@ type VMExtendRequest struct {
 
 // VMHome How the server got its home (PRD §7.9.3).
 type VMHome struct {
-	// HolderId For `fresh`, the server that held the home volume.
+	// HolderId For `fresh` and `copy`, the server that held the home volume.
 	HolderId   *string `json:"holder_id,omitempty"`
 	HolderName *string `json:"holder_name,omitempty"`
 
-	// Mode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
+	// Mode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, `copy` for a writable copy of the home from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written back, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
 	Mode VMHomeMode `json:"mode"`
 }
 
-// VMHomeMode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
+// VMHomeMode `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at terminate, because the home volume was attached to another server, `copy` for a writable copy of the home from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written back, and `none` for a home on the server's own disk (a template whose home mode isn't `block`, or a provider without volumes).
 type VMHomeMode string
 
 // VMPage defines model for VMPage.
@@ -4994,6 +5151,9 @@ type Volume struct {
 	CostMonthlyCents *float64  `json:"cost_monthly_cents,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 
+	// DeleteAfter When an unattached data volume is deleted for being unattached (`data.expiry`, PRD §7.29); its owner is warned 7 days and 1 day before. Absent while it is attached, and for a home.
+	DeleteAfter *time.Time `json:"delete_after,omitempty"`
+
 	// Error The last failed change's error.
 	Error *string `json:"error,omitempty"`
 	Id    string  `json:"id"`
@@ -5011,11 +5171,17 @@ type Volume struct {
 	ProviderVolumeId *string `json:"provider_volume_id,omitempty"`
 	Region           string  `json:"region"`
 
+	// Scratch A `snapshot_copy` home (PRD §7.9.3): a writable copy of the owner's home, deleted when its server is terminated and never written back.
+	Scratch *bool `json:"scratch,omitempty"`
+
 	// Size The size written as a size, such as `50G`.
 	Size      string `json:"size"`
 	SizeBytes int64  `json:"size_bytes"`
 
-	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume of a failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
+	// SourceSnapshotId The snapshot the volume was restored, cloned or seeded from (PRD §7.29).
+	SourceSnapshotId *string `json:"source_snapshot_id,omitempty"`
+
+	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
 	State     VolumeState `json:"state"`
 	UpdatedAt time.Time   `json:"updated_at"`
 
@@ -5026,7 +5192,7 @@ type Volume struct {
 // VolumeKind A user's home (one per provider and region) or a server name's data volume.
 type VolumeKind string
 
-// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume of a failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
+// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
 type VolumeState string
 
 // VolumeAttach defines model for VolumeAttach.
@@ -5368,6 +5534,9 @@ type CreateMyTokenJSONRequestBody = TokenCreate
 
 // SignInJSONRequestBody defines body for SignIn for application/json ContentType.
 type SignInJSONRequestBody = SignInRequest
+
+// RestoreSnapshotJSONRequestBody defines body for RestoreSnapshot for application/json ContentType.
+type RestoreSnapshotJSONRequestBody = SnapshotRestore
 
 // CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
 type CreateUserJSONRequestBody = UserCreate

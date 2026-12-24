@@ -16,8 +16,8 @@ import (
 )
 
 // Fake is an in-memory provider. It supports the instance modes, regions
-// and sizes, and answers the snapshot modes unsupported, and the volume
-// modes too unless Volumes is set. Its
+// and sizes, and answers the volume modes unsupported unless Volumes is
+// set, and the snapshot modes unless Snapshots is set too. Its
 // state blob for an instance is {"instance_id": id}, and a call for an
 // instance whose state doesn't match fails, so a caller that doesn't
 // hand the state back is caught. It is safe for concurrent use.
@@ -34,8 +34,13 @@ type Fake struct {
 	// unsupported, as the Docker example does (§7.3.5).
 	Volumes  bool
 	NoAttach bool
+	// Snapshots makes it support snapshot-create, snapshot-delete and
+	// volume-from-snapshot (§7.29), with Volumes.
+	Snapshots bool
 
 	mu        sync.Mutex
+	snapshots map[string]*FakeSnapshot
+	snapSize  int64
 	monthly   float64
 	volumes   map[string]*FakeVolume
 	hourly    float64
@@ -234,6 +239,10 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 	case providers.ModeVolumeCreate, providers.ModeVolumeDelete:
 		if f.Volumes {
 			return f.volumeCall(req)
+		}
+	case providers.ModeSnapshotCreate, providers.ModeSnapshotDelete, providers.ModeVolumeFromSnapshot:
+		if f.Volumes && f.Snapshots {
+			return f.snapshotCall(req)
 		}
 	case providers.ModeVolumeAttach, providers.ModeVolumeDetach, providers.ModeVolumeResize:
 		if f.Volumes && !f.NoAttach {

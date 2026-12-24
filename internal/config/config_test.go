@@ -142,6 +142,7 @@ func TestDefaults(t *testing.T) {
 		"defaults.data.mount_path":                 "/workspace",
 		"defaults.data.expiry":                     "30d",
 		"defaults.snapshots.schedule":              "off",
+		"defaults.snapshots.keep":                  "7",
 		"defaults.sync.push_interval":              "15m",
 		"defaults.network.mode":                    "private",
 		"defaults.network.direct_access":           "false",

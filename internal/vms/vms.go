@@ -346,6 +346,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	}
 	s.register()
 	s.registerPools()
+	s.registerSnapshots()
 	s.sweepLogged(ctx)
 	if err := s.RecoverVolumes(ctx); err != nil {
 		s.log.Error("vms: recovering interrupted volume changes", "error", err.Error())

@@ -439,9 +439,13 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 	}
 	// Every home and data volume counts at its provisioned size,
 	// attached or not, and one being grown at its new size; a lost one
-	// (the provider's answer to making it never came) doesn't.
-	if err := q.QueryRowContext(ctx, `SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes
-		WHERE owner_id = ? AND state != 'lost'`, userID).
+	// (the provider's answer to making it never came) doesn't. Each
+	// snapshot counts at the size the provider reported, else its source
+	// volume's size (§7.29), from when it is taken until it is gone; a
+	// lost one doesn't count either.
+	if err := q.QueryRowContext(ctx, `SELECT
+		(SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes WHERE owner_id = ? AND state != 'lost') +
+		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost')`, userID, userID).
 		Scan(&u.StorageBytes); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)
 	}

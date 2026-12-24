@@ -111,7 +111,8 @@ var editorRows = []rowDef{
 		choice("home.second_server", "second server", "refuse", "fresh", "snapshot_copy", "require_network"),
 		text("home.excludes", "sync excludes", widthMid), text("data.size", "Data", widthShort),
 		text("data.mount_path", "at", widthMid), text("data.expiry", "kept for", widthShort),
-		text("snapshots.schedule", "Snapshots", widthMid), text("sync.push_interval", "sync every", widthShort),
+		text("snapshots.schedule", "Snapshots", widthMid), number("snapshots.keep", "keep"),
+		text("data_seed.snapshot", "data seed snapshot", widthMid), text("sync.push_interval", "sync every", widthShort),
 	}},
 	{Label: "Home seed", Fields: []fieldDef{
 		choice("home_seed.mode", "Seed", "files", "volume"), text("home_seed.snapshot", "snapshot", widthMid),

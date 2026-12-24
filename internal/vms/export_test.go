@@ -2,6 +2,8 @@ package vms
 
 import (
 	"context"
+	"database/sql"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/jobs"
 )
@@ -36,3 +38,19 @@ func (s *Service) TimerAction(ctx context.Context, v VM, reason string) (bool, e
 // SetRefresh sets the function the claim job tells an agent to read its
 // plan with.
 func (s *Service) SetRefresh(fn func(ctx context.Context, vmID string) error) { s.refresh = fn }
+
+// TakeScheduled takes the scheduled snapshot of the volume with the id,
+// as the schedule would once it had read it.
+func (s *Service) TakeScheduled(ctx context.Context, volumeID string, keep int) (bool, error) {
+	return s.takeScheduled(ctx, scheduled{vol: Volume{ID: volumeID}}, keep, s.clock.Now().UTC())
+}
+
+// ExpireAsRead runs the expiry of the volume as CheckExpiry would had it
+// read the volume expiring at deleteAfter, its last warning sent at
+// warnedAt.
+func (s *Service) ExpireAsRead(ctx context.Context, vol Volume, deleteAfter, warnedAt time.Time) (bool, error) {
+	vol.DeleteAfter = deleteAfter
+	last := ExpiryWarnings[len(ExpiryWarnings)-1]
+	return s.expire(ctx, expiring{vol: vol, warned: sql.NullInt64{Int64: int64(last / time.Second), Valid: true},
+		warnedAt: sql.NullTime{Time: warnedAt, Valid: true}}, s.clock.Now().UTC())
+}

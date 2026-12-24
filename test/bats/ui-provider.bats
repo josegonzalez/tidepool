@@ -58,8 +58,25 @@ setup() {
   done
 }
 
+@test "with UI_VOLUMES, volume and snapshot modes succeed" {
+  run --separate-stderr bash -c "printf '{}' | UI_VOLUMES=1 '$script' volume-create"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^\{\"result\":\{\"volume_id\":\"uivol-[0-9]+\"\}\}$ ]]
+  run --separate-stderr bash -c "printf '{}' | UI_VOLUMES=1 '$script' volume-from-snapshot"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^\{\"result\":\{\"volume_id\":\"uivol-[0-9]+\"\}\}$ ]]
+  run --separate-stderr bash -c "printf '{}' | UI_VOLUMES=1 '$script' snapshot-create"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^\{\"result\":\{\"snapshot_id\":\"uisnap-[0-9]+\"\}\}$ ]]
+  for mode in volume-delete snapshot-delete; do
+    run --separate-stderr bash -c "printf '{}' | UI_VOLUMES=1 '$script' $mode"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+  done
+}
+
 @test "other modes are unsupported" {
-  for mode in volume-create regions ""; do
+  for mode in volume-create volume-delete snapshot-create snapshot-delete volume-from-snapshot regions ""; do
     run --separate-stderr bash -c "printf '{}' | '$script' '$mode'"
     [ "$status" -eq 64 ]
   done

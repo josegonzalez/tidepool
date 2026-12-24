@@ -47,7 +47,7 @@ func (e *VolumeStateError) Unwrap() error { return ErrVolumeState }
 
 // busy reports whether a change is at the provider for the volume.
 func busy(state string) bool {
-	return slices.Contains([]string{VolumeAttaching, VolumeDetaching, VolumeResizing}, state)
+	return slices.Contains([]string{VolumeAttaching, VolumeDetaching, VolumeResizing, VolumeDeleting}, state)
 }
 
 // stable is the state a volume returns to after a change: attached while
@@ -171,8 +171,8 @@ func (s *Service) AttachVolume(ctx context.Context, id, targetID string) (Volume
 		if n > 0 {
 			return &VolumeStateError{Problem: "the server has a data volume; detach it first"}
 		}
-		// The volume holds its server from here.
-		_, err = tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ? WHERE id = ?`, t.ID, v.ID)
+		// The volume holds its server from here, and no longer expires.
+		_, err = tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ?, `+noExpiry+` WHERE id = ?`, t.ID, v.ID)
 		return err
 	})
 	if err != nil {
@@ -227,10 +227,13 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 	}
 	_, err = s.volumeCall(ctx, v, providers.Request{Mode: providers.ModeVolumeDetach, InstanceID: t.InstanceID,
 		Volume: &providers.Volume{ID: v.ProviderVolumeID, Kind: v.Kind, SizeBytes: v.SizeBytes}})
+	expiry := s.dataExpiry(ctx, t)
 	return s.finish(ctx, v, err, noUndo, func(tx *sql.Tx, cur Volume) error {
 		now := s.clock.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = 'available', attached_vm_id = NULL, last_detached_at = ?
-			WHERE id = ?`, now, v.ID); err != nil {
+		// Unattached, it expires the template's data.expiry from now
+		// (§7.29).
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = 'available', attached_vm_id = NULL, last_detached_at = ?,
+			delete_after = ?, expiry_warned = NULL, expiry_warned_at = NULL WHERE id = ?`, now, now.Add(expiry), v.ID); err != nil {
 			return err
 		}
 		if cur.AttachedVMID != t.ID {
