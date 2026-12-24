@@ -38,6 +38,9 @@ func MountVolumes(o Options) func(chi.Router) {
 		r.Get("/api/snapshots/{id}", a.snapshot)
 		r.Delete("/api/snapshots/{id}", a.deleteSnapshot)
 		r.Post("/api/snapshots/{id}/restore", a.restoreSnapshot)
+		r.Post("/api/snapshots/{id}/restore-home", a.restoreHome)
+		r.Post("/api/me/home/snapshots", a.takeMyHomeSnapshot)
+		r.Post("/api/users/{id}/home/snapshots", a.takeUserHomeSnapshot)
 	}
 }
 
@@ -161,6 +164,9 @@ func writeVolumeErr(w http.ResponseWriter, err error) {
 			"The volume's provider can't do that: it mounts volumes only when it makes a server, as the Docker example does.")
 	case errors.As(err, &se):
 		server.WriteError(w, http.StatusConflict, "conflict", "The change isn't possible now: "+se.Problem+".")
+	case errors.Is(err, vms.ErrNoObjectStorage):
+		server.WriteError(w, http.StatusBadRequest, "bad_request",
+			"Sync homes and their snapshots need object storage, and the control server has none configured (storage.object_storage).")
 	case errors.Is(err, providers.ErrDegraded):
 		server.WriteError(w, http.StatusConflict, "provider_degraded", "The volume's provider is degraded; try again once it recovers.")
 	default:

@@ -72,7 +72,8 @@ func (s *Service) CheckSchedules(ctx context.Context) (int, error) {
 			n++
 		}
 	}
-	return n, nil
+	homes, err := s.checkHomeSchedules(ctx, cache, now)
+	return n + homes, err
 }
 
 // scheduledVolumes returns the volumes attached to servers that aren't

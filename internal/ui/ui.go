@@ -278,6 +278,8 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(volumesPage+"/{id}/delete", u.volumeAction("delete", u.deleteVolume))
 			r.Post(snapshotsPage+"/{id}/delete", u.volumeAction("snapshot-delete", u.deleteSnapshot))
 			r.Post(snapshotsPage+"/{id}/restore", u.volumeAction("snapshot-restore", u.restoreSnapshot))
+			r.Post(snapshotsPage+"/{id}/restore-home", u.volumeAction("home-restore", u.restoreHome))
+			r.Post(homeSnapshotPath, u.volumeAction("home-snapshot", u.takeHomeSnapshot))
 			if u.terminal {
 				r.Get(serversPage+"/{id}/terminal", u.terminalPage)
 			}

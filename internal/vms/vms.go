@@ -321,6 +321,9 @@ type Service struct {
 	// measuring holds a mutex per user whose sync home is being
 	// measured, so one runs at a time.
 	measuring sync.Map
+	// snapPools holds a mutex per user whose home snapshots are being
+	// taken, restored or collected (syncsnap.go), so one runs at a time.
+	snapPools sync.Map
 	// syncObjects, when set, replaces MaxSyncObjects, for tests.
 	syncObjects int
 	unmount     Unmounter

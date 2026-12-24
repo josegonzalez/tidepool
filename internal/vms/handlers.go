@@ -68,6 +68,8 @@ func (s *Service) RunJob(ctx context.Context, job jobs.Job) error {
 		return s.runVolumeRestore(ctx, job)
 	case KindVolumeDelete:
 		return s.runVolumeDelete(ctx, job)
+	case KindHomeRestore:
+		return s.runHomeRestore(ctx, job)
 	}
 	h := s.handlers()[job.Kind]
 	if h == nil {

@@ -42,6 +42,8 @@ type accountView struct {
 	// HomeExcludes are the user's own exclude patterns for their sync
 	// home and home snapshots (§7.9.5), one a line.
 	HomeExcludes string
+	// SyncHome says the user has a sync home to snapshot (§7.29).
+	SyncHome bool
 	// Proxy is a user signed in through the auth proxy, and GroupAdmin
 	// one the proxy's admin group makes an admin.
 	Proxy      bool
@@ -211,6 +213,9 @@ func (u *UI) profileView(r *http.Request) *accountView {
 		Tabs: accountTabs(p, accountPage), Username: p.User.Username, DisplayName: p.User.DisplayName,
 		Email: p.User.Email, Role: p.Role, Proxy: p.Method == auth.MethodProxy, GroupAdmin: p.GroupAdmin,
 		HomeExcludes: strings.Join(p.User.HomeExcludes, "\n"),
+	}
+	if u.vms != nil {
+		v.SyncHome, _ = u.vms.HasSyncHome(r.Context(), p.User.ID)
 	}
 	if p.User.Linked() {
 		v.LinkedProxyName, v.LinkedAt = p.User.ProxyName, dateOf(p.User.ProxyLinkedAt)

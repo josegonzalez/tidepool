@@ -386,9 +386,10 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	if d.Home.SecondServer == "require_network" && d.Home.Mode == "block" {
 		ch.add(p+"home.second_server", "require_network needs %shome.mode network, not block", p)
 	}
-	if d.Home.SecondServer == "snapshot_copy" && d.Home.Mode != "block" {
-		// The copy comes from the home volume's snapshots (§7.29).
-		ch.add(p+"home.second_server", "snapshot_copy needs %shome.mode block; got %q", p, d.Home.Mode)
+	if d.Home.SecondServer == "snapshot_copy" && d.Home.Mode == "network" {
+		// The copy comes from the home volume's or sync home's snapshots
+		// (§7.29); a network home has none.
+		ch.add(p+"home.second_server", "snapshot_copy needs %shome.mode block or sync; got %q", p, d.Home.Mode)
 	}
 	if d.Data.Size <= 0 {
 		ch.add(p+"data.size", "must be a size above 0")

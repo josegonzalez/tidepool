@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 )
 
@@ -62,3 +63,13 @@ func (s *Service) ExpireAsRead(ctx context.Context, vol Volume, deleteAfter, war
 // SetHomeCredentials replaces how the Service reads owners' home
 // credentials.
 func (s *Service) SetHomeCredentials(fn HomeCredentials) { s.homeCreds = fn }
+
+// PresignCopyOp presigns a snapshot_copy reader's op on the owner's
+// snapshot, as PresignSync does for a pinned reader.
+func (s *Service) PresignCopyOp(ownerID, snapID string, op homesync.Op) (homesync.Signed, error) {
+	c, err := s.objClient()
+	if err != nil {
+		return homesync.Signed{}, err
+	}
+	return s.presignCopyOp(c, ownerID, snapID, op)
+}

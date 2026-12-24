@@ -148,6 +148,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(b)
 		}
 	case http.MethodPut:
+		if src := r.Header.Get(objstore.CopySourceHeader); src != "" {
+			f.copyObject(w, src, key)
+			return
+		}
 		b, err := io.ReadAll(r.Body)
 		if err != nil || int64(len(b)) != r.ContentLength {
 			http.Error(w, "short body", http.StatusBadRequest)
@@ -167,6 +171,21 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unsupported", http.StatusMethodNotAllowed)
 	}
+}
+
+// copyObject answers a CopyObject of src (/bucket/key, escaped) to key,
+// as S3 does: 404 for a source that is gone. Called with f.mu held.
+func (f *Fake) copyObject(w http.ResponseWriter, src, key string) {
+	raw, err := url.PathUnescape(src)
+	bucket, from, _ := strings.Cut(strings.TrimPrefix(raw, "/"), "/")
+	b, ok := f.objects[from]
+	if err != nil || bucket != Bucket || !ok {
+		http.Error(w, "NoSuchKey", http.StatusNotFound)
+		return
+	}
+	f.objects[key] = append([]byte(nil), b...)
+	w.Header().Set("Content-Type", "application/xml")
+	_, _ = w.Write([]byte(xml.Header + `<CopyObjectResult><ETag>"x"</ETag></CopyObjectResult>`))
 }
 
 // list answers a ListObjectsV2, with continuation tokens that are the
@@ -232,7 +251,7 @@ func (f *Fake) verify(r *http.Request) int {
 			headers[h] = r.Host
 		case "content-length":
 			headers[h] = strconv.FormatInt(r.ContentLength, 10)
-		case objstore.ChecksumHeader:
+		case objstore.ChecksumHeader, objstore.CopySourceHeader:
 			headers[h] = r.Header.Get(h)
 		default:
 			return http.StatusForbidden

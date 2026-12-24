@@ -212,6 +212,11 @@ var DefaultRules = map[string]Rule{
 	"GET /api/snapshots/{id}":          {},
 	"DELETE /api/snapshots/{id}":       {Scope: ScopeVMControl},
 	"POST /api/snapshots/{id}/restore": {Scope: ScopeVMControl},
+	// Sync home snapshots (§7.29): a user's own, and an admin's of
+	// anyone's; restoring the home from one is like restoring a volume.
+	"POST /api/snapshots/{id}/restore-home": {Scope: ScopeVMControl},
+	"POST /api/me/home/snapshots":           {Scope: ScopeVMControl},
+	"POST /api/users/{id}/home/snapshots":   ruleAdmin,
 	// Host keys (§7.11.7): the owner and admins read them; only admins
 	// decide on one.
 	"GET /api/vms/{id}/host-keys":                         {},
@@ -226,23 +231,25 @@ var DefaultRules = map[string]Rule{
 	// The servers pages (#135): reading them is like reading the API's,
 	// and acting takes a browser session, as the account pages do; the
 	// handlers check whose servers they are with the API's rules.
-	"GET /vms":                     ruleRead,
-	"GET /vms/new":                 ruleRead,
-	"GET /volumes":                 ruleRead,
-	"POST /volumes/{id}/snapshot":  ruleBrowser,
-	"POST /volumes/{id}/delete":    ruleBrowser,
-	"POST /snapshots/{id}/delete":  ruleBrowser,
-	"POST /snapshots/{id}/restore": ruleBrowser,
-	"POST /vms":                    ruleBrowser,
-	"GET /vms/{id}":                ruleRead,
-	"GET /vms/{id}/terminal":       ruleBrowser,
-	"POST /vms/{id}/start":         ruleBrowser,
-	"POST /vms/{id}/stop":          ruleBrowser,
-	"POST /vms/{id}/terminate":     ruleBrowser,
-	"POST /vms/{id}/pause":         ruleBrowser,
-	"POST /vms/{id}/resume":        ruleBrowser,
-	"POST /vms/{id}/extend":        ruleBrowser,
-	"GET /ui/vms/stream":           ruleRead,
+	"GET /vms":                          ruleRead,
+	"GET /vms/new":                      ruleRead,
+	"GET /volumes":                      ruleRead,
+	"POST /volumes/{id}/snapshot":       ruleBrowser,
+	"POST /volumes/{id}/delete":         ruleBrowser,
+	"POST /snapshots/{id}/delete":       ruleBrowser,
+	"POST /snapshots/{id}/restore":      ruleBrowser,
+	"POST /snapshots/{id}/restore-home": ruleBrowser,
+	"POST /home/snapshot":               ruleBrowser,
+	"POST /vms":                         ruleBrowser,
+	"GET /vms/{id}":                     ruleRead,
+	"GET /vms/{id}/terminal":            ruleBrowser,
+	"POST /vms/{id}/start":              ruleBrowser,
+	"POST /vms/{id}/stop":               ruleBrowser,
+	"POST /vms/{id}/terminate":          ruleBrowser,
+	"POST /vms/{id}/pause":              ruleBrowser,
+	"POST /vms/{id}/resume":             ruleBrowser,
+	"POST /vms/{id}/extend":             ruleBrowser,
+	"GET /ui/vms/stream":                ruleRead,
 
 	// Sessions and recordings (PRD §7.15, §13.4): reading takes any
 	// token; the handlers check whose sessions they are with the
