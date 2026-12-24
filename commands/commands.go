@@ -112,6 +112,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"volumes destroy": func() (cli.Command, error) {
 			return &VolumesDestroyCommand{apiCommand: api()}, nil
 		},
+		"home snapshot": func() (cli.Command, error) {
+			return &HomeSnapshotCommand{apiCommand: api()}, nil
+		},
 		"snapshots list": func() (cli.Command, error) {
 			return &SnapshotsListCommand{apiCommand: api()}, nil
 		},

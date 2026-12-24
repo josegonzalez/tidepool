@@ -1240,6 +1240,24 @@ func (e SnapshotKind) Valid() bool {
 	}
 }
 
+// Defines values for SnapshotSource.
+const (
+	SnapshotSourceSync   SnapshotSource = "sync"
+	SnapshotSourceVolume SnapshotSource = "volume"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotSource enum.
+func (e SnapshotSource) Valid() bool {
+	switch e {
+	case SnapshotSourceSync:
+		return true
+	case SnapshotSourceVolume:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SnapshotState.
 const (
 	SnapshotStateAvailable SnapshotState = "available"
@@ -3315,6 +3333,15 @@ type HomeCredentialSet struct {
 	Value []byte `json:"value"`
 }
 
+// HomeRestore A sync home's restore from a snapshot (PRD §7.29).
+type HomeRestore struct {
+	// BeforeSnapshot A snapshot of a home or data volume, or of a sync home (PRD §7.29).
+	BeforeSnapshot *Snapshot `json:"before_snapshot,omitempty"`
+
+	// Snapshot A snapshot of a home or data volume, or of a sync home (PRD §7.29).
+	Snapshot Snapshot `json:"snapshot"`
+}
+
 // HostKey defines model for HostKey.
 type HostKey struct {
 	// Algorithm The key's type, such as `ssh-ed25519`.
@@ -4358,7 +4385,7 @@ type SignInRequest struct {
 // Size A binary size such as `20G` (20 GiB) or `512M`.
 type Size = string
 
-// Snapshot A snapshot of a home or data volume (PRD §7.29).
+// Snapshot A snapshot of a home or data volume, or of a sync home (PRD §7.29).
 type Snapshot struct {
 	CreatedAt time.Time `json:"created_at"`
 
@@ -4368,11 +4395,14 @@ type Snapshot struct {
 	Error         *string `json:"error,omitempty"`
 
 	// Id The snapshot's id, as templates and `data_snapshot` name it.
-	Id         string       `json:"id"`
-	Kind       SnapshotKind `json:"kind"`
-	Owner      string       `json:"owner"`
-	OwnerId    string       `json:"owner_id"`
-	ProviderId string       `json:"provider_id"`
+	Id   string       `json:"id"`
+	Kind SnapshotKind `json:"kind"`
+
+	// Note Why Tidepool took it itself, such as `before restore of <id>` for the one a sync home's restore takes first.
+	Note       *string `json:"note,omitempty"`
+	Owner      string  `json:"owner"`
+	OwnerId    string  `json:"owner_id"`
+	ProviderId string  `json:"provider_id"`
 
 	// ProviderSnapshotId The provider's id of the snapshot, once it has taken it.
 	ProviderSnapshotId *string `json:"provider_snapshot_id,omitempty"`
@@ -4384,13 +4414,16 @@ type Snapshot struct {
 	// Size `size_bytes` written as a size, such as `50G`.
 	Size string `json:"size"`
 
-	// SizeBytes What it counts toward the storage quota.
+	// SizeBytes What it counts toward the storage quota. A sync home's counts this, the home's size, only while it is taken; once available its files count once in the home's snapshots (`snapshot_bytes` in a server's `sync`), shared with the home's other snapshots, and this is the size of the files it keeps.
 	SizeBytes int64 `json:"size_bytes"`
 
 	// SizeReported Whether the provider reported its size; when it didn't, it counts at the volume's size.
 	SizeReported bool `json:"size_reported"`
 
-	// SourceSizeBytes The volume's size when it was taken; a volume restored from it is at least this size.
+	// Source `volume` for a snapshot of a block volume, taken by the provider, and `sync` for one of a sync home, copied within object storage; a `sync` one has no volume, provider or region (empty), is of kind `home`, and restores only into its owner's sync home (`POST /api/snapshots/{id}/restore-home`).
+	Source SnapshotSource `json:"source"`
+
+	// SourceSizeBytes The volume's size when it was taken; a volume restored from it is at least this size. For a sync home's, the size of the files it keeps, which a restore brings back.
 	SourceSizeBytes int64 `json:"source_size_bytes"`
 
 	// State `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without counting toward storage or being restored.
@@ -4400,12 +4433,15 @@ type Snapshot struct {
 	// VmName The server name of the data volume it was taken of.
 	VmName *string `json:"vm_name,omitempty"`
 
-	// VolumeId The volume it was taken of, which may since have been deleted.
+	// VolumeId The volume it was taken of, which may since have been deleted; empty for a sync home's.
 	VolumeId string `json:"volume_id"`
 }
 
 // SnapshotKind defines model for Snapshot.Kind.
 type SnapshotKind string
+
+// SnapshotSource `volume` for a snapshot of a block volume, taken by the provider, and `sync` for one of a sync home, copied within object storage; a `sync` one has no volume, provider or region (empty), is of kind `home`, and restores only into its owner's sync home (`POST /api/snapshots/{id}/restore-home`).
+type SnapshotSource string
 
 // SnapshotState `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without counting toward storage or being restored.
 type SnapshotState string
@@ -5535,6 +5571,12 @@ type VMSync struct {
 	// Bytes The home's size in object storage, as the control server last measured it; it counts toward the storage quota.
 	Bytes int64 `json:"bytes"`
 
+	// Copy Set on a reader under `home.second_server: snapshot_copy` (PRD §7.9.3): says it restores a writable copy of the home's latest snapshot, never pushed and gone at terminate, or the live home when there was no snapshot.
+	Copy *string `json:"copy,omitempty"`
+
+	// CopyOf The snapshot a `snapshot_copy` reader restores; absent when it restores the live home.
+	CopyOf *string `json:"copy_of,omitempty"`
+
 	// Error The server's last sync error.
 	Error *string `json:"error,omitempty"`
 
@@ -5560,6 +5602,9 @@ type VMSync struct {
 
 	// Size `bytes` as a size, such as `1.5G`.
 	Size string `json:"size"`
+
+	// SnapshotBytes The size of the home's snapshots in object storage, each file once however many snapshots share it, as the control server last measured it; it counts toward the storage quota too.
+	SnapshotBytes *int64 `json:"snapshot_bytes,omitempty"`
 
 	// Unpushed The holder stopped with changes it couldn't push; it keeps the lease until a later push succeeds.
 	Unpushed bool `json:"unpushed"`

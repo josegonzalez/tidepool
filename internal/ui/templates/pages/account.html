@@ -44,6 +44,16 @@
       <div class="form-actions"><button class="btn btn-primary" type="submit">Save profile</button></div>
     </form>
   </section>
+  {{- if .SyncHome}}
+  <section class="card" aria-labelledby="sync-snapshots-heading" data-sync-snapshots>
+    <div class="card-head"><h2 id="sync-snapshots-heading">Sync home snapshots</h2><span class="grow"></span>
+      <form method="post" action="/home/snapshot">
+        <button class="btn btn-small" type="submit" data-home-snapshot>Snapshot sync home</button>
+      </form>
+    </div>
+    <p class="muted">A snapshot keeps your sync home as last pushed, without your excludes. The <a href="/volumes">volumes page</a> lists your snapshots, to restore your home from one or delete it.</p>
+  </section>
+  {{- end}}
   {{- if .LinkedProxyName}}
   <section class="card" aria-labelledby="proxy-link-heading">
     <div class="card-head"><h2 id="proxy-link-heading">Proxy sign-in</h2></div>

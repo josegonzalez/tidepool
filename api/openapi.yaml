@@ -4832,7 +4832,8 @@ paths:
         Makes a new volume from an available snapshot through the provider's `volume-from-snapshot` (PRD §7.29), in
         the snapshot's provider and region, owned by the snapshot's owner: a data volume for a server name, which the
         next server of that name gets, or the owner's home there. The name, or the home, must not already have a
-        volume (`409 conflict`). `size` is at least the snapshot's source size, its default. The storage quota is
+        volume (`409 conflict`), and a sync home's snapshot answers `409 conflict`, as it restores only into its home
+        (`POST /api/snapshots/{id}/restore-home`). `size` is at least the snapshot's source size, its default. The storage quota is
         checked (`409 quota_exceeded`). It answers the volume as `creating`; a job makes it. A data volume expires
         after the global `data.expiry` unless a server takes it. Audited as `snapshot.restore`. Needs the `vm_control`
         scope; a token limited to servers answers `403`.
@@ -4862,6 +4863,119 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/snapshots/{id}/restore-home:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: restoreHomeSnapshot
+      tags: [Volumes]
+      summary: Restore a sync home from its snapshot
+      description: >-
+        Replaces the snapshot owner's sync home with an available snapshot of it (PRD §7.29, §7.9.5), after taking an
+        on-demand snapshot of the home as it is (noted `before restore of <id>`) so the restore can be undone; a home
+        whose first snapshot finds nothing pushed drops it. No server may hold the home's write lease and none of the owner's sync home
+        servers may be starting (`409 conflict`), and creates and starts of them answer `409 conflict` until the
+        restore is done. The storage quota is checked for both snapshots at once (`409 quota_exceeded`), at the sizes
+        object storage lists. A snapshot of a volume answers `409 conflict`. On-demand snapshots and restores of a
+        home are limited to 10 an hour together (`429 rate_limited`). It answers at once; a job takes the first
+        snapshot, then copies the restored one into the home. Audited as `snapshot.restore`, with the first
+        snapshot's id. Needs the `vm_control` scope; a token limited to servers answers `403`.
+      responses:
+        "202":
+          description: The restore, under way.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeRestore"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/me/home/snapshots:
+    post:
+      operationId: takeHomeSnapshot
+      tags: [Volumes]
+      summary: Take a snapshot of your sync home
+      description: >-
+        Takes a snapshot of the caller's sync home within object storage (PRD §7.29, §7.9.5): the home as last pushed,
+        without the paths the excludes match (the home.excludes of the template of the server that last pushed it,
+        and the caller's own). It answers the snapshot as `creating`; a job copies it. Snapshots of a home share
+        their files, which count toward the storage quota once, on top of the home; while it is taken a snapshot
+        counts at the home's size, and the quota is checked at that size (`409 quota_exceeded`). On-demand snapshots
+        are kept until deleted, at most 20 at once. A home with nothing pushed, being restored, with a snapshot being
+        taken, with 20 on-demand snapshots, or whose snapshots and home hold twice the home's object limit answers
+        `409 conflict`, and object storage that isn't configured `400`. On-demand snapshots and restores of a home are
+        limited to 10 an hour together (`429 rate_limited`). Audited as `snapshot.create`. Needs the
+        `vm_control` scope; a token limited to servers answers `403`.
+      responses:
+        "202":
+          description: The snapshot, being taken.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Snapshot"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/users/{id}/home/snapshots:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: takeUserHomeSnapshot
+      tags: [Volumes]
+      summary: Take a snapshot of a user's sync home
+      description: >-
+        As `POST /api/me/home/snapshots`, for the user with the id, by an admin; anyone else answers `403`, and a user
+        that doesn't exist `404`. The snapshot belongs to the user.
+      responses:
+        "202":
+          description: The snapshot, being taken.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Snapshot"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/sessions:
@@ -6397,6 +6511,20 @@ components:
         attention:
           type: string
           description: Set when a terminate couldn't push the home in time and put the server back; it says what to do.
+        snapshot_bytes:
+          type: integer
+          format: int64
+          description: >-
+            The size of the home's snapshots in object storage, each file once however many snapshots share it, as the
+            control server last measured it; it counts toward the storage quota too.
+        copy:
+          type: string
+          description: >-
+            Set on a reader under `home.second_server: snapshot_copy` (PRD §7.9.3): says it restores a writable copy of
+            the home's latest snapshot, never pushed and gone at terminate, or the live home when there was no snapshot.
+        copy_of:
+          type: string
+          description: The snapshot a `snapshot_copy` reader restores; absent when it restores the live home.
     AgentVolume:
       type: object
       required: [kind, mount_path]
@@ -6509,16 +6637,27 @@ components:
             $ref: "#/components/schemas/Snapshot"
     Snapshot:
       type: object
-      required: [id, volume_id, kind, owner_id, owner, provider_id, region, source_size_bytes, size_bytes, size, size_reported, state, scheduled, created_at, updated_at]
+      required: [id, source, volume_id, kind, owner_id, owner, provider_id, region, source_size_bytes, size_bytes, size, size_reported, state, scheduled, created_at, updated_at]
       additionalProperties: false
-      description: A snapshot of a home or data volume (PRD §7.29).
+      description: A snapshot of a home or data volume, or of a sync home (PRD §7.29).
       properties:
         id:
           type: string
           description: The snapshot's id, as templates and `data_snapshot` name it.
+        source:
+          type: string
+          enum: [volume, sync]
+          x-enum-varnames: [SnapshotSourceVolume, SnapshotSourceSync]
+          description: >-
+            `volume` for a snapshot of a block volume, taken by the provider, and `sync` for one of a sync home, copied
+            within object storage; a `sync` one has no volume, provider or region (empty), is of kind `home`, and
+            restores only into its owner's sync home (`POST /api/snapshots/{id}/restore-home`).
+        note:
+          type: string
+          description: Why Tidepool took it itself, such as `before restore of <id>` for the one a sync home's restore takes first.
         volume_id:
           type: string
-          description: The volume it was taken of, which may since have been deleted.
+          description: The volume it was taken of, which may since have been deleted; empty for a sync home's.
         kind:
           type: string
           enum: [home, data]
@@ -6540,11 +6679,16 @@ components:
         source_size_bytes:
           type: integer
           format: int64
-          description: The volume's size when it was taken; a volume restored from it is at least this size.
+          description: >-
+            The volume's size when it was taken; a volume restored from it is at least this size. For a sync home's,
+            the size of the files it keeps, which a restore brings back.
         size_bytes:
           type: integer
           format: int64
-          description: What it counts toward the storage quota.
+          description: >-
+            What it counts toward the storage quota. A sync home's counts this, the home's size, only while it is taken;
+            once available its files count once in the home's snapshots (`snapshot_bytes` in a server's `sync`), shared
+            with the home's other snapshots, and this is the size of the files it keeps.
         size:
           type: string
           description: "`size_bytes` written as a size, such as `50G`."
@@ -6590,6 +6734,16 @@ components:
         size:
           type: string
           description: The new volume's size, such as `100G`; the snapshot's source size by default.
+    HomeRestore:
+      type: object
+      required: [snapshot]
+      additionalProperties: false
+      description: A sync home's restore from a snapshot (PRD §7.29).
+      properties:
+        snapshot:
+          $ref: "#/components/schemas/Snapshot"
+        before_snapshot:
+          $ref: "#/components/schemas/Snapshot"
     VolumeAttach:
       type: object
       required: [vm]

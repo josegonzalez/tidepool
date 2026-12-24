@@ -21,7 +21,11 @@ import (
 
 // SnapshotJSON is a snapshot as the API shows it.
 func SnapshotJSON(n vms.Snapshot) gen.Snapshot {
-	return gen.Snapshot{Id: n.ID, VolumeId: n.VolumeID, Kind: gen.SnapshotKind(n.Kind), VmName: optional(n.VMName),
+	source := gen.SnapshotSourceVolume
+	if n.Source == vms.SnapshotSync {
+		source = gen.SnapshotSourceSync
+	}
+	return gen.Snapshot{Id: n.ID, Source: source, Note: optional(n.Note), VolumeId: n.VolumeID, Kind: gen.SnapshotKind(n.Kind), VmName: optional(n.VMName),
 		OwnerId: n.OwnerID, Owner: n.OwnerName, ProviderId: n.ProviderID, Region: n.Region,
 		ProviderSnapshotId: optional(n.ProviderSnapshotID), SourceSizeBytes: n.SourceSizeBytes, SizeBytes: n.SizeBytes,
 		Size: config.FormatSize(n.SizeBytes), SizeReported: n.SizeReported, State: gen.SnapshotState(n.State),

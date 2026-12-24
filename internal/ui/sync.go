@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 )
@@ -39,6 +40,14 @@ type syncView struct {
 	Size         string
 	Error        string
 	Attention    string
+	// Copy is a snapshot_copy reader's message (§7.9.3), and Snapshots
+	// the size of the home's snapshots.
+	Copy      string
+	Snapshots string
+	// CanSnapshot offers a snapshot of the home: the viewer's own.
+	CanSnapshot bool
+	// Back is the server page, where the snapshot returns.
+	Back string
 }
 
 // syncRoles says how a server uses its sync home, by its role.
@@ -69,7 +78,11 @@ func (u *UI) syncCard(ctx context.Context, v vms.VM) (*syncView, error) {
 	}
 	out := &syncView{Role: syncRoles[st.Role], Holds: st.HolderID == v.ID, Holder: st.HolderName, LeaseSince: timePtr(st.LeaseSince),
 		Unpushed: st.Unpushed, RestoredAt: timePtr(st.RestoredAt), PushedAt: timePtr(st.PushedAt), HomePushed: timePtr(st.HomePushedAt),
-		HomePushedBy: st.HomePushedBy, Size: vmsapi.HumanSize(st.Bytes), Error: st.Error, Attention: st.Attention}
+		HomePushedBy: st.HomePushedBy, Size: vmsapi.HumanSize(st.Bytes), Error: st.Error, Attention: st.Attention,
+		Copy: st.Copy, Snapshots: vmsapi.HumanSize(st.SnapshotBytes), Back: serversPage + "/" + url.PathEscape(v.ID)}
+	if p := auth.FromContext(ctx); p != nil && p.User.ID == v.OwnerID && (p.Method != auth.MethodToken || len(p.Servers) == 0) {
+		out.CanSnapshot = st.Bytes > 0
+	}
 	if st.HolderID != "" && !out.Holds {
 		out.HolderHref = serversPage + "/" + url.PathEscape(st.HolderID)
 	}

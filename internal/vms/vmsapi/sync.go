@@ -251,7 +251,8 @@ func SyncJSON(st vms.SyncStatus) gen.VMSync {
 	return gen.VMSync{Role: role, HolderId: optional(st.HolderID), HolderName: optional(st.HolderName),
 		LeaseSince: optionalTime(st.LeaseSince), Unpushed: st.Unpushed, RestoredAt: optionalTime(st.RestoredAt),
 		PushedAt: optionalTime(st.PushedAt), HomePushedAt: optionalTime(st.HomePushedAt), HomePushedBy: optional(st.HomePushedBy),
-		Bytes: st.Bytes, Size: HumanSize(st.Bytes), Error: optional(st.Error), Attention: optional(st.Attention)}
+		Bytes: st.Bytes, Size: HumanSize(st.Bytes), Error: optional(st.Error), Attention: optional(st.Attention),
+		SnapshotBytes: &st.SnapshotBytes, Copy: optional(st.Copy), CopyOf: optional(st.CopyOf)}
 }
 
 // HumanSize is n bytes to one decimal in the largest unit it fills, as

@@ -34,9 +34,10 @@ import (
 // snapshot_copy home: planned volumes carry SourceSnapshotID, and the
 // create job makes them with volume-from-snapshot.
 //
-// Snapshots are of block volumes. A sync home (§7.9.5) lives in object
-// storage and has no volume, so it has no snapshots here; HomeSnapshotter
-// is the seam for them.
+// A sync home (§7.9.5) lives in object storage and has no volume: its
+// snapshots (Source SnapshotSync) are copies within object storage,
+// taken, restored and deleted by syncsnap.go through the same rows,
+// jobs and routes.
 
 // Snapshot states.
 const (
@@ -64,20 +65,21 @@ const (
 // LabelSnapshot names a snapshot on the provider's resources (§7.1.4).
 const LabelSnapshot = "tidepool.snapshot"
 
-// HomeSnapshotter is the seam for snapshots of a sync home (§7.9.5),
-// which lives in object storage rather than on a volume. Nothing
-// implements it yet: a sync home has no snapshots, and a schedule takes
-// only its servers' block volumes.
-type HomeSnapshotter interface {
-	// SnapshotHome snapshots the user's sync home, honouring its
-	// excludes.
-	SnapshotHome(ctx context.Context, userID string, set config.TemplateSettings) error
-}
+// Snapshot sources.
+const (
+	// SnapshotVolume is a snapshot of a block volume, by the provider.
+	SnapshotVolume = "volume"
+	// SnapshotSync is a snapshot of a sync home, in object storage.
+	SnapshotSync = "sync"
+)
 
-// Snapshot is a snapshot of a volume.
+// Snapshot is a snapshot of a volume or of a sync home.
 type Snapshot struct {
 	ID string
-	// VolumeID is the volume it was taken of, which may be gone.
+	// Source is SnapshotVolume or SnapshotSync.
+	Source string
+	// VolumeID is the volume it was taken of, which may be gone; "" for
+	// a sync home's.
 	VolumeID  string
 	OwnerID   string
 	OwnerName string
@@ -102,9 +104,15 @@ type Snapshot struct {
 	CreatedBy     string
 	CreatedByName string
 	// Error is why it is lost, safe to show.
-	Error     string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Error string
+	// Note says why Tidepool took it itself, as a sync home's restore
+	// takes one first ("before restore of <id>"); "" otherwise.
+	Note string
+	// BeforeRestore marks that snapshot of a sync home: its last few are
+	// kept (keepBeforeRestore).
+	BeforeRestore bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // ErrSnapshotNotFound means there is no such snapshot, or the caller
@@ -113,7 +121,7 @@ var ErrSnapshotNotFound = errors.New("vms: no such snapshot")
 
 const snapshotColumns = `n.id, n.volume_id, n.owner_id, coalesce(u.username, ''), n.kind, coalesce(n.vm_name, ''), n.provider_id,
 	n.region, coalesce(n.provider_snapshot_id, ''), n.source_size_bytes, n.size_bytes, n.size_reported, n.state, n.scheduled,
-	coalesce(n.created_by, ''), coalesce(c.username, ''), coalesce(n.error, ''), n.created_at, n.updated_at`
+	coalesce(n.created_by, ''), coalesce(c.username, ''), coalesce(n.error, ''), n.created_at, n.updated_at, n.source, coalesce(n.note, ''), n.before_restore`
 
 const snapshotFrom = ` FROM snapshots n LEFT JOIN users u ON u.id = n.owner_id LEFT JOIN users c ON c.id = n.created_by`
 
@@ -128,7 +136,7 @@ func querySnapshots(ctx context.Context, q querier, where string, args ...any) (
 		var n Snapshot
 		if err := rows.Scan(&n.ID, &n.VolumeID, &n.OwnerID, &n.OwnerName, &n.Kind, &n.VMName, &n.ProviderID, &n.Region,
 			&n.ProviderSnapshotID, &n.SourceSizeBytes, &n.SizeBytes, &n.SizeReported, &n.State, &n.Scheduled, &n.CreatedBy,
-			&n.CreatedByName, &n.Error, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			&n.CreatedByName, &n.Error, &n.CreatedAt, &n.UpdatedAt, &n.Source, &n.Note, &n.BeforeRestore); err != nil {
 			return nil, fmt.Errorf("vms: reading snapshots: %w", err)
 		}
 		out = append(out, n)
@@ -175,6 +183,9 @@ func latestSnapshotTx(ctx context.Context, q querier, volumeID string) (*Snapsho
 
 // snapshotTarget is a snapshot's audit target.
 func snapshotTarget(n Snapshot) audit.Target {
+	if n.Source == SnapshotSync {
+		return audit.Target{Type: "snapshot", ID: n.ID, Name: "snapshot of sync home"}
+	}
 	name := "home"
 	if n.Kind == VolumeData {
 		name = "data volume of " + n.VMName
@@ -191,6 +202,11 @@ func snapshotResource(id string) string { return "snapshot:" + id }
 type snapshotPayload struct {
 	SnapshotID string `json:"snapshot_id"`
 	Keep       int    `json:"keep,omitempty"`
+	// Excludes are the patterns a sync home's snapshot leaves out.
+	Excludes []string `json:"excludes,omitempty"`
+	// Before is the snapshot a sync home's restore takes of the home
+	// first.
+	Before string `json:"before,omitempty"`
 }
 
 // volumePayload is the volume jobs' payload.
@@ -202,8 +218,9 @@ type volumePayload struct {
 func (s *Service) registerSnapshots() {
 	s.queue.Register(KindSnapshotCreate, s.runSnapshotCreate, jobs.AttemptTimeout(AttemptTimeout))
 	s.queue.Register(KindSnapshotDelete, s.runSnapshotDelete, jobs.AttemptTimeout(AttemptTimeout))
-	s.queue.Register(KindVolumeRestore, s.runVolumeRestore, jobs.AttemptTimeout(AttemptTimeout))
+	s.queue.Register(KindVolumeRestore, s.sweptOnCancel(s.runVolumeRestore, s.sweepVolumeRestores), jobs.AttemptTimeout(AttemptTimeout))
 	s.queue.Register(KindVolumeDelete, s.runVolumeDelete, jobs.AttemptTimeout(AttemptTimeout))
+	s.registerSyncSnapshots()
 }
 
 // TakeSnapshot takes a snapshot of the volume on demand, for the actor
@@ -323,6 +340,9 @@ func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 	if n.State != SnapshotCreating {
 		return nil
 	}
+	if n.Source == SnapshotSync {
+		return s.runSyncSnapshotCreate(ctx, job, n, p)
+	}
 	vol, err := s.GetVolume(ctx, n.VolumeID)
 	if err != nil || vol.ProviderVolumeID == "" {
 		return s.snapshotFailed(ctx, n, "its volume is gone", false)
@@ -373,16 +393,25 @@ func (s *Service) snapshotMade(ctx context.Context, n Snapshot, res providers.Sn
 		if keep == 0 {
 			return nil
 		}
-		return s.pruneTx(ctx, tx, n.VolumeID, keep)
+		return s.pruneTx(ctx, tx, n, keep)
 	})
 }
 
-// pruneTx deletes the volume's available scheduled snapshots past the
-// newest keep (snapshots.keep), audited as snapshot.delete by the
-// system with the reason keep. One a volume is being made from is kept
-// until a later prune.
-func (s *Service) pruneTx(ctx context.Context, tx *sql.Tx, volumeID string, keep int) error {
-	list, err := querySnapshots(ctx, tx, `n.volume_id = ? AND n.scheduled = 1 AND n.state = 'available'`, volumeID)
+// pruneTx deletes the available scheduled snapshots of of's volume, or
+// of its owner's sync home, past the newest keep (snapshots.keep), or,
+// for a sync home's snapshot taken before a restore, the home's
+// snapshots taken before a restore past the newest keep, audited as
+// snapshot.delete by the system with the reason keep. One a volume or
+// the home is being restored from is kept until a later prune.
+func (s *Service) pruneTx(ctx context.Context, tx *sql.Tx, of Snapshot, keep int) error {
+	where, arg := `n.volume_id = ? AND n.source = 'volume' AND n.scheduled = 1`, of.VolumeID
+	switch {
+	case of.Source == SnapshotSync && of.BeforeRestore:
+		where, arg = `n.owner_id = ? AND n.source = 'sync' AND n.before_restore = 1`, of.OwnerID
+	case of.Source == SnapshotSync:
+		where, arg = `n.owner_id = ? AND n.source = 'sync' AND n.scheduled = 1`, of.OwnerID
+	}
+	list, err := querySnapshots(ctx, tx, where+` AND n.state = 'available'`, arg)
 	if err != nil {
 		return err
 	}
@@ -390,7 +419,8 @@ func (s *Service) pruneTx(ctx context.Context, tx *sql.Tx, volumeID string, keep
 		return nil
 	}
 	restoring, err := tx.QueryContext(ctx, `SELECT DISTINCT source_snapshot_id FROM volumes WHERE state = 'creating'
-		AND source_snapshot_id IS NOT NULL`)
+		AND source_snapshot_id IS NOT NULL UNION SELECT restoring_snapshot_id FROM sync_homes WHERE restoring_snapshot_id IS NOT NULL
+		UNION SELECT sync_copy_snapshot_id FROM vms WHERE sync_copy_snapshot_id IS NOT NULL AND state IN ('provisioning', 'bootstrapping')`)
 	if err != nil {
 		return err
 	}
@@ -464,12 +494,14 @@ func (s *Service) DeleteSnapshot(ctx context.Context, id string) (Snapshot, erro
 			return &VolumeStateError{Problem: "the snapshot is " + n.State + "; try again once it is done"}
 		}
 		var restoring int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM volumes WHERE source_snapshot_id = ? AND state = 'creating'`, id).
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM volumes WHERE source_snapshot_id = ? AND state = 'creating') +
+			(SELECT count(*) FROM sync_homes WHERE restoring_snapshot_id = ?) +
+			(SELECT count(*) FROM vms WHERE sync_copy_snapshot_id = ? AND state IN ('provisioning', 'bootstrapping'))`, id, id, id).
 			Scan(&restoring); err != nil {
 			return err
 		}
 		if restoring > 0 {
-			return &VolumeStateError{Problem: "a volume is being made from the snapshot; try again once it is done"}
+			return &VolumeStateError{Problem: "a volume, a sync home or a server's copy is being restored from the snapshot; try again once it is done"}
 		}
 		if err := s.deleteSnapshotTx(ctx, tx, n, "user"); err != nil {
 			return err
@@ -514,6 +546,9 @@ func (s *Service) runSnapshotDelete(ctx context.Context, job jobs.Job) error {
 	}
 	if n.State != SnapshotDeleting {
 		return nil
+	}
+	if n.Source == SnapshotSync {
+		return s.runSyncSnapshotDelete(ctx, n)
 	}
 	_, err = s.callFor(ctx, n.ProviderID, n.Region, snapshotResource(n.ID), providers.Request{Mode: providers.ModeSnapshotDelete,
 		SnapshotID: n.ProviderSnapshotID, Labels: map[string]string{LabelInstallation: s.installation, LabelSnapshot: n.ID}})
@@ -577,6 +612,8 @@ func (s *Service) RestorableSnapshotTx(ctx context.Context, q querier, id string
 		return Snapshot{}, err
 	case n.State != SnapshotAvailable:
 		return Snapshot{}, problem(what + " is " + n.State + "; only an available snapshot can be restored")
+	case n.Source == SnapshotSync:
+		return Snapshot{}, problem(what + " is of a sync home; it restores only into that sync home, not a volume")
 	case n.ProviderID != c.ProviderID || n.Region != c.Region:
 		provider := n.ProviderID
 		if in, err := s.provs.Get(ctx, n.ProviderID); err == nil {
@@ -686,7 +723,7 @@ func (s *Service) RestoreSnapshot(ctx context.Context, id string, r RestoreReque
 			Details: map[string]any{"volume": vol.ID, "kind": vol.Kind, "vm_name": vol.VMName, "size": config.FormatSize(size)}}); err != nil {
 			return err
 		}
-		_, _, err = s.queue.EnqueueTx(ctx, tx, KindVolumeRestore, volumePayload{VolumeID: vol.ID}, jobs.MaxAttempts(3))
+		_, _, err = s.queue.EnqueueTx(ctx, tx, KindVolumeRestore, volumePayload{VolumeID: vol.ID}, jobs.RetryForever())
 		return err
 	})
 	if err != nil {
@@ -736,7 +773,7 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		msg := err.Error()
 		if errors.Is(err, providers.ErrUnsupported) {
 			msg = "the provider can't make a volume from a snapshot"
-		} else if !lastAttempt(ctx, job, err) {
+		} else if !restoreGiveUp(ctx, job, err) {
 			return err
 		}
 		return s.restoreFailed(ctx, vol, msg, mayHaveMade(err))
@@ -790,4 +827,47 @@ func (s *Service) volumeEntry(vol Volume, action, summary string) activity.Entry
 	t := volumeTarget(vol)
 	return activity.Entry{Kind: activity.KindLifecycle, Action: action, OwnerID: vol.OwnerID, TargetType: t.Type, TargetID: t.ID,
 		TargetName: t.Name, Summary: summary}
+}
+
+// sweepVolumeRestores ends the volume restores whose job is no longer
+// pending or running, as one the queue failed without running its
+// handler: the volume is dropped, or kept lost when the provider was
+// asked to make it, as a restore that gave up is. It returns how many it
+// ended.
+func (s *Service) sweepVolumeRestores(ctx context.Context) (int, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, v.create_called_at IS NOT NULL FROM volumes v
+		WHERE v.state = 'creating' AND EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ? AND json_extract(j.payload, '$.volume_id') = v.id)
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ? AND j.state IN ('pending', 'running')
+			AND json_extract(j.payload, '$.volume_id') = v.id) ORDER BY v.id`, KindVolumeRestore, KindVolumeRestore)
+	if err != nil {
+		return 0, err
+	}
+	type stuck struct {
+		id     string
+		called bool
+	}
+	var found []stuck
+	for rows.Next() {
+		var st stuck
+		if err := rows.Scan(&st.id, &st.called); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		found = append(found, st)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, st := range found {
+		vol, err := s.GetVolume(ctx, st.id)
+		if err != nil {
+			return n, err
+		}
+		if err := s.restoreFailed(audit.WithActor(ctx, audit.System), vol, "its job stopped before it finished", st.called); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }

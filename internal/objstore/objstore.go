@@ -12,6 +12,7 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -335,6 +336,76 @@ func redactURL(err error) error {
 	return err
 }
 
+// send makes a request the client signed itself, and closes the answer,
+// returning a StatusError for one that wasn't a success.
+func (c *Client) send(ctx context.Context, op, method, rawURL string, body []byte, headers map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = int64(len(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("objstore: %s: %w", op, redactURL(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode/100 != 2 {
+		return nil, &StatusError{Op: op, Status: resp.StatusCode}
+	}
+	return out, nil
+}
+
+// Put stores body at key, signing its length and SHA-256.
+func (c *Client) Put(ctx context.Context, key string, body []byte) error {
+	sum := sha256.Sum256(body)
+	u, headers, err := c.PresignPut(key, int64(len(body)), hex.EncodeToString(sum[:]), presignedTTL)
+	if err != nil {
+		return err
+	}
+	_, err = c.send(ctx, "put", http.MethodPut, u, body, headers)
+	return err
+}
+
+// CopySourceHeader names a CopyObject's source.
+const CopySourceHeader = "x-amz-copy-source"
+
+// Copy copies the object at src to dst in the bucket, within object
+// storage (CopyObject), so its content never passes through the control
+// server. A source that is gone is a 404 StatusError.
+func (c *Client) Copy(ctx context.Context, src, dst string) error {
+	if src == "" || dst == "" {
+		return errors.New("objstore: a copy needs both keys")
+	}
+	headers := map[string]string{CopySourceHeader: EscapePath("/" + c.cfg.Bucket + "/" + src)}
+	u := c.sign(http.MethodPut, "/"+c.cfg.Bucket+"/"+dst, url.Values{}, 0, headers, presignedTTL)
+	out, err := c.send(ctx, "copy", http.MethodPut, u, nil, headers)
+	if err != nil {
+		return err
+	}
+	// CopyObject can answer 200 with an error in its body.
+	if bytes.Contains(out, []byte("<Error>")) {
+		return &StatusError{Op: "copy", Status: http.StatusInternalServerError}
+	}
+	return nil
+}
+
+// Delete deletes key; one that is gone is no error.
+func (c *Client) Delete(ctx context.Context, key string) error {
+	resp, err := c.do(ctx, OpDelete, key, "")
+	if IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
 // Open returns key's content, which the caller closes.
 func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	resp, err := c.do(ctx, OpGet, key, "")
@@ -370,9 +441,9 @@ func (c *Client) Usage(ctx context.Context, prefix string) (keys int, bytes int6
 var ErrTooManyKeys = errors.New("objstore: the prefix holds more keys than may be counted")
 
 // UsageEach is Usage that calls each (when not nil) with every key it
-// lists, and stops with ErrTooManyKeys past maxKeys keys, which bounds
+// lists and its size, and stops with ErrTooManyKeys past maxKeys keys, which bounds
 // its cost (0 for no bound), returning what it counted until then.
-func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each func(key string)) (keys int, bytes int64, err error) {
+func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each func(key string, size int64)) (keys int, bytes int64, err error) {
 	after := ""
 	for range maxListPages {
 		resp, err := c.do(ctx, OpList, prefix, after)
@@ -388,7 +459,7 @@ func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each
 			keys++
 			bytes += o.Size
 			if each != nil {
-				each(o.Key)
+				each(o.Key, o.Size)
 			}
 		}
 		if maxKeys > 0 && keys > maxKeys {

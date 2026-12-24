@@ -449,12 +449,16 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 	// snapshot counts at the size the provider reported, else its source
 	// volume's size (§7.29), from when it is taken until it is gone; a
 	// lost one doesn't count either. A sync home counts at the size the
-	// control server last measured it in object storage (§7.9.5).
+	// control server last measured it in object storage (§7.9.5), and its
+	// snapshots at the size it last measured their shared pool, each blob
+	// once; a sync home's snapshot counts on its own, at the home's size,
+	// only while it is being taken.
 	if err := q.QueryRowContext(ctx, `SELECT
 		(SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes WHERE owner_id = ?
 			AND (state != 'lost' OR coalesce(error, '') = ?)) +
-		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost') +
-		coalesce((SELECT measured_bytes FROM sync_homes WHERE user_id = ?), 0)`,
+		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost'
+			AND (source != 'sync' OR state = 'creating')) +
+		coalesce((SELECT measured_bytes + snapshot_bytes FROM sync_homes WHERE user_id = ?), 0)`,
 		userID, ErrorUndeletable, userID, userID).
 		Scan(&u.StorageBytes); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)

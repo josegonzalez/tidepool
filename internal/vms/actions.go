@@ -121,6 +121,11 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		} else if taken {
 			return ErrNameTaken
 		}
+		if tpl.Settings.Home.Mode == "sync" {
+			if err := homeRestoringTx(ctx, tx, c.UserID); err != nil {
+				return err
+			}
+		}
 		plan, err := s.planVolumesTx(ctx, tx, c.UserID, tpl.Settings.Provider, providerID, region, v.Name, tpl.Settings, req.DataSize,
 			req.DataSnapshot)
 		if err != nil {
@@ -429,6 +434,11 @@ func (s *Service) Start(ctx context.Context, id string) (VM, jobs.Job, error) {
 	var warnings []string
 	enqueue := s.enqueue(ctx, KindStart, &job)
 	v, err := s.transition(ctx, id, []State{StateStopped}, StateBootstrapping, "vm.start", func(tx *sql.Tx, v VM) error {
+		if set, err := s.settings(ctx, versions{}, v); err == nil && set.Home.Mode == "sync" && v.OwnerID != "" {
+			if err := homeRestoringTx(ctx, tx, v.OwnerID); err != nil {
+				return err
+			}
+		}
 		if s.quotas != nil {
 			var err error
 			if warnings, err = s.quotas.CheckTx(ctx, tx, s.recorder(ctx, tx), v.OwnerID, v.ID); err != nil {

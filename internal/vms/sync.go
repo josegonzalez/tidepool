@@ -187,6 +187,14 @@ type SyncStatus struct {
 	// that couldn't push in time.
 	Error     string
 	Attention string
+	// SnapshotBytes is the size of the home's snapshots in object
+	// storage, each blob once, as last measured.
+	SnapshotBytes int64
+	// Copy is the message of a snapshot_copy reader (§7.9.3), "" for any
+	// other server, and CopyOf the snapshot it restores, "" for the live
+	// home.
+	Copy   string
+	CopyOf string
 }
 
 // homeTarget is a sync home's audit target.
@@ -327,7 +335,7 @@ func readSyncRow(ctx context.Context, q rowQuerier, userID string) (syncRow, err
 // bootstrapping) takes the lease when no live server holds it, audited
 // as home.lease_take.
 func (s *Service) SyncLeaseOf(ctx context.Context, vmID string, take bool) (SyncLease, error) {
-	v, _, err := s.syncVM(ctx, vmID)
+	v, set, err := s.syncVM(ctx, vmID)
 	if err != nil {
 		return SyncLease{}, err
 	}
@@ -368,10 +376,13 @@ func (s *Service) SyncLeaseOf(ctx context.Context, vmID string, take bool) (Sync
 		if r.holder == v.ID {
 			out = SyncLease{Role: SyncWriter, Unpushed: r.unpushed, Ready: r.ready}
 		}
-		if take {
-			_, err = tx.ExecContext(ctx, `UPDATE vms SET sync_role = ? WHERE id = ?`, out.Role, v.ID)
+		if !take {
+			return nil
 		}
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_role = ? WHERE id = ?`, out.Role, v.ID); err != nil {
+			return err
+		}
+		return s.pinCopyTx(ctx, tx, v, set, out.Role)
 	})
 	return out, err
 }
@@ -460,9 +471,20 @@ func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.O
 		}
 	}
 	prefix := s.syncPrefix(v.OwnerID)
+	copyOf, err := s.copySnapshotOf(ctx, v.ID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]homesync.Signed, len(ops))
 	for i, op := range ops {
-		if out[i], err = homesync.PresignOp(c, prefix, op, SyncURLTTL); err != nil {
+		if copyOf != "" {
+			// A snapshot_copy reader reads the snapshot instead of the home;
+			// it never writes, as it doesn't hold the lease.
+			out[i], err = s.presignCopyOp(c, v.OwnerID, copyOf, op)
+		} else {
+			out[i], err = homesync.PresignOp(c, prefix, op, SyncURLTTL)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -706,7 +728,7 @@ func (s *Service) measureHome(ctx context.Context, userID string, force bool) bo
 	mctx, cancel := context.WithTimeout(ctx, measureTimeout)
 	defer cancel()
 	prefix := s.syncPrefix(userID)
-	keys, bytes, err := c.UsageEach(mctx, prefix, int(s.objectsCounted()), func(key string) {
+	keys, bytes, err := c.UsageEach(mctx, prefix, int(s.objectsCounted()), func(key string, _ int64) {
 		if k := strings.TrimPrefix(key, prefix); len(k) < len(key) {
 			if _, ok := open[k]; ok {
 				open[k] = true
@@ -770,7 +792,8 @@ func (s *Service) RunSyncSweep(ctx context.Context) {
 
 // SweepSync measures, one after another, every sync home with presigned
 // URLs that expired before a measurement accounted for them, as their
-// uploads may have happened without a push report, and reports how many
+// uploads may have happened without a push report, then every snapshot
+// pool whose last listing failed, and reports how many
 // it measured.
 func (s *Service) SweepSync(ctx context.Context) (int, error) {
 	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT DISTINCT user_id FROM sync_presigns WHERE expires_at <= ? ORDER BY user_id`,
@@ -797,7 +820,12 @@ func (s *Service) SweepSync(ctx context.Context) (int, error) {
 			n++
 		}
 	}
-	return n, rows.Err()
+	if err := rows.Err(); err != nil || ctx.Err() != nil {
+		return n, err
+	}
+	// Snapshot pools whose last listing failed are measured again.
+	pools, err := s.measureStalePools(ctx)
+	return n + pools, err
 }
 
 // nullTime is t when ok, else NULL.
@@ -812,13 +840,16 @@ func (s *Service) SyncStatusOf(ctx context.Context, v VM) (SyncStatus, error) {
 	}
 	var st SyncStatus
 	var restored, pushed, since, homePushed sql.NullTime
-	var vmErr, attention, holder, holderName, pushedBy sql.NullString
+	var vmErr, attention, holder, holderName, pushedBy, copyOf sql.NullString
+	var copied bool
 	err = s.st.ReadDB().QueryRowContext(ctx, `SELECT v.sync_role, v.sync_restored_at, v.sync_pushed_at, v.sync_error, v.sync_attention,
-		h.lease_vm_id, hv.name, h.lease_since, coalesce(h.unpushed, 0), h.last_push_at, pv.name, coalesce(h.measured_bytes, 0)
+		h.lease_vm_id, hv.name, h.lease_since, coalesce(h.unpushed, 0), h.last_push_at, pv.name, coalesce(h.measured_bytes, 0),
+		coalesce(h.snapshot_bytes, 0), v.sync_copy, v.sync_copy_snapshot_id
 		FROM vms v LEFT JOIN sync_homes h ON h.user_id = v.owner_id LEFT JOIN vms hv ON hv.id = h.lease_vm_id
 		LEFT JOIN vms pv ON pv.id = h.last_push_vm_id WHERE v.id = ?`, v.ID).
 		Scan(&st.Role, &restored, &pushed, &vmErr, &attention, &holder, &holderName, &since, &st.Unpushed, &homePushed, &pushedBy,
-			&st.Bytes)
+			&st.Bytes, &st.SnapshotBytes, &copied, &copyOf)
+	st.CopyOf, st.Copy = copyOf.String, copyMessage(copied, copyOf.String)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SyncStatus{}, ErrNotFound
 	}

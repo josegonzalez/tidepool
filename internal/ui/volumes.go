@@ -32,6 +32,9 @@ const volumesPage = "/volumes"
 // snapshotsPage is the prefix of the snapshot actions.
 const snapshotsPage = "/snapshots"
 
+// homeSnapshotPath takes a snapshot of the caller's sync home (§7.29).
+const homeSnapshotPath = "/home/snapshot"
+
 // volumeView is a volume as the pages show it.
 type volumeView struct {
 	ID       string
@@ -71,6 +74,13 @@ type snapshotView struct {
 	Taken    string
 	TakenISO string
 	Error    string
+	// Sync marks a sync home's snapshot, which restores into the home;
+	// Note says why Tidepool took it itself.
+	Sync bool
+	Note string
+	// Owner names whose snapshot it is, and Own says it is the viewer's.
+	Owner string
+	Own   bool
 	// CanRestore and CanDelete offer those actions.
 	CanRestore bool
 	CanDelete  bool
@@ -106,6 +116,8 @@ type volumesListView struct {
 	// Limited says the caller is a token limited to servers, which
 	// can't restore or delete volumes.
 	Limited bool
+	// SyncHome says the caller has a sync home to snapshot.
+	SyncHome bool
 	// Notice is what the last action did, and Error why it was refused.
 	Notice string
 	Error  string
@@ -139,10 +151,11 @@ func (u *UI) viewVolume(ctx context.Context, v vms.Volume, mounts map[string]str
 }
 
 // viewSnapshot returns the snapshot as the volumes list shows it.
-func viewSnapshot(n vms.Snapshot, limited bool) snapshotView {
+func viewSnapshot(n vms.Snapshot, limited bool, viewerID string) snapshotView {
 	out := snapshotView{ID: n.ID, Kind: n.Kind, Name: n.VMName, Region: n.Region, Size: config.FormatSize(n.SizeBytes),
 		State: n.State, By: n.CreatedByName, Taken: n.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
-		TakenISO: n.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), Error: n.Error}
+		TakenISO: n.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), Error: n.Error, Sync: n.Source == vms.SnapshotSync, Note: n.Note,
+		Owner: n.OwnerName, Own: n.OwnerID == viewerID}
 	if n.Scheduled {
 		out.By = "schedule"
 	}
@@ -205,9 +218,12 @@ func (u *UI) volumesView(ctx context.Context) (*volumesListView, error) {
 	if err != nil {
 		return nil, err
 	}
+	if data.SyncHome, err = u.vms.HasSyncHome(ctx, p.User.ID); err != nil {
+		return nil, err
+	}
 	for _, n := range snaps {
 		if vmsapi.SeesSnapshot(ctx, u.vms, p, n) {
-			data.Snapshots = append(data.Snapshots, viewSnapshot(n, data.Limited))
+			data.Snapshots = append(data.Snapshots, viewSnapshot(n, data.Limited, p.User.ID))
 		}
 	}
 	return data, nil
@@ -230,6 +246,9 @@ var volumeNotices = map[string]string{
 	"delete":           "Deleting the volume. It is gone once the provider has deleted it.",
 	"snapshot-delete":  "Deleting the snapshot. It is gone once the provider has deleted it.",
 	"snapshot-restore": "Restoring the snapshot into a new volume. A server of its name gets it once it is made.",
+	"home-snapshot":    "Taking the snapshot of your sync home. It shows as available once it is copied.",
+	"home-restore": "Restoring your sync home from the snapshot, after a snapshot of the home as it is, which undoes it. " +
+		"Your sync home servers can start once it is done.",
 }
 
 // volumeRefusal says why a volume or snapshot action was refused, with
@@ -247,6 +266,11 @@ func volumeRefusal(err error) (int, string) {
 		return http.StatusBadRequest, "The " + ie.Field + " is not valid: " + ie.Problem + "."
 	case errors.As(err, &qe):
 		return http.StatusConflict, "Over quota: " + qe.Message() + "."
+	case errors.Is(err, vms.ErrNoObjectStorage):
+		return http.StatusConflict, "That isn't possible now: sync homes need object storage, and none is configured."
+	}
+	if rl, ok := errors.AsType[*vms.RateLimitedError](err); ok {
+		return http.StatusTooManyRequests, "Too many requests: " + rl.Problem + ". Try again later."
 	}
 	return 0, ""
 }
@@ -333,6 +357,21 @@ func (u *UI) deleteSnapshot(r *http.Request) error {
 	n, err := u.visibleSnapshot(r)
 	if err == nil {
 		_, err = u.vms.DeleteSnapshot(r.Context(), n.ID)
+	}
+	return err
+}
+
+// takeHomeSnapshot takes a snapshot of the caller's own sync home.
+func (u *UI) takeHomeSnapshot(r *http.Request) error {
+	_, err := u.vms.TakeHomeSnapshot(r.Context(), auth.FromContext(r.Context()).User.ID)
+	return err
+}
+
+// restoreHome restores the snapshot's sync home from it.
+func (u *UI) restoreHome(r *http.Request) error {
+	n, err := u.visibleSnapshot(r)
+	if err == nil {
+		_, err = u.vms.RestoreHome(r.Context(), n.ID)
 	}
 	return err
 }
