@@ -54,6 +54,15 @@ func TestVolumesCLI(t *testing.T) {
 	if out := ok(t, "volumes", "attach", "alpha", "beta"); !strings.Contains(out, "Attached volume") {
 		t.Errorf("attach = %q", out)
 	}
+	// A lost volume of the same name doesn't make the name ambiguous.
+	if _, err := s.Store.DB().Exec(`INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, size_bytes, state,
+		error, create_called_at, created_at, updated_at) SELECT 'lostvol', kind, owner_id, vm_name, provider_id, region, size_bytes,
+		'lost', 'gone', created_at, created_at, updated_at FROM volumes WHERE kind = 'data' AND vm_name = 'alpha'`); err != nil {
+		t.Fatal(err)
+	}
+	if out := ok(t, "volumes", "grow", "alpha", "110G"); !strings.Contains(out, "110G") {
+		t.Errorf("grow beside a lost volume = %q", out)
+	}
 	if out := fail(t, "volumes", "release", "nope"); !strings.Contains(out, `no volume "nope"`) {
 		t.Errorf("release of a missing volume = %q", out)
 	}

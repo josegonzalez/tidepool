@@ -337,9 +337,14 @@ func TestFailedCreateDropsUnmadeVolumes(t *testing.T) {
 	t.Parallel()
 	e := volEnv(t, false)
 	v, job := e.create(vms.CreateRequest{})
-	e.fake.FailNext(providers.ModeVolumeCreate, errors.New("no capacity"))
+	// The home's volume-create times out: the provider may have made it.
+	h := e.fake.HangNext()
 	job.Attempts = job.MaxAttempts
-	if err := e.svc.RunJob(e.t.Context(), job); err == nil {
+	ran := make(chan error, 1)
+	go func() { ran <- e.svc.RunJob(e.t.Context(), job) }()
+	<-h.Started
+	h.Expire()
+	if err := <-ran; err == nil {
 		t.Fatal("the create succeeded")
 	}
 	e.wantState(v.ID, vms.StateFailed)
@@ -364,6 +369,106 @@ func TestFailedCreateDropsUnmadeVolumes(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM volumes WHERE state = 'lost'`); n != 1 {
 		t.Errorf("%d lost volumes", n)
+	}
+}
+
+// TestDefiniteVolumeFailureIsDropped: a volume-create the provider
+// answers with a failure made nothing, so the failed create's volume is
+// dropped, not lost, and its name stays unambiguous for the CLI. One
+// called before with no answer stays lost after a later definite
+// failure.
+func TestDefiniteVolumeFailureIsDropped(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	v, job := e.create(vms.CreateRequest{Name: "quota"})
+	e.fake.FailNext(providers.ModeVolumeCreate, errors.New("cloud quota exceeded"))
+	job.Attempts = job.MaxAttempts
+	if err := e.svc.RunJob(e.t.Context(), job); err == nil {
+		t.Fatal("the create succeeded")
+	}
+	e.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, job.ID)
+	e.runOK(e.jobsOf(v.ID, vms.KindCleanup)[0])
+	if n := e.count(`SELECT count(*) FROM volumes`); n != 0 {
+		t.Errorf("%d volume rows after a definite failure", n)
+	}
+	// A timeout, then a definite failure on the retry: still lost.
+	w, wjob := e.create(vms.CreateRequest{Name: "again"})
+	h := e.fake.HangNext()
+	ran := make(chan error, 1)
+	go func() { ran <- e.svc.RunJob(e.t.Context(), wjob) }()
+	<-h.Started
+	h.Expire()
+	if err := <-ran; err == nil {
+		t.Fatal("the timed-out create succeeded")
+	}
+	e.fake.FailNext(providers.ModeVolumeCreate, errors.New("cloud quota exceeded"))
+	wjob.Attempts = wjob.MaxAttempts
+	if err := e.svc.RunJob(e.t.Context(), wjob); err == nil {
+		t.Fatal("the create succeeded")
+	}
+	e.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, wjob.ID)
+	e.runOK(e.jobsOf(w.ID, vms.KindCleanup)[0])
+	if n := e.count(`SELECT count(*) FROM volumes WHERE state = 'lost'`); n != 1 {
+		t.Errorf("%d lost volumes", n)
+	}
+}
+
+// TestClaimTakenOnce: a claim job's retry that runs while a start is
+// attaching the claimed server's volumes waits for it, so only one job
+// attaches them; a claim a crash left taken is given back at startup.
+func TestClaimTakenOnce(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	tpl := e.warm(`{"mode": "fixed", "size": 1}`)
+	pooled := e.fill(tpl.ID)[0]
+	e.beatPool(tpl.ID)
+	v, claim, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "warm", Name: "quick"})
+	if err != nil || v.ID != pooled.ID {
+		t.Fatalf("claim = %+v, %v", v, err)
+	}
+	_, stop, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(claim)
+	e.runOK(stop)
+	_, start, err := e.svc.Start(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The start hangs making the first volume; the claim job's retry
+	// finds the claim taken.
+	h := e.fake.HangNext()
+	ran := make(chan error, 1)
+	go func() { ran <- e.run(start) }()
+	<-h.Started
+	if err := e.svc.RunJob(e.ctx, claim); err == nil || !strings.Contains(err.Error(), "another job") {
+		t.Errorf("claim retry during the start = %v", err)
+	}
+	h.Release()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range e.fake.Calls() {
+		if c.Mode == providers.ModeVolumeCreate {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d volume-create calls", n)
+	}
+	if err := e.svc.RunJob(e.ctx, claim); err != nil {
+		t.Errorf("claim retry after the start = %v", err)
+	}
+	// A claim taken when the control server stopped is given back.
+	e.exec(`UPDATE vms SET claim_pending = 2 WHERE id = ?`, v.ID)
+	if p := e.plan(v.ID); p.Bootstrap {
+		t.Errorf("plan while taken = %+v", p)
+	}
+	e.coldRestart()
+	if n := e.count(`SELECT count(*) FROM vms WHERE claim_pending = 1`); n != 1 {
+		t.Errorf("%d claims given back", n)
 	}
 }
 

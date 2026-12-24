@@ -419,11 +419,18 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 				Arch: v.Arch, ProviderOptions: set.ProviderOptions},
 			Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes, MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
 		// From here the provider may make it even if its answer is lost.
-		if _, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = coalesce(create_called_at, ?) WHERE id = ?`,
-			s.clock.Now().UTC(), vol.ID); err != nil {
+		first, err := s.markCreateCalled(ctx, vol.ID)
+		if err != nil {
 			return false, err
 		}
 		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
+		if first && definite(err) {
+			// The provider answered that it made nothing.
+			if _, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE volumes SET create_called_at = NULL WHERE id = ?`,
+				vol.ID); err != nil {
+				return false, err
+			}
+		}
 		if errors.Is(err, providers.ErrUnsupported) || err == nil {
 			if name, nerr := s.providerName(ctx, v); nerr == nil {
 				s.learnVolumeMode(ctx, name, providers.ModeVolumeCreate, err == nil)
@@ -442,6 +449,27 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 		}
 	}
 	return true, nil
+}
+
+// markCreateCalled records that volume-create is called for the volume,
+// reporting whether this is the first call.
+func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error) {
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
+		s.clock.Now().UTC(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// definite reports whether a provider call failed with an answer that
+// it did nothing: an error from the provider that isn't a timeout, a
+// cancellation or a response that couldn't be read, any of which may
+// follow a change the provider made.
+func definite(err error) bool {
+	perr, ok := errors.AsType[*providers.Error](err)
+	return ok && perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse
 }
 
 // volumeResource is a volume's provider resource (§7.3.2).

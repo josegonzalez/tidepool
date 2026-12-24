@@ -5684,9 +5684,10 @@ components:
           x-enum-varnames: [VolumeStateCreating, VolumeStateAvailable, VolumeStateAttached, VolumeStateAttaching, VolumeStateDetaching, VolumeStateResizing, VolumeStateLost]
           description: >-
             `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server
-            holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume the
-            provider was asked to make whose answer never came, as when the call timed out: the provider may have made
-            it, so it is kept for expiry and offboarding, without counting toward storage or being used again.
+            holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume of a
+            failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the
+            provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being
+            used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
         attached_vm_id:
           type: string
           description: The server it is attached to.

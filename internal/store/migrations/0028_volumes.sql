@@ -9,9 +9,10 @@
 -- sets attached_vm_id to its server as it begins, and a grow sets
 -- resize_bytes to the new size, which the storage quota counts, until
 -- the provider answers. create_called_at is when volume-create was first
--- called for it: a volume whose call never recorded an id is lost when
+-- called for it, cleared when the provider answers that call with a
+-- failure: a volume with it set that never recorded an id is lost when
 -- its server goes (the provider may have made it), kept for expiry and
--- offboarding, while one never asked for is dropped. A volume a
+-- offboarding, while one without it is dropped. A volume a
 -- create picks is attached to its server in the create's transaction,
 -- so two creates can't both take it. error is the last failed change's.
 -- monthly_cents is the provider's last monthly estimate for the volume,
@@ -53,9 +54,11 @@ CREATE INDEX volumes_attached ON volumes (attached_vm_id) WHERE attached_vm_id I
 ALTER TABLE vms ADD COLUMN home_mode TEXT NOT NULL DEFAULT '';
 ALTER TABLE vms ADD COLUMN home_holder_vm_id TEXT;
 
--- A claimed pool server whose claim job hasn't attached its volumes yet
--- (§7.5): its agent gets no bootstrap run until the job clears it, so
--- the run's mounts step names the volumes.
+-- A claimed pool server whose volumes aren't attached yet (§7.5): 1
+-- while the claim waits, 2 while the claim job or a start that took it
+-- attaches them (given back to 1 on failure, and at startup), 0 once
+-- they are attached. Its agent gets no bootstrap run until then, so the
+-- run's mounts step names the volumes.
 ALTER TABLE vms ADD COLUMN claim_pending INTEGER NOT NULL DEFAULT 0;
 
 -- What a provider answered to its volume modes (§7.9.3), by the

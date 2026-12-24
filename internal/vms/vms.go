@@ -350,6 +350,9 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if err := s.RecoverVolumes(ctx); err != nil {
 		s.log.Error("vms: recovering interrupted volume changes", "error", err.Error())
 	}
+	if err := s.recoverClaims(ctx); err != nil {
+		s.log.Error("vms: recovering interrupted claims", "error", err.Error())
+	}
 	s.queue.OnExpire(s.sweepLogged)
 	return s, nil
 }

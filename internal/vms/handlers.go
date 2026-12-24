@@ -480,7 +480,9 @@ func (s *Service) runStart(ctx context.Context, v VM, job jobs.Job) error {
 	}
 	// A claimed server stopped before its claim job ran gets its volumes
 	// attached to the stopped instance first (§7.5).
-	if ok, err := s.finishClaim(audit.WithActor(ctx, audit.System), v); err != nil {
+	if ok, err := s.finishClaim(audit.WithActor(ctx, audit.System), v); errors.Is(err, errClaimBusy) {
+		return err
+	} else if err != nil {
 		return s.fail(ctx, v, job, StateBootstrapping, err)
 	} else if !ok {
 		return nil

@@ -70,34 +70,72 @@ func (s *Service) attachClaimed(ctx context.Context, v VM) error {
 	return nil
 }
 
-// claimPending reports whether the server's claim still waits for its
-// volumes.
-func (s *Service) claimPending(ctx context.Context, id string) (bool, error) {
-	var pending bool
-	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT claim_pending FROM vms WHERE id = ?`, id).Scan(&pending)
-	return pending, err
-}
+// vms.claim_pending: no claim waits, a claim waits for its volumes, or
+// a job (the claim job or a start) is attaching them.
+const (
+	claimNone      = 0
+	claimPending   = 1
+	claimAttaching = 2
+)
+
+// errClaimBusy means another job is attaching the claimed server's
+// volumes; the caller's job waits for it.
+var errClaimBusy = jobs.Defer("waiting for another job to attach the claimed server's volumes")
 
 // finishClaim attaches the volumes of a claimed server whose claim waits
-// for them and ends the wait. It reports false when the provider can't
-// attach and the server was provisioned again in place instead.
+// for them and ends the wait. It takes the claim first, so a claim job's
+// retry and a start can't both attach, or both provision the server
+// again; one that finds the claim taken answers errClaimBusy. A failure
+// gives the claim back for a retry or the next start. It reports false
+// when the provider can't attach and the server was provisioned again in
+// place instead.
 func (s *Service) finishClaim(ctx context.Context, v VM) (bool, error) {
-	pending, err := s.claimPending(ctx, v.ID)
-	if err != nil || !pending {
-		return true, err
-	}
-	if err := s.attachClaimed(ctx, v); errors.Is(err, providers.ErrUnsupported) {
-		return false, s.reprovision(ctx, v)
-	} else if err != nil {
+	wctx := context.WithoutCancel(ctx)
+	res, err := s.st.DB().ExecContext(wctx, `UPDATE vms SET claim_pending = ? WHERE id = ? AND claim_pending = ?`,
+		claimAttaching, v.ID, claimPending)
+	if err != nil {
 		return false, err
 	}
-	return true, s.claimAttached(ctx, v.ID)
+	if n, _ := res.RowsAffected(); n == 0 {
+		var state int
+		if err := s.st.DB().QueryRowContext(wctx, `SELECT claim_pending FROM vms WHERE id = ?`, v.ID).Scan(&state); err != nil {
+			return false, err
+		}
+		if state == claimNone {
+			return true, nil
+		}
+		return false, errClaimBusy
+	}
+	ok := true
+	err = s.attachClaimed(ctx, v)
+	switch {
+	case errors.Is(err, providers.ErrUnsupported):
+		ok, err = false, s.reprovision(ctx, v)
+	case err == nil:
+		err = s.claimAttached(ctx, v.ID)
+	}
+	// A claim neither attached nor provisioned again waits once more.
+	if _, rerr := s.st.DB().ExecContext(wctx, `UPDATE vms SET claim_pending = ? WHERE id = ? AND claim_pending = ?`,
+		claimPending, v.ID, claimAttaching); rerr != nil && err == nil {
+		err = rerr
+	}
+	if err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+// recoverClaims gives back the claims a job was attaching when the
+// control server stopped, for the claim job's retry or the next start.
+func (s *Service) recoverClaims(ctx context.Context) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET claim_pending = ? WHERE claim_pending = ?`, claimPending, claimAttaching)
+	return err
 }
 
 // claimAttached ends the server's pending claim, so its agent's next
 // plan read starts a run with its volumes.
 func (s *Service) claimAttached(ctx context.Context, id string) error {
-	_, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE vms SET claim_pending = 0 WHERE id = ?`, id)
+	_, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE vms SET claim_pending = ? WHERE id = ?`, claimNone, id)
 	return err
 }
 

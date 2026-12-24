@@ -77,7 +77,8 @@ func (c *apiCommand) findVolume(ref string) (string, error) {
 		if v.Id == ref {
 			return v.Id, nil
 		}
-		if v.Kind == gen.VolumeKindData && v.VmName != nil && *v.VmName == ref {
+		// A lost volume keeps its name but is never used again.
+		if v.Kind == gen.VolumeKindData && v.VmName != nil && *v.VmName == ref && v.State != gen.VolumeStateLost {
 			found = append(found, v.Id)
 		}
 	}
