@@ -71,6 +71,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/store/internal/storeseam"
 )
 
 // DefaultPath is where the control server keeps its database (PRD §9).
@@ -118,6 +119,22 @@ type options struct {
 // the system clock.
 func WithClock(c clock.Clock) Option {
 	return func(o *options) { o.clock = c }
+}
+
+// withoutSync opens the writer with synchronous(OFF) instead of FULL, so
+// commits are never synced to disk. It is for storetest, whose databases
+// are temporary files, and syncing every commit made its tests wait on
+// the disk. It reaches storetest only through storeseam, which no
+// package outside internal/store can import, so the control server
+// can't use it.
+func withoutSync() Option {
+	return func(o *options) {
+		o.writerDSN = func(abs string) string { return writerDSN(abs) + "&_pragma=synchronous%28OFF%29" }
+	}
+}
+
+func init() {
+	storeseam.WithoutSync = func() any { return withoutSync() }
 }
 
 // withMigrations replaces the embedded migrations, for tests.

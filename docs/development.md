@@ -72,7 +72,7 @@ New code comes with tests that keep its package, and the total, at or above the 
 
 Inside a `Tx` or `ReadTx` callback, use the `*sql.Tx` it passes for every statement. Calling `DB`, or starting another `Tx`, inside a `Tx` waits forever for the connection the transaction holds, and `ReadDB` inside a `Tx` doesn't see the transaction's uncommitted writes. Calling `ReadDB`, or starting another `ReadTx`, inside a `ReadTx` takes a second connection from the pool of four, so enough of them at once wait for each other forever.
 
-Tests that need a database call `storetest.New(t)` from `internal/store/storetest`, which opens a new file in the test's temporary directory with every migration applied and closes it when the test ends. The file is a copy of a database migrated once per test binary, since applying every migration to each test's file is slow under the race detector.
+Tests that need a database call `storetest.New(t)` from `internal/store/storetest`, which opens a new file in the test's temporary directory with every migration applied and closes it when the test ends. The file is a copy of a database migrated once per test binary, since applying every migration to each test's file is slow under the race detector. It opens with `synchronous(OFF)` instead of the server's `FULL`, through `internal/store/internal/storeseam`, which only packages under `internal/store` can import: the file is thrown away when the test ends, and syncing every commit to disk made the store's tests on CI about 40% slower. No product code can reach that setting, and `internal/store`'s own tests still check the default.
 
 ### Adding a migration
 
