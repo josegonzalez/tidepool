@@ -146,11 +146,31 @@ func TestRestoreFilesystemErrors(t *testing.T) {
 	if _, err := run(t, s, homesync.OpPush, src, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	// A read-only directory can't take its file.
+	// A read-only directory takes its file, and gets its mode last.
 	dst := t.TempDir()
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dst, "ro"), 0o755) })
-	if _, err := run(t, s, homesync.OpRestore, dst, []string{"zlink"}, 0); err == nil || !strings.Contains(err.Error(), "ro/file") {
-		t.Errorf("read-only directory = %v", err)
+	if _, err := run(t, s, homesync.OpRestore, dst, []string{"zlink"}, 0); err != nil {
+		t.Fatalf("read-only directory = %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(dst, "ro")); err != nil || fi.Mode().Perm() != 0o555 || read(t, dst, "ro/file") != "inside" {
+		t.Errorf("ro = %v, %v", fi, err)
+	}
+	// A restore that drops a read-only directory removes what was in it.
+	_ = os.Chmod(filepath.Join(src, "ro"), 0o755)
+	_ = os.RemoveAll(filepath.Join(src, "ro"))
+	_ = os.Remove(filepath.Join(src, "zlink"))
+	if _, err := run(t, s, homesync.OpPush, src, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := run(t, s, homesync.OpRestore, dst, nil, 0); err != nil || res.Deleted != 2 || exists(dst, "ro") {
+		t.Errorf("dropping a read-only directory = %+v, %v", res, err)
+	}
+	write(t, src, "ro/file", "inside", 0o644)
+	if err := os.Symlink("ro/file", filepath.Join(src, "zlink")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, s, homesync.OpPush, src, nil, 0); err != nil {
+		t.Fatal(err)
 	}
 	// A read-only home can't take its link.
 	home := t.TempDir()

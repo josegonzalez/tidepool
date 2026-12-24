@@ -4019,11 +4019,15 @@ paths:
         manifest, one of its blobs or the blobs' listing
         (`400 bad_request` otherwise); the manifest can't be deleted.
         PUT and DELETE need the write lease and a finished restore
-        (`409 not_lease_holder`). A PUT's URL signs its `size`, and the
-        PUTs must keep the home within `home.size`, 200,000 objects and
+        (`409 not_lease_holder`). A PUT's URL signs its `size`, and a
+        blob's its SHA-256, which the request carries in the answer's
+        `headers`. Each PUT counts until its URL expires: the pushed home
+        (`home_bytes`) must fit `home.size`, what object storage could
+        hold twice `home.size`, the objects 200,000, and the home's growth
         the owner's storage quota (`409 sync_limit` or
         `409 quota_exceeded`). URLs live five minutes. Rate-limited per
-        server (`429`). Served on the agent listener.
+        server (`429`), listing pages under a lighter limit. Served on
+        the agent listener.
       security: []
       requestBody:
         required: true
@@ -4076,11 +4080,14 @@ paths:
       summary: Report a sync home restore or push
       description: |
         A sync home server's agent reports each restore and push (PRD
-        §7.9.5). A restore that succeeded lets the lease holder write;
-        a push that succeeded is measured with the control server's own
-        listing of the prefix, which the storage quota counts. Failures
-        and left-out files show as the server's sync error. Served on
-        the agent listener.
+        §7.9.5). A restore that succeeded lets the lease holder write.
+        A push is the lease holder's only (`409 not_lease_holder`); one
+        that succeeded is measured with the control server's own listing
+        of the prefix, which the storage quota counts, when write URLs
+        were presigned since the last measure and at most once a minute,
+        and fails when the manifest it stored is over `home.size`.
+        Failures and left-out files show as the server's sync error.
+        Served on the agent listener.
       security: []
       requestBody:
         required: true
@@ -6111,6 +6118,11 @@ components:
           type: string
           maxLength: 1024
           description: A listing's continuation token.
+        home_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: On a PUT, the total size of the home the push stores, which `home.size` caps.
     AgentSyncPresignRequest:
       type: object
       required: [ops]
@@ -6132,6 +6144,11 @@ components:
         url:
           type: string
           description: A presigned URL, good for five minutes.
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Headers the request must carry, as the URL signs them (a blob's `x-amz-checksum-sha256`).
     AgentSyncPresign:
       type: object
       required: [urls]

@@ -485,7 +485,7 @@ func (s *Service) ForceTerminate(ctx context.Context, id string) (VM, jobs.Job, 
 func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, jobs.Job, error) {
 	from := []State{StatePending, StateProvisioning, StateBootstrapping, StateRunning, StateStopping, StateStopped, StateFailed}
 	var job jobs.Job
-	before := func(tx *sql.Tx, prev VM) error { return s.syncTerminateTx(ctx, tx, prev, force) }
+	before := func(tx *sql.Tx, prev VM) error { return s.syncTerminateTx(ctx, tx, prev, force, false) }
 	v, err := s.transitionChecked(ctx, id, from, StateTerminating, "vm.terminate", before,
 		s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever()))
 	if err != nil {
@@ -594,7 +594,11 @@ func (s *Service) actFor(ctx context.Context, id string, to State, a sysAction) 
 			return ErrState
 		}
 		if to == StateTerminating {
-			if err := s.syncTerminateTx(ctx, tx, v, false); err != nil {
+			// A stopped holder with unpushed changes is skipped, not
+			// acted on: nothing is lost, and the user is warned once.
+			if err := s.syncTerminateTx(ctx, tx, v, false, true); errors.Is(err, errSyncSkipped) {
+				return s.syncSkippedTx(ctx, tx, v, a.reason)
+			} else if err != nil {
 				return err
 			}
 		}

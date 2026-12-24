@@ -243,27 +243,47 @@ func TestSyncPresignChecks(t *testing.T) {
 			t.Errorf("%s = %v", name, err)
 		}
 	}
-	// Over home.size.
-	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 11 << 20}})
-	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "size") || !strings.HasPrefix(le.Error(), "vms: ") {
-		t.Errorf("over size = %v", err)
-	}
-	// Pending bytes count: two halves fit, a third doesn't.
-	for i, want := range []bool{true, true, false} {
-		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 4 << 20}})
-		if (err == nil) != want {
-			t.Errorf("put %d = %v", i, err)
+	// Over home.size, by a PUT or by the home it pushes, in rounded sizes.
+	for _, op := range []homesync.Op{{Op: "PUT", Key: blob, Size: 11 << 20}, {Op: "PUT", Key: blob, Size: 1, HomeBytes: 11<<20 + 7}} {
+		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{op})
+		if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "11M, over its 10M size") ||
+			!strings.HasPrefix(le.Error(), "vms: ") {
+			t.Errorf("over size = %v", err)
 		}
 	}
-	e.exec(`UPDATE sync_homes SET pending_bytes = 0, measured_keys = ? WHERE user_id = ?`, vms.MaxSyncObjects, vmstest.Ada)
-	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}})
+	// Every unexpired PUT counts, up to twice home.size: whatever the
+	// reports say, five fit and a sixth doesn't until they expire.
+	for i := range 6 {
+		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 4 << 20, HomeBytes: 8 << 20}})
+		if le, ok := errors.AsType[*vms.SyncLimitError](err); (err == nil) != (i < 5) || (i == 5 && (!ok || !strings.Contains(le.Message, "twice"))) {
+			t.Errorf("put %d = %v", i, err)
+		}
+		if err := e.svc.ReportSync(e.ctx, v.ID, vms.SyncReport{Kind: homesync.OpPush, OK: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.clock.Advance(vms.SyncURLTTL)
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 4 << 20, HomeBytes: 8 << 20}}); err != nil {
+		t.Errorf("after the URLs expired = %v", err)
+	}
+	e.clock.Advance(vms.SyncURLTTL)
+	// Objects: measured and presigned, the manifest aside; deletes go on.
+	e.exec(`UPDATE sync_homes SET measured_keys = ? WHERE user_id = ?`, vms.MaxSyncObjects-1, vmstest.Ada)
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
+		t.Errorf("the last object = %v", err)
+	}
+	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}})
 	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "objects") {
 		t.Errorf("over objects = %v", err)
 	}
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 10},
+		{Op: "DELETE", Key: blob}}); err != nil {
+		t.Errorf("manifest and delete over objects = %v", err)
+	}
 	e.exec(`UPDATE sync_homes SET measured_keys = 0 WHERE user_id = ?`, vmstest.Ada)
-	// The storage quota.
+	// The storage quota counts the home's growth past its measured size.
 	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: 1 << 20, Action: "block"}
-	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 2 << 20}})
+	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1, HomeBytes: 2 << 20}})
 	if _, ok := errors.AsType[*quotas.ExceededError](err); !ok {
 		t.Errorf("over quota = %v", err)
 	}
@@ -320,6 +340,9 @@ func TestSyncReportsErrors(t *testing.T) {
 		t.Errorf("status = %+v", st)
 	}
 	// A push that can't be measured keeps the last measurement.
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("c", 64))}}); err != nil {
+		t.Fatal(err)
+	}
 	e.store.Fail = func(r *http.Request) int { return http.StatusInternalServerError }
 	if err := e.svc.ReportSync(e.ctx, v.ID, vms.SyncReport{Kind: homesync.OpPush, OK: true}); err != nil {
 		t.Fatal(err)

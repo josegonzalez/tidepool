@@ -45,6 +45,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
@@ -310,7 +311,12 @@ type Service struct {
 	refresh      func(ctx context.Context, vmID string) error
 	syncPush     func(ctx context.Context, vmID string) error
 	objHTTP      *http.Client
-	beats        heartbeats
+	// measuring holds a mutex per user whose sync home is being
+	// measured, so one runs at a time.
+	measuring sync.Map
+	// syncObjects, when set, replaces MaxSyncObjects, for tests.
+	syncObjects int
+	beats       heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
 	live liveSessions

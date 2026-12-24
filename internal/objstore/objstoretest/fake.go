@@ -7,6 +7,8 @@ package objstoretest
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -151,6 +153,13 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "short body", http.StatusBadRequest)
 			return
 		}
+		if want := r.Header.Get(objstore.ChecksumHeader); want != "" {
+			sum := sha256.Sum256(b)
+			if base64.StdEncoding.EncodeToString(sum[:]) != want {
+				http.Error(w, "BadDigest", http.StatusBadRequest)
+				return
+			}
+		}
 		f.objects[key] = b
 	case http.MethodDelete:
 		delete(f.objects, key)
@@ -223,7 +232,16 @@ func (f *Fake) verify(r *http.Request) int {
 			headers[h] = r.Host
 		case "content-length":
 			headers[h] = strconv.FormatInt(r.ContentLength, 10)
+		case objstore.ChecksumHeader:
+			headers[h] = r.Header.Get(h)
 		default:
+			return http.StatusForbidden
+		}
+	}
+	// As S3 does, an x-amz-* header the URL didn't sign is refused.
+	for name := range r.Header {
+		n := strings.ToLower(name)
+		if _, ok := headers[n]; !ok && strings.HasPrefix(n, "x-amz-") {
 			return http.StatusForbidden
 		}
 	}

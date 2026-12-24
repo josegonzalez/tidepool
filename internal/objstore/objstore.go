@@ -4,15 +4,18 @@
 // the few operations the control server makes itself with them.
 //
 // URLs are path-style (endpoint/bucket/key), which every S3-compatible
-// store serves. A presigned URL signs only the host header and an
-// unsigned payload, and its query, so whoever holds it can make exactly
-// that request, on exactly that key, until it expires.
+// store serves. A presigned URL signs the host header, a PUT's
+// Content-Length and, for a blob, its x-amz-checksum-sha256, and its
+// query, so whoever holds it can make exactly that request, on exactly
+// that key, until it expires. S3 refuses a presigned request carrying
+// x-amz-* headers it didn't sign, so no other is allowed.
 package objstore
 
 import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -122,12 +125,33 @@ func (c *Client) Presign(op, key, after string, size int64, expires time.Duratio
 		}
 		length = size
 	}
-	return method, c.sign(method, path, q, length, expires), nil
+	return method, c.sign(method, path, q, length, nil, expires), nil
+}
+
+// ChecksumHeader is the header that carries a PUT's SHA-256, base64, so
+// the store refuses a body that doesn't match it.
+const ChecksumHeader = "x-amz-checksum-sha256"
+
+// PresignPut is Presign of a PUT of size bytes whose SHA-256 is sum
+// (hex): it signs ChecksumHeader too, and returns the headers the
+// request must carry.
+func (c *Client) PresignPut(key string, size int64, sum string, expires time.Duration) (rawURL string, headers map[string]string,
+	err error) {
+	raw, err := hex.DecodeString(sum)
+	if err != nil || len(raw) != sha256.Size {
+		return "", nil, errors.New("objstore: a checksum is a hex SHA-256")
+	}
+	if _, _, err := c.Presign(OpPut, key, "", size, expires); err != nil {
+		return "", nil, err
+	}
+	headers = map[string]string{ChecksumHeader: base64.StdEncoding.EncodeToString(raw)}
+	return c.sign(http.MethodPut, "/"+c.cfg.Bucket+"/"+key, url.Values{}, size, headers, expires), headers, nil
 }
 
 // sign presigns method on path (unescaped, starting with /) with the
-// query q, and the Content-Length length unless it is negative.
-func (c *Client) sign(method, path string, q url.Values, length int64, expires time.Duration) string {
+// query q, the Content-Length length unless it is negative, and the
+// extra headers (lower-case names).
+func (c *Client) sign(method, path string, q url.Values, length int64, extra map[string]string, expires time.Duration) string {
 	now := c.now().UTC()
 	date := now.Format("20060102")
 	stamp := now.Format("20060102T150405Z")
@@ -139,6 +163,9 @@ func (c *Client) sign(method, path string, q url.Values, length int64, expires t
 	headers := map[string]string{"host": c.base.Host}
 	if length >= 0 {
 		headers["content-length"] = strconv.FormatInt(length, 10)
+	}
+	for k, v := range extra {
+		headers[k] = v
 	}
 	q.Set("X-Amz-SignedHeaders", SignedHeaders(headers))
 	basePath := strings.TrimRight(c.base.Path, "/")
@@ -306,6 +333,15 @@ func redactURL(err error) error {
 		return ue.Err
 	}
 	return err
+}
+
+// Open returns key's content, which the caller closes.
+func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	resp, err := c.do(ctx, OpGet, key, "")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
 }
 
 // Exists reports whether key exists.

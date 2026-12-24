@@ -1,6 +1,8 @@
 package objstoretest_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -102,6 +104,56 @@ func TestFakeRefuses(t *testing.T) {
 	}
 	if len(f.Keys("")) != 1 {
 		t.Error("Keys")
+	}
+}
+
+func TestFakeChecksums(t *testing.T) {
+	t.Parallel()
+	f := objstoretest.New(t, nil)
+	c, err := objstore.New(f.Config(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("blob"))
+	if _, _, err := c.PresignPut("k", 4, "nothex", time.Minute); err == nil {
+		t.Error("a bad checksum presigned")
+	}
+	u, h, err := c.PresignPut("k", 4, hex.EncodeToString(sum[:]), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(body string, headers map[string]string) int {
+		req, _ := http.NewRequest(http.MethodPut, u, strings.NewReader(body))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Another body of the length, no checksum header, or an unsigned
+	// x-amz header are refused; the blob with its header is stored.
+	if code := send("blub", h); code != http.StatusBadRequest {
+		t.Errorf("other body = %d", code)
+	}
+	if code := send("blob", nil); code != http.StatusForbidden {
+		t.Errorf("no header = %d", code)
+	}
+	extra := map[string]string{"x-amz-acl": "public-read"}
+	for k, v := range h {
+		extra[k] = v
+	}
+	if code := send("blob", extra); code != http.StatusForbidden {
+		t.Errorf("unsigned header = %d", code)
+	}
+	if code := send("blob", h); code != http.StatusOK {
+		t.Errorf("blob = %d", code)
+	}
+	if b, _ := f.Get("k"); string(b) != "blob" {
+		t.Errorf("stored %q", b)
 	}
 }
 

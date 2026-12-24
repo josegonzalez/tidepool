@@ -422,7 +422,9 @@ func (s *Service) CheckTimers(ctx context.Context) (int, time.Time, error) {
 			}
 			acted, err := s.timerAction(ctx, v.ID, set, reason)
 			if err != nil {
-				return ran, next, err
+				// One server's failure doesn't hold up the others'.
+				s.log.Error("vms: running a server's timer action", "vm", v.ID, "error", err.Error())
+				continue
 			}
 			if acted {
 				ran++

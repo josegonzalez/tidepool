@@ -2799,6 +2799,9 @@ type AgentSyncOp struct {
 	// After A listing's continuation token.
 	After *string `json:"after,omitempty"`
 
+	// HomeBytes On a PUT, the total size of the home the push stores, which `home.size` caps.
+	HomeBytes *int64 `json:"home_bytes,omitempty"`
+
 	// Key The key relative to the owner's home prefix, `manifest.json`, `blobs/<sha256>`, or `blobs/` for a listing.
 	Key string        `json:"key"`
 	Op  AgentSyncOpOp `json:"op"`
@@ -2856,7 +2859,9 @@ type AgentSyncReportKind string
 
 // AgentSyncSigned defines model for AgentSyncSigned.
 type AgentSyncSigned struct {
-	Method string `json:"method"`
+	// Headers Headers the request must carry, as the URL signs them (a blob's `x-amz-checksum-sha256`).
+	Headers *map[string]string `json:"headers,omitempty"`
+	Method  string             `json:"method"`
 
 	// Url A presigned URL, good for five minutes.
 	Url string `json:"url"`

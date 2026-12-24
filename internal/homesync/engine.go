@@ -32,12 +32,28 @@ type Op struct {
 	Key   string `json:"key"`
 	Size  int64  `json:"size,omitempty"`
 	After string `json:"after,omitempty"`
+	// HomeBytes is, on a PUT, the total size of the home the push
+	// stores, which home.size caps.
+	HomeBytes int64 `json:"home_bytes,omitempty"`
 }
 
-// Signed is a presigned request.
+// Signed is a presigned request, and the headers it must carry.
 type Signed struct {
-	Method string `json:"method"`
-	URL    string `json:"url"`
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// PresignOp presigns op on the home at prefix with c, for ttl. A blob's
+// PUT signs the blob's SHA-256, its name, so object storage refuses a
+// body that isn't the blob.
+func PresignOp(c *objstore.Client, prefix string, op Op, ttl time.Duration) (Signed, error) {
+	if op.Op == objstore.OpPut && op.Key != ManifestKey {
+		u, h, err := c.PresignPut(prefix+op.Key, op.Size, strings.TrimPrefix(op.Key, BlobsPrefix), ttl)
+		return Signed{Method: http.MethodPut, URL: u, Headers: h}, err
+	}
+	m, u, err := c.Presign(op.Op, prefix+op.Key, op.After, op.Size, ttl)
+	return Signed{Method: m, URL: u}, err
 }
 
 // Broker presigns operations on the home's prefix, one Signed per Op,
@@ -170,6 +186,9 @@ func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (
 			req.Body = http.NoBody
 		}
 	}
+	for k, v := range s.Headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := e.HTTP.Do(req)
 	if err != nil {
 		// The URL holds a signature: keep it out of the error.
@@ -260,7 +279,7 @@ func (e *Engine) restore(ctx context.Context) (Result, error) {
 		return res, fmt.Errorf("homesync: making the home: %w", err)
 	}
 	old := e.localState()
-	var fetch []Entry
+	var fetch, dirs []Entry
 	remote := map[string]bool{}
 	for _, en := range m.Entries {
 		remote[en.Path] = true
@@ -272,6 +291,7 @@ func (e *Engine) restore(ctx context.Context) (Result, error) {
 			if err := e.restoreDir(en); err != nil {
 				return res, err
 			}
+			dirs = append(dirs, en)
 		case TypeSymlink:
 			if err := e.restoreLink(en); err != nil {
 				return res, err
@@ -289,6 +309,13 @@ func (e *Engine) restore(ctx context.Context) (Result, error) {
 	}
 	res.Transferred = len(fetch)
 	res.Deleted = e.removeGone(old, remote)
+	// Directory modes go on last, deepest first, so a read-only one (as
+	// Go's module cache makes) is filled first.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Chmod(e.abs(dirs[i].Path), fs.FileMode(dirs[i].Mode&0o777)); err != nil {
+			return res, fmt.Errorf("homesync: restoring %s: %w", dirs[i].Path, err)
+		}
+	}
 	return res, e.saveState(m)
 }
 
@@ -323,7 +350,8 @@ func (e *Engine) restoreDir(en Entry) error {
 	if err := os.MkdirAll(p, 0o700); err != nil {
 		return fmt.Errorf("homesync: restoring %s: %w", en.Path, err)
 	}
-	if err := os.Chmod(p, fs.FileMode(en.Mode&0o777)); err != nil {
+	// Writable by its owner until restore sets its mode last.
+	if err := os.Chmod(p, fs.FileMode(en.Mode&0o777|0o700)); err != nil {
 		return fmt.Errorf("homesync: restoring %s: %w", en.Path, err)
 	}
 	return nil
@@ -426,11 +454,33 @@ func (e *Engine) removeGone(old map[string]Entry, remote map[string]bool) int {
 	sort.Slice(gone, func(i, j int) bool { return gone[i].Path > gone[j].Path })
 	n := 0
 	for _, en := range gone {
-		if os.Remove(e.abs(en.Path)) == nil {
+		if removeIn(e.abs(en.Path)) == nil {
 			n++
 		}
 	}
 	return n
+}
+
+// removeIn removes p, making its directory writable by its owner for
+// the while when it isn't.
+func removeIn(p string) error {
+	err := os.Remove(p)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	dir := filepath.Dir(p)
+	fi, serr := os.Stat(dir)
+	if serr != nil || fi.Mode().Perm()&0o300 == 0o300 {
+		return err
+	}
+	if err := os.Chmod(dir, fi.Mode().Perm()|0o300); err != nil {
+		return err
+	}
+	err = os.Remove(p)
+	if cerr := os.Chmod(dir, fi.Mode().Perm()); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // scan walks the home, leaving out excluded paths and what isn't a
@@ -608,7 +658,7 @@ func (e *Engine) push(ctx context.Context) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	s, err := e.presignOne(ctx, Op{Op: objstore.OpPut, Key: ManifestKey, Size: int64(len(body))})
+	s, err := e.presignOne(ctx, Op{Op: objstore.OpPut, Key: ManifestKey, Size: int64(len(body)), HomeBytes: m.Bytes()})
 	if err != nil {
 		return res, err
 	}
@@ -653,7 +703,7 @@ func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, 
 		part := list[i:min(i+batch, len(list))]
 		ops := make([]Op, len(part))
 		for j, en := range part {
-			ops[j] = Op{Op: objstore.OpPut, Key: BlobKey(en.Hash), Size: en.Size}
+			ops[j] = Op{Op: objstore.OpPut, Key: BlobKey(en.Hash), Size: en.Size, HomeBytes: m.Bytes()}
 		}
 		signed, err := e.presignAll(ctx, ops)
 		if err != nil {
@@ -712,18 +762,18 @@ func (e *Engine) uploadOne(ctx context.Context, en Entry, s Signed) (bool, error
 	h := sha256.New()
 	body := &hashingReader{r: io.LimitReader(f, en.Size), h: h}
 	resp, err := e.do(ctx, s, body, en.Size)
-	if body.n != en.Size {
-		// Short: the file shrank, so the request couldn't be sent whole.
-		if resp != nil {
-			_ = resp.Body.Close()
-		}
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if body.n != en.Size || hex.EncodeToString(h.Sum(nil)) != en.Hash {
+		// The file changed since it was hashed: short, so the request
+		// couldn't be sent whole, or refused by its signed checksum.
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("homesync: pushing %s: %w", en.Path, err)
 	}
-	_ = resp.Body.Close()
-	return hex.EncodeToString(h.Sum(nil)) == en.Hash, nil
+	return true, nil
 }
 
 // hashingReader hashes and counts what is read through it.

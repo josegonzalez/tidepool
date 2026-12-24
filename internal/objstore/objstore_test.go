@@ -164,6 +164,40 @@ func TestFakeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestOpenAndPresignPut(t *testing.T) {
+	t.Parallel()
+	f := objstoretest.New(t, nil)
+	c, err := objstore.New(f.Config(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Open(context.Background(), "k"); !objstore.IsNotFound(err) {
+		t.Errorf("Open of a missing key = %v", err)
+	}
+	f.Put("k", []byte("v"))
+	body, err := c.Open(context.Background(), "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(body)
+	_ = body.Close()
+	if string(b) != "v" {
+		t.Errorf("Open = %q", b)
+	}
+	for _, sum := range []string{"zz", strings.Repeat("a", 62)} {
+		if _, _, err := c.PresignPut("k", 1, sum, time.Minute); err == nil {
+			t.Errorf("checksum %q presigned", sum)
+		}
+	}
+	if _, _, err := c.PresignPut("k", -1, strings.Repeat("a", 64), time.Minute); err == nil {
+		t.Error("a PUT without a size presigned")
+	}
+	u, h, err := c.PresignPut("k", 1, strings.Repeat("a", 64), time.Minute)
+	if err != nil || h[objstore.ChecksumHeader] == "" || !strings.Contains(u, "x-amz-checksum-sha256") {
+		t.Errorf("PresignPut = %q, %v, %v", u, h, err)
+	}
+}
+
 func TestClientErrors(t *testing.T) {
 	t.Parallel()
 	f := objstoretest.New(t, nil)

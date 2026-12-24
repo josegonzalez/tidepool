@@ -4,8 +4,24 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 )
+
+// HumanSize is n bytes rounded to one decimal of the largest unit that
+// fits (K, M, G or T, powers of 1024), for messages: 1536 is "1.5K".
+func HumanSize(n int64) string {
+	units := []string{"K", "M", "G", "T"}
+	if n < 1<<10 {
+		return strconv.FormatInt(n, 10)
+	}
+	v, i := float64(n)/(1<<10), 0
+	for v >= 1<<10 && i < len(units)-1 {
+		v /= 1 << 10
+		i++
+	}
+	return strings.TrimSuffix(strconv.FormatFloat(v, 'f', 1, 64), ".0") + units[i]
+}
 
 // Exclude patterns (§7.9.5): the template's home.excludes and each
 // user's own, which sync pushes and home snapshots leave out.
@@ -21,7 +37,7 @@ const (
 // for directories only. One containing "/" (other than a trailing one)
 // or starting "~/" is anchored at the home; one without matches that
 // name anywhere. It can't be absolute, climb out with "..", negate with
-// "!", use "**", or name the whole home.
+// "!", use "**", or name or match the whole home (as "*" does).
 func CheckExclude(p string) error {
 	switch {
 	case p == "":
@@ -41,10 +57,17 @@ func CheckExclude(p string) error {
 	if rel == "" || rel == "~" || rel == "." {
 		return errors.New("names the whole home")
 	}
+	everything := true
 	for seg := range strings.SplitSeq(rel, "/") {
 		if seg == ".." || seg == "." || seg == "" {
 			return errors.New(`has an empty, "." or ".." part`)
 		}
+		if strings.Trim(seg, "*") != "" {
+			everything = false
+		}
+	}
+	if everything {
+		return errors.New("matches everything in the home")
 	}
 	if _, err := path.Match(rel, ""); err != nil {
 		return errors.New("isn't a valid glob")

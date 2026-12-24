@@ -145,9 +145,10 @@ func TestSyncRestoreStep(t *testing.T) {
 	if msg, err := s.restore(t.Context()); err != nil || !strings.Contains(msg, "pushed the changes") || r.ops()[3] != homesync.OpPush {
 		t.Errorf("unpushed = %q, %v (%v)", msg, err, r.ops())
 	}
+	// One whose push fails comes up all the same, keeping them.
 	r.err = errors.New(strings.Repeat("e", 3000))
-	if _, err := s.restore(t.Context()); err == nil || !strings.Contains(err.Error(), "pushing the changes") {
-		t.Errorf("failed unpushed = %v", err)
+	if msg, err := s.restore(t.Context()); err != nil || !strings.Contains(msg, "couldn't push the changes") || len(msg) > 1024 {
+		t.Errorf("failed unpushed = %q, %v", msg, err)
 	}
 	if rep := c.lastReport(); rep.Ok || len(*rep.Error) > 2048 {
 		t.Errorf("failed report = %+v", rep)
@@ -320,6 +321,66 @@ func TestSyncRestoreStepFunc(t *testing.T) {
 
 // TestExecSyncRunner runs a push and a restore in a worker process (this
 // test binary, as `home-sync`) against a fake object store.
+func TestSyncRetriesRateLimits(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Now())
+	limited := &APIError{Status: http.StatusTooManyRequests, RetryAfter: 3 * time.Second}
+	// Retry-After counts while it is longer than the doubling backoff.
+	var mu sync.Mutex
+	calls := 0
+	req := retryLimited(clk, func(context.Context, string, string, any, any) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls < 3 {
+			return limited
+		}
+		return nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- req(t.Context(), http.MethodPost, "/agent/sync/presign", nil, nil) }()
+	for _, wait := range []time.Duration{3 * time.Second, 3 * time.Second} {
+		if err := clk.BlockUntil(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		clk.Advance(wait)
+	}
+	if err := <-done; err != nil || calls != 3 {
+		t.Errorf("err = %v after %d calls", err, calls)
+	}
+	// Other errors aren't retried, and a limit that lasts gives up.
+	other := errors.New("refused")
+	if err := retryLimited(clk, func(context.Context, string, string, any, any) error { return other })(t.Context(), "", "", nil,
+		nil); !errors.Is(err, other) {
+		t.Errorf("other = %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cclk := clock.NewFake(time.Now())
+	go func() {
+		done <- retryLimited(cclk, func(context.Context, string, string, any, any) error { return limited })(ctx, "", "", nil, nil)
+	}()
+	if err := cclk.BlockUntil(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, limited) {
+		t.Errorf("cancelled = %v", err)
+	}
+	lclk := clock.NewFake(time.Now())
+	go func() {
+		done <- retryLimited(lclk, func(context.Context, string, string, any, any) error { return limited })(t.Context(), "", "", nil, nil)
+	}()
+	for range syncRetries - 1 {
+		if err := lclk.BlockUntil(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		lclk.Advance(syncRetryMax)
+	}
+	if err := <-done; !errors.Is(err, limited) {
+		t.Errorf("lasting = %v", err)
+	}
+}
+
 func TestExecSyncRunner(t *testing.T) {
 	t.Parallel()
 	exe, err := os.Executable()

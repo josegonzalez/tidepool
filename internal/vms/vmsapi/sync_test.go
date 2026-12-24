@@ -10,6 +10,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -150,6 +151,15 @@ func TestAgentSyncRateLimitAndHosts(t *testing.T) {
 	}
 	if last.StatusCode != http.StatusTooManyRequests || last.Header.Get("Retry-After") == "" {
 		t.Errorf("last = %d %s", last.StatusCode, last.Body)
+	}
+	// Listing pages count against a limit of their own.
+	list := gen.AgentSyncPresignRequest{Ops: []gen.AgentSyncOp{{Op: gen.AgentSyncOpOpLIST, Key: homesync.BlobsPrefix}}}
+	if resp := e.post(t, c, "/agent/sync/presign", list); resp.StatusCode != http.StatusOK {
+		t.Errorf("list = %d %s", resp.StatusCode, resp.Body)
+	}
+	get := gen.AgentSyncPresignRequest{Ops: []gen.AgentSyncOp{{Op: gen.AgentSyncOpOpGET, Key: homesync.ManifestKey}}}
+	if resp := e.post(t, c, "/agent/sync/presign", get); resp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("get = %d %s", resp.StatusCode, resp.Body)
 	}
 	k, csr := agentKey(t)
 	hc, err := e.PKI.IssueAgent(pki.Identity{Kind: pki.KindHost, ID: "h1"}, csr)

@@ -137,7 +137,7 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 			case "push":
 				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpPush, OK: true, Result: homesync.Result{Files: 42}})
 			case "fail":
-				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpPush, Error: r.FormValue("error")})
+				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpRestore, Error: r.FormValue("error")})
 			default:
 				err = errors.New("do must be lease, restore, push or fail")
 			}

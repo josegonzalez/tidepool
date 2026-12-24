@@ -25,6 +25,9 @@ func TestCheckExclude(t *testing.T) {
 		"a/../b":                             `".."`,
 		"a//b":                               "empty",
 		"[":                                  "glob",
+		"*":                                  "everything",
+		"~/*/":                               "everything",
+		"*/*":                                "everything",
 	} {
 		err := CheckExclude(p)
 		if err == nil || !strings.Contains(err.Error(), want) {

@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,6 +12,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/agentlimit"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -23,10 +23,15 @@ import (
 
 // The sync routes' rate, per server (PRD §7.9.5): a burst of syncBurst
 // requests and one more each syncEvery. A push of many new files asks
-// for a batch of MaxSyncBatch URLs at a time.
+// for a batch of MaxSyncBatch URLs at a time. A presign of listing pages
+// only counts against a lighter limit of its own, listBurst and one
+// more each listEvery, so a large home's listing doesn't use up the
+// rest; the agent waits and retries a 429.
 const (
 	syncBurst = 120
 	syncEvery = 250 * time.Millisecond
+	listBurst = 600
+	listEvery = 50 * time.Millisecond
 	// maxSyncBody bounds a sync request's body: a presign batch.
 	maxSyncBody = 64 << 10
 )
@@ -44,6 +49,7 @@ type syncAPI struct {
 	clk   clock.Clock
 	log   *slog.Logger
 	limit *agentlimit.Limits
+	lists *agentlimit.Limits
 }
 
 // MountSync returns the function that adds the sync home routes to the
@@ -52,7 +58,8 @@ type syncAPI struct {
 // /agent/sync/report. Their access rules (Agent rules) are in
 // internal/auth's route policy, checked by auth.AgentGate.
 func MountSync(o SyncOptions) func(chi.Router) {
-	a := &syncAPI{svc: o.Service, clk: o.Clock, log: o.Logger, limit: agentlimit.New(syncBurst, syncEvery, agentlimit.MaxAgents)}
+	a := &syncAPI{svc: o.Service, clk: o.Clock, log: o.Logger, limit: agentlimit.New(syncBurst, syncEvery, agentlimit.MaxAgents),
+		lists: agentlimit.New(listBurst, listEvery, agentlimit.MaxAgents)}
 	if a.clk == nil {
 		a.clk = clock.New()
 	}
@@ -69,18 +76,30 @@ func MountSync(o SyncOptions) func(chi.Router) {
 // server is the server whose agent made the request, once it passed the
 // rate limit; false when it answered.
 func (a *syncAPI) server(w http.ResponseWriter, r *http.Request) (pki.Identity, bool) {
+	id, ok := a.identity(w, r)
+	return id, ok && a.take(w, a.limit, id)
+}
+
+// identity is the server whose agent made the request; false when it
+// answered.
+func (a *syncAPI) identity(w http.ResponseWriter, r *http.Request) (pki.Identity, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	agent, _ := enrollapi.AgentFrom(r.Context())
 	if agent.Identity.Kind != pki.KindVM {
 		server.WriteError(w, http.StatusForbidden, "not_a_server", "Only servers' agents sync homes.")
 		return pki.Identity{}, false
 	}
-	if ok, wait := a.limit.Take(agent.Identity, a.clk.Now()); !ok {
+	return agent.Identity, true
+}
+
+// take takes a request from limit for id; false when it answered 429.
+func (a *syncAPI) take(w http.ResponseWriter, limit *agentlimit.Limits, id pki.Identity) bool {
+	if ok, wait := limit.Take(id, a.clk.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 		server.WriteError(w, http.StatusTooManyRequests, "rate_limited", "The agent is syncing too fast.")
-		return pki.Identity{}, false
+		return false
 	}
-	return agent.Identity, true
+	return true
 }
 
 func (a *syncAPI) lease(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +120,7 @@ func (a *syncAPI) lease(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *syncAPI) presign(w http.ResponseWriter, r *http.Request) {
-	id, ok := a.server(w, r)
+	id, ok := a.identity(w, r)
 	if !ok {
 		return
 	}
@@ -109,12 +128,22 @@ func (a *syncAPI) presign(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, maxSyncBody, &in) {
 		return
 	}
+	limit := a.lists
 	ops := make([]homesync.Op, len(in.Ops))
 	for i, op := range in.Ops {
 		ops[i] = homesync.Op{Op: string(op.Op), Key: op.Key, Size: -1, After: deref(op.After)}
 		if op.Size != nil {
 			ops[i].Size = *op.Size
 		}
+		if op.HomeBytes != nil {
+			ops[i].HomeBytes = *op.HomeBytes
+		}
+		if op.Op != gen.AgentSyncOpOpLIST {
+			limit = a.limit
+		}
+	}
+	if !a.take(w, limit, id) {
+		return
 	}
 	signed, err := a.svc.PresignSync(r.Context(), id.ID, ops)
 	if err != nil {
@@ -124,6 +153,10 @@ func (a *syncAPI) presign(w http.ResponseWriter, r *http.Request) {
 	out := gen.AgentSyncPresign{Urls: make([]gen.AgentSyncSigned, len(signed))}
 	for i, s := range signed {
 		out.Urls[i] = gen.AgentSyncSigned{Method: s.Method, Url: s.URL}
+		if len(s.Headers) > 0 {
+			h := s.Headers
+			out.Urls[i].Headers = &h
+		}
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 }
@@ -213,15 +246,4 @@ func SyncJSON(st vms.SyncStatus) gen.VMSync {
 
 // HumanSize is n bytes to one decimal in the largest unit it fills, as
 // "1.5G", or whole bytes below 1K.
-func HumanSize(n int64) string {
-	units := []string{"K", "M", "G", "T"}
-	if n < 1<<10 {
-		return strconv.FormatInt(n, 10)
-	}
-	v, i := float64(n)/(1<<10), 0
-	for v >= 1<<10 && i < len(units)-1 {
-		v /= 1 << 10
-		i++
-	}
-	return strings.TrimSuffix(strconv.FormatFloat(v, 'f', 1, 64), ".0") + units[i]
-}
+func HumanSize(n int64) string { return config.HumanSize(n) }

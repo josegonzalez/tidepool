@@ -52,11 +52,11 @@ func (s *store) Presign(_ context.Context, ops []homesync.Op) ([]homesync.Signed
 		if err := homesync.CheckOp(op); err != nil {
 			return nil, err
 		}
-		m, u, err := s.client.Presign(op.Op, prefix+op.Key, op.After, op.Size, time.Minute)
+		signed, err := homesync.PresignOp(s.client, prefix, op, time.Minute)
 		if err != nil {
 			return nil, err
 		}
-		out[i] = homesync.Signed{Method: m, URL: u}
+		out[i] = signed
 	}
 	return out, nil
 }

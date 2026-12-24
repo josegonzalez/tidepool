@@ -61,6 +61,9 @@ func CheckOp(op Op) error {
 	if op.Op == objstore.OpPut && (op.Size < 0 || op.Size > MaxObject) {
 		return fmt.Errorf("a PUT's size must be from 0 to %d", int64(MaxObject))
 	}
+	if op.HomeBytes < 0 {
+		return errors.New("home_bytes can't be negative")
+	}
 	return nil
 }
 

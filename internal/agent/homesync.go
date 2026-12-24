@@ -205,8 +205,8 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 		for i, op := range ops {
 			o := gen.AgentSyncOp{Op: gen.AgentSyncOpOp(op.Op), Key: op.Key}
 			if op.Op == "PUT" {
-				size := op.Size
-				o.Size = &size
+				size, home := op.Size, op.HomeBytes
+				o.Size, o.HomeBytes = &size, &home
 			}
 			if op.After != "" {
 				after := op.After
@@ -221,6 +221,9 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 		signed := make([]homesync.Signed, len(out.Urls))
 		for i, u := range out.Urls {
 			signed[i] = homesync.Signed{Method: u.Method, URL: u.Url}
+			if u.Headers != nil {
+				signed[i].Headers = *u.Headers
+			}
 		}
 		return signed, nil
 	})
@@ -271,9 +274,13 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("taking the sync home's write lease: %w", err)
 	}
 	if l.Role == gen.AgentSyncLeaseRoleWriter && l.Unpushed {
+		// The home holds changes object storage doesn't: never restored
+		// over. A push that fails is reported, and the server comes up
+		// keeping them and the lease, and pushes again on its interval.
 		res, err := s.run(ctx, homesync.OpPush, plan, uid, gid, req)
 		if err != nil {
-			return "", fmt.Errorf("pushing the changes the server kept: %w", err)
+			return fmt.Sprintf("couldn't push the changes this server kept, so it keeps them and the write lease and tries again "+
+				"every %ds: %s", plan.PushIntervalSeconds, keepStart(err.Error(), 512)), nil
 		}
 		return fmt.Sprintf("pushed the changes this server kept (%d files, %d bytes); it holds the write lease", res.Files, res.Bytes), nil
 	}
@@ -323,12 +330,43 @@ func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	_ = st.Finish(err)
 }
 
-// syncRequesterFor makes requests with cert.
+// syncRequesterFor makes requests with cert, waiting and trying again
+// when the control server answers 429.
 func (a *Agent) syncRequesterFor(cert *tls.Certificate) syncRequester {
-	return func(ctx context.Context, method, path string, body, out any) error {
+	return retryLimited(a.clock, func(ctx context.Context, method, path string, body, out any) error {
 		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		defer cancel()
 		return a.do(rctx, method, path, cert, body, out, maxSyncResponse)
+	})
+}
+
+// Waits after a 429 from the sync routes: the server's Retry-After, at
+// least syncRetryMin, doubling to syncRetryMax, for syncRetries tries.
+const (
+	syncRetries  = 8
+	syncRetryMin = time.Second
+	syncRetryMax = 30 * time.Second
+)
+
+// retryLimited is req, tried again after a wait when it is refused with
+// 429.
+func retryLimited(clk clock.Clock, req syncRequester) syncRequester {
+	return func(ctx context.Context, method, path string, body, out any) error {
+		wait := syncRetryMin
+		for i := 0; ; i++ {
+			err := req(ctx, method, path, body, out)
+			ae, ok := errors.AsType[*APIError](err)
+			if !ok || ae.Status != http.StatusTooManyRequests || i == syncRetries-1 {
+				return err
+			}
+			d := max(wait, ae.RetryAfter)
+			select {
+			case <-ctx.Done():
+				return err
+			case <-clk.After(d):
+			}
+			wait = min(wait*2, syncRetryMax)
+		}
 	}
 }
 
