@@ -1,0 +1,57 @@
+{{/* The session page's archive card (PRD §7.16, sessionarchive.go):
+     where the recording is, when its copies are deleted, and the
+     button that fetches an archived recording back, with its progress.
+     While a fetch is queued or running the card polls itself every
+     second; the answer once the copy has landed reloads the page. */}}
+{{define "session-archive" -}}
+<section id="session-archive" class="card session-archive" aria-labelledby="archive-heading" data-archive-state="{{.State}}"
+  {{- if and .Fetch .Fetch.Polling}} hx-get="{{.Href}}" hx-trigger="every 1s" hx-swap="outerHTML"{{end}}>
+  <div class="card-head"><h2 id="archive-heading">Retention</h2></div>
+  <dl class="facts">
+    <div><dt>Where</dt><dd data-archive-where>
+      {{- if eq .State "deleted"}}deleted{{with .DeletedAt.ISO}} on <time datetime="{{.}}">{{$.DeletedAt.Text}}</time>{{end}}
+      {{- else if eq .State "local"}}on this server's disk, not archived yet
+      {{- else if .OnDisk}}{{if eq .State "rehydrated"}}fetched back from the archive{{else}}in the archive and on this server's disk{{end}}
+      {{- else}}in the archive only{{end}}
+    </dd></div>
+    {{- with .ArchivedAt.ISO}}
+    <div><dt>Archived</dt><dd><time datetime="{{.}}">{{$.ArchivedAt.Text}}</time></dd></div>
+    {{- end}}
+    {{- with .LocalUntil.ISO}}
+    <div><dt>Local copy until</dt><dd data-archive-local-until><time datetime="{{.}}">{{$.LocalUntil.Text}}</time></dd></div>
+    {{- end}}
+    {{- with .DeleteAt.ISO}}
+    <div><dt>Deleted on</dt><dd data-archive-delete-at><time datetime="{{.}}">{{$.DeleteAt.Text}}</time></dd></div>
+    {{- end}}
+    {{- if .Held}}
+    <div><dt>Legal hold</dt><dd>kept until the hold is lifted</dd></div>
+    {{- end}}
+  </dl>
+  {{- if or .Reload .CanFetch .Unavailable}}
+  <div class="card-body">
+  {{- if .Reload}}
+  <p class="muted small" role="status">The recording is back on this server's disk. Reloading…</p>
+  {{- else if .Unavailable}}
+  <p class="session-incomplete small" data-archive-unavailable>The recording is in an archive backend that isn't configured now, so it can't be fetched back until an admin configures it again.</p>
+  {{- else if .CanFetch}}
+  {{- with .Fetch}}
+  {{- if .Polling}}
+  <div class="session-fetch" role="status" data-fetch-state="{{.State}}">
+    <p class="small">{{if eq .State "queued"}}Waiting to fetch the recording from the archive…{{else}}Fetching from the archive… {{.Fetched}} of {{.Size}}{{end}}</p>
+    <progress max="100" value="{{.Percent}}" aria-label="Fetched from the archive">{{.Percent}}%</progress>
+  </div>
+  {{- else if eq .State "failed"}}
+  <p class="session-incomplete small" role="alert" data-fetch-state="failed">Fetching the recording failed{{with .Error}}: {{.}}{{end}}</p>
+  {{- end}}
+  {{- end}}
+  {{- if or (not .Fetch) (eq .Fetch.State "failed")}}
+  <form method="post" action="{{.Href}}" hx-post="{{.Href}}" hx-target="#session-archive" hx-swap="outerHTML">
+    {{- if .Fetch}}<input type="hidden" name="retry" value="1">{{end}}
+    <button id="session-fetch" class="btn" type="submit">{{if .Fetch}}Try again{{else}}Fetch from the archive{{end}}</button>
+  </form>
+  {{- end}}
+  {{- end}}
+  </div>
+  {{- end}}
+</section>
+{{- end}}

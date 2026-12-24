@@ -24,6 +24,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
@@ -54,6 +55,10 @@ type harness struct {
 	// recordings.search all; permsErr fails reading them.
 	searchAll map[string]bool
 	permsErr  error
+	svc       *recording.Service
+	q         *jobs.Queue
+	s3        *objstoretest.Fake
+	clk       *clock.Fake
 }
 
 // newHarness serves the routes with the principal X-Test-User names.
@@ -63,17 +68,25 @@ type harness struct {
 func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 	t.Helper()
 	clk := clock.NewFake(start)
-	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t), searchAll: map[string]bool{}}
+	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t), searchAll: map[string]bool{}, clk: clk}
 	rec := audit.New(audit.Options{Store: h.st, Clock: clk})
 	feed := activity.New(activity.Options{Store: h.st, Hub: events.New(events.Options{Clock: clk}), Clock: clk})
+	h.q = jobs.New(h.st, jobs.Options{Clock: clk})
+	h.s3 = objstoretest.New(t, clk.Now)
+	cfg := config.Default()
+	oc := h.s3.Config()
+	cfg.Storage.ObjectStorage = config.ObjectStorage{Endpoint: oc.Endpoint, Bucket: oc.Bucket, Region: oc.Region,
+		AccessKeyID: config.Secret(oc.AccessKeyID), SecretAccessKey: config.Secret(oc.SecretAccessKey)}
 	svc, err := recording.New(recording.Options{Store: h.st, Recorder: rec, Feed: feed,
 		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
 			return recording.TargetInfo{}, nil
 		},
-		DataDir: func() string { return h.dir }, Clock: clk})
+		DataDir: func() string { return h.dir }, Config: func() *config.Config { return cfg }, Queue: h.q, Clock: clk,
+		FreeSpace: func(string) (int64, error) { return 1 << 40, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.svc = svc
 	so := search.Options{Store: h.st, Sessions: svc, Queue: jobs.New(h.st, jobs.Options{Clock: clk}), Clock: clk}
 	for _, o := range opts {
 		o(&so)
@@ -106,7 +119,6 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 		})
 	}
-	cfg := config.Default()
 	srv := server.New(server.Options{Config: func() *config.Config { return cfg }, Logger: slog.New(slog.DiscardHandler), Clock: clk,
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
@@ -157,7 +169,12 @@ func (h *harness) sessionWith(id, user, target, state, output string) {
 
 func (h *harness) do(user, target string, headers ...string) apitest.Response {
 	h.t.Helper()
-	req := httptest.NewRequest(http.MethodGet, target, http.NoBody)
+	return h.send(http.MethodGet, user, target, headers...)
+}
+
+func (h *harness) send(method, user, target string, headers ...string) apitest.Response {
+	h.t.Helper()
+	req := httptest.NewRequest(method, target, http.NoBody)
 	req.Header.Set("X-Test-User", user)
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
@@ -329,5 +346,162 @@ func TestSees(t *testing.T) {
 	p := &auth.Principal{User: auth.User{ID: bob}}
 	if recordingapi.Sees(p, recording.Session{UserID: cat}) {
 		t.Error("bob sees cat's session on a server that's gone")
+	}
+}
+
+func TestArchiveAndRehydrate(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.session("s1", bob, "vm-b", "local")
+	h.session("s2", bob, "vm-b", "recording")
+	h.session("s3", bob, "vm-b", "deleted")
+	// s1 is archived and its local copy gone.
+	body, err := os.ReadFile(filepath.Join(h.dir, recording.Dir, "r-s1.cast"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := filepath.Join(recording.Dir, "r-s1.cast")
+	h.s3.Put(ref, body)
+	h.exec(`UPDATE recordings SET state = 'archived', archive_ref = ?, archived_at = ?, local_path = NULL, sha256 = NULL,
+		archive_retention = ? WHERE id = 'r-s1'`, "s3:"+ref, start.Add(7*24*time.Hour), int64(365*24*3600))
+	_ = os.Remove(filepath.Join(h.dir, ref))
+
+	resp := h.do(bob, "/api/sessions/s1")
+	var s gen.Session
+	resp.JSON(t, &s)
+	r := s.Recording
+	if r == nil || r.State != gen.RecordingStateArchived || r.OnDisk || r.Url != nil || r.ArchivedAt == nil || r.DeleteAt == nil ||
+		!r.DeleteAt.Equal(start.Add(time.Minute+365*24*time.Hour)) || r.Rehydrate != nil {
+		t.Fatalf("archived recording %+v", r)
+	}
+	if resp := h.do(bob, "/api/recordings/r-s1.cast"); resp.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(resp.Body), "recording_archived") {
+		t.Errorf("download of an archived recording = %d %s", resp.StatusCode, resp.Body)
+	}
+	// Someone who can't see it gets 404.
+	if resp := h.send(http.MethodPost, cat, "/api/recordings/r-s1/rehydrate"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("cat's rehydrate = %d", resp.StatusCode)
+	}
+	resp = h.send(http.MethodPost, bob, "/api/recordings/r-s1/rehydrate")
+	var rec gen.Recording
+	resp.JSON(t, &rec)
+	if resp.StatusCode != http.StatusAccepted || resp.Header.Get("Retry-After") != recordingapi.RetryAfter || rec.Rehydrate == nil ||
+		rec.Rehydrate.State != gen.RehydrateStatusStateQueued {
+		t.Fatalf("rehydrate = %d %s", resp.StatusCode, resp.Body)
+	}
+	// The detail shows the progress.
+	resp = h.do(bob, "/api/sessions/s1")
+	resp.JSON(t, &s)
+	if s.Recording.Rehydrate == nil || s.Recording.Rehydrate.State != gen.RehydrateStatusStateQueued {
+		t.Errorf("detail while queued %+v", s.Recording)
+	}
+	job, err := h.q.Get(t.Context(), h.pendingJob(recording.KindRehydrate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.RunJob(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	resp = h.send(http.MethodPost, bob, "/api/recordings/r-s1/rehydrate")
+	resp.JSON(t, &rec)
+	if resp.StatusCode != http.StatusOK || !rec.OnDisk || rec.Url == nil || rec.State != gen.RecordingStateRehydrated ||
+		rec.LocalDeleteAt == nil || rec.Rehydrate == nil || rec.Rehydrate.State != gen.RehydrateStatusStateDone {
+		t.Fatalf("rehydrate after the fetch = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := h.do(bob, "/api/recordings/r-s1.cast"); resp.StatusCode != http.StatusOK || string(resp.Body) != string(body) {
+		t.Errorf("download after the fetch = %d %q", resp.StatusCode, resp.Body)
+	}
+
+	// Running and deleted recordings can't be fetched.
+	if resp := h.send(http.MethodPost, bob, "/api/recordings/r-s2/rehydrate"); resp.StatusCode != http.StatusConflict {
+		t.Errorf("rehydrate of a running recording = %d", resp.StatusCode)
+	}
+	if resp := h.send(http.MethodPost, bob, "/api/recordings/r-s3/rehydrate"); resp.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(resp.Body), "recording_deleted") {
+		t.Errorf("rehydrate of a deleted recording = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := h.do(bob, "/api/recordings/r-s3.cast"); resp.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(resp.Body), "recording_deleted") {
+		t.Errorf("download of a deleted recording = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := h.send(http.MethodPost, bob, "/api/recordings/nope/rehydrate"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("rehydrate of a missing recording = %d", resp.StatusCode)
+	}
+}
+
+func (h *harness) pendingJob(kind string) string {
+	h.t.Helper()
+	var id string
+	if err := h.st.ReadDB().QueryRow(`SELECT id FROM jobs WHERE kind = ? AND state = 'pending'`, kind).Scan(&id); err != nil {
+		h.t.Fatal(err)
+	}
+	return id
+}
+
+func TestRehydrateFailureAndStatus(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.session("s1", bob, "vm-b", "local")
+	h.session("s2", bob, "vm-b", "local")
+	ref := filepath.Join(recording.Dir, "r-s1.cast")
+	// The archived copy doesn't match the recording.
+	h.s3.Put(ref, []byte("tampered\n"))
+	h.exec(`UPDATE recordings SET state = 'archived', archive_ref = ?, local_path = NULL WHERE id = 'r-s1'`, "s3:"+ref)
+	_ = os.Remove(filepath.Join(h.dir, ref))
+
+	// The status before anything was asked for has no rehydrate.
+	resp := h.do(bob, "/api/recordings/r-s1/rehydrate")
+	var rec gen.Recording
+	resp.JSON(t, &rec)
+	if resp.StatusCode != http.StatusOK || rec.Rehydrate != nil || resp.Header.Get("Retry-After") != "" {
+		t.Fatalf("status before = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := h.send(http.MethodPost, bob, "/api/recordings/r-s1/rehydrate"); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("rehydrate = %d", resp.StatusCode)
+	}
+	resp = h.do(bob, "/api/recordings/r-s1/rehydrate")
+	resp.JSON(t, &rec)
+	if rec.Rehydrate == nil || rec.Rehydrate.State != gen.RehydrateStatusStateQueued || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("status while queued = %s %v", resp.Body, resp.Header)
+	}
+	job, err := h.q.Get(t.Context(), h.pendingJob(recording.KindRehydrate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.RunJob(t.Context(), job); err == nil {
+		t.Fatal("a mismatched fetch succeeded")
+	}
+	h.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, job.ID)
+	resp = h.do(bob, "/api/recordings/r-s1/rehydrate")
+	resp.JSON(t, &rec)
+	if rec.Rehydrate == nil || rec.Rehydrate.State != gen.RehydrateStatusStateFailed || resp.Header.Get("Retry-After") != "" {
+		t.Errorf("status after the failure = %s", resp.Body)
+	}
+	// Posting again reports the failure without a new fetch...
+	resp = h.send(http.MethodPost, bob, "/api/recordings/r-s1/rehydrate")
+	resp.JSON(t, &rec)
+	if resp.StatusCode != http.StatusAccepted || rec.Rehydrate.State != gen.RehydrateStatusStateFailed ||
+		resp.Header.Get("Retry-After") != "" {
+		t.Errorf("post after the failure = %d %s", resp.StatusCode, resp.Body)
+	}
+	var pending int
+	if err := h.st.ReadDB().QueryRow(`SELECT count(*) FROM jobs WHERE state = 'pending'`).Scan(&pending); err != nil || pending != 0 {
+		t.Errorf("%d pending jobs after a post that reports a failure", pending)
+	}
+	// ...unless it asks to retry.
+	resp = h.send(http.MethodPost, bob, "/api/recordings/r-s1/rehydrate?retry=1")
+	resp.JSON(t, &rec)
+	if resp.StatusCode != http.StatusAccepted || rec.Rehydrate.State != gen.RehydrateStatusStateQueued {
+		t.Errorf("post with retry = %d %s", resp.StatusCode, resp.Body)
+	}
+
+	// A recording in another backend can't be fetched back.
+	h.exec(`UPDATE recordings SET state = 'archived', archive_ref = 'script:x/r-s2.cast', local_path = NULL WHERE id = 'r-s2'`)
+	if resp := h.send(http.MethodPost, bob, "/api/recordings/r-s2/rehydrate"); resp.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(resp.Body), "archive_unavailable") {
+		t.Errorf("rehydrate from another backend = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := h.do(cat, "/api/recordings/r-s2/rehydrate"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("cat's status = %d", resp.StatusCode)
 	}
 }

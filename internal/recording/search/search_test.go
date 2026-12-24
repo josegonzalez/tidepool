@@ -250,7 +250,7 @@ func TestNotOnDisk(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	r1 := f.session("s1", recording.PolicyOutput, cast([3]any{1.0, "o", "archived words\r\n"}), time.Minute)
-	f.exec(`UPDATE recordings SET state = 'archived' WHERE id = ?`, r1)
+	f.exec(`UPDATE recordings SET state = 'archived', local_path = NULL WHERE id = ?`, r1)
 	if err := f.x.Index(ctx, r1); err != nil {
 		t.Fatal(err)
 	}

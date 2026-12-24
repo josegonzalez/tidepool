@@ -40,18 +40,20 @@ type tap struct {
 	ctx  context.Context
 	info gateway.TapInfo
 
-	mu       sync.Mutex
-	pty      bool
-	term     string
-	width    int
-	height   int
-	started  bool
-	ended    bool
-	sess     Session
-	owner    string
-	cast     *Cast
-	input    bool
-	failed   bool
+	mu      sync.Mutex
+	pty     bool
+	term    string
+	width   int
+	height  int
+	started bool
+	ended   bool
+	sess    Session
+	owner   string
+	cast    *Cast
+	input   bool
+	failed  bool
+	// diskFull is set once the disk reserve ended the session (disk.go).
+	diskFull bool
 	exit     *int
 	signal   string
 	bytesIn  int64
@@ -230,6 +232,9 @@ func (t *tap) output(p []byte, stderr bool) error {
 	if t.failed {
 		return refuseRecording
 	}
+	if err := t.diskCheck(); err != nil {
+		return err
+	}
 	if t.files != nil && !stderr {
 		t.files.output(p)
 	}
@@ -265,6 +270,9 @@ func (t *tap) Input(p []byte) error {
 	if t.failed {
 		return refuseRecording
 	}
+	if err := t.diskCheck(); err != nil {
+		return err
+	}
 	if !t.started {
 		if len(t.early)+len(p) > maxEarly {
 			t.earlyLost = true
@@ -288,6 +296,19 @@ func (t *tap) Input(p []byte) error {
 		return nil
 	}
 	return t.check(t.cast.Event(EventInput, p))
+}
+
+// diskCheck ends a recorded session once the disk is almost full
+// (disk.go). t.mu is held.
+func (t *tap) diskCheck() error {
+	if t.diskFull || (t.cast != nil && t.s.diskCritical()) {
+		if !t.diskFull {
+			t.diskFull = true
+			t.s.log.Warn("recording: the disk is almost full; ending a recorded session", slog.String("session", t.sess.ID))
+		}
+		return endDisk
+	}
+	return nil
 }
 
 // parsed acts on a file parser that has just lost the stream: a transfer
@@ -322,6 +343,9 @@ func (t *tap) start(kind, command string) error {
 		s.log.Error("recording: looking up a session's target", slog.String("target", target.Agent.String()),
 			slog.String("error", err.Error()))
 		return refuseStart
+	}
+	if err := s.diskRefusal(ctx, t.info, kind); err != nil {
+		return err
 	}
 	now := s.clk.Now()
 	t.owner = ti.OwnerID
@@ -537,6 +561,8 @@ func (t *tap) Close(reason string) {
 	switch {
 	case t.failed:
 		reason, label = EndRecordingFailed, "recording failed; session ended"
+	case t.diskFull:
+		reason, label = EndDiskFull, "session ended: the control server's disk is almost full"
 	case t.exit != nil:
 		reason, label = EndExit, fmt.Sprintf("session ended: exit %d", *t.exit)
 	case t.signal != "":

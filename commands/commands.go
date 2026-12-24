@@ -136,6 +136,12 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"recordings list": func() (cli.Command, error) {
 			return &RecordingsListCommand{apiCommand: api()}, nil
 		},
+		"recordings rehydrate": func() (cli.Command, error) {
+			return &RecordingsRehydrateCommand{apiCommand: api()}, nil
+		},
+		"recordings download": func() (cli.Command, error) {
+			return &RecordingsDownloadCommand{apiCommand: api()}, nil
+		},
 		"quotas list": func() (cli.Command, error) {
 			return &QuotasListCommand{apiCommand: api()}, nil
 		},

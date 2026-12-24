@@ -17,7 +17,9 @@ const sessionQuery = `SELECT s.id, s.seq, s.target_kind, s.target_id, s.target_n
 	COALESCE(u.username, ''), COALESCE(s.login, ''), s.kind, s.path, COALESCE(s.command, ''), s.pty, s.started_at, s.ended_at,
 	COALESCE(s.end_reason, ''), s.exit_status, COALESCE(s.client_addr, ''), s.bytes_in, s.bytes_out,
 	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0),
-	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted
+	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted,
+	r.archive_ref, r.archived_at, r.rehydrated_at, r.deleted_at, COALESCE(r.legal_hold, 0), r.archive_after,
+	r.local_retention, r.archive_retention, r.archive_error
 	FROM sessions s
 	LEFT JOIN vms v ON s.target_kind = 'vm' AND v.id = s.target_id
 	LEFT JOIN users u ON u.id = s.user_id
@@ -31,10 +33,14 @@ func scanSession(sc scanner) (Session, error) {
 	var exit sql.NullInt64
 	var rid, policy, state, path, sum sql.NullString
 	var size sql.NullInt64
-	var incomplete bool
+	var incomplete, hold bool
+	var ref, archErr sql.NullString
+	var archivedAt, rehydratedAt, deletedAt sql.NullTime
+	var after, local, arch sql.NullInt64
 	err := sc.Scan(&s.ID, &s.Seq, &s.TargetKind, &s.TargetID, &s.TargetName, &s.OwnerID, &s.UserID, &s.Username, &s.Login,
 		&s.Kind, &s.Path, &s.Command, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
-		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted)
+		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted,
+		&ref, &archivedAt, &rehydratedAt, &deletedAt, &hold, &after, &local, &arch, &archErr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -50,10 +56,16 @@ func scanSession(sc scanner) (Session, error) {
 	}
 	if rid.Valid {
 		s.Recording = &Recording{ID: rid.String, SessionID: s.ID, Policy: policy.String, State: state.String,
-			LocalPath: path.String, Size: size.Int64, SHA256: sum.String, Incomplete: incomplete}
+			LocalPath: path.String, Size: size.Int64, SHA256: sum.String, Incomplete: incomplete,
+			ArchiveRef: ref.String, ArchivedAt: archivedAt.Time, RehydratedAt: rehydratedAt.Time, DeletedAt: deletedAt.Time,
+			LegalHold: hold, ArchiveError: archErr.String,
+			Retention: Retention{ArchiveAfter: secs(after), Local: secs(local), Archive: secs(arch)}}
 	}
 	return s, nil
 }
+
+// secs is a stored retention value, 0 when unset.
+func secs(n sql.NullInt64) time.Duration { return time.Duration(n.Int64) * time.Second }
 
 func scanSessions(rows *sql.Rows) ([]Session, error) {
 	defer func() { _ = rows.Close() }()
@@ -181,10 +193,10 @@ func (s *Service) Files(ctx context.Context, sessionID string) ([]TransferFile, 
 	return out, rows.Err()
 }
 
-// OpenFile opens a recording's file for reading. A recording still being
-// recorded, or no longer on this disk, answers ErrNotReady.
+// OpenFile opens a recording's local copy for reading. A recording still
+// being recorded, or not on this disk, answers ErrNotReady.
 func (s *Service) OpenFile(r Recording) (*os.File, error) {
-	if r.State != StateLocal || r.LocalPath == "" {
+	if !r.OnDisk() {
 		return nil, ErrNotReady
 	}
 	path, err := s.abs(r.LocalPath)

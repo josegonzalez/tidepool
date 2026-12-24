@@ -251,6 +251,10 @@ func (a *agentAPI) writeErr(w http.ResponseWriter, id pki.Identity, err error) {
 		server.WriteError(w, http.StatusConflict, "not_recorded", "The server's template doesn't record sessions.")
 	case errors.Is(err, recording.ErrDirectTooLarge):
 		server.WriteError(w, http.StatusRequestEntityTooLarge, "recording_too_large", "The recording would pass 1 GiB.")
+	case errors.Is(err, recording.ErrDiskFull):
+		w.Header().Set("Retry-After", "60")
+		server.WriteError(w, http.StatusServiceUnavailable, "disk_full",
+			"The control server's disk is almost full; keep the recording and send it later.")
 	case errors.Is(err, recording.ErrDirectTooMany):
 		w.Header().Set("Retry-After", "60")
 		server.WriteError(w, http.StatusTooManyRequests, "too_many_sessions", "The server has too many direct sessions open.")

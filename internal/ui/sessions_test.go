@@ -97,7 +97,7 @@ func TestSessionPage(t *testing.T) {
 	expectPage(t, w, http.StatusOK, `<span class="session-live">live</span>`, "still running")
 	lacks(t, w, "asciinema-player.min", "Download .cast")
 	expectPage(t, s.send(http.MethodGet, "/sessions/s3", nil), http.StatusOK, "wasn&#39;t recorded", "recording not recorded")
-	expectPage(t, s.send(http.MethodGet, "/sessions/s4", nil), http.StatusOK, "isn&#39;t on this server&#39;s disk")
+	expectPage(t, s.send(http.MethodGet, "/sessions/s4", nil), http.StatusOK, "deleted under its retention")
 
 	// Another developer's session on another server, or one that isn't
 	// there, is missing; an admin sees it.

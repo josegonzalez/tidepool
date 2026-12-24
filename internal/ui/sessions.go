@@ -65,6 +65,7 @@ var endNames = map[string]string{
 	recording.EndRecordingFailed: "recording failed",
 	recording.EndServerRestart:   "Tidepool restarted",
 	recording.EndAccessRevoked:   "access was taken away",
+	recording.EndDiskFull:        "the control server's disk was almost full",
 	"max_duration":               "it reached the longest a session may last",
 	"idle_disconnect":            "it was idle too long",
 }
@@ -95,6 +96,8 @@ type sessionView struct {
 	// Query and StartAt come from a search match the player was opened
 	// from: the search to fill in, and the time to start at, in seconds.
 	Query, StartAt string
+	// Archive is the archive card of the session page (§7.16).
+	Archive *archiveView
 	// Transfer is a file transfer's protocol (scp, sftp or rsync), and
 	// Files its files on the session page (§7.11.4).
 	Transfer        string
@@ -170,8 +173,14 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 	case r.State == recording.StateRecording:
 		v.Recording = policyNames[r.Policy]
 		v.Waiting = "The session is still running; its recording plays once it ends."
-	case r.State == recording.StateLocal:
+	case r.OnDisk():
 		v.Recording, v.CastURL, v.Size, v.Incomplete = policyNames[r.Policy], recordingapi.CastURL(r.ID), size(r.Size), r.Incomplete
+	case r.State == recording.StateDeleted:
+		v.Recording, v.Incomplete = policyNames[r.Policy], r.Incomplete
+		v.Waiting = "The recording was deleted under its retention."
+	case r.ArchiveRef != "":
+		v.Recording, v.Incomplete = policyNames[r.Policy], r.Incomplete
+		v.Waiting = "The recording is in the archive, not on this server's disk. Fetch it back to play or download it."
 	default:
 		v.Recording = policyNames[r.Policy]
 		v.Waiting = "The recording isn't on this server's disk any more."
@@ -244,6 +253,7 @@ func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
 			v.StartAt = strconv.FormatFloat(t, 'f', -1, 64)
 		}
 	}
+	v.Archive = u.archiveOf(r, s)
 	// rsync's files aren't listed (§7.11.4).
 	if s.ListsFiles() && !s.Live() {
 		files, err := u.sessions.Files(r.Context(), s.ID)

@@ -68,6 +68,10 @@ var (
 	// ErrDirectTooMany means the server has MaxDirectOpen direct sessions
 	// open.
 	ErrDirectTooMany = errors.New("recording: the server has too many direct sessions open")
+	// ErrDiskFull means the control server's disk is almost full
+	// (disk.go), so it takes no more of a recording for now; the agent
+	// keeps it in its spool and sends it later.
+	ErrDiskFull = errors.New("recording: the control server's disk is almost full")
 )
 
 // OffsetError means an upload's offset isn't where the recording ends:
@@ -271,6 +275,9 @@ func (s *Service) AppendDirect(ctx context.Context, serverID, id string, offset 
 	}
 	if !sess.Live() {
 		return 0, ErrDirectEnded
+	}
+	if s.diskCritical() {
+		return 0, ErrDiskFull
 	}
 	rec := sess.Recording
 	if rec == nil {

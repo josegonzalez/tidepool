@@ -1,6 +1,7 @@
 // Package recordingapi serves sessions and their recordings (PRD §7.15,
 // §13.4): listing and reading sessions under /api/sessions, and
-// downloading a recording as its .cast file. A developer sees their own
+// downloading a recording as its .cast file, and fetching an archived
+// recording back from the archive (§7.16). A developer sees their own
 // sessions and the sessions on their servers; an admin acting as one
 // sees every session, and an API token limited to servers only the
 // sessions on those, as for servers (§13.2). A session the caller can't
@@ -149,6 +150,8 @@ func Mount(o Options) func(chi.Router) {
 		r.Get("/api/sessions/{id}", a.get)
 		r.Get("/api/sessions/{id}/matches", a.matches)
 		r.Get("/api/recordings/{id}.cast", a.download)
+		r.Post("/api/recordings/{id}/rehydrate", a.rehydrate)
+		r.Get("/api/recordings/{id}/rehydrate", a.rehydrateStatus)
 	}
 }
 
@@ -165,10 +168,24 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusServiceUnavailable, "search_timeout", search.TimeoutMessage)
 	case errors.Is(err, recording.ErrNotReady):
 		server.WriteError(w, http.StatusConflict, "conflict", "The recording can't be read now: it is still being recorded, or isn't on this server's disk.")
+	case errors.Is(err, errArchived):
+		server.WriteError(w, http.StatusConflict, "recording_archived",
+			"The recording is in the archive and not on this server's disk; fetch it back with POST /api/recordings/{id}/rehydrate.")
+	case errors.Is(err, recording.ErrDeleted):
+		server.WriteError(w, http.StatusConflict, "recording_deleted", "The recording was deleted under its retention.")
+	case errors.Is(err, recording.ErrNoArchive):
+		server.WriteError(w, http.StatusConflict, "conflict", "The recording can't be fetched from the archive on this server.")
+	case errors.Is(err, recording.ErrArchiveUnavailable):
+		server.WriteError(w, http.StatusConflict, "archive_unavailable",
+			"The recording is in an archive backend that isn't configured now, so it can't be fetched back until it is.")
 	default:
 		server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 	}
 }
+
+// errArchived means a recording's local copy is gone and it is in the
+// archive.
+var errArchived = errors.New("recordingapi: the recording is archived")
 
 func optional(s string) *string {
 	if s == "" {
@@ -192,11 +209,12 @@ func SessionJSON(s recording.Session) gen.Session {
 	}
 	if r := s.Recording; r != nil {
 		rec := gen.Recording{Id: r.ID, Policy: gen.RecordingPolicy(r.Policy), State: gen.RecordingState(r.State),
-			Incomplete: r.Incomplete, Sha256: optional(r.SHA256)}
+			Incomplete: r.Incomplete, Sha256: optional(r.SHA256), OnDisk: r.OnDisk(), ArchivedAt: optionalTime(r.ArchivedAt),
+			DeletedAt: optionalTime(r.DeletedAt)}
 		if r.State != recording.StateRecording {
 			rec.SizeBytes = &r.Size
 		}
-		if r.State == recording.StateLocal {
+		if r.OnDisk() {
 			rec.Url = optional(CastURL(r.ID))
 		}
 		out.Recording = &rec
@@ -209,6 +227,48 @@ func SessionJSON(s recording.Session) gen.Session {
 			out.Transfer.Incomplete, out.Transfer.FilesOmitted = &s.FilesIncomplete, &s.FilesOmitted
 		}
 	}
+	return out
+}
+
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// RecordingJSON is SessionJSON's recording with what the service adds:
+// when its deletions are due and how fetching it back is going.
+func RecordingJSON(ctx context.Context, svc *recording.Service, s recording.Session) *gen.Recording {
+	rec := SessionJSON(s).Recording
+	if rec == nil {
+		return nil
+	}
+	sch := svc.Schedule(s)
+	rec.LocalDeleteAt, rec.DeleteAt = optionalTime(sch.LocalDeleteAt), optionalTime(sch.DeleteAt)
+	if st := svc.RehydrateStatus(ctx, s); st.State != "" && st.State != recording.RehydrateDone ||
+		s.Recording.State == recording.StateRehydrated {
+		rec.Rehydrate = rehydrateJSON(ctx, st)
+	}
+	return rec
+}
+
+// rehydrateJSON is a rehydrate as the API shows it to the caller in ctx:
+// a failure's whole error, with an archive script's stderr, for admins,
+// and the message for everyone else.
+func rehydrateJSON(ctx context.Context, st recording.RehydrateStatus) *gen.RehydrateStatus {
+	msg := st.Error
+	if st.Detail != "" && auth.FromContext(ctx).IsAdmin() {
+		msg = st.Detail
+	}
+	return &gen.RehydrateStatus{State: gen.RehydrateStatusState(st.State), FetchedBytes: st.Fetched, SizeBytes: st.Size,
+		Error: optional(msg)}
+}
+
+// sessionJSON is SessionJSON with RecordingJSON's recording.
+func (a *api) sessionJSON(ctx context.Context, s recording.Session) gen.Session {
+	out := SessionJSON(s)
+	out.Recording = RecordingJSON(ctx, a.svc, s)
 	return out
 }
 
@@ -338,7 +398,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 			page.NextCursor = &next
 			break
 		}
-		out := SessionJSON(s)
+		out := a.sessionJSON(r.Context(), s)
 		if found != nil && s.Recording != nil {
 			res, ok := found[s.Recording.ID]
 			out.Search = SearchJSON(res, ok)
@@ -354,7 +414,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	out := SessionJSON(s)
+	out := a.sessionJSON(r.Context(), s)
 	if out.Transfer != nil && out.Transfer.Incomplete != nil {
 		files, err := a.svc.Files(r.Context(), s.ID)
 		if err != nil {
@@ -404,6 +464,14 @@ func (a *api) download(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if rec := s.Recording; !rec.OnDisk() && (rec.State == recording.StateArchived || rec.State == recording.StateRehydrated) {
+		writeErr(w, errArchived)
+		return
+	}
+	if s.Recording.State == recording.StateDeleted {
+		writeErr(w, recording.ErrDeleted)
+		return
+	}
 	f, err := a.svc.OpenFile(*s.Recording)
 	if err != nil {
 		writeErr(w, err)
@@ -420,4 +488,62 @@ func (a *api) download(w http.ResponseWriter, r *http.Request) {
 	// The file was closed and fsynced before it was marked local, so its
 	// size is the recorded one.
 	_, _ = io.CopyN(w, f, s.Recording.Size)
+}
+
+// visibleRecording returns the session of the recording with the id when
+// the caller sees it.
+func (a *api) visibleRecording(r *http.Request) (recording.Session, error) {
+	s, err := a.svc.ByRecording(r.Context(), chi.URLParam(r, "id"))
+	if err == nil && !Sees(auth.FromContext(r.Context()), s) {
+		err = recording.ErrNotFound
+	}
+	return s, err
+}
+
+// RetryAfter is the seconds a client waits before asking again how a
+// rehydrate is going.
+const RetryAfter = "2"
+
+func (a *api) rehydrate(w http.ResponseWriter, r *http.Request) {
+	s, err := a.visibleRecording(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	actor := auth.FromContext(r.Context()).Actor()
+	st, err := a.svc.Rehydrate(r.Context(), s, &actor, r.URL.Query().Get("retry") == "1")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if st.State == recording.RehydrateDone {
+		// Read again: the copy may have landed since.
+		if fresh, ferr := a.svc.ByRecording(r.Context(), s.Recording.ID); ferr == nil {
+			s = fresh
+		}
+		server.WriteJSON(w, http.StatusOK, RecordingJSON(r.Context(), a.svc, s))
+		return
+	}
+	rec := RecordingJSON(r.Context(), a.svc, s)
+	rec.Rehydrate = rehydrateJSON(r.Context(), st)
+	if st.State != recording.RehydrateFailed {
+		w.Header().Set("Retry-After", RetryAfter)
+	}
+	server.WriteJSON(w, http.StatusAccepted, rec)
+}
+
+// rehydrateStatus answers how fetching a recording back is going,
+// without starting it: the recording, with its rehydrate while one was
+// asked for, and a Retry-After while it is queued or running.
+func (a *api) rehydrateStatus(w http.ResponseWriter, r *http.Request) {
+	s, err := a.visibleRecording(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	rec := RecordingJSON(r.Context(), a.svc, s)
+	if st := rec.Rehydrate; st != nil && (st.State == gen.RehydrateStatusStateQueued || st.State == gen.RehydrateStatusStateRunning) {
+		w.Header().Set("Retry-After", RetryAfter)
+	}
+	server.WriteJSON(w, http.StatusOK, rec)
 }

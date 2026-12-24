@@ -22,9 +22,11 @@
 // byte counts, with a session.end entry.
 //
 // Recover closes, at startup, what a stopped server left open.
-// Archiving, search, export, legal hold and live view come later (§7.16,
-// §7.30, §7.17); recordings keep the retention values in force when they
-// started for the archive to use.
+// Recordings are archived, deleted and rehydrated under the retention
+// stored with them when they started (retention.go, rehydrate.go), and
+// a free-space reserve on the disk refuses new sessions and ends
+// recorded ones when it runs low (disk.go). Search, export, legal hold
+// and live view come later (§7.30, §7.17).
 package recording
 
 import (
@@ -48,7 +50,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -84,7 +88,14 @@ const (
 const (
 	StateRecording = "recording"
 	StateLocal     = "local"
-	StateDeleted   = "deleted"
+	// StateArchived is a recording copied to the archive backend, whose
+	// local copy may still be kept (LocalPath) until its local
+	// retention.
+	StateArchived = "archived"
+	// StateRehydrated is an archived recording whose local copy was
+	// fetched back for playback.
+	StateRehydrated = "rehydrated"
+	StateDeleted    = "deleted"
 )
 
 // Why a session ended, beyond gateway.EndClient, gateway.EndTarget and
@@ -162,8 +173,18 @@ type Options struct {
 	// session whose recording was kept on disk, with the recording's id,
 	// so search can index it once it commits (§7.30.1). Optional.
 	Finished func(ctx context.Context, tx *sql.Tx, recordingID string) error
-	Clock    clock.Clock
-	Logger   *slog.Logger
+	// Config returns the configuration in force, for the archive
+	// backend, the retention floor and the disk reserve (§7.16).
+	// Optional: without it nothing is archived and there is no reserve.
+	Config func() *config.Config
+	// Queue runs the archive's jobs (retention.go). Optional: without
+	// it nothing is archived, deleted or rehydrated.
+	Queue *jobs.Queue
+	// FreeSpace returns the space available on the filesystem holding
+	// a path, for the disk reserve; statfs when nil.
+	FreeSpace func(path string) (int64, error)
+	Clock     clock.Clock
+	Logger    *slog.Logger
 }
 
 // Service keeps sessions and recordings.
@@ -185,6 +206,11 @@ type Service struct {
 	// beforeClose, when set, is called with each session's id as
 	// closeOpen comes to it, for tests.
 	beforeClose func(id string)
+	// disk watches the free space under the recordings folder
+	// (disk.go).
+	disk *diskWatch
+	// rehydrates follows the rehydrations running (rehydrate.go).
+	rehydrates *rehydrates
 }
 
 // New returns a Service.
@@ -193,7 +219,8 @@ func New(o Options) (*Service, error) {
 		return nil, errors.New("recording: Store, Recorder, Feed, Lookup and DataDir are required")
 	}
 	s := &Service{o: o, st: o.Store, clk: o.Clock, log: o.Logger,
-		create: func(path string) (File, error) { return openFile(path) }, locks: &sessionLocks{}}
+		create: func(path string) (File, error) { return openFile(path) }, locks: &sessionLocks{},
+		disk: newDiskWatch(), rehydrates: newRehydrates()}
 	s.sink = s
 	if s.clk == nil {
 		s.clk = clock.New()
@@ -203,6 +230,12 @@ func New(o Options) (*Service, error) {
 	}
 	if s.o.Retention == nil {
 		s.o.Retention = func() Retention { return Retention{} }
+	}
+	if o.FreeSpace != nil {
+		s.disk.free = o.FreeSpace
+	}
+	if s.o.Queue != nil {
+		s.registerJobs(s.o.Queue)
 	}
 	return s, nil
 }
@@ -285,6 +318,30 @@ type Recording struct {
 	// Incomplete marks a recording that stopped early: a write or
 	// fsync failed, or the server stopped while it ran.
 	Incomplete bool
+	// ArchiveRef names its copy in the archive backend, once archived
+	// (§7.16); ArchivedAt is when it got there.
+	ArchiveRef string
+	ArchivedAt time.Time
+	// RehydratedAt is when its local copy was fetched back from the
+	// archive, while it is rehydrated.
+	RehydratedAt time.Time
+	// DeletedAt is when it was deleted for good.
+	DeletedAt time.Time
+	// LegalHold exempts it from every deletion (§7.30.4).
+	LegalHold bool
+	// Retention is the retention stored with it when its session
+	// started; a value of 0 is unset, and the global one applies.
+	Retention Retention
+	// ArchiveError is why its last archive run failed, until it is
+	// archived.
+	ArchiveError string
+}
+
+// OnDisk reports whether the recording has a local copy to read: a
+// closed recording not yet archived, an archived one whose local copy
+// is still kept, or a rehydrated one.
+func (r Recording) OnDisk() bool {
+	return r.LocalPath != "" && (r.State == StateLocal || r.State == StateArchived || r.State == StateRehydrated)
 }
 
 // localPath is where a recording made at t is kept, under the data
