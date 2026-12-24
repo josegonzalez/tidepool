@@ -661,6 +661,16 @@ type Schedule struct {
 	DeleteAt time.Time
 }
 
+// Effective returns the retention that applies to a recording: its
+// stored values, the global ones for those unset, and the floor as it
+// is now for the local and archive deletions (§7.16). Legal hold still
+// keeps it past them.
+func (s *Service) Effective(r Recording) Retention {
+	out, fl := r.Retention.or(s.o.Retention()), s.floor()
+	out.Local, out.Archive = max(out.Local, fl.Local), max(out.Archive, fl.Archive)
+	return out
+}
+
 // Schedule returns when the session's recording's deletions are due, by
 // its stored retention, the global values for those unset, and the floor
 // as it is now. A recording under legal hold has none.
@@ -669,15 +679,8 @@ func (s *Service) Schedule(sess Session) Schedule {
 	if r == nil || r.LegalHold || sess.EndedAt.IsZero() {
 		return Schedule{}
 	}
-	g, fl := s.o.Retention(), s.floor()
-	pick := func(stored, global, floor time.Duration) time.Duration {
-		if stored <= 0 {
-			stored = global
-		}
-		return max(stored, floor)
-	}
-	local := pick(r.Retention.Local, g.Local, fl.Local)
-	keep := pick(r.Retention.Archive, g.Archive, fl.Archive)
+	eff := s.Effective(*r)
+	local, keep := eff.Local, eff.Archive
 	var out Schedule
 	switch r.State {
 	case StateArchived:

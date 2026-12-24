@@ -92,7 +92,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M9.2 recording search
 - [ ] M9.3 export bundles and legal hold
 - [x] M9.4 live view, join approvals and silent watching
-- [ ] M9.5 recording retention per template and host profile
+- [x] M9.5 recording retention per template and host profile (host profiles take it with M11, §7.35.2)
 
 ## M10 - previews, secrets, setup and jobs
 

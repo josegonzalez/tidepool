@@ -59,6 +59,14 @@ func (c *checker) oneOf(key, value string, allowed ...string) {
 	}
 }
 
+// retention checks a recording retention time: recordings store whole
+// seconds (§10.1), so it is at least 1s.
+func (c *checker) retention(key string, d Duration) {
+	if d < Duration(time.Second) {
+		c.add(key, "must be a duration of at least 1s")
+	}
+}
+
 func (c *checker) positive(key string, d Duration) {
 	if d <= 0 {
 		c.add(key, "must be a duration above 0")
@@ -464,18 +472,18 @@ func (h HostDefaults) validate(ch *checker) {
 }
 
 func (r Retention) validate(ch *checker) {
-	ch.positive("retention.recordings.archive_after", r.Recordings.ArchiveAfter)
-	ch.positive("retention.recordings.local", r.Recordings.Local)
-	ch.positive("retention.recordings.archive", r.Recordings.Archive)
+	ch.retention("retention.recordings.archive_after", r.Recordings.ArchiveAfter)
+	ch.retention("retention.recordings.local", r.Recordings.Local)
+	ch.retention("retention.recordings.archive", r.Recordings.Archive)
 	if r.Recordings.DiskReserve <= 0 {
 		ch.add("retention.recordings.disk_reserve", "must be a size above 0")
 	}
 	// The floor is off (0) or a minimum above 0.
-	if r.Recordings.Floor.Local < 0 {
-		ch.add("retention.recordings.floor.local", "must be off or a duration above 0")
+	if f := r.Recordings.Floor.Local; f != 0 && f < Duration(time.Second) {
+		ch.add("retention.recordings.floor.local", "must be off or a duration of at least 1s")
 	}
-	if r.Recordings.Floor.Archive < 0 {
-		ch.add("retention.recordings.floor.archive", "must be off or a duration above 0")
+	if f := r.Recordings.Floor.Archive; f != 0 && f < Duration(time.Second) {
+		ch.add("retention.recordings.floor.archive", "must be off or a duration of at least 1s")
 	}
 	ch.positive("retention.audit", r.Audit)
 	ch.positive("retention.activity", r.Activity)

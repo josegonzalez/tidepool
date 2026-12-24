@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 )
@@ -32,6 +33,10 @@ type archiveView struct {
 	// apply.
 	ArchivedAt, LocalUntil, DeleteAt, DeletedAt dateText
 	Held                                        bool
+	// ArchiveAfter, Local and Archive are the recording's own retention
+	// (§7.16): its template's values when its session started, the
+	// global ones for those it didn't store, and the floor.
+	ArchiveAfter, Local, Archive string
 	// CanFetch offers the button: archived and not on the disk.
 	CanFetch bool
 	// Unavailable says the recording is in an archive backend that
@@ -70,6 +75,9 @@ func (u *UI) archiveOf(r *http.Request, s recording.Session) *archiveView {
 	v := &archiveView{SessionID: s.ID, Href: sessionsPage + "/" + s.ID + "/rehydrate", State: rec.State, OnDisk: rec.OnDisk(),
 		ArchivedAt: optDate(rec.ArchivedAt), LocalUntil: optDate(sch.LocalDeleteAt), DeleteAt: optDate(sch.DeleteAt),
 		DeletedAt: optDate(rec.DeletedAt), Held: rec.LegalHold}
+	eff := u.sessions.Effective(*rec)
+	v.ArchiveAfter, v.Local, v.Archive = config.FormatDuration(eff.ArchiveAfter), config.FormatDuration(eff.Local),
+		config.FormatDuration(eff.Archive)
 	v.CanFetch = !v.OnDisk && rec.ArchiveRef != "" && (rec.State == recording.StateArchived || rec.State == recording.StateRehydrated)
 	if v.CanFetch && u.sessions.ArchiveAvailable(*rec) != nil {
 		v.CanFetch, v.Unavailable = false, true

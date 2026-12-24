@@ -63,6 +63,10 @@ type TemplateSettings struct {
 	// unless the template turns it off.
 	Sudo    bool            `yaml:"sudo"`
 	Connect TemplateConnect `yaml:"connect"`
+	// RecordingRetention is how long the template's recordings are
+	// kept (§7.16); each value it doesn't set is the global one of
+	// retention.recordings.
+	RecordingRetention RetentionTimes `yaml:"recording_retention"`
 
 	TemplateDefaults `yaml:",inline"`
 }
@@ -138,6 +142,48 @@ func ValidSnapshotID(id string) bool { return snapshotIDRE.MatchString(id) }
 // (§7.1.3).
 type TemplateConnect struct {
 	OnStopped string `yaml:"on_stopped"`
+}
+
+// RetentionTimes are a template's or host profile's recording
+// retention (§7.16): when a recording is archived after its session
+// ended, and when its local and archived copies are deleted.
+type RetentionTimes struct {
+	ArchiveAfter Duration `yaml:"archive_after"`
+	Local        Duration `yaml:"local"`
+	Archive      Duration `yaml:"archive"`
+}
+
+// RetentionTimes returns the global recording retention, which a
+// template or host profile inherits for each value it doesn't set.
+func (r RecordingRetention) RetentionTimes() RetentionTimes {
+	return RetentionTimes{ArchiveAfter: r.ArchiveAfter, Local: r.Local, Archive: r.Archive}
+}
+
+func (r RetentionTimes) validate(ch *checker, p string) {
+	ch.retention(p+"archive_after", r.ArchiveAfter)
+	ch.retention(p+"local", r.Local)
+	ch.retention(p+"archive", r.Archive)
+}
+
+// RecordingFloorProblems lists the values of r below
+// retention.recordings.floor, each starting with prefix and its key
+// (such as recording_retention.local). Only the keys set reports true
+// for are checked: a value inherited from retention.recordings is the
+// global one, which the floor doesn't refuse (§7.16). Host profiles
+// (§7.35.2) are to check theirs with it too.
+func (c *Config) RecordingFloorProblems(prefix string, r RetentionTimes, set func(key string) bool) []string {
+	ch := &checker{}
+	f := c.Retention.Recordings.Floor
+	for _, v := range []struct {
+		key        string
+		got, floor Duration
+	}{{"local", r.Local, f.Local}, {"archive", r.Archive, f.Archive}} {
+		if v.floor > 0 && set(v.key) && v.got < v.floor {
+			ch.add(prefix+v.key, "must be at least retention.recordings.floor.%s (%s); got %s", v.key,
+				FormatDuration(v.floor.Std()), FormatDuration(v.got.Std()))
+		}
+	}
+	return ch.problems
 }
 
 // PolicyKeys are the top-level template keys that are policy (§7.28):
@@ -283,25 +329,37 @@ func (c *Config) TemplateBase() TemplateSettings {
 	d.AgentLoad.Processes = slices.Clone(d.AgentLoad.Processes)
 	d.Home.Excludes = slices.Clone(d.Home.Excludes)
 	return TemplateSettings{
-		Arch:             "amd64",
-		Regions:          []string{},
-		ProviderOptions:  ProviderOptions{},
-		AgentInstall:     "cloud_init",
-		HomeNetwork:      HomeNetwork{Unreachable: "fail", Credentials: []string{}},
-		HomeSeed:         HomeSeed{Mode: "files"},
-		HomeFiles:        []homeseed.File{},
-		Sudo:             true,
-		Connect:          TemplateConnect{OnStopped: c.Connect.OnStopped},
-		TemplateDefaults: d,
+		Arch:               "amd64",
+		Regions:            []string{},
+		ProviderOptions:    ProviderOptions{},
+		AgentInstall:       "cloud_init",
+		HomeNetwork:        HomeNetwork{Unreachable: "fail", Credentials: []string{}},
+		HomeSeed:           HomeSeed{Mode: "files"},
+		HomeFiles:          []homeseed.File{},
+		Sudo:               true,
+		Connect:            TemplateConnect{OnStopped: c.Connect.OnStopped},
+		RecordingRetention: c.Retention.Recordings.RetentionTimes(),
+		TemplateDefaults:   d,
 	}
 }
 
 // ResolveTemplate applies spec to the template base and validates the
 // result. The error is a *ValidationError whose problems start with the
-// template key they are about.
+// template key they are about. A recording retention value the spec sets
+// below retention.recordings.floor is a problem here, and not when the
+// configuration is read, so a declared template that sets one is listed
+// with the problem instead of stopping startup (§7.16).
 func (c *Config) ResolveTemplate(spec TemplateSpec) (TemplateSettings, error) {
 	ch := &checker{}
 	s := c.resolveTemplate(spec, "", ch)
+	const p = "recording_retention."
+	keys := spec.Keys()
+	ch.problems = append(ch.problems, c.RecordingFloorProblems(p, s.RecordingRetention, func(k string) bool {
+		// A value that didn't parse is reported already.
+		return slices.Contains(keys, p+k) && !slices.ContainsFunc(ch.problems, func(pr string) bool {
+			return strings.HasPrefix(pr, p+k+":")
+		})
+	})...)
 	if len(ch.problems) > 0 {
 		return s, &ValidationError{Problems: ch.problems}
 	}
@@ -513,6 +571,7 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 		ch.add(key, "%s", pr.Msg)
 	}
 	ch.oneOf(p+"connect.on_stopped", s.Connect.OnStopped, "create", "prompt", "refuse")
+	s.RecordingRetention.validate(ch, p+"recording_retention.")
 	if s.Pool.Region != "" && !slices.Contains(s.Regions, s.Pool.Region) {
 		ch.add(p+"pool.region", "must be one of the template's regions; got %q", s.Pool.Region)
 	}

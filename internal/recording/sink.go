@@ -60,8 +60,13 @@ func (s *Service) file(rec *Recording, start time.Time) (string, error) {
 	return s.abs(rec.LocalPath)
 }
 
+// retention is the retention a recording of a target with the
+// retention ti stores: ti's values, and the global ones for those it
+// doesn't set (§7.16).
+func (s *Service) retention(ti Retention) Retention { return ti.or(s.o.Retention()) }
+
 func (s *Service) started(ctx context.Context, t *tap, rec *Recording) error {
-	ret := s.o.Retention()
+	ret := s.retention(t.retention)
 	now := t.sess.StartedAt
 	kind := t.sess.Kind
 	return s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
@@ -99,8 +104,8 @@ func insertRecording(ctx context.Context, tx *sql.Tx, rec *Recording, ret Retent
 	return err
 }
 
-func (s *Service) recorded(ctx context.Context, _ *tap, rec *Recording) error {
-	ret := s.o.Retention()
+func (s *Service) recorded(ctx context.Context, t *tap, rec *Recording) error {
+	ret := s.retention(t.retention)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error { return insertRecording(ctx, tx, rec, ret) })
 }
 

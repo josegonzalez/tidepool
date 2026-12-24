@@ -133,6 +133,10 @@ var editorRows = []rowDef{
 	}},
 	{Label: "Recording", Fields: []fieldDef{choice("recording", "Record", "output", "output_input", "off")},
 		Note: "output_input also captures typed secrets"},
+	{Label: retentionRow, Fields: []fieldDef{
+		text("recording_retention.archive_after", "archive after", widthShort),
+		text("recording_retention.local", "local copy", widthShort), text("recording_retention.archive", "archived copy", widthShort),
+	}, Note: "from the session's end"},
 	{Label: "Previews", Fields: []fieldDef{
 		choice("previews.access", "Access", "owner_choice", "private", "public"),
 		number("previews.rate_limit.rps", "rate /s"), number("previews.rate_limit.burst", "burst"),
@@ -336,6 +340,32 @@ func editorRowsFor(shown, published fieldState, base map[string]string, problems
 	return rows
 }
 
+// retentionRow is the label of the editor's recording retention row.
+const retentionRow = "Retention"
+
+// withFloor adds retention.recordings.floor, when it sets one, to the
+// recording retention row's note, as the least its local and archived
+// copy may be set to (§7.16).
+func (u *UI) withFloor(rows []editorRow) []editorRow {
+	f := u.cfg().Retention.Recordings.Floor
+	var parts []string
+	if f.Local > 0 {
+		parts = append(parts, "local copy "+config.FormatDuration(f.Local.Std()))
+	}
+	if f.Archive > 0 {
+		parts = append(parts, "archived copy "+config.FormatDuration(f.Archive.Std()))
+	}
+	if len(parts) == 0 {
+		return rows
+	}
+	for i := range rows {
+		if rows[i].Label == retentionRow {
+			rows[i].Note += "; at least the floor: " + strings.Join(parts, ", ")
+		}
+	}
+	return rows
+}
+
 func keySet(keys []string) map[string]bool {
 	out := map[string]bool{}
 	for _, k := range keys {
@@ -353,7 +383,7 @@ func published(t templates.Template) fieldState {
 func (u *UI) editorFor(t templates.Template, vs []templates.Version) *templateEditor {
 	e := &templateEditor{ID: t.ID, Name: t.Name, PublishedName: t.Name, Source: t.Source, Version: t.Version, BaseVersion: t.Version,
 		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems, HomeFiles: len(t.Settings.HomeFiles)}
-	e.Rows = editorRowsFor(published(t), published(t), u.templates.Base().FlatValues(), t.Problems)
+	e.Rows = u.withFloor(editorRowsFor(published(t), published(t), u.templates.Base().FlatValues(), t.Problems))
 	for _, v := range vs {
 		by := v.PublishedByName
 		if by == "" {
@@ -430,7 +460,7 @@ func (u *UI) templatesList(w http.ResponseWriter, r *http.Request) {
 func (u *UI) newTemplatePage(w http.ResponseWriter, r *http.Request) {
 	base := u.templates.Base().FlatValues()
 	defaults := fieldState{values: base}
-	e := &templateEditor{New: true, Rows: editorRowsFor(defaults, defaults, base, nil)}
+	e := &templateEditor{New: true, Rows: u.withFloor(editorRowsFor(defaults, defaults, base, nil))}
 	e.adminFrame = u.editorFrame()
 	u.renderPage(w, r, "template", pageData{Title: "New template", Nav: nav("Admin"), Page: e})
 }
@@ -584,7 +614,7 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 		}
 	}
 	e.Problems = problems
-	e.Rows = editorRowsFor(shown, published, base, problems)
+	e.Rows = u.withFloor(editorRowsFor(shown, published, base, problems))
 	title := "New template"
 	if !e.New {
 		title = "Template " + e.Name

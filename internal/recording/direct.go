@@ -148,6 +148,7 @@ type directServer struct {
 	name, ownerID, username, login string
 	createdAt                      time.Time
 	policy                         string
+	retention                      Retention
 }
 
 // directServer reads the server with the id for a direct session.
@@ -169,7 +170,7 @@ func (s *Service) directServer(ctx context.Context, id string) (directServer, er
 	if err != nil {
 		return d, err
 	}
-	d.policy = ti.Policy
+	d.policy, d.retention = ti.Policy, ti.Retention
 	return d, nil
 }
 
@@ -345,7 +346,7 @@ func (s *Service) directRecording(ctx context.Context, sess Session) (*Recording
 		_ = os.Remove(path)
 		return nil, err
 	}
-	ret := s.o.Retention()
+	ret := s.retention(srv.retention)
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		// Two first appends at once: the other made it.
 		var n int

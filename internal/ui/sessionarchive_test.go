@@ -52,7 +52,8 @@ func TestSessionArchiveCard(t *testing.T) {
 	s.archive("s1")
 	w = s.send(http.MethodGet, "/sessions/s1", nil)
 	expectPage(t, w, http.StatusOK, `data-archive-state="archived"`, "in the archive only", "Fetch it back",
-		`id="session-fetch"`, `hx-post="/sessions/s1/rehydrate"`, "data-archive-delete-at")
+		`id="session-fetch"`, `hx-post="/sessions/s1/rehydrate"`, "data-archive-delete-at", "data-archive-retention",
+		"archived copy 1y, from the session's end")
 	lacks(t, w, "asciinema-player.min", "Download .cast")
 
 	// Without JavaScript the form posts and comes back to the page.

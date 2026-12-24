@@ -6755,7 +6755,13 @@ components:
     Recording:
       type: object
       required: [id, policy, state, incomplete, on_disk]
-      description: A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
+      description: |
+        A session's terminal capture (PRD §7.15.2). Sessions whose policy
+        is `off`, and file transfers, have none. Its `retention` is the one
+        that applies to it (§7.16): the values of its template when its
+        session started, the global ones for those it didn't store, and at
+        least `retention.recordings.floor` as it is now; legal hold still
+        keeps it past them.
       properties:
         id:
           type: string
@@ -6799,6 +6805,8 @@ components:
           type: string
           format: date-time
           description: When it was deleted under its retention.
+        retention:
+          $ref: "#/components/schemas/RecordingRetention"
         rehydrate:
           $ref: "#/components/schemas/RehydrateStatus"
     RehydrateStatus:
@@ -10048,6 +10056,8 @@ components:
             on_stopped:
               type: string
               enum: [create, prompt, refuse]
+        recording_retention:
+          $ref: "#/components/schemas/RecordingRetention"
         idle_timeout:
           $ref: "#/components/schemas/Duration"
         max_lifetime:
@@ -10252,13 +10262,30 @@ components:
         user_snapshots:
           type: boolean
           description: Users may seed from their own home snapshots, for `volume`.
+    RecordingRetention:
+      type: object
+      additionalProperties: false
+      description: |
+        How long recordings are kept (PRD §7.16): archived `archive_after`
+        their session ended, the local copy deleted `local` after it, and
+        the archived copy `archive` after it. A value a template leaves
+        out is the global one of `retention.recordings`; `local` and
+        `archive` below `retention.recordings.floor` are refused with
+        `400`, naming the key.
+      properties:
+        archive_after:
+          $ref: "#/components/schemas/Duration"
+        local:
+          $ref: "#/components/schemas/Duration"
+        archive:
+          $ref: "#/components/schemas/Duration"
     TemplateSettings:
       description: "The template in effect, every field set: the defaults block with the version's spec applied."
       allOf:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_network, home_seed,
-            home_files, data_seed, devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            home_files, data_seed, devcontainers, sudo, connect, recording_retention, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:

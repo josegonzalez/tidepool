@@ -270,6 +270,10 @@ func TestHelpers(t *testing.T) {
 			t.Errorf("size(%d) = %d", in, got)
 		}
 	}
+	// Part of a second rounds up, so it is never stored as 0.
+	if s := seconds(500 * time.Millisecond); !s.Valid || s.Int64 != 1 || seconds(1500*time.Millisecond).Int64 != 2 {
+		t.Errorf("seconds rounding = %+v", s)
+	}
 	if seconds(0).Valid || seconds(90*time.Second).Int64 != 90 {
 		t.Error("seconds")
 	}
@@ -288,17 +292,44 @@ func (f fakeVMs) Get(_ context.Context, id string) (vms.VM, error) {
 	return v, nil
 }
 
-type fakeVersions map[string]string
+// fakeVersions holds each template's policy, which every version has,
+// and the local retention of its current version. As in
+// templates.Service, a template that isn't found (one without a current
+// version here, such as one the file no longer declares) answers
+// ErrNotFound for its versions too; "broken" fails reading the template
+// after its version was read.
+type fakeVersions struct {
+	policies map[string]string
+	local    map[string]time.Duration
+}
+
+// versionLocal is the local retention every fake version has.
+const versionLocal = 3 * 24 * time.Hour
 
 func (f fakeVersions) Version(_ context.Context, id string, _ int) (templates.Version, error) {
-	p, ok := f[id]
-	if !ok {
+	p, ok := f.policies[id]
+	if _, current := f.local[id]; !ok || !current && id != "broken" {
 		return templates.Version{}, templates.ErrNotFound
 	}
 	var v templates.Version
 	v.Settings = config.TemplateSettings{}
 	v.Settings.Recording = p
+	v.Settings.RecordingRetention.Local = config.Duration(versionLocal)
 	return v, nil
+}
+
+func (f fakeVersions) Get(_ context.Context, id string) (templates.Template, error) {
+	if id == "broken" {
+		return templates.Template{}, errors.New("broken")
+	}
+	l, ok := f.local[id]
+	if !ok {
+		return templates.Template{}, templates.ErrNotFound
+	}
+	var t templates.Template
+	t.Settings.RecordingRetention = config.RetentionTimes{ArchiveAfter: config.Duration(time.Hour), Local: config.Duration(l),
+		Archive: config.Duration(2 * l)}
+	return t, nil
 }
 
 func TestServerLookup(t *testing.T) {
@@ -307,14 +338,28 @@ func TestServerLookup(t *testing.T) {
 		"a": {ID: "a", OwnerID: "u1", TemplateID: "t1"},
 		"b": {ID: "b", OwnerID: "u2", TemplateID: "t2"},
 		"c": {ID: "c", TemplateID: "gone"},
-	}, fakeVersions{"t1": "output_input", "t2": "something new"})
+		"e": {ID: "e", TemplateID: "broken"},
+		"f": {ID: "f", TemplateID: "undeclared"},
+	}, fakeVersions{policies: map[string]string{"t1": "output_input", "t2": "something new", "broken": "output", "undeclared": "output"},
+		local: map[string]time.Duration{"t1": 90 * 24 * time.Hour, "t2": versionLocal}})
 	ctx := context.Background()
 	vm := func(id string) gateway.Target { return gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: id}} }
-	if ti, err := lookup(ctx, vm("a")); err != nil || ti != (TargetInfo{OwnerID: "u1", Policy: PolicyOutputInput}) {
+	// The retention is the current version's, not the server's.
+	want := TargetInfo{OwnerID: "u1", Policy: PolicyOutputInput,
+		Retention: Retention{ArchiveAfter: time.Hour, Local: 90 * 24 * time.Hour, Archive: 180 * 24 * time.Hour}}
+	if ti, err := lookup(ctx, vm("a")); err != nil || ti != want {
 		t.Errorf("a = %+v, %v", ti, err)
 	}
-	if ti, err := lookup(ctx, vm("b")); err != nil || ti.Policy != PolicyOutput {
+	if ti, err := lookup(ctx, vm("b")); err != nil || ti.Policy != PolicyOutput || ti.Retention.Local != versionLocal {
 		t.Errorf("an unknown policy = %+v, %v", ti, err)
+	}
+	if _, err := lookup(ctx, vm("e")); err == nil {
+		t.Error("a failing template read succeeded")
+	}
+	// A template the file no longer declares isn't found, so the
+	// session is refused.
+	if _, err := lookup(ctx, vm("f")); !errors.Is(err, templates.ErrNotFound) {
+		t.Errorf("an undeclared template = %v", err)
 	}
 	if _, err := lookup(ctx, vm("c")); err == nil {
 		t.Error("a missing template version succeeded")
