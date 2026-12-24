@@ -427,6 +427,7 @@ func (e BootstrapStatus) Valid() bool {
 // Defines values for BootstrapStep.
 const (
 	Account      BootstrapStep = "account"
+	HomeSeed     BootstrapStep = "home_seed"
 	Mounts       BootstrapStep = "mounts"
 	NetworkMount BootstrapStep = "network_mount"
 	SetupScript  BootstrapStep = "setup_script"
@@ -438,6 +439,8 @@ const (
 func (e BootstrapStep) Valid() bool {
 	switch e {
 	case Account:
+		return true
+	case HomeSeed:
 		return true
 	case Mounts:
 		return true
@@ -466,6 +469,27 @@ func (e CheckStatus) Valid() bool {
 	case CheckStatusFailing:
 		return true
 	case CheckStatusOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HomeArchiveFormat.
+const (
+	HomeArchiveFormatTar   HomeArchiveFormat = "tar"
+	HomeArchiveFormatTarGz HomeArchiveFormat = "tar.gz"
+	HomeArchiveFormatZip   HomeArchiveFormat = "zip"
+)
+
+// Valid indicates whether the value is a known member of the HomeArchiveFormat enum.
+func (e HomeArchiveFormat) Valid() bool {
+	switch e {
+	case HomeArchiveFormatTar:
+		return true
+	case HomeArchiveFormatTarGz:
+		return true
+	case HomeArchiveFormatZip:
 		return true
 	default:
 		return false
@@ -2712,6 +2736,9 @@ type AgentBootstrap struct {
 	DirectPortForwarding *bool              `json:"direct_port_forwarding,omitempty"`
 	Heartbeat            AgentHeartbeatPlan `json:"heartbeat"`
 
+	// HomeSeed How the `home_seed` step seeds the owner's home (PRD §7.9.2.1).
+	HomeSeed *AgentHomeSeedPlan `json:"home_seed,omitempty"`
+
 	// NetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount stream's request, with the account, so an agent that restarted can unmount.
 	NetworkHome *AgentNetworkHome `json:"network_home,omitempty"`
 
@@ -2752,7 +2779,7 @@ type AgentBootstrapMessage struct {
 	Ok    bool    `json:"ok"`
 	Run   string  `json:"run"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -2810,6 +2837,34 @@ type AgentHomeMessage struct {
 
 // AgentHomeMessageHome defines model for AgentHomeMessage.Home.
 type AgentHomeMessageHome string
+
+// AgentHomeSeed What seeds the owner's home, in order (PRD §7.9.2.1).
+type AgentHomeSeed struct {
+	// Archives The owner's archives, oldest first.
+	Archives []struct {
+		Id   string `json:"id"`
+		Name string `json:"name"`
+
+		// Sha256 The archive's SHA-256 in hex, which the agent checks.
+		Sha256    string `json:"sha256"`
+		SizeBytes int64  `json:"size_bytes"`
+	} `json:"archives"`
+
+	// Files The template version's home files, then the owner's, with their variables rendered.
+	Files []struct {
+		Content string `json:"content"`
+
+		// Mode Octal, at most 0777.
+		Mode string `json:"mode"`
+		Path string `json:"path"`
+	} `json:"files"`
+}
+
+// AgentHomeSeedPlan How the `home_seed` step seeds the owner's home (PRD §7.9.2.1).
+type AgentHomeSeedPlan struct {
+	// OnlyIfNew Seed only when the run's sync restore found the home new (sync mode, PRD §7.9.5); otherwise the control server decided the home is new.
+	OnlyIfNew *bool `json:"only_if_new,omitempty"`
+}
 
 // AgentHostKeysMessage The control stream's `host_keys` message (PRD §7.11.7): the
 // server's sshd host keys, sent once the `sshd` step has run, when
@@ -2972,7 +3027,7 @@ type AgentStepMessage struct {
 	Run    string                `json:"run"`
 	Status BootstrapStatus       `json:"status"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
 	Step BootstrapStep `json:"step"`
 }
 
@@ -3212,7 +3267,7 @@ type AuditTarget struct {
 // BootstrapStatus defines model for BootstrapStatus.
 type BootstrapStatus string
 
-// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
+// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
 type BootstrapStep string
 
 // CheckStatus defines model for CheckStatus.
@@ -3309,6 +3364,67 @@ type Health struct {
 	Status CheckStatus            `json:"status"`
 }
 
+// HomeApplyRequest defines model for HomeApplyRequest.
+type HomeApplyRequest struct {
+	// Confirm Write the files; without it the answer only says what would be overwritten.
+	Confirm *bool `json:"confirm,omitempty"`
+
+	// OverwriteDigest The preview's `overwrite_digest`, which a confirmation holds to.
+	OverwriteDigest *string `json:"overwrite_digest,omitempty"`
+
+	// Overwritten The preview's `overwritten` list, the files a confirmation may overwrite when the home changed since.
+	Overwritten *[]string `json:"overwritten,omitempty"`
+}
+
+// HomeApplyResult What re-applying the home files did, or would do (PRD §7.9.2.1). Each list names at most 500 paths; the counts are whole.
+type HomeApplyResult struct {
+	// Applied Whether files were written (`confirm` was set).
+	Applied bool `json:"applied"`
+
+	// OverwriteDigest The hex SHA-256 of every path overwritten, or that would be, sorted, each followed by a newline; a confirmation sends it back.
+	OverwriteDigest string `json:"overwrite_digest"`
+
+	// Overwritten The files that replaced, or would replace, files the home had.
+	Overwritten      []string        `json:"overwritten"`
+	OverwrittenCount int             `json:"overwritten_count"`
+	Skipped          []HomeApplySkip `json:"skipped"`
+	SkippedCount     int             `json:"skipped_count"`
+	Written          []string        `json:"written"`
+	WrittenCount     int             `json:"written_count"`
+}
+
+// HomeApplySkip A path that wasn't written, and why.
+type HomeApplySkip struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// HomeArchive One of a user's uploaded archives (PRD §7.9.2.1).
+type HomeArchive struct {
+	Format     HomeArchiveFormat `json:"format"`
+	Id         string            `json:"id"`
+	Name       string            `json:"name"`
+	Sha256     string            `json:"sha256"`
+	SizeBytes  int64             `json:"size_bytes"`
+	UploadedAt time.Time         `json:"uploaded_at"`
+}
+
+// HomeArchiveFormat defines model for HomeArchive.Format.
+type HomeArchiveFormat string
+
+// HomeArchiveList defines model for HomeArchiveList.
+type HomeArchiveList struct {
+	// ArchiveLimitBytes The largest archive a user may upload.
+	ArchiveLimitBytes int64         `json:"archive_limit_bytes"`
+	Items             []HomeArchive `json:"items"`
+
+	// LimitBytes The most a user's archives may hold in all.
+	LimitBytes int64 `json:"limit_bytes"`
+
+	// UsedBytes What the caller's archives hold.
+	UsedBytes int64 `json:"used_bytes"`
+}
+
 // HomeCredential A user's home credential, without its value (PRD §7.9.6.1).
 type HomeCredential struct {
 	Name  string     `json:"name"`
@@ -3331,6 +3447,55 @@ type HomeCredentialList struct {
 type HomeCredentialSet struct {
 	// Value The credential's bytes, in base64, at most 64 KiB.
 	Value []byte `json:"value"`
+}
+
+// HomeFile One of a user's home files (PRD §7.9.2.1).
+type HomeFile struct {
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+	Id        string    `json:"id"`
+
+	// Mode Octal, such as 0644.
+	Mode      string    `json:"mode"`
+	Path      string    `json:"path"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// HomeFileCreate defines model for HomeFileCreate.
+type HomeFileCreate struct {
+	Content *string `json:"content,omitempty"`
+	Mode    *string `json:"mode,omitempty"`
+	Path    string  `json:"path"`
+
+	// Secret Refused until secrets arrive (PRD §7.19).
+	Secret *string `json:"secret,omitempty"`
+}
+
+// HomeFileList defines model for HomeFileList.
+type HomeFileList struct {
+	Items []HomeFile `json:"items"`
+}
+
+// HomeFileSpec A template's home file (PRD §7.9.2.1).
+type HomeFileSpec struct {
+	// Content UTF-8 text of at most 64 KiB, which may use the variables of PRD §7.9.2.1.
+	Content *string `json:"content,omitempty"`
+
+	// Mode Octal, such as 0644 (the default), at most 0777.
+	Mode *string `json:"mode,omitempty"`
+
+	// Path A clean path relative to the home, without `..`.
+	Path string `json:"path"`
+
+	// Secret A secret ref, refused until secrets arrive (PRD §7.19).
+	Secret *string `json:"secret,omitempty"`
+}
+
+// HomeFileUpdate defines model for HomeFileUpdate.
+type HomeFileUpdate struct {
+	Content *string `json:"content,omitempty"`
+	Mode    *string `json:"mode,omitempty"`
+	Path    *string `json:"path,omitempty"`
 }
 
 // HomeRestore A sync home's restore from a snapshot (PRD §7.29).
@@ -4538,6 +4703,27 @@ type TemplateCreate struct {
 	Spec TemplateSpec `json:"spec"`
 }
 
+// TemplateHomeFiles defines model for TemplateHomeFiles.
+type TemplateHomeFiles struct {
+	Files []HomeFileSpec `json:"files"`
+
+	// ReadOnly A declared template's files can't be changed here.
+	ReadOnly   bool   `json:"read_only"`
+	TemplateId string `json:"template_id"`
+
+	// Version The template's current version, whose spec holds the files.
+	Version int `json:"version"`
+}
+
+// TemplateHomeFilesUpdate defines model for TemplateHomeFilesUpdate.
+type TemplateHomeFilesUpdate struct {
+	ApplyPolicyToRunning *bool `json:"apply_policy_to_running,omitempty"`
+
+	// BaseVersion The version the files were read from; publishing fails with `409 version_conflict` when another is current.
+	BaseVersion *int           `json:"base_version,omitempty"`
+	Files       []HomeFileSpec `json:"files"`
+}
+
 // TemplateHomeSeed How a new home gets its contents (PRD §7.9.2.1).
 type TemplateHomeSeed struct {
 	Mode *TemplateHomeSeedMode `json:"mode,omitempty"`
@@ -4650,6 +4836,9 @@ type TemplateSettings struct {
 		// Size A binary size such as `20G` (20 GiB) or `512M`.
 		Size *Size `json:"size,omitempty"`
 	} `json:"home"`
+
+	// HomeFiles Files that seed new homes in `files` mode, before the user's own (PRD §7.9.2.1); at most 100, of 256 KiB of text in all.
+	HomeFiles []HomeFileSpec `json:"home_files"`
 
 	// HomeNetwork How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the mount script keeps failing.
 	HomeNetwork struct {
@@ -4866,6 +5055,9 @@ type TemplateSpec struct {
 		// Size A binary size such as `20G` (20 GiB) or `512M`.
 		Size *Size `json:"size,omitempty"`
 	} `json:"home,omitempty"`
+
+	// HomeFiles Files that seed new homes in `files` mode, before the user's own (PRD §7.9.2.1); at most 100, of 256 KiB of text in all.
+	HomeFiles *[]HomeFileSpec `json:"home_files,omitempty"`
 
 	// HomeNetwork How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the mount script keeps failing.
 	HomeNetwork *struct {
@@ -5503,7 +5695,7 @@ type VMEvent struct {
 	Kind   string           `json:"kind"`
 	Status *BootstrapStatus `json:"status,omitempty"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -5944,6 +6136,12 @@ type StreamEventsParams struct {
 // StreamEventsParamsWho defines parameters for StreamEvents.
 type StreamEventsParamsWho string
 
+// UploadMyHomeArchiveParams defines parameters for UploadMyHomeArchive.
+type UploadMyHomeArchiveParams struct {
+	// Name The archive's name, 1-255 characters without control characters or slashes.
+	Name string `form:"name" json:"name"`
+}
+
 // ListSessionsParams defines parameters for ListSessions.
 type ListSessionsParams struct {
 	// Server Only the sessions on this server, by id.
@@ -6076,6 +6274,9 @@ type CreateTemplateJSONRequestBody = TemplateCreate
 // RenameTemplateJSONRequestBody defines body for RenameTemplate for application/json ContentType.
 type RenameTemplateJSONRequestBody = TemplateRename
 
+// PutTemplateHomeFilesJSONRequestBody defines body for PutTemplateHomeFiles for application/json ContentType.
+type PutTemplateHomeFilesJSONRequestBody = TemplateHomeFilesUpdate
+
 // PublishTemplateJSONRequestBody defines body for PublishTemplate for application/json ContentType.
 type PublishTemplateJSONRequestBody = TemplatePublish
 
@@ -6087,6 +6288,12 @@ type AcceptInviteJSONRequestBody = InviteAccept
 
 // UpdateMeJSONRequestBody defines body for UpdateMe for application/json ContentType.
 type UpdateMeJSONRequestBody = ProfileUpdate
+
+// CreateMyHomeFileJSONRequestBody defines body for CreateMyHomeFile for application/json ContentType.
+type CreateMyHomeFileJSONRequestBody = HomeFileCreate
+
+// UpdateMyHomeFileJSONRequestBody defines body for UpdateMyHomeFile for application/json ContentType.
+type UpdateMyHomeFileJSONRequestBody = HomeFileUpdate
 
 // AddMyKeyJSONRequestBody defines body for AddMyKey for application/json ContentType.
 type AddMyKeyJSONRequestBody = SSHKeyCreate
@@ -6120,6 +6327,9 @@ type CreateVMJSONRequestBody = VMCreate
 
 // ExtendVMJSONRequestBody defines body for ExtendVM for application/json ContentType.
 type ExtendVMJSONRequestBody = VMExtendRequest
+
+// ApplyVMHomeJSONRequestBody defines body for ApplyVMHome for application/json ContentType.
+type ApplyVMHomeJSONRequestBody = HomeApplyRequest
 
 // PauseVMJSONRequestBody defines body for PauseVM for application/json ContentType.
 type PauseVMJSONRequestBody = VMPauseRequest

@@ -84,6 +84,15 @@
 .progress-text { overflow-wrap: anywhere; min-width: 0; white-space: pre-wrap; }
 .progress-time { margin-left: auto; }
 
+/* Re-applying home files (§7.9.2.1). */
+.home-apply { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+.home-apply p { margin: 0; flex: 1 1 20rem; }
+.server-home { display: flex; flex-direction: column; gap: var(--space-4); max-width: 48rem; }
+.server-home h1, .server-home > p { margin: 0; }
+.server-home .card { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.server-home .card h2, .server-home .card p, .server-home ul { margin: 0; }
+.server-home ul { overflow-wrap: anywhere; }
+
 @media (max-width: 640px) {
   .server-panel { gap: var(--space-3); }
   .server-title { gap: var(--space-2) 10px; }
@@ -96,6 +105,7 @@
   .warning-actions .btn { width: 100%; min-height: var(--touch-target); }
   .server-columns { gap: var(--space-3); }
   .progress-log { padding: 10px 14px; }
+  .home-apply .btn, .server-home .form-actions .btn { width: 100%; min-height: var(--touch-target); }
 }
 
 /* Volume and snapshot actions (volumes.html, the storage card). */

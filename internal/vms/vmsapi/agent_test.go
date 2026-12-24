@@ -147,10 +147,13 @@ func (e *agentEnv) bootstrap(t *testing.T, c *http.Client) apitest.Response {
 	return e.api.Send(t, c, req)
 }
 
-func (e *agentEnv) server(t *testing.T) vms.VM {
+func (e *agentEnv) server(t *testing.T) vms.VM { t.Helper(); return e.serverOf(t, "") }
+
+// serverOf makes a server of the template and takes it to bootstrapping.
+func (e *agentEnv) serverOf(t *testing.T, template string) vms.VM {
 	t.Helper()
 	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
-		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{})
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: template})
 	if err != nil {
 		t.Fatal(err)
 	}

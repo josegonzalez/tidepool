@@ -43,6 +43,9 @@ const (
 	inputSelect   = "select"
 	inputChecks   = "checks"
 	inputTextarea = "textarea"
+	// inputHomeFiles is the home files' count and a link to their page,
+	// which edits them (tplhome.go): they aren't the form's.
+	inputHomeFiles = "homefiles"
 )
 
 // fieldDef is one field of the editor.
@@ -121,8 +124,8 @@ var editorRows = []rowDef{
 		{Key: "home_network.unmount_script", Label: "Unmount script, run as root at stop and terminate", Input: inputTextarea},
 	}, Note: "for home mode network; local gives a temporary home on the server's disk, with a warning in every session"},
 	{Label: "Home seed", Fields: []fieldDef{
-		choice("home_seed.mode", "Seed", "files", "volume"), text("home_seed.snapshot", "snapshot", widthMid),
-		check("home_seed.user_snapshots", "users may seed from snapshots"),
+		choice("home_seed.mode", "Seed", "files", "volume"), {Key: "home_files", Label: "Home files", Input: inputHomeFiles},
+		text("home_seed.snapshot", "snapshot", widthMid), check("home_seed.user_snapshots", "users may seed from snapshots"),
 	}},
 	{Label: "Network", Fields: []fieldDef{
 		choice("network.mode", "Mode", "private", "public"), check("network.direct_access", "direct access"),
@@ -239,6 +242,8 @@ type templateEditor struct {
 	Hidden   bool
 	Rows     []editorRow
 	Versions []versionView
+	// HomeFiles is how many home files the current version has.
+	HomeFiles int
 	// Error explains a failed save, and Problems lists what makes the
 	// template invalid.
 	Error    string
@@ -347,7 +352,7 @@ func published(t templates.Template) fieldState {
 // editorFor is the editor showing t at its current version.
 func (u *UI) editorFor(t templates.Template, vs []templates.Version) *templateEditor {
 	e := &templateEditor{ID: t.ID, Name: t.Name, PublishedName: t.Name, Source: t.Source, Version: t.Version, BaseVersion: t.Version,
-		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems}
+		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems, HomeFiles: len(t.Settings.HomeFiles)}
 	e.Rows = editorRowsFor(published(t), published(t), u.templates.Base().FlatValues(), t.Problems)
 	for _, v := range vs {
 		by := v.PublishedByName
@@ -373,6 +378,9 @@ func submitted(r *http.Request, base map[string]string, current map[string]bool)
 	spec := map[string]string{}
 	for _, row := range editorRows {
 		for _, f := range row.Fields {
+			if f.Input == inputHomeFiles {
+				continue
+			}
 			var v string
 			switch f.Input {
 			case inputCheck:
@@ -506,6 +514,8 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 		baseVersion = n
 	}
 	if !t.ReadOnly() {
+		// The home files are edited on their own page, and kept.
+		spec = spec.WithHomeFiles(t.Settings.HomeFiles)
 		change.Spec = &spec
 		change.BaseVersion = &baseVersion
 	}

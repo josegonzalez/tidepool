@@ -117,7 +117,7 @@ func TestTemplateFieldRules(t *testing.T) {
 		`{"provider":"docker","image":"ghcr.io/acme/go:1.24@sha256:ab","size":"s-4vcpu-8gb"}`:            "",
 		`{"provider":"docker","image":"x; rm -rf /"}`:                                                    "image: must be at most",
 		`{"provider":"docker","size":"../../etc"}`:                                                       "size: must be at most",
-		`{"provider":"docker","home":{"mode":"block"},"home_seed":{"mode":"volume","snapshot":"$(id)"}}`: "home_seed.snapshot: must be at most",
+		`{"provider":"docker","home":{"mode":"block"},"home_seed":{"mode":"volume","snapshot":"$(id)"}}`: "home_seed.snapshot: must be a snapshot's id",
 		`{"provider":"docker","setup_script":"echo\u0000"}`:                                              "setup_script: must be UTF-8 text",
 		`{"provider":"docker","setup_script":"echo\ta\r\nb\n"}`:                                          "",
 		`{"provider":"docker","data":{"mount_path":"/work space"}}`:                                      "data.mount_path: must be a clean absolute path",

@@ -1,0 +1,113 @@
+{{/* The account's Home files tab (PRD §7.9.2.1): the user's own home
+     files, which seed a new home after the template's, and the archives
+     they upload, unpacked after both. */}}
+{{define "content" -}}
+{{with .Page -}}
+{{template "account-head" .}}
+<div id="account-panel" class="account-panel" data-panel>
+  {{template "account-messages" .}}
+  <p class="muted">Home files and archives are written into a server's home when the home is new: the template's files first, then yours, then your archives, oldest first, a later one replacing a file of the same path. Re-apply them to a running server from its page or with <code>tidepool home apply</code>.</p>
+  <section class="card" aria-labelledby="add-file-heading">
+    <div class="card-head"><h2 id="add-file-heading">Add a home file</h2></div>
+    <form method="post" action="/account/home/files" hx-post="/account/home/files" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors>
+      <div class="form-row">
+        <label class="caption" for="file_path">Path</label>
+        <div class="field">
+          <input id="file_path" type="text" name="path" class="mono" value="{{.NewPath}}" maxlength="1024" required spellcheck="false" autocapitalize="none" placeholder=".gitconfig">
+          <span class="muted small">Relative to the home, such as .gitconfig or .config/starship.toml.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="file_mode">Mode</label>
+        <div class="field">
+          <input id="file_mode" type="text" name="mode" class="mono w-short" value="{{.NewMode}}" maxlength="4" inputmode="numeric" pattern="[0-7]{3,4}">
+          <span class="muted small">Octal permissions, such as 0644 or 0600. Setuid and setgid aren't allowed.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="file_content">Content</label>
+        <div class="field">
+          <textarea id="file_content" name="content" class="mono" rows="6" spellcheck="false">{{.NewContent}}</textarea>
+          <span class="muted small">At most {{.MaxFileKiB}} KiB. These variables are replaced: <code>{{"{{"}}user.username}}</code>, <code>{{"{{"}}user.name}}</code>, <code>{{"{{"}}user.email}}</code>, <code>{{"{{"}}server.name}}</code>, <code>{{"{{"}}server.region}}</code>, <code>{{"{{"}}template.name}}</code> and <code>{{"{{"}}tidepool.url}}</code>.</span>
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">Add file</button></div>
+    </form>
+  </section>
+  <section class="card" aria-labelledby="files-heading">
+    <div class="card-head"><h2 id="files-heading">Your home files</h2><span class="grow"></span><span class="muted small" data-count>{{len .Files}} of {{.MaxFiles}}</span></div>
+    {{- if .Files}}
+    {{- $edit := .EditID}}
+    <ul class="home-files" role="list">
+      {{- range .Files}}
+      <li class="home-file" data-file="{{.Path}}">
+        <details{{if eq .ID $edit}} open{{end}}>
+          <summary><span class="mono">{{.Path}}</span> <span class="muted small mono">{{.Mode}}</span> <span class="muted small">updated <time datetime="{{.Updated.ISO}}">{{.Updated.Text}}</time></span></summary>
+          <form method="post" action="/account/home/files/{{.ID}}" hx-post="/account/home/files/{{.ID}}" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors>
+            <div class="form-row">
+              <label class="caption" for="path-{{.ID}}">Path</label>
+              <div class="field"><input id="path-{{.ID}}" type="text" name="path" class="mono" value="{{.Path}}" maxlength="1024" required spellcheck="false" autocapitalize="none"></div>
+            </div>
+            <div class="form-row">
+              <label class="caption" for="mode-{{.ID}}">Mode</label>
+              <div class="field"><input id="mode-{{.ID}}" type="text" name="mode" class="mono w-short" value="{{.Mode}}" maxlength="4" inputmode="numeric" pattern="[0-7]{3,4}"></div>
+            </div>
+            <div class="form-row">
+              <label class="caption" for="content-{{.ID}}">Content</label>
+              <div class="field"><textarea id="content-{{.ID}}" name="content" class="mono" rows="6" spellcheck="false">{{.Content}}</textarea></div>
+            </div>
+            <div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
+          </form>
+          <form method="post" action="/account/home/files/{{.ID}}/delete" hx-post="/account/home/files/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
+                hx-confirm="Delete the home file {{.Path}}? Homes it was written into keep it.">
+            <button class="btn btn-danger" type="submit" aria-label="Delete the home file {{.Path}}">Delete</button>
+          </form>
+        </details>
+      </li>
+      {{- end}}
+    </ul>
+    {{- else}}
+    <div class="empty-state" data-empty="home-files">
+      <p class="empty-title">You have no home files</p>
+      <p class="muted">Add your dotfiles, such as .gitconfig, to have them in every new home.</p>
+    </div>
+    {{- end}}
+  </section>
+  <section class="card" aria-labelledby="archives-heading">
+    <div class="card-head"><h2 id="archives-heading">Archives</h2><span class="grow"></span><span class="muted small" data-usage>{{.Used}} of {{.Limit}}</span></div>
+    <form method="post" action="/account/home/archives" enctype="multipart/form-data" class="archive-upload">
+      <label class="caption" for="archive">Upload an archive</label>
+      <input id="archive" type="file" name="archive" accept=".tar,.tgz,.tar.gz,.zip,application/x-tar,application/gzip,application/zip" required>
+      <button class="btn" type="submit">Upload</button>
+      <span class="muted small">A tar, gzipped tar or zip of at most {{.EachMB}} MB, unpacked into the home. Links, devices and setuid bits in it are skipped.</span>
+    </form>
+    {{- if .Archives}}
+    <table class="rows-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Name</th><th scope="col" role="columnheader">Format</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Uploaded</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Archives}}
+        <tr role="row">
+          <td role="cell" data-label="Name" class="mono wrap" title="SHA-256 {{.SHA256}}">{{.Name}}</td>
+          <td role="cell" data-label="Format">{{.Format}}</td>
+          <td role="cell" data-label="Size">{{.Size}}</td>
+          <td role="cell" data-label="Uploaded"><time datetime="{{.Uploaded.ISO}}">{{.Uploaded.Text}}</time></td>
+          <td role="cell" class="row-actions">
+            <form method="post" action="/account/home/archives/{{.ID}}/delete" hx-post="/account/home/archives/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
+                  hx-confirm="Delete the archive {{.Name}}? Homes it was unpacked into keep its files.">
+              <button class="btn btn-danger" type="submit" aria-label="Delete the archive {{.Name}}">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="archives">
+      <p class="empty-title">You have no archives</p>
+      <p class="muted">Upload one to unpack a whole tree of files into new homes.</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

@@ -608,6 +608,274 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/home-files:
+    get:
+      operationId: listMyHomeFiles
+      tags: [Account]
+      summary: List the signed-in user's home files
+      description: |
+        The caller's home files (PRD §7.9.2.1), by path, which seed their
+        new homes after the template's home files. A user keeps at most
+        100 files of at most 64 KiB each and 256 KiB in all.
+      responses:
+        "200":
+          description: The files.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFileList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createMyHomeFile
+      tags: [Account]
+      summary: Add a home file
+      description: |
+        Adds a home file: a clean path relative to the home, an octal
+        mode of at most 0777 (0644 when left out) and UTF-8 text, which
+        may use the variables of PRD §7.9.2.1. Secret refs are refused
+        until secrets arrive (§7.19). A path the caller has already
+        answers `409 path_taken`, and a file past the limits `409
+        too_many_files`. Browser sessions only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeFileCreate"
+      responses:
+        "201":
+          description: The file was added.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/home-files/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getMyHomeFile
+      tags: [Account]
+      summary: Read a home file
+      description: One of the caller's home files.
+      responses:
+        "200":
+          description: The file.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateMyHomeFile
+      tags: [Account]
+      summary: Change a home file
+      description: Changes a home file's path, mode or text; a field left out stays. Browser sessions only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeFileUpdate"
+      responses:
+        "200":
+          description: The file was changed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteMyHomeFile
+      tags: [Account]
+      summary: Remove a home file
+      description: Removes one of the caller's home files. Browser sessions only.
+      responses:
+        "204":
+          description: The file was removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/home-archives:
+    get:
+      operationId: listMyHomeArchives
+      tags: [Account]
+      summary: List the signed-in user's archives
+      description: |
+        The caller's uploaded archives (PRD §7.9.2.1), oldest first, the
+        order they unpack in after the home files, with the bytes they
+        hold and the limits: 50MB each and 200MB in all.
+      responses:
+        "200":
+          description: The archives.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeArchiveList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: uploadMyHomeArchive
+      tags: [Account]
+      summary: Upload an archive
+      description: |
+        Stores a tar, gzip'd tar or zip archive, sent as the body, under
+        the `name` given. A caller with 100 archives, or 200MB of them,
+        answers `409 archives_full` before the body is read. The body is
+        then read whole, every file to its end: one that isn't an
+        archive, is damaged, unpacks to more than 50,000 entries or 2 GiB,
+        decompresses to more than 100 times its size, or names a path
+        outside the home answers 400 (links,
+        devices and paths outside the home are skipped when it unpacks,
+        and counted here). One over 50MB answers `413`, and one that
+        would take the caller's archives past 200MB `409 archives_full`.
+        A caller with an upload in flight, or a server with 4, answers
+        `429 upload_busy`. Browser sessions only.
+      parameters:
+        - name: name
+          in: query
+          required: true
+          description: The archive's name, 1-255 characters without control characters or slashes.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          application/zip:
+            schema:
+              type: string
+              format: binary
+          application/x-tar:
+            schema:
+              type: string
+              format: binary
+          application/gzip:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: The archive was stored.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeArchive"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/home-archives/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    delete:
+      operationId: deleteMyHomeArchive
+      tags: [Account]
+      summary: Remove an archive
+      description: Removes one of the caller's archives. Browser sessions only.
+      responses:
+        "204":
+          description: The archive was removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/users:
     get:
       operationId: listUsers
@@ -2642,6 +2910,65 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/vms/{id}/home/apply:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: applyVMHome
+      tags: [Servers]
+      summary: Re-apply the owner's home files
+      description: |
+        Asks the server's agent to write the owner's home files and
+        archives into their home again (PRD §7.9.2.1), as when the home
+        was new: the template's home files, then the owner's, then their
+        archives. Without `confirm` nothing is written, and the answer
+        lists the files that would be overwritten, with their
+        `overwrite_digest`; with it the files are written, and a path
+        that became a link, a directory or anything but a regular file
+        since is skipped and listed. A confirmation sends the preview's
+        `overwrite_digest` and `overwritten` list: when the home would
+        now overwrite other files than the preview's, only the files the
+        preview listed are overwritten, and the rest are skipped and
+        listed. Without them no file is overwritten. Only the owner, with
+        the `vm_control` scope, on a running server whose agent is
+        connected; another caller answers `403 not_owner`, and a server
+        that isn't running, or whose agent isn't connected, `409
+        conflict`. An owner with an apply in flight, or 10 previews in
+        the last minute, answers `429 too_many_requests`. Applying is
+        audited (`home.apply`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeApplyRequest"
+      responses:
+        "200":
+          description: What was, or would be, written.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeApplyResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/vms/{id}/host-keys:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -3136,6 +3463,88 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/templates/{id}/home-files:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getTemplateHomeFiles
+      tags: [Admin]
+      summary: Read a template's home files
+      description: |
+        The home files of the template's current version (PRD
+        §7.9.2.1), the spec's `home_files`, which seed new homes before
+        the user's own. Admins only.
+      responses:
+        "200":
+          description: The files.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateHomeFiles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: putTemplateHomeFiles
+      tags: [Admin]
+      summary: Replace a template's home files
+      description: |
+        Publishes a new version of the template whose `home_files` are
+        `files`, the rest of the spec as the current version has it,
+        answering as publishing a version does: `201` for a new
+        version, `200` when the files didn't change, and `409
+        version_conflict` when `base_version` isn't current. A declared
+        template answers `409 config_managed`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemplateHomeFilesUpdate"
+      responses:
+        "200":
+          description: The files were already these.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplatePublished"
+        "201":
+          description: A new version was published.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplatePublished"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -3982,6 +4391,89 @@ paths:
                 type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /agent/home-seed:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    get:
+      operationId: agentHomeSeed
+      tags: [Agent]
+      summary: Read the server's home seed
+      description: |
+        With its certificate as the TLS client certificate, a server's
+        agent reads what seeds its owner's home (PRD §7.9.2.1), for the
+        `home_seed` step and for re-applying: the template version's
+        home files and then the owner's, their text with the variables
+        rendered, and the owner's archives, oldest first, which it reads
+        from `/agent/home-seed/archives/{id}`. A host's agent answers
+        `403 not_a_server`, a server without an owner or that doesn't
+        exist `404 unknown_server`. Served on the agent listener.
+      security: []
+      responses:
+        "200":
+          description: The seed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentHomeSeed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /agent/home-seed/archives/{id}:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: agentHomeSeedArchive
+      tags: [Agent]
+      summary: Read one of the owner's archives
+      description: |
+        The data of one of the server owner's archives, as uploaded,
+        streamed a piece at a time. An agent downloads at most 2 archives
+        at once; another answers `429 too_many_downloads`. Served on the
+        agent listener.
+      security: []
+      responses:
+        "200":
+          description: The archive.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -6114,8 +6606,9 @@ components:
       type: string
       description: >-
         A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD
-        §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
-      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore]
+        §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and
+        `home_seed` seeds a new home (PRD §7.9.2.1).
+      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore, home_seed]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -6261,6 +6754,8 @@ components:
             $ref: "#/components/schemas/AgentVolume"
         sync:
           $ref: "#/components/schemas/AgentSyncPlan"
+        home_seed:
+          $ref: "#/components/schemas/AgentHomeSeedPlan"
         direct_keys:
           type: array
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
@@ -6525,6 +7020,259 @@ components:
         copy_of:
           type: string
           description: The snapshot a `snapshot_copy` reader restores; absent when it restores the live home.
+    AgentHomeSeedPlan:
+      type: object
+      additionalProperties: false
+      description: How the `home_seed` step seeds the owner's home (PRD §7.9.2.1).
+      properties:
+        only_if_new:
+          type: boolean
+          description: Seed only when the run's sync restore found the home new (sync mode, PRD §7.9.5); otherwise the control server decided the home is new.
+    AgentHomeSeed:
+      type: object
+      required: [files, archives]
+      additionalProperties: false
+      description: What seeds the owner's home, in order (PRD §7.9.2.1).
+      properties:
+        files:
+          type: array
+          description: The template version's home files, then the owner's, with their variables rendered.
+          items:
+            type: object
+            required: [path, mode, content]
+            additionalProperties: false
+            properties:
+              path:
+                type: string
+              mode:
+                type: string
+                description: Octal, at most 0777.
+              content:
+                type: string
+        archives:
+          type: array
+          description: The owner's archives, oldest first.
+          items:
+            type: object
+            required: [id, name, size_bytes, sha256]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              size_bytes:
+                type: integer
+                format: int64
+              sha256:
+                type: string
+                description: The archive's SHA-256 in hex, which the agent checks.
+    HomeFileSpec:
+      type: object
+      required: [path]
+      additionalProperties: false
+      description: A template's home file (PRD §7.9.2.1).
+      properties:
+        path:
+          type: string
+          description: A clean path relative to the home, without `..`.
+        mode:
+          type: string
+          description: Octal, such as 0644 (the default), at most 0777.
+        content:
+          type: string
+          description: UTF-8 text of at most 64 KiB, which may use the variables of PRD §7.9.2.1.
+        secret:
+          type: string
+          description: A secret ref, refused until secrets arrive (PRD §7.19).
+    HomeFile:
+      type: object
+      required: [id, path, mode, content, created_at, updated_at]
+      additionalProperties: false
+      description: One of a user's home files (PRD §7.9.2.1).
+      properties:
+        id:
+          type: string
+        path:
+          type: string
+        mode:
+          type: string
+          description: Octal, such as 0644.
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    HomeFileList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeFile"
+    HomeFileCreate:
+      type: object
+      required: [path]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+        mode:
+          type: string
+        content:
+          type: string
+        secret:
+          type: string
+          description: Refused until secrets arrive (PRD §7.19).
+    HomeFileUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+        mode:
+          type: string
+        content:
+          type: string
+    HomeArchive:
+      type: object
+      required: [id, name, format, size_bytes, sha256, uploaded_at]
+      additionalProperties: false
+      description: One of a user's uploaded archives (PRD §7.9.2.1).
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        format:
+          type: string
+          enum: [tar, tar.gz, zip]
+          x-enum-varnames: [HomeArchiveFormatTar, HomeArchiveFormatTarGz, HomeArchiveFormatZip]
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        uploaded_at:
+          type: string
+          format: date-time
+    HomeArchiveList:
+      type: object
+      required: [items, used_bytes, limit_bytes, archive_limit_bytes]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeArchive"
+        used_bytes:
+          type: integer
+          format: int64
+          description: What the caller's archives hold.
+        limit_bytes:
+          type: integer
+          format: int64
+          description: The most a user's archives may hold in all.
+        archive_limit_bytes:
+          type: integer
+          format: int64
+          description: The largest archive a user may upload.
+    HomeApplyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        confirm:
+          type: boolean
+          description: Write the files; without it the answer only says what would be overwritten.
+        overwrite_digest:
+          type: string
+          maxLength: 64
+          description: The preview's `overwrite_digest`, which a confirmation holds to.
+        overwritten:
+          type: array
+          maxItems: 500
+          description: The preview's `overwritten` list, the files a confirmation may overwrite when the home changed since.
+          items:
+            type: string
+            maxLength: 1024
+    HomeApplyResult:
+      type: object
+      required: [applied, written, written_count, overwritten, overwritten_count, skipped, skipped_count, overwrite_digest]
+      additionalProperties: false
+      description: What re-applying the home files did, or would do (PRD §7.9.2.1). Each list names at most 500 paths; the counts are whole.
+      properties:
+        applied:
+          type: boolean
+          description: Whether files were written (`confirm` was set).
+        written:
+          type: array
+          items:
+            type: string
+        written_count:
+          type: integer
+        overwritten:
+          type: array
+          description: The files that replaced, or would replace, files the home had.
+          items:
+            type: string
+        overwritten_count:
+          type: integer
+        skipped:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeApplySkip"
+        skipped_count:
+          type: integer
+        overwrite_digest:
+          type: string
+          description: The hex SHA-256 of every path overwritten, or that would be, sorted, each followed by a newline; a confirmation sends it back.
+    HomeApplySkip:
+      type: object
+      required: [path, reason]
+      additionalProperties: false
+      description: A path that wasn't written, and why.
+      properties:
+        path:
+          type: string
+        reason:
+          type: string
+    TemplateHomeFiles:
+      type: object
+      required: [template_id, version, read_only, files]
+      additionalProperties: false
+      properties:
+        template_id:
+          type: string
+        version:
+          type: integer
+          description: The template's current version, whose spec holds the files.
+        read_only:
+          type: boolean
+          description: A declared template's files can't be changed here.
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/HomeFileSpec"
+    TemplateHomeFilesUpdate:
+      type: object
+      required: [files]
+      additionalProperties: false
+      properties:
+        files:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/HomeFileSpec"
+        base_version:
+          type: integer
+          description: The version the files were read from; publishing fails with `409 version_conflict` when another is current.
+        apply_policy_to_running:
+          type: boolean
     AgentVolume:
       type: object
       required: [kind, mount_path]
@@ -8637,6 +9385,12 @@ components:
               description: >-
                 The id of an admin's snapshot every new data volume of the template is restored from, in the
                 snapshot's provider and region; empty for an empty volume.
+        home_files:
+          type: array
+          maxItems: 100
+          description: Files that seed new homes in `files` mode, before the user's own (PRD §7.9.2.1); at most 100, of 256 KiB of text in all.
+          items:
+            $ref: "#/components/schemas/HomeFileSpec"
         devcontainers:
           type: boolean
         sudo:
@@ -8859,7 +9613,7 @@ components:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_network, home_seed,
-            data_seed, devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            home_files, data_seed, devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:

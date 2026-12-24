@@ -347,7 +347,11 @@ func (s *Service) planHomeTx(ctx context.Context, tx *sql.Tx, p *volumePlan, own
 	switch {
 	case home == nil:
 		p.home = &Volume{Kind: VolumeHome, SizeBytes: int64(set.Home.Size)}
-		p.homeMode, p.newBytes = HomeVolume, int64(set.Home.Size)
+		p.homeMode = HomeVolume
+		if err := s.planHomeSeedTx(ctx, tx, p.home, owner, providerID, region, set); err != nil {
+			return err
+		}
+		p.newBytes = p.home.SizeBytes
 		return nil
 	case holder == nil:
 		p.home, p.homeMode = home, HomeVolume
@@ -379,6 +383,26 @@ func (s *Service) planHomeTx(ctx context.Context, tx *sql.Tx, p *volumePlan, own
 	size := max(int64(set.Home.Size), snap.SourceSizeBytes)
 	p.home = &Volume{Kind: VolumeHome, SizeBytes: size, SourceSnapshotID: snap.ID, Scratch: true}
 	p.homeMode, p.newBytes = HomeCopy, p.newBytes+size
+	return nil
+}
+
+// planHomeSeedTx sets the snapshot a new home volume starts as in the
+// volume seed mode (§7.9.2.1): the template's seed snapshot, an admin's
+// snapshot of a home in the provider and region. The home is made at
+// least the snapshot's source size. Without a seed snapshot (a template
+// that allows user snapshots alone) the home starts empty, and users
+// restore their own home snapshots into a home (§7.29).
+func (s *Service) planHomeSeedTx(ctx context.Context, tx *sql.Tx, vol *Volume, owner, providerID, region string,
+	set config.TemplateSettings) error {
+	if set.HomeSeed.Mode != "volume" || set.HomeSeed.Snapshot == "" {
+		return nil
+	}
+	snap, err := s.RestorableSnapshotTx(ctx, tx, set.HomeSeed.Snapshot, RestoreCheck{UserID: owner, ProviderID: providerID,
+		Region: region, Kind: VolumeHome, AdminOwned: true, Field: "template", Seed: true})
+	if err != nil {
+		return err
+	}
+	vol.SourceSnapshotID, vol.SizeBytes = snap.ID, max(vol.SizeBytes, snap.SourceSizeBytes)
 	return nil
 }
 
@@ -464,9 +488,10 @@ func (s *Service) applyVolumesTx(ctx context.Context, tx *sql.Tx, v VM, p volume
 		if vol.ID == "" {
 			vol.ID, vol.OwnerID, vol.ProviderID, vol.Region, vol.State = newID(), v.OwnerID, v.ProviderID, v.Region, VolumeCreating
 			if _, err := tx.ExecContext(ctx, `INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, size_bytes,
-				state, attached_vm_id, source_snapshot_id, scratch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				state, attached_vm_id, source_snapshot_id, scratch, seeded_at, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				vol.ID, vol.Kind, v.OwnerID, nullStr(vol.VMName), v.ProviderID, v.Region, vol.SizeBytes, VolumeCreating,
-				v.ID, nullStr(vol.SourceSnapshotID), vol.Scratch, now, now); err != nil {
+				v.ID, nullStr(vol.SourceSnapshotID), vol.Scratch, seededAt(*vol, now), now, now); err != nil {
 				return err
 			}
 			if vol.SourceSnapshotID != "" {

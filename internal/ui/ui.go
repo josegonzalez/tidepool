@@ -36,6 +36,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
+	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
@@ -115,6 +116,10 @@ type Options struct {
 	// page sets and unsets (§7.9.6.1). Without it, or without Templates,
 	// the page has no home credentials.
 	HomeCredentials *homecreds.Service
+	// Homes are the users' home files and archives, which the account's
+	// Home files tab manages (§7.9.2.1). Without them the tab isn't
+	// mounted.
+	Homes *homefiles.Service
 	// Terminal, when set, serves the web terminal (§7.14): its page, and
 	// the Open web terminal button on the user's own servers' pages. The
 	// WebSocket it opens is internal/terminal's. Needs VMs.
@@ -141,6 +146,7 @@ type UI struct {
 	keys      Keys
 	sessions  *recording.Service
 	homeCreds *homecreds.Service
+	homes     *homefiles.Service
 	terminal  bool
 	assets    *assets
 	pages     *pages
@@ -164,7 +170,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
-		terminal: o.Terminal}
+		terminal: o.Terminal, homes: o.Homes}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -258,6 +264,14 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(tokensPage, u.tokensPage)
 			r.Post(tokensPage, u.createToken)
 			r.Post(tokensPage+"/{id}/revoke", u.revokeToken)
+			if u.homes != nil {
+				r.Get(homeFilesPath, u.homeFilesPage)
+				r.Post(homeFilesPath+"/files", u.addHomeFile)
+				r.Post(homeFilesPath+"/files/{id}", u.saveHomeFile)
+				r.Post(homeFilesPath+"/files/{id}/delete", u.deleteHomeFile)
+				r.Post(homeFilesPath+"/archives", u.uploadArchive)
+				r.Post(homeFilesPath+"/archives/{id}/delete", u.deleteArchive)
+			}
 			u.mountAdmin(r)
 		}
 		if u.templates != nil {
@@ -267,6 +281,8 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(templatesPage+"/{id}", u.templatePage)
 			r.Post(templatesPage+"/{id}", u.saveTemplate)
 			r.Post(templatesPage+"/{id}/delete", u.deleteTemplate)
+			r.Get(templatesPage+"/{id}/home-files", u.templateHomePage)
+			r.Post(templatesPage+"/{id}/home-files", u.saveTemplateHome)
 		}
 		if u.vms != nil {
 			r.Get(serversPage, u.serversList)
@@ -289,6 +305,7 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/pause", u.pauseServer)
 			r.Post(serversPage+"/{id}/resume", u.resumeServer)
 			r.Post(serversPage+"/{id}/extend", u.extendServer)
+			r.Post(serversPage+"/{id}/home/apply", u.applyHome)
 		}
 		if u.sessions != nil {
 			r.Get(sessionsPage+"/{id}", u.sessionPage)

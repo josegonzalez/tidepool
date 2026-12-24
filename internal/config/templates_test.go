@@ -56,7 +56,7 @@ func TestResolveTemplate(t *testing.T) {
 	c := Default()
 	c.finish()
 	s, err := resolve(t, c, `{"provider":"docker","idle_timeout":"2h","pause":{"max":"8h"},
-		"warnings":["5m"],"regions":["local","remote"],"home_seed":{"mode":"volume","snapshot":"seed-1"},
+		"warnings":["5m"],"regions":["local","remote"],"home_seed":{"mode":"volume","snapshot":"abcdefghijklmnopqrstuvwxyz"},
 		"agent_load":{"cpu_percent":20,"processes":["make"]},"devcontainers":true}`)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestResolveTemplateProblems(t *testing.T) {
 		`{"provider":"d","home_seed":{"mode":"volume"}}`:                                                                                                  "home_seed.snapshot: must be set unless",
 		`{"provider":"d","home_seed":{"snapshot":"s"}}`:                                                                                                   "home_seed.snapshot: applies only",
 		`{"provider":"d","home_seed":{"user_snapshots":true}}`:                                                                                            "home_seed.user_snapshots: applies only",
-		`{"provider":"d","home_seed":{"snapshot":"a\u0000"}}`:                                                                                             "home_seed.snapshot: must be at most",
+		`{"provider":"d","home_seed":{"snapshot":"a\u0000"}}`:                                                                                             "home_seed.snapshot: must be a snapshot's id",
 		`{"provider":"d","connect":{"on_stopped":"wait"}}`:                                                                                                "connect.on_stopped: must be one of",
 		`{"provider":"d","home":{"second_server":"require_network"}}`:                                                                                     "require_network needs home.mode network",
 		`{"provider":"d","home":{"mode":"network"}}`:                                                                                                      "home_network.mount_script: must be set for home.mode network",

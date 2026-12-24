@@ -1,0 +1,59 @@
+{{/* Re-applying home files to a server (PRD §7.9.2.1): the preview of
+     what would be written and overwritten, with a confirm button, or
+     what a confirmed apply wrote. */}}
+{{define "content" -}}
+{{- with .Page}}
+<div class="server-home">
+  <p><a href="/vms/{{.ID}}">← {{.Name}}</a></p>
+  <h1>Home files on {{.Name}}</h1>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- else}}
+  {{- with .Result}}
+  <section class="card" aria-labelledby="apply-heading" data-home-apply="{{if $.Page.Done}}done{{else}}preview{{end}}">
+    {{- if $.Page.Done}}
+    <h2 id="apply-heading">Wrote {{.WrittenCount}} files</h2>
+    <p class="notice" role="status">Your home files and archives were written into your home on {{$.Page.Name}}{{if .OverwrittenCount}}, replacing {{.OverwrittenCount}} files{{end}}.</p>
+    {{- else}}
+    <h2 id="apply-heading">{{.WrittenCount}} files would be written</h2>
+    {{- if .OverwrittenCount}}
+    <p class="notice notice-warn">These {{.OverwrittenCount}} files in your home would be overwritten:</p>
+    <ul class="mono" data-overwritten>
+      {{- range .Overwritten}}
+      <li>{{.}}</li>
+      {{- end}}
+      {{- if gt .OverwrittenCount (len .Overwritten)}}
+      <li class="muted">and more</li>
+      {{- end}}
+    </ul>
+    {{- else}}
+    <p class="muted">No file in your home would be overwritten.</p>
+    {{- end}}
+    {{- end}}
+    {{- if .Skipped}}
+    <details>
+      <summary>{{.SkippedCount}} skipped</summary>
+      <ul class="mono" data-skipped>
+        {{- range .Skipped}}
+        <li>{{.Path}}: {{.Reason}}</li>
+        {{- end}}
+      </ul>
+    </details>
+    {{- end}}
+    {{- if not $.Page.Done}}
+    <form method="post" action="/vms/{{$.Page.ID}}/home/apply" class="form-actions">
+      <input type="hidden" name="confirm" value="true">
+      <input type="hidden" name="overwrite_digest" value="{{.OverwriteDigest}}">
+      {{- range .Overwritten}}
+      <input type="hidden" name="overwritten" value="{{.}}">
+      {{- end}}
+      <a class="btn" href="/vms/{{$.Page.ID}}">Cancel</a>
+      <button class="btn {{if .OverwrittenCount}}btn-danger{{else}}btn-primary{{end}}" type="submit">{{if .OverwrittenCount}}Overwrite and apply{{else}}Apply{{end}}</button>
+    </form>
+    {{- end}}
+  </section>
+  {{- end}}
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

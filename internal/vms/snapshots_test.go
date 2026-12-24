@@ -453,6 +453,10 @@ func TestRestoreHomeAndFailures(t *testing.T) {
 	if err != nil || vol.Kind != vms.VolumeHome || !vol.DeleteAfter.IsZero() {
 		t.Fatalf("home restore = %+v, %v", vol, err)
 	}
+	// A restored home holds its files already, so it counts as seeded.
+	if c := e.count(`SELECT count(*) FROM volumes WHERE id = ? AND seeded_at IS NOT NULL`, vol.ID); c != 1 {
+		t.Error("a restored home isn't seeded")
+	}
 	// A failure the provider answered drops the volume.
 	e.fake.FailNext(providers.ModeVolumeFromSnapshot, errors.New("no room"))
 	e.runRestoreLast(vms.KindVolumeRestore)
@@ -641,6 +645,11 @@ func TestSnapshotCopyHome(t *testing.T) {
 	cp := e.volumesOf(third.ID)[vms.VolumeHome]
 	if h.Mode != vms.HomeCopy || h.HolderID != first.ID || !cp.Scratch || cp.SourceSnapshotID != n.ID || cp.ProviderVolumeID == "" {
 		t.Fatalf("copy = %+v, %+v", h, cp)
+	}
+	// A copy holds the home's files, so it counts as seeded, and the
+	// run doesn't seed it.
+	if c := e.count(`SELECT count(*) FROM volumes WHERE id = ? AND seeded_at IS NOT NULL`, cp.ID); c != 1 {
+		t.Error("a copied home isn't seeded")
 	}
 	if c := e.count(`SELECT count(*) FROM vm_events WHERE vm_id = ? AND detail LIKE '%never written back%'`, third.ID); c != 1 {
 		t.Errorf("copy events = %d", c)

@@ -34,6 +34,7 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 )
 
 // Limits of one tunnel. yamux's own defaults are not relied on.
@@ -114,6 +115,13 @@ const (
 	// script, and writes an UnmountResult before closing the stream. An
 	// agent of a version without it refuses it.
 	TypeUnmount = "unmount"
+	// TypeHomeApply asks the agent to write its owner's home seed into
+	// their home (PRD §7.9.2.1), or, without Confirm, to say what it would
+	// write. With Confirm, the control server writes the
+	// homeseed.Preview the confirmation holds to as JSON after the
+	// agent's reply. The agent then writes a HomeApplyAnswer as JSON and
+	// closes the stream; an agent of a version without it refuses it.
+	TypeHomeApply = "home_apply"
 )
 
 // UnmountResult is what an unmount stream's agent writes once its
@@ -206,6 +214,20 @@ func clipTo(s string, n int) string {
 	return s[:n]
 }
 
+// MaxHomeApplyAnswer bounds a home_apply stream's answer, and
+// MaxHomeApplyRequest the preview a confirmation sends.
+const (
+	MaxHomeApplyAnswer  = 4 << 20
+	MaxHomeApplyRequest = 1 << 20
+)
+
+// HomeApplyAnswer is what a home_apply stream answers: what was, or
+// would be, written, or why it failed.
+type HomeApplyAnswer struct {
+	Result homeseed.Result `json:"result"`
+	Error  string          `json:"error,omitempty"`
+}
+
 // MaxNotice bounds a notice stream's message.
 const MaxNotice = 1 << 10
 
@@ -216,6 +238,8 @@ type Header struct {
 	Port int `json:"port,omitempty"`
 	// Message is a notice stream's message, at most MaxNotice bytes.
 	Message string `json:"message,omitempty"`
+	// Confirm makes a home_apply stream write the files.
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 // Reply answers a stream the control server opens: OK, or why not.

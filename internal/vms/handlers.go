@@ -324,7 +324,7 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
 		return providers.CreateResult{}, "", err
 	}
-	if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET bootstrapped_at = NULL, bootstrap_run = NULL, bootstrap_steps = NULL,
+	if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET bootstrapped_at = NULL, home_seeded_at = NULL, bootstrap_run = NULL, bootstrap_steps = NULL,
 		bootstrap_token = NULL, bootstrap_lines = 0 WHERE id = ?`, v.ID); err != nil {
 		return providers.CreateResult{}, "", err
 	}
@@ -448,7 +448,7 @@ func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateRes
 		// this instance's.
 		if !adopted {
 			if _, err := tx.ExecContext(wctx, `UPDATE vms SET bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL,
-				bootstrap_lines = 0, bootstrapped_at = NULL WHERE id = ? AND (bootstrap_token IS NULL OR bootstrap_token != ?)`,
+				bootstrap_lines = 0, bootstrapped_at = NULL, home_seeded_at = NULL WHERE id = ? AND (bootstrap_token IS NULL OR bootstrap_token != ?)`,
 				v.ID, tokenID); err != nil {
 				return err
 			}

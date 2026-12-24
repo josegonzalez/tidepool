@@ -66,6 +66,8 @@ type env struct {
 	// unknown_server when planStatus is 0, as for an agent of no server.
 	planStatus int
 	plan       string
+	// seed answers GET /agent/home-seed and its archives, 404 when nil.
+	seed *seedArchive
 	// messages are the control messages the agents sent, each its type
 	// and body.
 	messages []message
@@ -233,6 +235,31 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 				}
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(body))
+			})
+			r.Get("/agent/home-seed", func(w http.ResponseWriter, r *http.Request) {
+				e.mu.Lock()
+				s := e.seed
+				e.mu.Unlock()
+				if s == nil {
+					server.WriteError(w, http.StatusNotFound, "unknown_server", "none")
+					return
+				}
+				server.WriteJSON(w, http.StatusOK, s.AgentHomeSeed)
+			})
+			r.Get("/agent/home-seed/archives/{id}", func(w http.ResponseWriter, r *http.Request) {
+				e.mu.Lock()
+				s := e.seed
+				e.mu.Unlock()
+				data, ok := []byte(nil), false
+				if s != nil {
+					data, ok = s.data[chi.URLParam(r, "id")]
+				}
+				if !ok {
+					server.WriteError(w, http.StatusNotFound, "not_found", "none")
+					return
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(data)
 			})
 			r.Get("/agent/binary", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()

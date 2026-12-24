@@ -1,0 +1,70 @@
+{{/* A template's home files (PRD §7.9.2.1): the current version's
+     files, each with its path, mode and content, and a blank one to add.
+     Publishing makes a version with the files. */}}
+{{define "content" -}}
+{{- with .Page}}
+<div class="admin-layout">
+{{template "admin-sidebar" .}}
+<div class="admin-main">
+<form class="tpl-home" method="post" action="/admin/templates/{{.ID}}/home-files">
+  <section class="tpl-head">
+    <h1>Home files: {{.Name}}</h1>
+    <span class="chip">v{{.Version}} published</span>
+    <span class="grow"></span>
+    {{- if not .ReadOnly}}
+    <button class="btn btn-primary" type="submit">Publish v{{.NextVersion}}</button>
+    {{- end}}
+  </section>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- with .Problems}}
+  <section class="card tpl-problems" aria-labelledby="problems-heading">
+    <h2 id="problems-heading" class="caption">Problems</h2>
+    <ul>{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>
+  </section>
+  {{- end}}
+  {{- if .ReadOnly}}
+  <p class="notice">This template is declared in the configuration file; change its home_files there.</p>
+  {{- end}}
+  <p class="muted">These files are written into each new home of the template's servers, before the user's own home files and archives. A file of the same path from the user replaces the template's. Content may use <code>{{"{{"}}user.username}}</code>, <code>{{"{{"}}user.name}}</code>, <code>{{"{{"}}user.email}}</code>, <code>{{"{{"}}server.name}}</code>, <code>{{"{{"}}server.region}}</code>, <code>{{"{{"}}template.name}}</code> and <code>{{"{{"}}tidepool.url}}</code>.</p>
+  <input type="hidden" name="base_version" value="{{.BaseVersion}}">
+  <fieldset class="tpl-fieldset"{{if .ReadOnly}} disabled{{end}}>
+    <legend class="visually-hidden">Home files</legend>
+    {{- range .Files}}
+    <section class="card home-file-edit" aria-label="{{if .Path}}{{.Path}}{{else}}New home file{{end}}" data-file="{{.Path}}">
+      {{- if not .Path}}
+      <h2 class="caption">Add a home file</h2>
+      {{- end}}
+      <div class="form-row">
+        <label class="caption" for="path-{{.ID}}">Path</label>
+        <div class="field"><input id="path-{{.ID}}" type="text" name="path" class="mono" value="{{.Path}}" maxlength="1024" spellcheck="false" autocapitalize="none" placeholder=".bashrc"></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="mode-{{.ID}}">Mode</label>
+        <div class="field"><input id="mode-{{.ID}}" type="text" name="mode" class="mono w-short" value="{{.Mode}}" maxlength="4" inputmode="numeric" pattern="[0-7]{3,4}"></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="content-{{.ID}}">Content</label>
+        <div class="field"><textarea id="content-{{.ID}}" name="content" class="mono" rows="6" spellcheck="false">{{.Content}}</textarea></div>
+      </div>
+      {{- if .Path}}
+      <label class="tf-check"><input type="checkbox" name="remove" value="{{.ID}}"> Remove this file</label>
+      {{- end}}
+    </section>
+    {{- end}}
+  </fieldset>
+  {{- if not .ReadOnly}}
+  <div class="form-actions">
+    <label class="tf-check"><input type="checkbox" name="apply_policy" value="true"> apply the version's policy to running servers</label>
+    <button class="btn btn-primary" type="submit">Publish v{{.NextVersion}}</button>
+  </div>
+  {{- end}}
+</form>
+</div>
+</div>
+{{- end}}
+{{- end}}

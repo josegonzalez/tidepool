@@ -64,6 +64,7 @@ func Mount(o Options) func(chi.Router) {
 		r.Put("/api/vms/{id}/pause", a.pause)
 		r.Delete("/api/vms/{id}/pause", a.unpause)
 		r.Post("/api/vms/{id}/extend", a.extend)
+		r.Post("/api/vms/{id}/home/apply", a.applyHome)
 		r.Get("/api/vms/{id}/events", a.events)
 	}
 }
