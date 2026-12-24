@@ -352,10 +352,9 @@ func TestTerminateUnmountWithinTheHold(t *testing.T) {
 // tunnel opened.
 func (e *env) reportHome(id, home, detail string) error {
 	e.t.Helper()
-	if err := e.svc.AgentConnected(e.t.Context(), id, "1.0.0"); err != nil {
-		e.t.Fatal(err)
-	}
-	return e.svc.ReportHome(e.t.Context(), id, vms.HomeReport{Home: home, Detail: detail})
+	tun := new(int)
+	e.svc.HomeTunnelOpened(id, tun)
+	return e.svc.ReportHome(e.t.Context(), id, vms.HomeReport{Home: home, Detail: detail, Tunnel: tun})
 }
 
 func TestReportHome(t *testing.T) {
@@ -397,9 +396,21 @@ func TestReportHome(t *testing.T) {
 	if got := e.homeMode(v.ID); got != vms.HomeNetwork || e.svc.HomeNotice(ctx, v.ID) != "" {
 		t.Errorf("home = %q", got)
 	}
-	// A second report on one tunnel is dropped.
-	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeLocal}); err != nil || e.homeMode(v.ID) != vms.HomeNetwork {
-		t.Errorf("second report = %v, %q", err, e.homeMode(v.ID))
+	// A second report on one tunnel, one from a tunnel a newer one
+	// replaced, one from a closed tunnel and one from no tunnel are
+	// dropped.
+	old, cur := new(int), new(int)
+	e.svc.HomeTunnelOpened(v.ID, old)
+	e.svc.HomeTunnelOpened(v.ID, cur)
+	for _, tun := range []any{old, nil} {
+		if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeLocal, Tunnel: tun}); err != nil || e.homeMode(v.ID) != vms.HomeNetwork {
+			t.Errorf("report from %v = %v, %q", tun, err, e.homeMode(v.ID))
+		}
+	}
+	e.svc.HomeTunnelClosed(v.ID, old)
+	e.svc.HomeTunnelClosed(v.ID, cur)
+	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeLocal, Tunnel: cur}); err != nil || e.homeMode(v.ID) != vms.HomeNetwork {
+		t.Errorf("closed tunnel = %v, %q", err, e.homeMode(v.ID))
 	}
 	if err := e.reportHome(v.ID, vms.HomeLocal, ""); err != nil {
 		t.Fatal(err)
@@ -452,6 +463,14 @@ func TestReportHomeLines(t *testing.T) {
 	}
 	if n := strings.Count(e.eventLog(v.ID), "the server restarted outside Tidepool"); n != vms.MaxHomeLines {
 		t.Errorf("%d lines", n)
+	}
+	// Past the cap the home and its notice still follow the reports.
+	if err := e.reportHome(v.ID, vms.HomeLocal, ""); err != nil || e.homeMode(v.ID) != vms.HomeLocal ||
+		e.svc.HomeNotice(t.Context(), v.ID) != vms.LocalHomeMessage {
+		t.Errorf("past the cap = %v, %q", err, e.homeMode(v.ID))
+	}
+	if n := strings.Count(e.eventLog(v.ID), "the server restarted outside Tidepool"); n != vms.MaxHomeLines {
+		t.Errorf("%d lines past the cap", n)
 	}
 	// A start's run counts again.
 	_, job, err := e.svc.Stop(e.ctx, v.ID)

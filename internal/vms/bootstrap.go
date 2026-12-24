@@ -647,10 +647,17 @@ func (s *Service) AgentConnected(ctx context.Context, id, version string) error 
 	if err != nil {
 		return fmt.Errorf("vms: recording the agent of %s: %w", id, err)
 	}
-	// Each tunnel open may report its server's home once (§7.9.6).
-	s.homeOpen.Store(id, true)
 	return nil
 }
+
+// HomeTunnelOpened lets the agent's tunnel, any comparable value naming
+// it, report the server's home once (§7.9.6), in place of any tunnel
+// before it.
+func (s *Service) HomeTunnelOpened(id string, tunnel any) { s.homeOpen.Store(id, tunnel) }
+
+// HomeTunnelClosed drops what HomeTunnelOpened allowed the tunnel, when
+// it is still the server's latest.
+func (s *Service) HomeTunnelClosed(id string, tunnel any) { s.homeOpen.CompareAndDelete(id, tunnel) }
 
 // versionRE is a version an agent may name.
 var versionRE = regexp.MustCompile(`^[0-9A-Za-z.+_-]{1,64}$`)

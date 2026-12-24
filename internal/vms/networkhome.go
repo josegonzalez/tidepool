@@ -197,6 +197,9 @@ func homeMessage(mode string) string {
 type HomeReport struct {
 	Home   string
 	Detail string
+	// Tunnel names the tunnel the report came through, as
+	// HomeTunnelOpened was told.
+	Tunnel any
 }
 
 // MaxHomeLines bounds the progress log lines home reports write between
@@ -204,9 +207,9 @@ type HomeReport struct {
 const MaxHomeLines = 10
 
 // ReportHome records a HomeReport: the server's home mode, and a line in
-// its progress log when it changed. Each tunnel open of the server's
-// agent may report once, and at most MaxHomeLines changes are recorded
-// until the next bootstrap run; other reports are dropped, as is one
+// its progress log when it changed, at most MaxHomeLines until the next
+// bootstrap run. Each tunnel open of the server's agent may report once;
+// other reports are dropped, as is one
 // from a server that isn't running or has no network home. An unknown
 // home is ErrBadReport. A home that needs a warning is said in the
 // sessions open on the server.
@@ -214,7 +217,7 @@ func (s *Service) ReportHome(ctx context.Context, id string, r HomeReport) error
 	if r.Home != HomeNetwork && r.Home != HomeLocal && r.Home != HomeUnmounted {
 		return ErrBadReport
 	}
-	if _, open := s.homeOpen.LoadAndDelete(id); !open {
+	if r.Tunnel == nil || !s.homeOpen.CompareAndDelete(id, r.Tunnel) {
 		return nil
 	}
 	detail := Printable(r.Detail, MaxDetail)
@@ -231,14 +234,19 @@ func (s *Service) ReportHome(ctx context.Context, id string, r HomeReport) error
 		if err != nil {
 			return err
 		}
-		if state != StateRunning || (mode != HomeNetwork && mode != HomeLocal && mode != HomeUnmounted) || mode == r.Home ||
-			lines >= MaxHomeLines {
+		if state != StateRunning || (mode != HomeNetwork && mode != HomeLocal && mode != HomeUnmounted) || mode == r.Home {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ?, home_lines = home_lines + 1 WHERE id = ?`, r.Home, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ? WHERE id = ?`, r.Home, id); err != nil {
 			return err
 		}
 		changed = true
+		if lines >= MaxHomeLines {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_lines = home_lines + 1 WHERE id = ?`, id); err != nil {
+			return err
+		}
 		msg := map[string]string{
 			HomeNetwork:   "the server restarted outside Tidepool; the agent mounted the network home again",
 			HomeLocal:     "the server restarted outside Tidepool, and the network home couldn't be mounted again: a temporary home on the server's own disk",

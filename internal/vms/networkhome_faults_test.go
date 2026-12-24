@@ -23,11 +23,10 @@ func TestReportHomeFaults(t *testing.T) {
 	if got := e.homeMode(v.ID); got != vms.HomeNetwork {
 		t.Errorf("home = %q", got)
 	}
-	if err := e.svc.AgentConnected(t.Context(), v.ID, "1.0.0"); err != nil {
-		t.Fatal(err)
-	}
+	tun := new(int)
+	e.svc.HomeTunnelOpened(v.ID, tun)
 	e.exec(`ALTER TABLE vms RENAME TO vms_away`)
-	if err := e.svc.ReportHome(t.Context(), v.ID, vms.HomeReport{Home: vms.HomeUnmounted}); err == nil {
+	if err := e.svc.ReportHome(t.Context(), v.ID, vms.HomeReport{Home: vms.HomeUnmounted, Tunnel: tun}); err == nil {
 		t.Error("recorded without a vms table")
 	}
 	e.exec(`ALTER TABLE vms_away RENAME TO vms`)

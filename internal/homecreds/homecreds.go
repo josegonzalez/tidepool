@@ -143,19 +143,21 @@ func (s *Service) Set(ctx context.Context, userID, name string, value []byte) er
 	if len(value) == 0 || len(value) > MaxValue {
 		return &InputError{Field: "value", Msg: fmt.Sprintf("must hold 1 to %d bytes", MaxValue)}
 	}
-	var tpls []templates.Template
-	if s.templates != nil {
-		var err error
-		if tpls, err = s.templates(ctx); err != nil {
-			return err
-		}
-	}
 	sealed := providers.Seal(s.key, ad(userID, name), value)
 	actor := audit.ActorFrom(ctx)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
 		user, err := username(ctx, tx, userID)
 		if err != nil {
 			return err
+		}
+		// The templates are read while the transaction holds the
+		// database's write lock, so a template saved meanwhile is checked
+		// against this value once it commits (templates' own check).
+		var tpls []templates.Template
+		if s.templates != nil {
+			if tpls, err = s.templates(ctx); err != nil {
+				return err
+			}
 		}
 		if err := fits(ctx, tx, userID, name, len(value), tpls); err != nil {
 			return err

@@ -307,6 +307,12 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		}))
 	}
 	fn, timeout := b.stepFunc(step, p)
+	// mountedBefore is whether a network home was mounted before the
+	// step's first attempt: what a failed attempt mounts is undone.
+	mountedBefore := false
+	if step == gen.NetworkMount && p.NetworkHome != nil {
+		mountedBefore, _ = b.steps.mounted(p.NetworkHome.Home)
+	}
 	report(gen.BootstrapStatusStarted, "", "")
 	attempts := min(max(p.Attempts, 1), maxStepAttempts)
 	wait := min(time.Duration(p.BackoffSeconds)*time.Second, maxStepWait)
@@ -332,6 +338,9 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		}
 		b.log.Warn("agent: a bootstrap step failed", slog.String("step", string(step)), slog.Int("attempt", n),
 			slog.String("error", err.Error()))
+		if step == gen.NetworkMount && p.NetworkHome != nil {
+			b.unmountFailed(ctx, p.NetworkHome.Home, mountedBefore)
+		}
 		// A failure another attempt can't mend, such as a missing home
 		// credential, is the last.
 		if n >= attempts || isPermanent(err) {

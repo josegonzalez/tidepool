@@ -280,3 +280,42 @@ func TestSetWithinTheTemplatesLimit(t *testing.T) {
 		t.Error("set without the templates")
 	}
 }
+
+// TestWriteFaults: writes the database refuses, and rows it can't read,
+// are errors.
+func TestWriteFaults(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := h.st.DB().ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.svc.Set(ctx, "u1", "keytab", []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	exec(`CREATE TRIGGER fault BEFORE DELETE ON home_credentials BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	if err := h.svc.Unset(ctx, "u1", "keytab"); err == nil {
+		t.Error("unset without deleting")
+	}
+	exec(`DROP TRIGGER fault`)
+	exec(`CREATE TRIGGER fault BEFORE INSERT ON home_credentials BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	if err := h.svc.Set(ctx, "u1", "realm", []byte("r")); err == nil {
+		t.Error("set without inserting")
+	}
+	exec(`DROP TRIGGER fault`)
+	// A row whose size or time isn't one.
+	exec(`INSERT INTO home_credentials (user_id, name, value, set_at, size) VALUES ('u2', 'bad', 'x', 'never', 'big')`)
+	if _, err := h.svc.List(ctx, "u2"); err == nil {
+		t.Error("listed a row that doesn't read")
+	}
+	if err := h.svc.Set(ctx, "u2", "keytab", []byte("k")); err == nil {
+		t.Error("set beside a size that doesn't read")
+	}
+	exec(`ALTER TABLE home_credentials RENAME COLUMN size TO size_away`)
+	if err := h.svc.Set(ctx, "u1", "keytab", []byte("k")); err == nil {
+		t.Error("set without the sizes")
+	}
+}

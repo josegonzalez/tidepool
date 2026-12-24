@@ -177,8 +177,14 @@ func (s steps) runScript(ctx context.Context, name, what, script string, env []s
 	return out.String(), nil
 }
 
-// bootIDFile is the kernel's id of the current boot, new at each boot.
-const bootIDFile = "/proc/sys/kernel/random/boot_id"
+// bootIDFile is the kernel's id of the current boot, new at each boot,
+// and pid1Stat PID 1's status, whose 22nd field is when it started: a
+// container, or a machine that shares its kernel, restarted outside
+// Tidepool keeps the kernel's boot id but has a new PID 1.
+const (
+	bootIDFile = "/proc/sys/kernel/random/boot_id"
+	pid1Stat   = "/proc/1/stat"
+)
 
 // homeBootName is the file in the state folder that holds the boot id of
 // the last network home mount or temporary home, so a tunnel that opens
@@ -186,13 +192,28 @@ const bootIDFile = "/proc/sys/kernel/random/boot_id"
 // doesn't mount the network home again (§7.9.6).
 const homeBootName = "home-boot"
 
-// bootID is the current boot's id, "" when it can't be read.
+// bootID is the current boot's id, the kernel's boot id and PID 1's
+// start time, "" when either can't be read.
 func (s steps) bootID() string {
 	b, err := s.sys.ReadFile(bootIDFile)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(b))
+	st, err := s.sys.ReadFile(pid1Stat)
+	if err != nil {
+		return ""
+	}
+	// The command's name, in parentheses, may hold spaces: the fields
+	// after it start with the 3rd.
+	rest := string(st)
+	if i := strings.LastIndexByte(rest, ')'); i >= 0 {
+		rest = rest[i+1:]
+	}
+	fields := strings.Fields(rest)
+	if len(fields) < 20 {
+		return ""
+	}
+	return strings.TrimSpace(string(b)) + ":" + fields[19]
 }
 
 // recordBoot records that this boot's network home was mounted, or
@@ -215,9 +236,10 @@ func (s steps) recordBoot() {
 // sameBoot reports whether the network home was mounted, or tried, in
 // this boot already. A boot id that can't be read counts as the same
 // boot, so nothing is mounted over a live home.
-func (s steps) sameBoot() bool {
+func (s steps) sameBoot(log *slog.Logger) bool {
 	id := s.bootID()
 	if id == "" {
+		log.Warn("agent: the boot can't be told from " + bootIDFile + " and " + pid1Stat + "; the network home isn't mounted again")
 		return true
 	}
 	b, err := os.ReadFile(filepath.Join(s.stateDir, homeBootName))
@@ -446,6 +468,29 @@ func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string
 	return out, err
 }
 
+// unmountFailed unmounts what a failed attempt of the mount script left
+// mounted at home, as a script killed by its time limit may, when
+// nothing was mounted there before the step began, so neither the next
+// attempt nor the temporary home takes a mount the script never
+// checked.
+func (b *booter) unmountFailed(ctx context.Context, home string, before bool) {
+	if before {
+		return
+	}
+	if ok, err := b.steps.mounted(home); err != nil || !ok {
+		return
+	}
+	umount, err := b.steps.sys.LookPath("umount")
+	if err == nil {
+		err = b.steps.run(context.WithoutCancel(ctx), umount, home)
+	}
+	if err != nil {
+		b.log.Warn("agent: unmounting what a failed mount script left failed", slog.String("home", home), slog.String("error", err.Error()))
+		return
+	}
+	b.log.Warn("agent: unmounted what a failed mount script left", slog.String("home", home))
+}
+
 // localHome makes the temporary home of a network home that couldn't be
 // mounted, and reports whether the network home was mounted after all.
 func (b *booter) localHome(ctx context.Context, p gen.AgentBootstrap) (string, bool, error) {
@@ -498,7 +543,7 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 	h := b.home()
 	h.op.Lock()
 	defer h.op.Unlock()
-	if b.steps.sameBoot() || h.currentMode() == string(gen.AgentNetworkHomeModeLocal) {
+	if b.steps.sameBoot(b.log) || h.currentMode() == string(gen.AgentNetworkHomeModeLocal) {
 		return
 	}
 	if ok, err := b.steps.mounted(nh.Home); err != nil || ok {
@@ -519,6 +564,7 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 	}
 	mode, detail := gen.AgentHomeMessageHomeNetwork, out
 	if err != nil {
+		b.unmountFailed(ctx, nh.Home, false)
 		msg, output := details(err)
 		b.log.Warn("agent: mounting the network home again failed", slog.String("error", msg))
 		mode, detail = gen.AgentHomeMessageHomeUnmounted, msg+"\n"+output

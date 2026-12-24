@@ -159,7 +159,11 @@ func newTEnvHello(t *testing.T, ro RegistryOptions, helloTimeout time.Duration) 
 		Recorder:     e.rec,
 		HelloTimeout: helloTimeout,
 		Version:      "2.0.0",
-		Opened: func(_ context.Context, agent pki.Identity, _ Hello) {
+		Opened: func(ctx context.Context, agent pki.Identity, _ Hello) {
+			// The open's context names its tunnel, as its messages' do.
+			if tun := From(ctx); tun == nil || tun.Agent != agent {
+				t.Errorf("the open's tunnel = %v", tun)
+			}
 			select {
 			case e.opened <- agent.ID:
 			default:

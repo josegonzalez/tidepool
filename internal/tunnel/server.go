@@ -81,6 +81,23 @@ func (t *Tunnel) Close() error { return t.sess.Close() }
 // Done is closed when the tunnel has ended.
 func (t *Tunnel) Done() <-chan struct{} { return t.sess.CloseChan() }
 
+// tunnelKey is the context key of the tunnel a control message or an
+// open came through.
+type tunnelKey struct{}
+
+// WithTunnel returns ctx carrying the tunnel, as the handlers of its
+// control messages get it.
+func WithTunnel(ctx context.Context, t *Tunnel) context.Context {
+	return context.WithValue(ctx, tunnelKey{}, t)
+}
+
+// From returns the tunnel the context of a control message's handler,
+// or of HandlerOptions.Opened, belongs to, nil for none.
+func From(ctx context.Context) *Tunnel {
+	t, _ := ctx.Value(tunnelKey{}).(*Tunnel)
+	return t
+}
+
 // Dial opens a stream to port on the agent's loopback, such as sshd's,
 // and returns it once the agent has connected it.
 func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
@@ -425,6 +442,7 @@ func Handler(o HandlerOptions) http.Handler {
 		sess, _ := yamux.Server(newFrameGuard(mux, time.Now), muxConfig(o.Logger))
 		addr := audit.RequestFrom(r.Context()).ClientIP
 		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, mux: mux, slots: make(slots, MaxStreams)}
+		ctx = WithTunnel(ctx, t)
 		log := o.Logger.With(slog.String("agent", agent.String()), slog.String("serial", serial), slog.String("client_ip", addr))
 		// The tunnel is dialable, and replaces the agent's earlier one,
 		// only once the agent has said hello, within helloTimeout.

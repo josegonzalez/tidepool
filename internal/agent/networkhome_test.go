@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -564,6 +565,56 @@ func TestBooterLocalFindsHomeMounted(t *testing.T) {
 	}
 }
 
+// TestBooterUnmountsWhatAFailedAttemptLeft: a mount script that fails,
+// as one killed by its time limit, after mounting the home has its mount
+// undone before the next attempt and before the fallback, so neither
+// takes a mount the script never checked; a home mounted before the step
+// is left alone.
+func TestBooterUnmountsWhatAFailedAttemptLeft(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	b.m.Exec("/usr/bin/umount")
+	fakeScripts(t, b.m, false, false)
+	b.m.Handle("env", func(context.Context, io.Writer, []string) error {
+		b.m.Write(mountInfo, homeMountInfo)
+		return errors.New("signal: killed")
+	})
+	b.m.Handle("umount", func(context.Context, io.Writer, []string) error {
+		b.m.Write(mountInfo, rootMountInfo)
+		return nil
+	})
+	b.plan(t.Context(), networkPlan("r1", gen.AgentNetworkHomeUnreachableFail))
+	if r := result(t, b.wire.waitFor(t, tunnel.MessageBootstrap, 1)[0]); r.Ok {
+		t.Fatalf("result = %+v", r)
+	}
+	var umounts, scripts int
+	for _, c := range b.m.Ran() {
+		switch {
+		case c == "umount /home/ada":
+			umounts++
+		case strings.HasPrefix(c, "env "):
+			scripts++
+		}
+	}
+	if scripts != 2 || umounts != 2 {
+		t.Errorf("%d scripts, %d unmounts: %q", scripts, umounts, b.m.Ran())
+	}
+	if ok, _ := b.steps.mounted("/home/ada"); ok {
+		t.Error("the home is left mounted")
+	}
+	// An unmount that fails is only logged.
+	b.unmountFailed(t.Context(), "/home/ada", false)
+	b.m.Write(mountInfo, homeMountInfo)
+	b.m.Fail("umount", errors.New("busy"), "")
+	b.unmountFailed(t.Context(), "/home/ada", false)
+	// A home mounted before the step is left as it is.
+	b.m.Fail("umount", nil, "")
+	b.unmountFailed(t.Context(), "/home/ada", true)
+	if ok, _ := b.steps.mounted("/home/ada"); !ok {
+		t.Error("a home mounted before the step was unmounted")
+	}
+}
+
 func TestBooterLocalHomeDetail(t *testing.T) {
 	t.Parallel()
 	b := newBooter(t)
@@ -635,7 +686,7 @@ func TestRemountHome(t *testing.T) {
 			var noticed []string
 			b.homeNotice = func(msg string) { noticed = append(noticed, msg) }
 			fakeScripts(t, b.m, false, false)
-			b.m.Write(bootIDFile, "boot-2\n")
+			setBoot(b, "boot-2", 100)
 			if tc.setup != nil {
 				tc.setup(b)
 			}
@@ -672,13 +723,19 @@ func TestRemountHomeLeavesItAlone(t *testing.T) {
 	}
 	// One that ends while mounting says nothing.
 	b.m.Write(mountInfo, rootMountInfo)
-	b.m.Write(bootIDFile, "boot-2\n")
+	setBoot(b, "boot-2", 100)
 	ctx, cancel := context.WithCancel(t.Context())
 	b.m.Handle("env", func(context.Context, io.Writer, []string) error { cancel(); return errors.New("killed") })
 	b.remountHome(ctx, runningPlan(gen.AgentNetworkHomeUnreachableFail))
 	if len(b.wire.homeMessages(t)) != 0 {
 		t.Error("a cancelled remount reported")
 	}
+}
+
+// setBoot gives the machine a kernel boot id and PID 1's start time.
+func setBoot(b *testBooter, id string, start int) {
+	b.m.Write(bootIDFile, id+"\n")
+	b.m.Write(pid1Stat, fmt.Sprintf("1 (my init) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 %d 1000 10\n", start))
 }
 
 // TestRemountHomeOncePerBoot: the network home is mounted again only at
@@ -698,7 +755,7 @@ func TestRemountHomeOncePerBoot(t *testing.T) {
 	// The first tunnel open of a boot tries once; another in the same
 	// boot, as after a network blip, doesn't, though the home isn't
 	// mounted.
-	b.m.Write(bootIDFile, "boot-1\n")
+	setBoot(b, "boot-1", 100)
 	b.m.Fail("env", errors.New("exit status 32"), "no route\n")
 	b.remountHome(t.Context(), plan)
 	b.remountHome(t.Context(), plan)
@@ -706,13 +763,13 @@ func TestRemountHomeOncePerBoot(t *testing.T) {
 		t.Errorf("%d tries", tries())
 	}
 	// A reboot tries again.
-	b.m.Write(bootIDFile, "boot-2\n")
+	setBoot(b, "boot-2", 100)
 	b.remountHome(t.Context(), plan)
 	if tries() != 2 {
 		t.Errorf("after a reboot: %d tries", tries())
 	}
 	// A temporary home is never mounted over outside a start.
-	b.m.Write(bootIDFile, "boot-3\n")
+	setBoot(b, "boot-3", 100)
 	b.recordHome(string(gen.AgentNetworkHomeModeLocal), false)
 	b.remountHome(t.Context(), plan)
 	if tries() != 2 {
@@ -727,11 +784,25 @@ func TestRemountHomeOncePerBoot(t *testing.T) {
 	if tries() != 2 {
 		t.Errorf("mounted again in the boot it was found mounted: %d tries", tries())
 	}
+	// A container restarted outside Tidepool keeps the kernel's boot id,
+	// but its PID 1 is new.
+	setBoot(b, "boot-3", 200)
+	b.home().mountedHome(string(gen.AgentNetworkHomeModeNetwork), false)
+	b.remountHome(t.Context(), plan)
+	if tries() != 3 {
+		t.Errorf("after a container restart: %d tries", tries())
+	}
+	// A PID 1 whose start can't be read counts as the same boot.
+	b.m.Write(pid1Stat, "1 (init)\n")
+	b.remountHome(t.Context(), plan)
+	if tries() != 3 {
+		t.Errorf("without PID 1's start: %d tries", tries())
+	}
 	// The network_mount step's home counts for its boot.
-	b.m.Write(bootIDFile, "boot-4\n")
+	setBoot(b, "boot-4", 100)
 	b.homeMounted(false)
 	b.remountHome(t.Context(), plan)
-	if tries() != 2 {
+	if tries() != 3 {
 		t.Errorf("mounted again after the step: %d tries", tries())
 	}
 }

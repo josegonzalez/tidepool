@@ -24,7 +24,7 @@ The agent and the scripts run as root, and whoever has root on a server can read
    REVOKE ALL ON DATABASE home_jose FROM PUBLIC;
    ```
 
-   Don't give users database numbers on one shared Redis server. Database numbers aren't a boundary: any client that can sign in can `SELECT` another database, Redis ACLs don't limit which database a user selects, and database 0 needs no `SELECT` at all, so root on one user's server could read and change every other user's metadata.
+   Don't give users database numbers on one shared Redis server. Database numbers aren't a boundary on their own: any client that can sign in can `SELECT` another database. Redis ACLs can limit `SELECT` to one database (`+select|7`), but every connection starts in database 0 without a `SELECT`, so whatever lives there stays reachable to every user, and one ACL mistake opens every other user's metadata to root on any user's server.
 
 2. Make a JuiceFS volume per user on their database, from any machine with the `juicefs` client, each with its own object storage bucket or prefix and key, for example:
 

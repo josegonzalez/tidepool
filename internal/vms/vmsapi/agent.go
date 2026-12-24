@@ -205,7 +205,7 @@ func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
 			return svc.ReportStep(ctx, id, r)
 		})},
 		tunnel.MessageHome: {MaxBody: tunnel.MaxHomeBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentHomeMessage) error {
-			return svc.ReportHome(ctx, id, vms.HomeReport{Home: string(m.Home), Detail: deref(m.Detail)})
+			return svc.ReportHome(ctx, id, vms.HomeReport{Home: string(m.Home), Detail: deref(m.Detail), Tunnel: tunnel.From(ctx)})
 		})},
 		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
 			step := ""
@@ -263,6 +263,14 @@ func AgentOpened(svc *vms.Service, log *slog.Logger) func(ctx context.Context, a
 		}
 		if err := svc.AgentConnected(context.WithoutCancel(ctx), agent.ID, h.Version); err != nil {
 			log.Error("vms: recording a server's agent", slog.String("vm", agent.ID), slog.String("error", err.Error()))
+		}
+		// The tunnel may report the server's home once, until it closes.
+		if t := tunnel.From(ctx); t != nil {
+			svc.HomeTunnelOpened(agent.ID, t)
+			go func() {
+				<-t.Done()
+				svc.HomeTunnelClosed(agent.ID, t)
+			}()
 		}
 	}
 }
