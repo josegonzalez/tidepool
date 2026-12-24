@@ -50,6 +50,44 @@ func (e *env) until(d time.Duration, beating ...string) time.Duration {
 	return -1
 }
 
+// quietStep is how far untilAfter advances the clock between checks while
+// no action is expected.
+const quietStep = 10 * time.Minute
+
+// untilAfter is until(d), but checks the timers only every quietStep for
+// the first quiet of d, with a heartbeat before each check, and in
+// heartbeat steps after that. Timers act on whatever is due when they're
+// checked, so an action due during the quiet part still runs at the next
+// check, and untilAfter returns how long had passed then, which is short
+// of any action the caller expects after quiet. A heartbeat without
+// activity only records that the agent was seen, which is what the
+// timers read at each check, so the longer gaps between heartbeats
+// change nothing. Callers end the quiet part before the first warning
+// (15 minutes ahead by default) is due, so warnings still go out on
+// time. Long waits take a fraction of the steps this way.
+func (e *env) untilAfter(quiet, d time.Duration, beating ...string) time.Duration {
+	e.t.Helper()
+	if quiet > d {
+		e.t.Fatalf("untilAfter: quiet %s is longer than %s", quiet, d)
+	}
+	for passed := time.Duration(0); passed < quiet; {
+		step := min(quietStep, quiet-passed)
+		e.clock.Advance(step)
+		passed += step
+		for _, id := range beating {
+			e.beat(id, vms.Heartbeat{})
+		}
+		if e.check() > 0 {
+			return passed
+		}
+	}
+	got := e.until(d-quiet, beating...)
+	if got < 0 {
+		return got
+	}
+	return quiet + got
+}
+
 // lastAudit is the details of the server's last audit entry of action,
 // and its actor's kind.
 func (e *env) lastAudit(id, action string) (map[string]any, string) {
@@ -90,7 +128,7 @@ func TestIdleStops(t *testing.T) {
 	e := newEnv(t)
 	v := e.running()
 	// go-dev takes the defaults: idle for an hour stops the server.
-	if got := e.until(2*time.Hour, v.ID); got != time.Hour {
+	if got := e.untilAfter(40*time.Minute, 2*time.Hour, v.ID); got != time.Hour {
 		t.Fatalf("the idle action ran after %s, want 1h", got)
 	}
 	e.wantState(v.ID, vms.StateStopping)
@@ -109,7 +147,7 @@ func TestIdleStops(t *testing.T) {
 	e.wantState(v.ID, vms.StateStopped)
 	// A stopped server's idle timer stops; its lifetime of a day goes on
 	// and terminates it.
-	got := e.until(24*time.Hour, v.ID)
+	got := e.untilAfter(22*time.Hour+40*time.Minute, 24*time.Hour, v.ID)
 	if got != 23*time.Hour {
 		t.Fatalf("the lifetime action ran %s after the stop, want 23h", got)
 	}
@@ -201,7 +239,7 @@ func TestGatewaySessionsHoldIdle(t *testing.T) {
 		t.Errorf("a second open session wrote the last activity %s", got.LastActivityAt)
 	}
 	// Open sessions keep the server active however long they last.
-	if got := e.until(3*time.Hour, v.ID); got != -1 {
+	if got := e.untilAfter(3*time.Hour, 3*time.Hour, v.ID); got != -1 {
 		t.Fatalf("the idle action ran after %s with sessions open", got)
 	}
 	got, _ := e.svc.Get(t.Context(), v.ID)
@@ -265,7 +303,7 @@ func TestLifetime(t *testing.T) {
 	}
 	// An open session doesn't hold the lifetime.
 	e.svc.SessionOpened(v.ID)
-	if got := e.until(3*time.Hour, v.ID); got != 2*time.Hour {
+	if got := e.untilAfter(time.Hour+40*time.Minute, 3*time.Hour, v.ID); got != 2*time.Hour {
 		t.Fatalf("the lifetime action ran after %s, want 2h", got)
 	}
 	e.wantState(v.ID, vms.StateStopping)
@@ -279,7 +317,7 @@ func TestLifetime(t *testing.T) {
 		t.Fatalf("after the lifetime stop: %s, lifetime from %s", got.State, got.LifetimeStartedAt)
 	}
 	// A stopped server whose lifetime action is stop is left.
-	if got := e.until(5*time.Hour, v.ID); got != -1 {
+	if got := e.untilAfter(5*time.Hour, 5*time.Hour, v.ID); got != -1 {
 		t.Fatalf("an action ran on the stopped server after %s", got)
 	}
 	// The next start begins a new lifetime.
@@ -353,7 +391,7 @@ func TestOfflineGraceHoldsIdle(t *testing.T) {
 	v := e.running()
 	// No heartbeat comes: the idle action waits for the offline grace
 	// of 6 hours from when the agent was last seen.
-	if got := e.until(7 * time.Hour); got != 6*time.Hour {
+	if got := e.untilAfter(5*time.Hour+40*time.Minute, 7*time.Hour); got != 6*time.Hour {
 		t.Fatalf("the idle action ran after %s, want 6h", got)
 	}
 	e.wantState(v.ID, vms.StateStopping)

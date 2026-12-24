@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/internal/storeseam"
 )
 
 // template is a migrated database file's bytes, made once per test
@@ -22,7 +23,9 @@ var template = sync.OnceValues(func() ([]byte, error) { return newTemplate(os.Te
 // every migration applied, and closes it when the test ends. Each call
 // gets its own file, so parallel tests don't share state. The file is a
 // copy of a database migrated once per test binary, so a clock given
-// with store.WithClock doesn't stamp the applied migrations.
+// with store.WithClock doesn't stamp the applied migrations. The file is
+// temporary, so it opens with synchronous(OFF) (storeseam.WithoutSync):
+// commits aren't synced to disk.
 func New(tb testing.TB, opts ...store.Option) *store.Store {
 	tb.Helper()
 	return open(tb, template, opts...)
@@ -39,7 +42,7 @@ func open(tb testing.TB, template func() ([]byte, error), opts ...store.Option) 
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		tb.Fatalf("storetest: copying the template database: %v", err)
 	}
-	s, err := store.Open(context.Background(), path, opts...)
+	s, err := store.Open(context.Background(), path, append([]store.Option{withoutSync()}, opts...)...)
 	if err != nil {
 		tb.Fatalf("storetest: opening database: %v", err)
 	}
@@ -57,7 +60,7 @@ func newTemplate(parent string) ([]byte, error) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	path := filepath.Join(dir, "tidepool.db")
-	s, err := store.Open(context.Background(), path)
+	s, err := store.Open(context.Background(), path, withoutSync())
 	if err != nil {
 		return nil, err
 	}
@@ -72,3 +75,7 @@ func closeStore(tb testing.TB, c io.Closer) {
 		tb.Errorf("storetest: closing database: %v", err)
 	}
 }
+
+// withoutSync is the store.Option package store hands storetest through
+// storeseam, which no package outside internal/store can import.
+func withoutSync() store.Option { return storeseam.WithoutSync().(store.Option) }

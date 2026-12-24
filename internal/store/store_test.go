@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/store/internal/storeseam"
 )
 
 // tempPath returns a database path in a new temporary directory.
@@ -105,6 +106,24 @@ func TestOpenSettings(t *testing.T) {
 	}
 	if v != 0 {
 		t.Errorf("SchemaVersion() = %d, want 0 with no migrations", v)
+	}
+}
+
+func TestOpenWithoutSync(t *testing.T) {
+	t.Parallel()
+	s := mustOpen(t, tempPath(t), storeseam.WithoutSync().(Option), withMigrations(fstest.MapFS{"migrations": &fstest.MapFile{Mode: os.ModeDir}}))
+	if got := pragma[int](t, s.DB(), "synchronous"); got != 0 {
+		t.Errorf("writer synchronous = %d, want 0 (OFF)", got)
+	}
+	// The rest of the writer's settings stay.
+	if got := pragma[string](t, s.DB(), "journal_mode"); got != "wal" {
+		t.Errorf("writer journal_mode = %q, want wal", got)
+	}
+	if got := pragma[int](t, s.DB(), "foreign_keys"); got != 1 {
+		t.Errorf("writer foreign_keys = %d, want 1", got)
+	}
+	if _, err := s.DB().Exec(`CREATE TABLE t (x INTEGER)`); err != nil {
+		t.Fatal(err)
 	}
 }
 

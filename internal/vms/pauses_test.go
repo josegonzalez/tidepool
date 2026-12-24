@@ -308,7 +308,7 @@ func TestLifetimeStopEndsExtensions(t *testing.T) {
 	if _, _, err := e.svc.Extend(e.ctx, v.ID, vms.ExtendRequest{Duration: time.Hour, By: vmstest.Ada}); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.until(4*time.Hour, v.ID); got != 3*time.Hour {
+	if got := e.untilAfter(2*time.Hour+40*time.Minute, 4*time.Hour, v.ID); got != 3*time.Hour {
 		t.Fatalf("the lifetime action ran after %s, want 3h", got)
 	}
 	got, _ := e.svc.Get(t.Context(), v.ID)

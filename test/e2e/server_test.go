@@ -310,7 +310,7 @@ const (
 	// idleTemplateName's servers stop after idleTimeout without a
 	// session.
 	idleTemplateName = "e2e-idle"
-	idleTimeout      = 15 * time.Second
+	idleTimeout      = 10 * time.Second
 )
 
 // client calls the API as the signed-in admin.
