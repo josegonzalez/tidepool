@@ -444,7 +444,7 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 			details["exit_status"] = *e.ExitStatus
 		}
 		if rec := sess.Recording; rec != nil {
-			if err := finishRecording(ctx, tx, rec.ID, state, res, incomplete || reason == EndRecordingFailed); err != nil {
+			if err := s.finishRecording(ctx, tx, rec.ID, state, res, incomplete || reason == EndRecordingFailed); err != nil {
 				return err
 			}
 			details["recording_id"] = rec.ID

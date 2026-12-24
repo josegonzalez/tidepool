@@ -4,9 +4,15 @@
 // sessions and the sessions on their servers; an admin acting as one
 // sees every session, and an API token limited to servers only the
 // sessions on those, as for servers (§13.2). A session the caller can't
-// see answers 404, as one that doesn't exist does. Who may watch,
-// search and export which recordings by permission set comes with
-// §7.30.2.
+// see answers 404, as one that doesn't exist does.
+//
+// The list searches (§7.30.1) with q, in the search language of
+// internal/query over search.Schema: metadata, and the recorded text
+// through the FTS5 index, with snippets of where each session matched.
+// With q, a developer whose permission sets give recordings.search all
+// searches every session (§7.30.2); reading one still follows the rules
+// above. Watching and exporting by permission set come with their
+// features.
 package recordingapi
 
 import (
@@ -16,13 +22,17 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/query"
 	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
@@ -30,6 +40,13 @@ import (
 const (
 	defaultLimit = 50
 	maxLimit     = 200
+)
+
+// Snippets: how many a listed session shows, and the most matches a
+// session's search returns.
+const (
+	listMatches    = 3
+	sessionMatches = 200
 )
 
 // Sees reports whether the principal may see the session: its user, the
@@ -57,12 +74,48 @@ func Visible(ctx context.Context, svc *recording.Service, p *auth.Principal, id 
 
 // Narrow limits f to the sessions the principal sees.
 func Narrow(p *auth.Principal, f *recording.Filter) {
-	if !p.ActsAsAdmin() {
+	NarrowSearch(p, false, f)
+}
+
+// NarrowSearch limits f to the sessions the principal searches: those
+// they see, or with all (recordings.search all, §7.30.2) every session,
+// still only on the servers a token is limited to.
+func NarrowSearch(p *auth.Principal, all bool, f *recording.Filter) {
+	if !p.ActsAsAdmin() && !all {
 		f.VisibleTo = p.User.ID
 	}
 	if p.Method == auth.MethodToken && len(p.Servers) > 0 {
 		f.TargetIDs = p.Servers
 	}
+}
+
+// SearchesAll reports whether the principal's permission sets let them
+// search every session's recording (recordings.search all).
+func SearchesAll(ctx context.Context, perms func(ctx context.Context, userID string) (permissions.Permissions, error),
+	p *auth.Principal) (bool, error) {
+	if perms == nil || p.ActsAsAdmin() {
+		return false, nil
+	}
+	ps, err := perms(ctx, p.User.ID)
+	return ps.Recordings.Search == permissions.RecordingsAll, err
+}
+
+// SearchJSON is what a search found in a recording, as the API shows
+// it.
+func SearchJSON(res search.Result, indexed bool) *gen.SessionSearch {
+	out := &gen.SessionSearch{Indexed: indexed, Truncated: res.Truncated, Matches: make([]gen.SearchMatch, len(res.Matches))}
+	for i, m := range res.Matches {
+		gm := gen.SearchMatch{Source: gen.SearchMatchSource(m.Source), At: m.At, Parts: make([]gen.SearchPart, len(m.Parts))}
+		for j, p := range m.Parts {
+			gm.Parts[j] = gen.SearchPart{Text: p.Text}
+			if p.Hit {
+				hit := true
+				gm.Parts[j].Hit = &hit
+			}
+		}
+		out.Matches[i] = gm
+	}
+	return out
 }
 
 // CastURL is where a recording is downloaded.
@@ -72,18 +125,29 @@ func CastURL(id string) string { return "/api/recordings/" + id + ".cast" }
 type Options struct {
 	// Service is sessions and recordings. Required.
 	Service *recording.Service
+	// Index is the search index, for snippets; without it searches
+	// match metadata and text but show no snippets.
+	Index *search.Index
+	// Permissions returns a user's permission sets' union, for
+	// recordings.search; without it developers search what they see.
+	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
 }
 
-type api struct{ svc *recording.Service }
+type api struct {
+	svc   *recording.Service
+	index *search.Index
+	perms func(ctx context.Context, userID string) (permissions.Permissions, error)
+}
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in and the route policy for the token scopes.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service}
+	a := &api{svc: o.Service, index: o.Index, perms: o.Permissions}
 	return func(r chi.Router) {
 		r.Get("/api/sessions", a.list)
 		r.Get("/api/sessions/{id}", a.get)
+		r.Get("/api/sessions/{id}/matches", a.matches)
 		r.Get("/api/recordings/{id}.cast", a.download)
 	}
 }
@@ -97,6 +161,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, recording.ErrNotFound):
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
+	case errors.Is(err, search.ErrTimeout):
+		server.WriteError(w, http.StatusServiceUnavailable, "search_timeout", search.TimeoutMessage)
 	case errors.Is(err, recording.ErrNotReady):
 		server.WriteError(w, http.StatusConflict, "conflict", "The recording can't be read now: it is still being recorded, or isn't on this server's disk.")
 	default:
@@ -156,9 +222,70 @@ func FilesJSON(files []recording.TransferFile) *[]gen.TransferFile {
 	return &out
 }
 
+// Search is a parsed search: the filter's condition, and the FTS5
+// expression of its text terms for snippets ("" when it has none).
+type Search struct {
+	Where      string
+	Args       []any
+	Highlights string
+}
+
+// ParseSearch parses and compiles q for the session list. An empty q is
+// no search.
+func ParseSearch(q string) (Search, error) {
+	n, err := query.Parse(q)
+	if err != nil || n == nil {
+		return Search{}, err
+	}
+	c, err := search.Schema.CompileNode(n)
+	if err != nil {
+		return Search{}, err
+	}
+	return Search{Where: c.Where, Args: c.Args, Highlights: search.Schema.Highlights(n)}, nil
+}
+
+// ParseTime reads an optional RFC 3339 time.
+func ParseTime(v string) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	return time.Parse(time.RFC3339Nano, v)
+}
+
+// Snippets returns what the search found in each listed session's
+// recording, by recording id; a recording that isn't indexed has no
+// entry. It returns nil when there is no index or expr is empty.
+func Snippets(ctx context.Context, index *search.Index, list []recording.Session, expr string, per int) (map[string]search.Result, error) {
+	if index == nil || expr == "" {
+		return nil, nil
+	}
+	var ids []string
+	for _, s := range list {
+		if s.Recording != nil {
+			ids = append(ids, s.Recording.ID)
+		}
+	}
+	return index.Snippets(ctx, ids, expr, per)
+}
+
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := recording.Filter{UserID: q.Get("user"), Limit: defaultLimit}
+	srch, err := ParseSearch(q.Get("q"))
+	if err != nil {
+		badRequest(w, "q", err.Error())
+		return
+	}
+	f.Where, f.Args = srch.Where, srch.Args
+	for _, t := range []struct {
+		name string
+		dst  *time.Time
+	}{{"from", &f.From}, {"to", &f.To}} {
+		if *t.dst, err = ParseTime(q.Get(t.name)); err != nil {
+			badRequest(w, t.name, "must be an RFC 3339 time, such as 2026-12-16T12:00:00Z")
+			return
+		}
+	}
 	if id := q.Get("server"); id != "" {
 		f.TargetKind, f.TargetID = pki.KindVM, id
 	}
@@ -179,12 +306,29 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = n
 	}
-	Narrow(auth.FromContext(r.Context()), &f)
+	p := auth.FromContext(r.Context())
+	all := false
+	ctx := r.Context()
+	if q.Get("q") != "" {
+		if all, err = SearchesAll(ctx, a.perms, p); err != nil {
+			writeErr(w, err)
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = a.index.Bound(ctx)
+		defer cancel()
+	}
+	NarrowSearch(p, all, &f)
 	limit := f.Limit
 	f.Limit++
-	list, err := a.svc.List(r.Context(), f)
+	list, err := a.svc.List(ctx, f)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, search.TimedOut(ctx, err))
+		return
+	}
+	found, err := Snippets(ctx, a.index, list[:min(len(list), limit)], srch.Highlights, listMatches)
+	if err != nil {
+		writeErr(w, search.TimedOut(ctx, err))
 		return
 	}
 	page := gen.SessionPage{Items: []gen.Session{}}
@@ -194,7 +338,12 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 			page.NextCursor = &next
 			break
 		}
-		page.Items = append(page.Items, SessionJSON(s))
+		out := SessionJSON(s)
+		if found != nil && s.Recording != nil {
+			res, ok := found[s.Recording.ID]
+			out.Search = SearchJSON(res, ok)
+		}
+		page.Items = append(page.Items, out)
 	}
 	server.WriteJSON(w, http.StatusOK, page)
 }
@@ -215,6 +364,35 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		out.Transfer.Files = FilesJSON(files)
 	}
 	server.WriteJSON(w, http.StatusOK, out)
+}
+
+func (a *api) matches(w http.ResponseWriter, r *http.Request) {
+	srch, err := ParseSearch(r.URL.Query().Get("q"))
+	if err == nil && srch.Highlights == "" {
+		err = errors.New("it needs words or phrases to find")
+	}
+	if err != nil {
+		badRequest(w, "q", err.Error())
+		return
+	}
+	s, err := Visible(r.Context(), a.svc, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ctx, cancel := a.index.Bound(r.Context())
+	defer cancel()
+	found, err := Snippets(ctx, a.index, []recording.Session{s}, srch.Highlights, sessionMatches)
+	if err != nil {
+		writeErr(w, search.TimedOut(ctx, err))
+		return
+	}
+	var res search.Result
+	ok := false
+	if s.Recording != nil {
+		res, ok = found[s.Recording.ID]
+	}
+	server.WriteJSON(w, http.StatusOK, SearchJSON(res, ok))
 }
 
 func (a *api) download(w http.ResponseWriter, r *http.Request) {

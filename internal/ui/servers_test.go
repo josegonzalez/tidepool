@@ -25,6 +25,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
@@ -45,6 +46,8 @@ type vmSite struct {
 	// under dataDir.
 	sessions *recording.Service
 	dataDir  string
+	// search indexes the recordings for the sessions page.
+	search *search.Index
 	// keys are the servers' host keys the admin page decides on.
 	keys *hostkeys.Service
 
@@ -55,8 +58,9 @@ type vmSite struct {
 
 func newVMSite(t *testing.T) *vmSite { t.Helper(); return newVMSiteOn(t, nil) }
 
-// newVMSiteOn is newVMSite on the provider p, the Fake when nil.
-func newVMSiteOn(t *testing.T, p providers.Provider) *vmSite {
+// newVMSiteOn is newVMSite on the provider p, the Fake when nil. opts
+// change the search index's options.
+func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Options)) *vmSite {
 	t.Helper()
 	s := &vmSite{Env: vmstest.New(t, p), t: t, perms: permissions.Permissions{Templates: []string{permissions.Any}}}
 	viewer := func(r *http.Request) (activity.Viewer, error) {
@@ -78,12 +82,19 @@ func newVMSiteOn(t *testing.T, p providers.Provider) *vmSite {
 		t.Fatal(err)
 	}
 	s.sessions = sessions
+	so := search.Options{Store: s.Store, Sessions: sessions, Queue: s.Queue, Clock: s.Clock}
+	for _, o := range opts {
+		o(&so)
+	}
+	if s.search, err = search.New(so); err != nil {
+		t.Fatal(err)
+	}
 	u, err := New(Options{Logger: slog.New(slog.DiscardHandler), Feed: s.Feed, Viewer: viewer, Clock: s.Clock, Templates: s.Templates,
 		Providers: s.Providers, VMs: s.Service, Permissions: func(context.Context, string) (permissions.Permissions, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc, Sessions: sessions, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true})
+		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true})
 	if err != nil {
 		t.Fatal(err)
 	}

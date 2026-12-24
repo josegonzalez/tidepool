@@ -126,7 +126,7 @@ func (s *Service) ended(ctx context.Context, t *tap, e ending) error {
 			details["exit_status"] = *t.exit
 		}
 		if t.sess.Recording != nil {
-			if err := finishRecording(ctx, tx, t.sess.Recording.ID, e.state, e.res, e.reason == EndRecordingFailed); err != nil {
+			if err := s.finishRecording(ctx, tx, t.sess.Recording.ID, e.state, e.res, e.reason == EndRecordingFailed); err != nil {
 				return err
 			}
 			details["recording_id"], details["size_bytes"], details["sha256"] = t.sess.Recording.ID, e.res.Size, e.res.SHA256

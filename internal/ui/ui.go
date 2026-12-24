@@ -43,6 +43,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
@@ -113,6 +114,10 @@ type Options struct {
 	// player plays (§7.15, §14.4). Without them, or without VMs, the
 	// player isn't mounted and server pages list no sessions.
 	Sessions *recording.Service
+	// Search is the recordings' search index, for where a search on the
+	// sessions page and in the player matched (§7.30.1); without it
+	// searches show no snippets.
+	Search *search.Index
 	// HomeCredentials keeps users' home credentials, which a user's admin
 	// page sets and unsets (§7.9.6.1). Without it, or without Templates,
 	// the page has no home credentials.
@@ -149,6 +154,7 @@ type UI struct {
 	hostKeys  *hostkeys.Service
 	keys      Keys
 	sessions  *recording.Service
+	search    *search.Index
 	homeCreds *homecreds.Service
 	homes     *homefiles.Service
 	offboard  *offboard.Service
@@ -174,7 +180,7 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
+		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
 		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
@@ -313,6 +319,7 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/home/apply", u.applyHome)
 		}
 		if u.sessions != nil {
+			r.Get(sessionsPage, u.sessionsList)
 			r.Get(sessionsPage+"/{id}", u.sessionPage)
 		}
 	})

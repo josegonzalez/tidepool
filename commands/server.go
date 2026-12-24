@@ -66,6 +66,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/reconcile/reconcileapi"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
+	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -440,9 +441,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Sessions and their recordings (§7.15): the gateway reports every
 	// session it proxies, recorded per its server's template under
 	// <data_dir>/recordings. Sessions a stopped server left open are
-	// closed before the gateway listens.
+	// closed before the gateway listens. A session that ends with its
+	// recording on disk queues the recording for search (§7.30.1).
+	var searchIndex *search.Index
 	sessions, err := recording.New(recording.Options{Store: st, Recorder: rec, Feed: feed,
-		Lookup: recording.ServerLookup(vmSvc, tplSvc), DataDir: func() string { return dataDir },
+		Finished: func(ctx context.Context, tx *sql.Tx, id string) error { return searchIndex.EnqueueTx(ctx, tx, id) },
+		Lookup:   recording.ServerLookup(vmSvc, tplSvc), DataDir: func() string { return dataDir },
 		Retention: func() recording.Retention {
 			r := mgr.Current().Retention.Recordings
 			return recording.Retention{ArchiveAfter: r.ArchiveAfter.Std(), Local: r.Local.Std(), Archive: r.Archive.Std()}
@@ -450,8 +454,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	searchIndex, err = search.New(search.Options{Store: st, Sessions: sessions, Queue: queue, Clock: c.clock, Logger: logger})
+	if err != nil {
+		return err
+	}
 	if _, err := sessions.Recover(ctx); err != nil {
 		return fmt.Errorf("closing the sessions left open: %w", err)
+	}
+	// Recordings on disk that aren't indexed, as from before search, are
+	// queued for it.
+	if _, err := searchIndex.Backfill(ctx); err != nil {
+		return fmt.Errorf("queueing recordings for search: %w", err)
 	}
 	// The direct sessions of servers that are gone have no agent to end
 	// them (§7.12).
@@ -531,7 +544,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, HomeCredentials: homeCreds,
+		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
 		Homes: homeSvc, Offboard: offboarder, Terminal: true})
 	if err != nil {
 		return err
@@ -588,7 +601,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			vmsapi.MountPools(vmSvc)(r)
 			homefilesapi.Mount(homefilesapi.Options{Service: homeSvc, Logger: logger})(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
-			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
+			recordingapi.Mount(recordingapi.Options{Service: sessions, Index: searchIndex, Permissions: authSvc.Permissions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: hostKeys, VMs: vmSvc})(r)
 			gatewayapi.Mount(gatewayapi.Options{Config: mgr.Current, Port: func() int { return listenPort(sshLn) }})(r)

@@ -23,8 +23,11 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
+	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
@@ -46,15 +49,21 @@ type harness struct {
 	dir string
 	h   http.Handler
 	v   *apitest.Validator
+	idx *search.Index
+	// searchAll are the users whose permission sets give
+	// recordings.search all; permsErr fails reading them.
+	searchAll map[string]bool
+	permsErr  error
 }
 
 // newHarness serves the routes with the principal X-Test-User names.
 // X-Test-Scope makes it an API token with that scope, and X-Test-Servers
-// a token limited to those servers.
-func newHarness(t *testing.T) *harness {
+// a token limited to those servers. opts change the search index's
+// options.
+func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 	t.Helper()
 	clk := clock.NewFake(start)
-	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t)}
+	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t), searchAll: map[string]bool{}}
 	rec := audit.New(audit.Options{Store: h.st, Clock: clk})
 	feed := activity.New(activity.Options{Store: h.st, Hub: events.New(events.Options{Clock: clk}), Clock: clk})
 	svc, err := recording.New(recording.Options{Store: h.st, Recorder: rec, Feed: feed,
@@ -64,6 +73,21 @@ func newHarness(t *testing.T) *harness {
 		DataDir: func() string { return h.dir }, Clock: clk})
 	if err != nil {
 		t.Fatal(err)
+	}
+	so := search.Options{Store: h.st, Sessions: svc, Queue: jobs.New(h.st, jobs.Options{Clock: clk}), Clock: clk}
+	for _, o := range opts {
+		o(&so)
+	}
+	h.idx, err = search.New(so)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perms := func(_ context.Context, id string) (permissions.Permissions, error) {
+		var p permissions.Permissions
+		if h.searchAll[id] {
+			p.Recordings.Search = permissions.RecordingsAll
+		}
+		return p, h.permsErr
 	}
 	names := map[string]string{ada: "ada", bob: "bob", cat: "cat"}
 	signIn := func(next http.Handler) http.Handler {
@@ -85,7 +109,9 @@ func newHarness(t *testing.T) *harness {
 	cfg := config.Default()
 	srv := server.New(server.Options{Config: func() *config.Config { return cfg }, Logger: slog.New(slog.DiscardHandler), Clock: clk,
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
-		Mount: func(r chi.Router) { recordingapi.Mount(recordingapi.Options{Service: svc})(r) }})
+		Mount: func(r chi.Router) {
+			recordingapi.Mount(recordingapi.Options{Service: svc, Index: h.idx, Permissions: perms})(r)
+		}})
 	h.h = srv.Handler()
 	for id, owner := range map[string]string{"vm-b": bob, "vm-c": cat} {
 		h.exec(`INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id, region, arch, state,
@@ -106,6 +132,12 @@ func (h *harness) exec(q string, args ...any) {
 // state when state isn't empty.
 func (h *harness) session(id, user, target, state string) {
 	h.t.Helper()
+	h.sessionWith(id, user, target, state, id)
+}
+
+// sessionWith is session with output as the recording's output.
+func (h *harness) sessionWith(id, user, target, state, output string) {
+	h.t.Helper()
 	h.exec(`INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind, path, command, started_at,
 		ended_at, end_reason, exit_status, client_addr, bytes_in, bytes_out)
 		VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), 'vm', ?, ?, ?, 'login', 'exec', 'gateway', 'ls', ?, ?, 'exit', 0,
@@ -113,7 +145,7 @@ func (h *harness) session(id, user, target, state string) {
 	if state == "" {
 		return
 	}
-	body := "{\"version\":2,\"width\":80,\"height\":24}\n[0.5, \"o\", \"" + id + "\"]\n"
+	body := "{\"version\":2,\"width\":80,\"height\":24}\n[0.5, \"o\", \"" + output + "\"]\n"
 	rel := filepath.Join(recording.Dir, "r-"+id+".cast")
 	_ = os.MkdirAll(filepath.Join(h.dir, recording.Dir), 0o700)
 	if err := os.WriteFile(filepath.Join(h.dir, rel), []byte(body), 0o600); err != nil {

@@ -120,3 +120,48 @@ test("a file transfer lists its files", async ({ join, request }) => {
   await expect(rows.nth(0)).toContainText("complete");
   await expect(rows.nth(2)).toContainText("Permission denied");
 });
+
+// Recording search (#63): a recorded session is indexed when it ends,
+// found on the Sessions page by its output with the matched words
+// marked, and its match opens the player with the search filled in,
+// where search in the session finds other words. The recording is short,
+// so its text is one chunk and each search matches it once.
+test("a recording is searched by its text", async ({ join, request }) => {
+  const { member } = await serverMember(join, request);
+  const { page } = member;
+  const vm = await createServer(member, { name: "brave-otter" });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  const session = await recordSession(member, vm.id);
+  // The index job runs once the session has ended.
+  await expect.poll(async () => {
+    const found = await (await member.context.request.get("/api/sessions?q=example.com")).json();
+    return found.items.some((s) => s.id === session.id && s.search && s.search.matches.length > 0);
+  }, { timeout: 15_000 }).toBe(true);
+
+  await page.goto("/sessions");
+  await page.getByLabel("Query").fill('"example.com/api" kind:ssh');
+  await page.getByRole("button", { name: "Search" }).click();
+  const found = page.locator(`[data-session="${session.id}"]`);
+  await expect(found).toContainText(`${member.username} on brave-otter`);
+  await expect(found.locator("mark")).toHaveText(["example.com/api"]);
+  await expect(found.locator("[data-match]")).toHaveCount(1);
+  await page.locator(".sessions-panel").screenshot({ path: "test-results/screenshots/sessions-search.png" });
+
+  await found.locator("[data-match] a").first().click();
+  await expect(page).toHaveURL(new RegExp(`/sessions/${session.id}\\?q=`));
+  const search = page.locator("#session-search");
+  const box = search.getByRole("searchbox");
+  await expect(box).toHaveValue('"example.com/api" kind:ssh');
+  await expect(search.locator("[data-count]")).toHaveText("1 of 1");
+  await expect(search.locator("[data-next]")).toBeDisabled();
+  await expect(page.locator("[data-snippet] mark").first()).toBeVisible();
+  await box.fill("logout");
+  await box.press("Enter");
+  await expect(search.locator("[data-count]")).toHaveText("1 of 1");
+  await expect(page.locator("[data-snippet] mark")).toHaveText("logout");
+  await page.locator(".session-panel").screenshot({ path: "test-results/screenshots/session-search.png" });
+  await box.fill("nothing-like-this");
+  await box.press("Enter");
+  await expect(search.locator("[data-count]")).toHaveText("No matches");
+});

@@ -1126,6 +1126,24 @@ func (e Role) Valid() bool {
 	}
 }
 
+// Defines values for SearchMatchSource.
+const (
+	SearchMatchCommands SearchMatchSource = "commands"
+	SearchMatchOutput   SearchMatchSource = "output"
+)
+
+// Valid indicates whether the value is a known member of the SearchMatchSource enum.
+func (e SearchMatchSource) Valid() bool {
+	switch e {
+	case SearchMatchCommands:
+		return true
+	case SearchMatchOutput:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionEndReason.
 const (
 	AccessRevoked   SessionEndReason = "access_revoked"
@@ -4502,6 +4520,26 @@ type SSHKeyList struct {
 	Items []SSHKey `json:"items"`
 }
 
+// SearchMatch A piece of recorded text a search matched, split into parts, with the matched words and phrases marked as hits.
+type SearchMatch struct {
+	// At When the piece starts in the recording, in seconds from its start.
+	At    float64      `json:"at"`
+	Parts []SearchPart `json:"parts"`
+
+	// Source Terminal output, or the command lines the user typed.
+	Source SearchMatchSource `json:"source"`
+}
+
+// SearchMatchSource Terminal output, or the command lines the user typed.
+type SearchMatchSource string
+
+// SearchPart defines model for SearchPart.
+type SearchPart struct {
+	// Hit The part is a matched word or phrase.
+	Hit  *bool  `json:"hit,omitempty"`
+	Text string `json:"text"`
+}
+
 // Session A shell, command or subsystem a user ran on a server (PRD §7.15, §10.1).
 type Session struct {
 	// BytesIn Bytes the user sent.
@@ -4537,7 +4575,10 @@ type Session struct {
 
 	// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
 	Recording *Recording `json:"recording,omitempty"`
-	StartedAt time.Time  `json:"started_at"`
+
+	// Search Where a search's words and phrases appear in a session's recorded text (PRD §7.30.1).
+	Search    *SessionSearch `json:"search,omitempty"`
+	StartedAt time.Time      `json:"started_at"`
 
 	// Target The target's name when the session started.
 	Target     string            `json:"target"`
@@ -4568,6 +4609,16 @@ type SessionTargetKind string
 type SessionPage struct {
 	Items      []Session `json:"items"`
 	NextCursor *string   `json:"next_cursor,omitempty"`
+}
+
+// SessionSearch Where a search's words and phrases appear in a session's recorded text (PRD §7.30.1).
+type SessionSearch struct {
+	// Indexed The recording's text is indexed; it is when its session has ended.
+	Indexed bool          `json:"indexed"`
+	Matches []SearchMatch `json:"matches"`
+
+	// Truncated The recording had more text than is indexed, the first 1 MiB of output and 64 KiB of command lines, so the rest isn't searched.
+	Truncated bool `json:"truncated"`
 }
 
 // SignInRequest defines model for SignInRequest.
@@ -6223,11 +6274,26 @@ type ListSessionsParams struct {
 	// User Only this user's sessions, by user id.
 	User *string `form:"user,omitempty" json:"user,omitempty"`
 
+	// Q A search, at most 2 KiB; one that doesn't parse answers `400` with the column of the problem.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// From Only the sessions that started at or after this time (RFC 3339).
+	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Only the sessions that started before this time (RFC 3339).
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+
 	// Cursor The `next_cursor` of the previous page. Omit it for the first page.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 
 	// Limit The most items to return.
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListSessionMatchesParams defines parameters for ListSessionMatches.
+type ListSessionMatchesParams struct {
+	// Q Words and phrases, in the search language of `GET /api/sessions`.
+	Q string `form:"q" json:"q"`
 }
 
 // ListUsersParams defines parameters for ListUsers.

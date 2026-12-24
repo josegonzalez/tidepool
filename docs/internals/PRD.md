@@ -1275,9 +1275,15 @@ A handler records its entry in the same database transaction as the change, so t
 
 Recordings can be searched by metadata (user, server, template, time, duration, session kind), by text that appeared in the terminal output, and by commands, when the template captured input. Each recording is indexed when its session ends.
 
+**What is indexed.** A recording's output, with terminal escape sequences removed: cursor movements become a space so words don't run together, a backspace removes the character before it, a carriage return not followed by a line feed starts a new line, as a redrawn progress line does, and a run of identical lines is kept once. Its commands are the lines typed, when the template captured input (`output_input`, a session with a terminal, §7.15.1), rebuilt from the keystrokes with backspace, `^U`, `^W` and `^C` applied and escape sequences such as arrow keys dropped, so a line edited with the arrows or completed with tab is indexed as typed; the output has the shell's echo of what ran. An exec session's command line, which its session shows anyway, is indexed with the commands whatever the policy, with its escape sequences and control characters dropped as output's are. Tidepool's markers and resizes are not indexed. A recording indexes at most the first 1 MiB of its output text and the first 64 KiB of its commands, and reading it stops once both are full; one with more says that only its start is searched. Indexing runs as a job queued in the transaction that ends the session, and reads the recording's file, which is on disk then; at start, recordings on disk that aren't indexed, as those made before search, are queued too.
+
+**The index.** The text is kept in the database in an SQLite FTS5 table, in chunks of under 1.9 KiB, so two fit a database page, cut at line ends (a longer line is split), each with the time of its first event, so a match can be played from where it is. Words are split by the `unicode61` tokenizer, without regard to case or diacritics, and the index keeps the two- and three-character prefixes of words, so a search for a word's start reads one list. The database holds at most about 2.6 MiB of text and its index per recording (measured at the caps with text of random words), and typical sessions far less. A recording's text is deleted with it, when its row is deleted or it is marked deleted by retention (§7.16), and an archived recording stays searchable until then; a recording fetched back from the archive can be indexed again from its file.
+
+**Searching.** `GET /api/sessions?q=` (§13.4), `tidepool recordings list QUERY` and the Sessions page (§14.4) take the audit log's search language (§7.27) with the session fields `user`, `user_id`, `server`, `server_id`, `template`, `kind`, `path`, `command`, `login`, `ip`, `reason`, `policy`, and the number fields `exit` and `duration` (seconds, of ended sessions), plus `from` and `to` on when sessions started. Free-text words and phrases match the recorded text, output or commands, `output:` matches output only and `commands:` (or `cmd:`) commands only; each word or phrase matches within one chunk, and `AND`, `OR`, `NOT` and parentheses combine them per session. A word may end in `*` to match words starting with it, with at least two letters or digits before the `*`, and a search holds at most eight such words; other wildcards don't apply to text, and all of these are refused with the column. A search runs for at most 10 seconds, its list and its snippets together; one that takes longer is stopped and answered `503` `search_timeout` (the Sessions page says so), saying to search for longer words, fewer words ending in `*` or a shorter time. Results stay newest first. Each session a search's words found carries up to three snippets of where it matched, its first in time, read for the whole page in one query, about 24 words each, with the matched words marked and the time in the recording; the API sends them as parts (text, and whether it is a match), never as HTML. The player's search in the session (§14.4) lists every match of its words in one recording in time order, up to 200, and jumps the player to them. The CLI drops control characters from everything it prints in its table, so recorded text can't move the cursor or rewrite the terminal.
+
 #### 7.30.2 Access
 
-Who can watch, search and export which recordings is part of the permission sets (§7.26.4).
+Who can watch, search and export which recordings is part of the permission sets (§7.26.4). A user can always search the sessions they see (§7.15.2). With `recordings.search: all`, a search (`q`) covers every session, with its snippets; reading a session found that way, or playing it, still follows who sees it. `shared` reaches the servers shared with the user, so it adds nothing until sharing exists (§7.17.1). Admins search every session. A token limited to servers searches only theirs.
 
 #### 7.30.3 Export
 
@@ -1816,7 +1822,10 @@ CREATE TABLE recordings (
   legal_hold INTEGER NOT NULL DEFAULT 0, indexed_at TIMESTAMP,
   archive_after INTEGER, local_retention INTEGER, archive_retention INTEGER  -- seconds; the values that applied when the session started (§7.16)
 );
-CREATE VIRTUAL TABLE recording_text USING fts5 (recording_id UNINDEXED, output, commands);  -- added with search (§7.30.1)
+CREATE TABLE recording_docs (doc INTEGER PRIMARY KEY, recording_id TEXT NOT NULL UNIQUE, indexed_at TIMESTAMP NOT NULL,
+  output_bytes INTEGER NOT NULL, commands_bytes INTEGER NOT NULL, output_chunks INTEGER NOT NULL, truncated INTEGER NOT NULL);  -- an indexed recording (§7.30.1); its output chunks are numbered first
+CREATE VIRTUAL TABLE recording_text USING fts5 (output, commands, at UNINDEXED, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
+  -- a recording's text in chunks: rowid = doc * 65536 + chunk, at = the chunk's first event time in seconds; triggers delete it with its recording
 
 CREATE TABLE previews (id TEXT PRIMARY KEY, vm_id TEXT NOT NULL, port INTEGER NOT NULL, protocol TEXT NOT NULL, subdomain TEXT UNIQUE NOT NULL, access TEXT NOT NULL, rate_rps INTEGER, rate_burst INTEGER);
 
@@ -1958,13 +1967,14 @@ A server's detail (`GET /api/vms/{id}`) carries its `volumes` and its `home`: `v
 | --------------------------------------------- | -------------------------------------------------------- |
 | `GET /api/sessions`                           | List and search (metadata filters, `q` for output and command text). |
 | `GET /api/sessions/{id}`                      | Detail.                                                  |
+| `GET /api/sessions/{id}/matches?q=`           | Where a search's words appear in the session's recording (§7.30.1). |
 | `GET /api/sessions/{id}/live` (WebSocket)     | Watch or join (`mode=view` or `mode=write`).             |
 | `GET /api/recordings/{id}.cast`               | Download.                                                |
 | `POST /api/recordings/{id}/export`            | Build a signed export bundle; returns a job id.          |
 | `POST /api/recordings/{id}/rehydrate`         | Fetch from the archive for playback.                     |
 | `PUT /api/recordings/{id}/hold`, `DELETE`     | Set or lift legal hold (admins).                         |
 
-`GET /api/sessions` lists newest first, filtered by `server` and `user` and paged by cursor; `q` comes with search (§7.30.1). A file transfer has a `transfer` object with its protocol and, once an scp or sftp session has ended, whether its file list is incomplete and how many files it didn't list; the detail adds its `files` then (§7.11.4). rsync lists no files. A session the caller can't see (§7.15.2) answers `404`, as one that doesn't exist does, and so does its recording. A recording still being recorded, or no longer on the control server's disk, answers `409` until rehydrating comes with the archive (§7.16). The `.cast` is served as `application/x-asciicast`.
+`GET /api/sessions` lists newest first, filtered by `server`, `user`, `from` and `to` and paged by cursor, and searches with `q` (§7.30.1): each session a search's words found has a `search` object, whether its recording is indexed and only its start was, and its snippets. A file transfer has a `transfer` object with its protocol and, once an scp or sftp session has ended, whether its file list is incomplete and how many files it didn't list; the detail adds its `files` then (§7.11.4). rsync lists no files. A session the caller can't see (§7.15.2) answers `404`, as one that doesn't exist does, and so does its recording. A recording still being recorded, or no longer on the control server's disk, answers `409` until rehydrating comes with the archive (§7.16). The `.cast` is served as `application/x-asciicast`.
 
 ### 13.5 Previews
 
@@ -2172,7 +2182,7 @@ When an action's new state leaves out the pressed button, focus moves to the ser
 
 For a live session the timeline is replaced by "Live", with Watch and Join (read-only or read-write) as the viewer's permissions allow.
 
-Export bundle, Legal hold, search in the session and live view are added with their features (§7.16, §7.17, §7.30); until then the page has the header, Download .cast and the player, and a session that wasn't recorded or is still running says so in place of the player. A file transfer lists its files (path, direction, size and outcome, with the error of a failed one) in a Files card, in place of the player, or below it when it was recorded, and says when the list is incomplete or past 1000 files. A server's detail page (§14.3) lists its 10 latest sessions the viewer can see, each linking to its player.
+Search in the session asks for the matches of its words (§13.4), shows how many, and steps through them with ‹ and ›, jumping the player to each and showing it with the matched words marked. The Sessions page (`GET /sessions`) lists the sessions the viewer sees, newest first, 50 at a time, with a search box (§7.30.1); a session found by its text lists where it matched, each match linking to the player at that time with the search filled in. Export bundle, Legal hold and live view are added with their features (§7.16, §7.17); until then the page has the header, Download .cast, search in the session and the player, and a session that wasn't recorded or is still running says so in place of the player. A file transfer lists its files (path, direction, size and outcome, with the error of a failed one) in a Files card, in place of the player, or below it when it was recorded, and says when the list is incomplete or past 1000 files. A server's detail page (§14.3) lists its 10 latest sessions the viewer can see, each linking to its player.
 
 ### 14.5 Template editor (`GET /admin/templates/{id}`)
 

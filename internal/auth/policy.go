@@ -282,10 +282,12 @@ var DefaultRules = map[string]Rule{
 	// Sessions and recordings (PRD §7.15, §13.4): reading takes any
 	// token; the handlers check whose sessions they are with the
 	// servers' rules. The session player page reads the same way.
-	"GET /api/sessions":             {},
-	"GET /api/sessions/{id}":        {},
-	"GET /api/recordings/{id}.cast": {},
-	"GET /sessions/{id}":            ruleRead,
+	"GET /api/sessions":              {},
+	"GET /api/sessions/{id}":         {},
+	"GET /api/sessions/{id}/matches": {},
+	"GET /api/recordings/{id}.cast":  {},
+	"GET /sessions":                  ruleRead,
+	"GET /sessions/{id}":             ruleRead,
 
 	// Quotas (PRD §7.21): any token reads its user's own; admins read
 	// everyone's and set them, through the API with an admin-scope token
