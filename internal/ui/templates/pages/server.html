@@ -109,17 +109,29 @@
         {{- if .Fresh}}
         <p class="notice notice-warn" data-fresh-home>This server has a fresh, empty home of its own, discarded when it is terminated. {{if .HolderHref}}Your home volume is on <a href="{{.HolderHref}}">{{.Holder}}</a>.{{else}}The server that held your home volume is gone; your next server gets it.{{end}}</p>
         {{- end}}
+        {{- if .Copy}}
+        <p class="notice notice-warn" data-copy-home>This server's home is a copy of your home volume from its latest snapshot. Changes to it aren't kept: the copy is deleted when the server is terminated, and never written back. {{if .HolderHref}}Your home volume is on <a href="{{.HolderHref}}">{{.Holder}}</a>.{{end}}</p>
+        {{- end}}
         {{- if .Volumes}}
+        {{- $back := .Back}}
         <table class="rows-table volumes-table" role="table">
-          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Volume</th><th scope="col" role="columnheader">Mounted at</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Cost</th></tr></thead>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Volume</th><th scope="col" role="columnheader">Mounted at</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Cost</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
           <tbody role="rowgroup">
             {{- range .Volumes}}
             <tr role="row" data-volume="{{.ID}}">
-              <td role="cell" data-label="Volume">{{.Kind}}</td>
+              <td role="cell" data-label="Volume">{{.Kind}}{{if .Copy}} <span class="muted">(copy)</span>{{end}}</td>
               <td role="cell" data-label="Mounted at"><span class="mono">{{or .Mount "-"}}</span></td>
               <td role="cell" data-label="Size">{{.Size}}</td>
               <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
               <td role="cell" data-label="Cost">{{or .Cost "-"}}</td>
+              <td role="cell" class="row-actions"><div class="volume-actions">
+                {{- if .CanSnapshot}}
+                <form method="post" action="/volumes/{{.ID}}/snapshot">
+                  <input type="hidden" name="back" value="{{$back}}">
+                  <button class="btn btn-small" type="submit" aria-label="Take a snapshot of {{.Label}}">Snapshot</button>
+                </form>
+                {{- end}}
+              </div></td>
             </tr>
             {{- end}}
           </tbody>

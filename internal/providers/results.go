@@ -57,6 +57,9 @@ func CheckResult(mode Mode, resp Response) error {
 		if r.SnapshotID == "" {
 			return errors.New("the result has no snapshot_id")
 		}
+		if r.SizeBytes < 0 {
+			return errors.New("the result's size_bytes must not be negative")
+		}
 	case ModeRegions:
 		var r RegionsResult
 		return resp.Decode(&r)

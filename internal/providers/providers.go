@@ -324,9 +324,12 @@ type VolumeResult struct {
 	VolumeID string `json:"volume_id"`
 }
 
-// SnapshotResult is snapshot-create's result.
+// SnapshotResult is snapshot-create's result. SizeBytes, optional, is
+// how much storage the snapshot takes, which the storage quota counts
+// (§7.29); without it the source volume's size counts.
 type SnapshotResult struct {
 	SnapshotID string `json:"snapshot_id"`
+	SizeBytes  int64  `json:"size_bytes,omitempty"`
 }
 
 // RegionsResult is regions' result.

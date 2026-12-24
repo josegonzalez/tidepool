@@ -4245,6 +4245,37 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteVolume
+      tags: [Volumes]
+      summary: Delete a volume
+      description: >-
+        Deletes a volume that isn't attached, a home too, through the provider's `volume-delete` (PRD §7.29). The
+        owner or an admin may. It answers the volume as `deleting`; a job deletes it at the provider and then its
+        record, retrying until it succeeds. A `lost` volume may be deleted, which deletes whatever the provider made
+        of it. Its snapshots are kept. An attached volume, one being made or changed, or one with a snapshot being
+        taken answers `409 conflict`. Audited as `volume.delete`. Needs the `vm_control` scope; a token limited to
+        servers answers `403`.
+      responses:
+        "202":
+          description: The volume, being deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
     patch:
       operationId: growVolume
       tags: [Volumes]
@@ -4360,6 +4391,187 @@ paths:
           $ref: "#/components/responses/Conflict"
         "502":
           $ref: "#/components/responses/ProviderFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/volumes/{id}/snapshots:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listVolumeSnapshots
+      tags: [Volumes]
+      summary: List a volume's snapshots
+      description: The volume's snapshots, newest first (PRD §7.29). The volume is read as for `GET /api/volumes/{id}`.
+      responses:
+        "200":
+          description: The snapshots.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: takeSnapshot
+      tags: [Volumes]
+      summary: Take a snapshot of a volume
+      description: >-
+        Takes a snapshot of a home or data volume through the provider's `snapshot-create` (PRD §7.29): the owner of
+        their own volumes, an admin of any. It answers the snapshot as `creating`; a job takes it. A snapshot counts
+        toward its owner's storage quota at the size the provider reports, or the volume's size when it reports none,
+        and the quota is checked at the volume's size (`409 quota_exceeded`). On-demand snapshots are kept until
+        deleted. A volume being made, changed or deleted, a `lost` one, a `snapshot_copy` home, or one with a snapshot
+        already being taken answers `409 conflict`. Audited as `snapshot.create`. Needs the `vm_control` scope.
+      responses:
+        "202":
+          description: The snapshot, being taken.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Snapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/snapshots:
+    get:
+      operationId: listSnapshots
+      tags: [Volumes]
+      summary: List your snapshots
+      description: >-
+        The caller's snapshots, newest first, including those of volumes since deleted (PRD §7.29). A token limited
+        to servers lists only the snapshots of the data volumes attached to them.
+      responses:
+        "200":
+          description: The snapshots.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/snapshots/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getSnapshot
+      tags: [Volumes]
+      summary: Read a snapshot
+      description: >-
+        A snapshot of the caller's; admins read any. Another user's answers `404`, as does, for a token limited to
+        servers, one that isn't of a data volume attached to one of them.
+      responses:
+        "200":
+          description: The snapshot.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Snapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteSnapshot
+      tags: [Volumes]
+      summary: Delete a snapshot
+      description: >-
+        Deletes a snapshot through the provider's `snapshot-delete` (PRD §7.29): the owner or an admin. It answers
+        the snapshot as `deleting`; a job deletes it at the provider and then its record, retrying until it succeeds.
+        A snapshot being taken or deleted, or one a volume is being made from, answers `409 conflict`. Audited as
+        `snapshot.delete`. Needs the `vm_control` scope.
+      responses:
+        "202":
+          description: The snapshot, being deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Snapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/snapshots/{id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: restoreSnapshot
+      tags: [Volumes]
+      summary: Restore a snapshot into a new volume
+      description: >-
+        Makes a new volume from an available snapshot through the provider's `volume-from-snapshot` (PRD §7.29), in
+        the snapshot's provider and region, owned by the snapshot's owner: a data volume for a server name, which the
+        next server of that name gets, or the owner's home there. The name, or the home, must not already have a
+        volume (`409 conflict`). `size` is at least the snapshot's source size, its default. The storage quota is
+        checked (`409 quota_exceeded`). It answers the volume as `creating`; a job makes it. A data volume expires
+        after the global `data.expiry` unless a server takes it. Audited as `snapshot.restore`. Needs the `vm_control`
+        scope; a token limited to servers answers `403`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotRestore"
+      responses:
+        "202":
+          description: The new volume, being made.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/sessions:
@@ -5199,6 +5411,11 @@ components:
         data_size:
           type: string
           description: A new data volume's size, such as `100G`, at least the template's `data.size`.
+        data_snapshot:
+          type: string
+          description: >-
+            The id of one of your snapshots of a data volume, in the server's provider and region, that the new data
+            volume is restored from (PRD §7.29). Refused when the server name already has a data volume.
         repo:
           type: string
           description: Refused until repo clones arrive.
@@ -5680,11 +5897,12 @@ components:
           description: The size written as a size, such as `50G`.
         state:
           type: string
-          enum: [creating, available, attached, attaching, detaching, resizing, lost]
-          x-enum-varnames: [VolumeStateCreating, VolumeStateAvailable, VolumeStateAttached, VolumeStateAttaching, VolumeStateDetaching, VolumeStateResizing, VolumeStateLost]
+          enum: [creating, available, attached, attaching, detaching, resizing, deleting, lost]
+          x-enum-varnames: [VolumeStateCreating, VolumeStateAvailable, VolumeStateAttached, VolumeStateAttaching, VolumeStateDetaching, VolumeStateResizing, VolumeStateDeleting, VolumeStateLost]
           description: >-
             `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server
-            holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `lost` is a volume of a
+            holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is
+            deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a
             failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the
             provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being
             used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
@@ -5696,6 +5914,20 @@ components:
         last_detached_at:
           type: string
           format: date-time
+        delete_after:
+          type: string
+          format: date-time
+          description: >-
+            When an unattached data volume is deleted for being unattached (`data.expiry`, PRD §7.29); its owner is
+            warned 7 days and 1 day before. Absent while it is attached, and for a home.
+        source_snapshot_id:
+          type: string
+          description: The snapshot the volume was restored, cloned or seeded from (PRD §7.29).
+        scratch:
+          type: boolean
+          description: >-
+            A `snapshot_copy` home (PRD §7.9.3): a writable copy of the owner's home, deleted when its server is
+            terminated and never written back.
         error:
           type: string
           description: The last failed change's error.
@@ -5718,6 +5950,98 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Volume"
+    SnapshotList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Snapshot"
+    Snapshot:
+      type: object
+      required: [id, volume_id, kind, owner_id, owner, provider_id, region, source_size_bytes, size_bytes, size, size_reported, state, scheduled, created_at, updated_at]
+      additionalProperties: false
+      description: A snapshot of a home or data volume (PRD §7.29).
+      properties:
+        id:
+          type: string
+          description: The snapshot's id, as templates and `data_snapshot` name it.
+        volume_id:
+          type: string
+          description: The volume it was taken of, which may since have been deleted.
+        kind:
+          type: string
+          enum: [home, data]
+          x-enum-varnames: [SnapshotKindHome, SnapshotKindData]
+        vm_name:
+          type: string
+          description: The server name of the data volume it was taken of.
+        owner_id:
+          type: string
+        owner:
+          type: string
+        provider_id:
+          type: string
+        region:
+          type: string
+        provider_snapshot_id:
+          type: string
+          description: The provider's id of the snapshot, once it has taken it.
+        source_size_bytes:
+          type: integer
+          format: int64
+          description: The volume's size when it was taken; a volume restored from it is at least this size.
+        size_bytes:
+          type: integer
+          format: int64
+          description: What it counts toward the storage quota.
+        size:
+          type: string
+          description: "`size_bytes` written as a size, such as `50G`."
+        size_reported:
+          type: boolean
+          description: Whether the provider reported its size; when it didn't, it counts at the volume's size.
+        state:
+          type: string
+          enum: [creating, available, deleting, lost]
+          x-enum-varnames: [SnapshotStateCreating, SnapshotStateAvailable, SnapshotStateDeleting, SnapshotStateLost]
+          description: >-
+            `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and
+            `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without
+            counting toward storage or being restored.
+        scheduled:
+          type: boolean
+          description: Taken by the template's `snapshots.schedule`; the oldest past `snapshots.keep` are deleted.
+        created_by:
+          type: string
+          description: The user who took it; absent for a scheduled one.
+        created_by_name:
+          type: string
+        error:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SnapshotRestore:
+      type: object
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [home, data]
+          x-enum-varnames: [SnapshotRestoreKindHome, SnapshotRestoreKindData]
+          description: The new volume's kind; `data` by default.
+        name:
+          type: string
+          description: For a data volume, the server name it belongs to.
+        size:
+          type: string
+          description: The new volume's size, such as `100G`; the snapshot's source size by default.
     VolumeAttach:
       type: object
       required: [vm]
@@ -5744,15 +6068,17 @@ components:
       properties:
         mode:
           type: string
-          enum: [none, volume, fresh]
-          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh]
+          enum: [none, volume, fresh, copy]
+          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh, VMHomeModeCopy]
           description: >-
             `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at
-            terminate, because the home volume was attached to another server, and `none` for a home on the server's
+            terminate, because the home volume was attached to another server, `copy` for a writable copy of the home
+            from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written
+            back, and `none` for a home on the server's
             own disk (a template whose home mode isn't `block`, or a provider without volumes).
         holder_id:
           type: string
-          description: For `fresh`, the server that held the home volume.
+          description: For `fresh` and `copy`, the server that held the home volume.
         holder_name:
           type: string
     AgentSessionStart:
@@ -7465,6 +7791,16 @@ components:
           type: string
         home_seed:
           $ref: "#/components/schemas/TemplateHomeSeed"
+        data_seed:
+          type: object
+          additionalProperties: false
+          description: Where every new data volume's contents come from (PRD §7.29).
+          properties:
+            snapshot:
+              type: string
+              description: >-
+                The id of an admin's snapshot every new data volume of the template is restored from, in the
+                snapshot's provider and region; empty for an empty volume.
         devcontainers:
           type: boolean
         sudo:
@@ -7579,6 +7915,11 @@ components:
           properties:
             schedule:
               type: string
+            keep:
+              type: integer
+              minimum: 1
+              maximum: 1000
+              description: How many scheduled snapshots of each volume are kept; the oldest goes when a new one succeeds.
         sync:
           type: object
           additionalProperties: false
@@ -7682,7 +8023,7 @@ components:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_seed,
-            devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            data_seed, devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:

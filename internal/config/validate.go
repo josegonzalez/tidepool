@@ -386,9 +386,9 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	if d.Home.SecondServer == "require_network" && d.Home.Mode == "block" {
 		ch.add(p+"home.second_server", "require_network needs %shome.mode network, not block", p)
 	}
-	if d.Home.SecondServer == "snapshot_copy" {
-		// A read-only copy needs the home's snapshots (M8.5).
-		ch.add(p+"home.second_server", "snapshot_copy needs volume snapshots, which aren't supported yet; use refuse or fresh")
+	if d.Home.SecondServer == "snapshot_copy" && d.Home.Mode != "block" {
+		// The copy comes from the home volume's snapshots (§7.29).
+		ch.add(p+"home.second_server", "snapshot_copy needs %shome.mode block; got %q", p, d.Home.Mode)
 	}
 	if d.Data.Size <= 0 {
 		ch.add(p+"data.size", "must be a size above 0")
@@ -397,6 +397,9 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	ch.positive(p+"data.expiry", d.Data.Expiry)
 	if err := ParseSchedule(d.Snapshots.Schedule); err != nil {
 		ch.add(p+"snapshots.schedule", "%s", err.Error())
+	}
+	if d.Snapshots.Keep < 1 || d.Snapshots.Keep > MaxSnapshotsKeep {
+		ch.add(p+"snapshots.keep", "must be from 1 to %d; got %d", MaxSnapshotsKeep, d.Snapshots.Keep)
 	}
 	ch.positive(p+"sync.push_interval", d.Sync.PushInterval)
 	ch.oneOf(p+"network.mode", d.Network.Mode, "private", "public")

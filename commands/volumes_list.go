@@ -52,10 +52,15 @@ func (c *VolumesListCommand) Run(args []string) int {
 			if v.CostMonthlyCents != nil {
 				cost = centsText(*v.CostMonthlyCents) + "/mo"
 			}
+			expires := "-"
+			if v.DeleteAfter != nil {
+				expires = v.DeleteAfter.UTC().Format("2006-01-02 15:04")
+			}
 			rows = append(rows, []string{v.Id, string(v.Kind), orDash(stringValue(v.VmName)), v.ProviderId, v.Region, v.Size,
-				string(v.State), orDash(stringValue(v.AttachedVmName)), cost})
+				string(v.State), orDash(stringValue(v.AttachedVmName)), cost, expires})
 		}
-		return c.OutputTable([]string{"Id", "Kind", "Server name", "Provider", "Region", "Size", "State", "Attached to", "Cost"}, rows)
+		return c.OutputTable([]string{"Id", "Kind", "Server name", "Provider", "Region", "Size", "State", "Attached to", "Cost",
+			"Deleted after"}, rows)
 	})
 }
 
@@ -77,8 +82,10 @@ func (c *apiCommand) findVolume(ref string) (string, error) {
 		if v.Id == ref {
 			return v.Id, nil
 		}
-		// A lost volume keeps its name but is never used again.
-		if v.Kind == gen.VolumeKindData && v.VmName != nil && *v.VmName == ref && v.State != gen.VolumeStateLost {
+		// A lost or deleting volume keeps its name but is never used
+		// again.
+		if v.Kind == gen.VolumeKindData && v.VmName != nil && *v.VmName == ref && v.State != gen.VolumeStateLost &&
+			v.State != gen.VolumeStateDeleting {
 			found = append(found, v.Id)
 		}
 	}

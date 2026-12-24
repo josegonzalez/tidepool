@@ -62,6 +62,21 @@
           <span id="server_data_size_hint" class="muted small">Optional. The size of a new data volume, at least the template's {{.DefaultSize}}. A server with the name of one you had keeps its data volume and its size.</span>
         </div>
       </div>
+      {{- if .Snapshots}}
+      {{- $picked := .DataSnapshot}}
+      <div class="form-row" id="data-snapshot-row">
+        <label class="caption" for="server_data_snapshot">Data from</label>
+        <div class="field">
+          <select id="server_data_snapshot" name="data_snapshot" aria-describedby="server_data_snapshot_hint{{if eq .Field "data_snapshot"}} new-server-error{{end}}"{{if eq .Field "data_snapshot"}} aria-invalid="true"{{end}}>
+            <option value="">An empty data volume</option>
+            {{- range .Snapshots}}
+            <option value="{{.Value}}"{{if eq .Value $picked}} selected{{end}}>{{.Label}}</option>
+            {{- end}}
+          </select>
+          <span id="server_data_snapshot_hint" class="muted small">Optional. Restore the new data volume from one of your snapshots, in the same region.</span>
+        </div>
+      </div>
+      {{- end}}
       {{- if .Degraded}}
       <div class="form-row" data-degraded="{{.Degraded}}">
         <span class="caption">Provider</span>

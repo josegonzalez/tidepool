@@ -97,3 +97,14 @@
   .server-columns { gap: var(--space-3); }
   .progress-log { padding: 10px 14px; }
 }
+
+/* Volume and snapshot actions (volumes.html, the storage card). */
+.volume-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; align-items: center; }
+.volume-actions form { display: flex; gap: var(--space-2); align-items: center; }
+.volume-actions input[type="text"] { width: 9em; }
+@media (max-width: 640px) {
+  .volume-actions { justify-content: flex-start; }
+  .volume-actions form { flex: 1 1 100%; }
+  .volume-actions input[type="text"] { flex: 1; width: auto; min-height: var(--touch-target); }
+  .volume-actions .btn-small { min-height: var(--touch-target); }
+}

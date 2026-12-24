@@ -103,6 +103,21 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"volumes grow": func() (cli.Command, error) {
 			return &VolumesGrowCommand{apiCommand: api()}, nil
 		},
+		"volumes snapshot": func() (cli.Command, error) {
+			return &VolumesSnapshotCommand{apiCommand: api()}, nil
+		},
+		"volumes destroy": func() (cli.Command, error) {
+			return &VolumesDestroyCommand{apiCommand: api()}, nil
+		},
+		"snapshots list": func() (cli.Command, error) {
+			return &SnapshotsListCommand{apiCommand: api()}, nil
+		},
+		"snapshots delete": func() (cli.Command, error) {
+			return &SnapshotsDeleteCommand{apiCommand: api()}, nil
+		},
+		"snapshots restore": func() (cli.Command, error) {
+			return &SnapshotsRestoreCommand{apiCommand: api()}, nil
+		},
 		"quotas list": func() (cli.Command, error) {
 			return &QuotasListCommand{apiCommand: api()}, nil
 		},

@@ -60,3 +60,47 @@ test("a server's volumes show on its page and in the volumes list", async ({ joi
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: "test-results/screenshots/volumes-list-mobile.png", fullPage: true });
 });
+
+// Snapshots (#60): take one from the storage card, restore it into a new
+// data volume from the volumes list, then delete the snapshot and the
+// restored volume, each after a confirmation.
+test("a volume's snapshot is restored and deleted from the volumes list", async ({ join, request }) => {
+  const { member } = await serverMember(join, request, {}, { provider: "volumes" });
+  const { page } = member;
+  const server = await createServer(member, { name: attempt("snap") });
+  await waitForState(member, server.id, "bootstrapping");
+  await page.goto("/vms/" + server.id);
+  const data = page.locator("[data-storage] tbody tr").filter({ has: page.locator('[data-label="Volume"]', { hasText: "data" }) });
+  await data.getByRole("button", { name: /^Take a snapshot of the data volume of / }).click();
+  await expect(page).toHaveURL(new RegExp("/vms/" + server.id + "$"));
+
+  await page.goto("/volumes");
+  const snapshot = page.locator(".snapshots-table tbody tr");
+  await expect(async () => {
+    await page.reload();
+    await expect(snapshot.locator('[data-label="State"]')).toHaveText("available", { timeout: 1000 });
+  }).toPass();
+  const copy = attempt("copy");
+  await snapshot.getByLabel("Server name for the restored volume").fill(copy);
+  await snapshot.getByRole("button", { name: /^Restore the snapshot of / }).click();
+  await expect(page.locator("[data-volumes-notice]")).toContainText("Restoring the snapshot");
+  const restored = page.locator(".volumes-table tbody tr").filter({ has: page.locator('[data-label="Server name"]', { hasText: copy }) });
+  await expect(async () => {
+    await page.reload();
+    await expect(restored.locator('[data-label="State"]')).toContainText("available", { timeout: 1000 });
+  }).toPass();
+  await expect(restored.locator("[data-expires]")).toContainText("unless attached");
+  await page.screenshot({ path: "test-results/screenshots/volumes-snapshots.png", fullPage: true });
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await snapshot.getByRole("button", { name: /^Delete the snapshot taken / }).click();
+  await expect(page.locator("[data-volumes-notice]")).toContainText("Deleting the snapshot");
+  page.once("dialog", (dialog) => dialog.accept());
+  await restored.getByRole("button", { name: "Delete the data volume of " + copy }).click();
+  await expect(page.locator("[data-volumes-notice]")).toContainText("Deleting the volume");
+  await expect(async () => {
+    await page.reload();
+    await expect(page.locator("[data-empty=snapshots]")).toBeVisible({ timeout: 1000 });
+    await expect(restored).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
+});

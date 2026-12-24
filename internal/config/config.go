@@ -333,10 +333,16 @@ type Data struct {
 	Expiry    Duration `yaml:"expiry"`
 }
 
-// Snapshots holds the volume snapshot schedule (§7.29).
+// Snapshots holds the volume snapshot schedule (§7.29): when scheduled
+// snapshots are taken, and how many of each volume's are kept.
 type Snapshots struct {
 	Schedule string `yaml:"schedule"`
+	Keep     int    `yaml:"keep"`
 }
+
+// MaxSnapshotsKeep is the most scheduled snapshots of a volume a
+// template may keep.
+const MaxSnapshotsKeep = 1000
 
 // Sync holds sync home mode settings (§7.9.5).
 type Sync struct {
@@ -563,7 +569,7 @@ func Default() *Config {
 				Excludes:     []string{"~/.cache", "node_modules"},
 			},
 			Data:      Data{Size: 50 << 30, MountPath: "/workspace", Expiry: Duration(30 * Day)},
-			Snapshots: Snapshots{Schedule: "off"},
+			Snapshots: Snapshots{Schedule: "off", Keep: 7},
 			Sync:      Sync{PushInterval: Duration(15 * time.Minute)},
 			Network:   Network{Mode: "private", Reachability: "tunnel"},
 			Previews:  Previews{Access: "owner_choice", RateLimit: RateLimit{RPS: 100, Burst: 200}},

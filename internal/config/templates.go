@@ -51,6 +51,7 @@ type TemplateSettings struct {
 	// SetupScript runs as root on every new server (§7.20.2).
 	SetupScript   string   `yaml:"setup_script"`
 	HomeSeed      HomeSeed `yaml:"home_seed"`
+	DataSeed      DataSeed `yaml:"data_seed"`
 	Devcontainers bool     `yaml:"devcontainers"`
 	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
 	// unless the template turns it off.
@@ -84,6 +85,21 @@ type HomeSeed struct {
 	// volume.
 	UserSnapshots bool `yaml:"user_snapshots"`
 }
+
+// DataSeed is where a new data volume's contents come from (§7.29).
+type DataSeed struct {
+	// Snapshot is the id of an admin's snapshot every new data volume is
+	// restored from; empty for an empty volume. It is Tidepool's id, never
+	// the provider's: the provider's id comes from the snapshot's row.
+	Snapshot string `yaml:"snapshot"`
+}
+
+// snapshotIDRE is a Tidepool snapshot id's shape: 26 of a-z and 2-7.
+var snapshotIDRE = regexp.MustCompile(`^[a-z2-7]{26}$`)
+
+// ValidSnapshotID reports whether id is shaped like a Tidepool snapshot
+// id.
+func ValidSnapshotID(id string) bool { return snapshotIDRE.MatchString(id) }
 
 // TemplateConnect overrides what connecting to a stopped server does
 // (§7.1.3).
@@ -444,6 +460,9 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 		if s.HomeSeed.UserSnapshots {
 			ch.add(p+"home_seed.user_snapshots", "applies only to home_seed.mode volume")
 		}
+	}
+	if s.DataSeed.Snapshot != "" && !ValidSnapshotID(s.DataSeed.Snapshot) {
+		ch.add(p+"data_seed.snapshot", "must be a snapshot's id, 26 of a-z and 2-7, as tidepool snapshots list shows it")
 	}
 	ch.oneOf(p+"connect.on_stopped", s.Connect.OnStopped, "create", "prompt", "refuse")
 	if s.Pool.Region != "" && !slices.Contains(s.Regions, s.Pool.Region) {

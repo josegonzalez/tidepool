@@ -42,6 +42,10 @@ type CreateRequest struct {
 	// data.size, which 0 takes (§7.9.4). A data volume that exists keeps
 	// its size.
 	DataSize int64
+	// DataSnapshot is the id of the creator's own snapshot of a data
+	// volume, in the create's provider and region, that a new data volume
+	// is restored from (cloning, §7.29).
+	DataSnapshot string
 }
 
 // Owner of a create: the user the server is for.
@@ -111,7 +115,8 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		} else if taken {
 			return ErrNameTaken
 		}
-		plan, err := s.planVolumesTx(ctx, tx, c.UserID, tpl.Settings.Provider, providerID, region, v.Name, tpl.Settings, req.DataSize)
+		plan, err := s.planVolumesTx(ctx, tx, c.UserID, tpl.Settings.Provider, providerID, region, v.Name, tpl.Settings, req.DataSize,
+			req.DataSnapshot)
 		if err != nil {
 			return err
 		}

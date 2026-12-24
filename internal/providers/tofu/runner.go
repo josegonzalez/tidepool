@@ -637,6 +637,8 @@ type outputs struct {
 	CostProblem string
 	VolumeID    string
 	SnapshotID  string
+	// SnapshotSize is the snapshot folder's optional size_bytes output.
+	SnapshotSize int64
 	// UserDataDelivered is the optional user_data_delivered output: the
 	// module puts a start's user-data on the instance (§7.4.5).
 	UserDataDelivered bool
@@ -727,6 +729,9 @@ func parseOutputs(out []byte, over bool, folder string) (outputs, error) {
 		if err := str("snapshot_id", &o.SnapshotID); err != nil {
 			return o, err
 		}
+		if v, ok := present("size_bytes"); ok && (json.Unmarshal(v, &o.SnapshotSize) != nil || o.SnapshotSize < 0) {
+			return o, errors.New("the module's size_bytes output must be a whole number of bytes, not negative")
+		}
 	default:
 		if err := str("instance_id", &o.InstanceID); err != nil {
 			return o, err
@@ -784,7 +789,7 @@ func (r *Runner) respond(mode providers.Mode, rec *record, o outputs, log string
 		if o.SnapshotID == "" {
 			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module's snapshot folder has no snapshot_id output"))
 		}
-		resp = result(providers.SnapshotResult{SnapshotID: o.SnapshotID})
+		resp = result(providers.SnapshotResult{SnapshotID: o.SnapshotID, SizeBytes: o.SnapshotSize})
 	case providers.ModeRegions:
 		if o.Regions == nil {
 			return resp, r.fail(mode, providers.KindResponse, 0, log, errors.New("the module's catalog folder has no regions output"))

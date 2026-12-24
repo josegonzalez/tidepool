@@ -31,6 +31,13 @@ func MountVolumes(o Options) func(chi.Router) {
 		r.Patch("/api/volumes/{id}", a.growVolume)
 		r.Post("/api/volumes/{id}/attach", a.attachVolume)
 		r.Post("/api/volumes/{id}/detach", a.detachVolume)
+		r.Delete("/api/volumes/{id}", a.deleteVolume)
+		r.Get("/api/volumes/{id}/snapshots", a.volumeSnapshots)
+		r.Post("/api/volumes/{id}/snapshots", a.takeSnapshot)
+		r.Get("/api/snapshots", a.snapshots)
+		r.Get("/api/snapshots/{id}", a.snapshot)
+		r.Delete("/api/snapshots/{id}", a.deleteSnapshot)
+		r.Post("/api/snapshots/{id}/restore", a.restoreSnapshot)
 	}
 }
 
@@ -39,9 +46,16 @@ func VolumeJSON(v vms.Volume) gen.Volume {
 	out := gen.Volume{Id: v.ID, Kind: gen.VolumeKind(v.Kind), OwnerId: v.OwnerID, Owner: v.OwnerName, VmName: optional(v.VMName),
 		ProviderId: v.ProviderID, Region: v.Region, ProviderVolumeId: optional(v.ProviderVolumeID), SizeBytes: v.SizeBytes,
 		Size: config.FormatSize(v.SizeBytes), State: gen.VolumeState(v.State), AttachedVmId: optional(v.AttachedVMID),
-		AttachedVmName: optional(v.AttachedVMName), Error: optional(v.Error), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
+		AttachedVmName: optional(v.AttachedVMName), Error: optional(v.Error), CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
+		SourceSnapshotId: optional(v.SourceSnapshotID)}
 	if !v.LastDetachedAt.IsZero() {
 		out.LastDetachedAt = &v.LastDetachedAt
+	}
+	if !v.DeleteAfter.IsZero() {
+		out.DeleteAfter = &v.DeleteAfter
+	}
+	if v.Scratch {
+		out.Scratch = &v.Scratch
 	}
 	if v.Cost.Known {
 		out.CostMonthlyCents = &v.Cost.MonthlyCents
@@ -127,7 +141,7 @@ func (a *api) visibleVolume(r *http.Request) (vms.Volume, error) {
 func writeVolumeErr(w http.ResponseWriter, err error) {
 	var se *vms.VolumeStateError
 	switch {
-	case errors.Is(err, vms.ErrVolumeNotFound):
+	case errors.Is(err, vms.ErrVolumeNotFound), errors.Is(err, vms.ErrSnapshotNotFound):
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
 	case errors.Is(err, vms.ErrVolumeUnsupported):
 		server.WriteError(w, http.StatusConflict, "unsupported",

@@ -663,6 +663,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Warm pools (§7.5) are refilled every minute.
 	poolsDone := make(chan struct{})
 	go func() { vmSvc.RunPools(runCtx); close(poolsDone) }()
+	// Scheduled snapshots and data volume expiry (§7.29).
+	snapshotsDone := make(chan struct{})
+	go func() { vmSvc.RunSnapshots(runCtx); close(snapshotsDone) }()
+	expiryDone := make(chan struct{})
+	go func() { vmSvc.RunExpiry(runCtx); close(expiryDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -720,6 +725,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-probesDone
 	<-failuresDone
 	<-poolsDone
+	<-snapshotsDone
+	<-expiryDone
 	return err
 }
 

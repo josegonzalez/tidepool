@@ -97,6 +97,8 @@ func TestTemplateFieldRules(t *testing.T) {
 		`{"provider":"docker","setup_script":"echo\ta\r\nb\n"}`:                                          "",
 		`{"provider":"docker","data":{"mount_path":"/work space"}}`:                                      "data.mount_path: must be a clean absolute path",
 		`{"provider":"docker","snapshots":{"schedule":"hourly"}}`:                                        "snapshots.schedule: must be off",
+		`{"provider":"docker","data_seed":{"snapshot":"snap-0f1e"}}`:                                     "data_seed.snapshot: must be a snapshot's id",
+		`{"provider":"docker","data_seed":{"snapshot":"abcdefghijklmnopqrstuvwxyz"}}`:                    "",
 	} {
 		s, err := ParseTemplateSpec([]byte(spec))
 		if err != nil {
