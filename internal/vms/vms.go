@@ -631,7 +631,8 @@ func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
 	}
 	q += " ORDER BY v.seq DESC"
 	if f.Limit > 0 {
-		q += fmt.Sprintf(" LIMIT %d", f.Limit)
+		q += " LIMIT ?"
+		args = append(args, f.Limit)
 	}
 	rows, err := s.st.ReadDB().QueryContext(ctx, q, args...)
 	if err != nil {
