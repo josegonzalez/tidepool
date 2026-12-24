@@ -2,16 +2,20 @@
      docs/internals/ui-layout.md's main screens): who ran what where and
      when, with the recording policy, a Download .cast button, and the
      recording in asciinema-player, whose timeline marks the session's
-     events from the recording's markers (06-player.js). The page has
+     events from the recording's markers (static/player/player.js). The page has
      its own Content-Security-Policy for the player (sessions.go). A
      file transfer lists its files (PRD §7.11.4) in place of the player,
      or below it when the transfer was recorded.
-     Search in the session, Export bundle, Legal hold and live view join
-     with their features. */}}
+     Search in the session (PRD §7.30.1) finds where words appear in the
+     recording and jumps the player to them (static/player/player.js); opened from
+     a match on the sessions page, it starts there with the search
+     filled in. Export bundle, Legal hold and live view join with their
+     features. */}}
 {{define "head" -}}
 {{- if .Page}}{{if .Page.CastURL}}
   <link rel="stylesheet" href="{{asset "vendor/asciinema-player.css"}}">
   <script src="{{asset "vendor/asciinema-player.min.js"}}" defer></script>
+  <script src="{{asset "player/player.js"}}" defer></script>
 {{- end}}{{end}}
 {{- end}}
 {{define "content" -}}
@@ -45,11 +49,23 @@
   {{- if or .CastURL (not .Transfer)}}
   <section class="card session-player-card" aria-label="Recording">
     {{- if .CastURL}}
-    <div id="session-player" class="session-player" data-cast="{{.CastURL}}" role="region" aria-label="Session recording player"></div>
+    <div id="session-player" class="session-player" data-cast="{{.CastURL}}"{{with .StartAt}} data-start="{{.}}"{{end}} role="region" aria-label="Session recording player"></div>
     <noscript><p class="muted session-waiting">The player needs JavaScript; download the .cast file to play it with asciinema.</p></noscript>
     {{- else}}
     <p class="muted session-waiting" data-waiting>{{.Waiting}}</p>
     {{- end}}
+  </section>
+  {{- end}}
+  {{- if .CastURL}}
+  <section class="card session-search-card" aria-labelledby="session-search-label" hidden data-session-search>
+    <form id="session-search" class="session-search card-body" role="search" data-matches="/api/sessions/{{.ID}}/matches">
+      <label id="session-search-label" for="session_search_q">Search in session</label>
+      <input id="session_search_q" type="search" name="q" value="{{.Query}}" maxlength="2048" spellcheck="false" autocapitalize="none" class="mono" placeholder="go test">
+      <span class="session-search-count muted" aria-live="polite" data-count></span>
+      <button class="btn btn-small" type="button" data-prev aria-label="Previous match" disabled>&lsaquo;</button>
+      <button class="btn btn-small" type="button" data-next aria-label="Next match" disabled>&rsaquo;</button>
+    </form>
+    <p class="session-search-snippet mono card-body" data-snippet hidden></p>
   </section>
   {{- end}}
   {{- if .Transfer}}

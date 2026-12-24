@@ -16,6 +16,10 @@ const (
 	Text Kind = iota
 	// Number fields compare as numbers and take ranges.
 	Number
+	// FullText fields search an FTS5 index: Column is SQL with one ?
+	// placeholder, which takes the FTS5 MATCH expression, and Match is
+	// the FTS5 column filter, or "" for every column.
+	FullText
 )
 
 // Field maps a query field to a column.
@@ -27,6 +31,8 @@ type Field struct {
 	// Aliases maps other spellings of a text value, lowercase, to the
 	// stored value, such as failed to failure.
 	Aliases map[string]string
+	// Match is a FullText field's FTS5 column filter.
+	Match string
 }
 
 // Schema describes the table a query compiles for.
@@ -35,6 +41,11 @@ type Schema struct {
 	Fields map[string]Field
 	// FreeText are the columns free text looks in.
 	FreeText []string
+	// FreeMatch, when set, makes free text search an FTS5 index instead:
+	// SQL with one ? placeholder, which takes the MATCH expression, with
+	// FreeMatchColumns as its column filter ("" for every column).
+	FreeMatch        string
+	FreeMatchColumns string
 	// JSON is the column of JSON that @ paths read, or "" when the table
 	// has none.
 	JSON string
@@ -73,6 +84,8 @@ func (s Schema) CompileNode(n Node) (Compiled, error) {
 type compiler struct {
 	s    Schema
 	args []any
+	// prefixes counts the full-text prefix leaves.
+	prefixes int
 }
 
 func (c *compiler) arg(v ...any) { c.args = append(c.args, v...) }
@@ -112,6 +125,8 @@ var pathRE = regexp.MustCompile(`^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`)
 
 func (c *compiler) leaf(l Leaf) (string, error) {
 	switch {
+	case (l.Op == OpText || l.Op == OpTextLike) && c.s.FreeMatch != "":
+		return c.fullText(l, c.s.FreeMatch, c.s.FreeMatchColumns)
 	case l.Op == OpText || l.Op == OpTextLike:
 		return c.freeText(l)
 	case l.Path != "":
@@ -121,8 +136,11 @@ func (c *compiler) leaf(l Leaf) (string, error) {
 	if !ok {
 		return "", &ParseError{Col: l.Col, Msg: fmt.Sprintf("unknown field %q; the fields are %s", l.Field, c.fieldList())}
 	}
-	if f.Kind == Number {
+	switch f.Kind {
+	case Number:
 		return c.number(l, f.Column)
+	case FullText:
+		return c.fullText(l, f.Column, f.Match)
 	}
 	return c.text(l, f)
 }

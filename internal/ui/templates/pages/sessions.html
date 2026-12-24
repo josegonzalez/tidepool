@@ -1,0 +1,79 @@
+{{/* The sessions page (PRD §7.30.1, §14.4): the sessions the viewer
+     sees, newest first, searched by metadata and by the text recorded in
+     them. A session found by its text lists where it matched, the
+     matched words marked, each linking to the player at that moment
+     (sessions_search.go). */}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="sessions-panel">
+  <h1>Sessions</h1>
+  <section class="card" aria-labelledby="session-search-heading">
+    <div class="card-head"><h2 id="session-search-heading">Search</h2></div>
+    <form method="get" action="/sessions" role="search">
+      <div class="form-row">
+        <label class="caption" for="sessions_q">Query</label>
+        <div class="field wide">
+          <input id="sessions_q" type="search" name="q" value="{{.Query}}" maxlength="2048" spellcheck="false" autocapitalize="none" class="mono" placeholder='kubectl "rm -rf" user:bob duration:>600'>
+          <span class="muted small">Words and <span class="mono">"phrases"</span> match the terminal output and the commands typed, when the template captured them; <span class="mono">output:</span> and <span class="mono">cmd:</span> look in one. A word can end in <span class="mono">*</span>. Fields such as <span class="mono">user</span>, <span class="mono">server</span>, <span class="mono">template</span>, <span class="mono">kind</span>, <span class="mono">command</span> and <span class="mono">duration</span> (seconds); <span class="mono">AND</span>, <span class="mono">OR</span>, <span class="mono">-</span> and parentheses.</span>
+        </div>
+      </div>
+      <div class="form-actions">
+        {{- if .Searched}}<a class="btn" href="/sessions">Clear</a>{{end}}
+        <button class="btn btn-primary" type="submit">Search</button>
+      </div>
+    </form>
+    {{- with .Error}}
+    <p class="notice notice-danger sessions-error" role="alert" data-error>{{.}}</p>
+    {{- end}}
+  </section>
+
+  <section class="card" aria-labelledby="sessions-heading">
+    <div class="card-head"><h2 id="sessions-heading">{{if .Searched}}Results{{else}}Latest sessions{{end}}</h2><span class="grow"></span><span class="muted small">Newest first</span></div>
+    {{- if .Sessions}}
+    <ul class="found-list" role="list">
+      {{- range .Sessions}}
+      <li class="found" data-session="{{.ID}}">
+        <div class="found-head">
+          <a class="found-title" href="{{.Href}}">{{.User}} on {{.Target}}</a>
+          {{- if .Live}} <span class="session-live">live</span>{{end}}
+          <span class="muted small">{{.Kind}} · <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time> · {{.Duration}} · recording {{.Recording}}</span>
+        </div>
+        {{- with .Command}}<p class="found-command mono small">{{.}}</p>{{end}}
+        {{- if .Matches}}
+        <ol class="found-matches" role="list">
+          {{- range .Matches}}
+          <li data-match>
+            <a class="found-at mono" href="{{.Href}}" title="Play from here">{{.At}}</a>
+            <span class="found-source muted small">{{if eq .Source "commands"}}typed{{else}}output{{end}}</span>
+            <span class="found-snippet mono">{{range .Parts}}{{if .Hit}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</span>
+          </li>
+          {{- end}}
+        </ol>
+        {{- end}}
+        {{- if .NotIndexed}}<p class="muted small" data-not-indexed>Its text isn't searchable yet: it is indexed when the session ends.</p>{{end}}
+        {{- if .Truncated}}<p class="muted small" data-truncated>Only the start of its text is searched: the first 1 MiB of output and 64 KiB of commands.</p>{{end}}
+      </li>
+      {{- end}}
+    </ul>
+    {{- else if .Searched}}
+    <div class="empty-state" data-empty="results">
+      <p class="empty-title">No sessions match</p>
+      <p class="muted">Try fewer words, or a word's start with <span class="mono">*</span>.</p>
+    </div>
+    {{- else if not .Error}}
+    <div class="empty-state" data-empty="sessions">
+      <p class="empty-title">No sessions yet</p>
+      <p class="muted">Sessions through the gateway show here, with their recordings.</p>
+    </div>
+    {{- end}}
+    {{- if or .Next .Newest}}
+    <div class="card-foot">
+      {{- with .Newest}}<a href="{{.}}">Newest sessions</a>{{end}}
+      <span class="grow"></span>
+      {{- with .Next}}<a href="{{.}}">Older sessions</a>{{end}}
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

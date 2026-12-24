@@ -5661,9 +5661,24 @@ paths:
         every session for an admin signed in through the browser or with
         an `admin`-scope token; an admin's `read` or `vm_control` token
         sees only what the admin would as a developer. An API token
-        limited to servers sees only the sessions on those. Search by
-        output and command text (`q`) comes with recording search (PRD
-        §7.30.1).
+        limited to servers sees only the sessions on those.
+
+        `q` searches them (PRD §7.30.1) in the search language of the
+        audit log: metadata fields (`user`, `user_id`, `server`,
+        `server_id`, `template`, `kind`, `path`, `command`, `login`, `ip`,
+        `reason`, `policy`, and the number fields `exit` and `duration`
+        in seconds), and words and phrases matched in the recorded text,
+        free text in output or typed command lines, `output:` in output
+        only and `commands:` (or `cmd:`) in command lines only. A word
+        may end in `*` for a prefix, with at least two letters or digits
+        before the `*` and at most eight such words in a search; no other
+        wildcard applies to text. A search runs for at most 10 seconds;
+        one that takes longer is stopped and answers `503`
+        `search_timeout`. With `q`, a developer whose permission sets give
+        `recordings.search: all` searches every session, not only the
+        ones they see; reading one still follows the rules above. When
+        `q` has text terms, each session found has `search`, with up to
+        three snippets of where it matched.
       parameters:
         - name: server
           in: query
@@ -5677,6 +5692,26 @@ paths:
           description: Only this user's sessions, by user id.
           schema:
             type: string
+        - name: q
+          in: query
+          required: false
+          description: A search, at most 2 KiB; one that doesn't parse answers `400` with the column of the problem.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: Only the sessions that started at or after this time (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Only the sessions that started before this time (RFC 3339).
+          schema:
+            type: string
+            format: date-time
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"
       responses:
@@ -5697,6 +5732,15 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: The search took longer than 10 seconds and was stopped (`search_timeout`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/sessions/{id}:
     parameters:
@@ -5724,6 +5768,57 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /api/sessions/{id}/matches:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listSessionMatches
+      tags: [Sessions]
+      summary: Search in a session's recording
+      description: |
+        Where the words and phrases of `q` appear in a session's recorded
+        text (PRD §7.30.1, §14.4), in the order they were recorded, for
+        jumping to them in the player; metadata fields in `q` are
+        ignored. A session the caller can't see answers `404`. A
+        recording that isn't indexed yet has no matches. A search that
+        takes longer than 10 seconds answers `503` `search_timeout`.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Words and phrases, in the search language of `GET /api/sessions`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The matches, at most 200.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionSearch"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: The search took longer than 10 seconds and was stopped (`search_timeout`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/recordings/{id}.cast:
     parameters:
@@ -6388,6 +6483,50 @@ components:
           $ref: "#/components/schemas/Recording"
         transfer:
           $ref: "#/components/schemas/Transfer"
+        search:
+          $ref: "#/components/schemas/SessionSearch"
+    SessionSearch:
+      type: object
+      required: [indexed, truncated, matches]
+      description: Where a search's words and phrases appear in a session's recorded text (PRD §7.30.1).
+      properties:
+        indexed:
+          type: boolean
+          description: The recording's text is indexed; it is when its session has ended.
+        truncated:
+          type: boolean
+          description: The recording had more text than is indexed, the first 1 MiB of output and 64 KiB of command lines, so the rest isn't searched.
+        matches:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchMatch"
+    SearchMatch:
+      type: object
+      required: [source, at, parts]
+      description: A piece of recorded text a search matched, split into parts, with the matched words and phrases marked as hits.
+      properties:
+        source:
+          type: string
+          enum: [output, commands]
+          x-enum-varnames: [SearchMatchOutput, SearchMatchCommands]
+          description: Terminal output, or the command lines the user typed.
+        at:
+          type: number
+          format: double
+          description: When the piece starts in the recording, in seconds from its start.
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchPart"
+    SearchPart:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+        hit:
+          type: boolean
+          description: The part is a matched word or phrase.
     Transfer:
       type: object
       required: [protocol]

@@ -158,8 +158,12 @@ type Options struct {
 	DataDir func() string
 	// Retention returns the retention values in force. Optional.
 	Retention func() Retention
-	Clock     clock.Clock
-	Logger    *slog.Logger
+	// Finished, when set, is called in the transaction that ends a
+	// session whose recording was kept on disk, with the recording's id,
+	// so search can index it once it commits (§7.30.1). Optional.
+	Finished func(ctx context.Context, tx *sql.Tx, recordingID string) error
+	Clock    clock.Clock
+	Logger   *slog.Logger
 }
 
 // Service keeps sessions and recordings.
@@ -447,7 +451,7 @@ func (s *Service) closeOne(ctx context.Context, id, reason string) (bool, error)
 			return errClosed
 		}
 		if state != "" {
-			if err := finishRecording(ctx, tx, r.ID, state, res, true); err != nil {
+			if err := s.finishRecording(ctx, tx, r.ID, state, res, true); err != nil {
 				return err
 			}
 		}
@@ -516,16 +520,20 @@ func repairFile(path string) (Result, time.Time, error) {
 }
 
 // finishRecording records a recording's end state and its file's size
-// and checksum.
-func finishRecording(ctx context.Context, tx *sql.Tx, id, state string, res *Result, incomplete bool) error {
+// and checksum, and hands a recording kept on disk to Options.Finished.
+func (s *Service) finishRecording(ctx context.Context, tx *sql.Tx, id, state string, res *Result, incomplete bool) error {
+	var err error
 	if res == nil {
-		_, err := tx.ExecContext(ctx, `UPDATE recordings SET state = ?, incomplete = ?,
+		_, err = tx.ExecContext(ctx, `UPDATE recordings SET state = ?, incomplete = ?,
 			local_path = CASE WHEN ? = 'deleted' THEN NULL ELSE local_path END WHERE id = ?`, state, incomplete, state, id)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE recordings SET state = ?, size_bytes = ?, sha256 = ?, incomplete = ? WHERE id = ?`,
+			state, res.Size, res.SHA256, incomplete, id)
+	}
+	if err != nil || state != StateLocal || s.o.Finished == nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE recordings SET state = ?, size_bytes = ?, sha256 = ?, incomplete = ? WHERE id = ?`,
-		state, res.Size, res.SHA256, incomplete, id)
-	return err
+	return s.o.Finished(ctx, tx, id)
 }
 
 // Servers reads servers (vms.Service).

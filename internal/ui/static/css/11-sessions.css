@@ -1,6 +1,6 @@
 /* Sessions (PRD §14.3, §14.4, ui-layout.md): the sessions card on a
  * server's page and the session player, whose terminal sits on the
- * theme's panel colour in IBM Plex Mono; 06-player.js gives the player
+ * theme's panel colour in IBM Plex Mono; static/player/player.js gives the player
  * the terminal tokens' colours. */
 .sessions-table .session-command { font-size: var(--text-xs); overflow-wrap: anywhere; }
 .session-live {
@@ -47,6 +47,50 @@
 .file-complete { color: var(--text-ok); }
 .file-partial, .file-unknown { color: var(--text-warn); }
 .file-failed { color: var(--text-danger); }
+
+/* The sessions page and search (PRD §7.30.1): each session found, with
+ * where it matched, its matched words marked on the accent's soft fill. */
+.sessions-panel { display: flex; flex-direction: column; gap: var(--space-4); }
+.sessions-panel h1 { font-size: 22px; }
+.sessions-error {
+  margin: 0 var(--space-4) var(--space-3);
+  color: var(--text-danger);
+  border-color: var(--status-danger);
+  background: var(--danger-bg);
+}
+.found-list { list-style: none; margin: 0; padding: 0; }
+.found {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+.found:first-child { border-top: 0; }
+.found-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.found-title { font-weight: 600; overflow-wrap: anywhere; }
+.found-command { margin: 0; overflow-wrap: anywhere; color: var(--text-muted); }
+.found-matches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.found-matches li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.found-at { font-size: var(--text-sm); }
+.found-snippet {
+  flex: 1 1 24rem;
+  min-width: 0;
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.found-snippet mark, .session-search-snippet mark {
+  background: var(--accent-soft);
+  color: var(--text-body);
+  border-radius: 2px;
+  font-weight: 600;
+}
+.session-search { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.session-search label { font-weight: 500; }
+.session-search input { flex: 1 1 14rem; min-width: 0; }
+.session-search-count { font-size: var(--text-sm); }
+.session-search-snippet { margin: 0; font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 640px) {
   .session-title h1 { font-size: 20px; }

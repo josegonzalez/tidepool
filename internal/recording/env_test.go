@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,8 @@ type env struct {
 	owner    map[string]string // server id: owner id
 	lookupFn func(gateway.Target) (TargetInfo, error)
 	ended    chan string
+	// finished are the recordings Options.Finished was given.
+	finished []string
 	// gate holds a "gate-<name>" connection's flow until it is closed;
 	// flowing is told when such a flow starts.
 	gate, flowing chan struct{}
@@ -83,7 +86,13 @@ func newEnv(t *testing.T) *env {
 	}
 	e.svc, err = New(Options{Store: e.st, Recorder: e.rec, Feed: e.feed, Lookup: e.lookup, DataDir: func() string { return e.dir },
 		Retention: func() Retention { return Retention{ArchiveAfter: 7 * 24 * time.Hour, Local: 30 * 24 * time.Hour} },
-		Clock:     e.clock, Logger: log})
+		Finished: func(_ context.Context, _ *sql.Tx, id string) error {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.finished = append(e.finished, id)
+			return nil
+		},
+		Clock: e.clock, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}

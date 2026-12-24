@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // sessionQuery reads sessions with their target's owner, their user's
@@ -80,6 +81,14 @@ type Filter struct {
 	// TargetIDs, when set, limits it to these targets, for an API token
 	// limited to servers.
 	TargetIDs []string
+	// From and To bound when the session started: From <= started_at <
+	// To. Zero is open.
+	From, To time.Time
+	// Where, when set, is one more condition, SQL over the list's
+	// aliases (s sessions, v vms, u users, r recordings) with Args for
+	// its placeholders, as a search compiles (PRD §7.30.1).
+	Where string
+	Args  []any
 	// Before is the seq to list from, exclusive; 0 lists from the
 	// newest.
 	Before int64
@@ -108,6 +117,18 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Session, error) {
 		for _, id := range f.TargetIDs {
 			args = append(args, id)
 		}
+	}
+	if !f.From.IsZero() {
+		where = append(where, "s.started_at >= ?")
+		args = append(args, f.From.UTC())
+	}
+	if !f.To.IsZero() {
+		where = append(where, "s.started_at < ?")
+		args = append(args, f.To.UTC())
+	}
+	if f.Where != "" {
+		where = append(where, "("+f.Where+")")
+		args = append(args, f.Args...)
 	}
 	if f.Before > 0 {
 		where = append(where, "s.seq < ?")

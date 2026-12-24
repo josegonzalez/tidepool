@@ -23,7 +23,10 @@ import (
 // through recording.Service with recordingapi's access rules, the API's
 // own, so a session the caller can't see is missing here as it is
 // there. Search in the session, export, legal hold and live view join
-// with their features (§7.16, §7.30).
+// with their features (§7.16, §7.17). Search in the session asks
+// GET /api/sessions/{id}/matches for where the words appear and jumps
+// the player there (static/player/player.js); the sessions page searches every
+// session the viewer may search (sessions_search.go).
 
 // sessionsPage is the session player's path prefix.
 const sessionsPage = "/sessions"
@@ -89,6 +92,9 @@ type sessionView struct {
 	Incomplete bool
 	// Waiting says why there is nothing to play yet, or at all.
 	Waiting string
+	// Query and StartAt come from a search match the player was opened
+	// from: the search to fill in, and the time to start at, in seconds.
+	Query, StartAt string
 	// Transfer is a file transfer's protocol (scp, sftp or rsync), and
 	// Files its files on the session page (§7.11.4).
 	Transfer        string
@@ -232,6 +238,12 @@ func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := viewSession(s, u.clock.Now())
+	if v.CastURL != "" {
+		v.Query = r.URL.Query().Get("q")
+		if t, err := strconv.ParseFloat(r.URL.Query().Get("t"), 64); err == nil && t >= 0 {
+			v.StartAt = strconv.FormatFloat(t, 'f', -1, 64)
+		}
+	}
 	// rsync's files aren't listed (§7.11.4).
 	if s.ListsFiles() && !s.Live() {
 		files, err := u.sessions.Files(r.Context(), s.ID)
