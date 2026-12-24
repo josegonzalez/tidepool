@@ -221,6 +221,7 @@ func New(o Options) (*Agent, error) {
 	a.off = newOffliner(o.System, o.StateDir, a.clock, a.log, a.sshd.managed)
 	seeder := &homeSeeder{fetch: a.seedFetch, download: a.seedDownload, stateDir: o.StateDir, write: execWriter(o.Executable)}
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
+		installs: &shellInstalls{}, clock: a.clock,
 		seeder: seeder}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}

@@ -163,7 +163,7 @@ func userJSON(u auth.User) gen.User {
 		Disabled: u.Disabled(), DisabledAt: optionalTime(u.DisabledAt), VolumesDeleteAfter: optionalTime(u.VolumesDeleteAfter),
 		MustChangePassword: u.MustChangePassword, LastSeenAt: optionalTime(u.LastSeenAt), CreatedAt: u.CreatedAt,
 		ProxyName: optional(u.ProxyName), ProxyLinkedAt: optionalTime(u.ProxyLinkedAt), ProxyLinkedBy: optional(u.ProxyLinkedBy),
-		HomeExcludes: list(u.HomeExcludes), OffboardedAt: optionalTime(u.OffboardedAt),
+		HomeExcludes: list(u.HomeExcludes), LoginShell: u.LoginShell, OffboardedAt: optionalTime(u.OffboardedAt),
 		OffboardHold: holdJSON(u),
 	}
 	if len(u.OffboardKept) > 0 {
@@ -260,7 +260,7 @@ func (a *api) updateMe(w http.ResponseWriter, r *http.Request) {
 	}
 	p := auth.FromContext(r.Context())
 	u, err := a.svc.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: body.DisplayName, Email: body.Email,
-		HomeExcludes: body.HomeExcludes})
+		HomeExcludes: body.HomeExcludes, LoginShell: body.LoginShell})
 	if err != nil {
 		writeErr(w, err)
 		return

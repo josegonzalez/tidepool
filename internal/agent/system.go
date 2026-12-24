@@ -25,6 +25,7 @@ type System interface {
 	WriteFile(path string, data []byte, mode fs.FileMode) error
 	Remove(path string) error
 	MkdirAll(path string, mode fs.FileMode) error
+	Chmod(path string, mode fs.FileMode) error
 	Stat(path string) (fs.FileInfo, error)
 	ReadDir(path string) ([]fs.DirEntry, error)
 	// LookPath finds a command in the system's directories, or reports
@@ -73,6 +74,8 @@ func (h HostSystem) Remove(p string) error {
 }
 
 func (h HostSystem) MkdirAll(p string, mode fs.FileMode) error { return os.MkdirAll(h.path(p), mode) }
+
+func (h HostSystem) Chmod(p string, mode fs.FileMode) error { return os.Chmod(h.path(p), mode) }
 
 func (h HostSystem) Stat(p string) (fs.FileInfo, error) { return os.Stat(h.path(p)) }
 

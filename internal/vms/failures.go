@@ -37,6 +37,9 @@ const (
 	homeSeedStepTimeout    = 10 * time.Minute
 	sshdStepTimeout        = 12 * time.Minute
 	stepTimeout            = 2 * time.Minute
+	// shellInstallTimeout bounds installing the owner's login shell in
+	// the account step (§7.9.2), which an agent tries once.
+	shellInstallTimeout = 5 * time.Minute
 	// maxStepWait is the longest wait between a step's attempts.
 	maxStepWait = 10 * time.Minute
 	// OfflineMargin is how long past its offline grace a server whose
@@ -84,7 +87,8 @@ func BootstrapDeadline(set config.TemplateSettings, agentSeen bool) time.Duratio
 		return JoinWindow
 	}
 	attempts, backoff := set.Retries.Attempts, set.Retries.InitialBackoff.Std()
-	d := JoinWindow + bootstrapMargin + stepWorst(sshdStepTimeout, attempts, backoff) + stepWorst(stepTimeout, attempts, backoff)
+	d := JoinWindow + bootstrapMargin + stepWorst(sshdStepTimeout, attempts, backoff) + stepWorst(stepTimeout, attempts, backoff) +
+		shellInstallTimeout
 	if set.SetupScript != "" {
 		d += stepWorst(setupScriptStepTimeout, attempts, backoff)
 	}

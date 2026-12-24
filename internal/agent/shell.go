@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/josegonzalez/tidepool/internal/directsession"
 )
@@ -27,6 +29,50 @@ var errNoAccount = errors.New("the account doesn't exist yet")
 type loginShell struct {
 	sys  System
 	self string
+	// rootUID is root's uid, for tests (ownedByRoot).
+	rootUID uint32
+}
+
+// ownedByRoot reports whether root owns the file: rootUID, or, when it
+// is 0, the agent's own uid, which is root's on a server and a test's
+// user in tests.
+func ownedByRoot(info fs.FileInfo, rootUID uint32) bool {
+	if rootUID == 0 {
+		rootUID = uint32(os.Geteuid()) // #nosec G115 -- a uid fits.
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == rootUID
+}
+
+// rootFolder makes the folder dir, root's with mode 0755, and makes it so
+// when it was there already, as one a tar unpacked with umask 002 left
+// 0775: Tidepool's login shell reads only files in a folder nobody but
+// root may write.
+func rootFolder(ctx context.Context, sys System, rootUID uint32, dir string) error {
+	if err := sys.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	info, err := sys.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s isn't a folder", dir)
+	}
+	if !ownedByRoot(info, rootUID) {
+		p, err := sys.LookPath("chown")
+		if err != nil {
+			return fmt.Errorf("chown isn't installed: %w", err)
+		}
+		out := newTail(maxStepOutput)
+		if err := sys.Run(ctx, out, p, "0:0", dir); err != nil {
+			return &outputError{err: fmt.Errorf("chown failed: %w", err), output: out.String()}
+		}
+	}
+	if info.Mode().Perm() != 0o755 {
+		return sys.Chmod(dir, 0o755)
+	}
+	return nil
 }
 
 // defaultShell is the shell an account gets: bash when the image has it,
@@ -39,9 +85,9 @@ func (l loginShell) defaultShell() string {
 }
 
 // prepare links the login shell to the agent binary, lists it in
-// /etc/shells, and names the account's own shell, before any account
-// logs in with it.
-func (l loginShell) prepare(own string) error {
+// /etc/shells, and names the account's own shell in a folder only root
+// may write, before any account logs in with it.
+func (l loginShell) prepare(ctx context.Context, own string) error {
 	if err := l.sys.MkdirAll(filepath.Dir(directsession.ShellPath), 0o755); err != nil {
 		return err
 	}
@@ -66,7 +112,7 @@ func (l loginShell) prepare(own string) error {
 			return err
 		}
 	}
-	if err := l.sys.MkdirAll(filepath.Dir(directsession.ShellFile), 0o755); err != nil {
+	if err := rootFolder(ctx, l.sys, l.rootUID, filepath.Dir(directsession.ShellFile)); err != nil {
 		return err
 	}
 	want := own + "\n"
@@ -102,7 +148,7 @@ func (l loginShell) ensure(ctx context.Context, login string) error {
 	if own == directsession.ShellPath || !strings.HasPrefix(own, "/") || directsession.IsShell(own) {
 		own = l.named()
 	}
-	if err := l.prepare(own); err != nil {
+	if err := l.prepare(ctx, own); err != nil {
 		return err
 	}
 	if cur == directsession.ShellPath {

@@ -93,9 +93,24 @@ func TestPlan(t *testing.T) {
 	}
 	// The default template has no setup script, and gives sudo.
 	w := e.bootstrapping()
-	if p := e.plan(w.ID); strings.Join(p.Steps, ",") != "sshd,account" || !p.Account.Sudo {
+	if p := e.plan(w.ID); strings.Join(p.Steps, ",") != "sshd,account" || !p.Account.Sudo || p.Account.Shell != "" {
 		t.Errorf("default plan = %+v", p)
 	}
+	// The owner's login shell (§7.9.2), while the configuration offers
+	// it; the default once it doesn't.
+	e.st.DB().Exec(`UPDATE users SET login_shell = 'zsh'`) //nolint:errcheck
+	if p := e.plan(w.ID); p.Account.Shell != "zsh" {
+		t.Errorf("login shell = %q", p.Account.Shell)
+	}
+	orig := *e.cfg
+	next := *orig
+	next.Users.LoginShells = []string{"bash", "fish"}
+	*e.cfg = &next
+	if p := e.plan(w.ID); p.Account.Shell != "" {
+		t.Errorf("login shell no longer offered = %q", p.Account.Shell)
+	}
+	*e.cfg = orig
+	e.st.DB().Exec(`UPDATE users SET login_shell = ''`) //nolint:errcheck
 
 	// Stopping ends the run; starting makes a new one.
 	if _, _, err := e.svc.Stop(e.ctx, v.ID); err != nil {

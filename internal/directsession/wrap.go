@@ -51,9 +51,12 @@ type WrapOptions struct {
 	// ShellFile when empty. The account's login shell is Tidepool's
 	// (ShellPath), so $SHELL is never read.
 	Shell string
-	// ShellFile names the account's shell (ShellFile when empty), and is
-	// read only when root owns it and only root may write it.
+	// ShellFile names the server's default shell (ShellFile when empty),
+	// and ShellsDir holds each account's own (ShellsDir when empty), a
+	// file named by its uid, read first. Each is read only when root
+	// owns it and only root may write it.
 	ShellFile string
+	ShellsDir string
 	// MoshServers are where mosh-server may be, by absolute path, so
 	// what the session's environment says can't change it;
 	// defaultMoshServers when nil.
@@ -174,19 +177,17 @@ func (w *wrapper) fail(msg string) int {
 	return 1
 }
 
-// accountShell is the account's shell: Shell, what ShellFile names when
-// only root may change it, or the first fallback shell that exists.
-// Tidepool's own shell is never it.
+// accountShell is the account's shell: Shell, what the account's own
+// file or else ShellFile names when only root may change it, or the
+// first fallback shell that exists. Tidepool's own shell is never it.
 func (w *wrapper) accountShell() string {
 	if w.o.Shell != "" {
 		return w.o.Shell
 	}
-	file := w.o.ShellFile
-	if file == "" {
-		file = ShellFile
-	}
-	if s, err := ReadShellFile(file); err == nil {
-		return s
+	for _, file := range w.shellFiles(os.Getuid()) {
+		if s, err := ReadShellFile(file); err == nil {
+			return s
+		}
 	}
 	for _, s := range fallbackShells {
 		if info, err := os.Stat(s); err == nil && info.Mode().IsRegular() {
@@ -194,6 +195,19 @@ func (w *wrapper) accountShell() string {
 		}
 	}
 	return "/bin/sh"
+}
+
+// shellFiles are the files that may name the shell of the account with
+// the uid, in the order they are read.
+func (w *wrapper) shellFiles(uid int) []string {
+	dir, file := w.o.ShellsDir, w.o.ShellFile
+	if dir == "" {
+		dir = ShellsDir
+	}
+	if file == "" {
+		file = ShellFile
+	}
+	return []string{AccountShellFile(dir, uid), file}
 }
 
 // plan is the Hello for the session and the program it runs.

@@ -211,6 +211,16 @@ func TestProfileAndKeys(t *testing.T) {
 	if resp := a.expect(http.MethodPatch, "/api/me", `{"home_excludes":["/etc"]}`, http.StatusBadRequest); !strings.Contains(string(resp.Body), `"field":"home_excludes"`) {
 		t.Errorf("body = %s", resp.Body)
 	}
+	if u.LoginShell != "" {
+		t.Errorf("login shell = %q", u.LoginShell)
+	}
+	a.expect(http.MethodPatch, "/api/me", `{"login_shell":"fish"}`, http.StatusOK).JSON(t, &u)
+	if u.LoginShell != "fish" {
+		t.Errorf("login shell = %q", u.LoginShell)
+	}
+	if resp := a.expect(http.MethodPatch, "/api/me", `{"login_shell":"/bin/sh"}`, http.StatusBadRequest); !strings.Contains(string(resp.Body), `"field":"login_shell"`) {
+		t.Errorf("body = %s", resp.Body)
+	}
 
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	k, _ := ssh.NewPublicKey(pub)

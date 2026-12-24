@@ -58,6 +58,44 @@ func TestLoginShellEnsure(t *testing.T) {
 	}
 }
 
+// TestLoginShellRootFolder makes /etc/tidepool root's, mode 0755, also
+// when it was there already, as a tar unpacked with umask 002 leaves it
+// 0775, since the login shell reads no shell file in a folder others
+// may write.
+func TestLoginShellRootFolder(t *testing.T) {
+	t.Parallel()
+	l, m := newLoginShell(t)
+	dir := filepath.Dir(directsession.ShellFile)
+	if err := os.MkdirAll(m.Path(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(m.Path(dir), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ensure(t.Context(), "ada"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(m.Path(dir)); fi.Mode().Perm() != 0o755 {
+		t.Errorf("folder mode = %v", fi.Mode())
+	}
+	if slices.ContainsFunc(m.Ran(), func(c string) bool { return strings.HasPrefix(c, "chown") }) {
+		t.Errorf("chowned root's folder: %q", m.Ran())
+	}
+	// A folder root doesn't own is given to root.
+	l.rootUID = uint32(os.Getuid()) + 1 // #nosec G115 -- a uid fits.
+	if err := l.prepare(t.Context(), "/bin/sh"); err == nil || !strings.Contains(err.Error(), "chown isn't installed") {
+		t.Errorf("no chown: %v", err)
+	}
+	m.Exec("/usr/bin/chown")
+	if err := l.prepare(t.Context(), "/bin/sh"); err != nil || !slices.Contains(m.Ran(), "chown 0:0 "+dir) {
+		t.Errorf("chown: %v %q", err, m.Ran())
+	}
+	m.Fail("chown", errors.New("exit status 1"), "not permitted")
+	if err := l.prepare(t.Context(), "/bin/sh"); err == nil || !strings.Contains(err.Error(), "chown failed") {
+		t.Errorf("failed chown: %v", err)
+	}
+}
+
 func TestLoginShellWithoutUsermod(t *testing.T) {
 	t.Parallel()
 	l, m := newLoginShell(t)
@@ -111,20 +149,20 @@ func TestLoginShellFailures(t *testing.T) {
 	l3, m3 := newLoginShell(t)
 	m3.RemoveAll("/usr/local/bin")
 	m3.Write("/usr/local/bin", "")
-	if err := l3.prepare("/bin/sh"); err == nil {
+	if err := l3.prepare(t.Context(), "/bin/sh"); err == nil {
 		t.Error("linked under a file")
 	}
 	// The shell file's folder is a file.
 	l4, m4 := newLoginShell(t)
 	m4.RemoveAll("/etc/tidepool")
 	m4.Write("/etc/tidepool", "")
-	if err := l4.prepare("/bin/sh"); err == nil {
+	if err := l4.prepare(t.Context(), "/bin/sh"); err == nil {
 		t.Error("named the shell under a file")
 	}
 	// The link can't be made.
 	l5, m5 := newLoginShell(t)
 	_ = os.MkdirAll(m5.Path(directsession.ShellPath+"/x"), 0o755)
-	if err := l5.prepare("/bin/sh"); err == nil {
+	if err := l5.prepare(t.Context(), "/bin/sh"); err == nil {
 		t.Error("linked over a folder")
 	}
 }

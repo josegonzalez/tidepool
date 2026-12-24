@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/loginshell"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
@@ -42,6 +44,13 @@ type accountView struct {
 	// HomeExcludes are the user's own exclude patterns for their sync
 	// home and home snapshots (§7.9.5), one a line.
 	HomeExcludes string
+	// LoginShell is the user's chosen login shell (§7.9.2), "" for the
+	// default, LoginShells the shells the configuration offers, and
+	// RetiredShell the one they chose that it no longer offers, whose
+	// servers use the default.
+	LoginShell   string
+	LoginShells  []string
+	RetiredShell string
 	// SyncHome says the user has a sync home to snapshot (§7.29).
 	SyncHome bool
 	// Proxy is a user signed in through the auth proxy, and GroupAdmin
@@ -218,6 +227,8 @@ func (u *UI) profileView(r *http.Request) *accountView {
 		Email: p.User.Email, Role: p.Role, Proxy: p.Method == auth.MethodProxy, GroupAdmin: p.GroupAdmin,
 		HomeExcludes: strings.Join(p.User.HomeExcludes, "\n"),
 	}
+	v.LoginShells = slices.Clone(u.cfg().Users.LoginShells)
+	v.setLoginShell(p.User.LoginShell, p.User.LoginShell)
 	if u.vms != nil {
 		v.SyncHome, _ = u.vms.HasSyncHome(r.Context(), p.User.ID)
 	}
@@ -228,6 +239,19 @@ func (u *UI) profileView(r *http.Request) *accountView {
 		}
 	}
 	return v
+}
+
+// setLoginShell shows the login shell name, or the default for one the
+// configuration doesn't offer, with a hint when it is the user's stored
+// shell.
+func (v *accountView) setLoginShell(name, stored string) {
+	v.LoginShell, v.RetiredShell = name, ""
+	if !loginshell.Offered(name, v.LoginShells) {
+		v.LoginShell = ""
+		if name == stored {
+			v.RetiredShell = name
+		}
+	}
 }
 
 func (u *UI) profilePage(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +268,9 @@ func (u *UI) saveProfile(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.PostForm.Get("email"))
 	excludesText := r.PostForm.Get("home_excludes")
 	excludes := excludeLines(excludesText)
-	user, err := u.auth.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: &name, Email: &email, HomeExcludes: &excludes})
+	shell := r.PostForm.Get("login_shell")
+	user, err := u.auth.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: &name, Email: &email, HomeExcludes: &excludes,
+		LoginShell: &shell})
 	if err != nil {
 		v := u.profileView(r)
 		v.DisplayName, v.Email, v.HomeExcludes = name, email, excludesText

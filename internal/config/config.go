@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/josegonzalez/tidepool/internal/loginshell"
 )
 
 // DefaultPath is where the configuration file is read from when no path
@@ -132,8 +134,11 @@ func (s Server) AgentEndpoint() *url.URL {
 // Users holds account settings.
 type Users struct {
 	// UIDBase is the first UID and GID handed out (§7.9.2).
-	UIDBase int     `yaml:"uid_base"`
-	Preview Preview `yaml:"preview"`
+	UIDBase int `yaml:"uid_base"`
+	// LoginShells are the login shells users may choose from the
+	// catalog (§7.9.2); every one by default.
+	LoginShells []string `yaml:"login_shells"`
+	Preview     Preview  `yaml:"preview"`
 }
 
 // Preview holds the HTTP preview domain and its optional certificate
@@ -530,7 +535,7 @@ func Default() *Config {
 			MoshUDPPorts:  PortRange{Low: 60000, High: 61000},
 			TimeZone:      "UTC",
 		},
-		Users:   Users{UIDBase: 10000},
+		Users:   Users{UIDBase: 10000, LoginShells: loginshell.Names()},
 		Storage: Storage{DataDir: "/data", ObjectStorage: ObjectStorage{Prefix: "tidepool"}},
 		Archive: Archive{Backend: "s3"},
 		Backup:  Backup{SnapshotInterval: Duration(Day), Replication: true},

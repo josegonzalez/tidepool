@@ -103,9 +103,27 @@ func TestWrapDefaults(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "shell")
 	_ = os.WriteFile(file, []byte("/bin/evil\n"), 0o644)
 	_ = os.Chmod(file, 0o666)
-	w := &wrapper{o: WrapOptions{ShellFile: file}}
+	dir := t.TempDir()
+	_ = os.WriteFile(AccountShellFile(dir, os.Getuid()), []byte("/bin/evil\n"), 0o666)
+	w := &wrapper{o: WrapOptions{ShellFile: file, ShellsDir: dir}}
 	if got := w.accountShell(); got != "/bin/bash" && got != "/bin/sh" {
 		t.Errorf("shell = %q", got)
+	}
+	// The account's own file is read first, then the server's (§7.9.2).
+	if got := w.shellFiles(10005); !slices.Equal(got, []string{filepath.Join(dir, "10005"), file}) {
+		t.Errorf("shell files = %v", got)
+	}
+	if got := (&wrapper{}).shellFiles(10005); !slices.Equal(got, []string{"/etc/tidepool/shells/10005", ShellFile}) {
+		t.Errorf("default shell files = %v", got)
+	}
+	// Root's folder is root's only; a folder others may write isn't.
+	if info, err := os.Stat("/"); err != nil || !rootOnly(info) {
+		t.Errorf("/ isn't root's only: %v", err)
+	}
+	open := t.TempDir()
+	_ = os.Chmod(open, 0o777)
+	if info, _ := os.Stat(open); rootOnly(info) {
+		t.Error("a folder others may write is root's only")
 	}
 	srv, err := NewServer(ServerOptions{ServerID: func() string { return "" }, Taps: &tapper{},
 		Accounts: func() []Account { return nil }})

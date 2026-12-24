@@ -14,6 +14,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/loginshell"
 )
 
 // Profile limits.
@@ -74,6 +75,10 @@ type Profile struct {
 	Email       *string
 	// HomeExcludes are the user's own exclude patterns (§7.9.5).
 	HomeExcludes *[]string
+	// LoginShell is the user's chosen login shell (§7.9.2): a name
+	// users.login_shells offers, or "" for the image's default. Only
+	// the user's own profile change sets it.
+	LoginShell *string
 }
 
 func (pr Profile) check() error {
@@ -110,6 +115,22 @@ func (pr Profile) apply(u *User) {
 	if pr.HomeExcludes != nil {
 		u.HomeExcludes = slices.Clone(*pr.HomeExcludes)
 	}
+	if pr.LoginShell != nil {
+		u.LoginShell = *pr.LoginShell
+	}
+}
+
+// checkLoginShell refuses a login shell users.login_shells doesn't
+// offer, unless it is the one the user has already, so a shell an admin
+// took off the list doesn't refuse the user's other changes.
+func checkLoginShell(name, cur string, allowed []string) error {
+	if name == cur || loginshell.Offered(name, allowed) {
+		return nil
+	}
+	if len(allowed) == 0 {
+		return &InputError{Field: "login_shell", Msg: "must be empty: no login shell is offered"}
+	}
+	return &InputError{Field: "login_shell", Msg: fmt.Sprintf("must be empty or one of %s", strings.Join(allowed, ", "))}
 }
 
 // errUnchanged is what a change function returns when there is nothing
@@ -153,12 +174,18 @@ func (s *Service) changeDetails(ctx context.Context, id, action string, fn func(
 	return u, err
 }
 
-// UpdateProfile changes the signed-in user's display name and email.
+// UpdateProfile changes the signed-in user's profile.
 func (s *Service) UpdateProfile(ctx context.Context, id string, pr Profile) (User, error) {
 	if err := pr.check(); err != nil {
 		return User{}, err
 	}
+	allowed := s.cfg().Users.LoginShells
 	return s.change(ctx, id, "user.update", func(_ *sql.Tx, u *User) error {
+		if pr.LoginShell != nil {
+			if err := checkLoginShell(*pr.LoginShell, u.LoginShell, allowed); err != nil {
+				return err
+			}
+		}
 		pr.apply(u)
 		return nil
 	})

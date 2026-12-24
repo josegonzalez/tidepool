@@ -70,6 +70,7 @@ func TestDefaults(t *testing.T) {
 		"server.mosh_udp_ports":                    "60000-61000",
 		"server.time_zone":                         "UTC",
 		"users.uid_base":                           "10000",
+		"users.login_shells":                       "[bash zsh fish]",
 		"users.preview.domain":                     "",
 		"users.preview.tls_cert_file":              "",
 		"users.preview.tls_key_file":               "",

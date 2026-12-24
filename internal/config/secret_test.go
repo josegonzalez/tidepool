@@ -143,7 +143,7 @@ func fillStrings(v reflect.Value, s string) {
 // new string field must be added here on purpose, or the test fails.
 var publicKeys = []string{
 	"server.http_listen", "server.metrics_listen", "server.ssh_listen", "server.agent_listen", "server.time_zone",
-	"users.preview.domain", "users.preview.tls_cert_file", "users.preview.tls_key_file",
+	"users.login_shells", "users.preview.domain", "users.preview.tls_cert_file", "users.preview.tls_key_file",
 	"storage.data_dir", "storage.object_storage.bucket", "storage.object_storage.prefix", "storage.object_storage.region",
 	"archive.backend", "archive.script.path",
 	"opentofu.binary", "opentofu.state_key_file",

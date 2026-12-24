@@ -170,7 +170,11 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 
 // AccountJSON is an account as the agent reads it.
 func AccountJSON(a vms.Account) gen.AgentAccount {
-	return gen.AgentAccount{Login: a.Login, Uid: a.UID, Gid: a.GID, Principal: a.Principal, Sudo: a.Sudo}
+	out := gen.AgentAccount{Login: a.Login, Uid: a.UID, Gid: a.GID, Principal: a.Principal, Sudo: a.Sudo}
+	if a.Shell != "" {
+		out.Shell = &a.Shell
+	}
+	return out
 }
 
 // NetworkHomeJSON is a network home's plan as the agent reads it, in its

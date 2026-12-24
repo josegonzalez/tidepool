@@ -24,11 +24,15 @@ test("the account menu leads to the profile, which saves", async ({ join }) => {
 
   await page.getByLabel("Display name").fill("Dana Developer");
   await page.getByLabel("Email").fill("dana@example.com");
+  // The login shell (#214): the default until one is chosen.
+  await expect(page.getByLabel("Login shell")).toHaveValue("");
+  await page.getByLabel("Login shell").selectOption("zsh");
   await page.getByRole("button", { name: "Save profile" }).click();
   await expect(page.getByRole("status")).toHaveText("Your profile is saved.");
   await expect(page.getByRole("button", { name: "Dana Developer" })).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("Email")).toHaveValue("dana@example.com");
+  await expect(page.getByLabel("Login shell")).toHaveValue("zsh");
 });
 
 test("SSH keys are added with their fingerprint and deleted", async ({ join }) => {
