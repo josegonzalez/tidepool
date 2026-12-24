@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +393,45 @@ func TestAgentMessages(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestAgentBootstrapNetworkHome: a network home's plan names its scripts
+// and network_mount step, and the step's report records the home it got
+// (§7.9.6).
+func TestAgentBootstrapNetworkHome(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	e.CreateTemplate("net", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "home": {"mode": "network"},
+		"home_network": {"mount_script": "mount", "unmount_script": "umount", "unreachable": "local"}}`)
+	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: "net"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.RunOK(job)
+	resp := e.bootstrap(t, e.agent(t, v.ID))
+	var p gen.AgentBootstrap
+	if err := json.Unmarshal(resp.Body, &p); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("plan = %d %s", resp.StatusCode, resp.Body)
+	}
+	want := gen.AgentNetworkHome{Home: "/home/ada", MountScript: "mount", UnmountScript: "umount",
+		Unreachable: gen.AgentNetworkHomeUnreachableLocal}
+	if p.NetworkHome == nil || *p.NetworkHome != want || !slices.Contains(p.Steps, gen.NetworkMount) || p.Run == nil {
+		t.Fatalf("plan = %+v", p)
+	}
+	got := vmsapi.PlanJSON(vms.Plan{NetworkHome: &vms.NetworkHomePlan{Home: "/home/x"}})
+	if got.NetworkHome.Unreachable != gen.AgentNetworkHomeUnreachableFail {
+		t.Errorf("unreachable = %q", got.NetworkHome.Unreachable)
+	}
+	msgs := vmsapi.AgentMessages(e.Service)
+	b, _ := json.Marshal(gen.AgentStepMessage{Run: *p.Run, Step: gen.NetworkMount, Status: gen.BootstrapStatusSucceeded,
+		Home: ptr(gen.AgentStepMessageHomeLocal)})
+	if err := msgs[tunnel.MessageStep].Handle(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, b); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := e.Service.HomeOf(t.Context(), v.ID); err != nil || h.Mode != vms.HomeLocal {
+		t.Errorf("home = %+v, %v", h, err)
+	}
+}
 
 func TestAgentOpened(t *testing.T) {
 	t.Parallel()

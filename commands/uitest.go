@@ -242,7 +242,7 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 			p, err := svc.Plan(r.Context(), id, "")
 			if err == nil {
 				err = svc.ReportStep(r.Context(), id, vms.StepReport{Run: p.Run, Step: r.FormValue("step"),
-					Status: r.FormValue("status"), Detail: r.FormValue("detail")})
+					Status: r.FormValue("status"), Detail: r.FormValue("detail"), Home: r.FormValue("home")})
 			}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)

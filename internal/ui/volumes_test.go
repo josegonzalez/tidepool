@@ -5,10 +5,34 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
+
+func TestServerPageNetworkHome(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	s.CreateTemplate("net", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "home": {"mode": "network"},
+		"home_network": {"mount_script": "mount"}}`)
+	v, _, err := s.Service.Create(s.Ctx, vms.Creator{UserID: vmstest.Bob, Username: "bob",
+		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Name: "shared", Template: "net"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.running(v)
+	w := s.send(http.MethodGet, "/vms/"+v.ID, nil)
+	expectPage(t, w, http.StatusOK, `<h2 id="storage-heading">Storage</h2>`, "data-network-home", `<span class="mono">/home/bob</span>`)
+	lacks(t, w, "data-local-home")
+	// A temporary home says so at the top and in the storage card.
+	if _, err := s.Store.DB().Exec(`UPDATE vms SET home_mode = 'local' WHERE id = ?`, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	w = s.send(http.MethodGet, "/vms/"+v.ID, nil)
+	expectPage(t, w, http.StatusOK, "data-local-home", "data-local-home-storage", "this server has a temporary home on its own disk")
+	lacks(t, w, "data-network-home")
+}
 
 func TestServerPageStorage(t *testing.T) {
 	t.Parallel()

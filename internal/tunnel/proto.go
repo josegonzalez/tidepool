@@ -108,7 +108,30 @@ const (
 	// writes a Reply with the push's outcome (Finish). An agent of a
 	// version without sync homes refuses it.
 	TypeSync = "sync"
+	// TypeUnmount asks the agent to run its network home's unmount
+	// script (PRD §7.9.6) before a stop or terminate: it answers, runs
+	// the script, and writes an UnmountResult before closing the stream.
+	// An agent of a version without it refuses it.
+	TypeUnmount = "unmount"
 )
+
+// UnmountResult is what an unmount stream's agent writes once its
+// unmount script ran: whether it succeeded, the end of its output, and
+// why it failed. At most MaxUnmountResult bytes.
+type UnmountResult struct {
+	OK     bool   `json:"ok"`
+	Output string `json:"output,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// MaxUnmountResult bounds an unmount stream's result.
+const MaxUnmountResult = 32 << 10
+
+// WriteUnmountResult writes an unmount stream's result, on the agent's
+// side.
+func WriteUnmountResult(w io.Writer, r UnmountResult) error {
+	return writeFrame(w, r, MaxUnmountResult)
+}
 
 // Finish writes the outcome of an accepted stream's work, such as a sync
 // push's, as a Reply: OK when err is nil, else its message.

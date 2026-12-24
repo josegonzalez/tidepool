@@ -148,6 +148,8 @@ type Agent struct {
 	direct *directSessions
 	// sync restores and pushes a sync home (§7.9.5).
 	sync *syncer
+	// homes is the server's network home (§7.9.6).
+	homes *homeState
 }
 
 const (
@@ -183,8 +185,9 @@ func New(o Options) (*Agent, error) {
 		a.streams = tunnel.LoopbackDialer{Dial: gatewayPorts.dialer(nil)}
 	}
 	a.refresh = make(chan struct{}, 1)
+	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
-		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, next: a.streams}
+		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}
@@ -221,6 +224,8 @@ func New(o Options) (*Agent, error) {
 	a.boot.syncRestore = a.sync.restore
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
+	a.direct.homeNotice = a.homes.notice
+	a.boot.homes, a.boot.homeNotice = a.homes, a.direct.notice
 	a.direct.gateway = gatewayPorts
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys

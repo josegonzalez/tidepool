@@ -696,6 +696,18 @@ func (s *Service) Renew(ctx context.Context, a Agent, csr *x509.CertificateReque
 			reason = "too soon"
 			return ErrTooSoon
 		}
+		// A terminating server's agent, kept only to unmount its network
+		// home (§7.9.6), renews nothing.
+		if a.Identity.Kind == pki.KindVM {
+			srv, err := readServer(ctx, tx, a.Identity.ID)
+			if err != nil {
+				return err
+			}
+			if srv.gone() {
+				reason = "server terminating"
+				return ErrCertInvalid
+			}
+		}
 		var err error
 		cert, err = s.issueTx(ctx, tx, a.Identity, "", csr, "agent_cert.renew", map[string]any{"replaces": a.Serial})
 		if err != nil {

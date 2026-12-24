@@ -82,8 +82,14 @@ type storageView struct {
 	// Fresh says the server's home is an empty one of its own, Copy that
 	// it is a copy of the home volume from its latest snapshot, and
 	// Holder and HolderHref name the server the home volume is on.
-	Fresh      bool
-	Copy       bool
+	Fresh bool
+	Copy  bool
+	// Network says the home is a network home the template's script
+	// mounts, at Mount, and Local that it is a temporary home on the
+	// server's own disk, as the network home couldn't be mounted (§7.9.6).
+	Network    bool
+	Local      bool
+	Mount      string
 	Holder     string
 	HolderHref string
 	// Back is the server page, where its actions return.
@@ -153,12 +159,14 @@ func (u *UI) storage(ctx context.Context, v vms.VM) (*storageView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(vols) == 0 && home.Mode != vms.HomeFresh {
+	network := home.Mode == vms.HomeNetwork || home.Mode == vms.HomeLocal
+	if len(vols) == 0 && home.Mode != vms.HomeFresh && !network {
 		return nil, nil
 	}
 	// A server whose template version is gone shows no mount paths.
 	mounts, _ := u.vms.MountPaths(ctx, v)
-	s := &storageView{Back: serversPage + "/" + url.PathEscape(v.ID)}
+	s := &storageView{Back: serversPage + "/" + url.PathEscape(v.ID), Network: home.Mode == vms.HomeNetwork,
+		Local: home.Mode == vms.HomeLocal, Mount: mounts[vms.VolumeHome]}
 	p := auth.FromContext(ctx)
 	for _, vol := range vols {
 		if vmsapi.SeesVolume(p, vol) {

@@ -407,7 +407,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
-		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Clock: c.clock, Logger: logger})
+		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels), Clock: c.clock,
+		Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -471,8 +472,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
-		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions, Clock: c.clock,
-		Logger: logger})
+		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions,
+		Notice: gateway.ServerNotice(vmSvc), Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
@@ -494,6 +495,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// sessions the gateway carries to it and, by its agent, into its
 	// direct sessions. Integrations (§7.32) will send them on here too.
 	vmSvc.OnWarning(warningNotifier(gw, tunnels, c.clock, logger))
+	// A network home's temporary local stand-in (§7.9.6) is said in the
+	// sessions the gateway carries when it happens; the agent says it in
+	// its direct sessions itself, and both say it in every new session.
+	vmSvc.OnHomeNotice(func(_ context.Context, vmID, msg string) { gw.Notify(vmID, msg) })
 
 	// The web UI's templates and static files are embedded; they are
 	// checked here, before the server listens. The feed's routes read as
@@ -1058,6 +1063,21 @@ func directRefresherOf(ctx context.Context, list func(context.Context, vms.Filte
 
 // noticeTimeout bounds asking an agent to write a notice.
 const noticeTimeout = 15 * time.Second
+
+// agentUnmounter returns the function that asks a server's agent to
+// unmount its network home through its tunnel (§7.9.6).
+func agentUnmounter(tunnels *tunnel.Hub) vms.Unmounter {
+	return func(ctx context.Context, vmID string) (string, error) {
+		out, err := tunnel.UnmountAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID})
+		switch {
+		case errors.Is(err, tunnel.ErrNoTunnel):
+			return "", vms.ErrNoAgent
+		case errors.Is(err, tunnel.ErrRefused):
+			return "", fmt.Errorf("the agent's version can't unmount a network home: %w", err)
+		}
+		return out, err
+	}
+}
 
 // warningNotifier writes a warning a server was sent into its sessions:
 // the gateway's, and its direct sessions through its agent. An agent

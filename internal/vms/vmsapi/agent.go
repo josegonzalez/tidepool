@@ -148,6 +148,14 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		out.Sync = &gen.AgentSyncPlan{Home: p.Sync.Home, PushIntervalSeconds: max(seconds(p.Sync.PushInterval), 1),
 			Excludes: list(p.Sync.Excludes), MaxBytes: p.Sync.MaxBytes}
 	}
+	if n := p.NetworkHome; n != nil {
+		unreachable := gen.AgentNetworkHomeUnreachableFail
+		if n.Local {
+			unreachable = gen.AgentNetworkHomeUnreachableLocal
+		}
+		out.NetworkHome = &gen.AgentNetworkHome{Home: n.Home, MountScript: n.MountScript, UnmountScript: n.UnmountScript,
+			Unreachable: unreachable}
+	}
 	return out
 }
 
@@ -158,8 +166,11 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
 	return map[string]tunnel.MessageType{
 		tunnel.MessageStep: {MaxBody: tunnel.MaxStepBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentStepMessage) error {
-			return svc.ReportStep(ctx, id, vms.StepReport{Run: m.Run, Step: string(m.Step), Status: string(m.Status),
-				Detail: deref(m.Detail)})
+			r := vms.StepReport{Run: m.Run, Step: string(m.Step), Status: string(m.Status), Detail: deref(m.Detail)}
+			if m.Home != nil {
+				r.Home = string(*m.Home)
+			}
+			return svc.ReportStep(ctx, id, r)
 		})},
 		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
 			step := ""

@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -83,4 +86,61 @@ func TestNoticesReachMoshSessions(t *testing.T) {
 	_ = w.Close()
 	out.waitEnd(t)
 	e.noticed(0)
+}
+
+// homeNoticer is a HomeNoticer with one server's notice.
+type homeNoticer struct{ id, msg string }
+
+func (h homeNoticer) HomeNotice(_ context.Context, id string) string {
+	if id == h.id {
+		return h.msg
+	}
+	return ""
+}
+
+func TestStartNoticeReachesNewSessions(t *testing.T) {
+	t.Parallel()
+	const home = "your network home couldn't be mounted"
+	tap := newFakeTap()
+	var asked atomic.Int32
+	servers := ServerNotice(homeNoticer{id: vmID, msg: home})
+	e := newEnv(t, func(c *envConfig) {
+		c.tap = tap
+		c.notice = func(ctx context.Context, tg Target) string {
+			asked.Add(1)
+			return servers(ctx, tg)
+		}
+	})
+	vera := e.user("vera", auth.RoleDeveloper)
+	e.server(vera, "brave-otter", vms.StateRunning)
+	c := e.mustDial("brave-otter", e.key(vera))
+	sh := shell(t, c)
+	sh.expect("tidepool: " + home + "\r\n")
+	cmd := command(t, c, "hang")
+	cmd.expect("tidepool: " + home + "\r\n")
+	// A file transfer gets none.
+	sub := open(t, c, false)
+	if err := sub.s.RequestSubsystem("sftp"); err != nil {
+		t.Fatal(err)
+	}
+	if n := asked.Load(); n != 2 {
+		t.Errorf("asked %d times, want 2", n)
+	}
+	for _, s := range tap.seen() {
+		if strings.Contains(s, home) {
+			t.Errorf("the tap saw %q", s)
+		}
+	}
+	_ = c.Close()
+}
+
+func TestServerNotice(t *testing.T) {
+	t.Parallel()
+	n := ServerNotice(homeNoticer{id: "vm1", msg: "m"})
+	if got := n(t.Context(), Target{Agent: pki.Identity{Kind: pki.KindVM, ID: "vm1"}}); got != "m" {
+		t.Errorf("server = %q", got)
+	}
+	if got := n(t.Context(), Target{Agent: pki.Identity{Kind: pki.KindHost, ID: "vm1"}}); got != "" {
+		t.Errorf("host = %q", got)
+	}
 }

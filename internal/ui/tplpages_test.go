@@ -126,7 +126,8 @@ func TestTemplatePages(t *testing.T) {
 
 	expectPage(t, s.send(http.MethodGet, "/admin/templates", nil), http.StatusOK, "No templates yet", "New template")
 	expectPage(t, s.send(http.MethodGet, "/admin/templates/new", nil), http.StatusOK, "New template", "Create template",
-		`name="f.idle_timeout" value="`+base["idle_timeout"]+`"`, "↺", `x-data="templateEditor"`)
+		`name="f.idle_timeout" value="`+base["idle_timeout"]+`"`, "↺", `x-data="templateEditor"`,
+		`name="f.home_network.unreachable"`, `name="f.home_network.mount_script"`, `name="f.home_network.unmount_script"`)
 
 	// Creating: only fields that differ from the defaults are set.
 	form := editorForm(base)

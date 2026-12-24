@@ -288,8 +288,11 @@ type Options struct {
 	// ObjectStorageHTTP makes the control server's own object storage
 	// requests; http.DefaultClient when nil.
 	ObjectStorageHTTP *http.Client
-	Clock             clock.Clock
-	Logger            *slog.Logger
+	// Unmount, when set, asks the server's agent to unmount its network
+	// home before a stop or terminate (§7.9.6), through its tunnel.
+	Unmount Unmounter
+	Clock   clock.Clock
+	Logger  *slog.Logger
 }
 
 // Service manages servers.
@@ -316,6 +319,10 @@ type Service struct {
 	measuring sync.Map
 	// syncObjects, when set, replaces MaxSyncObjects, for tests.
 	syncObjects int
+	unmount     Unmounter
+	// homeNoticed are told of a server's temporary local home
+	// (networkhome.go).
+	homeNoticed homeHooks
 	beats       heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
@@ -342,7 +349,7 @@ type Service struct {
 func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
 		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, syncPush: o.SyncPush,
-		objHTTP: o.ObjectStorageHTTP, clock: o.Clock, log: o.Logger}
+		objHTTP: o.ObjectStorageHTTP, unmount: o.Unmount, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

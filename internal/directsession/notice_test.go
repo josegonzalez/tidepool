@@ -116,3 +116,39 @@ func TestNoticeStalls(t *testing.T) {
 		t.Errorf("notified %d sessions, want 1", n)
 	}
 }
+
+// TestServerStartNotice: a new session but a file transfer's gets the
+// Notice line, as a temporary home's warning (§7.9.6), just after it is
+// accepted, and it isn't recorded.
+func TestServerStartNotice(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 1000)
+	home := "your network home couldn't be mounted"
+	h.notice.Store(&home)
+	sh := h.dial()
+	_ = WriteJSON(sh, FrameHello, Hello{Request: RequestShell, PTY: true})
+	expect(t, sh, FrameAccept)
+	tap := <-h.taps.taps
+	if b := expect(t, sh, FrameNotice); !strings.Contains(string(b), home) {
+		t.Errorf("notice = %s", b)
+	}
+	sftp := h.dial()
+	_ = WriteJSON(sftp, FrameHello, Hello{Request: RequestSubsystem, Command: "sftp"})
+	expect(t, sftp, FrameAccept)
+	<-h.taps.taps
+	// The next frame the file transfer gets is its end, not a notice.
+	h.srv.End(1000, "gone")
+	expect(t, sftp, FrameEnd)
+	if _, out, _, stderr := tap.saw(); strings.Contains(out+stderr, home) {
+		t.Error("the notice was recorded")
+	}
+	// Without a line there is none.
+	empty := ""
+	h.notice.Store(&empty)
+	c := h.dial()
+	_ = WriteJSON(c, FrameHello, Hello{Request: RequestShell, PTY: true})
+	expect(t, c, FrameAccept)
+	<-h.taps.taps
+	h.srv.End(1000, "gone")
+	expect(t, c, FrameEnd)
+}

@@ -577,6 +577,8 @@ func (s *Service) runStop(ctx context.Context, v VM, job jobs.Job) error {
 	if err != nil {
 		return s.fail(ctx, v, job, StateStopping, err)
 	}
+	// A network home is unmounted first (§7.9.6); it never holds the stop.
+	s.unmountHome(ctx, v, UnmountTimeout)
 	var pushErr error
 	if must {
 		if pushErr = s.finalPush(ctx, v); pushErr != nil {
@@ -635,12 +637,19 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	if v.State != StateTerminating {
 		return nil
 	}
+	// A network home is unmounted first, by the job's first attempt and
+	// within UnmountTimeout of the terminate (§7.9.6): its agent kept its
+	// certificate for it.
+	if job.Attempts <= 1 {
+		s.unmountHome(ctx, v, UnmountTimeout-s.clock.Since(job.CreatedAt))
+	}
 	// A sync home's holder pushes first, with its agent's certificate.
 	must, err := s.needsFinalPush(ctx, v)
 	if err != nil {
 		return err
 	}
-	// Terminate revoked them too; this covers a failure there.
+	// Terminate revoked them too, but for a sync home's holder or a
+	// network home's agent; this covers those and a failure there.
 	if !must {
 		if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
 			return err

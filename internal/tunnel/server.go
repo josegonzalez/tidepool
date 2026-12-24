@@ -159,6 +159,50 @@ func NoticeAgent(ctx context.Context, h *Hub, agent pki.Identity, msg string) er
 	return t.Notice(ctx, msg)
 }
 
+// ErrUnmountFailed is an unmount the agent ran and that failed; its
+// message is the agent's, cut.
+var ErrUnmountFailed = errors.New("tunnel: the unmount script failed")
+
+// Unmount asks the agent to run its network home's unmount script (PRD
+// §7.9.6) and returns the end of its output once it has, or ctx ends.
+// A script that failed answers ErrUnmountFailed with its error and
+// output; an agent without unmount streams answers ErrRefused.
+func (t *Tunnel) Unmount(ctx context.Context) (string, error) {
+	c, err := t.open(ctx, Header{Type: TypeUnmount})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = c.Close() }()
+	// open's streams are slotConns, whose expire is safe after Close.
+	stop := context.AfterFunc(ctx, c.(*slotConn).expire)
+	defer stop()
+	var r UnmountResult
+	if err := readFrame(c, &r, MaxUnmountResult); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("tunnel: reading the unmount's result: %w", err)
+	}
+	if !r.OK {
+		msg := r.Error
+		if r.Output != "" {
+			msg += "\n" + r.Output
+		}
+		return "", fmt.Errorf("%w: %s", ErrUnmountFailed, strings.ToValidUTF8(msg, ""))
+	}
+	return r.Output, nil
+}
+
+// UnmountAgent is Unmount for the agent's open tunnel, ErrNoTunnel when
+// it has none.
+func UnmountAgent(ctx context.Context, h *Hub, agent pki.Identity) (string, error) {
+	t, ok := h.Get(agent)
+	if !ok {
+		return "", ErrNoTunnel
+	}
+	return t.Unmount(ctx)
+}
+
 // open opens a stream with the header and returns it once the agent has
 // answered it.
 func (t *Tunnel) open(ctx context.Context, hdr Header) (net.Conn, error) {

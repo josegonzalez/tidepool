@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +75,28 @@ type Env struct {
 	// SyncPush answers the Service's requests for a server's agent to
 	// push its sync home (§7.9.5); unset, there is no agent to ask.
 	SyncPush func(ctx context.Context, vmID string) error
+
+	unmountMu sync.Mutex
+	unmount   vms.Unmounter
+}
+
+// SetUnmount sets how the Service's servers' agents unmount their
+// network homes (§7.9.6). Until it is set, no agent is connected.
+func (e *Env) SetUnmount(fn vms.Unmounter) {
+	e.unmountMu.Lock()
+	defer e.unmountMu.Unlock()
+	e.unmount = fn
+}
+
+// unmounter is the Service's Unmounter, which calls SetUnmount's.
+func (e *Env) unmounter(ctx context.Context, id string) (string, error) {
+	e.unmountMu.Lock()
+	fn := e.unmount
+	e.unmountMu.Unlock()
+	if fn == nil {
+		return "", vms.ErrNoAgent
+	}
+	return fn(ctx, id)
 }
 
 // errNoAgent is a sync push without a SyncPush.
@@ -130,7 +153,7 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Quotas = quotas.New(quotas.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Config: conf, Clock: e.Clock, Logger: logger})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
 		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
-		Clock: e.Clock, Logger: logger, SyncPush: func(ctx context.Context, id string) error {
+		Clock: e.Clock, Logger: logger, Unmount: e.unmounter, SyncPush: func(ctx context.Context, id string) error {
 			if e.SyncPush == nil {
 				return errNoAgent
 			}

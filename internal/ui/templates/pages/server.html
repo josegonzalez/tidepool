@@ -71,6 +71,9 @@
   <p class="notice notice-warn" role="status" data-quota-warning>Quota warning: {{.}}.</p>
   {{- end}}
   {{- with $vm.Timers}}{{with .Warning}}{{template "warning-banner" .}}{{end}}{{end}}
+  {{- with .Storage}}{{if .Local}}
+  <p class="notice notice-warn" role="status" data-local-home>Your network home couldn't be mounted, so this server has a temporary home on its own disk. What you save in it isn't in your network home. The next start tries the network home again.</p>
+  {{- end}}{{end}}
   {{- if and (eq $vm.State "failed") $vm.Error}}
   <p class="server-failure">Failed: {{$vm.Error}}</p>
   {{- end}}
@@ -108,6 +111,12 @@
         <div class="card-head"><h2 id="storage-heading">Storage</h2><span class="grow"></span><a class="muted small" href="/volumes">All your volumes</a></div>
         {{- if .Fresh}}
         <p class="notice notice-warn" data-fresh-home>This server has a fresh, empty home of its own, discarded when it is terminated. {{if .HolderHref}}Your home volume is on <a href="{{.HolderHref}}">{{.Holder}}</a>.{{else}}The server that held your home volume is gone; your next server gets it.{{end}}</p>
+        {{- end}}
+        {{- if .Network}}
+        <p class="muted" data-network-home>Your home is a network home, mounted at <span class="mono">{{.Mount}}</span> by the template's script and shared by your servers.</p>
+        {{- end}}
+        {{- if .Local}}
+        <p class="notice notice-warn" data-local-home-storage>A temporary home on this server's own disk, at <span class="mono">{{.Mount}}</span>: the network home couldn't be mounted.</p>
         {{- end}}
         {{- if .Copy}}
         <p class="notice notice-warn" data-copy-home>This server's home is a copy of your home volume from its latest snapshot. Changes to it aren't kept: the copy is deleted when the server is terminated, and never written back. {{if .HolderHref}}Your home volume is on <a href="{{.HolderHref}}">{{.Holder}}</a>.{{end}}</p>

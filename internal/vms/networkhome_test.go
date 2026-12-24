@@ -1,0 +1,329 @@
+package vms_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
+)
+
+// networkSpec is a template spec with a network home; unreachable is
+// its home_network.unreachable.
+func networkSpec(unreachable string) string {
+	return `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "home": {"mode": "network"},
+		"home_network": {"mount_script": "#!/bin/sh\nmount it\n", "unmount_script": "#!/bin/sh\numount it\n",
+		"unreachable": "` + unreachable + `"}}`
+}
+
+// networkServer makes a running server of a network home template.
+func (e *env) networkServer(unreachable string) vms.VM {
+	e.t.Helper()
+	e.template("net", networkSpec(unreachable))
+	v, job := e.create(vms.CreateRequest{Template: "net"})
+	e.runOK(job)
+	if err := e.Bootstrap(v.ID); err != nil {
+		e.t.Fatal(err)
+	}
+	e.wantState(v.ID, vms.StateRunning)
+	return v
+}
+
+func (e *env) homeMode(id string) string {
+	e.t.Helper()
+	h, err := e.svc.HomeOf(e.t.Context(), id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return h.Mode
+}
+
+func TestNetworkHomePlan(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.template("net", networkSpec("local"))
+	v, job := e.create(vms.CreateRequest{Template: "net"})
+	if got := e.homeMode(v.ID); got != vms.HomeNetwork {
+		t.Errorf("home mode before the job = %q", got)
+	}
+	e.runOK(job)
+	p := e.plan(v.ID)
+	if strings.Join(p.Steps, ",") != "sshd,network_mount,account" {
+		t.Errorf("steps = %v", p.Steps)
+	}
+	want := vms.NetworkHomePlan{Home: "/home/ada", MountScript: "#!/bin/sh\nmount it\n", UnmountScript: "#!/bin/sh\numount it\n", Local: true}
+	if p.NetworkHome == nil || *p.NetworkHome != want {
+		t.Errorf("network home = %+v", p.NetworkHome)
+	}
+	// The provider has no volumes; the network home stays.
+	if got := e.homeMode(v.ID); got != vms.HomeNetwork {
+		t.Errorf("home mode = %q", got)
+	}
+	if log := e.eventLog(v.ID); !strings.Contains(log, "a home that isn't a network home") {
+		t.Errorf("events = %s", log)
+	}
+	// Any other home has no network_mount step.
+	if p := e.plan(e.bootstrapping().ID); p.NetworkHome != nil || strings.Contains(strings.Join(p.Steps, ","), vms.StepNetworkMount) {
+		t.Errorf("plan = %+v", p)
+	}
+	// A provider that has said it has no volumes plans none, with the
+	// network home.
+	e.template("net-fail", networkSpec("fail"))
+	w, job := e.create(vms.CreateRequest{Template: "net-fail"})
+	e.runOK(job)
+	if got := e.homeMode(w.ID); got != vms.HomeNetwork {
+		t.Errorf("home mode = %q", got)
+	}
+	if p := e.plan(w.ID); p.NetworkHome == nil || p.NetworkHome.Local {
+		t.Errorf("network home = %+v", p.NetworkHome)
+	}
+}
+
+func TestNetworkHomeNotCountedAsStorage(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	e.template("net", networkSpec("fail"))
+	v, job := e.create(vms.CreateRequest{Template: "net"})
+	e.runOK(job)
+	vols := e.volumesOf(v.ID)
+	if _, ok := vols[vms.VolumeHome]; ok || len(vols) != 1 {
+		t.Errorf("volumes = %+v", vols)
+	}
+	if got := e.homeMode(v.ID); got != vms.HomeNetwork {
+		t.Errorf("home mode = %q", got)
+	}
+	if p := e.plan(v.ID); len(p.Volumes) != 1 || p.Volumes[0].Kind != vms.VolumeData || p.NetworkHome == nil {
+		t.Errorf("plan = %+v", p)
+	}
+	st, err := e.Quotas.Status(e.ctx, vmstest.Ada)
+	if err != nil || st.Usage.StorageBytes != 50<<30 {
+		t.Errorf("storage = %d, %v", st.Usage.StorageBytes, err)
+	}
+}
+
+func TestReportNetworkHome(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var mu sync.Mutex
+	var notices []string
+	e.svc.OnHomeNotice(func(_ context.Context, id, msg string) {
+		mu.Lock()
+		defer mu.Unlock()
+		notices = append(notices, id+": "+msg)
+	})
+	e.template("net", networkSpec("local"))
+	v, job := e.create(vms.CreateRequest{Template: "net"})
+	e.runOK(job)
+	run := e.plan(v.ID).Run
+	report := func(r vms.StepReport) error {
+		r.Run = run
+		return e.svc.ReportStep(t.Context(), v.ID, r)
+	}
+	// A home only goes with a network_mount step's success.
+	for _, r := range []vms.StepReport{
+		{Step: vms.StepSSHD, Status: vms.StatusSucceeded, Home: vms.HomeNetwork},
+		{Step: vms.StepNetworkMount, Status: vms.StatusFailed, Home: vms.HomeLocal},
+		{Step: vms.StepNetworkMount, Status: vms.StatusSucceeded, Home: "volume"},
+	} {
+		if err := report(r); !errors.Is(err, vms.ErrBadReport) {
+			t.Errorf("%+v = %v", r, err)
+		}
+	}
+	if err := report(vms.StepReport{Step: vms.StepNetworkMount, Status: vms.StatusSucceeded, Home: vms.HomeNetwork}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.homeMode(v.ID); got != vms.HomeNetwork || e.svc.HomeNotice(t.Context(), v.ID) != "" || len(notices) != 0 {
+		t.Errorf("home = %q, notices %v", got, notices)
+	}
+	// A temporary home is said once, and in every new session.
+	for range 2 {
+		if err := report(vms.StepReport{Step: vms.StepNetworkMount, Status: vms.StatusSucceeded, Home: vms.HomeLocal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := e.homeMode(v.ID); got != vms.HomeLocal {
+		t.Errorf("home mode = %q", got)
+	}
+	if got := e.svc.HomeNotice(t.Context(), v.ID); got != vms.LocalHomeMessage {
+		t.Errorf("notice = %q", got)
+	}
+	mu.Lock()
+	if len(notices) != 1 || notices[0] != v.ID+": "+vms.LocalHomeMessage {
+		t.Errorf("notices = %v", notices)
+	}
+	mu.Unlock()
+	if n := strings.Count(e.eventLog(v.ID), "a temporary home on the server's own disk"); n != 1 {
+		t.Errorf("the log says so %d times", n)
+	}
+	// The network home mounted again ends it.
+	if err := report(vms.StepReport{Step: vms.StepNetworkMount, Status: vms.StatusSucceeded, Home: vms.HomeNetwork}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.homeMode(v.ID); got != vms.HomeNetwork || e.svc.HomeNotice(t.Context(), v.ID) != "" {
+		t.Errorf("home mode = %q", got)
+	}
+	if log := e.eventLog(v.ID); !strings.Contains(log, "the network home is mounted again") {
+		t.Errorf("events = %s", log)
+	}
+	if got := e.svc.HomeNotice(t.Context(), "nope"); got != "" {
+		t.Errorf("unknown server's notice = %q", got)
+	}
+}
+
+func TestStopUnmountsNetworkHome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fn   vms.Unmounter
+		want string
+	}{
+		{"output", func(context.Context, string) (string, error) { return "unmounted /home/ada", nil },
+			"the network home is unmounted:\nunmounted /home/ada"},
+		{"quiet", func(context.Context, string) (string, error) { return "", nil }, "home the network home is unmounted"},
+		{"failed", func(context.Context, string) (string, error) { return "", errors.New("busy") },
+			"unmounting the network home failed; going on: busy"},
+		{"no agent", nil, "the agent isn't connected, so the network home wasn't unmounted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			v := e.networkServer("fail")
+			var asked string
+			if tc.fn != nil {
+				e.SetUnmount(func(ctx context.Context, id string) (string, error) {
+					asked = id
+					return tc.fn(ctx, id)
+				})
+			}
+			_, job, err := e.svc.Stop(e.ctx, v.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateStopped)
+			if log := e.eventLog(v.ID); !strings.Contains(log, tc.want) {
+				t.Errorf("events = %s", log)
+			}
+			if tc.fn != nil && asked != v.ID {
+				t.Errorf("asked %q", asked)
+			}
+		})
+	}
+}
+
+func TestStopOtherHomeDoesNotUnmount(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.bootstrapping()
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.SetUnmount(func(context.Context, string) (string, error) {
+		t.Error("unmount asked for a home that isn't a network home")
+		return "", nil
+	})
+	_, job, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	if log := e.eventLog(v.ID); strings.Contains(log, "unmount") {
+		t.Errorf("events = %s", log)
+	}
+}
+
+func TestTerminateHoldsAgentForUnmount(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.networkServer("local")
+	held := e.liveCerts(v.ID)
+	if len(held) == 0 {
+		t.Fatal("no agent certificate")
+	}
+	var live []string
+	e.SetUnmount(func(context.Context, string) (string, error) {
+		live = e.liveCerts(v.ID)
+		return "", nil
+	})
+	_, job, err := e.svc.Terminate(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The agent keeps its certificate for the unmount, and gets no plan.
+	if got := e.liveCerts(v.ID); len(got) != len(held) {
+		t.Errorf("live certificates = %v", got)
+	}
+	if _, err := e.svc.Plan(t.Context(), v.ID, held[0]); err == nil {
+		t.Error("a terminating server's agent got a plan")
+	}
+	e.runOK(job)
+	if len(live) != len(held) {
+		t.Errorf("certificates at the unmount = %v", live)
+	}
+	if got := e.liveCerts(v.ID); len(got) != 0 {
+		t.Errorf("live certificates after the job = %v", got)
+	}
+	e.wantState(v.ID, vms.StateTerminated)
+	// The timer finds them revoked already.
+	e.clock.Advance(vms.UnmountTimeout)
+}
+
+func TestTerminateHoldEndsWithoutTheJob(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.networkServer("fail")
+	if _, _, err := e.svc.Terminate(e.ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(vms.UnmountTimeout - time.Second)
+	if len(e.liveCerts(v.ID)) == 0 {
+		t.Fatal("revoked before the hold ended")
+	}
+	e.clock.Advance(time.Second)
+	if got := e.liveCerts(v.ID); len(got) != 0 {
+		t.Errorf("live certificates = %v", got)
+	}
+}
+
+func TestTerminateUnmountWithinTheHold(t *testing.T) {
+	t.Parallel()
+	// A job that runs late gets what is left of the hold: here almost
+	// nothing, so the unmount runs out of time.
+	e := newEnv(t)
+	v := e.networkServer("fail")
+	e.SetUnmount(func(ctx context.Context, _ string) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	_, job, err := e.svc.Terminate(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(vms.UnmountTimeout - time.Millisecond)
+	e.runOK(job)
+	if log := e.eventLog(v.ID); !strings.Contains(log, "unmounting the network home ran out of time") {
+		t.Errorf("events = %s", log)
+	}
+
+	// Past the hold the job doesn't ask at all.
+	e2 := newEnv(t)
+	w := e2.networkServer("fail")
+	e2.SetUnmount(func(context.Context, string) (string, error) {
+		t.Error("asked past the hold")
+		return "", nil
+	})
+	_, job, err = e2.svc.Terminate(e2.ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.clock.Advance(vms.UnmountTimeout)
+	e2.runOK(job)
+	e2.wantState(w.ID, vms.StateTerminated)
+	if log := e2.eventLog(w.ID); strings.Contains(log, "unmount") {
+		t.Errorf("events = %s", log)
+	}
+}

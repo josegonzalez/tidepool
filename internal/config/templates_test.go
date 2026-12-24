@@ -122,15 +122,22 @@ func TestResolveTemplateProblems(t *testing.T) {
 		`{"provider":"d","regions":["a b"]}`:                          "regions[0]: must be a region name",
 		`{"provider":"d","regions":["a","a"]}`:                        `regions[1]: "a" is listed twice`,
 		`{"provider":"d","agent_install":"magic"}`:                    "agent_install: must be one of prebaked, cloud_init",
-		`{"provider":"d","setup_script":"` + strings.Repeat("x", MaxSetupScript+1) + `"}`:      "setup_script: must be UTF-8",
-		`{"provider":"d","home_seed":{"mode":"both"}}`:                                         "home_seed.mode: must be one of files, volume",
-		`{"provider":"d","home_seed":{"mode":"volume","snapshot":"s"},"home":{"mode":"sync"}}`: "home_seed.mode: volume needs home.mode block",
-		`{"provider":"d","home_seed":{"mode":"volume"}}`:                                       "home_seed.snapshot: must be set unless",
-		`{"provider":"d","home_seed":{"snapshot":"s"}}`:                                        "home_seed.snapshot: applies only",
-		`{"provider":"d","home_seed":{"user_snapshots":true}}`:                                 "home_seed.user_snapshots: applies only",
-		`{"provider":"d","home_seed":{"snapshot":"a\u0000"}}`:                                  "home_seed.snapshot: must be at most",
-		`{"provider":"d","connect":{"on_stopped":"wait"}}`:                                     "connect.on_stopped: must be one of",
-		`{"provider":"d","home":{"second_server":"require_network"}}`:                          "require_network needs home.mode network",
+		`{"provider":"d","setup_script":"` + strings.Repeat("x", MaxSetupScript+1) + `"}`:                                                                 "setup_script: must be UTF-8",
+		`{"provider":"d","home_seed":{"mode":"both"}}`:                                                                                                    "home_seed.mode: must be one of files, volume",
+		`{"provider":"d","home_seed":{"mode":"volume","snapshot":"s"},"home":{"mode":"sync"}}`:                                                            "home_seed.mode: volume needs home.mode block",
+		`{"provider":"d","home_seed":{"mode":"volume"}}`:                                                                                                  "home_seed.snapshot: must be set unless",
+		`{"provider":"d","home_seed":{"snapshot":"s"}}`:                                                                                                   "home_seed.snapshot: applies only",
+		`{"provider":"d","home_seed":{"user_snapshots":true}}`:                                                                                            "home_seed.user_snapshots: applies only",
+		`{"provider":"d","home_seed":{"snapshot":"a\u0000"}}`:                                                                                             "home_seed.snapshot: must be at most",
+		`{"provider":"d","connect":{"on_stopped":"wait"}}`:                                                                                                "connect.on_stopped: must be one of",
+		`{"provider":"d","home":{"second_server":"require_network"}}`:                                                                                     "require_network needs home.mode network",
+		`{"provider":"d","home":{"mode":"network"}}`:                                                                                                      "home_network.mount_script: must be set for home.mode network",
+		`{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":" \n"}}`:                                                                "home_network.mount_script: must be set",
+		`{"provider":"d","home_network":{"mount_script":"mount"}}`:                                                                                        `home_network.mount_script: applies only to home.mode network; got "block"`,
+		`{"provider":"d","home_network":{"unmount_script":"umount"}}`:                                                                                     "home_network.unmount_script: applies only",
+		`{"provider":"d","home_network":{"unreachable":"retry"}}`:                                                                                         "home_network.unreachable: must be one of fail, local",
+		`{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"a\u0000"}}`:                                                            "home_network.mount_script: must be UTF-8",
+		`{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"m","unmount_script":"` + strings.Repeat("x", MaxSetupScript+1) + `"}}`: "home_network.unmount_script: must be UTF-8",
 	} {
 		_, err := resolve(t, c, spec)
 		var ve *ValidationError
@@ -148,6 +155,17 @@ func TestResolveTemplateProblems(t *testing.T) {
 	}
 	if _, err := resolve(t, c, `{"provider":"d","home_seed":{"mode":"volume","user_snapshots":true}}`); err != nil {
 		t.Errorf("user snapshots alone: %v", err)
+	}
+	// A network home with its scripts, shared live by the owner's
+	// servers, is valid, and unreachable defaults to fail.
+	set, err := resolve(t, c, `{"provider":"d","home":{"mode":"network","second_server":"require_network"},
+		"home_network":{"mount_script":"mount","unmount_script":"umount","unreachable":"local"}}`)
+	if err != nil || set.HomeNetwork != (HomeNetwork{MountScript: "mount", UnmountScript: "umount", Unreachable: "local"}) {
+		t.Errorf("network home = %+v, %v", set.HomeNetwork, err)
+	}
+	if set, err := resolve(t, c, `{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"m"}}`); err != nil ||
+		set.HomeNetwork.Unreachable != "fail" {
+		t.Errorf("default = %+v, %v", set.HomeNetwork, err)
 	}
 }
 

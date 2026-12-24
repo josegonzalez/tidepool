@@ -5899,8 +5899,10 @@ components:
           $ref: "#/components/schemas/BootstrapStatus"
     BootstrapStep:
       type: string
-      description: A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
-      enum: [mounts, sshd, setup_script, account, sync_restore]
+      description: >-
+        A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD
+        §7.9.6), and `sync_restore` restores a sync home (PRD §7.9.5).
+      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -6051,6 +6053,32 @@ components:
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
           items:
             type: string
+        network_home:
+          $ref: "#/components/schemas/AgentNetworkHome"
+    AgentNetworkHome:
+      type: object
+      required: [home, mount_script, unmount_script, unreachable]
+      additionalProperties: false
+      description: >-
+        A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount
+        script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`,
+        `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID` and `TIDEPOOL_HOME_NEW` in its
+        environment. Absent for any other home.
+      properties:
+        home:
+          type: string
+          description: The home's path, an absolute path, where the mount script mounts it.
+        mount_script:
+          type: string
+        unmount_script:
+          type: string
+        unreachable:
+          type: string
+          enum: [fail, local]
+          x-enum-varnames: [AgentNetworkHomeUnreachableFail, AgentNetworkHomeUnreachableLocal]
+          description: >-
+            What a server gets when the mount script fails its last attempt: `fail` fails the bootstrap, and `local`
+            a temporary home on the server's own disk.
     AgentSyncPlan:
       type: object
       required: [home, push_interval_seconds, excludes, max_bytes]
@@ -6468,14 +6496,16 @@ components:
       properties:
         mode:
           type: string
-          enum: [none, volume, fresh, copy]
-          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh, VMHomeModeCopy]
+          enum: [none, volume, fresh, copy, network, local]
+          x-enum-varnames: [VMHomeModeNone, VMHomeModeVolume, VMHomeModeFresh, VMHomeModeCopy, VMHomeModeNetwork, VMHomeModeLocal]
           description: >-
             `volume` for the owner's home volume, `fresh` for an empty home of the server's own, discarded at
             terminate, because the home volume was attached to another server, `copy` for a writable copy of the home
             from its latest snapshot (`home.second_server: snapshot_copy`), discarded at terminate and never written
-            back, and `none` for a home on the server's
-            own disk (a template whose home mode isn't `block`, or a provider without volumes).
+            back, `network` for a network home the template's mount script mounts (PRD §7.9.6), `local` for a
+            network home's temporary stand-in on the server's own disk, as the mount script failed at the last boot,
+            and `none` for a home on the server's own disk (a template whose home mode isn't `block` or `network`,
+            or a provider without volumes).
         holder_id:
           type: string
           description: For `fresh` and `copy`, the server that held the home volume.
@@ -6644,6 +6674,13 @@ components:
           $ref: "#/components/schemas/BootstrapStatus"
         detail:
           type: string
+        home:
+          type: string
+          enum: [network, local]
+          x-enum-varnames: [AgentStepMessageHomeNetwork, AgentStepMessageHomeLocal]
+          description: >-
+            On a `network_mount` step's success, the home the server got: `network` for the network home, or `local`
+            for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
     AgentBootstrapMessage:
       type: object
       description: >-
@@ -8230,6 +8267,26 @@ components:
           enum: [prebaked, cloud_init]
         setup_script:
           type: string
+        home_network:
+          type: object
+          additionalProperties: false
+          description: >-
+            How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which
+            only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the
+            mount script keeps failing.
+          properties:
+            mount_script:
+              type: string
+              description: Mounts the owner's home at `$TIDEPOOL_HOME` at every boot.
+            unmount_script:
+              type: string
+              description: Unmounts it before a stop or terminate.
+            unreachable:
+              type: string
+              enum: [fail, local]
+              description: >-
+                `fail` (the default) fails the bootstrap when the mount script fails its last attempt, and `local`
+                gives the server a temporary home on its own disk, with a warning in every session and on its page.
         home_seed:
           $ref: "#/components/schemas/TemplateHomeSeed"
         data_seed:
@@ -8463,7 +8520,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
-          required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_seed,
+          required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_network, home_seed,
             data_seed, devcontainers, sudo, connect, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]

@@ -88,7 +88,11 @@ type ServerOptions struct {
 	// any other user is refused.
 	Accounts func() []Account
 	// Taps opens each session's watch. Required.
-	Taps   Tapper
+	Taps Tapper
+	// Notice, when set, returns a line written to the user of each
+	// session that starts a shell or a command, "" for none, as a
+	// temporary home's warning (§7.9.6). It isn't recorded.
+	Notice func() string
 	Logger *slog.Logger
 	Clock  clock.Clock
 	// peer reads the user at the other end of a connection; peerUID
@@ -421,7 +425,7 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 			acc.ID, acc.Token = id, token
 		}
 	}
-	s.session(ctx, c, acct, t, acc)
+	s.session(ctx, c, acct, t, acc, true)
 }
 
 // resume goes on recording a session an agent that stopped left open.
@@ -439,15 +443,23 @@ func (s *Server) resume(ctx context.Context, c *net.UnixConn, acct Account, b []
 		return
 	}
 	s.log.Info("agent: resumed a direct session", slog.String("session", r.ID))
-	s.session(ctx, c, acct, t, Accepted{ID: r.ID, Token: r.Token, Frames: n})
+	s.session(ctx, c, acct, t, Accepted{ID: r.ID, Token: r.Token, Frames: n}, false)
 }
 
-// session accepts a session and relays it until it ends.
-func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, t gateway.SessionTap, acc Accepted) {
+// session accepts a session and relays it until it ends. A new one
+// (fresh) that isn't a file transfer's gets the Notice line, if any.
+func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, t gateway.SessionTap, acc Accepted, fresh bool) {
 	l := s.liveOf(c)
 	l.mu.Lock()
 	l.uid, l.started = acct.UID, true
 	err := WriteJSON(c, FrameAccept, acc)
+	if err == nil && fresh && !l.quiet && s.o.Notice != nil {
+		if msg := s.o.Notice(); msg != "" {
+			_ = c.SetWriteDeadline(time.Now().Add(cmp.Or(s.noticeTimeout, noticeWriteTimeout)))
+			err = WriteJSON(c, FrameNotice, Message{Message: msg})
+			_ = c.SetWriteDeadline(time.Time{})
+		}
+	}
 	l.mu.Unlock()
 	if err != nil {
 		t.Close(gateway.EndClient)
