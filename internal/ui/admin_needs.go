@@ -57,6 +57,31 @@ type needsView struct {
 	// days, and OffboardHeld those an offboarding hold keeps (§7.26.2).
 	Offboarding  []needsOffboard
 	OffboardHeld []needsOffboard
+	// Disk is set while the free space on the recordings' disk is below
+	// its reserve; ArchiveUnconfigured while the archive backend is s3
+	// without object storage; ArchiveFailures are the recordings whose
+	// archive keeps failing, the first of ArchiveFailuresTotal (§7.16).
+	Disk                 *needsDisk
+	ArchiveUnconfigured  bool
+	ArchiveFailures      []needsArchive
+	ArchiveFailuresTotal int
+	// Stranded are the archived recordings whose archive backend isn't
+	// the one configured, the first of StrandedTotal (§7.16).
+	Stranded      []needsArchive
+	StrandedTotal int
+}
+
+// needsDisk is the recordings' disk below its reserve.
+type needsDisk struct {
+	Free, Reserve string
+	Critical      bool
+	Checked       timeText
+}
+
+// needsArchive is a recording whose archive keeps failing.
+type needsArchive struct {
+	SessionID, Target, Error string
+	Since                    timeText
 }
 
 // needsOffboard is a disabled user whose data is deleted soon, or held.
@@ -286,6 +311,30 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 		for _, o := range held {
 			v.OffboardHeld = append(v.OffboardHeld, needsOffboard{UserID: o.UserID, Username: o.Username, Reason: o.HoldReason,
 				At: dateOf(o.HoldAt)})
+		}
+	}
+	if u.sessions != nil {
+		if d := u.sessions.Disk(); d.Low {
+			v.Disk = &needsDisk{Free: size(d.Free), Reserve: size(d.Reserve), Critical: d.Critical, Checked: timeOf(d.At)}
+		}
+		v.ArchiveUnconfigured = u.sessions.ArchiveUnconfigured()
+		failures, total, err := u.sessions.ArchiveFailures(ctx)
+		if err != nil {
+			return nil, err
+		}
+		v.ArchiveFailuresTotal = total
+		for _, f := range failures {
+			v.ArchiveFailures = append(v.ArchiveFailures, needsArchive{SessionID: f.SessionID, Target: f.TargetName,
+				Error: f.Error, Since: timeOf(f.At)})
+		}
+		stranded, total, err := u.sessions.Stranded(ctx)
+		if err != nil {
+			return nil, err
+		}
+		v.StrandedTotal = total
+		for _, f := range stranded {
+			v.Stranded = append(v.Stranded, needsArchive{SessionID: f.SessionID, Target: f.TargetName, Error: f.Error,
+				Since: timeOf(f.At)})
 		}
 	}
 	for _, c := range checks {

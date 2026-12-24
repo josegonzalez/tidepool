@@ -65,6 +65,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/reconcile/reconcileapi"
 	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/recording/archive"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -443,6 +444,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// <data_dir>/recordings. Sessions a stopped server left open are
 	// closed before the gateway listens. A session that ends with its
 	// recording on disk queues the recording for search (§7.30.1).
+	// Recordings are archived, deleted and rehydrated by jobs under the
+	// retention stored with them (§7.16), the archive script's calls
+	// running in working directories under <data_dir>/archive-runs,
+	// cleared at startup; a free-space reserve refuses new sessions when
+	// the disk runs low.
+	if err := os.RemoveAll(filepath.Join(dataDir, archive.RunDir)); err != nil {
+		return fmt.Errorf("clearing the archive run directory: %w", err)
+	}
 	var searchIndex *search.Index
 	sessions, err := recording.New(recording.Options{Store: st, Recorder: rec, Feed: feed,
 		Finished: func(ctx context.Context, tx *sql.Tx, id string) error { return searchIndex.EnqueueTx(ctx, tx, id) },
@@ -450,7 +459,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Retention: func() recording.Retention {
 			r := mgr.Current().Retention.Recordings
 			return recording.Retention{ArchiveAfter: r.ArchiveAfter.Std(), Local: r.Local.Std(), Archive: r.Archive.Std()}
-		}, Clock: c.clock, Logger: logger})
+		}, Config: mgr.Current, Queue: queue, Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -717,6 +726,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { vmSvc.RunSyncSweep(runCtx); close(syncSweepDone) }()
 	offboardDone := make(chan struct{})
 	go func() { offboarder.Run(runCtx); close(offboardDone) }()
+	// The recording retention sweep runs hourly, and the disk reserve
+	// is watched every 10 seconds (§7.16).
+	retentionDone := make(chan struct{})
+	go func() { sessions.RunRetention(runCtx); close(retentionDone) }()
+	diskDone := make(chan struct{})
+	go func() { sessions.RunDiskWatch(runCtx); close(diskDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -778,6 +793,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-expiryDone
 	<-syncSweepDone
 	<-offboardDone
+	<-retentionDone
+	<-diskDone
 	return err
 }
 

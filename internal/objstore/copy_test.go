@@ -2,6 +2,8 @@ package objstore_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -88,5 +90,37 @@ func TestPutCopyDeleteErrors(t *testing.T) {
 	c, _ = objstore.New(cfg, nil, nil)
 	if err := c.Put(ctx, "k", nil); err == nil || strings.Contains(err.Error(), "Signature") {
 		t.Errorf("unreachable Put = %v", err)
+	}
+}
+
+func TestPutReader(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := objstoretest.New(t, nil)
+	c, err := objstore.New(f.Config(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "a recording"
+	sum := sha256.Sum256([]byte(body))
+	if err := c.PutReader(ctx, "r/one.cast", strings.NewReader(body), int64(len(body)), hex.EncodeToString(sum[:])); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := f.Get("r/one.cast"); !ok || string(b) != body {
+		t.Errorf("stored = %q, %v", b, ok)
+	}
+	empty := sha256.Sum256(nil)
+	if err := c.PutReader(ctx, "r/empty.cast", strings.NewReader(""), 0, hex.EncodeToString(empty[:])); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := f.Get("r/empty.cast"); !ok || len(b) != 0 {
+		t.Errorf("empty = %q, %v", b, ok)
+	}
+	// A body that doesn't match its checksum is refused by the store.
+	if err := c.PutReader(ctx, "r/bad.cast", strings.NewReader("other bytes"), 11, hex.EncodeToString(sum[:])); err == nil {
+		t.Error("a mismatched body was stored")
+	}
+	if err := c.PutReader(ctx, "r/x", strings.NewReader(body), 1, "nothex"); err == nil {
+		t.Error("a bad checksum was taken")
 	}
 }

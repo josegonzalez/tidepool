@@ -288,6 +288,14 @@ var DefaultRules = map[string]Rule{
 	"GET /api/recordings/{id}.cast":  {},
 	"GET /sessions":                  ruleRead,
 	"GET /sessions/{id}":             ruleRead,
+	// Fetching an archived recording back (§7.16) is part of reading
+	// it: a POST that a read token may make, one of the exceptions to
+	// write methods needing a wider scope (§7.26.3). The page's button
+	// takes a browser session.
+	"POST /api/recordings/{id}/rehydrate": {Scope: ScopeRead},
+	"GET /api/recordings/{id}/rehydrate":  {},
+	"GET /sessions/{id}/rehydrate":        ruleRead,
+	"POST /sessions/{id}/rehydrate":       ruleBrowser,
 
 	// Quotas (PRD §7.21): any token reads its user's own; admins read
 	// everyone's and set them, through the API with an admin-scope token

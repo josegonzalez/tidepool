@@ -94,6 +94,63 @@
       </table>
     </section>
     {{- end}}
+    {{- with .Disk}}
+    <section class="card" aria-labelledby="disk-heading" data-disk-low>
+      <div class="card-head">
+        <h2 id="disk-heading">Control server disk below its reserve</h2>
+      </div>
+      <p class="needs-note"><span class="chip chip-danger">{{.Free}} free</span> of a {{.Reserve}} reserve, as of <time datetime="{{.Checked.ISO}}">{{.Checked.Text}}</time>.</p>
+      <p class="muted small needs-note">New sessions are refused until the free space is back above the reserve (<code>retention.recordings.disk_reserve</code>).{{if .Critical}} Running recorded sessions are ending too, since less than 1 GiB is free.{{end}} Recordings are never deleted early to make room: free space on the disk, or archive recordings sooner.</p>
+    </section>
+    {{- end}}
+    {{- if .ArchiveUnconfigured}}
+    <section class="card" aria-labelledby="archive-config-heading" data-archive-unconfigured>
+      <div class="card-head">
+        <h2 id="archive-config-heading">Recordings aren't archived</h2>
+      </div>
+      <p class="muted small needs-note">The archive backend is <code>s3</code>, but <code>storage.object_storage</code> isn't set, so recordings stay on the control server's disk and nothing is deleted from it. Set the object storage, choose the <code>script</code> backend, or set <code>archive.backend: none</code> to keep recordings on the disk on purpose.</p>
+    </section>
+    {{- end}}
+    {{- if .ArchiveFailures}}
+    <section class="card" aria-labelledby="archive-failed-heading" data-archive-failures>
+      <div class="card-head">
+        <h2 id="archive-failed-heading">Recordings that failed to archive <span class="muted">({{.ArchiveFailuresTotal}})</span></h2>
+      </div>
+      <p class="muted small needs-note">These recordings couldn't be copied to the archive backend. They stay on the control server's disk and are tried again 6 hours after they failed.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Session</th><th scope="col" role="columnheader">Error</th><th scope="col" role="columnheader">Failed</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .ArchiveFailures}}
+          <tr role="row" data-archive-failure="{{.SessionID}}">
+            <td role="cell" data-label="Session"><a href="/sessions/{{.SessionID}}">{{.Target}}</a></td>
+            <td role="cell" data-label="Error" class="small needs-error">{{.Error}}</td>
+            <td role="cell" data-label="Failed"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
+    {{- if .Stranded}}
+    <section class="card" aria-labelledby="archive-stranded-heading" data-archive-stranded>
+      <div class="card-head">
+        <h2 id="archive-stranded-heading">Recordings in an archive that isn't configured <span class="muted">({{.StrandedTotal}})</span></h2>
+      </div>
+      <p class="muted small needs-note">These recordings were archived to a backend that isn't the one configured now. They can't be fetched back, and their deletion waits, until that backend is configured again.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Session</th><th scope="col" role="columnheader">Why</th><th scope="col" role="columnheader">Archived</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Stranded}}
+          <tr role="row" data-archive-stranded-row="{{.SessionID}}">
+            <td role="cell" data-label="Session"><a href="/sessions/{{.SessionID}}">{{.Target}}</a></td>
+            <td role="cell" data-label="Why" class="small needs-error">{{.Error}}</td>
+            <td role="cell" data-label="Archived"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
     {{- if .Stuck}}
     <section class="card" aria-labelledby="stuck-heading" data-stuck-jobs>
       <div class="card-head">

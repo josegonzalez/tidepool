@@ -54,6 +54,17 @@ type vmSite struct {
 	mu       sync.Mutex
 	perms    permissions.Permissions
 	permsErr error
+	// free is the free disk space the sessions see; plenty when 0.
+	free int64
+}
+
+func (s *vmSite) freeSpace(string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.free == 0 {
+		return 1 << 50, nil
+	}
+	return s.free, nil
 }
 
 func newVMSite(t *testing.T) *vmSite { t.Helper(); return newVMSiteOn(t, nil) }
@@ -77,7 +88,8 @@ func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Option
 		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
 			return recording.TargetInfo{}, nil
 		},
-		DataDir: func() string { return s.dataDir }, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
+		DataDir: func() string { return s.dataDir }, Config: func() *config.Config { return s.Config }, Queue: s.Queue,
+		FreeSpace: s.freeSpace, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -339,11 +339,20 @@ func redactURL(err error) error {
 // send makes a request the client signed itself, and closes the answer,
 // returning a StatusError for one that wasn't a success.
 func (c *Client) send(ctx context.Context, op, method, rawURL string, body []byte, headers map[string]string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
+	return c.sendReader(ctx, op, method, rawURL, bytes.NewReader(body), int64(len(body)), headers)
+}
+
+// sendReader is send of size bytes read from body.
+func (c *Client) sendReader(ctx context.Context, op, method, rawURL string, body io.Reader, size int64,
+	headers map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, err
 	}
-	req.ContentLength = int64(len(body))
+	req.ContentLength = size
+	if size == 0 {
+		req.Body = http.NoBody
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -367,6 +376,19 @@ func (c *Client) Put(ctx context.Context, key string, body []byte) error {
 		return err
 	}
 	_, err = c.send(ctx, "put", http.MethodPut, u, body, headers)
+	return err
+}
+
+// PutReader stores size bytes read from body at key, signing that size
+// and sum, their hex SHA-256, so the store refuses a body that doesn't
+// match: a large object is sent without holding it in memory. A single
+// PUT holds at most 5 GiB on S3.
+func (c *Client) PutReader(ctx context.Context, key string, body io.Reader, size int64, sum string) error {
+	u, headers, err := c.PresignPut(key, size, sum, presignedTTL)
+	if err != nil {
+		return err
+	}
+	_, err = c.sendReader(ctx, "put", http.MethodPut, u, body, size, headers)
 	return err
 }
 

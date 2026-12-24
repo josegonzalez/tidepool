@@ -5037,7 +5037,9 @@ paths:
         would pass 1 GiB `413 recording_too_large`. An agent sends at most
         2 pieces at once, and a burst of 32 pieces, then one each 250 ms (up
         to 4 MiB a second); past that it is refused with `429 rate_limited`
-        and a `Retry-After`. Served on
+        and a `Retry-After`. While the control server's disk is almost
+        full (PRD §7.16) it answers `503 disk_full` with a `Retry-After`,
+        and the agent keeps the recording in its spool. Served on
         the agent listener.
       security: []
       parameters:
@@ -5088,6 +5090,19 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          description: The control server's disk is almost full; send the piece again later.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Retry-After:
+              description: Seconds to wait before sending again.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /agent/download:
     get:
@@ -5829,10 +5844,12 @@ paths:
       summary: Download a recording
       description: |
         A recording as its asciicast v2 file (PRD §7.15.2, §10.2), to a
-        caller who can see its session. A recording still being recorded,
-        or no longer on the control server's disk, answers `409 conflict`
-        (rehydrating archived recordings comes with the archive, PRD
-        §7.16).
+        caller who can see its session, while it is on the control
+        server's disk (`on_disk`). A recording still being recorded
+        answers `409 conflict`, an archived one whose local copy is gone
+        `409 recording_archived` until it is rehydrated
+        (`POST /api/recordings/{id}/rehydrate`, PRD §7.16), and one
+        deleted under its retention `409 recording_deleted`.
       responses:
         "200":
           description: The recording.
@@ -5848,6 +5865,98 @@ paths:
             application/x-asciicast:
               schema:
                 type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/recordings/{id}/rehydrate:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getRehydrate
+      tags: [Sessions]
+      summary: How fetching a recording back is going
+      description: |
+        Answers the recording with its `rehydrate` while a fetch was
+        asked for (PRD §7.16), without starting one, and a `Retry-After`
+        while it is queued or running. A client polls this after the
+        `POST` until `on_disk` or a `failed` rehydrate.
+      responses:
+        "200":
+          description: The recording.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Retry-After:
+              description: Seconds to wait before asking again, while the fetch is queued or running.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recording"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: rehydrateRecording
+      tags: [Sessions]
+      summary: Fetch a recording back from the archive
+      description: |
+        Starts fetching an archived recording whose local copy is gone
+        back to the control server's disk for playback (PRD §7.16),
+        audited as `recording.rehydrate`, and answers how it is going:
+        `202` with the recording and its `rehydrate` progress while it
+        runs or once it failed, and `200` once the recording is on the
+        disk. Asking again while it runs starts nothing new. A fetch that
+        failed for good within the last 10 minutes is answered as
+        failed, without starting another, unless `retry=1`. A read token
+        may make this request. A recording still being recorded answers
+        `409 conflict`, one deleted under its retention
+        `409 recording_deleted`, and one in an archive backend that isn't
+        configured `409 archive_unavailable`.
+      parameters:
+        - name: retry
+          in: query
+          description: "`1` starts a new fetch even when the last one failed within 10 minutes."
+          schema:
+            type: string
+            enum: ["1"]
+      responses:
+        "200":
+          description: The recording is on the disk.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recording"
+        "202":
+          description: The recording is being fetched back, or the fetch failed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Retry-After:
+              description: Seconds to wait before asking again, while the fetch is queued or running.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recording"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -6466,7 +6575,7 @@ components:
         end_reason:
           type: string
           description: Why it ended.
-          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart, max_duration, idle_disconnect, access_revoked]
+          enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart, max_duration, idle_disconnect, access_revoked, disk_full]
         exit_status:
           type: integer
         client_addr:
@@ -6577,7 +6686,7 @@ components:
           description: The message of the side that failed it.
     Recording:
       type: object
-      required: [id, policy, state, incomplete]
+      required: [id, policy, state, incomplete, on_disk]
       description: A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
       properties:
         id:
@@ -6597,9 +6706,50 @@ components:
         incomplete:
           type: boolean
           description: The recording stopped early, when a write failed or the control server stopped while it ran.
+        on_disk:
+          type: boolean
+          description: |
+            It has a copy on the control server's disk to play and
+            download: `local`, `rehydrated`, or `archived` while its local
+            copy is still kept (PRD §7.16).
         url:
           type: string
-          description: Where to download it, once it is `local`.
+          description: Where to download it, while it is `on_disk`.
+        archived_at:
+          type: string
+          format: date-time
+          description: When it was copied to the archive backend.
+        local_delete_at:
+          type: string
+          format: date-time
+          description: When its local copy is deleted, once it is archived or rehydrated and isn't under legal hold.
+        delete_at:
+          type: string
+          format: date-time
+          description: When it is deleted for good, unless it is under legal hold.
+        deleted_at:
+          type: string
+          format: date-time
+          description: When it was deleted under its retention.
+        rehydrate:
+          $ref: "#/components/schemas/RehydrateStatus"
+    RehydrateStatus:
+      type: object
+      required: [state, fetched_bytes, size_bytes]
+      description: How fetching an archived recording back from the archive is going (PRD §7.16).
+      properties:
+        state:
+          type: string
+          enum: [queued, running, failed, done]
+        fetched_bytes:
+          type: integer
+          format: int64
+        size_bytes:
+          type: integer
+          format: int64
+        error:
+          type: string
+          description: Why it failed; an archive script's stderr only for admins.
     SessionPage:
       type: object
       required: [items]

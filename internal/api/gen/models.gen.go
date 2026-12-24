@@ -1108,6 +1108,30 @@ func (e RecordingAccess) Valid() bool {
 	}
 }
 
+// Defines values for RehydrateStatusState.
+const (
+	RehydrateStatusStateDone    RehydrateStatusState = "done"
+	RehydrateStatusStateFailed  RehydrateStatusState = "failed"
+	RehydrateStatusStateQueued  RehydrateStatusState = "queued"
+	RehydrateStatusStateRunning RehydrateStatusState = "running"
+)
+
+// Valid indicates whether the value is a known member of the RehydrateStatusState enum.
+func (e RehydrateStatusState) Valid() bool {
+	switch e {
+	case RehydrateStatusStateDone:
+		return true
+	case RehydrateStatusStateFailed:
+		return true
+	case RehydrateStatusStateQueued:
+		return true
+	case RehydrateStatusStateRunning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	RoleAdmin     Role = "admin"
@@ -1148,6 +1172,7 @@ func (e SearchMatchSource) Valid() bool {
 const (
 	AccessRevoked   SessionEndReason = "access_revoked"
 	ClientClosed    SessionEndReason = "client_closed"
+	DiskFull        SessionEndReason = "disk_full"
 	Exit            SessionEndReason = "exit"
 	GatewayClosed   SessionEndReason = "gateway_closed"
 	IdleDisconnect  SessionEndReason = "idle_disconnect"
@@ -1164,6 +1189,8 @@ func (e SessionEndReason) Valid() bool {
 	case AccessRevoked:
 		return true
 	case ClientClosed:
+		return true
+	case DiskFull:
 		return true
 	case Exit:
 		return true
@@ -2632,6 +2659,21 @@ func (e StreamEventsParamsWho) Valid() bool {
 	case StreamEventsParamsWhoAll:
 		return true
 	case StreamEventsParamsWhoMine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RehydrateRecordingParamsRetry.
+const (
+	N1 RehydrateRecordingParamsRetry = "1"
+)
+
+// Valid indicates whether the value is a known member of the RehydrateRecordingParamsRetry enum.
+func (e RehydrateRecordingParamsRetry) Valid() bool {
+	switch e {
+	case N1:
 		return true
 	default:
 		return false
@@ -4461,16 +4503,35 @@ type QuotaStatus struct {
 
 // Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
 type Recording struct {
-	Id string `json:"id"`
+	// ArchivedAt When it was copied to the archive backend.
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
+
+	// DeleteAt When it is deleted for good, unless it is under legal hold.
+	DeleteAt *time.Time `json:"delete_at,omitempty"`
+
+	// DeletedAt When it was deleted under its retention.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	Id        string     `json:"id"`
 
 	// Incomplete The recording stopped early, when a write failed or the control server stopped while it ran.
-	Incomplete bool            `json:"incomplete"`
-	Policy     RecordingPolicy `json:"policy"`
-	Sha256     *string         `json:"sha256,omitempty"`
-	SizeBytes  *int64          `json:"size_bytes,omitempty"`
-	State      RecordingState  `json:"state"`
+	Incomplete bool `json:"incomplete"`
 
-	// Url Where to download it, once it is `local`.
+	// LocalDeleteAt When its local copy is deleted, once it is archived or rehydrated and isn't under legal hold.
+	LocalDeleteAt *time.Time `json:"local_delete_at,omitempty"`
+
+	// OnDisk It has a copy on the control server's disk to play and
+	// download: `local`, `rehydrated`, or `archived` while its local
+	// copy is still kept (PRD §7.16).
+	OnDisk bool            `json:"on_disk"`
+	Policy RecordingPolicy `json:"policy"`
+
+	// Rehydrate How fetching an archived recording back from the archive is going (PRD §7.16).
+	Rehydrate *RehydrateStatus `json:"rehydrate,omitempty"`
+	Sha256    *string          `json:"sha256,omitempty"`
+	SizeBytes *int64           `json:"size_bytes,omitempty"`
+	State     RecordingState   `json:"state"`
+
+	// Url Where to download it, while it is `on_disk`.
 	Url *string `json:"url,omitempty"`
 }
 
@@ -4482,6 +4543,18 @@ type RecordingState string
 
 // RecordingAccess `shared` (on servers shared with the user) or `all`.
 type RecordingAccess string
+
+// RehydrateStatus How fetching an archived recording back from the archive is going (PRD §7.16).
+type RehydrateStatus struct {
+	// Error Why it failed; an archive script's stderr only for admins.
+	Error        *string              `json:"error,omitempty"`
+	FetchedBytes int64                `json:"fetched_bytes"`
+	SizeBytes    int64                `json:"size_bytes"`
+	State        RehydrateStatusState `json:"state"`
+}
+
+// RehydrateStatusState defines model for RehydrateStatus.State.
+type RehydrateStatusState string
 
 // Role `developer` or `admin` (PRD §7.26.4).
 type Role string
@@ -6265,6 +6338,15 @@ type UploadMyHomeArchiveParams struct {
 	// Name The archive's name, 1-255 characters without control characters or slashes.
 	Name string `form:"name" json:"name"`
 }
+
+// RehydrateRecordingParams defines parameters for RehydrateRecording.
+type RehydrateRecordingParams struct {
+	// Retry `1` starts a new fetch even when the last one failed within 10 minutes.
+	Retry *RehydrateRecordingParamsRetry `form:"retry,omitempty" json:"retry,omitempty"`
+}
+
+// RehydrateRecordingParamsRetry defines parameters for RehydrateRecording.
+type RehydrateRecordingParamsRetry string
 
 // ListSessionsParams defines parameters for ListSessions.
 type ListSessionsParams struct {

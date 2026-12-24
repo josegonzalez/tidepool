@@ -9,8 +9,9 @@
      Search in the session (PRD §7.30.1) finds where words appear in the
      recording and jumps the player to them (static/player/player.js); opened from
      a match on the sessions page, it starts there with the search
-     filled in. Export bundle, Legal hold and live view join with their
-     features. */}}
+     filled in. The archive card (partials/sessions.html) says where the
+     recording is and fetches an archived one back (PRD §7.16). Export
+     bundle, Legal hold and live view join with their features. */}}
 {{define "head" -}}
 {{- if .Page}}{{if .Page.CastURL}}
   <link rel="stylesheet" href="{{asset "vendor/asciinema-player.css"}}">
@@ -68,6 +69,7 @@
     <p class="session-search-snippet mono card-body" data-snippet hidden></p>
   </section>
   {{- end}}
+  {{- with .Archive}}{{template "session-archive" .}}{{end}}
   {{- if .Transfer}}
   <section class="card session-files" aria-labelledby="files-heading" data-transfer="{{.Transfer}}">
     <div class="card-head"><h2 id="files-heading">Files</h2><span class="grow"></span><span class="muted small">{{.Transfer}}</span></div>
