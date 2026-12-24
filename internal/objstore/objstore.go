@@ -363,15 +363,16 @@ const maxListPages = 100000
 // Usage returns the number of keys starting with prefix and their total
 // size.
 func (c *Client) Usage(ctx context.Context, prefix string) (keys int, bytes int64, err error) {
-	return c.UsageMax(ctx, prefix, 0)
+	return c.UsageEach(ctx, prefix, 0, nil)
 }
 
 // ErrTooManyKeys means a listing passed the most keys it may count.
 var ErrTooManyKeys = errors.New("objstore: the prefix holds more keys than may be counted")
 
-// UsageMax is Usage that stops with ErrTooManyKeys past maxKeys keys,
-// which bounds its cost; 0 for no bound.
-func (c *Client) UsageMax(ctx context.Context, prefix string, maxKeys int) (keys int, bytes int64, err error) {
+// UsageEach is Usage that calls each (when not nil) with every key it
+// lists, and stops with ErrTooManyKeys past maxKeys keys, which bounds
+// its cost (0 for no bound), returning what it counted until then.
+func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each func(key string)) (keys int, bytes int64, err error) {
 	after := ""
 	for range maxListPages {
 		resp, err := c.do(ctx, OpList, prefix, after)
@@ -386,9 +387,12 @@ func (c *Client) UsageMax(ctx context.Context, prefix string, maxKeys int) (keys
 		for _, o := range page.Contents {
 			keys++
 			bytes += o.Size
+			if each != nil {
+				each(o.Key)
+			}
 		}
 		if maxKeys > 0 && keys > maxKeys {
-			return 0, 0, ErrTooManyKeys
+			return keys, bytes, ErrTooManyKeys
 		}
 		if !page.IsTruncated || page.NextContinuationToken == "" {
 			return keys, bytes, nil

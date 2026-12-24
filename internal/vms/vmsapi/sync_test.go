@@ -139,11 +139,11 @@ func TestAgentSyncRoutes(t *testing.T) {
 
 func TestAgentSyncRateLimitAndHosts(t *testing.T) {
 	t.Parallel()
-	e := newAgentEnv(t)
+	e := newAgentEnv(t, 5)
 	v := e.syncServer(t)
 	c := e.agent(t, v.ID)
 	var last apitest.Response
-	for range 130 {
+	for range 10 {
 		last = e.post(t, c, "/agent/sync/lease", gen.AgentSyncLeaseRequest{})
 		if last.StatusCode == http.StatusTooManyRequests {
 			break

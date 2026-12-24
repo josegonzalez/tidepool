@@ -571,6 +571,27 @@ func (e NeedsAttentionDestroyState) Valid() bool {
 	}
 }
 
+// Defines values for NeedsAttentionHeldServerReason.
+const (
+	NeedsAttentionHeldServerReasonIdle     NeedsAttentionHeldServerReason = "idle"
+	NeedsAttentionHeldServerReasonLifetime NeedsAttentionHeldServerReason = "lifetime"
+	NeedsAttentionHeldServerReasonQuota    NeedsAttentionHeldServerReason = "quota"
+)
+
+// Valid indicates whether the value is a known member of the NeedsAttentionHeldServerReason enum.
+func (e NeedsAttentionHeldServerReason) Valid() bool {
+	switch e {
+	case NeedsAttentionHeldServerReasonIdle:
+		return true
+	case NeedsAttentionHeldServerReasonLifetime:
+		return true
+	case NeedsAttentionHeldServerReasonQuota:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NeedsAttentionItemInstanceState.
 const (
 	NeedsAttentionItemInstanceStatePending NeedsAttentionItemInstanceState = "pending"
@@ -3344,6 +3365,19 @@ type NeedsAttentionDestroy struct {
 // NeedsAttentionDestroyState defines model for NeedsAttentionDestroy.State.
 type NeedsAttentionDestroyState string
 
+// NeedsAttentionHeldServer defines model for NeedsAttentionHeldServer.
+type NeedsAttentionHeldServer struct {
+	// HeldSince When a system terminate of the server was first skipped.
+	HeldSince time.Time `json:"held_since"`
+
+	// Reason The reason of the system terminate that was skipped.
+	Reason NeedsAttentionHeldServerReason `json:"reason"`
+	Vm     VM                             `json:"vm"`
+}
+
+// NeedsAttentionHeldServerReason The reason of the system terminate that was skipped.
+type NeedsAttentionHeldServerReason string
+
 // NeedsAttentionHostKey defines model for NeedsAttentionHostKey.
 type NeedsAttentionHostKey struct {
 	Key HostKey `json:"key"`
@@ -3400,6 +3434,13 @@ type NeedsAttentionList struct {
 
 	// FailingPools The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row or they can't make servers (`problem`), by template name.
 	FailingPools []Pool `json:"failing_pools"`
+
+	// HeldServers Stopped servers holding their sync home's write lease with
+	// changes they couldn't push, whose idle, lifetime or quota
+	// terminate was skipped (PRD §7.9.5), the longest held first; at
+	// most 100. Start one so it pushes, or force its terminate, which
+	// loses the changes.
+	HeldServers []NeedsAttentionHeldServer `json:"held_servers"`
 
 	// HostKeys The SSH host keys servers presented that wait for an admin to
 	// accept or dismiss them (PRD §7.11.7), oldest first; at most

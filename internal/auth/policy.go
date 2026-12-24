@@ -296,6 +296,8 @@ var DefaultRules = map[string]Rule{
 	"POST /admin/needs-attention/{id}/remove":                  ruleAdminBrowser,
 	"POST /admin/needs-attention/{id}/relink":                  ruleAdminBrowser,
 	"POST /admin/needs-attention/jobs/{id}/retry":              ruleAdminBrowser,
+	"POST /admin/needs-attention/servers/{id}/start":           ruleAdminBrowser,
+	"POST /admin/needs-attention/servers/{id}/terminate":       ruleAdminBrowser,
 	"POST /admin/needs-attention/host-keys/{vm}/{key}/accept":  ruleAdminBrowser,
 	"POST /admin/needs-attention/host-keys/{vm}/{key}/dismiss": ruleAdminBrowser,
 

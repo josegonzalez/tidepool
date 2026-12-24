@@ -584,6 +584,9 @@ func (s *Service) runStop(ctx context.Context, v VM, job jobs.Job) error {
 			if !lastAttempt(ctx, job, pushErr) {
 				return jobs.Safe(fmt.Errorf("the home's final push failed: %w", pushErr))
 			}
+			if err := s.holdUnpushed(ctx, v, pushErr); err != nil {
+				return s.fail(ctx, v, job, StateStopping, err)
+			}
 		}
 	}
 	_, err = s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, "")

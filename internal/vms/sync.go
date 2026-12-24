@@ -29,13 +29,17 @@ import (
 // The agent never holds the object storage keys: it asks the control
 // server to presign each request (PresignSync), which checks the key is
 // the server owner's and of a home's shape, and gives PUT and DELETE
-// only to the lease holder once its restore succeeded. Each PUT URL is
-// recorded until it expires (SyncURLTTL), and counts with the home's
-// last measured size and object count: a push's home must fit home.size,
-// what object storage could hold at once twice home.size (one full
-// replacement), and its growth the storage quota. A blob's PUT signs its
-// SHA-256. A push report from the holder measures the prefix, at most
-// once a minute and only after writes.
+// only to the lease holder once its restore succeeded. Each key a PUT
+// URL is presigned for is recorded (one row per key, with running totals
+// on the home's row) until a measurement accounts for it, and counts with
+// the home's last measured size and object count: a push's home must fit
+// home.size, what object storage could hold at once twice home.size (one
+// full replacement), and the measured and presigned bytes the storage
+// quota. A blob's PUT signs its SHA-256. The control server measures the
+// prefix itself: on a push report from the holder (at most once a minute
+// and only after writes), after each final push, and every minute for a
+// home whose URLs expired unmeasured (SweepSync), whose writes wait for
+// that measurement.
 //
 // The write lease is a row per user (sync_homes), taken with a
 // conditional update when a server's restore begins: the first server
@@ -71,8 +75,11 @@ const (
 	FinalPushLimit = 15 * time.Minute
 	// measureTimeout bounds the listing that measures a home.
 	measureTimeout = 2 * time.Minute
-	// measureEvery is how often a home may be measured.
+	// measureEvery is how often a push report may measure a home.
 	measureEvery = time.Minute
+	// SyncSweepInterval is how often RunSyncSweep looks for homes whose
+	// URLs expired unmeasured.
+	SyncSweepInterval = time.Minute
 )
 
 // maxObjects is the most objects a sync home may hold: MaxSyncObjects
@@ -286,6 +293,10 @@ type syncRow struct {
 	keys       int64
 	measuredAt sql.NullTime
 	writtenAt  sql.NullTime
+	// pending and pendKeys are the totals of the home's presigned keys
+	// not yet measured.
+	pending  int64
+	pendKeys int64
 }
 
 // ensureSyncRowTx makes the user's sync_homes row when it is missing,
@@ -301,8 +312,9 @@ func (s *Service) ensureSyncRowTx(ctx context.Context, tx *sql.Tx, userID string
 func readSyncRow(ctx context.Context, q rowQuerier, userID string) (syncRow, error) {
 	var r syncRow
 	var holder sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT lease_vm_id, lease_ready, unpushed, measured_bytes, measured_keys, measured_at, written_at
-		FROM sync_homes WHERE user_id = ?`, userID).Scan(&holder, &r.ready, &r.unpushed, &r.measured, &r.keys, &r.measuredAt, &r.writtenAt)
+	err := q.QueryRowContext(ctx, `SELECT lease_vm_id, lease_ready, unpushed, measured_bytes, measured_keys, measured_at, written_at,
+		pending_bytes, pending_keys FROM sync_homes WHERE user_id = ?`, userID).Scan(&holder, &r.ready, &r.unpushed, &r.measured, &r.keys,
+		&r.measuredAt, &r.writtenAt, &r.pending, &r.pendKeys)
 	if errors.Is(err, sql.ErrNoRows) {
 		return syncRow{}, nil
 	}
@@ -401,6 +413,9 @@ func (s *Service) releaseLeaseTx(ctx context.Context, tx *sql.Tx, v VM, action, 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_held_at = NULL, sync_held_reason = NULL WHERE id = ?`, v.ID); err != nil {
+		return err
+	}
 	if action != "home.lease_force" {
 		ctx = audit.WithActor(ctx, audit.System)
 	}
@@ -455,17 +470,17 @@ func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.O
 }
 
 // allowWritesTx checks that v may make ops' writes on its home, and
-// records their PUTs until their URLs expire. The pushed home (the PUTs'
-// home_bytes) must fit home.size; the objects measured and presigned
-// MaxSyncObjects, the manifest aside, as it replaces itself; what
-// object storage could hold, measured and presigned, twice home.size,
-// so one push can replace the whole home before its old blobs go; and
-// the home's growth the storage quota, which counts its measured size.
+// records their PUTs' keys, one row per key with the largest length
+// signed for it and its latest expiry, until a measurement accounts for
+// them. The pushed home (the PUTs' home_bytes) must fit home.size; the
+// objects measured and presigned MaxSyncObjects, the manifest aside, as
+// it replaces itself; what object storage could hold, measured and
+// presigned, twice home.size, so one push can replace the whole home
+// before its old blobs go; and the measured and presigned bytes the
+// storage quota. PUTs wait while URLs presigned before expired without a
+// measurement since, until SweepSync measures the home.
 func (s *Service) allowWritesTx(ctx context.Context, tx *sql.Tx, v VM, set config.TemplateSettings, ops []homesync.Op) error {
 	now := s.clock.Now().UTC()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sync_presigns WHERE user_id = ? AND expires_at <= ?`, v.OwnerID, now); err != nil {
-		return err
-	}
 	r, err := readSyncRow(ctx, tx, v.OwnerID)
 	if err != nil {
 		return err
@@ -473,60 +488,93 @@ func (s *Service) allowWritesTx(ctx context.Context, tx *sql.Tx, v VM, set confi
 	if r.holder != v.ID || !r.ready {
 		return ErrNotLeaseHolder
 	}
-	var putBytes, newKeys, homeBytes int64
+	// The batch's PUTs, by key, with the largest length asked for each.
+	puts := map[string]int64{}
+	var homeBytes int64
 	for _, op := range ops {
 		if op.Op != objstore.OpPut {
 			continue
 		}
-		putBytes += op.Size
-		if op.Key != homesync.ManifestKey {
-			newKeys++
-		}
+		puts[op.Key] = max(puts[op.Key], op.Size)
 		homeBytes = max(homeBytes, op.HomeBytes, op.Size)
 	}
-	if putBytes > 0 || newKeys > 0 {
-		var pendBytes, pendKeys int64
-		if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(bytes), 0), coalesce(sum(key != ?), 0) FROM sync_presigns
-			WHERE user_id = ?`, homesync.ManifestKey, v.OwnerID).Scan(&pendBytes, &pendKeys); err != nil {
+	if len(puts) > 0 {
+		if err := s.putsAllowedTx(ctx, tx, v, set, r, puts, homeBytes, now); err != nil {
 			return err
-		}
-		size := int64(set.Home.Size)
-		switch {
-		case newKeys > 0 && r.keys+pendKeys+newKeys > s.maxObjects():
-			return &SyncLimitError{Message: fmt.Sprintf("the sync home would hold more than %d objects; add excludes or remove files",
-				s.maxObjects())}
-		case homeBytes > size:
-			return &SyncLimitError{Message: fmt.Sprintf("the sync home would hold %s, over its %s size; add excludes or remove files",
-				config.HumanSize(homeBytes), config.HumanSize(size))}
-		case r.measured+pendBytes+putBytes > 2*size:
-			return &SyncLimitError{Message: fmt.Sprintf("object storage would hold %s of this sync home, over twice its %s size; "+
-				"wait a few minutes for the pushes in progress to finish", config.HumanSize(r.measured+pendBytes+putBytes),
-				config.HumanSize(size))}
-		}
-		if s.quotas != nil {
-			if err := s.quotas.CheckStorageTx(ctx, tx, v.OwnerID, max(0, homeBytes-r.measured)); err != nil {
-				return err
-			}
-		}
-		expires := now.Add(SyncURLTTL)
-		for _, op := range ops {
-			if op.Op != objstore.OpPut {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO sync_presigns (user_id, key, bytes, expires_at) VALUES (?, ?, ?, ?)`,
-				v.OwnerID, op.Key, op.Size, expires); err != nil {
-				return err
-			}
 		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE sync_homes SET written_at = ?, updated_at = ? WHERE user_id = ?`, now, now, v.OwnerID)
 	return err
 }
 
+// putsAllowedTx is allowWritesTx's check and record of puts.
+func (s *Service) putsAllowedTx(ctx context.Context, tx *sql.Tx, v VM, set config.TemplateSettings, r syncRow, puts map[string]int64,
+	homeBytes int64, now time.Time) error {
+	var expired bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_presigns WHERE user_id = ? AND expires_at <= ?)`,
+		v.OwnerID, now).Scan(&expired); err != nil {
+		return err
+	}
+	if expired {
+		return &SyncLimitError{Message: "URLs presigned for this sync home expired before it was measured; " +
+			"wait a minute while the control server measures it"}
+	}
+	// What the batch adds to the presigned totals: a key presigned before
+	// counts only what its length grows by.
+	var addBytes, addKeys int64
+	for key, size := range puts {
+		var old int64
+		err := tx.QueryRowContext(ctx, `SELECT bytes FROM sync_presigns WHERE user_id = ? AND key = ?`, v.OwnerID, key).Scan(&old)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			addBytes += size
+			if key != homesync.ManifestKey {
+				addKeys++
+			}
+		case err != nil:
+			return err
+		default:
+			addBytes += max(0, size-old)
+		}
+	}
+	size := int64(set.Home.Size)
+	switch {
+	case addKeys > 0 && r.keys+r.pendKeys+addKeys > s.maxObjects():
+		return &SyncLimitError{Message: fmt.Sprintf("the sync home would hold more than %d objects; add excludes or remove files",
+			s.maxObjects())}
+	case homeBytes > size:
+		return &SyncLimitError{Message: fmt.Sprintf("the sync home would hold %s, over its %s size; add excludes or remove files",
+			config.HumanSize(homeBytes), config.HumanSize(size))}
+	case r.measured+r.pending+addBytes > 2*size:
+		return &SyncLimitError{Message: fmt.Sprintf("object storage would hold %s of this sync home, over twice its %s size; "+
+			"wait a few minutes for the pushes in progress to finish", config.HumanSize(r.measured+r.pending+addBytes),
+			config.HumanSize(size))}
+	}
+	if s.quotas != nil {
+		// The quota counts the measured size; the presigned bytes come on
+		// top, whatever the agent says the home holds.
+		if err := s.quotas.CheckStorageTx(ctx, tx, v.OwnerID, r.pending+addBytes); err != nil {
+			return err
+		}
+	}
+	expires := now.Add(SyncURLTTL)
+	for key, size := range puts {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_presigns (user_id, key, bytes, presigned_at, expires_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (user_id, key) DO UPDATE SET bytes = max(bytes, excluded.bytes), presigned_at = excluded.presigned_at,
+			expires_at = excluded.expires_at`, v.OwnerID, key, size, now, expires); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET pending_bytes = pending_bytes + ?, pending_keys = pending_keys + ?
+		WHERE user_id = ?`, addBytes, addKeys, v.OwnerID)
+	return err
+}
+
 // ReportSync records the agent's report of a restore or a push. A
 // restore that succeeded lets its holder write. A push is the lease
-// holder's only; one that succeeded is measured (measure), and fails
-// when the manifest it stored is over home.size.
+// holder's only; one that succeeded after writes is measured
+// (measureHome) at most once a measureEvery, and fails when the manifest
+// it stored is over home.size.
 func (s *Service) ReportSync(ctx context.Context, vmID string, r SyncReport) error {
 	if r.Kind != homesync.OpRestore && r.Kind != homesync.OpPush {
 		return &InvalidError{Field: "kind", Problem: "must be restore or push"}
@@ -547,22 +595,16 @@ func (s *Service) ReportSync(ctx context.Context, vmID string, r SyncReport) err
 	if r.OK && len(r.Warnings) > 0 {
 		msg = Printable(fmt.Sprintf("%d files were left out: %s", len(r.Warnings), strings.Join(r.Warnings, "; ")), 1024)
 	}
-	var m measurement
-	if r.OK && r.Kind == homesync.OpPush {
-		m = s.measure(ctx, v, set, row)
-		if m.over != "" {
-			r.OK, msg = false, m.over
+	if r.OK && r.Kind == homesync.OpPush && row.writtenAt.Valid && (!row.measuredAt.Valid ||
+		(row.writtenAt.Time.After(row.measuredAt.Time) && now.Sub(row.measuredAt.Time) >= measureEvery)) {
+		if over := s.manifestOver(ctx, v, set); over != "" {
+			r.OK, msg = false, over
 		}
+		s.measureHome(ctx, v.OwnerID, false)
 	}
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := s.ensureSyncRowTx(ctx, tx, v.OwnerID); err != nil {
 			return err
-		}
-		if m.done {
-			if _, err := tx.ExecContext(ctx, `UPDATE sync_homes SET measured_bytes = ?, measured_keys = ?, measured_at = ?
-				WHERE user_id = ?`, m.bytes, m.keys, m.at, v.OwnerID); err != nil {
-				return err
-			}
 		}
 		if !r.OK {
 			if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_error = ? WHERE id = ?`, nullStr(msg), v.ID); err != nil {
@@ -589,7 +631,8 @@ func (s *Service) ReportSync(ctx context.Context, vmID string, r SyncReport) err
 			return s.eventTx(ctx, tx, v.ID, "sync", detail)
 		}
 		// A push that succeeded ends a stopped terminate's message.
-		if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_pushed_at = ?, sync_error = ?, sync_attention = NULL WHERE id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_pushed_at = ?, sync_error = ?, sync_attention = NULL, sync_held_at = NULL,
+			sync_held_reason = NULL WHERE id = ?`,
 			now, nullStr(msg), v.ID); err != nil {
 			return err
 		}
@@ -600,59 +643,159 @@ func (s *Service) ReportSync(ctx context.Context, vmID string, r SyncReport) err
 	})
 }
 
-// measurement is a push report's measure of its home.
-type measurement struct {
-	// done is set when the home was measured, at at, to bytes in keys.
-	done  bool
-	at    time.Time
-	bytes int64
-	keys  int64
-	// over is the message of a stored manifest over home.size.
-	over string
-}
-
-// measure lists the home's prefix with the control server's keys, for
-// the size the storage quota counts, and reads its manifest, whose size
-// must fit home.size. It runs only when write URLs were presigned since
-// the last measure, at most once a measureEvery and one at a time for a
-// home; otherwise it measures nothing.
-func (s *Service) measure(ctx context.Context, v VM, set config.TemplateSettings, row syncRow) measurement {
-	now := s.clock.Now().UTC()
-	if !row.writtenAt.Valid || (row.measuredAt.Valid && (!row.writtenAt.Time.After(row.measuredAt.Time) ||
-		now.Sub(row.measuredAt.Time) < measureEvery)) {
-		return measurement{}
-	}
-	mu, _ := s.measuring.LoadOrStore(v.OwnerID, &sync.Mutex{})
-	if !mu.(*sync.Mutex).TryLock() {
-		return measurement{}
-	}
-	defer mu.(*sync.Mutex).Unlock()
+// manifestOver reads the manifest v's push stored, and returns the
+// message of one over home.size, "" otherwise.
+func (s *Service) manifestOver(ctx context.Context, v VM, set config.TemplateSettings) string {
 	c, err := s.objClient()
 	if err != nil {
-		return measurement{}
+		return ""
 	}
 	mctx, cancel := context.WithTimeout(ctx, measureTimeout)
 	defer cancel()
-	prefix := s.syncPrefix(v.OwnerID)
-	out := measurement{at: now}
-	if body, err := c.Open(mctx, prefix+homesync.ManifestKey); err == nil {
-		man, err := homesync.ReadManifest(body)
-		_ = body.Close()
-		if size := int64(set.Home.Size); err == nil && man.Bytes() > size {
-			out.over = fmt.Sprintf("the pushed home holds %s, over its %s size; add excludes or remove files",
-				config.HumanSize(man.Bytes()), config.HumanSize(size))
+	body, err := c.Open(mctx, s.syncPrefix(v.OwnerID)+homesync.ManifestKey)
+	if err != nil {
+		return ""
+	}
+	man, err := homesync.ReadManifest(body)
+	_ = body.Close()
+	if size := int64(set.Home.Size); err == nil && man.Bytes() > size {
+		return fmt.Sprintf("the pushed home holds %s, over its %s size; add excludes or remove files",
+			config.HumanSize(man.Bytes()), config.HumanSize(size))
+	}
+	return ""
+}
+
+// measureHome lists the user's home prefix with the control server's
+// keys, for the size the storage quota counts and the objects it holds,
+// and reports whether it did. The presigned keys it accounts for stop
+// counting: those presigned before it began whose key it found, or whose
+// URLs had expired by then. One runs at a time for a home: with force it
+// waits for one in progress, otherwise it measures nothing.
+func (s *Service) measureHome(ctx context.Context, userID string, force bool) bool {
+	mu, _ := s.measuring.LoadOrStore(userID, &sync.Mutex{})
+	if force {
+		mu.(*sync.Mutex).Lock()
+	} else if !mu.(*sync.Mutex).TryLock() {
+		return false
+	}
+	defer mu.(*sync.Mutex).Unlock()
+	ctx = context.WithoutCancel(ctx)
+	start := s.clock.Now().UTC()
+	c, err := s.objClient()
+	if err != nil {
+		return false
+	}
+	// The keys presigned before the measurement whose URLs may still be
+	// used: they stop counting only when the listing finds them.
+	open := map[string]bool{}
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT key FROM sync_presigns WHERE user_id = ? AND presigned_at <= ? AND expires_at > ?`,
+		userID, start, start)
+	if err != nil {
+		s.log.Warn("vms: measuring a sync home", "user", userID, "error", err.Error())
+		return false
+	}
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			open[k] = false
 		}
 	}
-	keys, bytes, err := c.UsageMax(mctx, prefix, int(s.objectsCounted()))
-	switch {
-	case errors.Is(err, objstore.ErrTooManyKeys):
-		out.done, out.keys, out.bytes = true, s.objectsCounted(), row.measured
-	case err != nil:
-		s.log.Warn("vms: measuring a sync home", "vm", v.ID, "error", err.Error())
-	default:
-		out.done, out.keys, out.bytes = true, int64(keys), bytes
+	_ = rows.Close()
+	mctx, cancel := context.WithTimeout(ctx, measureTimeout)
+	defer cancel()
+	prefix := s.syncPrefix(userID)
+	keys, bytes, err := c.UsageEach(mctx, prefix, int(s.objectsCounted()), func(key string) {
+		if k := strings.TrimPrefix(key, prefix); len(k) < len(key) {
+			if _, ok := open[k]; ok {
+				open[k] = true
+			}
+		}
+	})
+	if errors.Is(err, objstore.ErrTooManyKeys) {
+		// The home holds more than is counted: it is recorded at the most
+		// counted, which refuses new objects but not deletes.
+		keys, err = int(s.objectsCounted()), nil
 	}
-	return out
+	if err != nil {
+		s.log.Warn("vms: measuring a sync home", "user", userID, "error", err.Error())
+		return false
+	}
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE sync_homes SET measured_bytes = ?, measured_keys = ?, measured_at = ? WHERE user_id = ?`,
+			bytes, keys, start, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sync_presigns WHERE user_id = ? AND presigned_at <= ? AND expires_at <= ?`,
+			userID, start, start); err != nil {
+			return err
+		}
+		for k, found := range open {
+			if !found {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM sync_presigns WHERE user_id = ? AND key = ? AND presigned_at <= ?`,
+				userID, k, start); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET
+			pending_bytes = (SELECT coalesce(sum(bytes), 0) FROM sync_presigns WHERE user_id = ?),
+			pending_keys = (SELECT count(*) FROM sync_presigns WHERE user_id = ? AND key != ?) WHERE user_id = ?`,
+			userID, userID, homesync.ManifestKey, userID)
+		return err
+	})
+	if err != nil {
+		s.log.Warn("vms: recording a sync home's measurement", "user", userID, "error", err.Error())
+		return false
+	}
+	return true
+}
+
+// RunSyncSweep runs SweepSync at once and every SyncSweepInterval until
+// ctx ends.
+func (s *Service) RunSyncSweep(ctx context.Context) {
+	for {
+		if _, err := s.SweepSync(ctx); err != nil && ctx.Err() == nil {
+			s.log.Error("vms: measuring sync homes", "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.clock.After(SyncSweepInterval):
+		}
+	}
+}
+
+// SweepSync measures, one after another, every sync home with presigned
+// URLs that expired before a measurement accounted for them, as their
+// uploads may have happened without a push report, and reports how many
+// it measured.
+func (s *Service) SweepSync(ctx context.Context) (int, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT DISTINCT user_id FROM sync_presigns WHERE expires_at <= ? ORDER BY user_id`,
+		s.clock.Now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	var users []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		users = append(users, u)
+	}
+	_ = rows.Close()
+	n := 0
+	for _, u := range users {
+		if ctx.Err() != nil {
+			break
+		}
+		if s.measureHome(ctx, u, false) {
+			n++
+		}
+	}
+	return n, rows.Err()
 }
 
 // nullTime is t when ok, else NULL.
@@ -687,17 +830,28 @@ func (s *Service) SyncStatusOf(ctx context.Context, v VM) (SyncStatus, error) {
 }
 
 // keepUnpushed is the cleanup of a failed server that holds its home's
-// lease with changes it couldn't push: its instance is stopped, never
-// destroyed, and it becomes stopped with a message, keeping the lease,
-// so an admin decides (start it to push, or force a terminate). It
-// reports whether it kept the server.
+// lease with changes it couldn't push (unpushed), or whose restore
+// finished without a final push succeeding since: its instance is
+// stopped, never destroyed, and it becomes stopped with a message,
+// keeping the lease, unpushed, so an admin decides (start it to push, or
+// force a terminate). It reports whether it kept the server.
 func (s *Service) keepUnpushed(ctx context.Context, v VM) (bool, error) {
 	if v.OwnerID == "" {
 		return false, nil
 	}
 	r, err := readSyncRow(ctx, s.st.ReadDB(), v.OwnerID)
-	if err != nil || r.holder != v.ID || !r.unpushed {
+	if err != nil || r.holder != v.ID {
 		return false, err
+	}
+	if !r.unpushed {
+		var final bool
+		if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT coalesce(sync_final_at > sync_restored_at, 0) FROM vms WHERE id = ?`,
+			v.ID).Scan(&final); err != nil {
+			return false, err
+		}
+		if !r.ready || final {
+			return false, nil
+		}
 	}
 	if v.InstanceID != "" {
 		if _, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, ""); err != nil {
@@ -716,6 +870,10 @@ func (s *Service) keepUnpushed(ctx context.Context, v VM) (bool, error) {
 			return err
 		}
 		if _, err := tx.ExecContext(wctx, `UPDATE vms SET sync_attention = ? WHERE id = ?`, msg, v.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `UPDATE sync_homes SET unpushed = 1 WHERE user_id = ? AND lease_vm_id = ?`,
+			v.OwnerID, v.ID); err != nil {
 			return err
 		}
 		if err := s.eventTx(wctx, tx, v.ID, "sync", msg); err != nil {
@@ -747,7 +905,8 @@ func (s *Service) needsFinalPush(ctx context.Context, v VM) (bool, error) {
 	return r.holder == v.ID && r.ready, err
 }
 
-// finalPush asks v's agent to push its home now, over its tunnel.
+// finalPush asks v's agent to push its home now, over its tunnel. One
+// that succeeded is recorded and always measured.
 func (s *Service) finalPush(ctx context.Context, v VM) error {
 	if s.syncPush == nil {
 		return errNoSyncPush
@@ -755,7 +914,35 @@ func (s *Service) finalPush(ctx context.Context, v VM) error {
 	s.event(ctx, v.ID, "sync", "pushing the home before the server goes")
 	pctx, cancel := context.WithTimeout(ctx, finalPushTimeout)
 	defer cancel()
-	return s.syncPush(pctx, v.ID)
+	if err := s.syncPush(pctx, v.ID); err != nil {
+		return err
+	}
+	if _, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE vms SET sync_final_at = ? WHERE id = ?`,
+		s.clock.Now().UTC(), v.ID); err != nil {
+		return err
+	}
+	s.measureHome(ctx, v.OwnerID, true)
+	return nil
+}
+
+// holdUnpushed marks v's lease unpushed once its stop's last final push
+// failed, before its instance is stopped, so a stop that fails after
+// keeps the changes too.
+func (s *Service) holdUnpushed(ctx context.Context, v VM, pushErr error) error {
+	ctx = context.WithoutCancel(ctx)
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		r, err := readSyncRow(ctx, tx, v.OwnerID)
+		if err != nil || r.holder != v.ID || !r.ready || r.unpushed {
+			return err
+		}
+		return s.keepUnpushedTx(ctx, tx, v, unpushedStop(pushErr))
+	})
+}
+
+// unpushedStop is the message of a stop whose final push failed.
+func unpushedStop(pushErr error) string {
+	return "the home's final push failed, so this server keeps the write lease until a later push succeeds: " +
+		Printable(pushErr.Error(), 512)
 }
 
 // finalPushTimeout bounds one attempt of a final push.
@@ -774,8 +961,10 @@ func (s *Service) afterStop(ctx context.Context, v VM, pushErr error) {
 		if pushErr == nil || !r.ready {
 			return s.releaseLeaseTx(ctx, tx, v, "home.lease_release", "stop")
 		}
-		return s.keepUnpushedTx(ctx, tx, v, "the home's final push failed, so this server keeps the write lease until a later "+
-			"push succeeds: "+Printable(pushErr.Error(), 512))
+		if r.unpushed {
+			return nil // holdUnpushed marked it
+		}
+		return s.keepUnpushedTx(ctx, tx, v, unpushedStop(pushErr))
 	})
 	if err != nil {
 		s.log.Error("vms: settling a stopped server's sync lease", "vm", v.ID, "error", err.Error())
@@ -858,10 +1047,15 @@ func (s *Service) syncTerminateTx(ctx context.Context, tx *sql.Tx, prev VM, forc
 }
 
 // syncSkippedTx records a system terminate skipped for a stopped holder
-// with unpushed changes, with a warning the first time.
+// with unpushed changes, with a warning the first time, and lists the
+// server as held on the needs attention page (HeldServers).
 func (s *Service) syncSkippedTx(ctx context.Context, tx *sql.Tx, v VM, reason string) error {
 	msg := "a " + reason + " terminate was skipped: the server holds changes to its sync home it couldn't push; " +
 		"start it so it pushes them, or ask an admin to force the terminate, which loses them"
+	if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_held_at = coalesce(sync_held_at, ?), sync_held_reason = ? WHERE id = ?`,
+		s.clock.Now().UTC(), reason, v.ID); err != nil {
+		return err
+	}
 	var cur sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT sync_attention FROM vms WHERE id = ?`, v.ID).Scan(&cur); err != nil {
 		return err
@@ -975,4 +1169,48 @@ func (s *Service) putBack(ctx context.Context, v VM, to State, attention string)
 		}
 		return record(s.entry(ctx, cur, "vm.terminate_stopped", "terminate stopped: the home couldn't be pushed"))
 	})
+}
+
+// HeldServer is a stopped server holding its sync home's write lease
+// with changes it couldn't push, whose system terminate was skipped.
+type HeldServer struct {
+	VM VM
+	// Reason is the skipped terminate's reason (idle, lifetime or
+	// quota), and Since when one was first skipped.
+	Reason string
+	Since  time.Time
+}
+
+// HeldListLimit is the most held servers HeldServers returns.
+const HeldListLimit = 100
+
+// HeldServers returns the stopped servers held by unpushed sync home
+// changes that a system terminate skipped, the longest held first, for
+// an admin to start (so they push) or force-terminate (§7.9.5).
+func (s *Service) HeldServers(ctx context.Context) ([]HeldServer, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, coalesce(v.sync_held_reason, ''), v.sync_held_at FROM vms v
+		JOIN sync_homes h ON h.lease_vm_id = v.id WHERE v.sync_held_at IS NOT NULL AND v.state = ? ORDER BY v.sync_held_at, v.id LIMIT ?`,
+		string(StateStopped), HeldListLimit)
+	if err != nil {
+		return nil, err
+	}
+	var out []HeldServer
+	for rows.Next() {
+		var h HeldServer
+		if err := rows.Scan(&h.VM.ID, &h.Reason, &h.Since); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].VM, err = s.Get(ctx, out[i].VM.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

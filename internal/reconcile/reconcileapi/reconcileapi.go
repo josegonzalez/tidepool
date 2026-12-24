@@ -163,6 +163,16 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out.PoolBudgetExhausted = exhausted
 	out.FailingPools = vmsapi.PoolListJSON(vms.PoolsOverview{Pools: failing}).Items
+	held, err := a.svc.HeldServers(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out.HeldServers = make([]gen.NeedsAttentionHeldServer, len(held))
+	for i, h := range held {
+		out.HeldServers[i] = gen.NeedsAttentionHeldServer{Vm: vmsapi.VMJSON(h.VM), Reason: gen.NeedsAttentionHeldServerReason(h.Reason),
+			HeldSince: h.Since}
+	}
 	server.WriteJSON(w, http.StatusOK, out)
 }
 

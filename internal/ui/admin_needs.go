@@ -50,6 +50,16 @@ type needsView struct {
 	// pool is on, and FailingPools are the pools that can't fill (§7.5).
 	PoolBudgetExhausted bool
 	FailingPools        []needsPool
+	// Held are the stopped servers whose unpushed sync home changes held
+	// off a system terminate (§7.9.5).
+	Held []needsHeld
+}
+
+// needsHeld is a stopped server holding unpushed sync home changes whose
+// system terminate was skipped.
+type needsHeld struct {
+	VMID, VMName, Owner, Reason string
+	Since                       timeText
 }
 
 // needsPool is a warm pool that can't fill.
@@ -247,6 +257,14 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 		v.FailingPools = append(v.FailingPools, needsPool{TemplateID: p.TemplateID, Template: p.TemplateName, LastError: p.LastError, Problem: p.Problem,
 			Failures: p.Failures, FailedAt: timeOf(p.FailedAt)})
 	}
+	held, err := u.reconcile.HeldServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range held {
+		v.Held = append(v.Held, needsHeld{VMID: h.VM.ID, VMName: h.VM.Name, Owner: h.VM.OwnerName, Reason: h.Reason,
+			Since: timeOf(h.Since)})
+	}
 	for _, c := range checks {
 		v.Checks = append(v.Checks, needsCheck{Provider: c.ProviderName, Checked: timeOf(c.CheckedAt), Error: c.Error,
 			Unsupported: c.Unsupported})
@@ -264,6 +282,8 @@ var needsNotices = map[string]string{
 	"accepted":  "The host key is pinned. The gateway connects to the server when it presents that key.",
 	"dismissed": "The host key is dismissed. The gateway keeps refusing the server while it presents that key.",
 	"retried":   "The job runs again now. Reload the page in a moment to see whether it succeeded.",
+	"started":   "The server is starting. It pushes its sync home's changes once its agent is back.",
+	"forced":    "The server is being terminated without pushing its sync home's changes.",
 }
 
 func (u *UI) showNeeds(w http.ResponseWriter, r *http.Request, notice string, err error) {
@@ -330,6 +350,16 @@ func (u *UI) mountNeeds(r chi.Router) {
 	r.Post(adminNeedsPage+"/jobs/{id}/retry", u.needsAction("retried", func(r *http.Request) error {
 		return u.reconcile.RetryStuck(r.Context(), chi.URLParam(r, "id"))
 	}))
+	if u.vms != nil {
+		r.Post(adminNeedsPage+"/servers/{id}/start", u.needsAction("started", func(r *http.Request) error {
+			_, _, err := u.vms.Start(r.Context(), chi.URLParam(r, "id"))
+			return err
+		}))
+		r.Post(adminNeedsPage+"/servers/{id}/terminate", u.needsAction("forced", func(r *http.Request) error {
+			_, _, err := u.vms.ForceTerminate(r.Context(), chi.URLParam(r, "id"))
+			return err
+		}))
+	}
 	r.Post(adminNeedsPage+"/{id}/relink", u.needsAction("relinked", func(r *http.Request) error {
 		instance := r.PostForm.Get("instance_id")
 		if instance == "" {

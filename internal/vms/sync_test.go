@@ -3,6 +3,7 @@ package vms_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -251,10 +252,12 @@ func TestSyncPresignChecks(t *testing.T) {
 			t.Errorf("over size = %v", err)
 		}
 	}
-	// Every unexpired PUT counts, up to twice home.size: whatever the
-	// reports say, five fit and a sixth doesn't until they expire.
+	// Every presigned key counts until a measurement accounts for it, up
+	// to twice home.size: whatever the reports say, five fit and a sixth
+	// doesn't.
+	key := func(i int) string { return fmt.Sprintf("blobs/%064d", i) }
 	for i := range 6 {
-		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 4 << 20, HomeBytes: 8 << 20}})
+		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(i), Size: 4 << 20, HomeBytes: 8 << 20}})
 		if le, ok := errors.AsType[*vms.SyncLimitError](err); (err == nil) != (i < 5) || (i == 5 && (!ok || !strings.Contains(le.Message, "twice"))) {
 			t.Errorf("put %d = %v", i, err)
 		}
@@ -262,17 +265,39 @@ func TestSyncPresignChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.clock.Advance(vms.SyncURLTTL)
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 4 << 20, HomeBytes: 8 << 20}}); err != nil {
-		t.Errorf("after the URLs expired = %v", err)
+	// A key presigned again counts once, at its largest length.
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(0), Size: 4 << 20},
+		{Op: "PUT", Key: key(0), Size: 1}}); err != nil {
+		t.Errorf("the same key again = %v", err)
 	}
+	if n := e.count(`SELECT count(*) FROM sync_presigns`); n != 5 {
+		t.Errorf("rows = %d", n)
+	}
+	// URLs that expired unmeasured hold off new PUTs, not deletes, until
+	// the sweep measures the home.
 	e.clock.Advance(vms.SyncURLTTL)
+	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(9), Size: 1}})
+	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "measure") {
+		t.Errorf("expired unmeasured = %v", err)
+	}
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: key(9)}}); err != nil {
+		t.Errorf("delete while unmeasured = %v", err)
+	}
+	if n, err := e.svc.SweepSync(e.ctx); n != 1 || err != nil {
+		t.Errorf("sweep = %d, %v", n, err)
+	}
+	if n := e.count(`SELECT count(*) FROM sync_presigns`); n != 0 {
+		t.Errorf("rows after the sweep = %d", n)
+	}
 	// Objects: measured and presigned, the manifest aside; deletes go on.
 	e.exec(`UPDATE sync_homes SET measured_keys = ? WHERE user_id = ?`, vms.MaxSyncObjects-1, vmstest.Ada)
 	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
 		t.Errorf("the last object = %v", err)
 	}
-	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}})
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
+		t.Errorf("the last object again = %v", err)
+	}
+	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(7), Size: 1}})
 	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "objects") {
 		t.Errorf("over objects = %v", err)
 	}
@@ -281,9 +306,13 @@ func TestSyncPresignChecks(t *testing.T) {
 		t.Errorf("manifest and delete over objects = %v", err)
 	}
 	e.exec(`UPDATE sync_homes SET measured_keys = 0 WHERE user_id = ?`, vmstest.Ada)
-	// The storage quota counts the home's growth past its measured size.
+	// The storage quota counts the measured and presigned bytes, not what
+	// the agent says the home holds.
 	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: 1 << 20, Action: "block"}
-	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1, HomeBytes: 2 << 20}})
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(8), Size: 1, HomeBytes: 2 << 20}}); err != nil {
+		t.Errorf("under quota = %v", err)
+	}
+	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(10), Size: 1 << 20, HomeBytes: 1}})
 	if _, ok := errors.AsType[*quotas.ExceededError](err); !ok {
 		t.Errorf("over quota = %v", err)
 	}

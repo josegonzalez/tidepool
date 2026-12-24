@@ -669,6 +669,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { vmSvc.RunSnapshots(runCtx); close(snapshotsDone) }()
 	expiryDone := make(chan struct{})
 	go func() { vmSvc.RunExpiry(runCtx); close(expiryDone) }()
+	// Sync homes whose presigned URLs expired unmeasured are measured
+	// every minute (§7.9.5).
+	syncSweepDone := make(chan struct{})
+	go func() { vmSvc.RunSyncSweep(runCtx); close(syncSweepDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -728,6 +732,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-poolsDone
 	<-snapshotsDone
 	<-expiryDone
+	<-syncSweepDone
 	return err
 }
 

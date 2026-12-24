@@ -42,6 +42,9 @@ type SyncOptions struct {
 	Service *vms.Service
 	Clock   clock.Clock
 	Logger  *slog.Logger
+	// Burst and ListBurst replace syncBurst and listBurst when set, for
+	// tests.
+	Burst, ListBurst int
 }
 
 type syncAPI struct {
@@ -58,8 +61,15 @@ type syncAPI struct {
 // /agent/sync/report. Their access rules (Agent rules) are in
 // internal/auth's route policy, checked by auth.AgentGate.
 func MountSync(o SyncOptions) func(chi.Router) {
-	a := &syncAPI{svc: o.Service, clk: o.Clock, log: o.Logger, limit: agentlimit.New(syncBurst, syncEvery, agentlimit.MaxAgents),
-		lists: agentlimit.New(listBurst, listEvery, agentlimit.MaxAgents)}
+	burst, lists := syncBurst, listBurst
+	if o.Burst > 0 {
+		burst = o.Burst
+	}
+	if o.ListBurst > 0 {
+		lists = o.ListBurst
+	}
+	a := &syncAPI{svc: o.Service, clk: o.Clock, log: o.Logger, limit: agentlimit.New(burst, syncEvery, agentlimit.MaxAgents),
+		lists: agentlimit.New(lists, listEvery, agentlimit.MaxAgents)}
 	if a.clk == nil {
 		a.clk = clock.New()
 	}
