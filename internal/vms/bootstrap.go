@@ -168,15 +168,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		pool         string
 		hasOwner     bool
 		claimPending bool
+		homeMode     string
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0 FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
 		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
-			&claimPending)
+			&claimPending, &homeMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -209,7 +210,12 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		if p.Sync, err = s.syncPlan(ctx, ownerID, login, set); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the sync home of %s: %w", id, err)
 		}
+		// The owner's home credentials go only to a server they own:
+		// never to an unclaimed pool server (§7.9.6.1).
 		p.NetworkHome = networkHomePlan(set, login)
+		if err := s.fillNetworkHome(ctx, p.NetworkHome, ownerID, homeMode); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the network home of %s: %w", id, err)
+		}
 	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()

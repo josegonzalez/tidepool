@@ -157,6 +157,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"groups link-proxy": func() (cli.Command, error) {
 			return &GroupsLinkProxyCommand{apiCommand: api()}, nil
 		},
+		"home-credentials list": func() (cli.Command, error) {
+			return &HomeCredentialsListCommand{apiCommand: api()}, nil
+		},
+		"home-credentials set": func() (cli.Command, error) {
+			return &HomeCredentialsSetCommand{apiCommand: api()}, nil
+		},
+		"home-credentials remove": func() (cli.Command, error) {
+			return &HomeCredentialsRemoveCommand{apiCommand: api()}, nil
+		},
 		"permission-sets list": func() (cli.Command, error) {
 			return &PermissionSetsListCommand{apiCommand: api()}, nil
 		},

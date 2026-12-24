@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,25 +27,44 @@ import (
 // mistake. A script that keeps failing fails the step, or, when the
 // template says so, gives the server a temporary home on its own disk.
 // The control server asks the agent to run the unmount script before a
-// stop or terminate, through an unmount stream.
+// stop or terminate, through an unmount stream whose request carries
+// what the script needs, so an agent that restarted can still run it.
+// At each tunnel open outside a bootstrap run, as after a reboot
+// Tidepool didn't make, the agent mounts the home again when it isn't
+// mounted, and says so in a home message.
 //
 // Each script gets TIDEPOOL_USER (the login), TIDEPOOL_UID, TIDEPOOL_GID,
-// TIDEPOOL_HOME (the home's path), TIDEPOOL_SERVER_ID and TIDEPOOL_HOME_NEW,
+// TIDEPOOL_HOME (the home's path), TIDEPOOL_SERVER_ID, TIDEPOOL_HOME_NEW,
 // a path in the agent's state folder the mount script creates when the
 // home it mounted is new, as when it made the user's folder, which seeds
-// it (§7.9.2.1).
+// it (§7.9.2.1), and TIDEPOOL_HOME_CREDENTIALS, a root-only folder with
+// one file per home credential of the owner's (§7.9.6.1), there only
+// while the script runs.
 
 // Names in the state folder.
 const (
 	mountScriptName   = "home-mount"
 	unmountScriptName = "home-unmount"
 	homeNewName       = "home-new"
+	credentialsName   = "home-credentials"
 )
 
+// credentialNameRE is a home credential's name, as templates name them
+// (config.HomeCredentialNameRE): never a path.
+var credentialNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// permanentError is a step's failure that another attempt can't mend,
+// such as a credential the owner doesn't have: the step fails at once.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string { return e.err.Error() }
+func (e permanentError) Unwrap() error { return e.err }
+
 // networkEnv is a network home script's environment.
-func networkEnv(a gen.AgentAccount, home, serverID, newFile string) []string {
+func networkEnv(a gen.AgentAccount, home, serverID, newFile, credDir string) []string {
 	return []string{"TIDEPOOL_USER=" + a.Login, "TIDEPOOL_UID=" + strconv.Itoa(a.Uid), "TIDEPOOL_GID=" + strconv.Itoa(a.Gid),
-		"TIDEPOOL_HOME=" + home, "TIDEPOOL_SERVER_ID=" + serverID, "TIDEPOOL_HOME_NEW=" + newFile}
+		"TIDEPOOL_HOME=" + home, "TIDEPOOL_SERVER_ID=" + serverID, "TIDEPOOL_HOME_NEW=" + newFile,
+		"TIDEPOOL_HOME_CREDENTIALS=" + credDir}
 }
 
 // checkNetworkHome checks the account and home path a plan names: the
@@ -61,6 +82,63 @@ func checkNetworkHome(a gen.AgentAccount, nh *gen.AgentNetworkHome) error {
 		return fmt.Errorf("the network home's path %q isn't a clean absolute path", h)
 	}
 	return nil
+}
+
+// credentialsDir is the folder of the owner's home credentials.
+func (s steps) credentialsDir() string { return filepath.Join(s.stateDir, credentialsName) }
+
+// removeCredentials removes the owner's home credentials from the
+// server's disk.
+func (s steps) removeCredentials() { _ = os.RemoveAll(s.credentialsDir()) }
+
+// writeCredentials writes the owner's home credentials the network home
+// carries to a new folder in the state folder, mode 0700, one file of
+// mode 0600 per credential, named by it, and returns the folder. When
+// all is set, a credential the template names that the owner hasn't set
+// is a permanentError. The values are never logged.
+func (s steps) writeCredentials(nh *gen.AgentNetworkHome, all bool) (string, error) {
+	s.removeCredentials()
+	var missing []string
+	for _, name := range nh.Credentials {
+		if _, ok := nh.CredentialValues[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if all && len(missing) > 0 {
+		return "", permanentError{fmt.Errorf("the owner's home credentials %s aren't set; an admin sets them on the user's page",
+			strings.Join(missing, ", "))}
+	}
+	dir := s.credentialsDir()
+	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", err
+	}
+	for name, v := range nh.CredentialValues {
+		if !credentialNameRE.MatchString(name) {
+			s.removeCredentials()
+			return "", fmt.Errorf("the home credential name %q isn't one templates use", name)
+		}
+		if err := writePrivate(filepath.Join(dir, name), v); err != nil {
+			s.removeCredentials()
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+// writePrivate writes a new file of mode 0600.
+func writePrivate(p string, b []byte) error {
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- a name checked against credentialNameRE.
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // runScript writes script to the state folder as name, private to the
@@ -109,9 +187,10 @@ func (s steps) mounted(p string) (bool, error) {
 }
 
 // networkMount is one attempt of the network_mount step: the template's
-// mount script, unless the home is mounted already (as when the agent
-// restarted during a run), and a check that the home is then a mount
-// point. It reports whether the script said the home is new.
+// mount script, with the owner's credentials, unless the home is
+// mounted already (as when the agent restarted during a run), and a
+// check that the home is then a mount point. It reports whether the
+// script said the home is new.
 func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome, serverID string) (string, bool, error) {
 	if err := checkNetworkHome(a, nh); err != nil {
 		return "", false, err
@@ -122,9 +201,14 @@ func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.Age
 	if err := s.sys.MkdirAll(nh.Home, 0o700); err != nil {
 		return "", false, err
 	}
+	credDir, err := s.writeCredentials(nh, true)
+	if err != nil {
+		return "", false, err
+	}
+	defer s.removeCredentials()
 	newFile := filepath.Join(s.stateDir, homeNewName)
 	_ = os.Remove(newFile)
-	out, err := s.runScript(ctx, mountScriptName, "mount script", nh.MountScript, networkEnv(a, nh.Home, serverID, newFile))
+	out, err := s.runScript(ctx, mountScriptName, "mount script", nh.MountScript, networkEnv(a, nh.Home, serverID, newFile, credDir))
 	if err != nil {
 		return "", false, err
 	}
@@ -150,37 +234,40 @@ func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.Age
 
 // localHome gives the server a temporary home on its own disk, as the
 // network home couldn't be mounted: the home's folder, owned by the
-// owner with mode 0700. A home that is a mount point is left as it is.
-// It reports whether the folder is new.
-func (s steps) localHome(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome) (string, bool, error) {
+// owner with mode 0700. A home that is a mount point is left as it is,
+// and reported mounted: the network home is there after all. It reports
+// whether the folder is new.
+func (s steps) localHome(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome) (msg string, isNew, mounted bool, err error) {
 	if err := checkNetworkHome(a, nh); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if ok, err := s.mounted(nh.Home); err != nil || ok {
-		return "the network home is mounted at " + nh.Home, false, err
+		return "the network home is mounted at " + nh.Home, false, ok, err
 	}
-	_, err := s.sys.Stat(nh.Home)
-	isNew := errors.Is(err, fs.ErrNotExist)
+	_, err = s.sys.Stat(nh.Home)
+	isNew = errors.Is(err, fs.ErrNotExist)
 	if err != nil && !isNew {
-		return "", false, err
+		return "", false, false, err
 	}
 	if err := s.sys.MkdirAll(nh.Home, 0o700); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	chown, err := s.sys.LookPath("chown")
 	if err != nil {
-		return "", false, fmt.Errorf("chown isn't installed: %w", err)
+		return "", false, false, fmt.Errorf("chown isn't installed: %w", err)
 	}
 	// -h: a link someone put at the path is never followed.
 	if err := s.run(ctx, chown, "-h", strconv.Itoa(a.Uid)+":"+strconv.Itoa(a.Gid), nh.Home); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	return "a temporary home on the server's own disk at " + nh.Home + ": the network home couldn't be mounted", isNew, nil
+	return "a temporary home on the server's own disk at " + nh.Home + ": the network home couldn't be mounted", isNew, false, nil
 }
 
-// networkUnmount runs the template's unmount script, when the home is a
-// mount point and there is one.
+// networkUnmount runs the template's unmount script, with the owner's
+// credentials that are set, when the home is a mount point and there is
+// one. The credentials are removed whatever happens.
 func (s steps) networkUnmount(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome, serverID string) (string, error) {
+	defer s.removeCredentials()
 	if err := checkNetworkHome(a, nh); err != nil {
 		return "", err
 	}
@@ -193,8 +280,12 @@ func (s steps) networkUnmount(ctx context.Context, a gen.AgentAccount, nh *gen.A
 	case strings.TrimSpace(nh.UnmountScript) == "":
 		return "the template has no unmount script", nil
 	}
+	credDir, err := s.writeCredentials(nh, false)
+	if err != nil {
+		return "", err
+	}
 	out, err := s.runScript(ctx, unmountScriptName, "unmount script", nh.UnmountScript,
-		networkEnv(a, nh.Home, serverID, filepath.Join(s.stateDir, homeNewName)))
+		networkEnv(a, nh.Home, serverID, filepath.Join(s.stateDir, homeNewName), credDir))
 	if err != nil {
 		return "", err
 	}
@@ -205,21 +296,30 @@ func (s steps) networkUnmount(ctx context.Context, a gen.AgentAccount, nh *gen.A
 }
 
 // homeState is what the agent knows of its server's network home: the
-// account and home its last plan named, for the unmount stream, and
-// whether the last mount gave a temporary home, which every direct
-// session is told of.
+// account and home its last plan named, the home the server has now,
+// which every direct session is told of when it is temporary or
+// missing, and whether the last mount's home was new.
 type homeState struct {
+	// op is held by each run of a network home's script, so a mount and
+	// an unmount never run at once.
+	op       sync.Mutex
 	mu       sync.Mutex
 	account  gen.AgentAccount
 	nh       *gen.AgentNetworkHome
 	serverID string
-	local    bool
+	// mode is the server's home: gen.AgentNetworkHomeMode's values, or
+	// "" when not known. known is set once this agent mounted the home
+	// itself, after which its plans' modes, which may lag, are ignored.
+	mode  string
+	known bool
 	// isNew is whether the last mount's home was new, nil before one
 	// says: home seeding reads it (§7.9.2.1).
 	isNew *bool
 }
 
-// set records the network home a plan names, and the server's id.
+// set records the network home a plan names, and the server's id, and
+// the home the control server says the server has, as after the agent
+// restarted.
 func (h *homeState) set(p gen.AgentBootstrap, serverID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -227,8 +327,11 @@ func (h *homeState) set(p gen.AgentBootstrap, serverID string) {
 	if serverID != "" {
 		h.serverID = serverID
 	}
-	if h.nh == nil {
-		h.local = false
+	switch {
+	case h.nh == nil:
+		h.mode, h.known = "", false
+	case !h.known && h.nh.Mode != nil:
+		h.mode = string(*h.nh.Mode)
 	}
 }
 
@@ -239,21 +342,29 @@ func (h *homeState) get() (gen.AgentAccount, *gen.AgentNetworkHome, string) {
 	return h.account, h.nh, h.serverID
 }
 
-// mountedHome records the last mount: a temporary local home or the
-// network home, and whether it was new.
-func (h *homeState) mountedHome(local, isNew bool) {
+// mountedHome records the last mount: the home mode it gave, and whether
+// the home was new.
+func (h *homeState) mountedHome(mode string, isNew bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.local, h.isNew = local, &isNew
+	h.mode, h.known, h.isNew = mode, true, &isNew
 }
 
 // notice is the line written into each new direct session, "" for none:
-// a temporary home's warning.
+// a temporary or missing home's warning.
 func (h *homeState) notice() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.local {
+	return homeNoticeOf(h.mode)
+}
+
+// homeNoticeOf is the warning of a home mode, "" for none.
+func homeNoticeOf(mode string) string {
+	switch gen.AgentNetworkHomeMode(mode) {
+	case gen.AgentNetworkHomeModeLocal:
 		return localHomeNotice
+	case gen.AgentNetworkHomeModeUnmounted:
+		return unmountedHomeNotice
 	}
 	return ""
 }
@@ -263,9 +374,17 @@ func (h *homeState) notice() string {
 const localHomeNotice = "your network home couldn't be mounted, so this server has a temporary home on its own disk; " +
 	"what you save in it isn't in your network home"
 
+// unmountedHomeNotice is the warning of a network home that isn't
+// mounted, as the control server's (vms.UnmountedHomeMessage).
+const unmountedHomeNotice = "your network home isn't mounted: the server restarted, and the agent couldn't mount it again; " +
+	"don't save files in your home until it is, as they land on the server's own disk"
+
 // networkMount is an attempt of the network_mount step.
 func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string, error) {
-	_, _, id := b.home().get()
+	h := b.home()
+	h.op.Lock()
+	defer h.op.Unlock()
+	_, _, id := h.get()
 	out, isNew, err := b.steps.networkMount(ctx, p.Account, p.NetworkHome, id)
 	if err == nil {
 		b.lastNew = isNew
@@ -274,51 +393,132 @@ func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string
 }
 
 // localHome makes the temporary home of a network home that couldn't be
-// mounted.
-func (b *booter) localHome(ctx context.Context, p gen.AgentBootstrap) (string, error) {
-	out, isNew, err := b.steps.localHome(ctx, p.Account, p.NetworkHome)
+// mounted, and reports whether the network home was mounted after all.
+func (b *booter) localHome(ctx context.Context, p gen.AgentBootstrap) (string, bool, error) {
+	h := b.home()
+	h.op.Lock()
+	defer h.op.Unlock()
+	out, isNew, mounted, err := b.steps.localHome(ctx, p.Account, p.NetworkHome)
 	if err == nil {
 		b.lastNew = isNew
 	}
-	return out, err
+	return out, mounted, err
 }
 
 // homeMounted records that the network_mount step got the network home,
 // or a temporary local one, and returns what its success reports. A
 // temporary home is said in the direct sessions open now.
 func (b *booter) homeMounted(local bool) *gen.AgentStepMessageHome {
-	b.home().mountedHome(local, b.lastNew)
 	home := gen.AgentStepMessageHomeNetwork
 	if local {
 		home = gen.AgentStepMessageHomeLocal
-		if b.homeNotice != nil {
-			b.homeNotice(localHomeNotice)
-		}
 	}
+	b.recordHome(string(home), b.lastNew)
 	return &home
 }
 
-// unmountStream serves an unmount stream (§7.9.6): it answers, runs the
+// recordHome records the server's home, and says a warning it needs in
+// the direct sessions open now.
+func (b *booter) recordHome(mode string, isNew bool) {
+	b.home().mountedHome(mode, isNew)
+	if msg := homeNoticeOf(mode); msg != "" && b.homeNotice != nil {
+		b.homeNotice(msg)
+	}
+}
+
+// remountHome mounts the network home again at a tunnel open outside a
+// bootstrap run, as after a reboot Tidepool didn't make (§7.9.6), when
+// the plan names one that isn't mounted: one attempt of the mount
+// script, the temporary home when the template says so, and a home
+// message with the outcome. A home that is mounted is left alone.
+func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
+	nh := p.NetworkHome
+	if p.Bootstrap || nh == nil {
+		return
+	}
+	h := b.home()
+	h.op.Lock()
+	defer h.op.Unlock()
+	if ok, err := b.steps.mounted(nh.Home); err != nil || ok {
+		if err != nil {
+			b.log.Warn("agent: checking the network home failed", slog.String("error", err.Error()))
+		}
+		return
+	}
+	b.log.Warn("agent: the network home isn't mounted; mounting it again", slog.String("home", nh.Home))
+	_, _, id := h.get()
+	mctx, cancel := context.WithTimeout(ctx, stepTimeout)
+	out, isNew, err := b.steps.networkMount(mctx, p.Account, nh, id)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	mode, detail := gen.AgentHomeMessageHomeNetwork, out
+	if err != nil {
+		msg, output := details(err)
+		b.log.Warn("agent: mounting the network home again failed", slog.String("error", msg))
+		mode, detail = gen.AgentHomeMessageHomeUnmounted, msg+"\n"+output
+		if nh.Unreachable == gen.AgentNetworkHomeUnreachableLocal {
+			lout, lnew, mounted, lerr := b.steps.localHome(ctx, p.Account, nh)
+			switch {
+			case lerr != nil:
+				detail = msg + "; making a temporary home failed too: " + lerr.Error() + "\n" + output
+			case mounted:
+				mode, detail, isNew = gen.AgentHomeMessageHomeNetwork, lout, false
+			default:
+				mode, detail, isNew = gen.AgentHomeMessageHomeLocal, lout+"\n"+msg+"\n"+output, lnew
+			}
+		}
+	}
+	b.recordHome(string(mode), isNew)
+	b.out.sendRaw(tunnel.MessageHome, fit(tunnel.MaxHomeBody, "", keepEnd(strings.TrimSpace(detail), maxStepOutput), func(d string) any {
+		return gen.AgentHomeMessage{Home: mode, Detail: &d}
+	}))
+}
+
+// unmountStream serves an unmount stream (§7.9.6): it answers, reads the
+// request, with the account and network home to unmount, runs the
 // network home's unmount script within the control server's limit, and
-// writes the result.
+// writes the result. The request's credentials are never logged, and
+// are removed from the disk once the script ran.
 func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 	if err := s.Accept(); err != nil {
 		return
 	}
-	acct, nh, id := a.homes.get()
-	uctx, cancel := context.WithTimeout(ctx, unmountTimeout)
-	defer cancel()
 	var r tunnel.UnmountResult
-	out, err := a.boot.steps.networkUnmount(uctx, acct, nh, id)
+	acct, nh, err := unmountRequest(s)
+	if err == nil {
+		a.homes.op.Lock()
+		uctx, cancel := context.WithTimeout(ctx, unmountTimeout)
+		var out string
+		_, _, id := a.homes.get()
+		out, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)
+		cancel()
+		a.homes.op.Unlock()
+		r = tunnel.UnmountResult{OK: err == nil, Output: keepEnd(out, maxStepOutput)}
+	}
 	if err != nil {
 		msg, output := details(err)
 		r = tunnel.UnmountResult{Error: keepStart(msg, maxReportedError), Output: keepEnd(output, maxStepOutput)}
 		a.log.Warn("agent: unmounting the network home failed", slog.String("error", msg))
 	} else {
-		r = tunnel.UnmountResult{OK: true, Output: keepEnd(out, maxStepOutput)}
 		a.log.Info("agent: unmounted the network home")
 	}
 	_ = tunnel.WriteUnmountResult(s, r)
+}
+
+// unmountRequest reads an unmount stream's request.
+func unmountRequest(s *tunnel.Stream) (gen.AgentAccount, *gen.AgentNetworkHome, error) {
+	var acct gen.AgentAccount
+	var nh *gen.AgentNetworkHome
+	req, err := tunnel.ReadUnmountRequest(s)
+	if err == nil {
+		err = errors.Join(json.Unmarshal(req.Account, &acct), json.Unmarshal(req.NetworkHome, &nh))
+	}
+	if err != nil {
+		return acct, nil, fmt.Errorf("reading the unmount's request: %w", err)
+	}
+	return acct, nh, nil
 }
 
 // unmountTimeout bounds the unmount script, as the control server's
@@ -332,4 +532,10 @@ func (b *booter) home() *homeState {
 		b.homes = &homeState{}
 	}
 	return b.homes
+}
+
+// isPermanent reports whether err is a permanentError.
+func isPermanent(err error) bool {
+	var pe permanentError
+	return errors.As(err, &pe)
 }

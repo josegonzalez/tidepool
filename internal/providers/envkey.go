@@ -41,9 +41,9 @@ func EnvKeyPath(dataDir string) string { return filepath.Join(dataDir, "keys", E
 // or write is refused.
 func LoadEnvKey(path string, sealed bool) ([]byte, error) {
 	return LoadKey(KeyFile{Path: path, Name: "environment key",
-		Missing: "providers in the database have variables sealed with it. Restore the file from a backup of /data/keys. " +
-			"If it is lost, make a new key with `openssl rand -base64 32`, saved in that file with mode 0600, and enter " +
-			"each provider's variables again"}, sealed, true)
+		Missing: "providers' variables or users' home credentials in the database are sealed with it. Restore the file from a " +
+			"backup of /data/keys. If it is lost, make a new key with `openssl rand -base64 32`, saved in that file with mode " +
+			"0600, and enter each provider's variables and each user's home credentials again"}, sealed, true)
 }
 
 // KeyFile is a 32-byte key kept in a file of its own under
@@ -179,10 +179,7 @@ func sealEnv(key []byte, id string, env map[string]string) string {
 		return ""
 	}
 	plain, _ := json.Marshal(env)
-	gcm := newGCM(key)
-	nonce := make([]byte, gcm.NonceSize())
-	_, _ = rand.Read(nonce)
-	return sealPrefix + base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, plain, []byte(id)))
+	return Seal(key, id, plain)
 }
 
 // openEnv opens what sealEnv sealed for the provider with the id.
@@ -190,16 +187,7 @@ func openEnv(key []byte, id, sealed string) (map[string]string, error) {
 	if sealed == "" {
 		return map[string]string{}, nil
 	}
-	rest, ok := strings.CutPrefix(sealed, sealPrefix)
-	if !ok {
-		return nil, errEnvKey
-	}
-	b, err := base64.StdEncoding.DecodeString(rest)
-	gcm := newGCM(key)
-	if err != nil || len(b) < gcm.NonceSize() {
-		return nil, errEnvKey
-	}
-	plain, err := gcm.Open(nil, b[:gcm.NonceSize()], b[gcm.NonceSize():], []byte(id))
+	plain, err := Open(key, id, sealed)
 	if err != nil {
 		return nil, errEnvKey
 	}
@@ -207,4 +195,37 @@ func openEnv(key []byte, id, sealed string) (map[string]string, error) {
 	env := map[string]string{}
 	_ = json.Unmarshal(plain, &env)
 	return env, nil
+}
+
+// ErrSealed means a sealed value doesn't open with the key: it was
+// sealed with another key or for other associated data, or changed.
+var ErrSealed = errors.New("providers: the value can't be opened with the environment key")
+
+// Seal seals plain with AES-256-GCM under the environment key, with ad
+// as associated data, so the value can't be moved to another row: the
+// format the providers table's env column uses, also used for users'
+// home credentials (§7.9.6.1).
+func Seal(key []byte, ad string, plain []byte) string {
+	gcm := newGCM(key)
+	nonce := make([]byte, gcm.NonceSize())
+	_, _ = rand.Read(nonce)
+	return sealPrefix + base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, plain, []byte(ad)))
+}
+
+// Open opens what Seal sealed with ad, or answers ErrSealed.
+func Open(key []byte, ad, sealed string) ([]byte, error) {
+	rest, ok := strings.CutPrefix(sealed, sealPrefix)
+	if !ok {
+		return nil, ErrSealed
+	}
+	b, err := base64.StdEncoding.DecodeString(rest)
+	gcm := newGCM(key)
+	if err != nil || len(b) < gcm.NonceSize() {
+		return nil, ErrSealed
+	}
+	plain, err := gcm.Open(nil, b[:gcm.NonceSize()], b[gcm.NonceSize():], []byte(ad))
+	if err != nil {
+		return nil, ErrSealed
+	}
+	return plain, nil
 }

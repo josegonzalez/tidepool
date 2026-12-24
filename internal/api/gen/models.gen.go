@@ -91,6 +91,27 @@ func (e AgentHeartbeatPlanSignals) Valid() bool {
 	}
 }
 
+// Defines values for AgentHomeMessageHome.
+const (
+	AgentHomeMessageHomeLocal     AgentHomeMessageHome = "local"
+	AgentHomeMessageHomeNetwork   AgentHomeMessageHome = "network"
+	AgentHomeMessageHomeUnmounted AgentHomeMessageHome = "unmounted"
+)
+
+// Valid indicates whether the value is a known member of the AgentHomeMessageHome enum.
+func (e AgentHomeMessageHome) Valid() bool {
+	switch e {
+	case AgentHomeMessageHomeLocal:
+		return true
+	case AgentHomeMessageHomeNetwork:
+		return true
+	case AgentHomeMessageHomeUnmounted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentIdentityKind.
 const (
 	AgentKindHost AgentIdentityKind = "host"
@@ -103,6 +124,27 @@ func (e AgentIdentityKind) Valid() bool {
 	case AgentKindHost:
 		return true
 	case AgentKindVM:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentNetworkHomeMode.
+const (
+	AgentNetworkHomeModeLocal     AgentNetworkHomeMode = "local"
+	AgentNetworkHomeModeNetwork   AgentNetworkHomeMode = "network"
+	AgentNetworkHomeModeUnmounted AgentNetworkHomeMode = "unmounted"
+)
+
+// Valid indicates whether the value is a known member of the AgentNetworkHomeMode enum.
+func (e AgentNetworkHomeMode) Valid() bool {
+	switch e {
+	case AgentNetworkHomeModeLocal:
+		return true
+	case AgentNetworkHomeModeNetwork:
+		return true
+	case AgentNetworkHomeModeUnmounted:
 		return true
 	default:
 		return false
@@ -2652,7 +2694,7 @@ type AgentBootstrap struct {
 	DirectPortForwarding *bool              `json:"direct_port_forwarding,omitempty"`
 	Heartbeat            AgentHeartbeatPlan `json:"heartbeat"`
 
-	// NetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID` and `TIDEPOOL_HOME_NEW` in its environment. Absent for any other home.
+	// NetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount stream's request, with the account, so an agent that restarted can unmount.
 	NetworkHome *AgentNetworkHome `json:"network_home,omitempty"`
 
 	// Offline What the agent does when it can't reach the control server (PRD §7.6.6).
@@ -2742,6 +2784,15 @@ type AgentHeartbeatPlan struct {
 // AgentHeartbeatPlanSignals defines model for AgentHeartbeatPlan.Signals.
 type AgentHeartbeatPlanSignals string
 
+// AgentHomeMessage The control stream's `home` message (PRD §7.9.6): the agent found the network home unmounted at a tunnel open outside a bootstrap run, as after a reboot Tidepool didn't make, and mounted it again (`network`), gave the server a temporary home (`local`) or couldn't (`unmounted`), with the mount's output or error in `detail`. At most 8 KiB.
+type AgentHomeMessage struct {
+	Detail *string              `json:"detail,omitempty"`
+	Home   AgentHomeMessageHome `json:"home"`
+}
+
+// AgentHomeMessageHome defines model for AgentHomeMessage.Home.
+type AgentHomeMessageHome string
+
 // AgentHostKeysMessage The control stream's `host_keys` message (PRD §7.11.7): the
 // server's sshd host keys, sent once the `sshd` step has run, when
 // each tunnel opens and whenever they change. The set replaces the
@@ -2784,16 +2835,28 @@ type AgentJoinRequest struct {
 	Token string `json:"token"`
 }
 
-// AgentNetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID` and `TIDEPOOL_HOME_NEW` in its environment. Absent for any other home.
+// AgentNetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount stream's request, with the account, so an agent that restarted can unmount.
 type AgentNetworkHome struct {
+	// CredentialValues The owner's values of those credentials that are set, in base64, by name: never logged. The agent writes each to a file of its own in a root-only folder, `TIDEPOOL_HOME_CREDENTIALS`, for the script's run only.
+	CredentialValues map[string][]byte `json:"credential_values"`
+
+	// Credentials The owner's home credentials the template names (PRD §7.9.6.1).
+	Credentials []string `json:"credentials"`
+
 	// Home The home's path, an absolute path, where the mount script mounts it.
-	Home          string `json:"home"`
-	MountScript   string `json:"mount_script"`
-	UnmountScript string `json:"unmount_script"`
+	Home string `json:"home"`
+
+	// Mode The home the server has now, absent before its first mount: the agent tells its direct sessions of a temporary or missing home after it restarts.
+	Mode          *AgentNetworkHomeMode `json:"mode,omitempty"`
+	MountScript   string                `json:"mount_script"`
+	UnmountScript string                `json:"unmount_script"`
 
 	// Unreachable What a server gets when the mount script fails its last attempt: `fail` fails the bootstrap, and `local` a temporary home on the server's own disk.
 	Unreachable AgentNetworkHomeUnreachable `json:"unreachable"`
 }
+
+// AgentNetworkHomeMode The home the server has now, absent before its first mount: the agent tells its direct sessions of a temporary or missing home after it restarts.
+type AgentNetworkHomeMode string
 
 // AgentNetworkHomeUnreachable What a server gets when the mount script fails its last attempt: `fail` fails the bootstrap, and `local` a temporary home on the server's own disk.
 type AgentNetworkHomeUnreachable string
@@ -3226,6 +3289,30 @@ type Health struct {
 	// Checks The result of each subsystem check, by name, such as `database`.
 	Checks map[string]CheckStatus `json:"checks"`
 	Status CheckStatus            `json:"status"`
+}
+
+// HomeCredential A user's home credential, without its value (PRD §7.9.6.1).
+type HomeCredential struct {
+	Name  string     `json:"name"`
+	Set   bool       `json:"set"`
+	SetAt *time.Time `json:"set_at,omitempty"`
+
+	// SetBy The admin who set it.
+	SetBy *string `json:"set_by,omitempty"`
+
+	// Templates The templates whose network home names it.
+	Templates []string `json:"templates"`
+}
+
+// HomeCredentialList defines model for HomeCredentialList.
+type HomeCredentialList struct {
+	Items []HomeCredential `json:"items"`
+}
+
+// HomeCredentialSet defines model for HomeCredentialSet.
+type HomeCredentialSet struct {
+	// Value The credential's bytes, in base64, at most 64 KiB.
+	Value []byte `json:"value"`
 }
 
 // HostKey defines model for HostKey.
@@ -4530,6 +4617,9 @@ type TemplateSettings struct {
 
 	// HomeNetwork How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the mount script keeps failing.
 	HomeNetwork struct {
+		// Credentials The names of the owner's home credentials the scripts need (PRD §7.9.6.1), such as `keytab`: lowercase letters, digits and underscores, starting with a letter, at most 32 long. Admins set each user's values; the agent gets them only on that user's servers.
+		Credentials *[]string `json:"credentials,omitempty"`
+
 		// MountScript Mounts the owner's home at `$TIDEPOOL_HOME` at every boot.
 		MountScript *string `json:"mount_script,omitempty"`
 
@@ -4743,6 +4833,9 @@ type TemplateSpec struct {
 
 	// HomeNetwork How a network home is mounted (PRD §7.9.6): scripts the agent runs as root, each at most 64 KiB, which only `home.mode: network` may set and which it needs a mount script of, and what a server gets when the mount script keeps failing.
 	HomeNetwork *struct {
+		// Credentials The names of the owner's home credentials the scripts need (PRD §7.9.6.1), such as `keytab`: lowercase letters, digits and underscores, starting with a letter, at most 32 long. Admins set each user's values; the agent gets them only on that user's servers.
+		Credentials *[]string `json:"credentials,omitempty"`
+
 		// MountScript Mounts the owner's home at `$TIDEPOOL_HOME` at every boot.
 		MountScript *string `json:"mount_script,omitempty"`
 
@@ -5642,6 +5735,9 @@ type AuditToParam = time.Time
 // Cursor defines model for Cursor.
 type Cursor = string
 
+// HomeCredentialNamePath defines model for HomeCredentialNamePath.
+type HomeCredentialNamePath = string
+
 // HostKeyIDPath defines model for HostKeyIDPath.
 type HostKeyIDPath = string
 
@@ -5967,6 +6063,9 @@ type CreateUserJSONRequestBody = UserCreate
 
 // UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
 type UpdateUserJSONRequestBody = UserUpdate
+
+// SetHomeCredentialJSONRequestBody defines body for SetHomeCredential for application/json ContentType.
+type SetHomeCredentialJSONRequestBody = HomeCredentialSet
 
 // CreateUserTokenJSONRequestBody defines body for CreateUserToken for application/json ContentType.
 type CreateUserTokenJSONRequestBody = TokenCreate

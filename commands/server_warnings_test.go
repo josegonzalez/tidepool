@@ -44,7 +44,7 @@ func TestWarningNotifier(t *testing.T) {
 func TestAgentUnmounter(t *testing.T) {
 	t.Parallel()
 	hub := tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: clock.NewFake(time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC))})
-	if _, err := agentUnmounter(hub)(t.Context(), "vm1"); !errors.Is(err, vms.ErrNoAgent) {
+	if _, err := agentUnmounter(hub)(t.Context(), "vm1", vms.UnmountRequest{Home: &vms.NetworkHomePlan{Home: "/home/ada"}}); !errors.Is(err, vms.ErrNoAgent) {
 		t.Errorf("unmount = %v", err)
 	}
 }

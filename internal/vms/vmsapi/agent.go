@@ -112,8 +112,7 @@ func seconds(d time.Duration) int { return int(math.Ceil(d.Seconds())) }
 // PlanJSON is a plan as the agent reads it.
 func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	out := gen.AgentBootstrap{Bootstrap: p.Bootstrap, Run: optional(p.Run), Steps: make([]gen.BootstrapStep, len(p.Steps)),
-		Account: gen.AgentAccount{Login: p.Account.Login, Uid: p.Account.UID, Gid: p.Account.GID,
-			Principal: p.Account.Principal, Sudo: p.Account.Sudo},
+		Account:  AccountJSON(p.Account),
 		SshCaKey: p.CAKey, SshCaKeys: []string{p.CAKey}, SetupScript: p.SetupScript, Attempts: p.Attempts, BackoffSeconds: seconds(p.Backoff),
 		Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: seconds(p.Heartbeat.Interval),
 			Signals: make([]gen.AgentHeartbeatPlanSignals, len(p.Heartbeat.Signals)), CpuPercent: p.Heartbeat.CPUPercent,
@@ -148,13 +147,34 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		out.Sync = &gen.AgentSyncPlan{Home: p.Sync.Home, PushIntervalSeconds: max(seconds(p.Sync.PushInterval), 1),
 			Excludes: list(p.Sync.Excludes), MaxBytes: p.Sync.MaxBytes}
 	}
-	if n := p.NetworkHome; n != nil {
-		unreachable := gen.AgentNetworkHomeUnreachableFail
-		if n.Local {
-			unreachable = gen.AgentNetworkHomeUnreachableLocal
-		}
-		out.NetworkHome = &gen.AgentNetworkHome{Home: n.Home, MountScript: n.MountScript, UnmountScript: n.UnmountScript,
-			Unreachable: unreachable}
+	out.NetworkHome = NetworkHomeJSON(p.NetworkHome)
+	return out
+}
+
+// AccountJSON is an account as the agent reads it.
+func AccountJSON(a vms.Account) gen.AgentAccount {
+	return gen.AgentAccount{Login: a.Login, Uid: a.UID, Gid: a.GID, Principal: a.Principal, Sudo: a.Sudo}
+}
+
+// NetworkHomeJSON is a network home's plan as the agent reads it, in its
+// plan and in an unmount request, nil for none. Its credential values
+// are the owner's secrets: never logged.
+func NetworkHomeJSON(n *vms.NetworkHomePlan) *gen.AgentNetworkHome {
+	if n == nil {
+		return nil
+	}
+	unreachable := gen.AgentNetworkHomeUnreachableFail
+	if n.Local {
+		unreachable = gen.AgentNetworkHomeUnreachableLocal
+	}
+	out := &gen.AgentNetworkHome{Home: n.Home, MountScript: n.MountScript, UnmountScript: n.UnmountScript,
+		Unreachable: unreachable, Credentials: list(n.Credentials), CredentialValues: map[string][]byte{}}
+	for k, v := range n.Values {
+		out.CredentialValues[k] = v
+	}
+	if n.Mode != "" {
+		m := gen.AgentNetworkHomeMode(n.Mode)
+		out.Mode = &m
 	}
 	return out
 }
@@ -171,6 +191,9 @@ func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
 				r.Home = string(*m.Home)
 			}
 			return svc.ReportStep(ctx, id, r)
+		})},
+		tunnel.MessageHome: {MaxBody: tunnel.MaxHomeBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentHomeMessage) error {
+			return svc.ReportHome(ctx, id, vms.HomeReport{Home: string(m.Home), Detail: deref(m.Detail)})
 		})},
 		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
 			step := ""

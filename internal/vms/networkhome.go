@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -40,6 +42,11 @@ const (
 	// HomeLocal is a network home's temporary stand-in on the server's
 	// own disk, as its mount script failed at the last boot.
 	HomeLocal = "local"
+	// HomeUnmounted is a network home the agent couldn't mount again
+	// after the server restarted outside Tidepool, as by a reboot, under
+	// home_network.unreachable fail: there is no run to fail, so the
+	// server keeps running without its home until the agent mounts it.
+	HomeUnmounted = "unmounted"
 )
 
 // UnmountTimeout bounds asking the agent to unmount a network home: its
@@ -52,6 +59,11 @@ const UnmountTimeout = 2 * time.Minute
 const LocalHomeMessage = "your network home couldn't be mounted, so this server has a temporary home on its own disk; " +
 	"what you save in it isn't in your network home"
 
+// UnmountedHomeMessage is the warning of a server whose network home
+// couldn't be mounted again after it restarted outside Tidepool.
+const UnmountedHomeMessage = "your network home isn't mounted: the server restarted, and the agent couldn't mount it again; " +
+	"don't save files in your home until it is, as they land on the server's own disk"
+
 // NetworkHomePlan is how a server's agent mounts its network home.
 type NetworkHomePlan struct {
 	// Home is the home's path, where the mount script mounts it.
@@ -61,7 +73,20 @@ type NetworkHomePlan struct {
 	// Local gives the server a temporary home on its own disk when the
 	// mount script fails its last attempt, rather than failing.
 	Local bool
+	// Credentials name the owner's home credentials the template needs
+	// (§7.9.6.1), and Values are those of them the owner has set: never
+	// logged, and only ever in the plan or unmount request of a server
+	// the owner owns.
+	Credentials []string
+	Values      map[string][]byte
+	// Mode is the server's current home mode: HomeNetwork, HomeLocal or
+	// HomeUnmounted, "" before its first mount.
+	Mode string
 }
+
+// HomeCredentials returns the user's home credentials of the names, the
+// ones set (homecreds.Service.Values).
+type HomeCredentials func(ctx context.Context, userID string, names []string) (map[string][]byte, error)
 
 // networkHomePlan is the server's network home plan, nil when the
 // template's home isn't a network home.
@@ -70,7 +95,29 @@ func networkHomePlan(set config.TemplateSettings, login string) *NetworkHomePlan
 		return nil
 	}
 	return &NetworkHomePlan{Home: "/home/" + login, MountScript: set.HomeNetwork.MountScript,
-		UnmountScript: set.HomeNetwork.UnmountScript, Local: set.HomeNetwork.Unreachable == "local"}
+		UnmountScript: set.HomeNetwork.UnmountScript, Local: set.HomeNetwork.Unreachable == "local",
+		Credentials: slices.Clone(set.HomeNetwork.Credentials)}
+}
+
+// fillNetworkHome adds the owner's credentials and the server's home
+// mode to a network home plan.
+func (s *Service) fillNetworkHome(ctx context.Context, nh *NetworkHomePlan, ownerID, mode string) error {
+	if nh == nil {
+		return nil
+	}
+	if mode == HomeNetwork || mode == HomeLocal || mode == HomeUnmounted {
+		nh.Mode = mode
+	}
+	nh.Values = map[string][]byte{}
+	if len(nh.Credentials) == 0 || s.homeCreds == nil {
+		return nil
+	}
+	vals, err := s.homeCreds(ctx, ownerID, nh.Credentials)
+	if err != nil {
+		return fmt.Errorf("reading the owner's home credentials: %w", err)
+	}
+	nh.Values = vals
+	return nil
 }
 
 // networkHomeMode is the home mode a create of the template gives its
@@ -110,14 +157,83 @@ func (s *Service) networkHomeTx(ctx context.Context, tx *sql.Tx, id, home string
 }
 
 // HomeNotice returns the line written into each new session on the
-// server, "" for none: the warning of a temporary local home (§7.9.6).
+// server, "" for none: the warning of a temporary local home, or of a
+// network home that isn't mounted (§7.9.6).
 func (s *Service) HomeNotice(ctx context.Context, vmID string) string {
 	var mode string
-	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT home_mode FROM vms WHERE id = ?`, vmID).Scan(&mode)
-	if err != nil || mode != HomeLocal {
+	if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT home_mode FROM vms WHERE id = ?`, vmID).Scan(&mode); err != nil {
 		return ""
 	}
-	return LocalHomeMessage
+	return homeMessage(mode)
+}
+
+// homeMessage is the warning of a home mode, "" for none.
+func homeMessage(mode string) string {
+	switch mode {
+	case HomeLocal:
+		return LocalHomeMessage
+	case HomeUnmounted:
+		return UnmountedHomeMessage
+	}
+	return ""
+}
+
+// HomeReport is what the agent says of a network home it mounted again
+// outside a bootstrap run, at a tunnel open after the server restarted
+// without Tidepool starting it (§7.9.6): the home it now has
+// (HomeNetwork, HomeLocal or HomeUnmounted) and the mount's output or
+// error.
+type HomeReport struct {
+	Home   string
+	Detail string
+}
+
+// ReportHome records a HomeReport: the server's home mode, and a line in
+// its progress log. A report from a server that isn't running, or has no
+// network home, is dropped; an unknown home is ErrBadReport. A home that
+// needs a warning is said in the sessions open on the server.
+func (s *Service) ReportHome(ctx context.Context, id string, r HomeReport) error {
+	if r.Home != HomeNetwork && r.Home != HomeLocal && r.Home != HomeUnmounted {
+		return ErrBadReport
+	}
+	detail := Printable(r.Detail, MaxDetail)
+	changed := false
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		changed = false
+		var state State
+		var mode string
+		err := tx.QueryRowContext(ctx, `SELECT state, home_mode FROM vms WHERE id = ?`, id).Scan(&state, &mode)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if state != StateRunning || (mode != HomeNetwork && mode != HomeLocal && mode != HomeUnmounted) {
+			return nil
+		}
+		if mode != r.Home {
+			if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ? WHERE id = ?`, r.Home, id); err != nil {
+				return err
+			}
+			changed = true
+		}
+		msg := map[string]string{
+			HomeNetwork:   "the server restarted outside Tidepool; the agent mounted the network home again",
+			HomeLocal:     "the server restarted outside Tidepool, and the network home couldn't be mounted again: a temporary home on the server's own disk",
+			HomeUnmounted: "the server restarted outside Tidepool, and the network home couldn't be mounted again; the agent tries again when it reconnects",
+		}[r.Home]
+		if detail != "" {
+			msg += ":\n" + detail
+		}
+		return s.eventTx(ctx, tx, id, "home", msg)
+	})
+	if err == nil && changed {
+		if msg := homeMessage(r.Home); msg != "" {
+			s.homeNotice(ctx, id, msg)
+		}
+	}
+	return err
 }
 
 // homeHooks are the functions told of a notice about a server's home.
@@ -148,20 +264,53 @@ func (s *Service) homeNotice(ctx context.Context, vmID, msg string) {
 }
 
 // Unmounter asks a server's agent to run its network home's unmount
-// script, through its tunnel, and returns the end of the script's output.
-// It answers ErrNoAgent when the agent isn't connected.
-type Unmounter func(ctx context.Context, vmID string) (string, error)
+// script, through its tunnel, with the request, and returns the end of
+// the script's output. It answers ErrNoAgent when the agent isn't
+// connected.
+type Unmounter func(ctx context.Context, vmID string, req UnmountRequest) (string, error)
+
+// UnmountRequest is what an agent needs to unmount a network home, sent
+// with the request so an agent that restarted, and whose plan is gone
+// as the server is terminating, still can: the owner's account and the
+// network home's plan, credentials included.
+type UnmountRequest struct {
+	Account Account
+	Home    *NetworkHomePlan
+}
+
+// unmountRequest builds the server's UnmountRequest, whatever its state.
+// A server whose template version has no network home answers a nil
+// Home.
+func (s *Service) unmountRequest(ctx context.Context, id string) (UnmountRequest, error) {
+	var (
+		username, ownerID, tplID, mode string
+		uid, gid, tplVersion           int
+	)
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0), v.owner_id,
+		v.template_id, v.template_version, v.home_mode FROM vms v LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
+		Scan(&username, &uid, &gid, &ownerID, &tplID, &tplVersion, &mode)
+	if err != nil {
+		return UnmountRequest{}, err
+	}
+	ver, err := s.tpls.Version(ctx, tplID, tplVersion)
+	if err != nil {
+		return UnmountRequest{}, err
+	}
+	login := Login(username, uid)
+	req := UnmountRequest{Account: Account{Login: login, UID: uid, GID: gid}, Home: networkHomePlan(ver.Settings, login)}
+	return req, s.fillNetworkHome(ctx, req.Home, ownerID, mode)
+}
 
 // ErrNoAgent means the server's agent isn't connected.
 var ErrNoAgent = errors.New("vms: the server's agent isn't connected")
 
-// networkHome reports whether the server has a network home, mounted or
-// in its temporary stand-in. One that can't be read counts as one, so
-// the unmount is tried and its outcome logged.
+// networkHome reports whether the server has a network home, mounted,
+// in its temporary stand-in or not mounted. One that can't be read
+// counts as one, so the unmount is tried and its outcome logged.
 func (s *Service) networkHome(ctx context.Context, id string) bool {
 	var mode string
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT home_mode FROM vms WHERE id = ?`, id).Scan(&mode)
-	return err != nil || mode == HomeNetwork || mode == HomeLocal
+	return err != nil || mode == HomeNetwork || mode == HomeLocal || mode == HomeUnmounted
 }
 
 // unmountHome asks the server's agent to unmount its network home before
@@ -172,9 +321,20 @@ func (s *Service) unmountHome(ctx context.Context, v VM, limit time.Duration) {
 	if s.unmount == nil || limit <= 0 || !s.networkHome(ctx, v.ID) {
 		return
 	}
+	// The request is read before the limit starts, which bounds only the
+	// agent's work.
+	req, err := s.unmountRequest(ctx, v.ID)
+	if err != nil {
+		s.event(ctx, v.ID, "home", "the network home wasn't unmounted: its settings couldn't be read")
+		s.log.Error("vms: reading a network home's settings", slog.String("vm", v.ID), slog.String("error", err.Error()))
+		return
+	}
+	if req.Home == nil {
+		return
+	}
 	uctx, cancel := context.WithTimeout(ctx, min(limit, UnmountTimeout))
 	defer cancel()
-	out, err := s.unmount(uctx, v.ID)
+	out, err := s.unmount(uctx, v.ID, req)
 	switch {
 	case errors.Is(err, ErrNoAgent):
 		s.event(ctx, v.ID, "home", "the agent isn't connected, so the network home wasn't unmounted")

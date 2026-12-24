@@ -159,13 +159,26 @@ func TestResolveTemplateProblems(t *testing.T) {
 	// A network home with its scripts, shared live by the owner's
 	// servers, is valid, and unreachable defaults to fail.
 	set, err := resolve(t, c, `{"provider":"d","home":{"mode":"network","second_server":"require_network"},
-		"home_network":{"mount_script":"mount","unmount_script":"umount","unreachable":"local"}}`)
-	if err != nil || set.HomeNetwork != (HomeNetwork{MountScript: "mount", UnmountScript: "umount", Unreachable: "local"}) {
+		"home_network":{"mount_script":"mount","unmount_script":"umount","unreachable":"local","credentials":["keytab"]}}`)
+	if err != nil || !reflect.DeepEqual(set.HomeNetwork, HomeNetwork{MountScript: "mount", UnmountScript: "umount", Unreachable: "local",
+		Credentials: []string{"keytab"}}) {
 		t.Errorf("network home = %+v, %v", set.HomeNetwork, err)
 	}
 	if set, err := resolve(t, c, `{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"m"}}`); err != nil ||
-		set.HomeNetwork.Unreachable != "fail" {
+		set.HomeNetwork.Unreachable != "fail" || len(set.HomeNetwork.Credentials) != 0 {
 		t.Errorf("default = %+v, %v", set.HomeNetwork, err)
+	}
+	// Credential names are checked, and belong to network homes.
+	for name, raw := range map[string]string{
+		"credentials elsewhere": `{"provider":"d","home_network":{"credentials":["keytab"]}}`,
+		"bad name":              `{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"m","credentials":["Key-Tab"]}}`,
+		"twice":                 `{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"m","credentials":["a","a"]}}`,
+		"too many": `{"provider":"d","home":{"mode":"network"},"home_network":{"mount_script":"m",` +
+			`"credentials":["a","b","c","d","e","f","g","h","i"]}}`,
+	} {
+		if _, err := resolve(t, c, raw); err == nil || !strings.Contains(err.Error(), "home_network.credentials") {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }
 

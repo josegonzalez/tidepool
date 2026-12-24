@@ -35,6 +35,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
@@ -110,6 +111,10 @@ type Options struct {
 	// player plays (§7.15, §14.4). Without them, or without VMs, the
 	// player isn't mounted and server pages list no sessions.
 	Sessions *recording.Service
+	// HomeCredentials keeps users' home credentials, which a user's admin
+	// page sets and unsets (§7.9.6.1). Without it, or without Templates,
+	// the page has no home credentials.
+	HomeCredentials *homecreds.Service
 	// Terminal, when set, serves the web terminal (§7.14): its page, and
 	// the Open web terminal button on the user's own servers' pages. The
 	// WebSocket it opens is internal/terminal's. Needs VMs.
@@ -135,6 +140,7 @@ type UI struct {
 	hostKeys  *hostkeys.Service
 	keys      Keys
 	sessions  *recording.Service
+	homeCreds *homecreds.Service
 	terminal  bool
 	assets    *assets
 	pages     *pages
@@ -159,6 +165,9 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, hostKeys: o.HostKeys,
 		terminal: o.Terminal}
+	if o.Templates != nil {
+		u.homeCreds = o.HomeCredentials
+	}
 	if u.logger == nil {
 		u.logger = slog.Default()
 	}

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/gateway/gatewayapi"
+	"github.com/josegonzalez/tidepool/internal/homecreds"
+	"github.com/josegonzalez/tidepool/internal/homecreds/homecredsapi"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
@@ -405,10 +408,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			logger.Error("activity: recording a stuck job", slog.String("job", j.ID), slog.String("error", ferr.Error()))
 		}
 	})
+	// Users' home credentials (§7.9.6.1) are sealed with the provider
+	// environment key, and go only into the plans of their own servers.
+	homeCreds := homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: envKey, Clock: c.clock, Logger: logger})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
-		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels), Clock: c.clock,
-		Logger: logger})
+		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels),
+		HomeCredentials: homeCreds.Values, Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -510,7 +516,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, Terminal: true})
+		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, HomeCredentials: homeCreds,
+		Terminal: true})
 	if err != nil {
 		return err
 	}
@@ -560,6 +567,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			pkiapi.Mount(pkiapi.Options{PKI: keyring, Logger: logger})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
+			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountPools(vmSvc)(r)
@@ -1067,8 +1075,12 @@ const noticeTimeout = 15 * time.Second
 // agentUnmounter returns the function that asks a server's agent to
 // unmount its network home through its tunnel (§7.9.6).
 func agentUnmounter(tunnels *tunnel.Hub) vms.Unmounter {
-	return func(ctx context.Context, vmID string) (string, error) {
-		out, err := tunnel.UnmountAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID})
+	return func(ctx context.Context, vmID string, req vms.UnmountRequest) (string, error) {
+		// Plain structs, maps and byte slices always marshal.
+		acct, _ := json.Marshal(vmsapi.AccountJSON(req.Account))
+		home, _ := json.Marshal(vmsapi.NetworkHomeJSON(req.Home))
+		out, err := tunnel.UnmountAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID},
+			tunnel.UnmountRequest{Account: acct, NetworkHome: home})
 		switch {
 		case errors.Is(err, tunnel.ErrNoTunnel):
 			return "", vms.ErrNoAgent

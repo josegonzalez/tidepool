@@ -1,28 +1,54 @@
 # NFS network homes
 
-These scripts give a template's servers network homes on an NFS export (PRD §7.9.6). Every server of a user mounts the same home, so two servers share it live.
+These scripts give a template's servers network homes on an NFS server with Kerberos (PRD §7.9.6). Every server of a user mounts the same home, so two servers share it live.
 
 ## How it works
 
-A template with `home.mode: network` names a mount script and an unmount script. The agent runs the mount script as root at every boot, before it makes the user's account, and the unmount script before the server stops or is terminated. Each runs with the user's login (`TIDEPOOL_USER`), uid (`TIDEPOOL_UID`), gid (`TIDEPOOL_GID`), home path (`TIDEPOOL_HOME`), the server's id (`TIDEPOOL_SERVER_ID`) and `TIDEPOOL_HOME_NEW` in its environment, for at most 2 minutes, retried as the template's `retries` say, with its output in the server's progress log.
+A template with `home.mode: network` names a mount script, an unmount script and the credentials they need. The agent runs the mount script as root at every boot, before it makes the user's account, and the unmount script before the server stops or is terminated. Each runs with the user's login (`TIDEPOOL_USER`), uid (`TIDEPOOL_UID`), gid (`TIDEPOOL_GID`), home path (`TIDEPOOL_HOME`), the server's id (`TIDEPOOL_SERVER_ID`), `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment, for at most 2 minutes, retried as the template's `retries` say, with its output in the server's progress log.
 
-[`mount.sh`](mount.sh) mounts the export once per server at `/run/tidepool-nfs`, makes the user's folder there the first time, named by uid and owned by the user with mode 0700, and bind-mounts it at the home. When it makes the folder it creates the `TIDEPOOL_HOME_NEW` file, which tells Tidepool the home is new, so the template's home files seed it. [`unmount.sh`](unmount.sh) unmounts the home and then the export.
+`TIDEPOOL_HOME_CREDENTIALS` is a folder only root can read, with one file per credential the template names, holding the server owner's own value. The agent writes it before each script and removes it after. Here the one credential is `keytab`, the user's Kerberos keytab.
+
+[`mount.sh`](mount.sh) puts the keytab where rpc.gssd finds it, as the user's client keytab and root's, and mounts the user's own export, `NFS_HOMES/<uid>`, at the home with `sec=krb5p`. The NFS server checks every request against the user's Kerberos principal and encrypts it. The first time, the script gives the home to the user with mode 0700, creates the `TIDEPOOL_HOME_NEW` file, which tells Tidepool the home is new, so the template's home files seed it, and writes a `.tidepool-home` marker last. A run that fails before the marker is taken up again by the next one. Once the marker is there, a home owned by anyone but the user is refused, as is a home that is a link. [`unmount.sh`](unmount.sh) unmounts the home and removes the client keytabs.
+
+## Why each user has their own keytab
+
+The agent and the scripts run as root, and whoever has root on a server can read anything the scripts can. A credential shared by every user, such as a machine keytab or an export mounted with `sec=sys` and `no_root_squash`, gives root on any server access to every user's home. With a keytab per user, root on a user's server reaches only that user's home. A server gets its owner's credentials only after it is claimed, never while it waits in a pool.
 
 ## Setting up
 
-1. Export a folder from your NFS server to the networks your servers are on, for example in `/etc/exports`:
+1. Give each user a Kerberos principal, such as `jose@EXAMPLE.COM`, and export a keytab for it:
+
+   ```sh
+   kadmin -q "addprinc -randkey jose@EXAMPLE.COM"
+   kadmin -q "ktadd -k jose.keytab jose@EXAMPLE.COM"
+   ```
+
+   The NFS server must map the principal to the user's Tidepool uid (in `idmapd.conf`, or with your directory). Users are numbered from `users.uid_base` (10000 by default); keep that range free on the NFS server.
+
+2. Make a folder per user on the NFS server, named by the user's uid and owned by their uid and gid, and export the parent with Kerberos and root squashed, for example in `/etc/exports`:
 
    ```
-   /export/tidepool-homes 10.0.0.0/16(rw,sync,no_subtree_check,no_root_squash)
+   /export/tidepool-homes 10.0.0.0/16(rw,sync,no_subtree_check,sec=krb5p,root_squash)
    ```
 
-   The script runs as root and makes each user's folder and gives it to the user, so the export needs `no_root_squash`. If your policy forbids that, make each user's folder on the NFS server yourself, named by the user's uid and owned by their uid and gid, and the script only mounts it.
+3. Set each user's keytab as their `keytab` home credential, on the user's admin page, with the API (`PUT /api/users/{id}/home-credentials/keytab`), or with the CLI:
 
-2. Make sure the template's image has the NFS client (`nfs-common` on Debian and Ubuntu, `nfs-utils` on Fedora and RHEL), or install it in the template's setup script, which runs before the mount script on a new server.
+   ```sh
+   tidepool home-credentials set jose keytab --file jose.keytab
+   ```
 
-3. Edit the variables at the top of `mount.sh`: `NFS_EXPORT` is your export, and `NFS_OPTIONS` the mount options.
+   Values are encrypted at rest with the providers' environment key, and never shown again; an admin can only replace or remove them. A server whose owner has no keytab set fails its network home mount at once, or gets a temporary home under `unreachable: local`.
 
-4. Set the template's storage settings, pasting the scripts in the template editor's Network home row or in the configuration file:
+4. Make sure the template's image has the NFS client and rpc.gssd (`nfs-common` on Debian and Ubuntu, `nfs-utils` on Fedora and RHEL), with rpc.gssd running, and that `/etc/krb5.conf` names your realm. Turn off machine credentials in `/etc/nfs.conf`, so root mounts with the user's keytab rather than the host's:
+
+   ```ini
+   [gssd]
+   use-machine-creds=0
+   ```
+
+5. Edit the variables at the top of `mount.sh`: `NFS_SERVER`, `NFS_HOMES` and `NFS_OPTIONS`.
+
+6. Set the template's storage settings, pasting the scripts in the template editor's Network home row or in the configuration file:
 
    ```yaml
    templates:
@@ -32,6 +58,7 @@ A template with `home.mode: network` names a mount script and an unmount script.
          second_server: require_network
        home_network:
          unreachable: fail
+         credentials: [keytab]
          mount_script: |
            #!/bin/sh
            # the contents of mount.sh
@@ -44,9 +71,9 @@ A template with `home.mode: network` names a mount script and an unmount script.
 
 ## Things to know
 
-The server's own uids and gids are Tidepool's, the same on every server, so files keep their owners. Users are numbered from `users.uid_base` (10000 by default); keep that range free on the NFS server.
+The server's own uids and gids are Tidepool's, the same on every server, so files keep their owners.
 
-Network homes aren't Tidepool volumes: they don't count toward the storage quota, aren't snapshotted, and aren't deleted when a user is. Size, quotas and backups are the NFS server's to manage.
+Network homes aren't Tidepool volumes: they don't count toward the storage quota, aren't snapshotted, and aren't deleted when a user is. Size, quotas and backups are the NFS server's to manage. When a user leaves, remove their principal and their export folder yourself.
 
 Performance is best effort. Heavy builds belong on the server's data volume (`/workspace`), not in the home.
 

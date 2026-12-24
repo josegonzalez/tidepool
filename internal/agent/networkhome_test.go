@@ -26,14 +26,18 @@ const homeMountInfo = rootMountInfo + "50 22 0:60 /10000 /home/ada rw,relatime s
 
 func testNetworkHome(unreachable gen.AgentNetworkHomeUnreachable) *gen.AgentNetworkHome {
 	return &gen.AgentNetworkHome{Home: "/home/ada", MountScript: "#!/bin/sh\nmount it\n", UnmountScript: "#!/bin/sh\numount it\n",
-		Unreachable: unreachable}
+		Unreachable: unreachable, Credentials: []string{"keytab"}, CredentialValues: map[string][]byte{"keytab": {5, 2, 0, 1}}}
 }
 
-// scriptRun is a run of a network home script, as the fake env saw it.
+// scriptRun is a run of a network home script, as the fake env saw it:
+// its environment, script and mode, and the credentials' folder's mode
+// and files with their modes.
 type scriptRun struct {
-	env    map[string]string
-	script string
-	mode   os.FileMode
+	env      map[string]string
+	script   string
+	mode     os.FileMode
+	credMode os.FileMode
+	creds    map[string]string
 }
 
 // fakeScripts makes env run the network home scripts on m: a mount
@@ -65,6 +69,18 @@ func fakeScripts(t *testing.T, m *agenttest.Machine, isNew, noMount bool) func()
 		}
 		info, _ := os.Stat(path)
 		r.script, r.mode = string(b), info.Mode().Perm()
+		if dir := r.env["TIDEPOOL_HOME_CREDENTIALS"]; dir != "" {
+			if info, err := os.Stat(dir); err == nil {
+				r.credMode = info.Mode().Perm()
+			}
+			entries, _ := os.ReadDir(dir)
+			r.creds = map[string]string{}
+			for _, e := range entries {
+				v, _ := os.ReadFile(dir + "/" + e.Name()) // #nosec G304 -- the test's own folder.
+				info, _ := e.Info()
+				r.creds[e.Name()] = info.Mode().Perm().String() + " " + string(v)
+			}
+		}
 		mu.Lock()
 		runs = append(runs, r)
 		mu.Unlock()
@@ -107,7 +123,8 @@ func TestNetworkMountStep(t *testing.T) {
 		t.Fatalf("runs = %+v", got)
 	}
 	want := map[string]string{"TIDEPOOL_USER": "ada", "TIDEPOOL_UID": "10000", "TIDEPOOL_GID": "10000", "TIDEPOOL_HOME": "/home/ada",
-		"TIDEPOOL_SERVER_ID": "vm1", "TIDEPOOL_HOME_NEW": s.stateDir + "/" + homeNewName}
+		"TIDEPOOL_SERVER_ID": "vm1", "TIDEPOOL_HOME_NEW": s.stateDir + "/" + homeNewName,
+		"TIDEPOOL_HOME_CREDENTIALS": s.stateDir + "/" + credentialsName}
 	for k, v := range want {
 		if got[0].env[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[0].env[k], v)
@@ -116,9 +133,14 @@ func TestNetworkMountStep(t *testing.T) {
 	if got[0].script != "#!/bin/sh\nmount it\n" || got[0].mode != 0o700 {
 		t.Errorf("script = %q, mode %v", got[0].script, got[0].mode)
 	}
-	// The script and the new home's file are gone; the home's folder is
-	// made.
-	for _, name := range []string{mountScriptName, homeNewName} {
+	// The credentials are in a private folder, one private file each,
+	// while the script runs.
+	if got[0].credMode != 0o700 || len(got[0].creds) != 1 || got[0].creds["keytab"] != "-rw------- \x05\x02\x00\x01" {
+		t.Errorf("credentials = %v %q", got[0].credMode, got[0].creds)
+	}
+	// The script, the credentials and the new home's file are gone; the
+	// home's folder is made.
+	for _, name := range []string{mountScriptName, homeNewName, credentialsName} {
 		if _, err := os.Stat(s.stateDir + "/" + name); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -213,40 +235,40 @@ func TestLocalHome(t *testing.T) {
 	m.Write(mountInfo, rootMountInfo)
 	m.Exec("/usr/bin/chown")
 	nh := testNetworkHome(gen.AgentNetworkHomeUnreachableLocal)
-	out, isNew, err := s.localHome(t.Context(), ada(false), nh)
-	if err != nil || !isNew || !strings.HasPrefix(out, "a temporary home on the server's own disk at /home/ada") {
-		t.Errorf("local = %q, %v, %v", out, isNew, err)
+	out, isNew, mounted, err := s.localHome(t.Context(), ada(false), nh)
+	if err != nil || !isNew || mounted || !strings.HasPrefix(out, "a temporary home on the server's own disk at /home/ada") {
+		t.Errorf("local = %q, %v, %v, %v", out, isNew, mounted, err)
 	}
 	if got := m.Ran(); !slices.Equal(got, []string{"chown -h 10000:10000 /home/ada"}) {
 		t.Errorf("ran %q", got)
 	}
 	// It isn't new the next time.
-	if _, isNew, err := s.localHome(t.Context(), ada(false), nh); err != nil || isNew {
+	if _, isNew, _, err := s.localHome(t.Context(), ada(false), nh); err != nil || isNew {
 		t.Errorf("again = %v, %v", isNew, err)
 	}
 	// A mounted home is left as it is.
 	m.Write(mountInfo, homeMountInfo)
-	if out, _, err := s.localHome(t.Context(), ada(false), nh); err != nil || out != "the network home is mounted at /home/ada" {
-		t.Errorf("mounted = %q, %v", out, err)
+	if out, _, mounted, err := s.localHome(t.Context(), ada(false), nh); err != nil || !mounted || out != "the network home is mounted at /home/ada" {
+		t.Errorf("mounted = %q, %v, %v", out, mounted, err)
 	}
 	m.Write(mountInfo, rootMountInfo)
 	m.RemoveAll("/usr/bin/chown")
-	if _, _, err := s.localHome(t.Context(), ada(false), nh); err == nil || !strings.Contains(err.Error(), "chown isn't installed") {
+	if _, _, _, err := s.localHome(t.Context(), ada(false), nh); err == nil || !strings.Contains(err.Error(), "chown isn't installed") {
 		t.Errorf("no chown = %v", err)
 	}
-	if _, _, err := s.localHome(t.Context(), ada(false), nil); err == nil {
+	if _, _, _, err := s.localHome(t.Context(), ada(false), nil); err == nil {
 		t.Error("made a home without a plan")
 	}
 	// A home's path that can't be read or made fails it.
 	m.Exec("/usr/bin/chown")
 	m.Write("/home/file", "x")
 	bad := &gen.AgentNetworkHome{Home: "/home/file/ada"}
-	if _, _, err := s.localHome(t.Context(), ada(false), bad); err == nil {
+	if _, _, _, err := s.localHome(t.Context(), ada(false), bad); err == nil {
 		t.Error("made a home under a file")
 	}
 	m.Fail("chown", errors.New("exit status 1"), "")
 	m.RemoveAll("/home/ada")
-	if _, _, err := s.localHome(t.Context(), ada(false), nh); err == nil || !strings.Contains(err.Error(), "chown failed") {
+	if _, _, _, err := s.localHome(t.Context(), ada(false), nh); err == nil || !strings.Contains(err.Error(), "chown failed") {
 		t.Errorf("chown fails = %v", err)
 	}
 }
@@ -264,8 +286,19 @@ func TestNetworkUnmount(t *testing.T) {
 	if err != nil || out != "unmounted /home/ada\n" {
 		t.Errorf("unmount = %q, %v", out, err)
 	}
-	if r := runs(); len(r) != 1 || r[0].script != "#!/bin/sh\numount it\n" || r[0].env["TIDEPOOL_SERVER_ID"] != "vm1" {
+	if r := runs(); len(r) != 1 || r[0].script != "#!/bin/sh\numount it\n" || r[0].env["TIDEPOOL_SERVER_ID"] != "vm1" ||
+		len(r[0].creds) != 1 {
 		t.Errorf("runs = %+v", r)
+	}
+	if _, err := os.Stat(s.credentialsDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("credentials left: %v", err)
+	}
+	// The unmount script runs without a credential the owner lacks.
+	m.Write(mountInfo, homeMountInfo)
+	lacking := testNetworkHome("")
+	lacking.CredentialValues = nil
+	if _, err := s.networkUnmount(t.Context(), ada(false), lacking, "vm1"); err != nil {
+		t.Errorf("without credentials = %v", err)
 	}
 	// A quiet script says it ran.
 	m.Write(mountInfo, homeMountInfo)
@@ -395,42 +428,279 @@ func TestBooterNetworkHomeFails(t *testing.T) {
 	}
 }
 
+// unmountReq is an unmount stream's request for the account and home.
+func unmountReq(a gen.AgentAccount, nh *gen.AgentNetworkHome) tunnel.UnmountRequest {
+	acct, _ := json.Marshal(a)
+	home, _ := json.Marshal(nh)
+	return tunnel.UnmountRequest{Account: acct, NetworkHome: home}
+}
+
 // TestAgentUnmountsNetworkHome: the agent answers the control server's
-// unmount streams with its network home's unmount script.
+// unmount streams with the request's unmount script, whatever its plan
+// says, as after it restarted while the server is terminating.
 func TestAgentUnmountsNetworkHome(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, server.AgentLimits{})
 	e.newToken(t)
 	m := agenttest.New(t)
-	fakeScripts(t, m, false, false)
-	// Without a network home in its plan, it has nothing to unmount. The
-	// plan is there from the start, so the agent reads it again on a
-	// refresh.
+	runs := fakeScripts(t, m, false, false)
 	plain, _ := json.Marshal(gen.AgentBootstrap{Account: ada(false)})
 	e.setPlan(http.StatusOK, string(plain))
 	a := e.newAgentOn(t, t.TempDir(), HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill})
 	run(t, a)
 	e.tunnelSerial(t, "")
 	tn, _ := e.hub.Get(vm1)
-	if _, err := tn.Unmount(t.Context()); !errors.Is(err, tunnel.ErrUnmountFailed) || !strings.Contains(err.Error(), "names no network home") {
+	if _, err := tn.Unmount(t.Context(), unmountReq(ada(false), nil)); !errors.Is(err, tunnel.ErrUnmountFailed) ||
+		!strings.Contains(err.Error(), "names no network home") {
 		t.Errorf("no network home = %v", err)
 	}
-	p := gen.AgentBootstrap{Account: ada(false), NetworkHome: testNetworkHome(gen.AgentNetworkHomeUnreachableFail)}
-	b, _ := json.Marshal(p)
-	e.setPlan(http.StatusOK, string(b))
-	// A refresh before the agent waits for one is dropped, so it is asked
-	// until the plan is read.
-	eventually(t, "the network home's plan", func() bool {
-		a.replan()
-		_, nh, _ := a.homes.get()
-		return nh != nil
-	})
+	garbled := tunnel.UnmountRequest{Account: json.RawMessage(`[]`), NetworkHome: json.RawMessage(`{}`)}
+	if _, err := tn.Unmount(t.Context(), garbled); err == nil || !strings.Contains(err.Error(), "reading the unmount's request") {
+		t.Errorf("garbled = %v", err)
+	}
 	m.Write(mountInfo, homeMountInfo)
-	if out, err := tn.Unmount(t.Context()); err != nil || out != "unmounted /home/ada\n" {
+	nh := testNetworkHome(gen.AgentNetworkHomeUnreachableFail)
+	if out, err := tn.Unmount(t.Context(), unmountReq(ada(false), nh)); err != nil || out != "unmounted /home/ada\n" {
 		t.Errorf("unmount = %q, %v", out, err)
 	}
+	if r := runs(); len(r) != 1 || r[0].creds["keytab"] == "" {
+		t.Errorf("runs = %+v", r)
+	}
 	// An unmounted home has nothing to do.
-	if out, err := tn.Unmount(t.Context()); err != nil || out != "nothing is mounted at /home/ada" {
+	if out, err := tn.Unmount(t.Context(), unmountReq(ada(false), nh)); err != nil || out != "nothing is mounted at /home/ada" {
 		t.Errorf("again = %q, %v", out, err)
+	}
+}
+
+func TestNetworkMountCredentials(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	runs := fakeScripts(t, m, false, false)
+	// A credential the template names that the owner hasn't set fails
+	// the attempt for good, without running the script.
+	nh := testNetworkHome("")
+	nh.Credentials = []string{"keytab", "realm", "principal"}
+	_, _, err := s.networkMount(t.Context(), ada(false), nh, "vm1")
+	if err == nil || !isPermanent(err) || !strings.Contains(err.Error(), "home credentials realm, principal aren't set") || len(runs()) != 0 {
+		t.Errorf("missing = %v, runs %d", err, len(runs()))
+	}
+	// A name that could be a path is refused, and nothing is left.
+	nh = testNetworkHome("")
+	nh.CredentialValues["../evil"] = []byte("x")
+	if _, _, err := s.networkMount(t.Context(), ada(false), nh, "vm1"); err == nil || !strings.Contains(err.Error(), "isn't one templates use") {
+		t.Errorf("bad name = %v", err)
+	}
+	if _, err := os.Stat(s.credentialsDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("credentials left: %v", err)
+	}
+	// A folder that can't be made, or a file that can't be written,
+	// fails it.
+	if err := os.WriteFile(s.credentialsDir()+"x", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := s
+	s2.stateDir = s.credentialsDir() + "x"
+	if _, err := s2.writeCredentials(testNetworkHome(""), true); err == nil {
+		t.Error("wrote under a file")
+	}
+	if err := writePrivate(s.stateDir+"/no/such/file", nil); err == nil {
+		t.Error("wrote into a missing folder")
+	}
+}
+
+func TestBooterMissingCredentials(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unreachable gen.AgentNetworkHomeUnreachable
+		ok          bool
+	}{
+		{"fail", gen.AgentNetworkHomeUnreachableFail, false},
+		{"local", gen.AgentNetworkHomeUnreachableLocal, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBooter(t)
+			b.m.Exec("/usr/bin/chown")
+			fakeScripts(t, b.m, false, false)
+			p := networkPlan("r1", tc.unreachable)
+			p.NetworkHome.CredentialValues = nil
+			b.plan(t.Context(), p)
+			if r := result(t, b.wire.waitFor(t, tunnel.MessageBootstrap, 1)[0]); r.Ok != tc.ok {
+				t.Fatalf("result = %+v", r)
+			}
+			// No retries: another attempt can't mend it.
+			steps := b.wire.steps()
+			if slices.Contains(steps, "network_mount retrying") || len(steps) != 2 {
+				t.Errorf("steps = %q", steps)
+			}
+			msgs := b.wire.stepMessages(t)
+			if d := msgs[len(msgs)-1].Detail; d == nil || !strings.Contains(*d, "an admin sets them on the user's page") ||
+				strings.Count(*d, "home credentials keytab") != 1 {
+				t.Errorf("detail = %v", d)
+			}
+		})
+	}
+}
+
+func TestBooterLocalFindsHomeMounted(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	fakeScripts(t, b.m, false, false)
+	// The script fails, yet leaves the home mounted: the network home is
+	// reported, not a temporary one.
+	b.m.Handle("env", func(context.Context, io.Writer, []string) error {
+		b.m.Write(mountInfo, homeMountInfo)
+		return errors.New("exit status 1")
+	})
+	b.plan(t.Context(), networkPlan("r1", gen.AgentNetworkHomeUnreachableLocal))
+	if r := result(t, b.wire.waitFor(t, tunnel.MessageBootstrap, 1)[0]); !r.Ok {
+		t.Fatalf("result = %+v", r)
+	}
+	msgs := b.wire.stepMessages(t)
+	last := msgs[len(msgs)-1]
+	if last.Home == nil || *last.Home != gen.AgentStepMessageHomeNetwork || b.home().notice() != "" {
+		t.Errorf("last = %+v", last)
+	}
+}
+
+func TestBooterLocalHomeDetail(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	b.m.Exec("/usr/bin/chown")
+	fakeScripts(t, b.m, false, false)
+	b.m.Fail("env", errors.New("exit status 32"), "mount.nfs: timed out\n")
+	b.plan(t.Context(), networkPlan("r1", gen.AgentNetworkHomeUnreachableLocal))
+	if r := result(t, b.wire.waitFor(t, tunnel.MessageBootstrap, 1)[0]); !r.Ok {
+		t.Fatalf("result = %+v", r)
+	}
+	msgs := b.wire.stepMessages(t)
+	if d := msgs[len(msgs)-1].Detail; d == nil || strings.Count(*d, "the mount script failed") != 1 ||
+		!strings.Contains(*d, "mount.nfs: timed out") {
+		t.Errorf("detail = %v", d)
+	}
+}
+
+// homeMessages are the home messages sent.
+func (w *wire) homeMessages(t *testing.T) []gen.AgentHomeMessage {
+	t.Helper()
+	var out []gen.AgentHomeMessage
+	for _, b := range w.of(tunnel.MessageHome) {
+		var m gen.AgentHomeMessage
+		if err := json.Unmarshal([]byte(b), &m); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// runningPlan is a running server's plan: no run, with a network home.
+func runningPlan(unreachable gen.AgentNetworkHomeUnreachable) gen.AgentBootstrap {
+	return gen.AgentBootstrap{Account: ada(false), NetworkHome: testNetworkHome(unreachable)}
+}
+
+func TestRemountHome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unreachable gen.AgentNetworkHomeUnreachable
+		setup       func(b *testBooter)
+		want        gen.AgentHomeMessageHome
+		detail      string
+		notice      string
+	}{
+		{name: "mounted again", unreachable: gen.AgentNetworkHomeUnreachableFail, want: gen.AgentHomeMessageHomeNetwork,
+			detail: "mounted the network home at /home/ada"},
+		{name: "fails", unreachable: gen.AgentNetworkHomeUnreachableFail, setup: func(b *testBooter) {
+			b.m.Fail("env", errors.New("exit status 32"), "no route\n")
+		}, want: gen.AgentHomeMessageHomeUnmounted, detail: "the mount script failed: exit status 32\nno route", notice: unmountedHomeNotice},
+		{name: "local", unreachable: gen.AgentNetworkHomeUnreachableLocal, setup: func(b *testBooter) {
+			b.m.Exec("/usr/bin/chown")
+			b.m.Fail("env", errors.New("exit status 32"), "")
+		}, want: gen.AgentHomeMessageHomeLocal, detail: "a temporary home on the server's own disk", notice: localHomeNotice},
+		{name: "local fails", unreachable: gen.AgentNetworkHomeUnreachableLocal, setup: func(b *testBooter) {
+			b.m.Fail("env", errors.New("exit status 32"), "")
+		}, want: gen.AgentHomeMessageHomeUnmounted, detail: "making a temporary home failed too: chown isn't installed", notice: unmountedHomeNotice},
+		{name: "local finds it mounted", unreachable: gen.AgentNetworkHomeUnreachableLocal, setup: func(b *testBooter) {
+			b.m.Handle("env", func(context.Context, io.Writer, []string) error {
+				b.m.Write(mountInfo, homeMountInfo)
+				return errors.New("exit status 1")
+			})
+		}, want: gen.AgentHomeMessageHomeNetwork, detail: "the network home is mounted at /home/ada"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBooter(t)
+			var noticed []string
+			b.homeNotice = func(msg string) { noticed = append(noticed, msg) }
+			fakeScripts(t, b.m, false, false)
+			if tc.setup != nil {
+				tc.setup(b)
+			}
+			b.remountHome(t.Context(), runningPlan(tc.unreachable))
+			msgs := b.wire.homeMessages(t)
+			if len(msgs) != 1 || msgs[0].Home != tc.want || msgs[0].Detail == nil || !strings.Contains(*msgs[0].Detail, tc.detail) {
+				t.Fatalf("messages = %+v", msgs)
+			}
+			if got := b.home().notice(); got != tc.notice || (tc.notice != "" && !slices.Equal(noticed, []string{tc.notice})) {
+				t.Errorf("notice = %q, noticed %q", got, noticed)
+			}
+		})
+	}
+}
+
+func TestRemountHomeLeavesItAlone(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	runs := fakeScripts(t, b.m, false, false)
+	// A run's plan mounts the home in its step; a plan without a network
+	// home has none.
+	p := runningPlan(gen.AgentNetworkHomeUnreachableFail)
+	p.Bootstrap = true
+	b.remountHome(t.Context(), p)
+	b.remountHome(t.Context(), gen.AgentBootstrap{Account: ada(false)})
+	// A mounted home is left as it is, and so is one whose mounts can't
+	// be read.
+	b.m.Write(mountInfo, homeMountInfo)
+	b.remountHome(t.Context(), runningPlan(gen.AgentNetworkHomeUnreachableFail))
+	b.m.RemoveAll(mountInfo)
+	b.remountHome(t.Context(), runningPlan(gen.AgentNetworkHomeUnreachableFail))
+	if len(runs()) != 0 || len(b.wire.homeMessages(t)) != 0 {
+		t.Errorf("runs %d, messages %d", len(runs()), len(b.wire.homeMessages(t)))
+	}
+	// One that ends while mounting says nothing.
+	b.m.Write(mountInfo, rootMountInfo)
+	ctx, cancel := context.WithCancel(t.Context())
+	b.m.Handle("env", func(context.Context, io.Writer, []string) error { cancel(); return errors.New("killed") })
+	b.remountHome(ctx, runningPlan(gen.AgentNetworkHomeUnreachableFail))
+	if len(b.wire.homeMessages(t)) != 0 {
+		t.Error("a cancelled remount reported")
+	}
+}
+
+func TestHomeStateFollowsThePlan(t *testing.T) {
+	t.Parallel()
+	h := &homeState{}
+	plan := func(mode gen.AgentNetworkHomeMode) gen.AgentBootstrap {
+		p := runningPlan(gen.AgentNetworkHomeUnreachableLocal)
+		p.NetworkHome.Mode = &mode
+		return p
+	}
+	// After a restart, the plan says what the server's home is.
+	h.set(plan(gen.AgentNetworkHomeModeLocal), "vm1")
+	if h.notice() != localHomeNotice {
+		t.Errorf("local notice = %q", h.notice())
+	}
+	h.set(plan(gen.AgentNetworkHomeModeUnmounted), "")
+	if h.notice() != unmountedHomeNotice {
+		t.Errorf("unmounted notice = %q", h.notice())
+	}
+	// Once the agent mounted the home itself, a plan that lags is
+	// ignored.
+	h.mountedHome(string(gen.AgentNetworkHomeModeNetwork), false)
+	h.set(plan(gen.AgentNetworkHomeModeLocal), "")
+	if h.notice() != "" {
+		t.Errorf("notice = %q", h.notice())
 	}
 }

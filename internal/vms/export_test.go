@@ -58,3 +58,7 @@ func (s *Service) ExpireAsRead(ctx context.Context, vol Volume, deleteAfter, war
 	return s.expire(ctx, expiring{vol: vol, warned: sql.NullInt64{Int64: int64(last / time.Second), Valid: true},
 		warnedAt: sql.NullTime{Time: warnedAt, Valid: true}}, s.clock.Now().UTC())
 }
+
+// SetHomeCredentials replaces how the Service reads owners' home
+// credentials.
+func (s *Service) SetHomeCredentials(fn HomeCredentials) { s.homeCreds = fn }

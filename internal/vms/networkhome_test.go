@@ -3,6 +3,7 @@ package vms_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,7 @@ import (
 func networkSpec(unreachable string) string {
 	return `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "home": {"mode": "network"},
 		"home_network": {"mount_script": "#!/bin/sh\nmount it\n", "unmount_script": "#!/bin/sh\numount it\n",
-		"unreachable": "` + unreachable + `"}}`
+		"unreachable": "` + unreachable + `", "credentials": ["keytab", "realm"]}}`
 }
 
 // networkServer makes a running server of a network home template.
@@ -51,12 +52,21 @@ func TestNetworkHomePlan(t *testing.T) {
 		t.Errorf("home mode before the job = %q", got)
 	}
 	e.runOK(job)
+	// The owner's credentials the template names are in the plan: the
+	// ones set, and never another user's.
+	if err := e.HomeCreds.Set(e.ctx, vmstest.Ada, "keytab", []byte{0, 1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.HomeCreds.Set(e.ctx, vmstest.Bob, "realm", []byte("BOB")); err != nil {
+		t.Fatal(err)
+	}
 	p := e.plan(v.ID)
 	if strings.Join(p.Steps, ",") != "sshd,network_mount,account" {
 		t.Errorf("steps = %v", p.Steps)
 	}
-	want := vms.NetworkHomePlan{Home: "/home/ada", MountScript: "#!/bin/sh\nmount it\n", UnmountScript: "#!/bin/sh\numount it\n", Local: true}
-	if p.NetworkHome == nil || *p.NetworkHome != want {
+	want := vms.NetworkHomePlan{Home: "/home/ada", MountScript: "#!/bin/sh\nmount it\n", UnmountScript: "#!/bin/sh\numount it\n", Local: true,
+		Credentials: []string{"keytab", "realm"}, Values: map[string][]byte{"keytab": {0, 1, 2}}, Mode: vms.HomeNetwork}
+	if p.NetworkHome == nil || !reflect.DeepEqual(*p.NetworkHome, want) {
 		t.Errorf("network home = %+v", p.NetworkHome)
 	}
 	// The provider has no volumes; the network home stays.
@@ -178,7 +188,7 @@ func TestStopUnmountsNetworkHome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		fn   vms.Unmounter
+		fn   func(context.Context, string) (string, error)
 		want string
 	}{
 		{"output", func(context.Context, string) (string, error) { return "unmounted /home/ada", nil },
@@ -192,10 +202,14 @@ func TestStopUnmountsNetworkHome(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
 			v := e.networkServer("fail")
+			if err := e.HomeCreds.Set(e.ctx, vmstest.Ada, "keytab", []byte("k")); err != nil {
+				t.Fatal(err)
+			}
 			var asked string
+			var req vms.UnmountRequest
 			if tc.fn != nil {
-				e.SetUnmount(func(ctx context.Context, id string) (string, error) {
-					asked = id
+				e.SetUnmount(func(ctx context.Context, id string, r vms.UnmountRequest) (string, error) {
+					asked, req = id, r
 					return tc.fn(ctx, id)
 				})
 			}
@@ -211,6 +225,12 @@ func TestStopUnmountsNetworkHome(t *testing.T) {
 			if tc.fn != nil && asked != v.ID {
 				t.Errorf("asked %q", asked)
 			}
+			// The request carries what an agent that restarted needs.
+			if tc.fn != nil && (req.Account.Login != "ada" || req.Account.UID == 0 || req.Home == nil ||
+				req.Home.UnmountScript != "#!/bin/sh\numount it\n" || string(req.Home.Values["keytab"]) != "k" ||
+				req.Home.Mode != vms.HomeNetwork) {
+				t.Errorf("request = %+v, home %+v", req, req.Home)
+			}
 		})
 	}
 }
@@ -222,7 +242,7 @@ func TestStopOtherHomeDoesNotUnmount(t *testing.T) {
 	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.SetUnmount(func(context.Context, string) (string, error) {
+	e.SetUnmount(func(context.Context, string, vms.UnmountRequest) (string, error) {
 		t.Error("unmount asked for a home that isn't a network home")
 		return "", nil
 	})
@@ -245,7 +265,7 @@ func TestTerminateHoldsAgentForUnmount(t *testing.T) {
 		t.Fatal("no agent certificate")
 	}
 	var live []string
-	e.SetUnmount(func(context.Context, string) (string, error) {
+	e.SetUnmount(func(context.Context, string, vms.UnmountRequest) (string, error) {
 		live = e.liveCerts(v.ID)
 		return "", nil
 	})
@@ -295,7 +315,7 @@ func TestTerminateUnmountWithinTheHold(t *testing.T) {
 	// nothing, so the unmount runs out of time.
 	e := newEnv(t)
 	v := e.networkServer("fail")
-	e.SetUnmount(func(ctx context.Context, _ string) (string, error) {
+	e.SetUnmount(func(ctx context.Context, _ string, _ vms.UnmountRequest) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	})
@@ -312,7 +332,7 @@ func TestTerminateUnmountWithinTheHold(t *testing.T) {
 	// Past the hold the job doesn't ask at all.
 	e2 := newEnv(t)
 	w := e2.networkServer("fail")
-	e2.SetUnmount(func(context.Context, string) (string, error) {
+	e2.SetUnmount(func(context.Context, string, vms.UnmountRequest) (string, error) {
 		t.Error("asked past the hold")
 		return "", nil
 	})
@@ -325,5 +345,110 @@ func TestTerminateUnmountWithinTheHold(t *testing.T) {
 	e2.wantState(w.ID, vms.StateTerminated)
 	if log := e2.eventLog(w.ID); strings.Contains(log, "unmount") {
 		t.Errorf("events = %s", log)
+	}
+}
+
+func TestReportHome(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var mu sync.Mutex
+	var notices []string
+	e.svc.OnHomeNotice(func(_ context.Context, id, msg string) {
+		mu.Lock()
+		defer mu.Unlock()
+		notices = append(notices, msg)
+	})
+	v := e.networkServer("fail")
+	ctx := t.Context()
+	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: "volume"}); !errors.Is(err, vms.ErrBadReport) {
+		t.Errorf("unknown home = %v", err)
+	}
+	// Under unreachable fail, a mount that failed after a reboot leaves
+	// the server without its home, said in every session.
+	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeUnmounted, Detail: "the mount script failed: no route"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.homeMode(v.ID); got != vms.HomeUnmounted || e.svc.HomeNotice(ctx, v.ID) != vms.UnmountedHomeMessage {
+		t.Errorf("home = %q", got)
+	}
+	if p := e.plan(v.ID); p.NetworkHome == nil || p.NetworkHome.Mode != vms.HomeUnmounted || len(p.Steps) != 0 {
+		t.Errorf("plan = %+v", p)
+	}
+	if log := e.eventLog(v.ID); !strings.Contains(log, "the agent tries again when it reconnects:\nthe mount script failed: no route") {
+		t.Errorf("events = %s", log)
+	}
+	// Mounted again: the warning ends; a report of the same home says so
+	// in the log without another notice.
+	for range 2 {
+		if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeNetwork}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := e.homeMode(v.ID); got != vms.HomeNetwork || e.svc.HomeNotice(ctx, v.ID) != "" {
+		t.Errorf("home = %q", got)
+	}
+	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeLocal}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(notices) != 2 || notices[0] != vms.UnmountedHomeMessage || notices[1] != vms.LocalHomeMessage {
+		t.Errorf("notices = %v", notices)
+	}
+	mu.Unlock()
+	if n := strings.Count(e.eventLog(v.ID), "the agent mounted the network home again"); n != 2 {
+		t.Errorf("mounted again %d times", n)
+	}
+	// A server without a network home, one that isn't running, and one
+	// that doesn't exist are dropped.
+	other := e.bootstrapping()
+	if err := e.Bootstrap(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.ReportHome(ctx, other.ID, vms.HomeReport{Home: vms.HomeLocal}); err != nil || e.homeMode(other.ID) == vms.HomeLocal {
+		t.Errorf("other = %v, %q", err, e.homeMode(other.ID))
+	}
+	if err := e.svc.ReportHome(ctx, "nope", vms.HomeReport{Home: vms.HomeLocal}); err != nil {
+		t.Errorf("unknown = %v", err)
+	}
+	_, job, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeNetwork}); err != nil || e.homeMode(v.ID) != vms.HomeLocal {
+		t.Errorf("stopped = %v, %q", err, e.homeMode(v.ID))
+	}
+}
+
+func TestHomeCredentialsUnreadable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.networkServer("fail")
+	asked := false
+	e.SetUnmount(func(context.Context, string, vms.UnmountRequest) (string, error) {
+		asked = true
+		return "", nil
+	})
+	e.svc.SetHomeCredentials(func(context.Context, string, []string) (map[string][]byte, error) {
+		return nil, errors.New("disk on fire")
+	})
+	// A plan without the owner's credentials isn't sent: the agent asks
+	// again.
+	if _, err := e.svc.Plan(t.Context(), v.ID, ""); err == nil || !strings.Contains(err.Error(), "home credentials") {
+		t.Errorf("plan = %v", err)
+	}
+	// A stop goes on without the unmount, and says why.
+	_, job, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	if log := e.eventLog(v.ID); asked || !strings.Contains(log, "the network home wasn't unmounted: its settings couldn't be read") {
+		t.Errorf("asked %v, events = %s", asked, log)
+	}
+	// Without a reader, a plan carries no values.
+	e.svc.SetHomeCredentials(nil)
+	if p := e.plan(v.ID); p.NetworkHome == nil || len(p.NetworkHome.Values) != 0 || len(p.NetworkHome.Credentials) != 2 {
+		t.Errorf("plan = %+v", p.NetworkHome)
 	}
 }

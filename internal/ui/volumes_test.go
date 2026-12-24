@@ -32,6 +32,13 @@ func TestServerPageNetworkHome(t *testing.T) {
 	w = s.send(http.MethodGet, "/vms/"+v.ID, nil)
 	expectPage(t, w, http.StatusOK, "data-local-home", "data-local-home-storage", "this server has a temporary home on its own disk")
 	lacks(t, w, "data-network-home")
+	// A network home a restart left unmounted says so too.
+	if _, err := s.Store.DB().Exec(`UPDATE vms SET home_mode = 'unmounted' WHERE id = ?`, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	w = s.send(http.MethodGet, "/vms/"+v.ID, nil)
+	expectPage(t, w, http.StatusOK, "data-unmounted-home", "data-unmounted-home-storage", "the agent couldn")
+	lacks(t, w, "data-local-home")
 }
 
 func TestServerPageStorage(t *testing.T) {

@@ -164,10 +164,11 @@ func NoticeAgent(ctx context.Context, h *Hub, agent pki.Identity, msg string) er
 var ErrUnmountFailed = errors.New("tunnel: the unmount script failed")
 
 // Unmount asks the agent to run its network home's unmount script (PRD
-// §7.9.6) and returns the end of its output once it has, or ctx ends.
-// A script that failed answers ErrUnmountFailed with its error and
-// output; an agent without unmount streams answers ErrRefused.
-func (t *Tunnel) Unmount(ctx context.Context) (string, error) {
+// §7.9.6) with the request and returns the end of its output once it
+// has, or ctx ends. A script that failed answers ErrUnmountFailed with
+// its error and output; an agent without unmount streams answers
+// ErrRefused.
+func (t *Tunnel) Unmount(ctx context.Context, req UnmountRequest) (string, error) {
 	c, err := t.open(ctx, Header{Type: TypeUnmount})
 	if err != nil {
 		return "", err
@@ -176,6 +177,12 @@ func (t *Tunnel) Unmount(ctx context.Context) (string, error) {
 	// open's streams are slotConns, whose expire is safe after Close.
 	stop := context.AfterFunc(ctx, c.(*slotConn).expire)
 	defer stop()
+	if err := WriteUnmountRequest(c, req); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("tunnel: writing the unmount's request: %w", err)
+	}
 	var r UnmountResult
 	if err := readFrame(c, &r, MaxUnmountResult); err != nil {
 		if ctx.Err() != nil {
@@ -195,12 +202,12 @@ func (t *Tunnel) Unmount(ctx context.Context) (string, error) {
 
 // UnmountAgent is Unmount for the agent's open tunnel, ErrNoTunnel when
 // it has none.
-func UnmountAgent(ctx context.Context, h *Hub, agent pki.Identity) (string, error) {
+func UnmountAgent(ctx context.Context, h *Hub, agent pki.Identity, req UnmountRequest) (string, error) {
 	t, ok := h.Get(agent)
 	if !ok {
 		return "", ErrNoTunnel
 	}
-	return t.Unmount(ctx)
+	return t.Unmount(ctx, req)
 }
 
 // open opens a stream with the header and returns it once the agent has

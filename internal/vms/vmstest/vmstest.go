@@ -24,6 +24,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/objstore"
@@ -75,6 +76,9 @@ type Env struct {
 	// SyncPush answers the Service's requests for a server's agent to
 	// push its sync home (§7.9.5); unset, there is no agent to ask.
 	SyncPush func(ctx context.Context, vmID string) error
+	// HomeCreds keeps the users' home credentials the Service's plans
+	// carry (§7.9.6.1).
+	HomeCreds *homecreds.Service
 
 	unmountMu sync.Mutex
 	unmount   vms.Unmounter
@@ -89,14 +93,14 @@ func (e *Env) SetUnmount(fn vms.Unmounter) {
 }
 
 // unmounter is the Service's Unmounter, which calls SetUnmount's.
-func (e *Env) unmounter(ctx context.Context, id string) (string, error) {
+func (e *Env) unmounter(ctx context.Context, id string, req vms.UnmountRequest) (string, error) {
 	e.unmountMu.Lock()
 	fn := e.unmount
 	e.unmountMu.Unlock()
 	if fn == nil {
 		return "", vms.ErrNoAgent
 	}
-	return fn(ctx, id)
+	return fn(ctx, id, req)
 }
 
 // errNoAgent is a sync push without a SyncPush.
@@ -150,10 +154,12 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Enroll = enroll.New(enroll.Options{Store: e.Store, Recorder: e.Recorder, PKI: e.PKI, Clock: e.Clock})
 	e.Logs = &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(e.Logs, nil))
+	e.HomeCreds = homecreds.New(homecreds.Options{Store: e.Store, Recorder: e.Recorder, Key: make([]byte, providers.EnvKeySize),
+		Clock: e.Clock, Logger: logger})
 	e.Quotas = quotas.New(quotas.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Config: conf, Clock: e.Clock, Logger: logger})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
 		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
-		Clock: e.Clock, Logger: logger, Unmount: e.unmounter, SyncPush: func(ctx context.Context, id string) error {
+		Clock: e.Clock, Logger: logger, Unmount: e.unmounter, HomeCredentials: e.HomeCreds.Values, SyncPush: func(ctx context.Context, id string) error {
 			if e.SyncPush == nil {
 				return errNoAgent
 			}

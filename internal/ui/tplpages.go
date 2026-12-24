@@ -116,6 +116,7 @@ var editorRows = []rowDef{
 	}},
 	{Label: "Network home", Fields: []fieldDef{
 		choice("home_network.unreachable", "When unreachable", "fail", "local"),
+		text("home_network.credentials", "credentials", widthMid),
 		{Key: "home_network.mount_script", Label: "Mount script, run as root at every boot", Input: inputTextarea},
 		{Key: "home_network.unmount_script", Label: "Unmount script, run as root at stop and terminate", Input: inputTextarea},
 	}, Note: "for home mode network; local gives a temporary home on the server's disk, with a warning in every session"},

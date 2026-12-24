@@ -109,9 +109,10 @@ const (
 	// version without sync homes refuses it.
 	TypeSync = "sync"
 	// TypeUnmount asks the agent to run its network home's unmount
-	// script (PRD §7.9.6) before a stop or terminate: it answers, runs
-	// the script, and writes an UnmountResult before closing the stream.
-	// An agent of a version without it refuses it.
+	// script (PRD §7.9.6) before a stop or terminate: it answers, reads
+	// the UnmountRequest the control server then writes, runs the
+	// script, and writes an UnmountResult before closing the stream. An
+	// agent of a version without it refuses it.
 	TypeUnmount = "unmount"
 )
 
@@ -126,6 +127,60 @@ type UnmountResult struct {
 
 // MaxUnmountResult bounds an unmount stream's result.
 const MaxUnmountResult = 32 << 10
+
+// UnmountRequest is what the control server writes on an unmount stream
+// once the agent answered: the owner's account and the network home, as
+// the API's AgentAccount and AgentNetworkHome, so an agent that
+// restarted, and whose plan is gone, can still unmount. The network home
+// carries the owner's home credentials: never logged. At most
+// MaxUnmountRequest bytes, after a uint32 length, as it holds a script
+// and credentials larger than a frame.
+type UnmountRequest struct {
+	Account     json.RawMessage `json:"account"`
+	NetworkHome json.RawMessage `json:"network_home"`
+}
+
+// MaxUnmountRequest bounds an unmount stream's request: the script and
+// the credentials, in base64, with room to spare.
+const MaxUnmountRequest = 2 << 20
+
+// WriteUnmountRequest writes an unmount stream's request.
+func WriteUnmountRequest(w io.Writer, r UnmountRequest) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxUnmountRequest {
+		return errTooLarge
+	}
+	buf := make([]byte, 4+len(b))
+	binary.BigEndian.PutUint32(buf, uint32(len(b))) // #nosec G115 -- checked above.
+	copy(buf[4:], b)
+	_, err = w.Write(buf)
+	return err
+}
+
+// ReadUnmountRequest reads an unmount stream's request, on the agent's
+// side, refusing one longer than MaxUnmountRequest before reading it.
+func ReadUnmountRequest(r io.Reader) (UnmountRequest, error) {
+	var req UnmountRequest
+	var n [4]byte
+	if _, err := io.ReadFull(r, n[:]); err != nil {
+		return req, err
+	}
+	size := binary.BigEndian.Uint32(n[:])
+	if size > MaxUnmountRequest {
+		return req, errTooLarge
+	}
+	b := make([]byte, size)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return req, err
+	}
+	if err := json.Unmarshal(b, &req); err != nil {
+		return req, errBadFrame
+	}
+	return req, nil
+}
 
 // WriteUnmountResult writes an unmount stream's result, on the agent's
 // side.
@@ -187,11 +242,15 @@ const (
 	MessageBootstrap = "bootstrap"
 	MessageHeartbeat = "heartbeat"
 	MessageHostKeys  = "host_keys"
+	// MessageHome is AgentHomeMessage: a network home mounted again
+	// outside a bootstrap run (PRD §7.9.6).
+	MessageHome = "home"
 
 	MaxStepBody      = 8 << 10
 	MaxBootstrapBody = 2 << 10
 	MaxHeartbeatBody = 4 << 10
 	MaxHostKeysBody  = 16 << 10
+	MaxHomeBody      = 8 << 10
 )
 
 // Hello is MessageHello's body: the agent's version and architecture,

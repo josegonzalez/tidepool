@@ -1,27 +1,44 @@
 # JuiceFS network homes
 
-These scripts give a template's servers network homes on a [JuiceFS](https://juicefs.com) volume, which keeps its data in object storage and its metadata in a database such as Redis or PostgreSQL (PRD §7.9.6). Every server of a user mounts the same home, so two servers share it live, in any provider and region that reaches the volume's metadata engine and object storage.
+These scripts give a template's servers network homes on [JuiceFS](https://juicefs.com) volumes, which keep their data in object storage and their metadata in a database such as Redis or PostgreSQL (PRD §7.9.6). Every server of a user mounts the same home, so two servers share it live, in any provider and region that reaches the volume's metadata engine and object storage.
 
 ## How it works
 
-A template with `home.mode: network` names a mount script and an unmount script. The agent runs the mount script as root at every boot, before it makes the user's account, and the unmount script before the server stops or is terminated. Each runs with the user's login (`TIDEPOOL_USER`), uid (`TIDEPOOL_UID`), gid (`TIDEPOOL_GID`), home path (`TIDEPOOL_HOME`), the server's id (`TIDEPOOL_SERVER_ID`) and `TIDEPOOL_HOME_NEW` in its environment, for at most 2 minutes, retried as the template's `retries` say, with its output in the server's progress log.
+A template with `home.mode: network` names a mount script, an unmount script and the credentials they need. The agent runs the mount script as root at every boot, before it makes the user's account, and the unmount script before the server stops or is terminated. Each runs with the user's login (`TIDEPOOL_USER`), uid (`TIDEPOOL_UID`), gid (`TIDEPOOL_GID`), home path (`TIDEPOOL_HOME`), the server's id (`TIDEPOOL_SERVER_ID`), `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment, for at most 2 minutes, retried as the template's `retries` say, with its output in the server's progress log.
 
-[`mount.sh`](mount.sh) mounts the volume once per server at `/run/tidepool-juicefs`, makes the user's folder under `homes/` the first time, named by uid and owned by the user with mode 0700, and bind-mounts it at the home. When it makes the folder it creates the `TIDEPOOL_HOME_NEW` file, which tells Tidepool the home is new, so the template's home files seed it. [`unmount.sh`](unmount.sh) unmounts the home and then the volume, which writes what JuiceFS still holds in its buffers.
+`TIDEPOOL_HOME_CREDENTIALS` is a folder only root can read, with one file per credential the template names, holding the server owner's own value. The agent writes it before each script and removes it after. Here they are `meta_url`, the user's volume's metadata URL without its password, and `meta_password`, its password.
+
+[`mount.sh`](mount.sh) mounts the user's own volume at the home, passing the password in `META_PASSWORD` so it stays out of the process list. The first time, it gives the home to the user with mode 0700, creates the `TIDEPOOL_HOME_NEW` file, which tells Tidepool the home is new, so the template's home files seed it, and writes a `.tidepool-home` marker last. A run that fails before the marker is taken up again by the next one. Once the marker is there, a home owned by anyone but the user is refused, as is a home that is a link. [`unmount.sh`](unmount.sh) unmounts the volume, which writes what JuiceFS still holds in its buffers.
+
+## Why each user has their own volume
+
+The agent and the scripts run as root, and whoever has root on a server can read anything the scripts can. A credential shared by every user, such as one volume holding every home, gives root on any server access to every user's home. With a volume per user, each with its own metadata database and password and its own object storage key, root on a user's server reaches only that user's home. A server gets its owner's credentials only after it is claimed, never while it waits in a pool.
 
 ## Setting up
 
-1. Make a JuiceFS volume once, from any machine with the `juicefs` client, for example:
+1. Make a JuiceFS volume per user, from any machine with the `juicefs` client, each with its own metadata database and password and its own object storage bucket or prefix and key, for example:
 
    ```sh
-   juicefs format --storage s3 --bucket https://tidepool-homes.s3.us-east-1.amazonaws.com \
-     redis://juicefs.example.com:6379/1 tidepool-homes
+   META_PASSWORD="$(cat jose.password)" juicefs format --storage s3 \
+     --bucket https://tidepool-homes.s3.us-east-1.amazonaws.com/jose \
+     --access-key "$JOSE_KEY_ID" --secret-key "$JOSE_SECRET" \
+     redis://jose@juicefs.example.com:6379/7 home-jose
    ```
 
-2. Make sure the template's image has the `juicefs` client and FUSE, or install them in the template's setup script, which runs before the mount script on a new server. The server must be able to use FUSE: a VM can, and a container needs `/dev/fuse` and the `SYS_ADMIN` capability.
+   `juicefs format` keeps the object storage key in the volume's metadata, so the key is as safe as the metadata password. Scope each key to its own user's bucket or prefix.
 
-3. Put the metadata engine's password in `/etc/tidepool/juicefs.password` on the server, mode 0600 and owned by root, from the image or the setup script, rather than in the URL: the scripts are kept in the template, which admins can read. Object storage keys are kept in the volume's metadata by `juicefs format`.
+2. Set each user's `meta_url` and `meta_password` home credentials, on the user's admin page, with the API (`PUT /api/users/{id}/home-credentials/{name}`), or with the CLI:
 
-4. Edit the variables at the top of `mount.sh`: `JFS_META_URL` is your metadata engine's URL without its password, and `JFS_CACHE_DIR` the local cache folder.
+   ```sh
+   printf %s 'redis://jose@juicefs.example.com:6379/7' | tidepool home-credentials set jose meta_url --file -
+   tidepool home-credentials set jose meta_password --file jose.password
+   ```
+
+   Values are encrypted at rest with the providers' environment key, and never shown again; an admin can only replace or remove them. A server whose owner hasn't both set fails its network home mount at once, or gets a temporary home under `unreachable: local`.
+
+3. Make sure the template's image has the `juicefs` client and FUSE, or install them in the template's setup script, which runs before the mount script on a new server. The server must be able to use FUSE: a VM can, and a container needs `/dev/fuse` and the `SYS_ADMIN` capability.
+
+4. Edit `JFS_CACHE_DIR` at the top of `mount.sh` if the local cache belongs elsewhere.
 
 5. Set the template's storage settings, pasting the scripts in the template editor's Network home row or in the configuration file:
 
@@ -33,6 +50,7 @@ A template with `home.mode: network` names a mount script and an unmount script.
          second_server: require_network
        home_network:
          unreachable: local
+         credentials: [meta_url, meta_password]
          mount_script: |
            #!/bin/sh
            # the contents of mount.sh
@@ -47,7 +65,7 @@ A template with `home.mode: network` names a mount script and an unmount script.
 
 The server's own uids and gids are Tidepool's, the same on every server, so files keep their owners.
 
-Network homes aren't Tidepool volumes: they don't count toward the storage quota, aren't snapshotted, and aren't deleted when a user is. Size, quotas (`juicefs quota`) and backups are yours to manage.
+Network homes aren't Tidepool volumes: they don't count toward the storage quota, aren't snapshotted, and aren't deleted when a user is. Size, quotas (`juicefs quota`) and backups are yours to manage. When a user leaves, destroy their volume and revoke its keys yourself.
 
 Performance is best effort. JuiceFS caches reads locally, but heavy builds belong on the server's data volume (`/workspace`), not in the home.
 

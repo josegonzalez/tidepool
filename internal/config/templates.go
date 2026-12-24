@@ -97,7 +97,18 @@ type HomeNetwork struct {
 	// Unreachable is fail, which fails the bootstrap, or local, which
 	// gives the server a temporary home on its own disk.
 	Unreachable string `yaml:"unreachable"`
+	// Credentials name the owner's home credentials the scripts need
+	// (§7.9.6.1), such as keytab: an admin sets each user's values, and
+	// the agent gets them only on that user's servers.
+	Credentials []string `yaml:"credentials"`
 }
+
+// MaxHomeCredentials is how many home credentials a template may name.
+const MaxHomeCredentials = 8
+
+// HomeCredentialNameRE is a home credential's name: lowercase letters,
+// digits and underscores, starting with a letter, at most 32 long.
+var HomeCredentialNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // DataSeed is where a new data volume's contents come from (§7.29).
 type DataSeed struct {
@@ -267,7 +278,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 		Regions:          []string{},
 		ProviderOptions:  ProviderOptions{},
 		AgentInstall:     "cloud_init",
-		HomeNetwork:      HomeNetwork{Unreachable: "fail"},
+		HomeNetwork:      HomeNetwork{Unreachable: "fail", Credentials: []string{}},
 		HomeSeed:         HomeSeed{Mode: "files"},
 		Sudo:             true,
 		Connect:          TemplateConnect{OnStopped: c.Connect.OnStopped},
@@ -500,6 +511,21 @@ func (n HomeNetwork) validate(ch *checker, p, mode string) {
 	ch.oneOf(p+"home_network.unreachable", n.Unreachable, "fail", "local")
 	if mode == "network" && strings.TrimSpace(n.MountScript) == "" {
 		ch.add(p+"home_network.mount_script", "must be set for home.mode network")
+	}
+	if len(n.Credentials) > 0 && mode != "network" {
+		ch.add(p+"home_network.credentials", "applies only to home.mode network; got %q", mode)
+	}
+	if len(n.Credentials) > MaxHomeCredentials {
+		ch.add(p+"home_network.credentials", "must have at most %d entries", MaxHomeCredentials)
+	}
+	for i, c := range n.Credentials {
+		key := fmt.Sprintf("%shome_network.credentials[%d]", p, i)
+		switch {
+		case !HomeCredentialNameRE.MatchString(c):
+			ch.add(key, "must be lowercase letters, digits and underscores, starting with a letter, at most 32 long; got %q", c)
+		case slices.Index(n.Credentials, c) < i:
+			ch.add(key, "%q is named twice", c)
+		}
 	}
 }
 

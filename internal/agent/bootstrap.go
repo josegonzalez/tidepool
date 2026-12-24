@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -331,13 +332,19 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		}
 		b.log.Warn("agent: a bootstrap step failed", slog.String("step", string(step)), slog.Int("attempt", n),
 			slog.String("error", err.Error()))
-		if n >= attempts {
+		// A failure another attempt can't mend, such as a missing home
+		// credential, is the last.
+		if n >= attempts || isPermanent(err) {
 			msg, output := details(err)
 			if step == gen.NetworkMount && p.NetworkHome != nil && p.NetworkHome.Unreachable == gen.AgentNetworkHomeUnreachableLocal {
-				// The template gives a temporary home instead (§7.9.6).
-				if out, lerr := b.localHome(ctx, p); lerr == nil {
-					home = b.homeMounted(true)
-					report(gen.BootstrapStatusSucceeded, "", out+"\nthe mount script failed: "+msg+"\n"+output)
+				// The template gives a temporary home instead (§7.9.6),
+				// unless the network home turns out to be mounted.
+				if out, mounted, lerr := b.localHome(ctx, p); lerr == nil {
+					home = b.homeMounted(!mounted)
+					if !mounted {
+						out += "\n" + msg + "\n" + output
+					}
+					report(gen.BootstrapStatusSucceeded, "", strings.TrimSpace(out))
 					return nil
 				} else if ctx.Err() == nil {
 					msg += "; making a temporary home failed too: " + lerr.Error()
@@ -481,6 +488,11 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.direct.apply(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p)
+			// A network home a reboot Tidepool didn't make left
+			// unmounted is mounted again (§7.9.6).
+			remounted := make(chan struct{})
+			go func() { a.boot.remountHome(ctx, p); close(remounted) }()
+			defer func() { <-remounted }()
 			plans <- p.Heartbeat
 			uploaded := make(chan struct{})
 			go func() { a.direct.upload(ctx, a.directSender(&id.Cert)); close(uploaded) }()
