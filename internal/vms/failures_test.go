@@ -342,16 +342,22 @@ func TestBootstrapDeadlineValues(t *testing.T) {
 	set := e.tpl.Settings
 	// 5 attempts from 15s: waits of 15s, 30s, 1m and 2m.
 	waits := 225 * time.Second
-	want := vms.JoinWindow + time.Minute + 5*12*time.Minute + waits + 5*2*time.Minute + waits
+	want := vms.JoinWindow + time.Minute + 5*12*time.Minute + waits + 5*2*time.Minute + waits + 5*10*time.Minute + waits
 	if got := vms.BootstrapDeadline(set, true); got != want {
 		t.Errorf("deadline = %v, want %v", got, want)
 	}
 	set.SetupScript = "true"
 	set.Retries.Attempts = 3
 	set.Retries.InitialBackoff = set.Retries.InitialBackoff * 40 // 10m: the waits are capped
-	steps := 3*12*time.Minute + 20*time.Minute + 3*2*time.Minute + 20*time.Minute + 3*30*time.Minute + 20*time.Minute
+	steps := 3*12*time.Minute + 20*time.Minute + 3*2*time.Minute + 20*time.Minute + 3*30*time.Minute + 20*time.Minute +
+		3*10*time.Minute + 20*time.Minute
 	if got := vms.BootstrapDeadline(set, true); got != vms.JoinWindow+time.Minute+steps {
 		t.Errorf("deadline with a setup script = %v, want %v", got, vms.JoinWindow+time.Minute+steps)
+	}
+	// A volume home seed runs no home_seed step.
+	set.HomeSeed.Mode = "volume"
+	if got := vms.BootstrapDeadline(set, true); got != vms.JoinWindow+time.Minute+steps-3*10*time.Minute-20*time.Minute {
+		t.Errorf("deadline without home_seed = %v", got)
 	}
 	if got := vms.BootstrapDeadline(set, false); got != vms.JoinWindow {
 		t.Errorf("deadline before the agent = %v", got)

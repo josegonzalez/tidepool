@@ -141,11 +141,13 @@ func (s *Service) homeSeedPlan(ctx context.Context, id string, set config.Templa
 // home volume's, and its own. An unclaimed pool server's run makes no
 // home, so it changes nothing, and nor does a run whose network_mount
 // got a temporary local home (§7.9.6): the network home it couldn't
-// mount gets its own answer when a later run mounts it.
+// mount gets its own answer when a later run mounts it. Nor does a sync
+// reader's run (§7.9.5), which never seeds: the server's first run as
+// the writer asks again.
 func (s *Service) homeSeededTx(ctx context.Context, tx *sql.Tx, id string) error {
 	now := s.clock.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE vms SET home_seeded_at = coalesce(home_seeded_at, ?) WHERE id = ? AND coalesce(owner_id, '') != ''
-		AND coalesce(pool_state, '') != ? AND home_mode != ?`, now, id, PoolUnclaimed, HomeLocal)
+		AND coalesce(pool_state, '') != ? AND home_mode != ? AND sync_role != ?`, now, id, PoolUnclaimed, HomeLocal, SyncReader)
 	if err != nil {
 		return err
 	}

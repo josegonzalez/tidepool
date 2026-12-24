@@ -186,6 +186,41 @@ func TestApplyHomeRoute(t *testing.T) {
 	if resp := h.expect("ada", http.MethodPost, path, "", http.StatusConflict); !strings.Contains(string(resp.Body), "isn't a directory") {
 		t.Errorf("failure = %s", resp.Body)
 	}
+	// A confirmed apply that can't be audited fails.
+	h.HomeApply = func(context.Context, string, *homeseed.Preview) (homeseed.Result, error) {
+		return homeseed.Result{}, nil
+	}
+	h.exec(t, `CREATE TRIGGER fault BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	h.expect("ada", http.MethodPost, path, `{"confirm": true}`, http.StatusInternalServerError)
+	h.exec(t, `DROP TRIGGER fault`)
+}
+
+// TestPlanJSONVolumes: a plan names its volumes' mounts.
+func TestPlanJSONVolumes(t *testing.T) {
+	t.Parallel()
+	out := vmsapi.PlanJSON(vms.Plan{Volumes: []vms.PlanVolume{{Kind: vms.VolumeHome, MountPath: "/home/ada"}}})
+	if out.Volumes == nil || len(*out.Volumes) != 1 || (*out.Volumes)[0].MountPath != "/home/ada" {
+		t.Errorf("volumes = %+v", out.Volumes)
+	}
+	// Without a logger the agent routes log to the default one.
+	if vmsapi.MountAgent(vmsapi.AgentOptions{}) == nil {
+		t.Error("no routes")
+	}
+	if out := vmsapi.VMJSON(vms.VM{LastActivityAt: time.Unix(1, 0)}); out.LastActivityAt == nil {
+		t.Error("no last activity")
+	}
+	// A detail whose volumes can't be read fails.
+	h := newHarness(t)
+	v := h.create("ada", `{"template":"go-dev"}`)
+	got, err := h.Service.Get(t.Context(), v.Vm.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec(t, `ALTER TABLE volumes RENAME TO volumes_away`)
+	if _, err := vmsapi.DetailJSON(t.Context(), h.Service, got); err == nil {
+		t.Error("detail without volumes")
+	}
+	h.exec(t, `ALTER TABLE volumes_away RENAME TO volumes`)
 }
 
 // TestAgentArchiveDownloadLimit: an agent downloads at most

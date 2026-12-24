@@ -99,6 +99,33 @@ func TestHomeSeedPlanSync(t *testing.T) {
 		slices.Index(p.Steps, vms.StepHomeSeed) < slices.Index(p.Steps, vms.StepSyncRestore) {
 		t.Errorf("sync plan = %+v, steps %v", p.HomeSeed, p.Steps)
 	}
+	// A reader's run never seeds, so it doesn't mark the server seeded:
+	// its first run as the writer asks again. The writer's run does.
+	if l := e.lease(s.ID, true); l.Role != vms.SyncWriter {
+		t.Fatalf("lease = %+v", l)
+	}
+	r := e.server()
+	if l := e.lease(r.ID, true); l.Role != vms.SyncReader {
+		t.Fatalf("second lease = %+v", l)
+	}
+	for _, v := range []vms.VM{s, r} {
+		run := e.plan(v.ID).Run
+		if err := e.svc.ReportStep(t.Context(), v.ID, vms.StepReport{Run: run, Step: vms.StepHomeSeed, Status: vms.StatusSucceeded}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.Bootstrapped(t.Context(), v.ID, vms.Result{Run: run, OK: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := e.count(`SELECT count(*) FROM vms WHERE id = ? AND home_seeded_at IS NOT NULL`, s.ID); n != 1 {
+		t.Errorf("the writer's run didn't mark it seeded: %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM vms WHERE id = ? AND home_seeded_at IS NOT NULL`, r.ID); n != 0 {
+		t.Errorf("a reader's run marked it seeded: %d", n)
+	}
+	if p := e.plan(r.ID); p.HomeSeed == nil || !p.HomeSeed.OnlyIfNew {
+		t.Errorf("the reader's next plan = %+v", p.HomeSeed)
+	}
 }
 
 // TestHomeSeedNetworkLocalFallback: a network home's run seeds only if
@@ -151,6 +178,69 @@ func TestHomeSeedNetworkLocalFallback(t *testing.T) {
 	}
 	if p := e.plan(v.ID); p.HomeSeed != nil {
 		t.Errorf("plan after seeding = %+v", p.HomeSeed)
+	}
+}
+
+// TestHomeSeedPlanVolume: a home volume is seeded until its first
+// successful run.
+func TestHomeSeedPlanVolume(t *testing.T) {
+	t.Parallel()
+	e := snapEnv(t)
+	if _, err := e.Homes.CreateFile(t.Context(), vmstest.Ada, homeseed.File{Path: ".profile", Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := e.withData()
+	home := e.volumesOf(v.ID)[vms.VolumeHome]
+	if p := e.plan(v.ID); p.HomeSeed != nil {
+		t.Errorf("seeded volume's plan = %+v", p.HomeSeed)
+	}
+	e.exec(`UPDATE volumes SET seeded_at = NULL WHERE id = ?`, home.ID)
+	if p := e.plan(v.ID); p.HomeSeed == nil || p.HomeSeed.OnlyIfNew {
+		t.Errorf("new volume's plan = %+v", p.HomeSeed)
+	}
+}
+
+// TestHomeSeedFaults: a seed that can't be read fails, saying so.
+func TestHomeSeedFaults(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.template("seeded", seededSpec)
+	v, job := e.create(vms.CreateRequest{Template: "seeded"})
+	e.runOK(job)
+	for _, tc := range []struct{ from, to string }{
+		{"home_archives", "home_archives_away"},
+		{"home_files", "home_files_away"},
+		{"template_versions", "template_versions_away"},
+	} {
+		e.exec(`ALTER TABLE ` + tc.from + ` RENAME TO ` + tc.to)
+		if _, err := e.svc.HomeSeed(t.Context(), v.ID); err == nil {
+			t.Errorf("seed without %s", tc.from)
+		}
+		if tc.from != "template_versions" {
+			if _, err := e.svc.Plan(t.Context(), v.ID, ""); err == nil {
+				t.Errorf("plan without %s", tc.from)
+			}
+		}
+		e.exec(`ALTER TABLE ` + tc.to + ` RENAME TO ` + tc.from)
+	}
+	e.exec(`ALTER TABLE users RENAME COLUMN email TO email_away`)
+	if _, err := e.svc.HomeSeed(t.Context(), v.ID); err == nil || !strings.Contains(err.Error(), "owner") {
+		t.Errorf("seed without the owner's email = %v", err)
+	}
+	e.exec(`ALTER TABLE users RENAME COLUMN email_away TO email`)
+	e.exec(`ALTER TABLE vms RENAME TO vms_away`)
+	if _, err := e.svc.HomeSeed(t.Context(), v.ID); err == nil || errors.Is(err, vms.ErrUnknown) {
+		t.Errorf("seed without servers = %v", err)
+	}
+	if _, err := e.svc.HomeSeedArchive(t.Context(), v.ID, "a"); err == nil || errors.Is(err, vms.ErrUnknown) {
+		t.Errorf("archive without servers = %v", err)
+	}
+	e.exec(`ALTER TABLE vms_away RENAME TO vms`)
+	// A file stored before a rule refused it is left out.
+	e.exec(`UPDATE template_versions SET spec = json_set(spec, '$.home_files[0].mode', '9999', '$.home_files[1].secret', 'ref')
+		WHERE template_id = ?`, v.TemplateID)
+	if seed, err := e.svc.HomeSeed(t.Context(), v.ID); err != nil || len(seed.Files) != 0 {
+		t.Errorf("seed of refused files = %+v, %v", seed.Files, err)
 	}
 }
 

@@ -422,6 +422,7 @@ func (b *booter) noteHomeNew(isNew bool) { b.homeNew.Store(&isNew) }
 func (b *booter) homeSeed(ctx context.Context, p gen.AgentBootstrap) (string, error) {
 	if hs := p.HomeSeed; hs != nil && hs.OnlyIfNew != nil && *hs.OnlyIfNew {
 		if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+			b.seedDone()
 			return "the home isn't new, so it isn't seeded", nil
 		}
 	}
@@ -429,11 +430,13 @@ func (b *booter) homeSeed(ctx context.Context, p gen.AgentBootstrap) (string, er
 	if ce, ok := errors.AsType[*contentError](err); ok {
 		// A seed that can't be written never keeps the server from
 		// starting: the home goes without it, and the step says why.
+		b.seedDone()
 		return "the home seed couldn't be written, so the home was left without it: " + ce.Error(), nil
 	}
 	if err != nil {
 		return "", err
 	}
+	b.seedDone()
 	return seedSummary(res, false), nil
 }
 

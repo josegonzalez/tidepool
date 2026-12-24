@@ -46,7 +46,10 @@ const (
 	mountScriptName   = "home-mount"
 	unmountScriptName = "home-unmount"
 	homeNewName       = "home-new"
-	credentialsName   = "home-credentials"
+	// homePendingName is there while a network home a mount found new
+	// waits for a home_seed step, as after a remount outside a run.
+	homePendingName = "home-new-pending"
+	credentialsName = "home-credentials"
 )
 
 // credentialNameRE is a home credential's name, as templates name them
@@ -214,6 +217,36 @@ func (s steps) bootID() string {
 		return ""
 	}
 	return strings.TrimSpace(string(b)) + ":" + fields[19]
+}
+
+// setHomePending records whether a network home a mount found new waits
+// for a home_seed step (§7.9.2.1), in the state folder, so a run after a
+// remount, or after the agent restarted, still seeds it.
+func (s steps) setHomePending(on bool) {
+	p := filepath.Join(s.stateDir, homePendingName)
+	if !on {
+		_ = os.Remove(p)
+		return
+	}
+	if os.MkdirAll(s.stateDir, 0o700) == nil {
+		_ = writePrivate(p, nil)
+	}
+}
+
+// seedDone ends the wait of a network home found new once a home_seed
+// step ran on it. A temporary home's step leaves the network home
+// waiting.
+func (b *booter) seedDone() {
+	if b.home().currentMode() != string(gen.AgentNetworkHomeModeLocal) {
+		b.steps.setHomePending(false)
+	}
+}
+
+// homePending reports whether a network home found new waits for a
+// home_seed step.
+func (s steps) homePending() bool {
+	_, err := os.Stat(filepath.Join(s.stateDir, homePendingName))
+	return err == nil
 }
 
 // recordBoot records that this boot's network home was mounted, or
@@ -390,7 +423,8 @@ type homeState struct {
 	mode  string
 	known bool
 	// isNew is whether the last mount's home was new, nil before one
-	// says: home seeding reads it (§7.9.2.1).
+	// says. A network home found new is also kept in the state folder
+	// (homePendingName) until a home_seed step runs (§7.9.2.1).
 	isNew *bool
 }
 
@@ -520,10 +554,14 @@ func (b *booter) homeMounted(local bool) *gen.AgentStepMessageHome {
 	if local {
 		home = gen.AgentStepMessageHomeLocal
 	}
-	b.recordHome(string(home), b.lastNew)
+	// The network home a remount found new since the last home_seed step
+	// is new still: the mount now finds it mounted, or not new.
+	isNew := b.lastNew || (!local && b.steps.homePending())
+	b.recordHome(string(home), isNew)
 	// The home_seed step after it seeds the home, network or temporary,
-	// the mount found new (§7.9.2.1); a mount outside a run never does.
-	b.noteHomeNew(b.lastNew)
+	// the mount found new (§7.9.2.1); a mount outside a run never does,
+	// but a later run's step does, if the server isn't seeded yet.
+	b.noteHomeNew(isNew)
 	b.steps.recordBoot()
 	return &home
 }
@@ -532,6 +570,9 @@ func (b *booter) homeMounted(local bool) *gen.AgentStepMessageHome {
 // the direct sessions open now.
 func (b *booter) recordHome(mode string, isNew bool) {
 	b.home().mountedHome(mode, isNew)
+	if isNew && mode == string(gen.AgentNetworkHomeModeNetwork) {
+		b.steps.setHomePending(true)
+	}
 	if msg := homeNoticeOf(mode); msg != "" && b.homeNotice != nil {
 		b.homeNotice(msg)
 	}

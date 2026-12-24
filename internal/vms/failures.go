@@ -34,6 +34,7 @@ const (
 	// when it installs sshd, and every other step's.
 	setupScriptStepTimeout = 30 * time.Minute
 	syncRestoreStepTimeout = 30 * time.Minute
+	homeSeedStepTimeout    = 10 * time.Minute
 	sshdStepTimeout        = 12 * time.Minute
 	stepTimeout            = 2 * time.Minute
 	// maxStepWait is the longest wait between a step's attempts.
@@ -89,6 +90,9 @@ func BootstrapDeadline(set config.TemplateSettings, agentSeen bool) time.Duratio
 	}
 	if set.Home.Mode == "sync" {
 		d += stepWorst(syncRestoreStepTimeout, attempts, backoff)
+	}
+	if set.HomeSeed.Mode == "files" {
+		d += stepWorst(homeSeedStepTimeout, attempts, backoff)
 	}
 	return d
 }
