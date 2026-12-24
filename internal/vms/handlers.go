@@ -65,11 +65,11 @@ func (s *Service) RunJob(ctx context.Context, job jobs.Job) error {
 	case KindSnapshotDelete:
 		return s.runSnapshotDelete(ctx, job)
 	case KindVolumeRestore:
-		return s.runVolumeRestore(ctx, job)
+		return s.sweptOnCancel(s.runVolumeRestore, s.sweepVolumeRestores)(ctx, job)
 	case KindVolumeDelete:
 		return s.runVolumeDelete(ctx, job)
 	case KindHomeRestore:
-		return s.runHomeRestore(ctx, job)
+		return s.sweptOnCancel(s.runHomeRestore, s.sweepHomeRestores)(ctx, job)
 	}
 	h := s.handlers()[job.Kind]
 	if h == nil {

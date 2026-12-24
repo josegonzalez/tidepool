@@ -186,7 +186,7 @@ func TestSyncSnapshotRateLimit(t *testing.T) {
 	e.runKind(vms.KindHomeRestore)
 	_, err := e.svc.TakeHomeSnapshot(e.ctx, vmstest.Ada)
 	var rl *vms.RateLimitedError
-	if !errors.As(err, &rl) || rl.RetryAfter <= 0 || rl.RetryAfter > time.Hour {
+	if !errors.As(err, &rl) || rl.RetryAfter <= 0 || rl.RetryAfter > time.Hour || !strings.Contains(err.Error(), "an hour") {
 		t.Fatalf("eleventh = %v", err)
 	}
 	if _, err := e.svc.RestoreHome(e.ctx, last.ID); !errors.As(err, &rl) {
@@ -226,7 +226,10 @@ func TestLockPoolWaitsForItsContext(t *testing.T) {
 		t.Errorf("a held pool = %v", err)
 	}
 	unlock()
-	if again, err := e.svc.LockPool(ctx, vmstest.Ada); err != nil {
+	if _, err := e.svc.LockPool(ctx, vmstest.Ada); !errors.Is(err, context.Canceled) {
+		t.Errorf("a free pool with a done context = %v", err)
+	}
+	if again, err := e.svc.LockPool(e.ctx, vmstest.Ada); err != nil {
 		t.Errorf("a free pool = %v", err)
 	} else {
 		again()

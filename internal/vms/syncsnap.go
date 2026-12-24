@@ -84,21 +84,69 @@ func (s *Service) snapPrefix(userID string) string {
 	return homesync.SnapshotPrefix(s.cfg().Storage.ObjectStorage.Prefix, userID)
 }
 
+// errTooManyFiles refuses a snapshot that would take the user's pool and
+// home past poolKeys.
+var errTooManyFiles = &VolumeStateError{Problem: "the sync home's snapshots hold too many files; delete some of them first"}
+
+// errPoolFull fails a snapshot whose copy would take the pool past
+// poolKeys, as the home held more than its measurement said.
+var errPoolFull = errors.New("the snapshot would take the sync home's snapshots past the most files they may hold; delete some of them first")
+
 // poolKeys is the most objects a user's snapshot pool and home may hold
 // together, and poolKeysListed the most a listing of the pool counts.
 func (s *Service) poolKeys() int64       { return 2 * s.maxObjects() }
 func (s *Service) poolKeysListed() int64 { return 2 * s.objectsCounted() }
 
 // lockPool takes the user's snapshot pool, waiting at most until ctx is
-// done, and returns what releases it.
+// done, and returns what releases it. A ctx already done never takes it.
 func (s *Service) lockPool(ctx context.Context, userID string) (func(), error) {
-	ch, _ := s.snapPools.LoadOrStore(userID, make(chan struct{}, 1))
-	slot := ch.(chan struct{})
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	slot := s.poolSlot(userID)
 	select {
 	case slot <- struct{}{}:
 		return func() { <-slot }, nil
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
+	}
+}
+
+// tryLockPool takes the user's snapshot pool when it is free, and
+// returns what releases it, or false when another holds it.
+func (s *Service) tryLockPool(userID string) (func(), bool) {
+	slot := s.poolSlot(userID)
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, true
+	default:
+		return nil, false
+	}
+}
+
+// poolSlot is the one-slot channel that holds the user's snapshot pool.
+func (s *Service) poolSlot(userID string) chan struct{} {
+	ch, _ := s.snapPools.LoadOrStore(userID, make(chan struct{}, 1))
+	return ch.(chan struct{})
+}
+
+// sweptOnCancel runs h, and when a cancel of its job cut it short,
+// sweep at once, so the restore h was for ends now rather than at the
+// next sweep. A shutdown or a timeout leaves the job to run again.
+func (s *Service) sweptOnCancel(h jobs.Handler, sweep func(context.Context) (int, error)) jobs.Handler {
+	return func(ctx context.Context, job jobs.Job) error {
+		err := h(ctx, job)
+		if ctx.Err() == nil || jobs.IsTimeout(context.Cause(ctx)) {
+			return err
+		}
+		ctx = context.WithoutCancel(ctx)
+		if j, gerr := s.queue.Get(ctx, job.ID); gerr != nil || j.State != jobs.StateCancelled {
+			return err
+		}
+		if _, serr := sweep(ctx); serr != nil {
+			s.log.Warn("vms: ending a cancelled restore", "job", job.ID, "error", serr.Error())
+		}
+		return err
 	}
 }
 
@@ -139,7 +187,7 @@ func (s *Service) reserveSnapshotAct(userID string) (func(), error) {
 
 // registerSyncSnapshots registers the sync home restore job.
 func (s *Service) registerSyncSnapshots() {
-	s.queue.Register(KindHomeRestore, s.runHomeRestore, jobs.AttemptTimeout(snapshotTimeout))
+	s.queue.Register(KindHomeRestore, s.sweptOnCancel(s.runHomeRestore, s.sweepHomeRestores), jobs.AttemptTimeout(snapshotTimeout))
 }
 
 // homeSnapshotExcludes are the patterns a snapshot of the user's sync
@@ -232,8 +280,15 @@ func (s *Service) takeHomeSnapshotTx(ctx context.Context, tx *sql.Tx, userID str
 		return Snapshot{}, err
 	case restoring.Valid && !o.restore:
 		return Snapshot{}, &VolumeStateError{Problem: "the sync home is being restored; try again once it is done"}
-	case keys+poolKeys >= s.poolKeys():
-		return Snapshot{}, &VolumeStateError{Problem: "the sync home's snapshots hold too many files; delete some of them first"}
+	}
+	// Keys presigned for upload are in the home before it is measured.
+	var presigned int64
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sync_presigns WHERE user_id = ? AND expires_at > ?`,
+		userID, s.clock.Now().UTC()).Scan(&presigned); err != nil {
+		return Snapshot{}, err
+	}
+	if keys+presigned+poolKeys >= s.poolKeys() {
+		return Snapshot{}, errTooManyFiles
 	}
 	var pending, onDemand int
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(state = 'creating'), 0),
@@ -477,12 +532,29 @@ func (s *Service) copySnapshot(ctx context.Context, n Snapshot, excludes []strin
 	}
 	kept := man.Without(homesync.NewMatcher(excludes))
 	have, err := listHashes(ctx, c, snaps, s.poolKeysListed())
+	if errors.Is(err, objstore.ErrTooManyKeys) {
+		return 0, jobs.Permanent(jobs.Safe(errPoolFull))
+	}
 	if err != nil {
 		return 0, err
 	}
 	homeBlobs, err := listHashes(ctx, c, home, s.objectsCounted())
+	if errors.Is(err, objstore.ErrTooManyKeys) {
+		return 0, jobs.Permanent(jobs.Safe(fmt.Errorf("the sync home holds more than %d files", s.objectsCounted())))
+	}
 	if err != nil {
 		return 0, err
+	}
+	// The home's measurement can lag what it holds, so the cap the take
+	// checked is checked again against what is listed.
+	missing := 0
+	for h := range kept.Hashes() {
+		if _, ok := have[h]; !ok {
+			missing++
+		}
+	}
+	if int64(len(have)+missing) > s.poolKeys() {
+		return 0, jobs.Permanent(jobs.Safe(errPoolFull))
 	}
 	var size int64
 	for h := range kept.Hashes() {
@@ -567,7 +639,8 @@ func (s *Service) collectPool(ctx context.Context, userID string) error {
 	}
 	prefix := s.snapPrefix(userID)
 	var manifests, blobs []string
-	if _, _, err := c.UsageEach(ctx, prefix, int(s.poolKeysListed()), func(key string, _ int64) {
+	// Listed without the cap, page by page, so a pool past it can shrink.
+	if _, _, err := c.UsageEach(ctx, prefix, 0, func(key string, _ int64) {
 		rel := strings.TrimPrefix(key, prefix)
 		switch {
 		case homesync.SnapshotIDOf(rel) != "":
@@ -608,17 +681,26 @@ func (s *Service) collectPool(ctx context.Context, userID string) error {
 
 // measurePool lists the user's snapshot prefix for the bytes the
 // storage quota counts. A listing that fails marks the pool stale, for
-// SweepSync to measure again, and is returned.
+// SweepSync to measure again, and is returned; one past the limit is
+// counted high and marked stale too.
 func (s *Service) measurePool(ctx context.Context, userID string) error {
 	ctx = context.WithoutCancel(ctx)
 	c, err := s.objClient()
 	if err != nil {
 		return err
 	}
-	keys, bytes, err := c.UsageEach(ctx, s.snapPrefix(userID), int(s.poolKeysListed()), nil)
+	var largest int64
+	keys, bytes, err := c.UsageEach(ctx, s.snapPrefix(userID), int(s.poolKeysListed()), func(_ string, size int64) {
+		largest = max(largest, size)
+	})
+	stale := 0
 	if errors.Is(err, objstore.ErrTooManyKeys) {
-		// Counted at the limit, which refuses new snapshots until some go.
-		err = nil
+		// A pool past the limit isn't counted short: it is counted as
+		// the limit's worth of its largest object, which refuses new
+		// snapshots, and stays stale until deletes bring it back.
+		s.log.Warn("vms: a sync home's snapshots are past the listing limit", "user", userID, "keys", keys)
+		bytes = max(bytes, int64(keys)*largest)
+		stale, err = 1, nil
 	}
 	if err != nil {
 		s.log.Warn("vms: measuring a sync home's snapshots", "user", userID, "error", err.Error())
@@ -629,14 +711,15 @@ func (s *Service) measurePool(ctx context.Context, userID string) error {
 		if _, err := s.ensureSyncRowTx(ctx, tx, userID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET snapshot_bytes = ?, snapshot_keys = ?, snapshot_stale = 0
-			WHERE user_id = ?`, bytes, keys, userID)
+		_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET snapshot_bytes = ?, snapshot_keys = ?, snapshot_stale = ?
+			WHERE user_id = ?`, bytes, keys, stale, userID)
 		return err
 	})
 }
 
 // measureStalePools measures the snapshot pools whose last listing
-// failed, returning how many it measured.
+// failed or went past its limit, skipping those another holds, and
+// returns how many it measured.
 func (s *Service) measureStalePools(ctx context.Context) (int, error) {
 	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT user_id FROM sync_homes WHERE snapshot_stale = 1 ORDER BY user_id`)
 	if err != nil {
@@ -656,9 +739,10 @@ func (s *Service) measureStalePools(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, u := range users {
-		unlock, err := s.lockPool(ctx, u)
-		if err != nil {
-			return n, err
+		// A busy pool is skipped, for the next sweep.
+		unlock, ok := s.tryLockPool(u)
+		if !ok {
+			continue
 		}
 		if s.measurePool(ctx, u) == nil {
 			n++

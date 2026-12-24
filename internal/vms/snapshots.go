@@ -218,7 +218,7 @@ type volumePayload struct {
 func (s *Service) registerSnapshots() {
 	s.queue.Register(KindSnapshotCreate, s.runSnapshotCreate, jobs.AttemptTimeout(AttemptTimeout))
 	s.queue.Register(KindSnapshotDelete, s.runSnapshotDelete, jobs.AttemptTimeout(AttemptTimeout))
-	s.queue.Register(KindVolumeRestore, s.runVolumeRestore, jobs.AttemptTimeout(AttemptTimeout))
+	s.queue.Register(KindVolumeRestore, s.sweptOnCancel(s.runVolumeRestore, s.sweepVolumeRestores), jobs.AttemptTimeout(AttemptTimeout))
 	s.queue.Register(KindVolumeDelete, s.runVolumeDelete, jobs.AttemptTimeout(AttemptTimeout))
 	s.registerSyncSnapshots()
 }
