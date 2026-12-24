@@ -211,11 +211,25 @@ func TestSyncRestoreNotesNew(t *testing.T) {
 	}
 }
 
+// tickerClock is a fake clock that says when a ticker is made, and with
+// what interval.
+type tickerClock struct {
+	*clock.Fake
+	made chan time.Duration
+}
+
+func (c tickerClock) NewTicker(d time.Duration) clock.Ticker {
+	t := c.Fake.NewTicker(d)
+	c.made <- d
+	return t
+}
+
 func TestSyncPushes(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewFake(time.Now())
+	tc := tickerClock{Fake: clk, made: make(chan time.Duration, 4)}
 	r := &fakeRunner{res: homesync.Result{Files: 1, Warnings: []string{strings.Repeat("w", 600)}}}
-	s, logs := newSyncer(r, clk)
+	s, logs := newSyncer(r, tc)
 	if _, err := s.pushIfHolder(t.Context()); !errors.Is(err, errNoSyncPlan) {
 		t.Errorf("no plan = %v", err)
 	}
@@ -228,9 +242,22 @@ func TestSyncPushes(t *testing.T) {
 	p := testSyncPlan("/home/ada")
 	p.Sync.PushIntervalSeconds = 120
 	s.configure(ctx, p, c.req, "vm-1")
-	if err := clk.BlockUntil(t.Context(), 1); err != nil {
-		t.Fatal(err)
+	// Advance only once both loops have made their tickers and the first
+	// has stopped its own, so the tick reaches the second loop and the
+	// stopped one can't push.
+	made := map[time.Duration]bool{}
+	for range 2 {
+		select {
+		case d := <-tc.made:
+			made[d] = true
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for the loops' tickers, got %v", made)
+		}
 	}
+	if !made[time.Minute] || !made[2*time.Minute] {
+		t.Fatalf("tickers = %v", made)
+	}
+	eventually(t, "the first loop to stop", func() bool { return clk.Waiters() == 1 })
 	clk.Advance(2 * time.Minute)
 	eventually(t, "a periodic push", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.reports) == 1 })
 	if rep := c.lastReport(); rep.Kind != gen.AgentSyncReportKindPush || len((*rep.Warnings)[0]) > 512 {
