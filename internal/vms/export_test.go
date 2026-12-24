@@ -73,3 +73,8 @@ func (s *Service) PresignCopyOp(ownerID, snapID string, op homesync.Op) (homesyn
 	}
 	return s.presignCopyOp(c, ownerID, snapID, op)
 }
+
+// LockPool takes the user's snapshot pool, as the sync snapshot jobs do.
+func (s *Service) LockPool(ctx context.Context, userID string) (func(), error) {
+	return s.lockPool(ctx, userID)
+}

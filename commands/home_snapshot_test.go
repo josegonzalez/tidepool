@@ -57,11 +57,11 @@ func TestHomeSnapshotCLI(t *testing.T) {
 		t.Errorf("restore --sync-home --json = %q", out)
 	}
 	s.RunAll()
-	// A home with nothing pushed has no snapshot taken first.
+	// A home whose measurement found nothing still gets a snapshot first.
 	if _, err := s.Store.DB().Exec(`UPDATE sync_homes SET measured_keys = 0 WHERE user_id = ?`, vmstest.Bob); err != nil {
 		t.Fatal(err)
 	}
-	if out := ok(t, "snapshots", "restore", id[1], "--sync-home"); strings.Contains(out, "keeps the home") {
+	if out := ok(t, "snapshots", "restore", id[1], "--sync-home"); !strings.Contains(out, "keeps the home") {
 		t.Errorf("restore of an empty home = %q", out)
 	}
 	if out := fail(t, "snapshots", "restore", "nope", "--sync-home"); out == "" {

@@ -16,6 +16,10 @@ A restore replaces the home in place, after an on-demand snapshot of the home as
 
 Scheduled snapshots use the scheduling template's `home.excludes` and the user's; on-demand ones, and the one before a restore, use those of the template of the server that last pushed the home and the user's, or the user's alone when that server is gone.
 
+After review, the limits and the restore's robustness were tightened. A snapshot's size is that of the distinct blobs it names as object storage lists them, not the manifest's sizes, which the agent writes, so a restore's quota check can't be fooled. A user keeps at most 20 on-demand snapshots of the home and the last 5 taken before a restore, the pool and the home together hold at most twice the home's object limit, listings of the pool are bounded at that, and on-demand snapshots and restores are limited to 10 an hour together per home (429), counted in memory, so a restart forgets them. A restore always takes the snapshot first, even when the home's last measurement found nothing, as that may have failed. Restores of sync homes and of volumes retry forever and end themselves after 3 attempts, so a job the queue fails without running its handler can't leave the home restoring, and the startup and expiry sweep ends any restore whose job is gone anyway. A snapshot's attempt fails until the pool is measured after it, and a pool whose listing failed is measured again by the sync sweep. A restore whose manifest is written but whose old blobs couldn't be deleted is a success with a warning, and the home keeps the server that last pushed it named, so later on-demand snapshots keep that template's excludes.
+
+There is no test of CopyObject against a real S3-compatible store: the fake in `internal/objstore/objstoretest` implements it as S3 documents it, including the 200 with an `<Error>` body, but one against a real store was left out to keep CI time down.
+
 §7.9.3, §7.9.5, §7.21.1, §7.29, §10 (schema) and §13.3 are updated.
 
 ## Why

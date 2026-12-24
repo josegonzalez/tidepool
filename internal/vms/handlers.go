@@ -198,6 +198,21 @@ func lastAttempt(ctx context.Context, job jobs.Job, err error) bool {
 	return jobs.IsPermanent(err) || (job.MaxAttempts > 0 && job.Attempts >= job.MaxAttempts)
 }
 
+// restoreAttempts is how many attempts a restore makes before it gives
+// up. Restores retry forever in the queue, so one the queue would fail
+// without running its handler (its worker stopped on its last attempt)
+// runs again and ends itself; the handler counts its own attempts.
+const restoreAttempts = 3
+
+// restoreGiveUp is lastAttempt for a restore job: true once err is
+// permanent or the job has made restoreAttempts attempts.
+func restoreGiveUp(ctx context.Context, job jobs.Job, err error) bool {
+	if ctx.Err() != nil && !jobs.IsTimeout(context.Cause(ctx)) {
+		return false
+	}
+	return jobs.IsPermanent(err) || job.Attempts >= restoreAttempts
+}
+
 // errTemplateGone is a create whose template version is gone.
 var errTemplateGone = errors.New("the server's template version no longer exists")
 

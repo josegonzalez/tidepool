@@ -78,6 +78,9 @@ type snapshotView struct {
 	// Note says why Tidepool took it itself.
 	Sync bool
 	Note string
+	// Owner names whose snapshot it is, and Own says it is the viewer's.
+	Owner string
+	Own   bool
 	// CanRestore and CanDelete offer those actions.
 	CanRestore bool
 	CanDelete  bool
@@ -148,10 +151,11 @@ func (u *UI) viewVolume(ctx context.Context, v vms.Volume, mounts map[string]str
 }
 
 // viewSnapshot returns the snapshot as the volumes list shows it.
-func viewSnapshot(n vms.Snapshot, limited bool) snapshotView {
+func viewSnapshot(n vms.Snapshot, limited bool, viewerID string) snapshotView {
 	out := snapshotView{ID: n.ID, Kind: n.Kind, Name: n.VMName, Region: n.Region, Size: config.FormatSize(n.SizeBytes),
 		State: n.State, By: n.CreatedByName, Taken: n.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
-		TakenISO: n.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), Error: n.Error, Sync: n.Source == vms.SnapshotSync, Note: n.Note}
+		TakenISO: n.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), Error: n.Error, Sync: n.Source == vms.SnapshotSync, Note: n.Note,
+		Owner: n.OwnerName, Own: n.OwnerID == viewerID}
 	if n.Scheduled {
 		out.By = "schedule"
 	}
@@ -219,7 +223,7 @@ func (u *UI) volumesView(ctx context.Context) (*volumesListView, error) {
 	}
 	for _, n := range snaps {
 		if vmsapi.SeesSnapshot(ctx, u.vms, p, n) {
-			data.Snapshots = append(data.Snapshots, viewSnapshot(n, data.Limited))
+			data.Snapshots = append(data.Snapshots, viewSnapshot(n, data.Limited, p.User.ID))
 		}
 	}
 	return data, nil
@@ -264,6 +268,9 @@ func volumeRefusal(err error) (int, string) {
 		return http.StatusConflict, "Over quota: " + qe.Message() + "."
 	case errors.Is(err, vms.ErrNoObjectStorage):
 		return http.StatusConflict, "That isn't possible now: sync homes need object storage, and none is configured."
+	}
+	if rl, ok := errors.AsType[*vms.RateLimitedError](err); ok {
+		return http.StatusTooManyRequests, "Too many requests: " + rl.Problem + ". Try again later."
 	}
 	return 0, ""
 }

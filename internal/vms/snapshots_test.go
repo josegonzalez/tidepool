@@ -55,6 +55,18 @@ func (e *env) runKind(kind string) {
 	}
 }
 
+// runRestoreLast runs each pending restore job of kind once, as its
+// last attempt: restores retry forever and count their own attempts.
+func (e *env) runRestoreLast(kind string) {
+	e.t.Helper()
+	for _, j := range e.pending(kind) {
+		j.Attempts = 3
+		if e.svc.RunJob(e.t.Context(), j) == nil {
+			e.exec(`UPDATE jobs SET state = 'succeeded' WHERE id = ?`, j.ID)
+		}
+	}
+}
+
 // runKindAll runs each pending job of kind attempts times, the last as
 // its last attempt, ignoring their errors, as the queue would; a job
 // that succeeds is marked so.
@@ -443,7 +455,7 @@ func TestRestoreHomeAndFailures(t *testing.T) {
 	}
 	// A failure the provider answered drops the volume.
 	e.fake.FailNext(providers.ModeVolumeFromSnapshot, errors.New("no room"))
-	e.runKindAll(vms.KindVolumeRestore, 1)
+	e.runRestoreLast(vms.KindVolumeRestore)
 	if _, err := e.svc.GetVolume(e.ctx, vol.ID); !errors.Is(err, vms.ErrVolumeNotFound) {
 		t.Errorf("failed restore = %v", err)
 	}
@@ -455,7 +467,7 @@ func TestRestoreHomeAndFailures(t *testing.T) {
 	rtimeout := &providers.Error{Provider: "fake", Mode: providers.ModeVolumeFromSnapshot, Kind: providers.KindTimeout,
 		Err: errors.New("timed out")}
 	e.fake.FailNext(providers.ModeVolumeFromSnapshot, rtimeout)
-	e.runKindAll(vms.KindVolumeRestore, 1)
+	e.runRestoreLast(vms.KindVolumeRestore)
 	if got, _ := e.svc.GetVolume(e.ctx, vol.ID); got.State != vms.VolumeLost {
 		t.Errorf("lost restore = %+v", got)
 	}

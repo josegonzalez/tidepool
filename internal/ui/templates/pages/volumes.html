@@ -83,8 +83,8 @@
           <td role="cell" class="row-actions"><div class="volume-actions">
             {{- if and .CanRestore .Sync}}
             <form method="post" action="/snapshots/{{.ID}}/restore-home" hx-post="/snapshots/{{.ID}}/restore-home" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Replace your sync home with this snapshot, taken {{.Taken}}? A snapshot of the home as it is now is taken first, so you can undo it.">
-              <button class="btn btn-small" type="submit" aria-label="Restore your sync home from the snapshot taken {{.Taken}}">Restore</button>
+                  hx-confirm="Replace {{if .Own}}your sync home{{else}}the sync home of {{.Owner}}{{end}} with this snapshot, taken {{.Taken}}? A snapshot of the home as it is now is taken first, so you can undo it.">
+              <button class="btn btn-small" type="submit" aria-label="Restore {{if .Own}}your sync home{{else}}the sync home of {{.Owner}}{{end}} from the snapshot taken {{.Taken}}">Restore</button>
             </form>
             {{- else if .CanRestore}}
             <form method="post" action="/snapshots/{{.ID}}/restore" hx-post="/snapshots/{{.ID}}/restore" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors>
@@ -98,7 +98,7 @@
             {{- end}}
             {{- if .CanDelete}}
             <form method="post" action="/snapshots/{{.ID}}/delete" hx-post="/snapshots/{{.ID}}/delete" hx-target="#volumes-panel" hx-select="#volumes-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Delete this snapshot of {{if .Sync}}your sync home{{else if eq .Kind "data"}}{{.Name}}{{else}}your home{{end}}, taken {{.Taken}}?">
+                  hx-confirm="Delete this snapshot of {{if .Sync}}{{if .Own}}your sync home{{else}}the sync home of {{.Owner}}{{end}}{{else if eq .Kind "data"}}{{.Name}}{{else}}your home{{end}}, taken {{.Taken}}?">
               <button class="btn btn-small btn-danger" type="submit" aria-label="Delete the snapshot taken {{.Taken}}">Delete</button>
             </form>
             {{- end}}

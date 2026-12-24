@@ -107,16 +107,42 @@ func TestSyncSnapshotMeasureFails(t *testing.T) {
 	t.Parallel()
 	e := newSyncEnv(t)
 	e.pushedHome(map[string]string{"a.txt": "a"})
+	home := e.storage(vmstest.Ada)
 	if _, err := e.svc.TakeHomeSnapshot(e.ctx, vmstest.Ada); err != nil {
 		t.Fatal(err)
 	}
-	// The copy lists the pool once; the measure after it fails, which
-	// only logs.
+	// The copy lists the pool and the home; the measure after it fails,
+	// so the attempt fails before the snapshot is available, and the pool
+	// is marked stale.
 	var lists atomic.Int32
-	e.failWhen(http.StatusInternalServerError, func(r *http.Request) bool { return isList(r) && lists.Add(1) > 1 })
-	e.runKind(vms.KindSnapshotCreate)
+	e.failWhen(http.StatusInternalServerError, func(r *http.Request) bool { return isList(r) && lists.Add(1) > 2 })
+	j := e.pending(vms.KindSnapshotCreate)[0]
+	if err := e.run(j); err == nil {
+		t.Fatal("the attempt succeeded without measuring the pool")
+	}
+	if c := e.count(`SELECT count(*) FROM snapshots WHERE source = 'sync' AND state = 'creating'`); c != 1 {
+		t.Errorf("creating snapshots = %d", c)
+	}
+	if c := e.count(`SELECT count(*) FROM sync_homes WHERE snapshot_stale = 1`); c != 1 {
+		t.Errorf("stale pools = %d", c)
+	}
+	// The sync sweep measures a stale pool again.
+	if _, err := e.svc.SweepSync(e.ctx); err == nil {
+		// The listing still fails: it stays stale.
+		if c := e.count(`SELECT count(*) FROM sync_homes WHERE snapshot_stale = 1`); c != 1 {
+			t.Errorf("stale pools after a failed sweep = %d", c)
+		}
+	}
+	e.store.Fail = nil
+	if n, err := e.svc.SweepSync(e.ctx); err != nil || n != 1 {
+		t.Errorf("sweep = %d, %v", n, err)
+	}
+	e.runOK(j)
 	if c := e.count(`SELECT count(*) FROM snapshots WHERE source = 'sync' AND state = 'available'`); c != 1 {
 		t.Errorf("available snapshots = %d", c)
+	}
+	if got := e.storage(vmstest.Ada); got <= home {
+		t.Errorf("storage = %d, the home alone %d: the pool is uncounted", got, home)
 	}
 }
 
@@ -253,7 +279,6 @@ func TestRestoreHomeJobFailures(t *testing.T) {
 		{"listing the home", func(r *http.Request) bool { return isList(r) && strings.Contains(r.URL.RawQuery, "tp%2Fhomes%2F") }},
 		{"copying a blob", isCopy},
 		{"writing the manifest", func(r *http.Request) bool { return r.Method == http.MethodPut && !isCopy(r) }},
-		{"deleting a blob", func(r *http.Request) bool { return r.Method == http.MethodDelete }},
 	}
 	for _, step := range steps {
 		if _, err := e.svc.RestoreHome(e.ctx, n.ID); err != nil {
@@ -268,6 +293,22 @@ func TestRestoreHomeJobFailures(t *testing.T) {
 	}
 	if c := e.count(`SELECT count(*) FROM activity_events WHERE action = 'home.restore_fail'`); c != len(steps) {
 		t.Errorf("restore failures = %d", c)
+	}
+	// Once the manifest is written the restore is done: old blobs it
+	// can't delete are a warning, and the home is measured and pushed.
+	if _, err := e.svc.RestoreHome(e.ctx, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.failWhen(http.StatusInternalServerError, func(r *http.Request) bool {
+		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/tp/homes/")
+	})
+	e.runKind(vms.KindHomeRestore)
+	e.store.Fail = nil
+	if c := e.count(`SELECT count(*) FROM activity_events WHERE action = 'home.restored' AND summary LIKE '%next push deletes them%'`); c != 1 {
+		t.Errorf("restores with a warning = %d", c)
+	}
+	if c := e.count(`SELECT count(*) FROM sync_homes WHERE last_push_at IS NOT NULL AND last_push_vm_id = ?`, v.ID); c != 1 {
+		t.Errorf("the restore lost the home's last pusher, or isn't its last push")
 	}
 	// A job that can't be read is dropped.
 	if err := e.svc.RunJob(e.ctx, jobs.Job{Kind: vms.KindHomeRestore, Payload: []byte("{")}); err == nil {

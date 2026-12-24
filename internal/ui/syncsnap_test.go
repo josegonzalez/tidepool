@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/homesync"
@@ -133,4 +135,19 @@ func TestSyncCardCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPage(t, s.send(http.MethodGet, "/vms/"+second.ID, nil), http.StatusOK, "data-sync-copy>", "no snapshot yet")
+}
+
+func TestSyncSnapshotViewAndRefusals(t *testing.T) {
+	t.Parallel()
+	if code, msg := volumeRefusal(&vms.RateLimitedError{Problem: "at most 10 an hour", RetryAfter: time.Minute}); code != http.StatusTooManyRequests ||
+		!strings.Contains(msg, "at most 10 an hour") {
+		t.Errorf("rate limited = %d %q", code, msg)
+	}
+	n := vms.Snapshot{ID: "s", Source: vms.SnapshotSync, OwnerID: vmstest.Bob, OwnerName: "bob", State: vms.SnapshotAvailable}
+	if v := viewSnapshot(n, false, vmstest.Bob); !v.Own || !v.Sync {
+		t.Errorf("own view = %+v", v)
+	}
+	if v := viewSnapshot(n, false, vmstest.Ada); v.Own || v.Owner != "bob" {
+		t.Errorf("another's view = %+v", v)
+	}
 }

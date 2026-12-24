@@ -728,7 +728,7 @@ func (s *Service) measureHome(ctx context.Context, userID string, force bool) bo
 	mctx, cancel := context.WithTimeout(ctx, measureTimeout)
 	defer cancel()
 	prefix := s.syncPrefix(userID)
-	keys, bytes, err := c.UsageEach(mctx, prefix, int(s.objectsCounted()), func(key string) {
+	keys, bytes, err := c.UsageEach(mctx, prefix, int(s.objectsCounted()), func(key string, _ int64) {
 		if k := strings.TrimPrefix(key, prefix); len(k) < len(key) {
 			if _, ok := open[k]; ok {
 				open[k] = true
@@ -792,7 +792,8 @@ func (s *Service) RunSyncSweep(ctx context.Context) {
 
 // SweepSync measures, one after another, every sync home with presigned
 // URLs that expired before a measurement accounted for them, as their
-// uploads may have happened without a push report, and reports how many
+// uploads may have happened without a push report, then every snapshot
+// pool whose last listing failed, and reports how many
 // it measured.
 func (s *Service) SweepSync(ctx context.Context) (int, error) {
 	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT DISTINCT user_id FROM sync_presigns WHERE expires_at <= ? ORDER BY user_id`,
@@ -819,7 +820,12 @@ func (s *Service) SweepSync(ctx context.Context) (int, error) {
 			n++
 		}
 	}
-	return n, rows.Err()
+	if err := rows.Err(); err != nil || ctx.Err() != nil {
+		return n, err
+	}
+	// Snapshot pools whose last listing failed are measured again.
+	pools, err := s.measureStalePools(ctx)
+	return n + pools, err
 }
 
 // nullTime is t when ok, else NULL.

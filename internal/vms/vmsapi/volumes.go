@@ -3,7 +3,9 @@ package vmsapi
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
@@ -170,6 +172,11 @@ func writeVolumeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, providers.ErrDegraded):
 		server.WriteError(w, http.StatusConflict, "provider_degraded", "The volume's provider is degraded; try again once it recovers.")
 	default:
+		if rl, ok := errors.AsType[*vms.RateLimitedError](err); ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(rl.RetryAfter.Seconds()))))
+			server.WriteError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests: "+rl.Problem+"; try again later.")
+			return
+		}
 		if perr, ok := errors.AsType[*providers.Error](err); ok {
 			server.WriteError(w, http.StatusBadGateway, "provider_error", "The provider failed: "+perr.Error()+".")
 			return

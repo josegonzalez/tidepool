@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
@@ -23,8 +22,9 @@ import (
 // its snapshot is a copy within object storage, under the owner's
 // home-snapshots prefix (homesync.SnapshotPrefix), which only the
 // control server reads and writes with its own keys: agents are
-// presigned keys under the home's prefix only, so no server can read,
-// change or delete a snapshot, and no route serves a snapshot's
+// presigned keys under the home's prefix only, except a snapshot_copy
+// reader's reads of its own owner's snapshot (synccopy.go), so no server
+// can change or delete a snapshot, and no route serves a snapshot's
 // content. A restore always goes into the snapshot owner's own home.
 //
 // Each snapshot is a manifest, manifests/<id>.json, the home's manifest
@@ -41,27 +41,100 @@ import (
 // The storage quota counts the pool as the control server lists it
 // (sync_homes.snapshot_bytes, each blob once however many snapshots
 // share it) on top of the live home; a snapshot being taken counts at
-// the home's measured size until it is available. Scheduled snapshots
-// follow the template's snapshots.schedule and snapshots.keep per home
-// (CheckSchedules), and on-demand ones are kept until deleted.
+// the home's measured size until it is available. A snapshot's size is
+// that of the objects it names as object storage lists them, never the
+// sizes the agent wrote in its manifest. Scheduled snapshots follow the
+// template's snapshots.schedule and snapshots.keep per home
+// (CheckSchedules); on-demand ones are kept until deleted, at most
+// maxOnDemandSnapshots, and those taken before a restore the last
+// keepBeforeRestore. The pool and the home together hold at most twice
+// the home's object limit, and on-demand snapshots and restores are rate
+// limited per user (snapshotActsPerHour).
 
 // KindHomeRestore restores a sync home from one of its snapshots.
 const KindHomeRestore = "home.restore"
 
-// snapshotTimeout bounds one attempt of taking, restoring or collecting
-// a sync home's snapshots.
+// snapshotTimeout bounds one attempt of a sync home's restore job.
 const snapshotTimeout = 30 * time.Minute
+
+// Limits on a user's sync home snapshots.
+const (
+	// maxOnDemandSnapshots is how many on-demand snapshots of a sync home
+	// may be kept at once.
+	maxOnDemandSnapshots = 20
+	// keepBeforeRestore is how many snapshots taken before a restore are
+	// kept; older ones are pruned.
+	keepBeforeRestore = 5
+	// snapshotActsPerHour is how many on-demand snapshots and restores a
+	// user's sync home may take in an hour.
+	snapshotActsPerHour = 10
+)
+
+// RateLimitedError is an action refused because it was asked for too
+// often; it may be tried again after RetryAfter.
+type RateLimitedError struct {
+	Problem    string
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitedError) Error() string { return "vms: rate limited: " + e.Problem }
 
 // snapPrefix is the object storage prefix of the user's home snapshots.
 func (s *Service) snapPrefix(userID string) string {
 	return homesync.SnapshotPrefix(s.cfg().Storage.ObjectStorage.Prefix, userID)
 }
 
-// lockPool takes the user's snapshot pool, and returns what releases it.
-func (s *Service) lockPool(userID string) func() {
-	mu, _ := s.snapPools.LoadOrStore(userID, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	return mu.(*sync.Mutex).Unlock
+// poolKeys is the most objects a user's snapshot pool and home may hold
+// together, and poolKeysListed the most a listing of the pool counts.
+func (s *Service) poolKeys() int64       { return 2 * s.maxObjects() }
+func (s *Service) poolKeysListed() int64 { return 2 * s.objectsCounted() }
+
+// lockPool takes the user's snapshot pool, waiting at most until ctx is
+// done, and returns what releases it.
+func (s *Service) lockPool(ctx context.Context, userID string) (func(), error) {
+	ch, _ := s.snapPools.LoadOrStore(userID, make(chan struct{}, 1))
+	slot := ch.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
+// reserveSnapshotAct counts an on-demand snapshot or a restore of the
+// user's sync home against snapshotActsPerHour, refusing it past that,
+// and returns what gives the reservation back when the action fails.
+// The counts live in memory, so a restart forgets them.
+func (s *Service) reserveSnapshotAct(userID string) (func(), error) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	now := s.clock.Now()
+	var recent []time.Time
+	for _, t := range s.snapActs[userID] {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= snapshotActsPerHour {
+		return nil, &RateLimitedError{Problem: fmt.Sprintf("at most %d snapshots and restores of a sync home an hour", snapshotActsPerHour),
+			RetryAfter: recent[0].Add(time.Hour).Sub(now)}
+	}
+	if s.snapActs == nil {
+		s.snapActs = map[string][]time.Time{}
+	}
+	s.snapActs[userID] = append(recent, now)
+	return func() {
+		s.snapMu.Lock()
+		defer s.snapMu.Unlock()
+		list := s.snapActs[userID]
+		for i, t := range list {
+			if t.Equal(now) {
+				s.snapActs[userID] = append(list[:i:i], list[i+1:]...)
+				return
+			}
+		}
+	}, nil
 }
 
 // registerSyncSnapshots registers the sync home restore job.
@@ -106,11 +179,18 @@ func (s *Service) TakeHomeSnapshot(ctx context.Context, userID string) (Snapshot
 	if err != nil {
 		return Snapshot{}, err
 	}
+	release, err := s.reserveSnapshotAct(userID)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	var n Snapshot
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		n, err = s.takeHomeSnapshotTx(ctx, tx, userID, homeSnap{excludes: excludes})
 		return err
 	})
+	if err != nil {
+		release()
+	}
 	return n, err
 }
 
@@ -119,17 +199,19 @@ type homeSnap struct {
 	// keep is a scheduled snapshot's snapshots.keep, 0 for one on demand.
 	keep     int
 	excludes []string
-	// note, extra and restore are a restore's snapshot of the home first:
-	// its note, the restored snapshot's size checked with it against the
-	// storage quota, and that the restore's job copies it.
+	// restore is a restore's snapshot of the home first, which the
+	// restore's job copies; note says so, and extra is the restored
+	// snapshot's size, checked with it against the storage quota.
+	restore bool
 	note    string
 	extra   int64
-	restore bool
 }
 
 // takeHomeSnapshotTx records a snapshot of the user's sync home as
 // creating, checking the storage quota at the home's measured size, and
-// enqueues the job that copies it, unless o.restore.
+// enqueues the job that copies it, unless o.restore. A restore's is
+// taken even when the home's last measurement found nothing, as it may
+// have failed; its job drops it when the home has no manifest.
 func (s *Service) takeHomeSnapshotTx(ctx context.Context, tx *sql.Tx, userID string, o homeSnap) (Snapshot, error) {
 	keep := o.keep
 	var username string
@@ -139,25 +221,32 @@ func (s *Service) takeHomeSnapshotTx(ctx context.Context, tx *sql.Tx, userID str
 		}
 		return Snapshot{}, err
 	}
-	var measured, keys int64
+	var measured, keys, poolKeys int64
 	var restoring sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT measured_bytes, measured_keys, restoring_snapshot_id FROM sync_homes WHERE user_id = ?`,
-		userID).Scan(&measured, &keys, &restoring)
+	err := tx.QueryRowContext(ctx, `SELECT measured_bytes, measured_keys, snapshot_keys, restoring_snapshot_id FROM sync_homes
+		WHERE user_id = ?`, userID).Scan(&measured, &keys, &poolKeys, &restoring)
 	switch {
-	case errors.Is(err, sql.ErrNoRows) || (err == nil && keys == 0):
+	case errors.Is(err, sql.ErrNoRows) || (err == nil && keys == 0 && !o.restore):
 		return Snapshot{}, &VolumeStateError{Problem: "the sync home has nothing pushed yet; snapshot it once a server pushed it"}
 	case err != nil:
 		return Snapshot{}, err
-	case restoring.Valid:
+	case restoring.Valid && !o.restore:
 		return Snapshot{}, &VolumeStateError{Problem: "the sync home is being restored; try again once it is done"}
+	case keys+poolKeys >= s.poolKeys():
+		return Snapshot{}, &VolumeStateError{Problem: "the sync home's snapshots hold too many files; delete some of them first"}
 	}
-	var pending int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM snapshots WHERE owner_id = ? AND source = 'sync' AND state = 'creating'`,
-		userID).Scan(&pending); err != nil {
+	var pending, onDemand int
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(state = 'creating'), 0),
+		coalesce(sum(scheduled = 0 AND before_restore = 0 AND state IN ('creating', 'available')), 0)
+		FROM snapshots WHERE owner_id = ? AND source = 'sync'`, userID).Scan(&pending, &onDemand); err != nil {
 		return Snapshot{}, err
 	}
 	if pending > 0 {
 		return Snapshot{}, &VolumeStateError{Problem: "a snapshot of the sync home is being taken; try again once it is done"}
+	}
+	if keep == 0 && !o.restore && onDemand >= maxOnDemandSnapshots {
+		return Snapshot{}, &VolumeStateError{Problem: fmt.Sprintf("the sync home has %d snapshots taken on demand, the most it may "+
+			"keep; delete one first", onDemand)}
 	}
 	if s.quotas != nil {
 		if err := s.quotas.CheckStorageTx(ctx, tx, userID, measured+o.extra); err != nil {
@@ -167,14 +256,14 @@ func (s *Service) takeHomeSnapshotTx(ctx context.Context, tx *sql.Tx, userID str
 	now := s.clock.Now().UTC()
 	n := Snapshot{ID: newID(), Source: SnapshotSync, OwnerID: userID, OwnerName: username, Kind: VolumeHome,
 		SourceSizeBytes: measured, SizeBytes: measured, State: SnapshotCreating, Scheduled: keep > 0, Note: o.note,
-		CreatedAt: now, UpdatedAt: now}
+		BeforeRestore: o.restore, CreatedAt: now, UpdatedAt: now}
 	if a := audit.ActorFrom(ctx); keep == 0 && (a.Kind == audit.KindUser || a.Kind == audit.KindToken) {
 		n.CreatedBy, n.CreatedByName = a.ID, a.Name
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots (id, source, volume_id, owner_id, kind, provider_id, region,
-		source_size_bytes, size_bytes, state, scheduled, created_by, note, created_at, updated_at)
-		VALUES (?, 'sync', '', ?, 'home', '', '', ?, ?, ?, ?, ?, ?, ?, ?)`, n.ID, n.OwnerID, n.SourceSizeBytes, n.SizeBytes, n.State,
-		n.Scheduled, nullStr(n.CreatedBy), nullStr(n.Note), now, now); err != nil {
+		source_size_bytes, size_bytes, state, scheduled, created_by, note, before_restore, created_at, updated_at)
+		VALUES (?, 'sync', '', ?, 'home', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, n.ID, n.OwnerID, n.SourceSizeBytes, n.SizeBytes, n.State,
+		n.Scheduled, nullStr(n.CreatedBy), nullStr(n.Note), n.BeforeRestore, now, now); err != nil {
 		return Snapshot{}, err
 	}
 	details := map[string]any{"sync_home": userID, "scheduled": n.Scheduled, "source_size": config.FormatSize(measured)}
@@ -309,42 +398,52 @@ func readManifestAt(ctx context.Context, c *objstore.Client, key string) (homesy
 }
 
 // listHashes returns the blobs under prefix (a home's or snapshots'),
-// by hash, with their sizes.
-func listHashes(ctx context.Context, c *objstore.Client, prefix string) (map[string]int64, error) {
+// by hash, with their sizes as object storage lists them, counting at
+// most limit objects.
+func listHashes(ctx context.Context, c *objstore.Client, prefix string, limit int64) (map[string]int64, error) {
 	out := map[string]int64{}
-	_, _, err := c.UsageEach(ctx, prefix+homesync.BlobsPrefix, 0, func(key string) {
+	_, _, err := c.UsageEach(ctx, prefix+homesync.BlobsPrefix, int(limit), func(key string, size int64) {
 		if h := homesync.HashOf(strings.TrimPrefix(key, prefix)); h != "" {
-			out[h] = 0
+			out[h] = size
 		}
 	})
 	return out, err
 }
 
 // runSyncSnapshotCreate copies a sync home's snapshot: its manifest
-// without the excluded entries, and the blobs the pool lacks. A failed
-// attempt is tried again until the job's last; then the snapshot is
-// dropped, with a line in the owner's feed, and the pool collected.
+// without the excluded entries, and the blobs the pool lacks, then
+// measures the pool. A failed attempt is tried again until the job's
+// last; then the snapshot is dropped, with a line in the owner's feed,
+// and the pool collected.
 func (s *Service) runSyncSnapshotCreate(ctx context.Context, job jobs.Job, n Snapshot, p snapshotPayload) error {
-	unlock := s.lockPool(n.OwnerID)
+	unlock, err := s.lockPool(ctx, n.OwnerID)
+	if err != nil {
+		return err
+	}
 	defer unlock()
-	kept, err := s.copySnapshot(ctx, n, p.Excludes)
+	size, err := s.copySnapshot(ctx, n, p.Excludes)
+	if err == nil {
+		err = s.measurePool(ctx, n.OwnerID)
+	}
 	if err != nil {
 		if !errors.Is(err, errNothingPushed) && !lastAttempt(ctx, job, err) {
 			return err
 		}
 		return s.syncSnapshotFailed(ctx, n, err)
 	}
-	s.measurePool(ctx, n.OwnerID)
-	return s.syncSnapshotMade(ctx, n, kept, p.Keep)
+	return s.syncSnapshotMade(ctx, n, size, p.Keep)
 }
 
-// syncSnapshotMade records a sync home's snapshot as available, at the
-// size of the files it kept, which a restore brings back, and prunes
-// the home's scheduled snapshots past keep.
-func (s *Service) syncSnapshotMade(ctx context.Context, n Snapshot, kept homesync.Manifest, keep int) error {
+// syncSnapshotMade records a sync home's snapshot as available, at size,
+// what its blobs take in object storage, and prunes the home's scheduled
+// snapshots past keep, or its snapshots taken before a restore past
+// keepBeforeRestore.
+func (s *Service) syncSnapshotMade(ctx context.Context, n Snapshot, size int64, keep int) error {
 	ctx = context.WithoutCancel(ctx)
+	if n.BeforeRestore {
+		keep = keepBeforeRestore
+	}
 	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
-		size := kept.Bytes()
 		if _, err := tx.ExecContext(ctx, `UPDATE snapshots SET state = 'available', size_bytes = ?, source_size_bytes = ?,
 			size_reported = 1, error = NULL, updated_at = ? WHERE id = ? AND state = 'creating'`,
 			size, size, s.clock.Now().UTC(), n.ID); err != nil {
@@ -361,46 +460,58 @@ func (s *Service) syncSnapshotMade(ctx context.Context, n Snapshot, kept homesyn
 }
 
 // copySnapshot copies the snapshot n of its owner's home leaving out
-// excludes, and returns what it kept.
-func (s *Service) copySnapshot(ctx context.Context, n Snapshot, excludes []string) (homesync.Manifest, error) {
+// excludes, and returns its size: that of the distinct blobs it names,
+// as object storage lists them.
+func (s *Service) copySnapshot(ctx context.Context, n Snapshot, excludes []string) (int64, error) {
 	c, err := s.objClient()
 	if err != nil {
-		return homesync.Manifest{}, err
+		return 0, err
 	}
 	home, snaps := s.syncPrefix(n.OwnerID), s.snapPrefix(n.OwnerID)
 	man, err := readManifestAt(ctx, c, home+homesync.ManifestKey)
 	if objstore.IsNotFound(err) {
-		return homesync.Manifest{}, errNothingPushed
+		return 0, errNothingPushed
 	}
 	if err != nil {
-		return homesync.Manifest{}, err
+		return 0, err
 	}
 	kept := man.Without(homesync.NewMatcher(excludes))
-	have, err := listHashes(ctx, c, snaps)
+	have, err := listHashes(ctx, c, snaps, s.poolKeysListed())
 	if err != nil {
-		return homesync.Manifest{}, err
+		return 0, err
 	}
+	homeBlobs, err := listHashes(ctx, c, home, s.objectsCounted())
+	if err != nil {
+		return 0, err
+	}
+	var size int64
 	for h := range kept.Hashes() {
-		if _, ok := have[h]; ok {
+		if got, ok := have[h]; ok {
+			size += got
 			continue
+		}
+		got, ok := homeBlobs[h]
+		if !ok {
+			return 0, errors.New("a push replaced the home while it was copied")
 		}
 		if err := c.Copy(ctx, home+homesync.BlobKey(h), snaps+homesync.BlobKey(h)); err != nil {
 			if objstore.IsNotFound(err) {
-				return homesync.Manifest{}, fmt.Errorf("a push replaced the home while it was copied: %w", err)
+				return 0, fmt.Errorf("a push replaced the home while it was copied: %w", err)
 			}
-			return homesync.Manifest{}, err
+			return 0, err
 		}
+		size += got
 	}
 	body, err := json.Marshal(kept)
 	if err != nil {
-		return homesync.Manifest{}, err
+		return 0, err
 	}
-	return kept, c.Put(ctx, snaps+homesync.SnapshotManifestKey(n.ID), body)
+	return size, c.Put(ctx, snaps+homesync.SnapshotManifestKey(n.ID), body)
 }
 
 // syncSnapshotFailed drops a sync home's snapshot that couldn't be
 // copied, with a line in its owner's feed and the audit log, and
-// collects what it copied.
+// collects what it copied. The caller holds the pool.
 func (s *Service) syncSnapshotFailed(ctx context.Context, n Snapshot, cause error) error {
 	msg := Printable(cause.Error(), 512)
 	if err := s.snapshotFailed(ctx, n, msg, false); err != nil {
@@ -416,12 +527,15 @@ func (s *Service) syncSnapshotFailed(ctx context.Context, n Snapshot, cause erro
 // the pool's blobs no other snapshot names, then its row. It retries
 // until it succeeds.
 func (s *Service) runSyncSnapshotDelete(ctx context.Context, n Snapshot) error {
-	unlock := s.lockPool(n.OwnerID)
+	unlock, err := s.lockPool(ctx, n.OwnerID)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	if err := s.collectPool(ctx, n.OwnerID); err != nil {
 		return err
 	}
-	_, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM snapshots WHERE id = ?`, n.ID)
+	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM snapshots WHERE id = ?`, n.ID)
 	return err
 }
 
@@ -453,7 +567,7 @@ func (s *Service) collectPool(ctx context.Context, userID string) error {
 	}
 	prefix := s.snapPrefix(userID)
 	var manifests, blobs []string
-	if _, _, err := c.UsageEach(ctx, prefix, 0, func(key string) {
+	if _, _, err := c.UsageEach(ctx, prefix, int(s.poolKeysListed()), func(key string, _ int64) {
 		rel := strings.TrimPrefix(key, prefix)
 		switch {
 		case homesync.SnapshotIDOf(rel) != "":
@@ -487,37 +601,76 @@ func (s *Service) collectPool(ctx context.Context, userID string) error {
 			}
 		}
 	}
-	s.measurePool(ctx, userID)
+	// A failed measure leaves the pool stale, which SweepSync measures.
+	_ = s.measurePool(ctx, userID)
 	return nil
 }
 
 // measurePool lists the user's snapshot prefix for the bytes the
-// storage quota counts.
-func (s *Service) measurePool(ctx context.Context, userID string) {
+// storage quota counts. A listing that fails marks the pool stale, for
+// SweepSync to measure again, and is returned.
+func (s *Service) measurePool(ctx context.Context, userID string) error {
 	ctx = context.WithoutCancel(ctx)
 	c, err := s.objClient()
 	if err != nil {
-		return
+		return err
 	}
-	keys, bytes, err := c.Usage(ctx, s.snapPrefix(userID))
-	if err == nil {
-		err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-			if _, err := s.ensureSyncRowTx(ctx, tx, userID); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET snapshot_bytes = ?, snapshot_keys = ? WHERE user_id = ?`,
-				bytes, keys, userID)
-			return err
-		})
+	keys, bytes, err := c.UsageEach(ctx, s.snapPrefix(userID), int(s.poolKeysListed()), nil)
+	if errors.Is(err, objstore.ErrTooManyKeys) {
+		// Counted at the limit, which refuses new snapshots until some go.
+		err = nil
 	}
 	if err != nil {
 		s.log.Warn("vms: measuring a sync home's snapshots", "user", userID, "error", err.Error())
+		_, _ = s.st.DB().ExecContext(ctx, `UPDATE sync_homes SET snapshot_stale = 1 WHERE user_id = ?`, userID)
+		return err
 	}
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.ensureSyncRowTx(ctx, tx, userID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET snapshot_bytes = ?, snapshot_keys = ?, snapshot_stale = 0
+			WHERE user_id = ?`, bytes, keys, userID)
+		return err
+	})
+}
+
+// measureStalePools measures the snapshot pools whose last listing
+// failed, returning how many it measured.
+func (s *Service) measureStalePools(ctx context.Context) (int, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT user_id FROM sync_homes WHERE snapshot_stale = 1 ORDER BY user_id`)
+	if err != nil {
+		return 0, err
+	}
+	var users []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		users = append(users, u)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, u := range users {
+		unlock, err := s.lockPool(ctx, u)
+		if err != nil {
+			return n, err
+		}
+		if s.measurePool(ctx, u) == nil {
+			n++
+		}
+		unlock()
+	}
+	return n, nil
 }
 
 // HomeRestore is a restore of a sync home: the snapshot restored, and
 // the on-demand snapshot of the home taken first so the restore can be
-// undone, zero when the home held nothing.
+// undone.
 type HomeRestore struct {
 	Snapshot Snapshot
 	Before   Snapshot
@@ -527,10 +680,10 @@ type HomeRestore struct {
 // actor in ctx (the caller checks who may): the home becomes the
 // snapshot's files, replacing what it held, after an on-demand snapshot
 // of the home as it is ("before restore of <id>"), so it can be undone.
-// No server may hold the home's write lease, and none of the owner's
-// sync home servers may be starting; creates and starts of them wait
-// until it is done. The storage quota is checked for both snapshots at
-// once: the home's measured size and the snapshot's. A job takes the
+// No live server may hold the home's write lease, and none of the
+// owner's sync home servers may be starting; creates and starts of them
+// wait until it is done. The storage quota is checked for both snapshots
+// at once: the home's measured size and the snapshot's. A job takes the
 // first snapshot, then copies the restored one into the home. Audited as
 // snapshot.restore with the first snapshot's id.
 func (s *Service) RestoreHome(ctx context.Context, id string) (HomeRestore, error) {
@@ -542,6 +695,10 @@ func (s *Service) RestoreHome(ctx context.Context, id string) (HomeRestore, erro
 		return HomeRestore{}, err
 	}
 	excludes, err := s.homeSnapshotExcludes(ctx, n.OwnerID, nil)
+	if err != nil {
+		return HomeRestore{}, err
+	}
+	release, err := s.reserveSnapshotAct(n.OwnerID)
 	if err != nil {
 		return HomeRestore{}, err
 	}
@@ -560,22 +717,6 @@ func (s *Service) RestoreHome(ctx context.Context, id string) (HomeRestore, erro
 		if err := s.homeRestorableTx(ctx, tx, n.OwnerID); err != nil {
 			return err
 		}
-		pushed, err := homeHasPushTx(ctx, tx, n.OwnerID)
-		if err != nil {
-			return err
-		}
-		details := map[string]any{"sync_home": n.OwnerID, "size": config.FormatSize(n.SourceSizeBytes)}
-		if pushed {
-			if before, err = s.takeHomeSnapshotTx(ctx, tx, n.OwnerID, homeSnap{excludes: excludes, note: "before restore of " + n.ID,
-				extra: n.SourceSizeBytes, restore: true}); err != nil {
-				return err
-			}
-			details["before_snapshot"] = before.ID
-		} else if s.quotas != nil {
-			if err := s.quotas.CheckStorageTx(ctx, tx, n.OwnerID, n.SourceSizeBytes); err != nil {
-				return err
-			}
-		}
 		res, err := tx.ExecContext(ctx, `UPDATE sync_homes SET restoring_snapshot_id = ?, updated_at = ? WHERE user_id = ?
 			AND restoring_snapshot_id IS NULL`, n.ID, s.clock.Now().UTC(), n.OwnerID)
 		if err != nil {
@@ -584,14 +725,22 @@ func (s *Service) RestoreHome(ctx context.Context, id string) (HomeRestore, erro
 		if c, _ := res.RowsAffected(); c != 1 {
 			return &VolumeStateError{Problem: "the sync home is being restored; try again once it is done"}
 		}
+		if before, err = s.takeHomeSnapshotTx(ctx, tx, n.OwnerID, homeSnap{excludes: excludes, note: "before restore of " + n.ID,
+			extra: n.SourceSizeBytes, restore: true}); err != nil {
+			return err
+		}
+		details := map[string]any{"sync_home": n.OwnerID, "size": config.FormatSize(n.SourceSizeBytes), "before_snapshot": before.ID}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "snapshot.restore", Target: snapshotTarget(n),
 			Details: details}); err != nil {
 			return err
 		}
 		_, _, err = s.queue.EnqueueTx(ctx, tx, KindHomeRestore, snapshotPayload{SnapshotID: n.ID, Before: before.ID,
-			Excludes: excludes}, jobs.MaxAttempts(3))
+			Excludes: excludes}, jobs.RetryForever())
 		return err
 	})
+	if err != nil {
+		release()
+	}
 	return HomeRestore{Snapshot: n, Before: before}, err
 }
 
@@ -609,7 +758,11 @@ func (s *Service) homeRestorableTx(ctx context.Context, tx *sql.Tx, userID strin
 		case errors.Is(err, ErrNotFound):
 		case err != nil:
 			return err
-		case holder.State != StateTerminated:
+		case holder.State == StateTerminated:
+		case r.unpushed:
+			return &VolumeStateError{Problem: "the server " + holder.Name + " stopped with changes to the sync home it couldn't push, " +
+				"and holds its write lease; start it so it pushes them, or ask an admin to force its terminate"}
+		default:
 			return &VolumeStateError{Problem: "the server " + holder.Name + " holds the sync home's write lease; stop or terminate it " +
 				"first, so it pushes what it changed"}
 		}
@@ -673,9 +826,10 @@ func homeRestoringTx(ctx context.Context, tx *sql.Tx, userID string) error {
 // runHomeRestore copies a snapshot into its owner's sync home: the
 // blobs the home lacks from the pool, then the snapshot's manifest as
 // the home's, then deletes the home's blobs it no longer names, and
-// measures the home. A failed attempt is tried again until the job's
-// last; then the home is left as it was, or as the snapshot, with a line
-// in the owner's feed. Either way the home is no longer restoring.
+// measures the home. The job retries forever; a failed attempt is tried
+// again until restoreAttempts, then the home is left as it was, or as
+// the snapshot, with a line in the owner's feed. Either way the home is
+// no longer restoring.
 func (s *Service) runHomeRestore(ctx context.Context, job jobs.Job) error {
 	ctx = audit.WithActor(ctx, audit.System)
 	var p snapshotPayload
@@ -693,25 +847,29 @@ func (s *Service) runHomeRestore(ctx context.Context, job jobs.Job) error {
 			WHERE restoring_snapshot_id = ?`, p.SnapshotID)
 		return err
 	}
-	unlock := s.lockPool(n.OwnerID)
+	unlock, err := s.lockPool(ctx, n.OwnerID)
+	if err != nil {
+		return err
+	}
 	err = s.snapshotFirst(ctx, job, p)
+	warn := ""
 	if err == nil {
-		err = s.copyIntoHome(ctx, n)
+		warn, err = s.copyIntoHome(ctx, n)
 	}
 	unlock()
-	if err != nil && !lastAttempt(ctx, job, err) {
+	if err != nil && !restoreGiveUp(ctx, job, err) {
 		return err
 	}
 	if err == nil {
 		s.measureHome(ctx, n.OwnerID, true)
 	}
-	return s.homeRestored(ctx, n, err)
+	return s.homeRestored(ctx, n, err, warn)
 }
 
 // snapshotFirst takes the snapshot of the home a restore takes before
 // it replaces it, p.Before, when it is still being taken. A home with
 // nothing pushed after all has nothing to keep: the snapshot is dropped
-// and the restore goes on. On the job's last attempt a snapshot that
+// and the restore goes on. When the restore gives up, a snapshot that
 // failed is dropped, and so is the restore, which never replaces the
 // home without it. The caller holds the pool.
 func (s *Service) snapshotFirst(ctx context.Context, job jobs.Job, p snapshotPayload) error {
@@ -725,37 +883,41 @@ func (s *Service) snapshotFirst(ctx context.Context, job jobs.Job, p snapshotPay
 	if err != nil || before.State != SnapshotCreating {
 		return err
 	}
-	kept, err := s.copySnapshot(ctx, before, p.Excludes)
+	size, err := s.copySnapshot(ctx, before, p.Excludes)
+	if err == nil {
+		err = s.measurePool(ctx, before.OwnerID)
+	}
 	switch {
 	case errors.Is(err, errNothingPushed):
 		return s.syncSnapshotFailed(ctx, before, err)
 	case err != nil:
 		err = fmt.Errorf("couldn't snapshot the home before replacing it, so it is unchanged: %w", err)
-		if lastAttempt(ctx, job, err) {
+		if restoreGiveUp(ctx, job, err) {
 			if ferr := s.syncSnapshotFailed(ctx, before, err); ferr != nil {
 				return ferr
 			}
 		}
 		return err
 	}
-	s.measurePool(ctx, before.OwnerID)
-	return s.syncSnapshotMade(ctx, before, kept, 0)
+	return s.syncSnapshotMade(ctx, before, size, 0)
 }
 
-// copyIntoHome makes the snapshot n its owner's sync home.
-func (s *Service) copyIntoHome(ctx context.Context, n Snapshot) error {
+// copyIntoHome makes the snapshot n its owner's sync home. Once the
+// manifest is written the restore is done: old blobs it couldn't delete
+// are a warning, as the next push deletes them.
+func (s *Service) copyIntoHome(ctx context.Context, n Snapshot) (string, error) {
 	c, err := s.objClient()
 	if err != nil {
-		return err
+		return "", err
 	}
 	home, snaps := s.syncPrefix(n.OwnerID), s.snapPrefix(n.OwnerID)
 	man, err := readManifestAt(ctx, c, snaps+homesync.SnapshotManifestKey(n.ID))
 	if err != nil {
-		return err
+		return "", err
 	}
-	have, err := listHashes(ctx, c, home)
+	have, err := listHashes(ctx, c, home, s.objectsCounted())
 	if err != nil {
-		return err
+		return "", err
 	}
 	want := man.Hashes()
 	for h := range want {
@@ -763,30 +925,33 @@ func (s *Service) copyIntoHome(ctx context.Context, n Snapshot) error {
 			continue
 		}
 		if err := c.Copy(ctx, snaps+homesync.BlobKey(h), home+homesync.BlobKey(h)); err != nil {
-			return err
+			return "", err
 		}
 	}
 	man.VMID, man.PushedAt = "", s.clock.Now().UTC()
 	body, err := json.Marshal(man)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := c.Put(ctx, home+homesync.ManifestKey, body); err != nil {
-		return err
+		return "", err
 	}
 	for h := range have {
 		if _, ok := want[h]; !ok {
 			if err := c.Delete(ctx, home+homesync.BlobKey(h)); err != nil {
-				return err
+				return "some old files couldn't be deleted from object storage; the next push deletes them", nil
 			}
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // homeRestored ends a sync home's restore from n, which failed with
-// cause unless it is nil, with a line in the owner's feed.
-func (s *Service) homeRestored(ctx context.Context, n Snapshot, cause error) error {
+// cause unless it is nil, with a line in the owner's feed that adds
+// warn. A restore that succeeded counts as the home's last push; the
+// server that pushed before it stays named, so on-demand snapshots keep
+// its template's excludes.
+func (s *Service) homeRestored(ctx context.Context, n Snapshot, cause error, warn string) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		now := s.clock.Now().UTC()
@@ -797,12 +962,80 @@ func (s *Service) homeRestored(ctx context.Context, n Snapshot, cause error) err
 		t := homeTarget(n.OwnerID, n.OwnerName)
 		e := activity.Entry{Kind: activity.KindLifecycle, Action: "home.restored", OwnerID: n.OwnerID, TargetType: t.Type,
 			TargetID: t.ID, TargetName: t.Name, Summary: "sync home restored from snapshot " + n.ID}
+		if warn != "" {
+			e.Summary += "; " + warn
+		}
 		if cause != nil {
 			e.Action, e.Summary = "home.restore_fail", "sync home restore from snapshot "+n.ID+" failed: "+Printable(cause.Error(), 512)
-		} else if _, err := tx.ExecContext(ctx, `UPDATE sync_homes SET last_push_at = ?, last_push_vm_id = NULL WHERE user_id = ?`,
-			now, n.OwnerID); err != nil {
+		} else if _, err := tx.ExecContext(ctx, `UPDATE sync_homes SET last_push_at = ? WHERE user_id = ?`, now, n.OwnerID); err != nil {
 			return err
 		}
 		return record(e)
 	})
+}
+
+// errRestoreStopped ends a restore whose job stopped without ending it.
+var errRestoreStopped = errors.New("its job stopped before it finished, so the home may be as it was or as the snapshot")
+
+// sweepHomeRestores ends the sync home restores whose job is no longer
+// pending or running, as one the queue failed without running its
+// handler: the snapshot taken first is dropped while it is still being
+// taken, and the home stops restoring, with a line in the owner's feed.
+// It returns how many it ended.
+func (s *Service) sweepHomeRestores(ctx context.Context) (int, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT h.user_id, h.restoring_snapshot_id,
+		coalesce((SELECT json_extract(j.payload, '$.before') FROM jobs j WHERE j.kind = ?
+			AND json_extract(j.payload, '$.snapshot_id') = h.restoring_snapshot_id ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1), '')
+		FROM sync_homes h WHERE h.restoring_snapshot_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ?
+			AND j.state IN ('pending', 'running') AND json_extract(j.payload, '$.snapshot_id') = h.restoring_snapshot_id)
+		ORDER BY h.user_id`, KindHomeRestore, KindHomeRestore)
+	if err != nil {
+		return 0, err
+	}
+	type stuck struct{ user, snap, before string }
+	var found []stuck
+	for rows.Next() {
+		var st stuck
+		if err := rows.Scan(&st.user, &st.snap, &st.before); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		found = append(found, st)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	ctx = audit.WithActor(ctx, audit.System)
+	n := 0
+	for _, st := range found {
+		if err := s.endStuckRestore(ctx, st.user, st.snap, st.before); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// endStuckRestore ends the user's restore from snap whose job stopped,
+// dropping before while it is still being taken.
+func (s *Service) endStuckRestore(ctx context.Context, userID, snap, before string) error {
+	unlock, err := s.lockPool(ctx, userID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if b, err := s.GetSnapshot(ctx, before); err == nil && b.State == SnapshotCreating {
+		if err := s.syncSnapshotFailed(ctx, b, errRestoreStopped); err != nil {
+			return err
+		}
+	}
+	n, err := s.GetSnapshot(ctx, snap)
+	if errors.Is(err, ErrSnapshotNotFound) {
+		_, err = s.st.DB().ExecContext(ctx, `UPDATE sync_homes SET restoring_snapshot_id = NULL WHERE user_id = ?`, userID)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	return s.homeRestored(ctx, n, errRestoreStopped, "")
 }

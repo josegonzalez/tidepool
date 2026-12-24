@@ -321,9 +321,14 @@ type Service struct {
 	// measuring holds a mutex per user whose sync home is being
 	// measured, so one runs at a time.
 	measuring sync.Map
-	// snapPools holds a mutex per user whose home snapshots are being
-	// taken, restored or collected (syncsnap.go), so one runs at a time.
+	// snapPools holds a one-slot channel per user whose home snapshots
+	// are being taken, restored or collected (syncsnap.go), so one runs at
+	// a time.
 	snapPools sync.Map
+	// snapActs are the times of each user's sync home snapshots and
+	// restores in the last hour, for their rate limit (syncsnap.go).
+	snapMu   sync.Mutex
+	snapActs map[string][]time.Time
 	// syncObjects, when set, replaces MaxSyncObjects, for tests.
 	syncObjects int
 	unmount     Unmounter
@@ -401,8 +406,9 @@ var stuckJobs = map[State]string{StateProvisioning: KindCreate, StateStopping: K
 // carrying out (provisioning, stopping, or bootstrapping after a start)
 // when that job failed and none is left to run: as when the worker
 // stopped during the job's last attempt, so its handler never marked the
-// server failed. It returns how many it marked. The full cleanup comes
-// with M7.6.
+// server failed. It also ends sync home and volume restores whose job is
+// gone (sweepHomeRestores, sweepVolumeRestores). It returns how many it
+// marked and ended. The full cleanup comes with M7.6.
 func (s *Service) Sweep(ctx context.Context) (int, error) {
 	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, v.state, j.kind, coalesce(j.error, '') FROM vms v
 		JOIN jobs j ON j.id = (SELECT id FROM jobs WHERE vm_id = v.id ORDER BY created_at DESC, rowid DESC LIMIT 1)
@@ -442,7 +448,15 @@ func (s *Service) Sweep(ctx context.Context) (int, error) {
 			n++
 		}
 	}
-	return n, nil
+	// Restores retry forever, so this is a safety net for one the queue
+	// failed anyway: it would hold its home or volume for good.
+	homes, err := s.sweepHomeRestores(ctx)
+	n += homes
+	if err != nil {
+		return n, err
+	}
+	vols, err := s.sweepVolumeRestores(ctx)
+	return n + vols, err
 }
 
 // sweepLogged runs Sweep, logging what it did.

@@ -105,3 +105,17 @@ func TestRestoreHomeOfAVolumeSnapshotAPI(t *testing.T) {
 	}
 	h.expect("bob", http.MethodPost, "/api/snapshots/"+n.Id+"/restore-home", "", http.StatusConflict)
 }
+
+func TestHomeSnapshotsRateLimitAPI(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	pushedHome(t, h, vmstest.Bob)
+	for range 10 {
+		h.expect("bob", http.MethodPost, "/api/me/home/snapshots", "", http.StatusAccepted)
+		h.RunAll()
+	}
+	w := h.expect("bob", http.MethodPost, "/api/me/home/snapshots", "", http.StatusTooManyRequests)
+	if code(t, w) != "rate_limited" {
+		t.Error("the eleventh snapshot in an hour wasn't rate limited")
+	}
+}

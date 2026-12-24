@@ -4875,12 +4875,13 @@ paths:
       description: >-
         Replaces the snapshot owner's sync home with an available snapshot of it (PRD §7.29, §7.9.5), after taking an
         on-demand snapshot of the home as it is (noted `before restore of <id>`) so the restore can be undone; a home
-        with nothing pushed gets none. No server may hold the home's write lease and none of the owner's sync home
+        whose first snapshot finds nothing pushed drops it. No server may hold the home's write lease and none of the owner's sync home
         servers may be starting (`409 conflict`), and creates and starts of them answer `409 conflict` until the
-        restore is done. The storage quota is checked for both snapshots at once (`409 quota_exceeded`). A snapshot
-        of a volume answers `409 conflict`. It answers at once; a job takes the first snapshot, then copies the
-        restored one into the home. Audited as `snapshot.restore`, with the first snapshot's id. Needs the
-        `vm_control` scope; a token limited to servers answers `403`.
+        restore is done. The storage quota is checked for both snapshots at once (`409 quota_exceeded`), at the sizes
+        object storage lists. A snapshot of a volume answers `409 conflict`. On-demand snapshots and restores of a
+        home are limited to 10 an hour together (`429 rate_limited`). It answers at once; a job takes the first
+        snapshot, then copies the restored one into the home. Audited as `snapshot.restore`, with the first
+        snapshot's id. Needs the `vm_control` scope; a token limited to servers answers `403`.
       responses:
         "202":
           description: The restore, under way.
@@ -4901,6 +4902,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/me/home/snapshots:
@@ -4914,8 +4917,10 @@ paths:
         and the caller's own). It answers the snapshot as `creating`; a job copies it. Snapshots of a home share
         their files, which count toward the storage quota once, on top of the home; while it is taken a snapshot
         counts at the home's size, and the quota is checked at that size (`409 quota_exceeded`). On-demand snapshots
-        are kept until deleted. A home with nothing pushed, being restored, or with a snapshot being taken answers
-        `409 conflict`, and object storage that isn't configured `400`. Audited as `snapshot.create`. Needs the
+        are kept until deleted, at most 20 at once. A home with nothing pushed, being restored, with a snapshot being
+        taken, with 20 on-demand snapshots, or whose snapshots and home hold twice the home's object limit answers
+        `409 conflict`, and object storage that isn't configured `400`. On-demand snapshots and restores of a home are
+        limited to 10 an hour together (`429 rate_limited`). Audited as `snapshot.create`. Needs the
         `vm_control` scope; a token limited to servers answers `403`.
       responses:
         "202":
@@ -4935,6 +4940,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/users/{id}/home/snapshots:
@@ -4967,6 +4974,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/sessions:

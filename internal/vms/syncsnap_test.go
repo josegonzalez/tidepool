@@ -364,22 +364,31 @@ func TestRestoreHomeRefusesStartingServers(t *testing.T) {
 	}
 }
 
-func TestRestoreHomeWithNothingPushed(t *testing.T) {
+func TestRestoreHomeWithAStaleMeasurement(t *testing.T) {
 	t.Parallel()
 	e := newSyncEnv(t)
-	v, _ := e.pushedHome(map[string]string{"a.txt": "a"})
+	v, root := e.pushedHome(map[string]string{"a.txt": "a"})
 	n := e.homeSnapshot()
+	writeFile(t, filepath.Join(root, "b.txt"), "b")
+	e.repush(v.ID, root)
 	e.stopPushed(v.ID)
-	// The home emptied since (as a measurement found nothing): there is
-	// nothing to keep, so no snapshot is taken first.
-	e.exec(`UPDATE sync_homes SET measured_keys = 0 WHERE user_id = ?`, vmstest.Ada)
+	// A measurement that failed says the home holds nothing; it still
+	// gets a snapshot first, which keeps what it holds.
+	e.exec(`UPDATE sync_homes SET measured_keys = 0, measured_bytes = 0 WHERE user_id = ?`, vmstest.Ada)
 	res, err := e.svc.RestoreHome(e.ctx, n.ID)
-	if err != nil || res.Before.ID != "" {
+	if err != nil || res.Before.ID == "" {
 		t.Fatalf("restore = %+v, %v", res, err)
 	}
 	e.runKind(vms.KindHomeRestore)
 	if got := paths(e.manifestAt(adaHome + homesync.ManifestKey)); !slices.Equal(got, []string{"a.txt"}) {
 		t.Errorf("home = %v", got)
+	}
+	before, err := e.svc.GetSnapshot(e.ctx, res.Before.ID)
+	if err != nil || before.State != vms.SnapshotAvailable || !before.BeforeRestore {
+		t.Fatalf("snapshot first = %+v, %v", before, err)
+	}
+	if got := paths(e.manifestAt(adaSnaps + "manifests/" + before.ID + ".json")); !slices.Equal(got, []string{"a.txt", "b.txt"}) {
+		t.Errorf("snapshot first = %v", got)
 	}
 }
 

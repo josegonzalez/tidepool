@@ -441,9 +441,9 @@ func (c *Client) Usage(ctx context.Context, prefix string) (keys int, bytes int6
 var ErrTooManyKeys = errors.New("objstore: the prefix holds more keys than may be counted")
 
 // UsageEach is Usage that calls each (when not nil) with every key it
-// lists, and stops with ErrTooManyKeys past maxKeys keys, which bounds
+// lists and its size, and stops with ErrTooManyKeys past maxKeys keys, which bounds
 // its cost (0 for no bound), returning what it counted until then.
-func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each func(key string)) (keys int, bytes int64, err error) {
+func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each func(key string, size int64)) (keys int, bytes int64, err error) {
 	after := ""
 	for range maxListPages {
 		resp, err := c.do(ctx, OpList, prefix, after)
@@ -459,7 +459,7 @@ func (c *Client) UsageEach(ctx context.Context, prefix string, maxKeys int, each
 			keys++
 			bytes += o.Size
 			if each != nil {
-				each(o.Key)
+				each(o.Key, o.Size)
 			}
 		}
 		if maxKeys > 0 && keys > maxKeys {
