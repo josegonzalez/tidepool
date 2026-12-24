@@ -1,0 +1,381 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/homesync"
+	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/objstore"
+	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+)
+
+// TestMain runs the sync worker when the test binary is started as one,
+// as ExecSyncRunner starts the agent's binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == HomeSyncCommand {
+		os.Exit(RunHomeSync(context.Background()))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeRunner records its jobs and answers with res and err.
+type fakeRunner struct {
+	mu   sync.Mutex
+	jobs []homesync.Job
+	res  homesync.Result
+	err  error
+}
+
+func (f *fakeRunner) Run(ctx context.Context, job homesync.Job, uid, gid int, b homesync.Broker) (homesync.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobs = append(f.jobs, job)
+	return f.res, f.err
+}
+
+func (f *fakeRunner) ops() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, j := range f.jobs {
+		out = append(out, j.Op)
+	}
+	return out
+}
+
+// syncControl answers the sync routes.
+type syncControl struct {
+	mu      sync.Mutex
+	lease   gen.AgentSyncLease
+	leaseFn func(take bool) (gen.AgentSyncLease, error)
+	reports []gen.AgentSyncReport
+	presign func(gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error)
+}
+
+func (c *syncControl) req(ctx context.Context, method, path string, body, out any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch path {
+	case "/agent/sync/lease":
+		l, err := c.lease, error(nil)
+		if c.leaseFn != nil {
+			l, err = c.leaseFn(body.(gen.AgentSyncLeaseRequest).Take)
+		}
+		if err != nil {
+			return err
+		}
+		*out.(*gen.AgentSyncLease) = l
+	case "/agent/sync/report":
+		c.reports = append(c.reports, body.(gen.AgentSyncReport))
+	case "/agent/sync/presign":
+		p, err := c.presign(body.(gen.AgentSyncPresignRequest))
+		if err != nil {
+			return err
+		}
+		*out.(*gen.AgentSyncPresign) = p
+	}
+	return nil
+}
+
+func (c *syncControl) lastReport() gen.AgentSyncReport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reports[len(c.reports)-1]
+}
+
+func newSyncer(r HomeSyncRunner, clk clock.Clock) (*syncer, *logtest.Buffer) {
+	logs := &logtest.Buffer{}
+	return &syncer{runner: r, clock: clk, log: slog.New(slog.NewTextHandler(logs, nil))}, logs
+}
+
+func testSyncPlan(home string) gen.AgentBootstrap {
+	return gen.AgentBootstrap{Account: gen.AgentAccount{Login: "ada", Uid: 1000, Gid: 1000},
+		Sync: &gen.AgentSyncPlan{Home: home, PushIntervalSeconds: 60, Excludes: []string{"node_modules/"}, MaxBytes: 1 << 20}}
+}
+
+func TestSyncRestoreStep(t *testing.T) {
+	t.Parallel()
+	r := &fakeRunner{res: homesync.Result{Files: 2, Bytes: 10, Transferred: 1}}
+	s, _ := newSyncer(r, clock.NewFake(time.Now()))
+	if _, err := s.restore(t.Context()); !errors.Is(err, errNoSyncPlan) {
+		t.Errorf("no plan = %v", err)
+	}
+	c := &syncControl{lease: gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.configure(ctx, testSyncPlan("/home/ada"), c.req, "vm-1")
+	defer s.stop()
+	msg, err := s.restore(t.Context())
+	if err != nil || !strings.Contains(msg, "restored 2 files") || !strings.Contains(msg, "holds the write lease") {
+		t.Fatalf("restore = %q, %v", msg, err)
+	}
+	if rep := c.lastReport(); rep.Kind != gen.AgentSyncReportKindRestore || !rep.Ok || *rep.Files != 2 {
+		t.Errorf("report = %+v", rep)
+	}
+	if j := r.jobs[0]; j.Root != "/home/ada" || j.VMID != "vm-1" || j.MaxBytes != 1<<20 || j.Excludes[0] != "node_modules/" {
+		t.Errorf("job = %+v", j)
+	}
+	// A reader restores read-only.
+	c.lease = gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleReader}
+	if msg, _ := s.restore(t.Context()); !strings.Contains(msg, "read-only") {
+		t.Errorf("reader = %q", msg)
+	}
+	// A new home.
+	r.res = homesync.Result{New: true}
+	if msg, _ := s.restore(t.Context()); !strings.Contains(msg, "is new") {
+		t.Errorf("new = %q", msg)
+	}
+	// A holder with unpushed changes pushes them.
+	c.lease = gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter, Unpushed: true, Ready: true}
+	if msg, err := s.restore(t.Context()); err != nil || !strings.Contains(msg, "pushed the changes") || r.ops()[3] != homesync.OpPush {
+		t.Errorf("unpushed = %q, %v (%v)", msg, err, r.ops())
+	}
+	r.err = errors.New(strings.Repeat("e", 3000))
+	if _, err := s.restore(t.Context()); err == nil || !strings.Contains(err.Error(), "pushing the changes") {
+		t.Errorf("failed unpushed = %v", err)
+	}
+	if rep := c.lastReport(); rep.Ok || len(*rep.Error) > 2048 {
+		t.Errorf("failed report = %+v", rep)
+	}
+	c.lease = gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}
+	if _, err := s.restore(t.Context()); err == nil {
+		t.Error("a failed restore succeeded")
+	}
+	c.leaseFn = func(bool) (gen.AgentSyncLease, error) { return gen.AgentSyncLease{}, errors.New("no lease") }
+	if _, err := s.restore(t.Context()); err == nil || !strings.Contains(err.Error(), "write lease") {
+		t.Errorf("lease = %v", err)
+	}
+	// An account without ids can't own the home.
+	p := testSyncPlan("/home/ada")
+	p.Account.Uid = 0
+	s.configure(ctx, p, c.req, "vm-1")
+	if _, err := s.restore(t.Context()); err == nil || !strings.Contains(err.Error(), "uid") {
+		t.Errorf("root = %v", err)
+	}
+}
+
+func TestSyncPushes(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Now())
+	r := &fakeRunner{res: homesync.Result{Files: 1, Warnings: []string{strings.Repeat("w", 600)}}}
+	s, logs := newSyncer(r, clk)
+	if _, err := s.pushIfHolder(t.Context()); !errors.Is(err, errNoSyncPlan) {
+		t.Errorf("no plan = %v", err)
+	}
+	c := &syncControl{lease: gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter, Ready: true}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.configure(ctx, testSyncPlan("/home/ada"), c.req, "vm-1")
+	// The same plan keeps the loop; a new interval starts another.
+	s.configure(ctx, testSyncPlan("/home/ada"), c.req, "vm-1")
+	p := testSyncPlan("/home/ada")
+	p.Sync.PushIntervalSeconds = 120
+	s.configure(ctx, p, c.req, "vm-1")
+	if err := clk.BlockUntil(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(2 * time.Minute)
+	eventually(t, "a periodic push", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.reports) == 1 })
+	if rep := c.lastReport(); rep.Kind != gen.AgentSyncReportKindPush || len((*rep.Warnings)[0]) > 512 {
+		t.Errorf("report = %+v", rep)
+	}
+	// A failed push is logged.
+	r.mu.Lock()
+	r.err = errors.New("boom")
+	r.mu.Unlock()
+	clk.Advance(2 * time.Minute)
+	eventually(t, "a failed push", func() bool { return strings.Contains(logs.String(), "pushing the sync home failed") })
+	// A reader, or a holder whose restore isn't done, doesn't push.
+	c.mu.Lock()
+	c.lease = gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}
+	c.mu.Unlock()
+	if pushed, err := s.pushIfHolder(t.Context()); pushed || err != nil {
+		t.Errorf("not ready = %v, %v", pushed, err)
+	}
+	c.mu.Lock()
+	c.leaseFn = func(bool) (gen.AgentSyncLease, error) { return gen.AgentSyncLease{}, errors.New("down") }
+	c.mu.Unlock()
+	if _, err := s.pushIfHolder(t.Context()); err == nil {
+		t.Error("a lease error pushed")
+	}
+	// A plan without a sync home stops the loop.
+	s.configure(ctx, gen.AgentBootstrap{}, c.req, "vm-1")
+	s.mu.Lock()
+	looping := s.loop != nil
+	s.mu.Unlock()
+	if looping {
+		t.Error("the loop runs without a sync home")
+	}
+	s.stop()
+}
+
+func TestSyncServesPushStreams(t *testing.T) {
+	t.Parallel()
+	r := &fakeRunner{}
+	s, _ := newSyncer(r, clock.NewFake(time.Now()))
+	c := &syncControl{lease: gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter, Ready: true}}
+	s.configure(t.Context(), testSyncPlan("/home/ada"), c.req, "vm-1")
+	defer s.stop()
+	for _, fail := range []error{nil, errors.New("disk full")} {
+		r.mu.Lock()
+		r.err = fail
+		r.mu.Unlock()
+		a, b := net.Pipe()
+		// The refresh handler passes sync streams to the syncer.
+		go refreshStreams{sync: s.serve}.ServeStream(t.Context(), tunnel.Header{Type: tunnel.TypeSync}, &tunnel.Stream{Conn: a})
+		var replies []tunnel.Reply
+		dec := frames(b)
+		for range 2 {
+			var rep tunnel.Reply
+			if err := dec(&rep); err != nil {
+				t.Fatal(err)
+			}
+			replies = append(replies, rep)
+		}
+		_ = b.Close()
+		if !replies[0].OK || replies[1].OK != (fail == nil) || (fail != nil && replies[1].Error != "disk full") {
+			t.Errorf("replies = %+v", replies)
+		}
+	}
+	// A stream that can't be accepted ends.
+	a, b := net.Pipe()
+	_ = b.Close()
+	s.serve(t.Context(), &tunnel.Stream{Conn: a})
+}
+
+// frames reads the stream's length-prefixed JSON frames.
+func frames(c net.Conn) func(v any) error {
+	return func(v any) error {
+		var n [2]byte
+		if _, err := ioReadFull(c, n[:]); err != nil {
+			return err
+		}
+		b := make([]byte, int(n[0])<<8|int(n[1]))
+		if _, err := ioReadFull(c, b); err != nil {
+			return err
+		}
+		return json.Unmarshal(b, v)
+	}
+}
+
+func ioReadFull(c net.Conn, b []byte) (int, error) {
+	got := 0
+	for got < len(b) {
+		n, err := c.Read(b[got:])
+		got += n
+		if err != nil {
+			return got, err
+		}
+	}
+	return got, nil
+}
+
+func TestSyncBroker(t *testing.T) {
+	t.Parallel()
+	s, _ := newSyncer(&fakeRunner{}, clock.NewFake(time.Now()))
+	var got gen.AgentSyncPresignRequest
+	c := &syncControl{presign: func(in gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+		got = in
+		return gen.AgentSyncPresign{Urls: []gen.AgentSyncSigned{{Method: "PUT", Url: "u1"}, {Method: "GET", Url: "u2"}}}, nil
+	}}
+	b := s.broker(c.req)
+	out, err := b.Presign(t.Context(), []homesync.Op{{Op: "PUT", Key: "blobs/x", Size: 3}, {Op: "LIST", Key: "blobs/", After: "k"}})
+	if err != nil || len(out) != 2 || out[1].URL != "u2" {
+		t.Fatalf("presign = %+v, %v", out, err)
+	}
+	if *got.Ops[0].Size != 3 || got.Ops[0].After != nil || got.Ops[1].Size != nil || *got.Ops[1].After != "k" {
+		t.Errorf("request = %+v", got)
+	}
+	c.presign = func(gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+		return gen.AgentSyncPresign{}, errors.New("not the lease holder")
+	}
+	if _, err := b.Presign(t.Context(), []homesync.Op{{Op: "GET", Key: "manifest.json"}}); err == nil {
+		t.Error("a refused presign succeeded")
+	}
+}
+
+func TestSyncRestoreStepFunc(t *testing.T) {
+	t.Parallel()
+	b := &booter{syncRestore: func(context.Context) (string, error) { return "ok", nil }}
+	f, timeout := b.stepFunc(gen.SyncRestore, gen.AgentBootstrap{})
+	if msg, _ := f(t.Context()); msg != "ok" || timeout != syncRestoreTimeout {
+		t.Errorf("step = %q %s", msg, timeout)
+	}
+}
+
+// TestExecSyncRunner runs a push and a restore in a worker process (this
+// test binary, as `home-sync`) against a fake object store.
+func TestExecSyncRunner(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := objstoretest.New(t, nil)
+	cl, err := objstore.New(store.Config(), time.Now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := homesync.BrokerFunc(func(ctx context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
+		out := make([]homesync.Signed, len(ops))
+		for i, op := range ops {
+			m, u, err := cl.Presign(op.Op, "h/"+op.Key, op.After, op.Size, time.Minute)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = homesync.Signed{Method: m, URL: u}
+		}
+		return out, nil
+	})
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := ExecSyncRunner{Executable: exe}
+	res, err := r.Run(t.Context(), homesync.Job{Op: homesync.OpPush, Root: home}, os.Getuid(), os.Getgid(), broker)
+	if err != nil || res.Files != 1 {
+		t.Fatalf("push = %+v, %v", res, err)
+	}
+	other := t.TempDir()
+	if res, err := r.Run(t.Context(), homesync.Job{Op: homesync.OpRestore, Root: other}, os.Getuid(), os.Getgid(), broker); err != nil || res.Files != 1 {
+		t.Fatalf("restore = %+v, %v", res, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(other, "a.txt")); string(b) != "hello" {
+		t.Errorf("restored %q", b)
+	}
+	// A failing job says why.
+	store.Fail = func(*http.Request) int { return http.StatusForbidden }
+	if _, err := r.Run(t.Context(), homesync.Job{Op: homesync.OpRestore, Root: other}, 0, 0, broker); err == nil {
+		t.Error("a failed restore succeeded")
+	}
+	if _, err := (ExecSyncRunner{}).Run(t.Context(), homesync.Job{}, 0, 0, broker); err == nil {
+		t.Error("no executable ran")
+	}
+	if _, err := (ExecSyncRunner{Executable: filepath.Join(home, "nope")}).Run(t.Context(), homesync.Job{Root: home}, 0, 0, broker); err == nil {
+		t.Error("a missing executable ran")
+	}
+	// The worker's stderr is kept to a bound.
+	lb := limitedBuffer{b: &bytes.Buffer{}, n: 3}
+	if n, _ := lb.Write([]byte("hello")); n != 5 || lb.b.String() != "hel" {
+		t.Errorf("limited = %d %q", n, lb.b.String())
+	}
+	_, _ = lb.Write([]byte("more"))
+	if lb.b.String() != "hel" {
+		t.Errorf("limited = %q", lb.b.String())
+	}
+}

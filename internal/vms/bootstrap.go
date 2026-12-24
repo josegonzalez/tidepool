@@ -23,8 +23,9 @@ import (
 // and data volumes the provider mounted are given to the owner (only
 // when the server has volumes, on every run so a start remounts them),
 // sshd trusts Tidepool's SSH CA, the template's setup script runs as
-// root before the user exists (§7.20.2), and the owner's account is
-// made.
+// root before the user exists (§7.20.2), the owner's account is made,
+// and a sync home is restored into it (§7.9.5, StepSyncRestore in
+// sync.go), only for a sync home server.
 const (
 	StepMounts      = "mounts"
 	StepSSHD        = "sshd"
@@ -33,7 +34,7 @@ const (
 )
 
 // Steps lists the steps in order.
-var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepAccount}
+var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepAccount, StepSyncRestore}
 
 // A step's statuses in the progress log.
 const (
@@ -114,6 +115,9 @@ type Plan struct {
 	OwnerID string
 	// Volumes are what the mounts step sets up.
 	Volumes []PlanVolume
+	// Sync is a sync home server's sync settings (§7.9.5), nil for any
+	// other.
+	Sync *SyncPlan
 }
 
 // Account is a user's account on a server.
@@ -198,6 +202,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		if p.Volumes, err = s.planVolumes(ctx, id, login, set); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the volumes of %s: %w", id, err)
 		}
+		if p.Sync, err = s.syncPlan(ctx, ownerID, login, set); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the sync home of %s: %w", id, err)
+		}
 	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()
@@ -223,6 +230,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		switch {
 		case step == StepSetupScript && (p.SetupScript == "" || bootstrapped):
 		case step == StepMounts && len(p.Volumes) == 0:
+		case step == StepSyncRestore && p.Sync == nil:
 		case step == StepAccount && unclaimed:
 			// A pool server waits for its user: a claim makes the account.
 		default:

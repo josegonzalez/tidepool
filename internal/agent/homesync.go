@@ -1,0 +1,340 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/homesync"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+)
+
+// Sync homes (PRD §7.9.5). The sync_restore step takes the home's write
+// lease if it is free and restores the home from object storage; a
+// holder that stopped with changes it couldn't push pushes them instead.
+// While the server holds the lease the agent pushes the home every
+// push_interval, and when the control server opens a sync stream, as
+// before a stop or terminate. Pushes never overlap.
+//
+// The agent runs each restore and push in a worker process of its own
+// binary as the home's owner (HomeSyncRunner), so nothing in the home
+// can make it read or write as root, and answers the worker's requests
+// for presigned URLs with its certificate, which the worker never sees.
+
+// HomeSyncRunner runs a restore or push of a home as its owner, uid and
+// gid, asking broker for presigned URLs.
+type HomeSyncRunner interface {
+	Run(ctx context.Context, job homesync.Job, uid, gid int, broker homesync.Broker) (homesync.Result, error)
+}
+
+// HomeSyncCommand is the hidden command of the agent's binary that runs
+// the worker.
+const HomeSyncCommand = "home-sync"
+
+// ExecSyncRunner runs the worker as `<Executable> home-sync`, started
+// with the owner's uid and gid, in the home, with no environment but
+// HOME and PATH.
+type ExecSyncRunner struct {
+	Executable string
+	// Credential is whether the worker gets the owner's uid and gid,
+	// which needs root; a test leaves it off.
+	Credential bool
+}
+
+// Run implements HomeSyncRunner.
+func (r ExecSyncRunner) Run(ctx context.Context, job homesync.Job, uid, gid int, broker homesync.Broker) (homesync.Result, error) {
+	if r.Executable == "" {
+		return homesync.Result{}, errors.New("the agent doesn't know its own binary to run the sync worker")
+	}
+	cmd := exec.CommandContext(ctx, r.Executable, HomeSyncCommand) // #nosec G204 -- the agent's own binary.
+	cmd.Dir = job.Root
+	cmd.Env = []string{"HOME=" + job.Root, "PATH=/usr/local/bin:/usr/bin:/bin"}
+	if r.Credential {
+		// #nosec G115 -- uids and gids come from the plan, checked positive.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedBuffer{b: &stderr, n: 4 << 10}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return homesync.Result{}, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return homesync.Result{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return homesync.Result{}, fmt.Errorf("starting the sync worker: %w", err)
+	}
+	res, derr := homesync.Drive(ctx, job, in, out, broker)
+	_ = in.Close()
+	werr := cmd.Wait()
+	if derr != nil {
+		if stderr.Len() > 0 && werr != nil {
+			return homesync.Result{}, fmt.Errorf("%w (%s)", derr, bytes.TrimSpace(stderr.Bytes()))
+		}
+		return homesync.Result{}, derr
+	}
+	return res, nil
+}
+
+// limitedBuffer keeps the first n bytes written to it.
+type limitedBuffer struct {
+	b *bytes.Buffer
+	n int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.n - l.b.Len(); room > 0 {
+		l.b.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// syncRequester makes a request of the control server with the agent's
+// certificate.
+type syncRequester func(ctx context.Context, method, path string, body, out any) error
+
+// maxSyncResponse bounds a sync answer: a batch of presigned URLs.
+const maxSyncResponse = 1 << 20
+
+// syncer is the agent's sync home: what the plan says of it, and its
+// pushes.
+type syncer struct {
+	runner HomeSyncRunner
+	clock  clock.Clock
+	log    *slog.Logger
+	vmID   string
+
+	mu   sync.Mutex
+	plan *gen.AgentSyncPlan
+	uid  int
+	gid  int
+	req  syncRequester
+	// loop is the periodic push's, while one runs.
+	loop context.CancelFunc
+	// push serializes restores and pushes.
+	push sync.Mutex
+}
+
+// configure takes the plan's sync settings and the agent's way to the
+// control server; a plan without them stops the periodic push.
+func (s *syncer) configure(ctx context.Context, p gen.AgentBootstrap, req syncRequester, vmID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.req, s.vmID = req, vmID
+	s.uid, s.gid = p.Account.Uid, p.Account.Gid
+	changed := (s.plan == nil) != (p.Sync == nil) ||
+		(s.plan != nil && p.Sync != nil && s.plan.PushIntervalSeconds != p.Sync.PushIntervalSeconds)
+	s.plan = p.Sync
+	if !changed && s.loop != nil {
+		return
+	}
+	if s.loop != nil {
+		s.loop()
+		s.loop = nil
+	}
+	if p.Sync == nil {
+		return
+	}
+	lctx, cancel := context.WithCancel(ctx)
+	s.loop = cancel
+	every := time.Duration(max(p.Sync.PushIntervalSeconds, 60)) * time.Second
+	go s.periodic(lctx, every)
+}
+
+// stop ends the periodic push.
+func (s *syncer) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loop != nil {
+		s.loop()
+		s.loop = nil
+	}
+}
+
+// periodic pushes every interval while the server holds the lease.
+func (s *syncer) periodic(ctx context.Context, every time.Duration) {
+	t := s.clock.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C():
+		}
+		if _, err := s.pushIfHolder(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("agent: pushing the sync home failed", slog.String("error", err.Error()))
+		}
+	}
+}
+
+// state returns what the plan says.
+func (s *syncer) state() (*gen.AgentSyncPlan, int, int, syncRequester) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.plan, s.uid, s.gid, s.req
+}
+
+// errNoSyncPlan means the agent has no sync home in its plan.
+var errNoSyncPlan = errors.New("the server's plan has no sync home")
+
+// lease reads or takes the server's role in the home's write lease.
+func (s *syncer) lease(ctx context.Context, req syncRequester, take bool) (gen.AgentSyncLease, error) {
+	var l gen.AgentSyncLease
+	err := req(ctx, http.MethodPost, "/agent/sync/lease", gen.AgentSyncLeaseRequest{Take: take}, &l)
+	return l, err
+}
+
+// broker presigns through the control server.
+func (s *syncer) broker(req syncRequester) homesync.Broker {
+	return homesync.BrokerFunc(func(ctx context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
+		in := gen.AgentSyncPresignRequest{Ops: make([]gen.AgentSyncOp, len(ops))}
+		for i, op := range ops {
+			o := gen.AgentSyncOp{Op: gen.AgentSyncOpOp(op.Op), Key: op.Key}
+			if op.Op == "PUT" {
+				size := op.Size
+				o.Size = &size
+			}
+			if op.After != "" {
+				after := op.After
+				o.After = &after
+			}
+			in.Ops[i] = o
+		}
+		var out gen.AgentSyncPresign
+		if err := req(ctx, http.MethodPost, "/agent/sync/presign", in, &out); err != nil {
+			return nil, err
+		}
+		signed := make([]homesync.Signed, len(out.Urls))
+		for i, u := range out.Urls {
+			signed[i] = homesync.Signed{Method: u.Method, URL: u.Url}
+		}
+		return signed, nil
+	})
+}
+
+// run runs one job and reports it to the control server.
+func (s *syncer) run(ctx context.Context, op string, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
+	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: s.vmID}
+	res, err := s.runner.Run(ctx, job, uid, gid, s.broker(req))
+	rep := gen.AgentSyncReport{Kind: gen.AgentSyncReportKind(op), Ok: err == nil}
+	if err != nil {
+		msg := keepStart(err.Error(), 2048)
+		rep.Error = &msg
+	} else {
+		files, bytes, moved, deleted := res.Files, res.Bytes, res.Transferred, res.Deleted
+		rep.Files, rep.Bytes, rep.Transferred, rep.Deleted, rep.New = &files, &bytes, &moved, &deleted, &res.New
+		if len(res.Warnings) > 0 {
+			w := make([]string, 0, len(res.Warnings))
+			for _, x := range res.Warnings {
+				w = append(w, keepStart(x, 512))
+			}
+			rep.Warnings = &w
+		}
+	}
+	// The report is best effort: the outcome stands either way.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptTimeout)
+	defer cancel()
+	if rerr := req(rctx, http.MethodPost, "/agent/sync/report", rep, nil); rerr != nil {
+		s.log.Warn("agent: reporting a sync home "+op+" failed", slog.String("error", rerr.Error()))
+	}
+	return res, err
+}
+
+// restore is the sync_restore step: it takes the lease when it is free,
+// pushes a holder's unpushed changes, and otherwise restores the home.
+func (s *syncer) restore(ctx context.Context) (string, error) {
+	plan, uid, gid, req := s.state()
+	if plan == nil || req == nil {
+		return "", errNoSyncPlan
+	}
+	if uid <= 0 || gid <= 0 {
+		return "", errors.New("the account has no uid and gid to sync the home as")
+	}
+	s.push.Lock()
+	defer s.push.Unlock()
+	l, err := s.lease(ctx, req, true)
+	if err != nil {
+		return "", fmt.Errorf("taking the sync home's write lease: %w", err)
+	}
+	if l.Role == gen.AgentSyncLeaseRoleWriter && l.Unpushed {
+		res, err := s.run(ctx, homesync.OpPush, plan, uid, gid, req)
+		if err != nil {
+			return "", fmt.Errorf("pushing the changes the server kept: %w", err)
+		}
+		return fmt.Sprintf("pushed the changes this server kept (%d files, %d bytes); it holds the write lease", res.Files, res.Bytes), nil
+	}
+	res, err := s.run(ctx, homesync.OpRestore, plan, uid, gid, req)
+	if err != nil {
+		return "", err
+	}
+	role := "it holds the write lease and pushes every " + strconv.Itoa(plan.PushIntervalSeconds) + "s"
+	if l.Role != gen.AgentSyncLeaseRoleWriter {
+		role = "read-only: another server holds the write lease, so this one doesn't push"
+	}
+	if res.New {
+		return "the sync home is new; " + role, nil
+	}
+	return fmt.Sprintf("restored %d files (%d bytes, %d fetched); %s", res.Files, res.Bytes, res.Transferred, role), nil
+}
+
+// pushIfHolder pushes the home when the server holds the lease with a
+// finished restore, reporting whether it pushed.
+func (s *syncer) pushIfHolder(ctx context.Context) (bool, error) {
+	plan, uid, gid, req := s.state()
+	if plan == nil || req == nil {
+		return false, errNoSyncPlan
+	}
+	s.push.Lock()
+	defer s.push.Unlock()
+	l, err := s.lease(ctx, req, false)
+	if err != nil {
+		return false, err
+	}
+	if l.Role != gen.AgentSyncLeaseRoleWriter || !l.Ready {
+		return false, nil
+	}
+	_, err = s.run(ctx, homesync.OpPush, plan, uid, gid, req)
+	return err == nil, err
+}
+
+// serve answers a sync stream: it pushes now and writes the outcome.
+func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
+	if err := st.Accept(); err != nil {
+		return
+	}
+	_, err := s.pushIfHolder(ctx)
+	if err != nil {
+		s.log.Warn("agent: the control server's sync push failed", slog.String("error", err.Error()))
+	}
+	_ = st.Finish(err)
+}
+
+// syncRequesterFor makes requests with cert.
+func (a *Agent) syncRequesterFor(cert *tls.Certificate) syncRequester {
+	return func(ctx context.Context, method, path string, body, out any) error {
+		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		defer cancel()
+		return a.do(rctx, method, path, cert, body, out, maxSyncResponse)
+	}
+}
+
+// RunHomeSync is the worker: `tidepool home-sync`, which the agent starts
+// as the home's owner. It reads its job from stdin and talks to the
+// agent over stdin and stdout.
+func RunHomeSync(ctx context.Context) int {
+	return homesync.Serve(ctx, os.Stdin, os.Stdout, nil)
+}

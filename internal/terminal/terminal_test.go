@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -284,7 +285,7 @@ func TestTerminalRelaysTheSession(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.reqs) != 1 || h.reqs[0] != (gateway.WebRequest{User: vera, ClientIP: "192.0.2.1", Server: serverID, Cols: MaxSize, Rows: 40}) {
+	if len(h.reqs) != 1 || !reflect.DeepEqual(h.reqs[0], gateway.WebRequest{User: vera, ClientIP: "192.0.2.1", Server: serverID, Cols: MaxSize, Rows: 40}) {
 		t.Errorf("opened %+v", h.reqs)
 	}
 }

@@ -39,6 +39,9 @@ type accountView struct {
 	DisplayName string
 	Email       string
 	Role        string
+	// HomeExcludes are the user's own exclude patterns for their sync
+	// home and home snapshots (§7.9.5), one a line.
+	HomeExcludes string
 	// Proxy is a user signed in through the auth proxy, and GroupAdmin
 	// one the proxy's admin group makes an admin.
 	Proxy      bool
@@ -207,6 +210,7 @@ func (u *UI) profileView(r *http.Request) *accountView {
 	v := &accountView{
 		Tabs: accountTabs(p, accountPage), Username: p.User.Username, DisplayName: p.User.DisplayName,
 		Email: p.User.Email, Role: p.Role, Proxy: p.Method == auth.MethodProxy, GroupAdmin: p.GroupAdmin,
+		HomeExcludes: strings.Join(p.User.HomeExcludes, "\n"),
 	}
 	if p.User.Linked() {
 		v.LinkedProxyName, v.LinkedAt = p.User.ProxyName, dateOf(p.User.ProxyLinkedAt)
@@ -229,10 +233,12 @@ func (u *UI) saveProfile(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	name := strings.TrimSpace(r.PostForm.Get("display_name"))
 	email := strings.TrimSpace(r.PostForm.Get("email"))
-	user, err := u.auth.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: &name, Email: &email})
+	excludesText := r.PostForm.Get("home_excludes")
+	excludes := excludeLines(excludesText)
+	user, err := u.auth.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: &name, Email: &email, HomeExcludes: &excludes})
 	if err != nil {
 		v := u.profileView(r)
-		v.DisplayName, v.Email = name, email
+		v.DisplayName, v.Email, v.HomeExcludes = name, email, excludesText
 		u.renderAccount(w, r, 0, "account", "Profile", v, err)
 		return
 	}
@@ -243,6 +249,18 @@ func (u *UI) saveProfile(w http.ResponseWriter, r *http.Request) {
 	v := u.profileView(r)
 	v.Notice = "Your profile is saved."
 	u.renderAccount(w, r, http.StatusOK, "account", "Profile", v, nil)
+}
+
+// excludeLines are the patterns of a home excludes text area, one a
+// line, without blank lines.
+func excludeLines(text string) []string {
+	out := []string{}
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // keysView lists the user's keys, or returns an error.

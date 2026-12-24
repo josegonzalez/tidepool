@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -70,6 +71,9 @@ type User struct {
 	UnlinkedProxyLinkedAt time.Time
 	ProxyUnlinkedAt       time.Time
 	CreatedAt             time.Time
+	// HomeExcludes are the user's own exclude patterns for their sync
+	// home and home snapshots (§7.9.5).
+	HomeExcludes []string
 }
 
 // unlink removes the account's link to its proxy identity, keeping what
@@ -95,7 +99,7 @@ type querier interface {
 
 const userColumns = `id, username, role, source, display_name, email, password_hash, must_change_password,
 	uid, gid, disabled_at, volumes_delete_after, last_seen_at, last_proxy_sign_in_at, proxy_name, proxy_linked_at,
-	proxy_linked_by, unlinked_proxy_name, unlinked_proxy_linked_at, proxy_unlinked_at, created_at`
+	proxy_linked_by, unlinked_proxy_name, unlinked_proxy_linked_at, proxy_unlinked_at, created_at, home_excludes`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -103,9 +107,10 @@ func scanUser(s scanner) (User, error) {
 	var u User
 	var display, email, hash, proxyName, linkedBy, oldName sql.NullString
 	var disabled, volumes, seen, proxied, linked, oldLinked, unlinked sql.NullTime
+	var excludes string
 	err := s.Scan(&u.ID, &u.Username, &u.Role, &u.Source, &display, &email, &hash, &u.MustChangePassword,
 		&u.UID, &u.GID, &disabled, &volumes, &seen, &proxied, &proxyName, &linked,
-		&linkedBy, &oldName, &oldLinked, &unlinked, &u.CreatedAt)
+		&linkedBy, &oldName, &oldLinked, &unlinked, &u.CreatedAt, &excludes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -116,6 +121,8 @@ func scanUser(s scanner) (User, error) {
 	u.DisabledAt, u.VolumesDeleteAfter, u.LastSeenAt, u.LastProxySignInAt = disabled.Time, volumes.Time, seen.Time, proxied.Time
 	u.ProxyName, u.ProxyLinkedAt, u.ProxyLinkedBy = proxyName.String, linked.Time, linkedBy.String
 	u.UnlinkedProxyName, u.UnlinkedProxyLinkedAt, u.ProxyUnlinkedAt = oldName.String, oldLinked.Time, unlinked.Time
+	// A list that doesn't decode reads as none.
+	_ = json.Unmarshal([]byte(excludes), &u.HomeExcludes)
 	return u, nil
 }
 
@@ -164,12 +171,22 @@ func insertUser(ctx context.Context, tx *sql.Tx, u *User, uidBase int) error {
 func updateUser(ctx context.Context, tx *sql.Tx, u User) error {
 	_, err := tx.ExecContext(ctx, `UPDATE users SET role = ?, source = ?, display_name = ?, email = ?, password_hash = ?,
 		must_change_password = ?, disabled_at = ?, volumes_delete_after = ?, proxy_name = ?, proxy_linked_at = ?,
-		proxy_linked_by = ?, unlinked_proxy_name = ?, unlinked_proxy_linked_at = ?, proxy_unlinked_at = ? WHERE id = ?`,
+		proxy_linked_by = ?, unlinked_proxy_name = ?, unlinked_proxy_linked_at = ?, proxy_unlinked_at = ?, home_excludes = ?
+		WHERE id = ?`,
 		u.Role, u.Source, nullString(u.DisplayName), nullString(u.Email), nullString(u.PasswordHash),
 		u.MustChangePassword, nullTime(u.DisabledAt), nullTime(u.VolumesDeleteAfter), nullString(u.ProxyName),
 		nullTime(u.ProxyLinkedAt), nullString(u.ProxyLinkedBy), nullString(u.UnlinkedProxyName),
-		nullTime(u.UnlinkedProxyLinkedAt), nullTime(u.ProxyUnlinkedAt), u.ID)
+		nullTime(u.UnlinkedProxyLinkedAt), nullTime(u.ProxyUnlinkedAt), excludesJSON(u.HomeExcludes), u.ID)
 	return err
+}
+
+// excludesJSON is a list of exclude patterns as stored: a JSON array.
+func excludesJSON(list []string) string {
+	if len(list) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(list)
+	return string(b)
 }
 
 func touchUserSeen(ctx context.Context, q querier, id string, now time.Time) error {

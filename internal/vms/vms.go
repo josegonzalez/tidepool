@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -278,8 +279,16 @@ type Options struct {
 	// Refresh, when set, tells the server's agent to read its plan
 	// again, through its tunnel, as a claimed pool server's must (§7.5).
 	Refresh func(ctx context.Context, vmID string) error
-	Clock   clock.Clock
-	Logger  *slog.Logger
+	// SyncPush, when set, asks the server's agent to push its sync home
+	// now, through its tunnel, and returns once the push ended (§7.9.5):
+	// a stop or terminate's final push. Without it a holder's final push
+	// fails.
+	SyncPush func(ctx context.Context, vmID string) error
+	// ObjectStorageHTTP makes the control server's own object storage
+	// requests; http.DefaultClient when nil.
+	ObjectStorageHTTP *http.Client
+	Clock             clock.Clock
+	Logger            *slog.Logger
 }
 
 // Service manages servers.
@@ -299,6 +308,8 @@ type Service struct {
 	installation string
 	sshCAKey     func() string
 	refresh      func(ctx context.Context, vmID string) error
+	syncPush     func(ctx context.Context, vmID string) error
+	objHTTP      *http.Client
 	beats        heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
@@ -324,7 +335,8 @@ type Service struct {
 // reads the installation's id, making it on first start.
 func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
-		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, clock: o.Clock, log: o.Logger}
+		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, syncPush: o.SyncPush,
+		objHTTP: o.ObjectStorageHTTP, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

@@ -103,7 +103,30 @@ const (
 	// carries nothing after the header; an agent of a version without
 	// notices refuses it.
 	TypeNotice = "notice"
+	// TypeSync asks the agent to push its sync home now (PRD §7.9.5),
+	// as before a stop or terminate: the agent accepts, pushes, and then
+	// writes a Reply with the push's outcome (Finish). An agent of a
+	// version without sync homes refuses it.
+	TypeSync = "sync"
 )
+
+// Finish writes the outcome of an accepted stream's work, such as a sync
+// push's, as a Reply: OK when err is nil, else its message.
+func (s *Stream) Finish(err error) error {
+	r := Reply{OK: err == nil}
+	if err != nil {
+		r.Error = strings.ToValidUTF8(clipTo(err.Error(), MaxHeader/2), "")
+	}
+	return writeFrame(s.Conn, r, MaxHeader)
+}
+
+// clipTo cuts s to at most n bytes.
+func clipTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
 
 // MaxNotice bounds a notice stream's message.
 const MaxNotice = 1 << 10

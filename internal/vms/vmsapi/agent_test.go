@@ -84,6 +84,7 @@ func newAgentEnv(t *testing.T) *agentEnv {
 				}
 				return e.direct(userID)
 			}})(r)
+			vmsapi.MountSync(vmsapi.SyncOptions{Service: e.Service, Clock: e.Clock, Logger: logger})(r)
 		},
 	})
 	ts := httptest.NewUnstartedServer(srv.AgentHandler())

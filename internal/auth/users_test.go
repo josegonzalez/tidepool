@@ -103,14 +103,22 @@ func TestUpdateUserAndProfile(t *testing.T) {
 		t.Errorf("unknown user: %v", err)
 	}
 	p, err := e.svc.UpdateProfile(ctx, dev.ID, Profile{DisplayName: ptr(""), Email: ptr("v@example.com")})
-	if err != nil || p.DisplayName != "" || p.Email != "v@example.com" {
+	if err != nil || p.DisplayName != "" || p.Email != "v@example.com" || len(p.HomeExcludes) != 0 {
 		t.Errorf("UpdateProfile = %+v, %v", p, err)
+	}
+	p, err = e.svc.UpdateProfile(ctx, dev.ID, Profile{HomeExcludes: &[]string{"node_modules/", "~/.cache/"}})
+	if got, gerr := e.svc.GetUser(ctx, dev.ID); err != nil || gerr != nil || len(p.HomeExcludes) != 2 || len(got.HomeExcludes) != 2 ||
+		got.HomeExcludes[1] != "~/.cache/" {
+		t.Errorf("excludes = %+v, %+v, %v %v", p.HomeExcludes, got.HomeExcludes, err, gerr)
 	}
 	for _, bad := range []Profile{
 		{Email: ptr("Vera <v@example.com>")},
 		{Email: ptr(strings.Repeat("a", 250) + "@example.com")},
 		{DisplayName: ptr(strings.Repeat("x", 129))},
 		{DisplayName: ptr("tab\there")},
+		{HomeExcludes: &[]string{"/etc"}},
+		{HomeExcludes: &[]string{"ok/", "a/../b"}},
+		{HomeExcludes: ptr(make([]string, 101))},
 	} {
 		if _, err := e.svc.UpdateProfile(ctx, dev.ID, bad); err == nil {
 			t.Errorf("UpdateProfile(%+v) accepted", bad)

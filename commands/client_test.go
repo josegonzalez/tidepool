@@ -416,7 +416,7 @@ templates:
 func TestAPICommandText(t *testing.T) {
 	t.Parallel()
 	for name, factory := range Commands(t.Context(), *command.NewMeta(t.Context(), "tidepool", "dev")) {
-		if name == "server" || name == "agent" || name == "mosh-attach" || name == "session-record" || name == "version" {
+		if name == "server" || name == "agent" || name == "mosh-attach" || name == "session-record" || name == "home-sync" || name == "version" {
 			continue
 		}
 		c, _ := factory()

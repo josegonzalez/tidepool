@@ -100,6 +100,10 @@ type Options struct {
 	// DirectSocket is where the agent serves the direct session
 	// recorders (§7.12); directsession.SocketPath when empty.
 	DirectSocket string
+	// HomeSync runs a sync home's restores and pushes as its owner
+	// (§7.9.5); an ExecSyncRunner of Executable, with the owner's uid and
+	// gid, when nil.
+	HomeSync HomeSyncRunner
 }
 
 // Agent is a running agent.
@@ -142,6 +146,8 @@ type Agent struct {
 	off *offliner
 	// direct records direct sessions and sends them (§7.12).
 	direct *directSessions
+	// sync restores and pushes a sync home (§7.9.5).
+	sync *syncer
 }
 
 const (
@@ -177,7 +183,8 @@ func New(o Options) (*Agent, error) {
 		a.streams = tunnel.LoopbackDialer{Dial: gatewayPorts.dialer(nil)}
 	}
 	a.refresh = make(chan struct{}, 1)
-	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) }, next: a.streams}
+	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
+		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}
@@ -206,6 +213,12 @@ func New(o Options) (*Agent, error) {
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
+	runner := o.HomeSync
+	if runner == nil {
+		runner = ExecSyncRunner{Executable: o.Executable, Credential: true}
+	}
+	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
+	a.boot.syncRestore = a.sync.restore
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.gateway = gatewayPorts
@@ -268,6 +281,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go func() { a.direct.run(sctx); close(recorded) }()
 	defer func() { stopSSHD(); <-recorded }()
 	defer a.boot.stop()
+	defer a.sync.stop()
 	for ctx.Err() == nil {
 		id, err := a.identity(ctx)
 		if err == nil {

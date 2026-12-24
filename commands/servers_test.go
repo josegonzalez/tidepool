@@ -160,6 +160,9 @@ func TestServersCLI(t *testing.T) {
 	if out := fail(t, "terminate", id); !strings.Contains(out, "state doesn't allow") {
 		t.Errorf("terminating twice = %q", out)
 	}
+	if out := fail(t, "terminate", "--force", id); !strings.Contains(out, "Only admins can force") {
+		t.Errorf("a developer's forced terminate = %q", out)
+	}
 
 	// An admin sees bob's servers, and a name two owners use needs an id.
 	s.useToken(t, "ada")

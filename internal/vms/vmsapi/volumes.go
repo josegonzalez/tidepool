@@ -101,6 +101,19 @@ func withVolumes(ctx context.Context, svc *vms.Service, out *gen.VM) error {
 	}
 	list, h := VolumesJSON(seen), HomeJSON(home)
 	out.Volumes, out.Home = &list, &h
+	v, err := svc.Get(ctx, out.Id)
+	if err != nil {
+		return err
+	}
+	st, err := svc.SyncStatusOf(ctx, v)
+	if errors.Is(err, vms.ErrNotSync) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sj := SyncJSON(st)
+	out.Sync = &sj
 	return nil
 }
 

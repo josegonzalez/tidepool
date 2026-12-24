@@ -565,16 +565,35 @@ func (s *Service) stopAgain(ctx context.Context, id string) error {
 	return err
 }
 
-// runStop powers the server off.
+// runStop powers the server off. A sync home's lease holder pushes its
+// home first (§7.9.5), tried with the job's retries; after the last, the
+// stop goes on and the server keeps the lease until a later push
+// succeeds.
 func (s *Service) runStop(ctx context.Context, v VM, job jobs.Job) error {
 	if v.State != StateStopping {
 		return nil
 	}
-	_, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, "")
+	must, err := s.needsFinalPush(ctx, v)
 	if err != nil {
 		return s.fail(ctx, v, job, StateStopping, err)
 	}
-	_, err = s.setIf(context.WithoutCancel(ctx), v, StateStopping, StateStopped, "")
+	var pushErr error
+	if must {
+		if pushErr = s.finalPush(ctx, v); pushErr != nil {
+			s.event(ctx, v.ID, "sync", "the home's final push failed: "+Printable(pushErr.Error(), 512))
+			if !lastAttempt(ctx, job, pushErr) {
+				return jobs.Safe(fmt.Errorf("the home's final push failed: %w", pushErr))
+			}
+		}
+	}
+	_, err = s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, "")
+	if err != nil {
+		return s.fail(ctx, v, job, StateStopping, err)
+	}
+	moved, err := s.setIf(context.WithoutCancel(ctx), v, StateStopping, StateStopped, "")
+	if must || moved {
+		s.afterStop(ctx, v, pushErr)
+	}
 	return err
 }
 
@@ -613,9 +632,16 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	if v.State != StateTerminating {
 		return nil
 	}
-	// Terminate revoked them too; this covers a failure there.
-	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
+	// A sync home's holder pushes first, with its agent's certificate.
+	must, err := s.needsFinalPush(ctx, v)
+	if err != nil {
 		return err
+	}
+	// Terminate revoked them too; this covers a failure there.
+	if !must {
+		if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
+			return err
+		}
 	}
 	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
 		return err
@@ -627,9 +653,20 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	} else if len(active) > 1 {
 		return jobs.Defer("waiting for the server's other jobs to finish")
 	}
-	v, err := s.Get(ctx, v.ID)
+	v, err = s.Get(ctx, v.ID)
 	if err != nil {
 		return err
+	}
+	if must, err = s.needsFinalPush(ctx, v); err != nil {
+		return err
+	} else if must {
+		if done, err := s.terminatePush(ctx, v, jobs.Defer); !done || err != nil {
+			return err
+		}
+		// The push done, the agent's certificate goes too.
+		if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
+			return err
+		}
 	}
 	// The volumes are detached first, where the provider can, and kept.
 	if err := s.detachVolumes(ctx, v); err != nil {
@@ -655,6 +692,9 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 			return err
 		}
 		if err := s.releaseVolumesTx(wctx, tx, cur, "terminate"); err != nil {
+			return err
+		}
+		if err := s.releaseLeaseTx(wctx, tx, cur, "home.lease_release", "terminate"); err != nil {
 			return err
 		}
 		if cur, err = s.setStateTx(wctx, tx, cur, StateTerminated, ""); err != nil {

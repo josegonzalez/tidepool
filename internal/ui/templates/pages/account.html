@@ -1,4 +1,4 @@
-{{/* The account's Profile tab (PRD §7.26.2): display name and email. */}}
+{{/* The account's Profile tab (PRD §7.26.2): display name, email and home excludes (§7.9.5). */}}
 {{define "content" -}}
 {{with .Page -}}
 {{template "account-head" .}}
@@ -23,6 +23,14 @@
         <div class="field">
           <input id="email" type="email" name="email" value="{{.Email}}" maxlength="254" autocomplete="email" placeholder="you@example.com">
           <span class="muted small">Optional. Without one, email notices are skipped.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="home_excludes">Home excludes</label>
+        <div class="field">
+          <textarea id="home_excludes" name="home_excludes" class="mono" rows="3" spellcheck="false" autocapitalize="none" placeholder="node_modules/
+~/.cache/">{{.HomeExcludes}}</textarea>
+          <span class="muted small">Optional. Paths your sync home's pushes and your home snapshots leave out, one a line, added to the template's. A name such as <span class="mono">node_modules/</span> matches anywhere; <span class="mono">~/</span> starts at your home. A trailing <span class="mono">/</span> matches only directories.</span>
         </div>
       </div>
       <div class="form-row">

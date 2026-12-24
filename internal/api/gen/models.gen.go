@@ -181,6 +181,69 @@ func (e AgentSessionStartKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentSyncLeaseRole.
+const (
+	AgentSyncLeaseRoleReader AgentSyncLeaseRole = "reader"
+	AgentSyncLeaseRoleWriter AgentSyncLeaseRole = "writer"
+)
+
+// Valid indicates whether the value is a known member of the AgentSyncLeaseRole enum.
+func (e AgentSyncLeaseRole) Valid() bool {
+	switch e {
+	case AgentSyncLeaseRoleReader:
+		return true
+	case AgentSyncLeaseRoleWriter:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentSyncOpOp.
+const (
+	AgentSyncOpOpDELETE AgentSyncOpOp = "DELETE"
+	AgentSyncOpOpGET    AgentSyncOpOp = "GET"
+	AgentSyncOpOpHEAD   AgentSyncOpOp = "HEAD"
+	AgentSyncOpOpLIST   AgentSyncOpOp = "LIST"
+	AgentSyncOpOpPUT    AgentSyncOpOp = "PUT"
+)
+
+// Valid indicates whether the value is a known member of the AgentSyncOpOp enum.
+func (e AgentSyncOpOp) Valid() bool {
+	switch e {
+	case AgentSyncOpOpDELETE:
+		return true
+	case AgentSyncOpOpGET:
+		return true
+	case AgentSyncOpOpHEAD:
+		return true
+	case AgentSyncOpOpLIST:
+		return true
+	case AgentSyncOpOpPUT:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentSyncReportKind.
+const (
+	AgentSyncReportKindPush    AgentSyncReportKind = "push"
+	AgentSyncReportKindRestore AgentSyncReportKind = "restore"
+)
+
+// Valid indicates whether the value is a known member of the AgentSyncReportKind enum.
+func (e AgentSyncReportKind) Valid() bool {
+	switch e {
+	case AgentSyncReportKindPush:
+		return true
+	case AgentSyncReportKindRestore:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentVolumeKind.
 const (
 	AgentVolumeKindData AgentVolumeKind = "data"
@@ -289,6 +352,7 @@ const (
 	Mounts      BootstrapStep = "mounts"
 	SetupScript BootstrapStep = "setup_script"
 	Sshd        BootstrapStep = "sshd"
+	SyncRestore BootstrapStep = "sync_restore"
 )
 
 // Valid indicates whether the value is a known member of the BootstrapStep enum.
@@ -301,6 +365,8 @@ func (e BootstrapStep) Valid() bool {
 	case SetupScript:
 		return true
 	case Sshd:
+		return true
+	case SyncRestore:
 		return true
 	default:
 		return false
@@ -2023,6 +2089,27 @@ func (e VMState) Valid() bool {
 	}
 }
 
+// Defines values for VMSyncRole.
+const (
+	VMSyncRoleNone   VMSyncRole = "none"
+	VMSyncRoleReader VMSyncRole = "reader"
+	VMSyncRoleWriter VMSyncRole = "writer"
+)
+
+// Valid indicates whether the value is a known member of the VMSyncRole enum.
+func (e VMSyncRole) Valid() bool {
+	switch e {
+	case VMSyncRoleNone:
+		return true
+	case VMSyncRoleReader:
+		return true
+	case VMSyncRoleWriter:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VMTimersIdleAction.
 const (
 	VMTimersIdleActionStop      VMTimersIdleAction = "stop"
@@ -2484,6 +2571,9 @@ type AgentBootstrap struct {
 	// Steps The steps to run, in order; empty when `bootstrap` isn't set.
 	Steps []BootstrapStep `json:"steps"`
 
+	// Sync A sync home server's sync settings (PRD §7.9.5): the `sync_restore` step restores `home` from object storage, and while the server holds the home's write lease the agent pushes it every `push_interval_seconds`. Absent for any other server.
+	Sync *AgentSyncPlan `json:"sync,omitempty"`
+
 	// Volumes The volumes the `mounts` step sets up (PRD §7.9): the provider mounted each at `mount_path`, and the agent gives the mount's root to the account's uid and gid. Empty when the server has none.
 	Volumes *[]AgentVolume `json:"volumes,omitempty"`
 }
@@ -2497,7 +2587,7 @@ type AgentBootstrapMessage struct {
 	Ok    bool    `json:"ok"`
 	Run   string  `json:"run"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -2679,8 +2769,97 @@ type AgentStepMessage struct {
 	Run    string          `json:"run"`
 	Status BootstrapStatus `json:"status"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
 	Step BootstrapStep `json:"step"`
+}
+
+// AgentSyncLease defines model for AgentSyncLease.
+type AgentSyncLease struct {
+	// Ready The holder's restore succeeded, so it may write.
+	Ready bool `json:"ready"`
+
+	// Role `writer` for the server holding the home's write lease, which pushes; `reader` for any other, which restores read-only and never pushes.
+	Role AgentSyncLeaseRole `json:"role"`
+
+	// Unpushed The holder stopped with changes its final push couldn't store; it pushes them instead of restoring.
+	Unpushed bool `json:"unpushed"`
+}
+
+// AgentSyncLeaseRole `writer` for the server holding the home's write lease, which pushes; `reader` for any other, which restores read-only and never pushes.
+type AgentSyncLeaseRole string
+
+// AgentSyncLeaseRequest defines model for AgentSyncLeaseRequest.
+type AgentSyncLeaseRequest struct {
+	// Take Take the write lease when no live server holds it, as a restore begins; only while the server is provisioning or bootstrapping.
+	Take bool `json:"take"`
+}
+
+// AgentSyncOp defines model for AgentSyncOp.
+type AgentSyncOp struct {
+	// After A listing's continuation token.
+	After *string `json:"after,omitempty"`
+
+	// Key The key relative to the owner's home prefix, `manifest.json`, `blobs/<sha256>`, or `blobs/` for a listing.
+	Key string        `json:"key"`
+	Op  AgentSyncOpOp `json:"op"`
+
+	// Size A PUT's length, which its URL signs.
+	Size *int64 `json:"size,omitempty"`
+}
+
+// AgentSyncOpOp defines model for AgentSyncOp.Op.
+type AgentSyncOpOp string
+
+// AgentSyncPlan A sync home server's sync settings (PRD §7.9.5): the `sync_restore` step restores `home` from object storage, and while the server holds the home's write lease the agent pushes it every `push_interval_seconds`. Absent for any other server.
+type AgentSyncPlan struct {
+	// Excludes The template's and the owner's exclude patterns, which pushes leave out.
+	Excludes []string `json:"excludes"`
+
+	// Home The home's directory.
+	Home string `json:"home"`
+
+	// MaxBytes The template's `home.size`, which caps a push.
+	MaxBytes            int64 `json:"max_bytes"`
+	PushIntervalSeconds int   `json:"push_interval_seconds"`
+}
+
+// AgentSyncPresign defines model for AgentSyncPresign.
+type AgentSyncPresign struct {
+	// Urls One URL per operation, in order.
+	Urls []AgentSyncSigned `json:"urls"`
+}
+
+// AgentSyncPresignRequest defines model for AgentSyncPresignRequest.
+type AgentSyncPresignRequest struct {
+	Ops []AgentSyncOp `json:"ops"`
+}
+
+// AgentSyncReport defines model for AgentSyncReport.
+type AgentSyncReport struct {
+	Bytes   *int64              `json:"bytes,omitempty"`
+	Deleted *int                `json:"deleted,omitempty"`
+	Error   *string             `json:"error,omitempty"`
+	Files   *int                `json:"files,omitempty"`
+	Kind    AgentSyncReportKind `json:"kind"`
+
+	// New A restore found no manifest, so nothing was ever pushed (PRD §7.9.2.1).
+	New         *bool `json:"new,omitempty"`
+	Ok          bool  `json:"ok"`
+	Transferred *int  `json:"transferred,omitempty"`
+
+	// Warnings Files a push left out, such as one over 5 GiB or one that changed while it was read.
+	Warnings *[]string `json:"warnings,omitempty"`
+}
+
+// AgentSyncReportKind defines model for AgentSyncReport.Kind.
+type AgentSyncReportKind string
+
+// AgentSyncSigned defines model for AgentSyncSigned.
+type AgentSyncSigned struct {
+	Method string `json:"method"`
+
+	// Url A presigned URL, good for five minutes.
+	Url string `json:"url"`
 }
 
 // AgentVolume defines model for AgentVolume.
@@ -2822,7 +3001,7 @@ type AuditTarget struct {
 // BootstrapStatus defines model for BootstrapStatus.
 type BootstrapStatus string
 
-// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
 type BootstrapStep string
 
 // CheckStatus defines model for CheckStatus.
@@ -3553,6 +3732,9 @@ type ProfileUpdate struct {
 
 	// Email A plain address such as `vera@example.com`; an empty string clears it.
 	Email *string `json:"email,omitempty"`
+
+	// HomeExcludes The user's own exclude patterns, added to the template's for sync pushes and home snapshots (PRD §7.9.5): at most 100, each relative to the home ("~/" for its top), without "..", "!" or "**".
+	HomeExcludes *[]string `json:"home_excludes,omitempty"`
 }
 
 // Provider A provider (PRD §7.3): a configured way to create and destroy
@@ -4788,9 +4970,12 @@ type User struct {
 	Email *string `json:"email,omitempty"`
 
 	// Gid The user's GID on servers, equal to the UID.
-	Gid        int        `json:"gid"`
-	Id         string     `json:"id"`
-	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	Gid int `json:"gid"`
+
+	// HomeExcludes The user's own exclude patterns for their sync home and home snapshots (PRD §7.9.5).
+	HomeExcludes []string   `json:"home_excludes"`
+	Id           string     `json:"id"`
+	LastSeenAt   *time.Time `json:"last_seen_at,omitempty"`
 
 	// MustChangePassword The password is temporary and must be changed before anything
 	// else in a password session. Signing in through the auth proxy
@@ -4911,6 +5096,9 @@ type VM struct {
 	// State Where a server is in its life (PRD §7.1.1).
 	State VMState `json:"state"`
 
+	// Sync A sync home server's sync state (PRD §7.9.5); absent for any other server.
+	Sync *VMSync `json:"sync,omitempty"`
+
 	// Template The template's name.
 	Template        string     `json:"template"`
 	TemplateId      string     `json:"template_id"`
@@ -5006,7 +5194,7 @@ type VMEvent struct {
 	Kind   string           `json:"kind"`
 	Status *BootstrapStatus `json:"status,omitempty"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them.
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -5065,6 +5253,47 @@ type VMPauseRequest struct {
 
 // VMState Where a server is in its life (PRD §7.1.1).
 type VMState string
+
+// VMSync A sync home server's sync state (PRD §7.9.5); absent for any other server.
+type VMSync struct {
+	// Attention Set when a terminate couldn't push the home in time and put the server back; it says what to do.
+	Attention *string `json:"attention,omitempty"`
+
+	// Bytes The home's size in object storage, as the control server last measured it; it counts toward the storage quota.
+	Bytes int64 `json:"bytes"`
+
+	// Error The server's last sync error.
+	Error *string `json:"error,omitempty"`
+
+	// HolderId The server holding the home's write lease; absent when none does.
+	HolderId   *string `json:"holder_id,omitempty"`
+	HolderName *string `json:"holder_name,omitempty"`
+
+	// HomePushedAt The home's last successful push, by any server.
+	HomePushedAt *time.Time `json:"home_pushed_at,omitempty"`
+
+	// HomePushedBy The name of the server that made it.
+	HomePushedBy *string    `json:"home_pushed_by,omitempty"`
+	LeaseSince   *time.Time `json:"lease_since,omitempty"`
+
+	// PushedAt The server's last successful push.
+	PushedAt *time.Time `json:"pushed_at,omitempty"`
+
+	// RestoredAt The server's last successful restore.
+	RestoredAt *time.Time `json:"restored_at,omitempty"`
+
+	// Role The server's role at its last restore, `none` before one.
+	Role VMSyncRole `json:"role"`
+
+	// Size `bytes` as a size, such as `1.5G`.
+	Size string `json:"size"`
+
+	// Unpushed The holder stopped with changes it couldn't push; it keeps the lease until a later push succeeds.
+	Unpushed bool `json:"unpushed"`
+}
+
+// VMSyncRole The server's role at its last restore, `none` before one.
+type VMSyncRole string
 
 // VMTimerAction defines model for VMTimerAction.
 type VMTimerAction struct {
@@ -5439,6 +5668,12 @@ type ListVMsParams struct {
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// TerminateVMParams defines parameters for TerminateVM.
+type TerminateVMParams struct {
+	// Force Terminate without pushing the sync home. Admins only.
+	Force *bool `form:"force,omitempty" json:"force,omitempty"`
+}
+
 // StreamVMParams defines parameters for StreamVM.
 type StreamVMParams struct {
 	// After The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
@@ -5471,6 +5706,15 @@ type AgentSessionStartJSONRequestBody = AgentSessionStart
 
 // AgentSessionEndJSONRequestBody defines body for AgentSessionEnd for application/json ContentType.
 type AgentSessionEndJSONRequestBody = AgentSessionEnd
+
+// AgentSyncLeaseJSONRequestBody defines body for AgentSyncLease for application/json ContentType.
+type AgentSyncLeaseJSONRequestBody = AgentSyncLeaseRequest
+
+// AgentSyncPresignJSONRequestBody defines body for AgentSyncPresign for application/json ContentType.
+type AgentSyncPresignJSONRequestBody = AgentSyncPresignRequest
+
+// AgentSyncReportJSONRequestBody defines body for AgentSyncReport for application/json ContentType.
+type AgentSyncReportJSONRequestBody = AgentSyncReport
 
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest

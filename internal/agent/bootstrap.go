@@ -20,6 +20,9 @@ import (
 const (
 	setupScriptTimeout = 30 * time.Minute
 	stepTimeout        = 2 * time.Minute
+	// syncRestoreTimeout bounds an attempt of the sync_restore step,
+	// which downloads the home.
+	syncRestoreTimeout = 30 * time.Minute
 	// maxPlan bounds GET /agent/bootstrap's answer, which holds the
 	// setup script (64 KiB, more once escaped).
 	maxPlan = 1 << 20
@@ -107,6 +110,8 @@ type booter struct {
 	// sshdDone runs once the sshd step succeeded, which may have made
 	// the host keys: they are reported before the run ends.
 	sshdDone func()
+	// syncRestore is the sync_restore step (§7.9.5).
+	syncRestore func(ctx context.Context) (string, error)
 }
 
 // deferredPlan is a plan that came while an upgrade held the booter.
@@ -347,6 +352,10 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 			vols = *p.Volumes
 		}
 		return func(ctx context.Context) (string, error) { return b.steps.mounts(ctx, p.Account, vols) }, stepTimeout
+	case gen.SyncRestore:
+		if b.syncRestore != nil {
+			return b.syncRestore, syncRestoreTimeout
+		}
 	}
 	return func(context.Context) (string, error) {
 		return "", fmt.Errorf("the agent doesn't know the step %q", step)
@@ -446,6 +455,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.applyTrust(p)
 			a.off.set(p.Offline)
 			a.direct.apply(p, serverID(id))
+			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p)
 			plans <- p.Heartbeat
 			uploaded := make(chan struct{})
@@ -511,6 +521,7 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 		wait.Reset()
 		a.applyTrust(p)
 		a.direct.apply(p, serverID(id))
+		a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 		if p.Bootstrap {
 			a.boot.plan(runCtx, p)
 		}
@@ -524,11 +535,18 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 type refreshStreams struct {
 	refresh chan struct{}
 	notice  func(msg string)
-	next    tunnel.StreamHandler
+	// sync serves a sync stream: a push the control server asks for
+	// (§7.9.5).
+	sync func(ctx context.Context, s *tunnel.Stream)
+	next tunnel.StreamHandler
 }
 
 // ServeStream implements tunnel.StreamHandler.
 func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
+	if h.Type == tunnel.TypeSync && r.sync != nil {
+		r.sync(ctx, s)
+		return
+	}
 	if h.Type == tunnel.TypeNotice && r.notice != nil {
 		if err := s.Accept(); err == nil && h.Message != "" {
 			r.notice(h.Message)

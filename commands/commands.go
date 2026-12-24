@@ -25,6 +25,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"session-record": func() (cli.Command, error) {
 			return &SessionRecordCommand{Meta: meta}, nil
 		},
+		"home-sync": func() (cli.Command, error) {
+			return &HomeSyncCommand{Meta: meta}, nil
+		},
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
 		},

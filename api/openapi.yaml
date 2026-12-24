@@ -2287,6 +2287,21 @@ paths:
         create still in the provider, is left to finish first, so the
         instance it makes is destroyed too. Another state answers `409
         conflict`. Needs the `vm_control` scope.
+
+        A server holding its sync home's write lease pushes the home
+        first (PRD §7.9.5), keeping its agent's certificate until then;
+        a push that keeps failing for 15 minutes puts the server back in
+        its state, with `sync.attention` saying why. A stopped holder
+        with changes it couldn't push answers `409 sync_unpushed`.
+        `force=true`, for admins only (`403` for anyone else), drops the
+        lease without a push, losing what wasn't pushed.
+      parameters:
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Terminate without pushing the sync home. Admins only.
       responses:
         "202":
           description: The server, in its new state, and the job that carries the action out.
@@ -2297,6 +2312,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VMAction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3925,6 +3942,177 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /agent/sync/lease:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentSyncLease
+      tags: [Agent]
+      summary: Read or take the sync home's write lease
+      description: |
+        With its certificate as the TLS client certificate, a sync home
+        server's agent reads its role in its owner's home write lease
+        (PRD §7.9.5), and as its restore begins takes the lease when no
+        live server holds it (`take`, only while provisioning or
+        bootstrapping, else `409 conflict`). A server whose home isn't a
+        sync home answers `409 not_sync`, a host's agent `403
+        not_a_server`, a server that doesn't exist `404`. Taking the
+        lease is audited as `home.lease_take`. Served on the agent
+        listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentSyncLeaseRequest"
+      responses:
+        "200":
+          description: The server's role.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentSyncLease"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /agent/sync/presign:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentSyncPresign
+      tags: [Agent]
+      summary: Presign object storage requests on the sync home
+      description: |
+        A sync home server's agent asks for presigned URLs on its
+        owner's home prefix (PRD §7.9.5), so the object storage keys
+        never leave the control server. Each key must be the home's
+        manifest, one of its blobs or the blobs' listing
+        (`400 bad_request` otherwise); the manifest can't be deleted.
+        PUT and DELETE need the write lease and a finished restore
+        (`409 not_lease_holder`). A PUT's URL signs its `size`, and the
+        PUTs must keep the home within `home.size`, 200,000 objects and
+        the owner's storage quota (`409 sync_limit` or
+        `409 quota_exceeded`). URLs live five minutes. Rate-limited per
+        server (`429`). Served on the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentSyncPresignRequest"
+      responses:
+        "200":
+          description: The URLs.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentSyncPresign"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /agent/sync/report:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentSyncReport
+      tags: [Agent]
+      summary: Report a sync home restore or push
+      description: |
+        A sync home server's agent reports each restore and push (PRD
+        §7.9.5). A restore that succeeded lets the lease holder write;
+        a push that succeeded is measured with the control server's own
+        listing of the prefix, which the storage quota counts. Failures
+        and left-out files show as the server's sync error. Served on
+        the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentSyncReport"
+      responses:
+        "204":
+          description: Recorded.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /agent/sessions:
     servers:
       - url: "https://{host}"
@@ -5123,6 +5311,8 @@ components:
             $ref: "#/components/schemas/Volume"
         home:
           $ref: "#/components/schemas/VMHome"
+        sync:
+          $ref: "#/components/schemas/VMSync"
     VMTimers:
       type: object
       required: [idle_action, lifetime_action, offline]
@@ -5699,8 +5889,8 @@ components:
           $ref: "#/components/schemas/BootstrapStatus"
     BootstrapStep:
       type: string
-      description: A bootstrap step (PRD §7.4.1), in the order the agent runs them.
-      enum: [mounts, sshd, setup_script, account]
+      description: A bootstrap step (PRD §7.4.1), in the order the agent runs them. `sync_restore` restores a sync home (PRD §7.9.5).
+      enum: [mounts, sshd, setup_script, account, sync_restore]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -5844,11 +6034,201 @@ components:
             gives the mount's root to the account's uid and gid. Empty when the server has none.
           items:
             $ref: "#/components/schemas/AgentVolume"
+        sync:
+          $ref: "#/components/schemas/AgentSyncPlan"
         direct_keys:
           type: array
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
           items:
             type: string
+    AgentSyncPlan:
+      type: object
+      required: [home, push_interval_seconds, excludes, max_bytes]
+      additionalProperties: false
+      description: >-
+        A sync home server's sync settings (PRD §7.9.5): the `sync_restore` step restores `home` from object storage, and
+        while the server holds the home's write lease the agent pushes it every `push_interval_seconds`. Absent for
+        any other server.
+      properties:
+        home:
+          type: string
+          description: The home's directory.
+        push_interval_seconds:
+          type: integer
+          minimum: 1
+        excludes:
+          type: array
+          description: The template's and the owner's exclude patterns, which pushes leave out.
+          items:
+            type: string
+        max_bytes:
+          type: integer
+          format: int64
+          description: The template's `home.size`, which caps a push.
+    AgentSyncLeaseRequest:
+      type: object
+      required: [take]
+      additionalProperties: false
+      properties:
+        take:
+          type: boolean
+          description: Take the write lease when no live server holds it, as a restore begins; only while the server is provisioning or bootstrapping.
+    AgentSyncLease:
+      type: object
+      required: [role, unpushed, ready]
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          enum: [writer, reader]
+          x-enum-varnames: [AgentSyncLeaseRoleWriter, AgentSyncLeaseRoleReader]
+          description: "`writer` for the server holding the home's write lease, which pushes; `reader` for any other, which restores read-only and never pushes."
+        unpushed:
+          type: boolean
+          description: The holder stopped with changes its final push couldn't store; it pushes them instead of restoring.
+        ready:
+          type: boolean
+          description: The holder's restore succeeded, so it may write.
+    AgentSyncOp:
+      type: object
+      required: [op, key]
+      additionalProperties: false
+      properties:
+        op:
+          type: string
+          enum: [GET, HEAD, PUT, DELETE, LIST]
+          x-enum-varnames: [AgentSyncOpOpGET, AgentSyncOpOpHEAD, AgentSyncOpOpPUT, AgentSyncOpOpDELETE, AgentSyncOpOpLIST]
+        key:
+          type: string
+          maxLength: 128
+          description: The key relative to the owner's home prefix, `manifest.json`, `blobs/<sha256>`, or `blobs/` for a listing.
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: A PUT's length, which its URL signs.
+        after:
+          type: string
+          maxLength: 1024
+          description: A listing's continuation token.
+    AgentSyncPresignRequest:
+      type: object
+      required: [ops]
+      additionalProperties: false
+      properties:
+        ops:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/AgentSyncOp"
+    AgentSyncSigned:
+      type: object
+      required: [method, url]
+      additionalProperties: false
+      properties:
+        method:
+          type: string
+        url:
+          type: string
+          description: A presigned URL, good for five minutes.
+    AgentSyncPresign:
+      type: object
+      required: [urls]
+      additionalProperties: false
+      properties:
+        urls:
+          type: array
+          description: One URL per operation, in order.
+          items:
+            $ref: "#/components/schemas/AgentSyncSigned"
+    AgentSyncReport:
+      type: object
+      required: [kind, ok]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [restore, push]
+          x-enum-varnames: [AgentSyncReportKindRestore, AgentSyncReportKindPush]
+        ok:
+          type: boolean
+        error:
+          type: string
+          maxLength: 2048
+        new:
+          type: boolean
+          description: A restore found no manifest, so nothing was ever pushed (PRD §7.9.2.1).
+        files:
+          type: integer
+          minimum: 0
+        bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        transferred:
+          type: integer
+          minimum: 0
+        deleted:
+          type: integer
+          minimum: 0
+        warnings:
+          type: array
+          maxItems: 20
+          description: Files a push left out, such as one over 5 GiB or one that changed while it was read.
+          items:
+            type: string
+            maxLength: 512
+    VMSync:
+      type: object
+      required: [role, unpushed, bytes, size]
+      additionalProperties: false
+      description: A sync home server's sync state (PRD §7.9.5); absent for any other server.
+      properties:
+        role:
+          type: string
+          enum: [writer, reader, none]
+          x-enum-varnames: [VMSyncRoleWriter, VMSyncRoleReader, VMSyncRoleNone]
+          description: The server's role at its last restore, `none` before one.
+        holder_id:
+          type: string
+          description: The server holding the home's write lease; absent when none does.
+        holder_name:
+          type: string
+        lease_since:
+          type: string
+          format: date-time
+        unpushed:
+          type: boolean
+          description: The holder stopped with changes it couldn't push; it keeps the lease until a later push succeeds.
+        restored_at:
+          type: string
+          format: date-time
+          description: The server's last successful restore.
+        pushed_at:
+          type: string
+          format: date-time
+          description: The server's last successful push.
+        home_pushed_at:
+          type: string
+          format: date-time
+          description: The home's last successful push, by any server.
+        home_pushed_by:
+          type: string
+          description: The name of the server that made it.
+        bytes:
+          type: integer
+          format: int64
+          description: The home's size in object storage, as the control server last measured it; it counts toward the storage quota.
+        size:
+          type: string
+          description: "`bytes` as a size, such as `1.5G`."
+        error:
+          type: string
+          description: The server's last sync error.
+        attention:
+          type: string
+          description: Set when a terminate couldn't push the home in time and put the server back; it says what to do.
     AgentVolume:
       type: object
       required: [kind, mount_path]
@@ -6914,7 +7294,7 @@ components:
       x-enum-varnames: [RoleDeveloper, RoleAdmin]
     User:
       type: object
-      required: [id, username, role, source, uid, gid, disabled, must_change_password, created_at]
+      required: [id, username, role, source, uid, gid, disabled, must_change_password, created_at, home_excludes]
       additionalProperties: false
       properties:
         id:
@@ -6956,6 +7336,11 @@ components:
           type: string
           format: date-time
           description: When a disabled user's volumes are deleted.
+        home_excludes:
+          type: array
+          description: The user's own exclude patterns for their sync home and home snapshots (PRD §7.9.5).
+          items:
+            type: string
         must_change_password:
           type: boolean
           description: |
@@ -7017,6 +7402,15 @@ components:
           type: string
           maxLength: 254
           description: A plain address such as `vera@example.com`; an empty string clears it.
+        home_excludes:
+          type: array
+          maxItems: 100
+          description: >-
+            The user's own exclude patterns, added to the template's for sync pushes and home snapshots (PRD §7.9.5):
+            at most 100, each relative to the home ("~/" for its top), without "..", "!" or "**".
+          items:
+            type: string
+            maxLength: 256
     PasswordChange:
       type: object
       required: [new_password]

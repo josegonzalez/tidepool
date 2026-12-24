@@ -204,6 +204,13 @@ func TestProfileAndKeys(t *testing.T) {
 		t.Errorf("body = %s", resp.Body)
 	}
 	a.expect(http.MethodPatch, "/api/me", `{"nope":1}`, http.StatusBadRequest)
+	a.expect(http.MethodPatch, "/api/me", `{"home_excludes":["node_modules/"]}`, http.StatusOK).JSON(t, &u)
+	if len(u.HomeExcludes) != 1 || u.HomeExcludes[0] != "node_modules/" {
+		t.Errorf("excludes = %+v", u.HomeExcludes)
+	}
+	if resp := a.expect(http.MethodPatch, "/api/me", `{"home_excludes":["/etc"]}`, http.StatusBadRequest); !strings.Contains(string(resp.Body), `"field":"home_excludes"`) {
+		t.Errorf("body = %s", resp.Body)
+	}
 
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	k, _ := ssh.NewPublicKey(pub)

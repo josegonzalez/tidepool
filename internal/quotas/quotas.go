@@ -259,7 +259,7 @@ func (e *ExceededError) Message() string {
 		return fmt.Sprintf("you have %d of your %s concurrent servers running or starting; stop or terminate one first",
 			int(e.Used), q.LimitText())
 	case Storage:
-		return fmt.Sprintf("your volumes use %s of your %s storage quota, counting every home and data volume you have, attached or not",
+		return fmt.Sprintf("your volumes use %s of your %s storage quota, counting every home and data volume you have, attached or not, and your sync home",
 			config.FormatSize(int64(e.Used)), q.LimitText())
 	case VMHours:
 		return fmt.Sprintf("you have used %s of your %s server hours this month", hours(e.Used), q.LimitText())
@@ -448,11 +448,14 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 	// provider can't delete it (ErrorUndeletable), as it still exists. Each
 	// snapshot counts at the size the provider reported, else its source
 	// volume's size (§7.29), from when it is taken until it is gone; a
-	// lost one doesn't count either.
+	// lost one doesn't count either. A sync home counts at the size the
+	// control server last measured it in object storage (§7.9.5).
 	if err := q.QueryRowContext(ctx, `SELECT
 		(SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes WHERE owner_id = ?
 			AND (state != 'lost' OR coalesce(error, '') = ?)) +
-		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost')`, userID, ErrorUndeletable, userID).
+		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost') +
+		coalesce((SELECT measured_bytes FROM sync_homes WHERE user_id = ?), 0)`,
+		userID, ErrorUndeletable, userID, userID).
 		Scan(&u.StorageBytes); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)
 	}

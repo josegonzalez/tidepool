@@ -374,6 +374,12 @@ var DefaultRules = map[string]Rule{
 	"POST /agent/sessions":             {Agent: true},
 	"POST /agent/sessions/{id}/end":    {Agent: true},
 	"POST /agent/recordings/{session}": {Agent: true},
+	// Sync homes (§7.9.5, #57): an agent takes its home's write lease,
+	// asks for presigned object storage URLs and reports its restores
+	// and pushes, with its certificate.
+	"POST /agent/sync/lease":   {Agent: true},
+	"POST /agent/sync/presign": {Agent: true},
+	"POST /agent/sync/report":  {Agent: true},
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

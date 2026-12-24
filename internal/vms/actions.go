@@ -88,6 +88,12 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 	if problem := s.installProblem(tpl); problem != "" {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: problem}
 	}
+	if tpl.Settings.Home.Mode == "sync" {
+		if _, err := s.objClient(); err != nil {
+			return VM{}, jobs.Job{}, &InvalidError{Field: "template",
+				Problem: "the template's home is a sync home, and the control server has no object storage configured (storage.object_storage)"}
+		}
+	}
 	providerID, err := s.provs.ID(ctx, tpl.Settings.Provider)
 	if err != nil {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: "the template's provider doesn't exist"}
@@ -303,6 +309,13 @@ func (s *Service) publishTx(tx *sql.Tx, typ string, data any) {
 // transaction. A server in another state answers ErrState.
 func (s *Service) transition(ctx context.Context, id string, from []State, to State, action string,
 	then func(tx *sql.Tx, v VM) error) (VM, error) {
+	return s.transitionChecked(ctx, id, from, to, action, nil, then)
+}
+
+// transitionChecked is transition that first calls before, when set,
+// with the server as it was, in the same transaction.
+func (s *Service) transitionChecked(ctx context.Context, id string, from []State, to State, action string,
+	before, then func(tx *sql.Tx, v VM) error) (VM, error) {
 	var v VM
 	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var err error
@@ -311,6 +324,11 @@ func (s *Service) transition(ctx context.Context, id string, from []State, to St
 		}
 		if !slices.Contains(from, v.State) {
 			return ErrState
+		}
+		if before != nil {
+			if err := before(tx, v); err != nil {
+				return err
+			}
 		}
 		if v, err = s.setStateTx(ctx, tx, v, to, ""); err != nil {
 			return err
@@ -448,10 +466,28 @@ func (s *Service) Stop(ctx context.Context, id string) (VM, jobs.Job, error) {
 // tokens and certificates, and enqueues the job that destroys the
 // instance, which retries until it succeeds (§7.34.2). Audited as
 // vm.terminate.
+//
+// A sync home's lease holder pushes its home first (§7.9.5), so its
+// agent keeps its certificate until the terminate job pushed; a stopped
+// holder with changes it couldn't push refuses with a
+// *SyncUnpushedError.
 func (s *Service) Terminate(ctx context.Context, id string) (VM, jobs.Job, error) {
+	return s.terminate(ctx, id, false)
+}
+
+// ForceTerminate is Terminate that doesn't push a sync home: the
+// server's write lease is dropped, audited as home.lease_force, and
+// changes it didn't push are lost. For admins.
+func (s *Service) ForceTerminate(ctx context.Context, id string) (VM, jobs.Job, error) {
+	return s.terminate(ctx, id, true)
+}
+
+func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, jobs.Job, error) {
 	from := []State{StatePending, StateProvisioning, StateBootstrapping, StateRunning, StateStopping, StateStopped, StateFailed}
 	var job jobs.Job
-	v, err := s.transition(ctx, id, from, StateTerminating, "vm.terminate", s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever()))
+	before := func(tx *sql.Tx, prev VM) error { return s.syncTerminateTx(ctx, tx, prev, force) }
+	v, err := s.transitionChecked(ctx, id, from, StateTerminating, "vm.terminate", before,
+		s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever()))
 	if err != nil {
 		return VM{}, jobs.Job{}, err
 	}
@@ -461,10 +497,14 @@ func (s *Service) Terminate(ctx context.Context, id string) (VM, jobs.Job, error
 
 // terminated follows a server's move to terminating: it cancels the
 // server's other pending jobs and revokes its join tokens and
-// certificates.
+// certificates, unless its sync home's final push needs its agent: the
+// terminate job revokes them after the push.
 func (s *Service) terminated(ctx context.Context, v VM, job jobs.Job) {
 	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
 		s.log.Error("vms: cancelling a terminated server's jobs", "vm", v.ID, "error", err.Error())
+	}
+	if must, err := s.needsFinalPush(ctx, v); err == nil && must {
+		return
 	}
 	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
 		// The terminate job revokes them again before it finishes.
@@ -552,6 +592,11 @@ func (s *Service) actFor(ctx context.Context, id string, to State, a sysAction) 
 		}
 		if !allowed {
 			return ErrState
+		}
+		if to == StateTerminating {
+			if err := s.syncTerminateTx(ctx, tx, v, false); err != nil {
+				return err
+			}
 		}
 		if v, err = s.setStateTx(ctx, tx, v, to, ""); err != nil {
 			return err

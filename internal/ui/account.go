@@ -104,6 +104,8 @@ func friendlyField(f string) string {
 		return "new password"
 	case "display_name":
 		return "display name"
+	case "home_excludes":
+		return "home excludes"
 	case "public_key":
 		return "key"
 	case "expires_at":

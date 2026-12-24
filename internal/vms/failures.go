@@ -407,6 +407,9 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 		if err := s.releaseVolumesTx(wctx, tx, cur, "cleanup"); err != nil {
 			return err
 		}
+		if err := s.releaseLeaseTx(wctx, tx, cur, "home.lease_release", "cleanup"); err != nil {
+			return err
+		}
 		if len(ids) == 0 {
 			if err := s.eventTx(wctx, tx, v.ID, "cleanup", "the server failed before it had an instance; nothing to destroy"); err != nil {
 				return err
