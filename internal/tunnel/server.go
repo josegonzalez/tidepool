@@ -111,6 +111,44 @@ func (t *Tunnel) Notice(ctx context.Context, msg string) error {
 	return c.Close()
 }
 
+// ErrSyncFailed is a sync push the agent reported failing.
+var ErrSyncFailed = errors.New("tunnel: the agent's push failed")
+
+// SyncPush asks the agent to push its sync home now (PRD §7.9.5) and
+// returns once it reported the push's outcome, or ctx ended: nil when
+// the push succeeded, an error wrapping ErrSyncFailed with the agent's
+// message when it failed.
+func (t *Tunnel) SyncPush(ctx context.Context) error {
+	c, err := t.open(ctx, Header{Type: TypeSync})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
+	var r Reply
+	if err := readFrame(c, &r, MaxHeader); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("tunnel: reading the push's outcome: %w", err)
+	}
+	if !r.OK {
+		return fmt.Errorf("%w: %s", ErrSyncFailed, r.Error)
+	}
+	return nil
+}
+
+// SyncPushAgent is SyncPush for the agent's open tunnel, ErrNoTunnel
+// when it has none.
+func SyncPushAgent(ctx context.Context, h *Hub, agent pki.Identity) error {
+	t, ok := h.Get(agent)
+	if !ok {
+		return ErrNoTunnel
+	}
+	return t.SyncPush(ctx)
+}
+
 // NoticeAgent is Notice for the agent's open tunnel, ErrNoTunnel when it
 // has none.
 func NoticeAgent(ctx context.Context, h *Hub, agent pki.Identity, msg string) error {

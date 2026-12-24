@@ -58,7 +58,7 @@ func Mount(o Options) func(chi.Router) {
 		r.Get("/api/vms", a.list)
 		r.Post("/api/vms", a.create)
 		r.Get("/api/vms/{id}", a.get)
-		r.Delete("/api/vms/{id}", a.action(a.svc.Terminate))
+		r.Delete("/api/vms/{id}", a.terminate)
 		r.Post("/api/vms/{id}/start", a.action(a.svc.Start))
 		r.Post("/api/vms/{id}/stop", a.action(a.svc.Stop))
 		r.Put("/api/vms/{id}/pause", a.pause)
@@ -73,6 +73,10 @@ func writeErr(w http.ResponseWriter, err error) {
 	if ie, ok := errors.AsType[*vms.InvalidError](err); ok {
 		server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
 			Message: "The " + ie.Field + " is not valid: " + ie.Problem + ".", Details: &map[string]any{"field": ie.Field}}})
+		return
+	}
+	if se, ok := errors.AsType[*vms.SyncUnpushedError](err); ok {
+		server.WriteError(w, http.StatusConflict, "sync_unpushed", "Unpushed sync home: "+se.Message()+".")
 		return
 	}
 	if ue, ok := errors.AsType[*vms.VolumeInUseError](err); ok {
@@ -340,6 +344,28 @@ func (a *api) action(do func(ctx context.Context, id string) (vms.VM, jobs.Job, 
 		}
 		a.actionJSON(w, r, v, job)
 	}
+}
+
+// terminate terminates a server; force=true, for admins, skips its sync
+// home's final push (§7.9.5).
+func (a *api) terminate(w http.ResponseWriter, r *http.Request) {
+	do := a.svc.Terminate
+	if f := r.URL.Query().Get("force"); f != "" {
+		force, err := strconv.ParseBool(f)
+		if err != nil {
+			server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
+				Message: "The force is not valid: must be true or false.", Details: &map[string]any{"field": "force"}}})
+			return
+		}
+		if force {
+			if p := auth.FromContext(r.Context()); p == nil || !p.ActsAsAdmin() {
+				server.WriteError(w, http.StatusForbidden, "forbidden", "Only admins can force a terminate.")
+				return
+			}
+			do = a.svc.ForceTerminate
+		}
+	}
+	a.action(do)(w, r)
 }
 
 // actionJSON answers an action with the server, with its timers, and

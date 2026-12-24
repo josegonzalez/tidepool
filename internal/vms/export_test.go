@@ -13,6 +13,10 @@ var (
 	NameTries    = nameTries
 )
 
+// SetMaxSyncObjects sets the most objects a sync home may hold, so a
+// test can pass it without storing 200,000.
+func (s *Service) SetMaxSyncObjects(n int) { s.syncObjects = n }
+
 // SetAgentRead sets the hook AgentConnected runs between its read and its
 // write transaction.
 func (s *Service) SetAgentRead(fn func()) { s.agentRead = fn }

@@ -74,6 +74,12 @@ func (s *Service) PoolProblems(ctx context.Context) (bool, []vms.PoolInfo, error
 	return s.vms.PoolProblems(ctx)
 }
 
+// HeldServers returns the stopped servers held by unpushed sync home
+// changes whose system terminate was skipped (§7.9.5).
+func (s *Service) HeldServers(ctx context.Context) ([]vms.HeldServer, error) {
+	return s.vms.HeldServers(ctx)
+}
+
 // DegradedProviders returns the names of the degraded providers
 // (§7.3.4), whose jobs wait for them to recover.
 func (s *Service) DegradedProviders() []string { return s.provs.Degraded() }

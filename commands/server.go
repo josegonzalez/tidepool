@@ -407,7 +407,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
-		Refresh: agentRefresher(tunnels), Clock: c.clock, Logger: logger})
+		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -607,6 +607,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 				return keyring.SSHCAPublicKeys(), keyring.TLSCAPEM()
 			}, Forwarding: forwardingOf(authSvc), DirectAllowed: directAllowed(authSvc)})(r)
 			recordingapi.MountAgent(recordingapi.AgentOptions{Service: sessions, Clock: c.clock, Logger: logger})(r)
+			vmsapi.MountSync(vmsapi.SyncOptions{Service: vmSvc, Clock: c.clock, Logger: logger})(r)
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
@@ -668,6 +669,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { vmSvc.RunSnapshots(runCtx); close(snapshotsDone) }()
 	expiryDone := make(chan struct{})
 	go func() { vmSvc.RunExpiry(runCtx); close(expiryDone) }()
+	// Sync homes whose presigned URLs expired unmeasured are measured
+	// every minute (§7.9.5).
+	syncSweepDone := make(chan struct{})
+	go func() { vmSvc.RunSyncSweep(runCtx); close(syncSweepDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -727,6 +732,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-poolsDone
 	<-snapshotsDone
 	<-expiryDone
+	<-syncSweepDone
 	return err
 }
 
@@ -740,6 +746,14 @@ func agentRefresher(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) 
 			return nil
 		}
 		return t.Refresh(ctx)
+	}
+}
+
+// agentSyncPush asks a server's agent to push its sync home through its
+// tunnel (§7.9.5).
+func agentSyncPush(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) error {
+	return func(ctx context.Context, vmID string) error {
+		return tunnel.SyncPushAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID})
 	}
 }
 

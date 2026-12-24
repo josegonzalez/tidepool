@@ -3,6 +3,7 @@ package vms_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -398,13 +399,17 @@ func TestTimersFaults(t *testing.T) {
 	}
 	e.clock.Advance(30 * time.Second)
 	e.beat(v.ID, vms.Heartbeat{})
+	// A failing action is logged, and doesn't hold up other servers'.
 	for _, event := range []string{"INSERT ON audit_events", "INSERT ON activity_events", "INSERT ON jobs", "INSERT ON vm_events"} {
 		drop := e.fault(event, "")
-		if _, _, err := e.svc.CheckTimers(t.Context()); err == nil {
-			t.Errorf("%s: no error", event)
+		if _, _, err := e.svc.CheckTimers(t.Context()); err != nil {
+			t.Errorf("%s: %v", event, err)
 		}
 		drop()
 		e.wantState(v.ID, vms.StateRunning)
+	}
+	if !strings.Contains(e.Logs.String(), "running a server's timer action") {
+		t.Errorf("logs = %s", e.Logs.String())
 	}
 	// The activity flush failing fails the check.
 	e.svc.SessionInput(v.ID)

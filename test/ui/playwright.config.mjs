@@ -109,6 +109,14 @@ export default defineConfig({
       // A rotated SSH CA key may sign at once, so the keys spec can take
       // the activate step without waiting an hour.
       TIDEPOOL_KEYS_ROTATION_SSH_CA_PUBLISH: "off",
+      // Object storage, so sync home templates can make servers
+      // (e2e/sync.spec.mjs). Nothing listens there: the spec stands in
+      // for the agent, and the control server's measuring of a push
+      // fails and is logged.
+      TIDEPOOL_STORAGE_OBJECT_STORAGE_ENDPOINT: "http://127.0.0.1:9",
+      TIDEPOOL_STORAGE_OBJECT_STORAGE_BUCKET: "homes",
+      TIDEPOOL_STORAGE_OBJECT_STORAGE_ACCESS_KEY_ID: "ui-test",
+      TIDEPOOL_STORAGE_OBJECT_STORAGE_SECRET_ACCESS_KEY: "ui-test-secret",
       // Templates must name a declared provider. Its script, provider.sh,
       // makes no instances but answers like one that does, so servers
       // created in the UI move through their states. Its list reports

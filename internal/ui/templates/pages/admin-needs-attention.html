@@ -39,6 +39,34 @@
       </table>
     </section>
     {{- end}}
+    {{- if .Held}}
+    <section class="card" aria-labelledby="held-heading" data-held-servers>
+      <div class="card-head">
+        <h2 id="held-heading">Held servers <span class="muted" data-held-count>({{len .Held}})</span></h2>
+      </div>
+      <p class="muted small needs-note">These stopped servers hold changes to their owner's sync home they couldn't push, so their idle, lifetime or quota terminate was skipped. Start one so it pushes its changes, or force its terminate, which loses them.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th><th scope="col" role="columnheader">Skipped terminate</th><th scope="col" role="columnheader">Held since</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Held}}
+          <tr role="row" data-held-server="{{.VMID}}">
+            <td role="cell" data-label="Server"><div class="needs-what"><a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .Owner}} <span class="muted small">of {{.}}</span>{{end}}</div></td>
+            <td role="cell" data-label="Skipped terminate">{{.Reason}}</td>
+            <td role="cell" data-label="Held since"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
+            <td role="cell" class="row-actions needs-actions">
+              <form method="post" action="/admin/needs-attention/servers/{{.VMID}}/start">
+                <button class="btn btn-small" type="submit">Start</button>
+              </form>
+              <form method="post" action="/admin/needs-attention/servers/{{.VMID}}/terminate">
+                <button class="btn btn-small btn-danger" type="submit">Force terminate</button>
+              </form>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
     {{- if .Stuck}}
     <section class="card" aria-labelledby="stuck-heading" data-stuck-jobs>
       <div class="card-head">

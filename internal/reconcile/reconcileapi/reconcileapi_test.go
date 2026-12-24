@@ -267,3 +267,22 @@ func TestReadFailures(t *testing.T) {
 	check(t, err)
 	h.send("ada", http.MethodPost, "/api/admin/needs-attention/check", "", http.StatusInternalServerError)
 }
+
+func TestNeedsAttentionHeldServers(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	v := h.running("held")
+	since := h.Clock.Now().UTC()
+	_, err := h.Store.DB().Exec(`UPDATE vms SET state = 'stopped', sync_held_at = ?, sync_held_reason = 'idle' WHERE id = ?`, since, v.ID)
+	check(t, err)
+	_, err = h.Store.DB().Exec(`INSERT INTO sync_homes (user_id, lease_vm_id, updated_at) VALUES (?, ?, ?)`, v.OwnerID, v.ID, since)
+	check(t, err)
+	got := h.list()
+	if len(got.HeldServers) != 1 || got.HeldServers[0].Vm.Id != v.ID || got.HeldServers[0].Reason != gen.NeedsAttentionHeldServerReasonIdle ||
+		!got.HeldServers[0].HeldSince.Equal(since) {
+		t.Fatalf("held = %+v", got.HeldServers)
+	}
+	_, err = h.Store.DB().Exec(`DROP TABLE sync_homes`)
+	check(t, err)
+	h.send("ada", http.MethodGet, "/api/admin/needs-attention", "", http.StatusInternalServerError)
+}

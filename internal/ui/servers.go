@@ -423,6 +423,9 @@ type serverDetailView struct {
 	ShowSessions bool
 	// Storage is the storage card, nil when the server has no volumes.
 	Storage *storageView
+	// Sync is the sync home card, nil when the server's home isn't a
+	// sync home (§7.9.5).
+	Sync *syncView
 	// Forms are the timers card's pause and extend forms, and
 	// TimerError why the last of them was refused.
 	Forms      timerForms
@@ -566,6 +569,10 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	if d.Sync, err = u.syncCard(r.Context(), v); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
 	t, err := u.vms.TimersOf(r.Context(), v)
 	if err != nil {
 		u.serversFailed(w, r, err)
@@ -608,6 +615,9 @@ var refusedDone = map[string]string{"start": "started", "stop": "stopped", "term
 // action, not the state, so a later reload of the page doesn't word it
 // from a state that now allows it.
 func refusedMessage(subject, action string) string {
+	if action == refusedSync {
+		return subject + " couldn't be terminated: " + (&vms.SyncUnpushedError{}).Message() + "."
+	}
 	done, ok := refusedDone[action]
 	if !ok {
 		return ""
@@ -638,6 +648,8 @@ func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Con
 			refused := action
 			if _, ok := errors.AsType[*quotas.ExceededError](err); ok {
 				refused = refusedQuota
+			} else if _, ok := errors.AsType[*vms.SyncUnpushedError](err); ok {
+				refused = refusedSync
 			} else if !errors.Is(err, vms.ErrState) {
 				u.serversFailed(w, r, err)
 				return

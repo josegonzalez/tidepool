@@ -144,6 +144,10 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		vols[i] = gen.AgentVolume{Kind: gen.AgentVolumeKind(v.Kind), MountPath: v.MountPath}
 	}
 	out.Volumes = &vols
+	if p.Sync != nil {
+		out.Sync = &gen.AgentSyncPlan{Home: p.Sync.Home, PushIntervalSeconds: max(seconds(p.Sync.PushInterval), 1),
+			Excludes: list(p.Sync.Excludes), MaxBytes: p.Sync.MaxBytes}
+	}
 	return out
 }
 

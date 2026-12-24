@@ -157,7 +157,16 @@ func userJSON(u auth.User) gen.User {
 		Disabled: u.Disabled(), DisabledAt: optionalTime(u.DisabledAt), VolumesDeleteAfter: optionalTime(u.VolumesDeleteAfter),
 		MustChangePassword: u.MustChangePassword, LastSeenAt: optionalTime(u.LastSeenAt), CreatedAt: u.CreatedAt,
 		ProxyName: optional(u.ProxyName), ProxyLinkedAt: optionalTime(u.ProxyLinkedAt), ProxyLinkedBy: optional(u.ProxyLinkedBy),
+		HomeExcludes: list(u.HomeExcludes),
 	}
+}
+
+// list is s, or an empty list for none.
+func list(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 func (a *api) signIn(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +205,8 @@ func (a *api) updateMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.FromContext(r.Context())
-	u, err := a.svc.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: body.DisplayName, Email: body.Email})
+	u, err := a.svc.UpdateProfile(r.Context(), p.User.ID, auth.Profile{DisplayName: body.DisplayName, Email: body.Email,
+		HomeExcludes: body.HomeExcludes})
 	if err != nil {
 		writeErr(w, err)
 		return

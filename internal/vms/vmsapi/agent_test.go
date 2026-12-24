@@ -51,8 +51,14 @@ type agentEnv struct {
 	direct func(userID string) (bool, error)
 }
 
-func newAgentEnv(t *testing.T) *agentEnv {
+// newAgentEnv makes the env; burst, when given, is the sync routes'
+// burst and their listing burst, smaller than the real ones.
+func newAgentEnv(t *testing.T, burst ...int) *agentEnv {
 	t.Helper()
+	so := vmsapi.SyncOptions{}
+	if len(burst) > 0 {
+		so.Burst, so.ListBurst = burst[0], burst[0]
+	}
 	e := &agentEnv{Env: vmstest.New(t, nil), api: apitest.New(t), logs: &logtest.Buffer{}}
 	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
 	cfg := config.Default()
@@ -84,6 +90,8 @@ func newAgentEnv(t *testing.T) *agentEnv {
 				}
 				return e.direct(userID)
 			}})(r)
+			so.Service, so.Clock, so.Logger = e.Service, e.Clock, logger
+			vmsapi.MountSync(so)(r)
 		},
 	})
 	ts := httptest.NewUnstartedServer(srv.AgentHandler())

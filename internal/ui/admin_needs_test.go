@@ -214,3 +214,40 @@ func TestNeedsAttentionCutAndNoID(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedsAttentionHeldServers(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	v := s.create("bob", "held")
+	s.running(v)
+	hold := func() {
+		t.Helper()
+		if _, err := s.Store.DB().Exec(`UPDATE vms SET state = 'stopped', sync_held_at = ?, sync_held_reason = 'lifetime' WHERE id = ?`,
+			s.Clock.Now().UTC(), v.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold()
+	if _, err := s.Store.DB().Exec(`INSERT INTO sync_homes (user_id, lease_vm_id, updated_at) VALUES (?, ?, ?)`, v.OwnerID, v.ID,
+		s.Clock.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK,
+		`Held servers <span class="muted" data-held-count>(1)</span>`, `data-held-server="`+v.ID+`"`, `<a href="/vms/`+v.ID+`">held</a>`,
+		"of bob", "lifetime", "Force terminate")
+	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/servers/"+v.ID+"/start", url.Values{}, "X-Test-User", "ada"),
+		"/admin/needs-attention?done=started")
+	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention?done=started", nil, "X-Test-User", "ada"), http.StatusOK,
+		"The server is starting.")
+	hold()
+	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/servers/"+v.ID+"/terminate", url.Values{}, "X-Test-User", "ada"),
+		"/admin/needs-attention?done=forced")
+	expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/servers/"+needsGhost+"/terminate", url.Values{}, "X-Test-User", "ada"),
+		http.StatusNotFound, "That item is no longer on the list")
+	if _, err := s.Store.DB().Exec(`DROP TABLE sync_homes`); err != nil {
+		t.Fatal(err)
+	}
+	if w := s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"); w.Code != http.StatusInternalServerError {
+		t.Errorf("GET without sync_homes = %d", w.Code)
+	}
+}

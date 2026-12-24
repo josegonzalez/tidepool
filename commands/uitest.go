@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/recording"
@@ -35,6 +36,7 @@ func init() {
 		"POST /test/vms/{id}/session":  {},
 		"POST /test/vms/{id}/host-key": {},
 		"POST /test/timers":            {},
+		"POST /test/vms/{id}/sync":     {},
 	}}
 }
 
@@ -78,6 +80,11 @@ func uiTestViewer(next activity.ViewerFunc) activity.ViewerFunc {
 //     server present the form value present to the gateway, when set.
 //   - POST /test/timers runs the idle and lifetime timers now, sending
 //     the warnings that are due, rather than at their next wake-up.
+//   - POST /test/vms/{id}/sync does what a sync home server's agent
+//     would (§7.9.5), by the form value do: lease takes the write lease
+//     as a restore begins, restore and push report a restore or a push
+//     that succeeded, and fail reports a push that failed with the form
+//     value error.
 func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessions *recording.Service, keys *hostkeys.Service) func(chi.Router) {
 	var seed sync.Once
 	return func(r chi.Router) {
@@ -114,6 +121,28 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 			}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		r.Post("/test/vms/{id}/sync", func(w http.ResponseWriter, r *http.Request) {
+			id := chi.URLParam(r, "id")
+			var err error
+			switch r.FormValue("do") {
+			case "lease":
+				_, err = svc.SyncLeaseOf(r.Context(), id, true)
+			case "restore":
+				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpRestore, OK: true,
+					Result: homesync.Result{Files: 42, Bytes: 3 << 20}})
+			case "push":
+				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpPush, OK: true, Result: homesync.Result{Files: 42}})
+			case "fail":
+				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpRestore, Error: r.FormValue("error")})
+			default:
+				err = errors.New("do must be lease, restore, push or fail")
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)

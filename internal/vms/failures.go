@@ -33,6 +33,7 @@ const (
 	// Agent step timeouts (§7.4.1): the setup script's, the sshd step's
 	// when it installs sshd, and every other step's.
 	setupScriptStepTimeout = 30 * time.Minute
+	syncRestoreStepTimeout = 30 * time.Minute
 	sshdStepTimeout        = 12 * time.Minute
 	stepTimeout            = 2 * time.Minute
 	// maxStepWait is the longest wait between a step's attempts.
@@ -85,6 +86,9 @@ func BootstrapDeadline(set config.TemplateSettings, agentSeen bool) time.Duratio
 	d := JoinWindow + bootstrapMargin + stepWorst(sshdStepTimeout, attempts, backoff) + stepWorst(stepTimeout, attempts, backoff)
 	if set.SetupScript != "" {
 		d += stepWorst(setupScriptStepTimeout, attempts, backoff)
+	}
+	if set.Home.Mode == "sync" {
+		d += stepWorst(syncRestoreStepTimeout, attempts, backoff)
 	}
 	return d
 }
@@ -322,6 +326,11 @@ func (s *Service) runOfflineCheck(ctx context.Context, v VM, _ jobs.Job) error {
 			"after being offline for "+grace); err != nil {
 			return err
 		}
+		// Its sync home wasn't pushed before it went.
+		if err := s.stoppedUnpushedTx(wctx, tx, cur, "the server stopped while its agent was offline, so its home wasn't "+
+			"pushed"); err != nil {
+			return err
+		}
 		if err := s.rec.RecordTx(wctx, tx, audit.Entry{Action: "vm.stop", Target: target(cur),
 			Details: map[string]any{"reason": ReasonAgentOffline, "offline_grace": grace}}); err != nil {
 			return err
@@ -377,6 +386,10 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 	} else if len(active) > 1 {
 		return jobs.Defer("waiting for the server's other jobs to finish")
 	}
+	// A sync home's holder with unpushed changes holds their only copy.
+	if kept, err := s.keepUnpushed(ctx, v); kept || err != nil {
+		return err
+	}
 	if err := s.detachVolumes(ctx, v); err != nil {
 		return err
 	}
@@ -405,6 +418,9 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 		// With the instance gone its volumes are free for the next
 		// create (§7.9).
 		if err := s.releaseVolumesTx(wctx, tx, cur, "cleanup"); err != nil {
+			return err
+		}
+		if err := s.releaseLeaseTx(wctx, tx, cur, "home.lease_release", "cleanup"); err != nil {
 			return err
 		}
 		if len(ids) == 0 {

@@ -382,7 +382,7 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 		ch.add(p+"home.size", "must be a size above 0")
 	}
 	ch.oneOf(p+"home.second_server", d.Home.SecondServer, "refuse", "fresh", "snapshot_copy", "require_network")
-	ch.textList(p+"home.excludes", d.Home.Excludes)
+	ch.excludes(p+"home.excludes", d.Home.Excludes)
 	if d.Home.SecondServer == "require_network" && d.Home.Mode == "block" {
 		ch.add(p+"home.second_server", "require_network needs %shome.mode network, not block", p)
 	}

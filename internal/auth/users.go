@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/mail"
 	"slices"
 	"strings"
@@ -71,12 +72,26 @@ func checkEmail(v string) error {
 type Profile struct {
 	DisplayName *string
 	Email       *string
+	// HomeExcludes are the user's own exclude patterns (§7.9.5).
+	HomeExcludes *[]string
 }
 
 func (pr Profile) check() error {
 	if pr.DisplayName != nil {
 		if err := checkDisplayName(*pr.DisplayName); err != nil {
 			return err
+		}
+	}
+	if pr.HomeExcludes != nil {
+		list := *pr.HomeExcludes
+		problems := config.CheckExcludes(list)
+		if p, ok := problems[-1]; ok {
+			return &InputError{Field: "home_excludes", Msg: p}
+		}
+		for i := range list {
+			if p, ok := problems[i]; ok {
+				return &InputError{Field: "home_excludes", Msg: fmt.Sprintf("the pattern %q %s", list[i], p)}
+			}
 		}
 	}
 	if pr.Email != nil {
@@ -91,6 +106,9 @@ func (pr Profile) apply(u *User) {
 	}
 	if pr.Email != nil {
 		u.Email = *pr.Email
+	}
+	if pr.HomeExcludes != nil {
+		u.HomeExcludes = slices.Clone(*pr.HomeExcludes)
 	}
 }
 

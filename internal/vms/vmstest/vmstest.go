@@ -25,6 +25,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/objstore"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -70,6 +71,18 @@ type Env struct {
 	Template templates.Template
 	// Logs holds what the Service and Quotas log.
 	Logs *logtest.Buffer
+	// SyncPush answers the Service's requests for a server's agent to
+	// push its sync home (§7.9.5); unset, there is no agent to ask.
+	SyncPush func(ctx context.Context, vmID string) error
+}
+
+// errNoAgent is a sync push without a SyncPush.
+var errNoAgent = errors.New("vmstest: no agent to push the home")
+
+// ObjectStorage points the Env's config at a fake object store.
+func (e *Env) ObjectStorage(c objstore.Config, prefix string) {
+	e.Config.Storage.ObjectStorage = config.ObjectStorage{Endpoint: c.Endpoint, Bucket: c.Bucket, Region: c.Region, Prefix: prefix,
+		AccessKeyID: config.Secret(c.AccessKeyID), SecretAccessKey: config.Secret(c.SecretAccessKey)}
 }
 
 // check fails the test on an error.
@@ -117,7 +130,12 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Quotas = quotas.New(quotas.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Config: conf, Clock: e.Clock, Logger: logger})
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
 		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
-		Clock: e.Clock, Logger: logger})
+		Clock: e.Clock, Logger: logger, SyncPush: func(ctx context.Context, id string) error {
+			if e.SyncPush == nil {
+				return errNoAgent
+			}
+			return e.SyncPush(ctx, id)
+		}})
 	check(tb, err)
 	for i, u := range []struct{ id, name, role string }{{Ada, "ada", "admin"}, {Bob, "bob", "developer"}} {
 		_, err := e.Store.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)

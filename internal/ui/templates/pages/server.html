@@ -139,6 +139,27 @@
         {{- end}}
       </section>
       {{- end}}
+      {{- with .Sync}}
+      <section class="card" aria-labelledby="sync-heading" data-sync>
+        <div class="card-head"><h2 id="sync-heading">Sync home</h2></div>
+        {{- with .Attention}}
+        <p class="notice notice-warn" role="alert" data-sync-attention>{{.}}</p>
+        {{- end}}
+        {{- if .Unpushed}}
+        <p class="notice notice-warn" data-sync-unpushed>{{if .Holds}}This server{{else}}<a href="{{.HolderHref}}">{{.Holder}}</a>{{end}} stopped with changes it couldn't push, and keeps the write lease until it pushes them at its next start.</p>
+        {{- end}}
+        <dl class="facts">
+          <div><dt>This server</dt><dd data-sync-role>{{.Role}}</dd></div>
+          <div><dt>Write lease</dt><dd data-sync-holder>{{if .Holds}}held by this server{{else if .Holder}}held by <a href="{{.HolderHref}}">{{.Holder}}</a>{{else}}free{{end}}{{with .LeaseSince}} since <time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{end}}</dd></div>
+          <div><dt>Last restore</dt><dd>{{with .RestoredAt}}<time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{else}}not yet{{end}}</dd></div>
+          <div><dt>Last push</dt><dd data-sync-pushed>{{with .PushedAt}}<time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{else}}none from this server{{end}}{{with .HomePushed}}; the home's last was by {{$.Page.Sync.HomePushedBy}}, <time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{end}}</dd></div>
+          <div><dt>Stored</dt><dd data-sync-size>{{.Size}} in object storage</dd></div>
+          {{- with .Error}}
+          <div><dt>Last error</dt><dd class="needs-error" data-sync-error>{{.}}</dd></div>
+          {{- end}}
+        </dl>
+      </section>
+      {{- end}}
       <section class="card" aria-labelledby="progress-heading">
         <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
         <ol class="progress-log">
