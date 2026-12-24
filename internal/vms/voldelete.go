@@ -12,6 +12,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 )
 
 // Deleting volumes and their expiry (§7.29). A volume that isn't
@@ -172,7 +173,7 @@ func (s *Service) runVolumeDelete(ctx context.Context, job jobs.Job) error {
 		_, err := s.st.DB().ExecContext(wctx, `UPDATE volumes SET state = CASE WHEN provider_volume_id IS NULL OR EXISTS (
 			SELECT 1 FROM volumes o WHERE o.id != volumes.id AND o.kind = volumes.kind AND o.owner_id = volumes.owner_id
 			AND o.provider_id = volumes.provider_id AND o.region = volumes.region AND coalesce(o.vm_name, '') = coalesce(volumes.vm_name, '')
-			AND `+liveVolume+`) THEN 'lost' ELSE 'available' END, error = ?, updated_at = ? WHERE id = ?`,
+			AND `+liveVolume+`) THEN 'lost' ELSE 'available' END, error = ?, `+noExpiry+`, updated_at = ? WHERE id = ?`,
 			ErrorDeleteUnsupported, s.clock.Now().UTC(), vol.ID)
 		return err
 	}
@@ -184,8 +185,9 @@ func (s *Service) runVolumeDelete(ctx context.Context, job jobs.Job) error {
 }
 
 // ErrorDeleteUnsupported is the error of a volume whose provider can't
-// delete it.
-const ErrorDeleteUnsupported = "the provider can't delete volumes; delete it at the provider"
+// delete it. Such a volume counts toward storage, lost or not, and has
+// no expiry until a server takes it.
+const ErrorDeleteUnsupported = quotas.ErrorUndeletable
 
 // dataExpiry is how long a data volume detached from the server v is
 // kept: its template's data.expiry, or the global one when the template
@@ -240,10 +242,10 @@ func (s *Service) CheckExpiry(ctx context.Context) (int, error) {
 // setMissingExpiries gives each unattached data volume without an
 // expiry the global data.expiry from when it was detached, or last
 // changed, but at least the longest warning's lead from now, so its
-// owner gets every warning.
+// owner gets every warning. One its provider can't delete gets none.
 func (s *Service) setMissingExpiries(ctx context.Context) error {
 	vols, err := queryVolumes(ctx, s.st.ReadDB(), `o.kind = 'data' AND o.scratch = 0 AND o.attached_vm_id IS NULL
-		AND o.delete_after IS NULL AND o.state IN ('available', 'lost')`)
+		AND o.delete_after IS NULL AND o.state IN ('available', 'lost') AND coalesce(o.error, '') != ?`, ErrorDeleteUnsupported)
 	if err != nil {
 		return err
 	}
@@ -262,10 +264,12 @@ func (s *Service) setMissingExpiries(ctx context.Context) error {
 	return nil
 }
 
-// expiring returns the unattached data volumes that expire by soon.
+// expiring returns the unattached data volumes that expire by soon,
+// leaving out those their provider can't delete.
 func (s *Service) expiring(ctx context.Context, soon time.Time) ([]expiring, error) {
 	vols, err := queryVolumes(ctx, s.st.ReadDB(), `o.kind = 'data' AND o.scratch = 0 AND o.attached_vm_id IS NULL
-		AND o.state IN ('available', 'lost') AND o.delete_after IS NOT NULL AND o.delete_after <= ?`, soon)
+		AND o.state IN ('available', 'lost') AND o.delete_after IS NOT NULL AND o.delete_after <= ?
+		AND coalesce(o.error, '') != ?`, soon, ErrorDeleteUnsupported)
 	if err != nil {
 		return nil, err
 	}
