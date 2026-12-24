@@ -428,6 +428,11 @@ func anys(s []string) []any {
 	return out
 }
 
+// ErrorUndeletable is the error of a volume whose provider can't delete
+// it: it still exists at the provider, so it counts toward storage even
+// when it is lost.
+const ErrorUndeletable = "the provider can't delete volumes; delete it at the provider"
+
 // Usage returns what the user uses now, leaving out the server exclude
 // (the one a start is for) from concurrent servers.
 func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) (Usage, error) {
@@ -439,13 +444,15 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 	}
 	// Every home and data volume counts at its provisioned size,
 	// attached or not, and one being grown at its new size; a lost one
-	// (the provider's answer to making it never came) doesn't. Each
+	// (the provider's answer to making it never came) doesn't, unless its
+	// provider can't delete it (ErrorUndeletable), as it still exists. Each
 	// snapshot counts at the size the provider reported, else its source
 	// volume's size (§7.29), from when it is taken until it is gone; a
 	// lost one doesn't count either.
 	if err := q.QueryRowContext(ctx, `SELECT
-		(SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes WHERE owner_id = ? AND state != 'lost') +
-		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost')`, userID, userID).
+		(SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes WHERE owner_id = ?
+			AND (state != 'lost' OR coalesce(error, '') = ?)) +
+		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost')`, userID, ErrorUndeletable, userID).
 		Scan(&u.StorageBytes); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)
 	}
