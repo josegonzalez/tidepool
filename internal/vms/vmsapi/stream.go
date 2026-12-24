@@ -46,6 +46,9 @@ func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
 	svc.Hub().Serve(w, r, events.StreamOptions{
 		Filter: func(ev events.Event) bool {
 			id, ok := vms.StreamVM(ev)
+			if !ok {
+				id, ok = vms.StreamSessionsVM(ev)
+			}
 			return ok && id == v.ID
 		},
 		Render: renderStream,
@@ -64,6 +67,8 @@ func renderStream(ev events.Event) ([]byte, error) {
 		return json.Marshal(VMJSON(d))
 	case vms.WarningEvent:
 		return json.Marshal(gen.VMWarningEvent{Warning: WarningJSON(d.Warning)})
+	case vms.SessionsEvent:
+		return []byte("{}"), nil
 	}
 	return json.Marshal(EventJSON(ev.Data.(vms.Line).Event))
 }

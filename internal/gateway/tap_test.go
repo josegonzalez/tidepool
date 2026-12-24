@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"slices"
@@ -28,6 +29,11 @@ type fakeTap struct {
 	failIn    error
 	closed    chan string
 	reqFailed error
+	// owner, when set, is the server owner's id its sessions name for
+	// live view (LiveTap); the session's user's otherwise. ids are the
+	// ids of the sessions that started, in order.
+	owner string
+	ids   []string
 }
 
 func newFakeTap() *fakeTap {
@@ -42,9 +48,25 @@ func (f *fakeTap) Open(_ context.Context, info TapInfo) SessionTap {
 		return nil
 	}
 	if f.stderr {
-		return &fakeStderrTap{fakeSessionTap{f: f}}
+		return &fakeStderrTap{fakeSessionTap{f: f, info: info}}
 	}
-	return &fakeSessionTap{f: f}
+	return &fakeSessionTap{f: f, info: info}
+}
+
+// sessionID waits for the nth session (from 1) to start and returns its id.
+func (f *fakeTap) sessionID(t *testing.T, n int) string {
+	t.Helper()
+	var id string
+	eventually(t, "a session starting", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.ids) < n {
+			return false
+		}
+		id = f.ids[n-1]
+		return true
+	})
+	return id
 }
 
 // fakeStderrTap is a fakeSessionTap that sees stderr apart.
@@ -67,7 +89,12 @@ func (f *fakeTap) seen() []string {
 	return slices.Clone(f.calls)
 }
 
-type fakeSessionTap struct{ f *fakeTap }
+type fakeSessionTap struct {
+	f    *fakeTap
+	info TapInfo
+	mu   sync.Mutex
+	id   string
+}
 
 func (s *fakeSessionTap) Request(fromUser bool, typ string, _ []byte) error {
 	dir := "server"
@@ -78,6 +105,33 @@ func (s *fakeSessionTap) Request(fromUser bool, typ string, _ []byte) error {
 	if fromUser && typ == s.f.failReq {
 		return s.f.reqFailed
 	}
+	if fromUser && (typ == "shell" || typ == "exec") {
+		s.mu.Lock()
+		if s.id == "" {
+			s.id = strings.ToLower(rand.Text())
+			s.f.mu.Lock()
+			s.f.ids = append(s.f.ids, s.id)
+			s.f.mu.Unlock()
+		}
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *fakeSessionTap) LiveSession() (id, ownerID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.f.mu.Lock()
+	owner := s.f.owner
+	s.f.mu.Unlock()
+	if owner == "" {
+		owner = s.info.User.ID
+	}
+	return s.id, owner
+}
+
+func (s *fakeSessionTap) Marker(text string) error {
+	s.f.record("marker " + text)
 	return nil
 }
 

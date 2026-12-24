@@ -50,6 +50,8 @@ type vmSite struct {
 	search *search.Index
 	// keys are the servers' host keys the admin page decides on.
 	keys *hostkeys.Service
+	// live is the gateway's live sessions the pages show (live.go).
+	live *fakeLive
 
 	mu       sync.Mutex
 	perms    permissions.Permissions
@@ -73,7 +75,8 @@ func newVMSite(t *testing.T) *vmSite { t.Helper(); return newVMSiteOn(t, nil) }
 // change the search index's options.
 func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Options)) *vmSite {
 	t.Helper()
-	s := &vmSite{Env: vmstest.New(t, p), t: t, perms: permissions.Permissions{Templates: []string{permissions.Any}}}
+	s := &vmSite{Env: vmstest.New(t, p), t: t, perms: permissions.Permissions{Templates: []string{permissions.Any}},
+		live: newFakeLive()}
 	viewer := func(r *http.Request) (activity.Viewer, error) {
 		if p := auth.FromContext(r.Context()); p != nil {
 			return activity.Viewer{ID: p.User.ID, Admin: p.ActsAsAdmin()}, nil
@@ -106,7 +109,7 @@ func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Option
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true})
+		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true, Live: s.live})
 	if err != nil {
 		t.Fatal(err)
 	}

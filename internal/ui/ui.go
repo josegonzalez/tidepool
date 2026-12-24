@@ -133,6 +133,10 @@ type Options struct {
 	// the Open web terminal button on the user's own servers' pages. The
 	// WebSocket it opens is internal/terminal's. Needs VMs.
 	Terminal bool
+	// Live, when set, is the gateway's live sessions (§7.17.2): live
+	// sessions' Watch and Join buttons, the live page, and the join
+	// requests on a server's page. Needs Sessions.
+	Live Live
 }
 
 // UI serves the web UI's pages and static files.
@@ -159,6 +163,7 @@ type UI struct {
 	homes     *homefiles.Service
 	offboard  *offboard.Service
 	terminal  bool
+	live      Live
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -181,7 +186,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
-		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard}
+		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard, live: o.Live}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -202,6 +207,9 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	}
 	if u.vms == nil {
 		u.sessions, u.terminal = nil, false
+	}
+	if u.sessions == nil {
+		u.live = nil
 	}
 	if u.reconcile != nil && (u.templates == nil || u.providers == nil) {
 		u.reconcile = nil
@@ -323,6 +331,10 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(sessionsPage+"/{id}", u.sessionPage)
 			r.Get(sessionsPage+"/{id}/rehydrate", u.sessionArchive)
 			r.Post(sessionsPage+"/{id}/rehydrate", u.sessionArchive)
+		}
+		if u.live != nil {
+			r.Get(sessionsPage+"/{id}/live", u.livePage)
+			r.Post(sessionsPage+"/{id}/joins/{join}", u.answerJoin)
 		}
 	})
 }

@@ -149,6 +149,24 @@ func TestStreamCarriesStateAndProgress(t *testing.T) {
 	end()
 }
 
+func TestStreamCarriesSessionChanges(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	id := h.create("bob", `{"name":"brave-otter"}`).Vm.Id
+	other := h.create("bob", `{"name":"other"}`).Vm.Id
+	next, end := h.openStream("bob", "/api/vms/"+id+"/stream", "")
+	// Another server's change doesn't come, nor anything else on the hub
+	// that isn't the server's.
+	h.Service.SessionsChanged(other)
+	h.Service.Hub().Publish(vms.StreamSessions, "not a sessions event")
+	h.Service.SessionsChanged(id)
+	evs := next(func(ev sseEvent) bool { return ev.typ == vms.StreamSessions })
+	if len(evs) != 1 || evs[0].data != "{}" {
+		t.Errorf("events %+v", evs)
+	}
+	end()
+}
+
 func TestStreamResumes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

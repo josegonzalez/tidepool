@@ -81,6 +81,7 @@
   {{- end}}
   <div class="server-columns">
     <div class="server-main">
+      {{- with .Joins}}{{template "join-requests" .}}{{end}}
       {{- if .ShowSessions}}
       <section class="card" aria-labelledby="sessions-heading">
         <div class="card-head"><h2 id="sessions-heading">Sessions</h2></div>
@@ -95,7 +96,7 @@
               <td role="cell" data-label="Started"><time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time></td>
               <td role="cell" data-label="Duration">{{if .Live}}<span class="session-live">live</span> {{end}}{{.Duration}}</td>
               <td role="cell" data-label="Recording">{{.Recording}}{{if .Incomplete}} <span class="muted">(incomplete)</span>{{end}}</td>
-              <td role="cell" class="row-actions"><a class="btn btn-small" href="{{.Href}}">{{if .CastURL}}Play{{else}}Details{{end}}<span class="visually-hidden"> {{.Kind}} session by {{.User}}</span></a></td>
+              <td role="cell" class="row-actions">{{template "live-actions" .}} <a class="btn btn-small" href="{{.Href}}">{{if .CastURL}}Play{{else}}Details{{end}}<span class="visually-hidden"> {{.Kind}} session by {{.User}}</span></a></td>
             </tr>
             {{- end}}
           </tbody>

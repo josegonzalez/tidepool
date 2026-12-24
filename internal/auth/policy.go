@@ -296,6 +296,11 @@ var DefaultRules = map[string]Rule{
 	"GET /api/recordings/{id}/rehydrate":  {},
 	"GET /sessions/{id}/rehydrate":        ruleRead,
 	"POST /sessions/{id}/rehydrate":       ruleBrowser,
+	// Live view and joins (§7.17.2) are for a person at a browser, as
+	// the web terminal is; answering a join request takes one too.
+	"GET /api/sessions/{id}/live":      ruleBrowser,
+	"GET /sessions/{id}/live":          ruleBrowser,
+	"POST /sessions/{id}/joins/{join}": ruleBrowser,
 
 	// Quotas (PRD §7.21): any token reads its user's own; admins read
 	// everyone's and set them, through the API with an admin-scope token

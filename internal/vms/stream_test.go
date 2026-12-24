@@ -35,6 +35,30 @@ func published(sub *events.Subscription) []events.Event {
 	}
 }
 
+func TestSessionsChangedIsPublished(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sub, err := e.Feed.Hub().Subscribe(events.SubscribeOptions{Filter: func(ev events.Event) bool {
+		_, ok := vms.StreamSessionsVM(ev)
+		return ok
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sub.Close)
+	e.svc.SessionsChanged("vm-1")
+	evs := published(sub)
+	if len(evs) != 1 || evs[0].Type != vms.StreamSessions || evs[0].Data != (vms.SessionsEvent{VMID: "vm-1"}) {
+		t.Errorf("published %+v", evs)
+	}
+	if _, ok := vms.StreamVM(evs[0]); ok {
+		t.Error("a sessions event is taken as a state, progress or warning event")
+	}
+	if _, ok := vms.StreamSessionsVM(events.Event{Type: vms.StreamState, Data: vms.SessionsEvent{}}); ok {
+		t.Error("another type taken as a sessions event")
+	}
+}
+
 func TestProgressIsPublished(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

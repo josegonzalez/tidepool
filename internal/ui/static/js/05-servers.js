@@ -209,6 +209,10 @@ function followServer() {
   // A warning sent, or one whose deadline moved, shows or drops the
   // banner (§7.22).
   source.addEventListener("warning", reloadPanel);
+  // A session going live or ending, someone joining or leaving, or a
+  // join request asked or answered changes the sessions and the join
+  // requests card (§7.17.2).
+  source.addEventListener("sessions", reloadPanel);
   source.addEventListener("reset", reloadPanel);
 }
 

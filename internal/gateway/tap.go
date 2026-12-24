@@ -153,6 +153,82 @@ type tapped struct {
 	// notices to the session.
 	quiet  atomic.Bool
 	unbind func()
+	// live is the session's live view once it started a shell or a
+	// command with a terminal (live.go); pty, cols and rows are its
+	// terminal as the user asked for it, which forward alone sets, and
+	// carry is input filter gave back that didn't fit a read.
+	live       atomic.Pointer[liveSession]
+	pty        bool
+	cols, rows int
+	carry      []byte
+	// eof is set once the end of the server's output was passed on,
+	// under eofMu, after which no notice is written (notice).
+	eofMu sync.Mutex
+	eof   bool
+	// upEOF is set once the end of the user's input was passed on to the
+	// server, under upMu, after which a joiner's input isn't
+	// (liveSession.input).
+	upMu  sync.Mutex
+	upEOF bool
+	// notices are the notices waiting to be written, in order, by one
+	// goroutine at a time while noticing is set.
+	noticeMu sync.Mutex
+	notices  []queuedNotice
+	noticing bool
+}
+
+// queuedNotice is a notice waiting to be written; done, when set, is
+// closed once it was.
+type queuedNotice struct {
+	msg  string
+	done chan struct{}
+}
+
+// notice writes msg on the user's stderr as `tidepool: <msg>`, after the
+// notices before it, from a goroutine so a client that reads slowly
+// holds up nothing; none is written once the server's output ended.
+// The session's notices all go through it: its warnings, live view's
+// and Notify's.
+func (t *tapped) notice(msg string) { t.queueNotice(msg, nil) }
+
+// noticeWait is notice, waiting until msg was written or dropped.
+func (t *tapped) noticeWait(msg string) {
+	done := make(chan struct{})
+	t.queueNotice(msg, done)
+	<-done
+}
+
+func (t *tapped) queueNotice(msg string, done chan struct{}) {
+	t.noticeMu.Lock()
+	defer t.noticeMu.Unlock()
+	t.notices = append(t.notices, queuedNotice{msg, done})
+	if !t.noticing {
+		t.noticing = true
+		go t.writeNotices()
+	}
+}
+
+// writeNotices writes the waiting notices in order until there are none.
+func (t *tapped) writeNotices() {
+	for {
+		t.noticeMu.Lock()
+		if len(t.notices) == 0 {
+			t.noticing = false
+			t.noticeMu.Unlock()
+			return
+		}
+		n := t.notices[0]
+		t.notices = t.notices[1:]
+		t.noticeMu.Unlock()
+		t.eofMu.Lock()
+		if !t.eof {
+			_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+n.msg+"\r\n")
+		}
+		t.eofMu.Unlock()
+		if n.done != nil {
+			close(n.done)
+		}
+	}
 }
 
 // tapMessage is what the user sees when the watch ends a session for an
@@ -215,7 +291,7 @@ func (t *tapped) tell(err error) {
 	if r := (&Refusal{}); errors.As(err, &r) {
 		msg = r.Message
 	}
-	_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
+	t.noticeWait(msg)
 }
 
 // finish sends exit status 1 and closes both channels.
@@ -238,6 +314,9 @@ func (w tapWriter) Write(p []byte) (int, error) {
 		w.t.end(err)
 		return 0, err
 	}
+	if ls := w.t.live.Load(); ls != nil {
+		ls.output(p)
+	}
 	return w.dst.Write(p)
 }
 
@@ -249,14 +328,33 @@ type tapReader struct {
 }
 
 func (r tapReader) Read(p []byte) (int, error) {
-	n, err := r.src.Read(p)
-	if n > 0 {
-		if terr := r.t.tap.Input(p[:n]); terr != nil {
-			r.t.end(terr)
-			return 0, terr
+	t := r.t
+	for {
+		var n int
+		var err error
+		if len(t.carry) > 0 {
+			n = copy(p, t.carry)
+			t.carry = t.carry[n:]
+		} else {
+			n, err = r.src.Read(p)
+			if ls := t.live.Load(); ls != nil && n > 0 {
+				// An answer to a join request is taken out (live.go).
+				q := ls.filter(p[:n])
+				n = copy(p, q)
+				t.carry = append(t.carry, q[n:]...)
+			}
+		}
+		if n > 0 {
+			if terr := t.tap.Input(p[:n]); terr != nil {
+				t.end(terr)
+				return 0, terr
+			}
+			return n, err
+		}
+		if err != nil || len(p) == 0 {
+			return 0, err
 		}
 	}
-	return n, err
 }
 
 // request is forward's view of a request for the watch: false refuses
@@ -291,8 +389,14 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 			t.end(err)
 			return false
 		}
+		if fromUser {
+			t.sized(req)
+		}
 		if fromUser && startRequests[req.Type] && !t.quiet.Load() {
 			t.startNotice()
+			if t.pty {
+				t.goLive(t.cols, t.rows)
+			}
 		}
 		return true
 	}
@@ -305,6 +409,8 @@ func (t *tapped) close() {
 	if t.unbind != nil {
 		t.unbind()
 	}
+	// Watchers leave before the session's end is recorded.
+	t.endLive()
 	reason := EndTarget
 	if t.userClosed.Load() && !t.byTap.Load() {
 		reason = EndClient

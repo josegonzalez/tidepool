@@ -102,6 +102,8 @@ type envConfig struct {
 	activity Activity
 	// notice is Options.Notice.
 	notice func(context.Context, Target) string
+	// liveChanged is Options.LiveChanged.
+	liveChanged func(string)
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -160,7 +162,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	}
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
-		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, Clock: e.clock, Logger: log}
+		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Clock: e.clock, Logger: log}
 	if ec.sign != nil {
 		o.CA = ec.sign
 	}

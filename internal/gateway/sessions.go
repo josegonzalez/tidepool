@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"sync"
@@ -485,9 +484,7 @@ func (t *tapped) bind() {
 	if !ok || ct.slot == nil {
 		return
 	}
-	ct.slot.Start(func(msg string) {
-		_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
-	}, func(r *Refusal) { t.endLimit(r, ct.ss.srv.clock) })
+	ct.slot.Start(t.notice, func(r *Refusal) { t.endLimit(r, ct.ss.srv.clock) })
 	t.bindNotices(ct)
 }
 
@@ -502,6 +499,7 @@ func (t *tapped) answered(req *ssh.Request, granted bool) {
 	switch {
 	case req.Type == "pty-req" && granted:
 		ptyGranted(ct)
+		t.pty = true
 	case req.Type == reqAgent && !granted:
 		release(&ct.ss.agent)
 	}

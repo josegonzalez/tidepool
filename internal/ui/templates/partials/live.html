@@ -1,0 +1,29 @@
+{{/* Live view's shared parts (live.go, PRD §7.17.2): a live session's
+     Watch and Join buttons, as the viewer may use them, and the join
+     requests waiting for the viewer's answer on a server's page, which
+     its stream reloads as they change (static/js/05-servers.js). */}}
+{{define "live-actions" -}}
+{{- if .WatchHref}}<a class="btn btn-small" href="{{.WatchHref}}" data-watch>Watch<span class="visually-hidden"> {{.User}}'s session</span></a>{{end}}
+{{- if .JoinHref}} <a class="btn btn-small" href="{{.JoinHref}}" data-join>Join<span class="visually-hidden"> {{.User}}'s session read-write</span></a>{{end}}
+{{- end}}
+
+{{define "join-requests" -}}
+<div id="join-requests">
+  {{- if .Asks}}
+  <section class="card join-requests" aria-labelledby="joins-heading">
+    <div class="card-head"><h2 id="joins-heading">Join requests</h2></div>
+    <ul class="join-list">
+      {{- range .Asks}}
+      <li class="join-request" data-join-request="{{.ID}}">
+        <span class="join-text"><strong>{{.Username}}</strong> wants to join your session {{.Mode}}.</span>
+        <span class="grow"></span>
+        <form method="post" action="{{.Action}}"><input type="hidden" name="decision" value="accept"><button class="btn btn-small" type="submit" data-accept>Accept<span class="visually-hidden"> {{.Username}}</span></button></form>
+        <form method="post" action="{{.Action}}"><input type="hidden" name="decision" value="decline"><button class="btn btn-small btn-danger" type="submit" data-decline>Decline<span class="visually-hidden"> {{.Username}}</span></button></form>
+      </li>
+      {{- end}}
+    </ul>
+    <p class="muted small">You can also answer in your terminal: Ctrl-] then y to accept, or n to decline.</p>
+  </section>
+  {{- end}}
+</div>
+{{- end}}
