@@ -559,7 +559,7 @@ func Default() *Config {
 			Home: Home{
 				Mode:         "block",
 				Size:         20 << 30,
-				SecondServer: "refuse",
+				SecondServer: "fresh",
 				Excludes:     []string{"~/.cache", "node_modules"},
 			},
 			Data:      Data{Size: 50 << 30, MountPath: "/workspace", Expiry: Duration(30 * Day)},
@@ -574,7 +574,7 @@ func Default() *Config {
 		},
 		Quotas: Quotas{
 			ConcurrentVMs:   CountQuota{Limit: 3, Action: "block"},
-			Storage:         SizeQuota{Limit: 200 << 30, Action: "block"},
+			Storage:         SizeQuota{Limit: 500 << 30, Action: "block"},
 			VMHours:         AmountQuota{Limit: Unlimited},
 			Cost:            AmountQuota{Limit: Unlimited},
 			ConcurrentJobs:  CountQuota{Limit: 5, Action: "block"},

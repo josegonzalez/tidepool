@@ -1,0 +1,82 @@
+package vms
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/providers"
+)
+
+// What a provider can do with volumes (§7.9.3, §7.5), learned from its
+// answers and kept in provider_volume_modes so it outlives a restart: a
+// provider that answered volume-create unsupported has no volumes, and
+// one that answered volume-attach unsupported can't attach a volume to a
+// running server. An unsupported answer is believed for volumeModeTTL,
+// then asked again, so a provider changed to support the mode is
+// noticed.
+
+// volumeModeTTL is how long a mode a provider answered unsupported is
+// believed before it is asked again.
+const volumeModeTTL = 24 * time.Hour
+
+// modeKnowledge is what is known about a provider's volume mode.
+type modeKnowledge int
+
+const (
+	// modeUnknown is a mode the provider hasn't answered, or answered
+	// unsupported longer than volumeModeTTL ago: the next call asks.
+	modeUnknown modeKnowledge = iota
+	// modeSupported is a mode the provider last answered.
+	modeSupported
+	// modeUnsupported is a mode the provider answered unsupported within
+	// volumeModeTTL.
+	modeUnsupported
+)
+
+// volumeMode returns what is known about the named provider's mode.
+func (s *Service) volumeMode(ctx context.Context, q querier, provider string, mode providers.Mode) (modeKnowledge, error) {
+	rows, err := q.QueryContext(ctx, `SELECT supported, learned_at FROM provider_volume_modes WHERE provider = ? AND mode = ?`,
+		strings.ToLower(provider), string(mode))
+	if err != nil {
+		return modeUnknown, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return modeUnknown, rows.Err()
+	}
+	var supported bool
+	var at time.Time
+	if err := rows.Scan(&supported, &at); err != nil {
+		return modeUnknown, err
+	}
+	switch {
+	case supported:
+		return modeSupported, nil
+	case s.clock.Now().Sub(at) >= volumeModeTTL:
+		return modeUnknown, nil
+	}
+	return modeUnsupported, nil
+}
+
+// learnVolumeMode records the named provider's answer to the mode.
+func (s *Service) learnVolumeMode(ctx context.Context, provider string, mode providers.Mode, supported bool) {
+	_, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `INSERT INTO provider_volume_modes (provider, mode, supported, learned_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT (provider, mode) DO UPDATE SET supported = excluded.supported, learned_at = excluded.learned_at`,
+		strings.ToLower(provider), string(mode), supported, s.clock.Now().UTC())
+	if err != nil {
+		s.log.Error("vms: recording a provider's volume mode", "provider", provider, "mode", string(mode), "error", err.Error())
+	}
+}
+
+// cantAttach reports whether the named provider has volumes but answered
+// volume-attach unsupported within volumeModeTTL, so a pool server can't
+// get a user's volumes.
+func (s *Service) cantAttach(ctx context.Context, q querier, provider string) (bool, error) {
+	attach, err := s.volumeMode(ctx, q, provider, providers.ModeVolumeAttach)
+	if err != nil || attach != modeUnsupported {
+		return false, err
+	}
+	create, err := s.volumeMode(ctx, q, provider, providers.ModeVolumeCreate)
+	return create != modeUnsupported, err
+}

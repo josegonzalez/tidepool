@@ -88,6 +88,9 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	if p == nil {
 		p = e.Fake
 	}
+	if f, ok := p.(*providertest.Fake); ok {
+		e.Fake = f
+	}
 	cfg, err := config.LoadWith("", func(string) (string, bool) { return "", false })
 	check(tb, err)
 	cfg.Server.PublicURL = "https://tidepool.example.com"
@@ -125,6 +128,19 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	e.Template = e.CreateTemplate("go-dev",
 		`{"provider": "fake", "image": "tidepool-go", "size": "small", "regions": ["local", "remote"], "agent_install": "cloud_init"}`)
 	return e
+}
+
+// KnownWithoutVolumes records that the fake provider answered
+// volume-create unsupported before, as a test that makes many servers
+// without running their jobs wants: a provider never asked has each
+// create's volumes counted against the storage quota. New doesn't, so
+// tests cover the cold start.
+func (e *Env) KnownWithoutVolumes() {
+	e.T.Helper()
+	if _, err := e.Store.DB().Exec(`INSERT INTO provider_volume_modes (provider, mode, supported, learned_at)
+		VALUES ('fake', 'volume-create', 0, ?)`, e.Clock.Now().UTC()); err != nil {
+		e.T.Fatal(err)
+	}
 }
 
 // CreateTemplate creates a database template from a JSON spec.

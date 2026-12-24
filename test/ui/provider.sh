@@ -12,6 +12,11 @@
 # <server id>", each labelled with the request's installation and that
 # server, so the needs attention spec can make drift. destroy takes the
 # instance off the file.
+#
+# With UI_VOLUMES set, volume-create makes a volume with a random id and
+# volume-delete succeeds, as the Docker example's would; it can't
+# attach, detach or resize one. Without it every volume mode is
+# unsupported.
 set -euo pipefail
 
 # The request on stdin is read whole, so Tidepool's write never meets a
@@ -52,6 +57,13 @@ case "${1:-}" in
     fi
     ;;
   stop)
+    ;;
+  volume-create)
+    [[ -n ${UI_VOLUMES:-} ]] || exit 64
+    printf '{"result":{"volume_id":"uivol-%s%s"}}\n' "$RANDOM" "$RANDOM"
+    ;;
+  volume-delete)
+    [[ -n ${UI_VOLUMES:-} ]] || exit 64
     ;;
   *)
     exit 64

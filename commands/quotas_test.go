@@ -53,7 +53,7 @@ func TestQuotasCLI(t *testing.T) {
 		t.Errorf("quotas list --json = %q", out)
 	}
 	out = ok(t, "quotas", "settings")
-	for _, want := range []string{"default", "200G", "user", "bob", "concurrent_vms", "warn"} {
+	for _, want := range []string{"default", "500G", "user", "bob", "concurrent_vms", "warn"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("quotas settings lacks %q: %q", want, out)
 		}

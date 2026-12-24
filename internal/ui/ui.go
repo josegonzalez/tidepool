@@ -264,6 +264,7 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(serversPage+"/new", u.newServerPage)
 			r.Post(serversPage, u.createServer)
 			r.Get(serversPage+"/{id}", u.serverPage)
+			r.Get(volumesPage, u.volumesList)
 			if u.terminal {
 				r.Get(serversPage+"/{id}/terminal", u.terminalPage)
 			}

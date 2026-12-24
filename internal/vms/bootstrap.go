@@ -19,17 +19,21 @@ import (
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
-// Bootstrap steps (§7.4.1), in the order the agent runs them: sshd trusts
-// Tidepool's SSH CA, the template's setup script runs as root before the
-// user exists (§7.20.2), and the owner's account is made.
+// Bootstrap steps (§7.4.1), in the order the agent runs them: the home
+// and data volumes the provider mounted are given to the owner (only
+// when the server has volumes, on every run so a start remounts them),
+// sshd trusts Tidepool's SSH CA, the template's setup script runs as
+// root before the user exists (§7.20.2), and the owner's account is
+// made.
 const (
+	StepMounts      = "mounts"
 	StepSSHD        = "sshd"
 	StepSetupScript = "setup_script"
 	StepAccount     = "account"
 )
 
 // Steps lists the steps in order.
-var Steps = []string{StepSSHD, StepSetupScript, StepAccount}
+var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepAccount}
 
 // A step's statuses in the progress log.
 const (
@@ -108,6 +112,8 @@ type Plan struct {
 	DirectKeys []string
 	// OwnerID is the server's owner, whose keys DirectKeys are.
 	OwnerID string
+	// Volumes are what the mounts step sets up.
+	Volumes []PlanVolume
 }
 
 // Account is a user's account on a server.
@@ -153,14 +159,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		disabled     bool
 		pool         string
 		hasOwner     bool
+		claimPending bool
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0 FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
-		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner)
+		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
+			&claimPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -187,6 +195,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	sudo := cur.Settings.Sudo
 	if !unclaimed {
 		p.Account = Account{Login: login, UID: uid, GID: gid, Principal: Principal(id, login), Sudo: sudo}
+		if p.Volumes, err = s.planVolumes(ctx, id, login, set); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the volumes of %s: %w", id, err)
+		}
 	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()
@@ -211,13 +222,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	for _, step := range Steps {
 		switch {
 		case step == StepSetupScript && (p.SetupScript == "" || bootstrapped):
+		case step == StepMounts && len(p.Volumes) == 0:
 		case step == StepAccount && unclaimed:
 			// A pool server waits for its user: a claim makes the account.
 		default:
 			p.Steps = append(p.Steps, step)
 		}
 	}
-	if state != StateProvisioning && state != StateBootstrapping {
+	// A claim whose job hasn't attached the volumes yet starts no run:
+	// its steps would miss them (§7.5).
+	if (state != StateProvisioning && state != StateBootstrapping) || claimPending {
 		p.Steps = nil
 		return p, nil
 	}

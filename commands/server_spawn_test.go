@@ -39,6 +39,10 @@ status)
   cat >/dev/null
   printf '%s\n' '{"result":{"state":"gone"}}'
   ;;
+volume-*)
+  cat >/dev/null
+  exit 64
+  ;;
 *)
   cat >/dev/null
   printf '%s\n' '{"result":{}}'

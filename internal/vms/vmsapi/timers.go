@@ -78,6 +78,9 @@ func DetailJSON(ctx context.Context, svc *vms.Service, v vms.VM) (gen.VM, error)
 	if err != nil {
 		return gen.VM{}, err
 	}
+	if err := withVolumes(ctx, svc, &out[0]); err != nil {
+		return gen.VM{}, err
+	}
 	return out[0], nil
 }
 

@@ -193,6 +193,14 @@ var DefaultRules = map[string]Rule{
 	"POST /api/vms/{id}/extend":  {Scope: ScopeVMControl},
 	"GET /api/vms/{id}/events":   {},
 	"GET /api/vms/{id}/stream":   {},
+
+	// Volumes (PRD §7.9, §13.3): reading takes any token, and changes
+	// vm_control; the handlers check whose volumes they are.
+	"GET /api/volumes":              {},
+	"GET /api/volumes/{id}":         {},
+	"PATCH /api/volumes/{id}":       {Scope: ScopeVMControl},
+	"POST /api/volumes/{id}/attach": {Scope: ScopeVMControl},
+	"POST /api/volumes/{id}/detach": {Scope: ScopeVMControl},
 	// Host keys (§7.11.7): the owner and admins read them; only admins
 	// decide on one.
 	"GET /api/vms/{id}/host-keys":                         {},
@@ -209,6 +217,7 @@ var DefaultRules = map[string]Rule{
 	// handlers check whose servers they are with the API's rules.
 	"GET /vms":                 ruleRead,
 	"GET /vms/new":             ruleRead,
+	"GET /volumes":             ruleRead,
 	"POST /vms":                ruleBrowser,
 	"GET /vms/{id}":            ruleRead,
 	"GET /vms/{id}/terminal":   ruleBrowser,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -37,6 +38,10 @@ type CreateRequest struct {
 	// it waits for the provider to recover (§7.34.4). Without it such a
 	// create answers ErrProviderDegraded.
 	Queue bool
+	// DataSize is the size of a new data volume, at least the template's
+	// data.size, which 0 takes (§7.9.4). A data volume that exists keeps
+	// its size.
+	DataSize int64
 }
 
 // Owner of a create: the user the server is for.
@@ -72,6 +77,10 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		return VM{}, jobs.Job{}, &InvalidError{Field: "name",
 			Problem: "must be at most 32 lowercase letters, digits and hyphens, starting with a letter or digit, not ending with a hyphen and not shaped like a server id"}
 	}
+	if req.DataSize != 0 && (req.DataSize < int64(tpl.Settings.Data.Size) || req.DataSize > MaxVolumeSize) {
+		return VM{}, jobs.Job{}, &InvalidError{Field: "data_size", Problem: fmt.Sprintf("must be from the template's %s to %s",
+			config.FormatSize(int64(tpl.Settings.Data.Size)), config.FormatSize(MaxVolumeSize))}
+	}
 	if problem := s.installProblem(tpl); problem != "" {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: problem}
 	}
@@ -102,21 +111,43 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		} else if taken {
 			return ErrNameTaken
 		}
+		plan, err := s.planVolumesTx(ctx, tx, c.UserID, tpl.Settings.Provider, providerID, region, v.Name, tpl.Settings, req.DataSize)
+		if err != nil {
+			return err
+		}
 		if s.quotas != nil {
 			var err error
-			if v.Warnings, err = s.quotas.CheckTx(ctx, tx, record, c.UserID, ""); err != nil {
+			if v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", plan.newBytes); err != nil {
 				return err
 			}
 		}
 		// A create that matches the template's warm pool claims a ready
-		// server from it (§7.5), even while the provider is degraded.
-		claimed, ok, err := s.claimTx(ctx, tx, c, tpl, region, v.Name)
+		// server from it (§7.5), even while the provider is degraded,
+		// unless its volumes need attaching and the provider can't, or
+		// its home is a fresh one, which only a new instance gets.
+		noAttach, err := s.cantAttach(ctx, tx, tpl.Settings.Provider)
 		if err != nil {
 			return err
+		}
+		ok := false
+		var claimed VM
+		if plan.none || (!noAttach && plan.homeMode != HomeFresh) {
+			if claimed, ok, err = s.claimTx(ctx, tx, c, tpl, region, v.Name); err != nil {
+				return err
+			}
 		}
 		if ok {
 			claimed.Warnings = v.Warnings
 			v = claimed
+			if err := s.applyVolumesTx(ctx, tx, v, plan); err != nil {
+				return err
+			}
+			if !plan.none {
+				// Its agent waits for the claim job to attach them.
+				if _, err := tx.ExecContext(ctx, `UPDATE vms SET claim_pending = 1 WHERE id = ?`, v.ID); err != nil {
+					return err
+				}
+			}
 			return s.claimedTx(ctx, tx, record, c, tpl, &v, req, &job)
 		}
 		if !req.Queue && degraded {
@@ -129,6 +160,9 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 			return err
 		}
 		if err := s.eventTx(ctx, tx, v.ID, "state", string(StatePending)); err != nil {
+			return err
+		}
+		if err := s.applyVolumesTx(ctx, tx, v, plan); err != nil {
 			return err
 		}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.create", Target: target(v), Details: map[string]any{

@@ -16,7 +16,8 @@ import (
 )
 
 // Fake is an in-memory provider. It supports the instance modes, regions
-// and sizes, and answers the volume and snapshot modes unsupported. Its
+// and sizes, and answers the snapshot modes unsupported, and the volume
+// modes too unless Volumes is set. Its
 // state blob for an instance is {"instance_id": id}, and a call for an
 // instance whose state doesn't match fails, so a caller that doesn't
 // hand the state back is caught. It is safe for concurrent use.
@@ -26,8 +27,17 @@ type Fake struct {
 	// NoStartUserData makes start leave the request's user-data
 	// undelivered, as a provider that can't deliver it does (§7.4.5).
 	NoStartUserData bool
+	// Volumes makes it support volume-create, volume-delete, and, unless
+	// NoAttach is set, volume-attach, volume-detach and volume-resize, as
+	// a provider whose volumes are made apart from instances and mounted
+	// from the ids in a create request. NoAttach answers the three
+	// unsupported, as the Docker example does (§7.3.5).
+	Volumes  bool
+	NoAttach bool
 
 	mu        sync.Mutex
+	monthly   float64
+	volumes   map[string]*FakeVolume
 	hourly    float64
 	next      int
 	instances map[string]*fakeInstance
@@ -141,6 +151,28 @@ func (f *Fake) costed(resp providers.Response) providers.Response {
 	return resp
 }
 
+// volumesCosted adds the monthly rate SetVolumeMonthlyCents asked for
+// to a create's estimate, for each volume of the request with an id.
+func (f *Fake) volumesCosted(resp providers.Response, vols []providers.Volume) providers.Response {
+	if f.monthly == 0 {
+		return resp
+	}
+	est := providers.CostEstimate{MonthlyCents: map[string]float64{}}
+	if resp.CostEstimate != nil {
+		est = *resp.CostEstimate
+		est.MonthlyCents = map[string]float64{}
+	}
+	for _, v := range vols {
+		if v.ID != "" {
+			est.MonthlyCents[v.ID] = f.monthly
+		}
+	}
+	if len(est.MonthlyCents) > 0 {
+		resp.CostEstimate, resp.CostProblem = providers.CheckEstimate(&est)
+	}
+	return resp
+}
+
 // Call runs req.
 func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	f.mu.Lock()
@@ -171,8 +203,23 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 	case providers.ModeCreate:
 		f.next++
 		id := fmt.Sprintf("i-%d", f.next)
+		for _, v := range req.Volumes {
+			if v.ID == "" {
+				continue
+			}
+			if vol := f.volumes[v.ID]; vol == nil || (vol.Instance != "" && f.instances[vol.Instance] != nil) {
+				f.next--
+				return providers.Response{}, f.err(req.Mode, providers.KindExit, fmt.Errorf("volume %q is missing or attached", v.ID))
+			}
+		}
 		f.instances[id] = &fakeInstance{state: providers.StateRunning, labels: maps.Clone(req.Labels)}
-		return f.costed(result(providers.CreateResult{InstanceID: id, Addresses: providers.Addresses{Private: []string{"10.0.0.1"}}}, &id)), nil
+		for _, v := range req.Volumes {
+			if v.ID != "" {
+				f.volumes[v.ID].Instance = id
+			}
+		}
+		resp := f.costed(result(providers.CreateResult{InstanceID: id, Addresses: providers.Addresses{Private: []string{"10.0.0.1"}}}, &id))
+		return f.volumesCosted(resp, req.Volumes), nil
 	case providers.ModeStart, providers.ModeStop, providers.ModeDestroy, providers.ModeStatus:
 		return f.instanceCall(req)
 	case providers.ModeList:
@@ -184,6 +231,14 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 			}
 		}
 		return result(out, nil), nil
+	case providers.ModeVolumeCreate, providers.ModeVolumeDelete:
+		if f.Volumes {
+			return f.volumeCall(req)
+		}
+	case providers.ModeVolumeAttach, providers.ModeVolumeDetach, providers.ModeVolumeResize:
+		if f.Volumes && !f.NoAttach {
+			return f.volumeCall(req)
+		}
 	case providers.ModeRegions:
 		return result(providers.RegionsResult{Regions: FakeRegions}, nil), nil
 	case providers.ModeSizes:
@@ -226,6 +281,12 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 		in.state = providers.StateStopped
 	case providers.ModeDestroy:
 		delete(f.instances, req.InstanceID)
+		// Its volumes are kept, no longer attached.
+		for _, v := range f.volumes {
+			if v.Instance == req.InstanceID {
+				v.Instance = ""
+			}
+		}
 		gone := ""
 		return result(struct{}{}, &gone), nil
 	case providers.ModeStatus:

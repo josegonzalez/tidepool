@@ -46,9 +46,13 @@ type serversAPI struct {
 	keys *hostkeys.Service
 }
 
-func newServersAPI(t *testing.T) *serversAPI {
+func newServersAPI(t *testing.T) *serversAPI { t.Helper(); return newServersAPIOn(t, nil) }
+
+// newServersAPIOn serves the servers API on a vmstest env on the
+// provider p, the Fake when nil.
+func newServersAPIOn(t *testing.T, p providers.Provider) *serversAPI {
 	t.Helper()
-	s := &serversAPI{Env: vmstest.New(t, nil)}
+	s := &serversAPI{Env: vmstest.New(t, p)}
 	s.keys = hostkeys.New(hostkeys.Options{Store: s.Store, Recorder: s.Recorder, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	s.drain.Store(true)
 	signIn := func(next http.Handler) http.Handler {
@@ -71,6 +75,7 @@ func newServersAPI(t *testing.T) *serversAPI {
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
 			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
+			vmsapi.MountVolumes(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)
 			quotasapi.Mount(quotasapi.Options{Service: s.Quotas})(r)
 			vmsapi.MountPools(s.Service)(r)

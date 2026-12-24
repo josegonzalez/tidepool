@@ -418,9 +418,13 @@ func (c *connector) create(ctx context.Context, term *Term, u auth.User, name st
 		v, _, err := c.o.Fleet.Create(ctx, cr, vms.CreateRequest{Name: name, Template: tpl.ID, Region: region})
 		var ie *vms.InvalidError
 		var qe *quotas.ExceededError
+		var ue *vms.VolumeInUseError
 		switch {
 		case errors.As(err, &qe):
 			return vms.VM{}, &Refusal{Code: CodeQuotaExceeded, Message: "the server can't be created: " + qe.Message()}
+		case errors.As(err, &ue):
+			// The holder is the user's own server (§7.9.3).
+			return vms.VM{}, &Refusal{Code: CodeCreateFailed, Message: "the server can't be created: " + ue.Message()}
 		case errors.As(err, &ie):
 			return vms.VM{}, &Refusal{Code: CodeCreateFailed, Message: "the server can't be created: " + ie.Problem}
 		case errors.Is(err, vms.ErrNameTaken):

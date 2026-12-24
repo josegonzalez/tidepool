@@ -64,7 +64,7 @@ func TestBootstrapErrorKeepsItsStart(t *testing.T) {
 // certificates are revoked.
 func TestCreateRetryStartsTheBootstrapOver(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{})
 	hang := e.fake.HangNext()
 	ran := make(chan error, 1)
@@ -166,7 +166,7 @@ func (e *env) liveCerts(id string) []string {
 // revoked.
 func TestEarlierInstanceBootstrapsDuringARetry(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	v, job := e.create(vms.CreateRequest{})
 	// Attempt 1 makes A, whose agent joins, and runs out of time.
 	hang := e.fake.HangNext()

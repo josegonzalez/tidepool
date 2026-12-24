@@ -61,18 +61,32 @@ func (s *Service) closePeriodTx(ctx context.Context, tx *sql.Tx, id string, now 
 	if pool.String == PoolUnclaimed {
 		billed = "pool"
 	}
-	start, end := from.Time.UTC(), now.UTC()
+	return s.ledgerTx(ctx, tx, ledgerRow{vmID: id, template: template, billed: billed, rate: rate}, from.Time, now)
+}
+
+// ledgerRow is what a cost period is for: a server's instance (vmID) or
+// a volume (volumeID), at an hourly rate (null for none).
+type ledgerRow struct {
+	vmID, volumeID, template, billed string
+	rate                             sql.NullFloat64
+}
+
+// ledgerTx writes the period from..now of r into the ledger, split at
+// UTC month boundaries.
+func (s *Service) ledgerTx(ctx context.Context, tx *sql.Tx, r ledgerRow, from, now time.Time) error {
+	start, end := from.UTC(), now.UTC()
 	for start.Before(end) {
 		stop := quotas.MonthStart(start).AddDate(0, 1, 0)
 		if stop.After(end) {
 			stop = end
 		}
 		cents := 0.0
-		if rate.Valid {
-			cents = stop.Sub(start).Hours() * rate.Float64
+		if r.rate.Valid {
+			cents = stop.Sub(start).Hours() * r.rate.Float64
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO cost_ledger (vm_id, template_id, period_start, period_end, hourly_cents,
-			estimate_cents, billed_to) VALUES (?, ?, ?, ?, ?, ?, ?)`, id, template, start, stop, rate, cents, billed); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cost_ledger (vm_id, volume_id, template_id, period_start, period_end,
+			hourly_cents, estimate_cents, billed_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, nullStr(r.vmID), nullStr(r.volumeID),
+			r.template, start, stop, r.rate, cents, r.billed); err != nil {
 			return err
 		}
 		start = stop

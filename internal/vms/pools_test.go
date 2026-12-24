@@ -161,7 +161,7 @@ func TestPoolFillsAndStaysOutOfLists(t *testing.T) {
 
 func TestPoolClaim(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	tpl := e.warm(`{"mode": "fixed", "size": 2}`)
 	var refreshed []string
 	e.svc.SetRefresh(func(_ context.Context, id string) error { refreshed = append(refreshed, id); return nil })
@@ -229,7 +229,7 @@ func TestPoolClaim(t *testing.T) {
 
 func TestPoolMismatchProvisionsFresh(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
+	e := newEnvKnown(t)
 	tpl := e.warm(`{"mode": "fixed", "size": 1}`)
 	e.fill(tpl.ID)
 	// Another region provisions a server of its own.

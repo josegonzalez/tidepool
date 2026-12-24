@@ -11,7 +11,7 @@
 //
 // Concurrent servers counts the user's servers that use compute
 // (pending, provisioning, bootstrapping, running and stopping). Storage
-// counts their volumes, which arrive with M8, so it is 0 until then.
+// counts every home and data volume they have at its provisioned size.
 // Server hours and the estimated cost count the current UTC calendar
 // month, from the cost ledger that internal/vms keeps and the servers'
 // open periods. Job quotas are kept but not enforced until jobs arrive
@@ -259,7 +259,7 @@ func (e *ExceededError) Message() string {
 		return fmt.Sprintf("you have %d of your %s concurrent servers running or starting; stop or terminate one first",
 			int(e.Used), q.LimitText())
 	case Storage:
-		return fmt.Sprintf("your volumes use %s of your %s storage quota; delete a volume first",
+		return fmt.Sprintf("your volumes use %s of your %s storage quota, counting every home and data volume you have, attached or not",
 			config.FormatSize(int64(e.Used)), q.LimitText())
 	case VMHours:
 		return fmt.Sprintf("you have used %s of your %s server hours this month", hours(e.Used), q.LimitText())
@@ -437,6 +437,14 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 		AND state IN (`+placeholders(len(LiveStates))+`)`, args...).Scan(&u.ConcurrentVMs); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting servers: %w", err)
 	}
+	// Every home and data volume counts at its provisioned size,
+	// attached or not, and one being grown at its new size; a lost one
+	// (the provider's answer to making it never came) doesn't.
+	if err := q.QueryRowContext(ctx, `SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes
+		WHERE owner_id = ? AND state != 'lost'`, userID).
+		Scan(&u.StorageBytes); err != nil {
+		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)
+	}
 	now := s.clock.Now().UTC()
 	m, err := s.month(ctx, q, userID, now)
 	if err != nil {
@@ -512,8 +520,52 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 			m.known = true
 		}
 	}
-	return m, rows.Err()
+	if err := rows.Err(); err != nil {
+		return spend{}, err
+	}
+	_ = rows.Close()
+	cents, known, err := volumeMonth(ctx, q, userID, start, now)
+	m.cents += cents
+	m.known = m.known || known
+	return m, err
 }
+
+// volumeMonth sums the cost of the user's volumes in the UTC month from
+// start to now (§7.21.2): the ledger's volume periods and each volume's
+// open period at its monthly rate over 730 hours. Volumes add no hours.
+func volumeMonth(ctx context.Context, q Querier, userID string, start, now time.Time) (float64, bool, error) {
+	var cents float64
+	var known bool
+	if err := q.QueryRowContext(ctx, `SELECT coalesce(sum(estimate_cents), 0), count(hourly_cents) > 0 FROM cost_ledger
+		WHERE billed_to = ? AND volume_id IS NOT NULL AND period_end > ?`, userID, start).Scan(&cents, &known); err != nil {
+		return 0, false, fmt.Errorf("quotas: reading the volumes' cost: %w", err)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT accrued_at, monthly_cents FROM volumes
+		WHERE owner_id = ? AND accrued_at IS NOT NULL AND monthly_cents IS NOT NULL`, userID)
+	if err != nil {
+		return 0, false, fmt.Errorf("quotas: reading the volumes' cost: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var from time.Time
+		var monthly float64
+		if err := rows.Scan(&from, &monthly); err != nil {
+			return 0, false, err
+		}
+		known = true
+		if from.Before(start) {
+			from = start
+		}
+		if now.After(from) {
+			cents += now.Sub(from).Hours() * monthly / hoursPerMonth
+		}
+	}
+	return cents, known, rows.Err()
+}
+
+// hoursPerMonth is the hours a monthly rate counts, as internal/vms's
+// HoursPerMonth.
+const hoursPerMonth = 730
 
 // Status returns the user's quotas in effect and their use.
 func (s *Service) Status(ctx context.Context, userID string) (Status, error) {

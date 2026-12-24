@@ -1,0 +1,748 @@
+package vms
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/providers"
+)
+
+// Volumes (§7.9.1-§7.9.4). A user's home volume is one per provider and
+// region, and a data volume belongs to a server name, one per owner,
+// name, provider and region. A create picks both in its transaction:
+// it reuses the ones that exist and aren't attached to a live server,
+// and records new ones as creating; each is attached to the server
+// there, so two creates can't take the same volume. The create job has
+// the provider make the new ones (volume-create) and passes every
+// volume's id in its create request, which mounts them (§7.3.2); a pool
+// claim attaches them to the running instance (volume-attach) instead.
+// The agent's mounts step then gives each mount's root to the owner.
+// Terminate detaches them (volume-detach, where the provider can) and,
+// once the instance is gone, records them as available again; a failed
+// server's cleanup does the same. Volumes are never deleted here.
+//
+// When the user's home volume is attached to another live server, the
+// template's home.second_server decides: refuse fails the create naming
+// that server, and fresh gives the new server an empty home of its own
+// (a volume spec without an id, scratch space the provider removes with
+// the instance). snapshot_copy needs snapshots (M8.5) and require_network
+// another home mode, which template validation refuses with block.
+//
+// A provider that answers volume-create unsupported has no volumes: the
+// server is made without any, its home and data on the instance's own
+// disk, and the progress log says so.
+
+// Volume kinds.
+const (
+	VolumeHome = "home"
+	VolumeData = "data"
+)
+
+// Volume states.
+const (
+	VolumeCreating  = "creating"
+	VolumeAvailable = "available"
+	VolumeAttached  = "attached"
+	VolumeAttaching = "attaching"
+	VolumeDetaching = "detaching"
+	VolumeResizing  = "resizing"
+	// VolumeLost is a volume whose volume-create was called but whose
+	// answer never came: the provider may have made it. It is kept, with
+	// its provider state, for expiry and offboarding, and isn't counted
+	// toward storage or used again.
+	VolumeLost = "lost"
+)
+
+// How a server got its home (vms.home_mode).
+const (
+	// HomeVolume is the owner's home volume.
+	HomeVolume = "volume"
+	// HomeFresh is an empty home of the server's own, discarded at
+	// terminate, as the owner's home volume was attached to another
+	// server when it was created.
+	HomeFresh = "fresh"
+)
+
+// MaxVolumeSize is the largest volume a user may ask for: 16 TiB, the
+// largest block volume of the shipped clouds.
+const MaxVolumeSize int64 = 16 << 40
+
+// LabelVolume names a volume on the provider's resources (§7.1.4).
+const LabelVolume = "tidepool.volume"
+
+// Volume is a home or data volume.
+type Volume struct {
+	ID        string
+	Kind      string
+	OwnerID   string
+	OwnerName string
+	// VMName is the server name a data volume belongs to.
+	VMName           string
+	ProviderID       string
+	Region           string
+	ProviderVolumeID string
+	SizeBytes        int64
+	State            string
+	// AttachedVMID is the server the volume is attached to, and
+	// AttachedVMName its name.
+	AttachedVMID   string
+	AttachedVMName string
+	LastDetachedAt time.Time
+	// Error is the last failed change's, safe to show.
+	Error string
+	// Cost is the provider's last monthly estimate for the volume.
+	Cost      VolumeCost
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// VolumeCost is a volume's estimated cost (§7.21.2).
+type VolumeCost struct {
+	MonthlyCents float64
+	Known        bool
+}
+
+// VolumeInUseError is a create whose volume is attached to another
+// live server, VMID, or, when Change is set, being changed (attaching,
+// detaching or resizing) at the provider.
+type VolumeInUseError struct {
+	Kind   string
+	VMID   string
+	VMName string
+	Change string
+}
+
+func (e *VolumeInUseError) Error() string { return "vms: " + e.Message() }
+
+// Message says which server holds the volume, safe to show.
+func (e *VolumeInUseError) Message() string {
+	if e.VMID == "" {
+		return fmt.Sprintf("your %s is %s; try again once that is done", volumeLabel(e.Kind), e.Change)
+	}
+	if e.Kind == VolumeHome {
+		return fmt.Sprintf("your home volume is attached to your server %s; terminate it first, or use a template whose second-server home isn't refuse", e.VMName)
+	}
+	return fmt.Sprintf("the data volume is attached to your server %s; detach it or terminate that server first", e.VMName)
+}
+
+// ErrVolumeNotFound means there is no such volume, or the caller can't
+// see it.
+var ErrVolumeNotFound = errors.New("vms: no such volume")
+
+const volumeColumns = `o.id, o.kind, o.owner_id, coalesce(u.username, ''), coalesce(o.vm_name, ''), o.provider_id, o.region,
+	coalesce(o.provider_volume_id, ''), o.size_bytes, o.state, coalesce(o.attached_vm_id, ''), coalesce(a.name, ''),
+	o.last_detached_at, coalesce(o.error, ''), o.monthly_cents, o.created_at, o.updated_at`
+
+const volumeFrom = ` FROM volumes o LEFT JOIN users u ON u.id = o.owner_id LEFT JOIN vms a ON a.id = o.attached_vm_id`
+
+func scanVolume(r scanner) (Volume, error) {
+	var v Volume
+	var detached sql.NullTime
+	var rate sql.NullFloat64
+	if err := r.Scan(&v.ID, &v.Kind, &v.OwnerID, &v.OwnerName, &v.VMName, &v.ProviderID, &v.Region, &v.ProviderVolumeID,
+		&v.SizeBytes, &v.State, &v.AttachedVMID, &v.AttachedVMName, &detached, &v.Error, &rate, &v.CreatedAt, &v.UpdatedAt); err != nil {
+		return Volume{}, err
+	}
+	v.LastDetachedAt = detached.Time
+	v.Cost = VolumeCost{MonthlyCents: rate.Float64, Known: rate.Valid}
+	return v, nil
+}
+
+func queryVolumes(ctx context.Context, q querier, where string, args ...any) ([]Volume, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+volumeColumns+volumeFrom+` WHERE `+where+` ORDER BY o.kind DESC, o.created_at, o.id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("vms: reading volumes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Volume
+	for rows.Next() {
+		v, err := scanVolume(rows)
+		if err != nil {
+			return nil, fmt.Errorf("vms: reading volumes: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Volumes returns the owner's volumes, homes first, oldest first.
+func (s *Service) Volumes(ctx context.Context, ownerID string) ([]Volume, error) {
+	return queryVolumes(ctx, s.st.ReadDB(), `o.owner_id = ?`, ownerID)
+}
+
+// VMVolumes returns the volumes attached to the server.
+func (s *Service) VMVolumes(ctx context.Context, vmID string) ([]Volume, error) {
+	return queryVolumes(ctx, s.st.ReadDB(), `o.attached_vm_id = ?`, vmID)
+}
+
+// GetVolume returns the volume with the id.
+func (s *Service) GetVolume(ctx context.Context, id string) (Volume, error) {
+	return getVolume(ctx, s.st.ReadDB(), id)
+}
+
+func getVolume(ctx context.Context, q querier, id string) (Volume, error) {
+	list, err := queryVolumes(ctx, q, `o.id = ?`, id)
+	if err != nil {
+		return Volume{}, err
+	}
+	if len(list) == 0 {
+		return Volume{}, ErrVolumeNotFound
+	}
+	return list[0], nil
+}
+
+// Home is how a server got its home (§7.9.3): Mode is HomeVolume,
+// HomeFresh or "" for none, and for HomeFresh HolderID and HolderName
+// name the server that held the owner's home volume.
+type Home struct {
+	Mode       string
+	HolderID   string
+	HolderName string
+}
+
+// HomeOf returns how the server got its home. A fresh home names its
+// holder only while the holder is live: once it is terminated, the home
+// volume is free for the owner's next server.
+func (s *Service) HomeOf(ctx context.Context, vmID string) (Home, error) {
+	var h Home
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.home_mode, coalesce(h.id, ''), coalesce(h.name, '')
+		FROM vms v LEFT JOIN vms h ON h.id = v.home_holder_vm_id AND h.state != 'terminated' WHERE v.id = ?`, vmID).
+		Scan(&h.Mode, &h.HolderID, &h.HolderName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Home{}, ErrNotFound
+	}
+	return h, err
+}
+
+// volumeTarget is a volume's audit target.
+func volumeTarget(v Volume) audit.Target {
+	name := "home"
+	if v.Kind == VolumeData {
+		name = "data volume of " + v.VMName
+	}
+	return audit.Target{Type: "volume", ID: v.ID, Name: name + " in " + v.Region}
+}
+
+// volumeLabel is a volume's line in the progress log.
+func volumeLabel(kind string) string {
+	if kind == VolumeHome {
+		return "home volume"
+	}
+	return "data volume"
+}
+
+// volumePlan is what a create's volumes will be: the home and data
+// volumes it reuses (an ID that exists) or makes (no ID), and its home
+// mode.
+type volumePlan struct {
+	// none is a create that gets no volumes: the provider has none.
+	none bool
+	home *Volume
+	data *Volume
+	// homeMode is HomeVolume, HomeFresh or "".
+	homeMode string
+	holder   string
+	// newBytes is what the volumes it makes add to the owner's storage.
+	newBytes int64
+}
+
+// planVolumesTx decides a create's volumes, in its transaction: the
+// owner's home volume in the provider and region when the template's
+// home mode is block, and the data volume of the server name there,
+// dataSize (0 for the template's default) when it is new. A provider that
+// answered volume-create unsupported gets none.
+func (s *Service) planVolumesTx(ctx context.Context, tx *sql.Tx, owner, providerName, providerID, region, name string,
+	set config.TemplateSettings, dataSize int64) (volumePlan, error) {
+	known, err := s.volumeMode(ctx, tx, providerName, providers.ModeVolumeCreate)
+	if err != nil {
+		return volumePlan{}, err
+	}
+	if known == modeUnsupported {
+		return volumePlan{none: true}, nil
+	}
+	// A provider that hasn't answered is planned volumes: its first
+	// create asks it, and the storage quota counts them meanwhile.
+	var p volumePlan
+	if dataSize == 0 {
+		dataSize = int64(set.Data.Size)
+	}
+	if set.Home.Mode == "block" {
+		home, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'home' AND o.owner_id = ? AND o.provider_id = ? AND o.region = ? AND o.state != 'lost'`,
+			owner, providerID, region)
+		if err != nil {
+			return volumePlan{}, err
+		}
+		switch {
+		case home == nil:
+			p.home = &Volume{Kind: VolumeHome, SizeBytes: int64(set.Home.Size)}
+			p.homeMode, p.newBytes = HomeVolume, int64(set.Home.Size)
+		case holder == nil:
+			p.home, p.homeMode = home, HomeVolume
+		case set.Home.SecondServer == "refuse":
+			return volumePlan{}, &VolumeInUseError{Kind: VolumeHome, VMID: holder.ID, VMName: holder.Name}
+		default:
+			// fresh: an empty home for this server only. snapshot_copy
+			// and require_network are refused by template validation.
+			p.homeMode, p.holder = HomeFresh, holder.ID
+		}
+	}
+	data, holder, err := s.findVolumeTx(ctx, tx, `o.kind = 'data' AND o.owner_id = ? AND o.vm_name = ? AND o.provider_id = ? AND o.region = ? AND o.state != 'lost'`,
+		owner, name, providerID, region)
+	if err != nil {
+		return volumePlan{}, err
+	}
+	switch {
+	case data == nil:
+		p.data = &Volume{Kind: VolumeData, VMName: name, SizeBytes: dataSize}
+		p.newBytes += dataSize
+	case holder != nil:
+		return volumePlan{}, &VolumeInUseError{Kind: VolumeData, VMID: holder.ID, VMName: holder.Name, Change: holder.Change}
+	default:
+		p.data = data
+	}
+	return p, nil
+}
+
+// holderRef is what holds a volume: the live server it is attached to
+// (ID and Name), or a change at the provider (Change), or both.
+type holderRef struct{ ID, Name, Change string }
+
+// findVolumeTx returns the volume where matches, and what holds it: the
+// live server it is attached to, or a change being made to it.
+func (s *Service) findVolumeTx(ctx context.Context, tx *sql.Tx, where string, args ...any) (*Volume, *holderRef, error) {
+	list, err := queryVolumes(ctx, tx, where, args...)
+	if err != nil || len(list) == 0 {
+		return nil, nil, err
+	}
+	v := list[0]
+	var h holderRef
+	if busy(v.State) {
+		h.Change = v.State
+	}
+	if v.AttachedVMID != "" {
+		var state string
+		err = tx.QueryRowContext(ctx, `SELECT state FROM vms WHERE id = ?`, v.AttachedVMID).Scan(&state)
+		switch {
+		case errors.Is(err, sql.ErrNoRows) || state == string(StateTerminated):
+		case err != nil:
+			return nil, nil, err
+		default:
+			h.ID, h.Name = v.AttachedVMID, v.AttachedVMName
+		}
+	}
+	if h == (holderRef{}) {
+		return &v, nil, nil
+	}
+	return &v, &h, nil
+}
+
+// applyVolumesTx attaches the plan's volumes to the server v in the
+// create's transaction, recording new ones as creating, and its home
+// mode. Each volume it attaches is audited as volume.attach by the
+// create's actor; a home that is fresh is noted in the progress log.
+func (s *Service) applyVolumesTx(ctx context.Context, tx *sql.Tx, v VM, p volumePlan) error {
+	if p.none {
+		return nil
+	}
+	now := s.clock.Now().UTC()
+	for _, vol := range []*Volume{p.home, p.data} {
+		if vol == nil {
+			continue
+		}
+		if vol.ID == "" {
+			vol.ID, vol.OwnerID, vol.ProviderID, vol.Region, vol.State = newID(), v.OwnerID, v.ProviderID, v.Region, VolumeCreating
+			if _, err := tx.ExecContext(ctx, `INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, size_bytes,
+				state, attached_vm_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				vol.ID, vol.Kind, v.OwnerID, nullStr(vol.VMName), v.ProviderID, v.Region, vol.SizeBytes, VolumeCreating,
+				v.ID, now, now); err != nil {
+				return err
+			}
+		} else {
+			state := VolumeAttached
+			if vol.ProviderVolumeID == "" {
+				state = VolumeCreating
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = ?, state = ?, error = NULL, updated_at = ?
+				WHERE id = ?`, v.ID, state, now, vol.ID); err != nil {
+				return err
+			}
+			if vol.ProviderVolumeID == "" {
+				// Never made: the create makes it, and audits that.
+				continue
+			}
+			if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "volume.attach", Target: volumeTarget(*vol),
+				Details: map[string]any{"vm": v.ID, "vm_name": v.Name, "reason": "create"}}); err != nil {
+				return err
+			}
+			if err := s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s (%s) is reattached", volumeLabel(vol.Kind),
+				config.FormatSize(vol.SizeBytes))); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ?, home_holder_vm_id = ? WHERE id = ?`,
+		p.homeMode, nullStr(p.holder), v.ID); err != nil {
+		return err
+	}
+	if p.homeMode == HomeFresh {
+		var holder string
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM vms WHERE id = ?`, p.holder).Scan(&holder); err != nil {
+			return err
+		}
+		return s.eventTx(ctx, tx, v.ID, "volumes", "a fresh home: your home volume is on "+holder)
+	}
+	return nil
+}
+
+// createVolumes has the provider make the server's volumes that are
+// still creating, for its create (or claim), and records each one's id.
+// It reports false when the provider has no volumes: the server's
+// volumes are then released, the server gets none, and the progress log
+// says so.
+func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSettings) (bool, error) {
+	vols, err := s.VMVolumes(ctx, v.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, vol := range vols {
+		if vol.State != VolumeCreating {
+			continue
+		}
+		req := providers.Request{Mode: providers.ModeVolumeCreate, Region: v.Region,
+			Labels: map[string]string{LabelInstallation: s.installation, LabelVolume: vol.ID},
+			Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
+				Arch: v.Arch, ProviderOptions: set.ProviderOptions},
+			Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes, MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
+		// From here the provider may make it even if its answer is lost.
+		first, err := s.markCreateCalled(ctx, vol.ID)
+		if err != nil {
+			return false, err
+		}
+		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
+		if first && definite(err) {
+			// The provider answered that it made nothing.
+			if _, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE volumes SET create_called_at = NULL WHERE id = ?`,
+				vol.ID); err != nil {
+				return false, err
+			}
+		}
+		if errors.Is(err, providers.ErrUnsupported) || err == nil {
+			if name, nerr := s.providerName(ctx, v); nerr == nil {
+				s.learnVolumeMode(ctx, name, providers.ModeVolumeCreate, err == nil)
+			}
+		}
+		if errors.Is(err, providers.ErrUnsupported) {
+			return false, s.noVolumes(ctx, v)
+		}
+		if err != nil {
+			return false, err
+		}
+		var res providers.VolumeResult
+		_ = resp.Decode(&res)
+		if err := s.volumeMade(ctx, v, vol, res.VolumeID, resp); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// markCreateCalled records that volume-create is called for the volume,
+// reporting whether this is the first call.
+func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error) {
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
+		s.clock.Now().UTC(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// definite reports whether a provider call failed with an answer that
+// it did nothing: an error from the provider that isn't a timeout, a
+// cancellation or a response that couldn't be read, any of which may
+// follow a change the provider made.
+func definite(err error) bool {
+	perr, ok := errors.AsType[*providers.Error](err)
+	return ok && perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse
+}
+
+// volumeResource is a volume's provider resource (§7.3.2).
+func volumeResource(id string) string { return "volume:" + id }
+
+// volumeMade records the provider's id of a volume it made, and its
+// rate, audited as volume.create by the system.
+func (s *Service) volumeMade(ctx context.Context, v VM, vol Volume, providerID string, resp providers.Response) error {
+	ctx = context.WithoutCancel(ctx)
+	now := s.clock.Now().UTC()
+	rate, known := s.volumeRate(vol, providerID, resp)
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var r any
+		if known {
+			r = rate
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET provider_volume_id = ?, state = 'attached', monthly_cents = ?,
+			accrued_at = ?, updated_at = ? WHERE id = ?`, providerID, r, now, now, vol.ID); err != nil {
+			return err
+		}
+		vol.ProviderVolumeID = providerID
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "volume.create", Target: volumeTarget(vol),
+			Details: map[string]any{"kind": vol.Kind, "size": config.FormatSize(vol.SizeBytes), "provider_volume_id": providerID,
+				"vm": v.ID, "vm_name": v.Name}}); err != nil {
+			return err
+		}
+		return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("%s %s made (%s)", volumeLabel(vol.Kind), providerID,
+			config.FormatSize(vol.SizeBytes)))
+	})
+}
+
+// noVolumes releases a server's volumes when its provider has none: the
+// ones never made are deleted, and the server gets no home or data
+// volume.
+func (s *Service) noVolumes(ctx context.Context, v VM) error {
+	ctx = context.WithoutCancel(ctx)
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE attached_vm_id = ? AND provider_volume_id IS NULL`, v.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = 'available', updated_at = ?
+			WHERE attached_vm_id = ?`, s.clock.Now().UTC(), v.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = '', home_holder_vm_id = NULL WHERE id = ?`, v.ID); err != nil {
+			return err
+		}
+		return s.eventTx(ctx, tx, v.ID, "volumes", "the provider has no volumes: the home and data are on the server's own disk, "+
+			"and go when it is terminated")
+	})
+}
+
+// mountPath is where a volume of kind is mounted on the server: the
+// owner's home for a home, the template's data.mount_path for data.
+func (s *Service) mountPath(ctx context.Context, v VM, kind string, set config.TemplateSettings) string {
+	if kind == VolumeData {
+		return set.Data.MountPath
+	}
+	return "/home/" + s.login(ctx, v)
+}
+
+// MountPaths are where the server's home and data volumes are mounted,
+// by kind.
+func (s *Service) MountPaths(ctx context.Context, v VM) (map[string]string, error) {
+	set, err := s.settings(ctx, versions{}, v)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{VolumeHome: s.mountPath(ctx, v, VolumeHome, set), VolumeData: s.mountPath(ctx, v, VolumeData, set)}, nil
+}
+
+// login is the owner's login on the server (§7.9.2).
+func (s *Service) login(ctx context.Context, v VM) string {
+	var username string
+	var uid int
+	// A server whose owner is gone has no account; the fallback names
+	// no one.
+	_ = s.st.ReadDB().QueryRowContext(ctx, `SELECT username, uid FROM users WHERE id = ?`, v.OwnerID).Scan(&username, &uid)
+	return Login(username, uid)
+}
+
+// volumeSpecs are the volumes of the server's create request (§7.3.1):
+// each of its volumes the provider made, by id, and a fresh home's
+// scratch space without one.
+func (s *Service) volumeSpecs(ctx context.Context, v VM, set config.TemplateSettings) ([]providers.Volume, error) {
+	vols, err := s.VMVolumes(ctx, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []providers.Volume
+	for _, vol := range vols {
+		if vol.ProviderVolumeID == "" {
+			continue
+		}
+		out = append(out, providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes,
+			MountPath: s.mountPath(ctx, v, vol.Kind, set)})
+	}
+	home, err := s.HomeOf(ctx, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	if home.Mode == HomeFresh {
+		out = append(out, providers.Volume{Kind: VolumeHome, SizeBytes: int64(set.Home.Size), MountPath: s.mountPath(ctx, v, VolumeHome, set)})
+	}
+	return out, nil
+}
+
+// detachVolumes has the provider detach the server's volumes from its
+// instance before terminate destroys it (§7.4.5). A provider that can't
+// detach (the Docker example) releases them with the instance.
+func (s *Service) detachVolumes(ctx context.Context, v VM) error {
+	if v.InstanceID == "" {
+		return nil
+	}
+	vols, err := s.VMVolumes(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	for _, vol := range vols {
+		if vol.ProviderVolumeID == "" {
+			continue
+		}
+		req := providers.Request{Mode: providers.ModeVolumeDetach, Region: v.Region, InstanceID: v.InstanceID,
+			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
+		if _, err := s.callOn(ctx, v, volumeResource(vol.ID), req, ""); err != nil && !errors.Is(err, providers.ErrUnsupported) {
+			return err
+		}
+	}
+	return nil
+}
+
+// releaseVolumesTx records the server's volumes as no longer attached,
+// once its instance is gone, each audited as volume.detach by the
+// system with reason. Volumes never made are dropped: they hold no data,
+// and would count against the storage quota. A volume being changed
+// keeps its state; the change records its outcome (finish).
+func (s *Service) releaseVolumesTx(ctx context.Context, tx *sql.Tx, v VM, reason string) error {
+	vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ?`, v.ID)
+	if err != nil {
+		return err
+	}
+	now := s.clock.Now().UTC()
+	for _, vol := range vols {
+		if vol.ProviderVolumeID == "" {
+			if err := s.dropUnmadeTx(ctx, tx, v, vol, now); err != nil {
+				return err
+			}
+			continue
+		}
+		state := VolumeAvailable
+		if busy(vol.State) {
+			state = vol.State
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, last_detached_at = ?, updated_at = ?
+			WHERE id = ?`, state, now, now, vol.ID); err != nil {
+			return err
+		}
+		if err := s.rec.RecordTx(audit.WithActor(ctx, audit.System), tx, audit.Entry{Action: "volume.detach",
+			Target: volumeTarget(vol), Details: map[string]any{"vm": v.ID, "vm_name": v.Name, "reason": reason}}); err != nil {
+			return err
+		}
+		if err := s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s is detached and kept", volumeLabel(vol.Kind))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropUnmadeTx releases a volume of the server the provider never
+// reported making: one never asked for is deleted, and one whose
+// volume-create was called is kept as lost, with its provider state, as
+// the provider may have made it before its answer was lost.
+func (s *Service) dropUnmadeTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume, now time.Time) error {
+	var called sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT create_called_at FROM volumes WHERE id = ?`, vol.ID).Scan(&called); err != nil {
+		return err
+	}
+	if !called.Valid {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE id = ?`, vol.ID); err != nil {
+			return err
+		}
+		return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s was never made; it is dropped", volumeLabel(vol.Kind)))
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = ?, error = ?, last_detached_at = ?, updated_at = ?
+		WHERE id = ?`, VolumeLost, ErrorVolumeLost, now, now, vol.ID); err != nil {
+		return err
+	}
+	return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s may have been made, but the provider's answer was lost; "+
+		"it is kept as lost", volumeLabel(vol.Kind)))
+}
+
+// ErrorVolumeLost is a lost volume's error.
+const ErrorVolumeLost = "the provider was asked to make it, but its answer never came; it may exist at the provider"
+
+// volumeRate is the monthly rate the provider's estimate gives the
+// volume, keyed by its provider id or its kind, or the estimate's only
+// rate; known is false when it gives none.
+func (s *Service) volumeRate(vol Volume, providerID string, resp providers.Response) (float64, bool) {
+	if resp.CostProblem != "" {
+		s.log.Warn("vms: ignoring the provider's cost estimate", "volume", vol.ID, "problem", resp.CostProblem)
+	}
+	if resp.CostEstimate == nil {
+		return 0, false
+	}
+	rates := resp.CostEstimate.MonthlyCents
+	for _, key := range []string{providerID, vol.Kind} {
+		if r, ok := rates[key]; ok && key != "" {
+			return r, true
+		}
+	}
+	if len(rates) == 1 {
+		for _, r := range rates {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+// setVolumeRateTx records a new monthly rate for the volume, closing its
+// open cost period at the old one first.
+func (s *Service) setVolumeRateTx(ctx context.Context, tx *sql.Tx, id string, rate float64, now time.Time) error {
+	if err := s.closeVolumePeriodTx(ctx, tx, id, now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE volumes SET monthly_cents = ?, accrued_at = ? WHERE id = ?`, rate, now, id)
+	return err
+}
+
+// closeVolumePeriodTx writes the volume's open cost period, from
+// accrued_at to now, into the ledger at its monthly rate (over
+// HoursPerMonth hours), split at UTC month boundaries, billed to its
+// owner. A volume without a rate accrues nothing.
+func (s *Service) closeVolumePeriodTx(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
+	var owner string
+	var from sql.NullTime
+	var rate sql.NullFloat64
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id, accrued_at, monthly_cents FROM volumes WHERE id = ?`, id).
+		Scan(&owner, &from, &rate); err != nil {
+		return err
+	}
+	if !from.Valid || !rate.Valid {
+		return nil
+	}
+	hourly := rate.Float64 / HoursPerMonth
+	return s.ledgerTx(ctx, tx, ledgerRow{volumeID: id, billed: owner, rate: sql.NullFloat64{Float64: hourly, Valid: true}},
+		from.Time, now)
+}
+
+// setVolumeRates records the monthly rates a server create's estimate
+// gives its volumes, keyed by their provider ids. A volume without one
+// keeps its last.
+func (s *Service) setVolumeRates(ctx context.Context, vmID string, resp providers.Response) {
+	if resp.CostEstimate == nil || len(resp.CostEstimate.MonthlyCents) == 0 {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	vols, err := s.VMVolumes(ctx, vmID)
+	if err == nil {
+		err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+			now := s.clock.Now().UTC()
+			for _, vol := range vols {
+				rate, ok := resp.CostEstimate.MonthlyCents[vol.ProviderVolumeID]
+				if !ok || vol.ProviderVolumeID == "" || (vol.Cost.Known && vol.Cost.MonthlyCents == rate) {
+					continue
+				}
+				if err := s.setVolumeRateTx(ctx, tx, vol.ID, rate, now); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		s.log.Error("vms: recording the provider's volume estimates", "vm", vmID, "error", err.Error())
+	}
+}

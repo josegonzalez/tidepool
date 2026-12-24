@@ -166,6 +166,7 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Defaults.Home.Size = 0 }, "defaults.home.size: must be a size above 0"},
 		{func(c *Config) { c.Defaults.Home.SecondServer = "share" }, "defaults.home.second_server: must be one of"},
 		{func(c *Config) { c.Defaults.Home.SecondServer = "require_network" }, "defaults.home.second_server: require_network needs"},
+		{func(c *Config) { c.Defaults.Home.SecondServer = "snapshot_copy" }, "defaults.home.second_server: snapshot_copy needs volume snapshots"},
 		{func(c *Config) { c.Defaults.Data.Size = 0 }, "defaults.data.size"},
 		{func(c *Config) { c.Defaults.Data.MountPath = "workspace" }, "defaults.data.mount_path"},
 		{func(c *Config) { c.Defaults.Data.Expiry = 0 }, "defaults.data.expiry"},

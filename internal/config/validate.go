@@ -386,6 +386,10 @@ func (d TemplateDefaults) validate(ch *checker, p string) {
 	if d.Home.SecondServer == "require_network" && d.Home.Mode == "block" {
 		ch.add(p+"home.second_server", "require_network needs %shome.mode network, not block", p)
 	}
+	if d.Home.SecondServer == "snapshot_copy" {
+		// A read-only copy needs the home's snapshots (M8.5).
+		ch.add(p+"home.second_server", "snapshot_copy needs volume snapshots, which aren't supported yet; use refuse or fresh")
+	}
 	if d.Data.Size <= 0 {
 		ch.add(p+"data.size", "must be a size above 0")
 	}

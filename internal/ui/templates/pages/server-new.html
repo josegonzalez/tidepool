@@ -2,8 +2,9 @@
      generated when empty, a template the caller may use, and one of its
      regions. Picking a template swaps the region row for that
      template's regions, and an optional pause of the new server's
-     timers (§7.8). The options whose features haven't arrived (data
-     size, repo, branch and preset) are left out. */}}
+     timers (§7.8), and the size of a new data volume (§7.9), whose
+     default is the picked template's. The options whose features
+     haven't arrived (repo, branch and preset) are left out. */}}
 {{define "content" -}}
 {{with .Page -}}
 <div id="new-server-panel" class="account-panel" data-panel>
@@ -52,6 +53,13 @@
           {{- else}}
           <span class="muted">The template names no regions; its provider picks.</span>
           {{- end}}
+        </div>
+      </div>
+      <div class="form-row" id="data-size-row">
+        <label class="caption" for="server_data_size">Data volume</label>
+        <div class="field">
+          <input id="server_data_size" type="text" name="data_size" value="{{.DataSize}}" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="{{.DefaultSize}}" aria-describedby="server_data_size_hint{{if eq .Field "data_size"}} new-server-error{{end}}"{{if eq .Field "data_size"}} aria-invalid="true"{{end}}>
+          <span id="server_data_size_hint" class="muted small">Optional. The size of a new data volume, at least the template's {{.DefaultSize}}. A server with the name of one you had keeps its data volume and its size.</span>
         </div>
       </div>
       {{- if .Degraded}}
