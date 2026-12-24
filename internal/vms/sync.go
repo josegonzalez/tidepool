@@ -668,8 +668,8 @@ func (s *Service) manifestOver(ctx context.Context, v VM, set config.TemplateSet
 // measureHome lists the user's home prefix with the control server's
 // keys, for the size the storage quota counts and the objects it holds,
 // and reports whether it did. The presigned keys it accounts for stop
-// counting: those presigned before it began whose key it found, or whose
-// URLs had expired by then. One runs at a time for a home: with force it
+// counting: blobs presigned before it began whose key it found, and any
+// key whose URLs had expired by then. One runs at a time for a home: with force it
 // waits for one in progress, otherwise it measures nothing.
 func (s *Service) measureHome(ctx context.Context, userID string, force bool) bool {
 	mu, _ := s.measuring.LoadOrStore(userID, &sync.Mutex{})
@@ -685,11 +685,13 @@ func (s *Service) measureHome(ctx context.Context, userID string, force bool) bo
 	if err != nil {
 		return false
 	}
-	// The keys presigned before the measurement whose URLs may still be
-	// used: they stop counting only when the listing finds them.
+	// The blobs presigned before the measurement whose URLs may still be
+	// used: they stop counting only when the listing finds them. The
+	// manifest's row counts until its URLs expire, as finding the old
+	// manifest says nothing of a larger one still to come.
 	open := map[string]bool{}
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT key FROM sync_presigns WHERE user_id = ? AND presigned_at <= ? AND expires_at > ?`,
-		userID, start, start)
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT key FROM sync_presigns WHERE user_id = ? AND presigned_at <= ? AND expires_at > ?
+		AND key != ?`, userID, start, start, homesync.ManifestKey)
 	if err != nil {
 		s.log.Warn("vms: measuring a sync home", "user", userID, "error", err.Error())
 		return false
@@ -834,9 +836,11 @@ func (s *Service) SyncStatusOf(ctx context.Context, v VM) (SyncStatus, error) {
 // finished without a final push succeeding since: its instance is
 // stopped, never destroyed, and it becomes stopped with a message,
 // keeping the lease, unpushed, so an admin decides (start it to push, or
-// force a terminate). It reports whether it kept the server.
+// force a terminate). A server with no instance has nothing to push
+// from: its cleanup destroys what is labelled for it and releases the
+// lease. It reports whether it kept the server.
 func (s *Service) keepUnpushed(ctx context.Context, v VM) (bool, error) {
-	if v.OwnerID == "" {
+	if v.OwnerID == "" || v.InstanceID == "" {
 		return false, nil
 	}
 	r, err := readSyncRow(ctx, s.st.ReadDB(), v.OwnerID)
@@ -853,10 +857,8 @@ func (s *Service) keepUnpushed(ctx context.Context, v VM) (bool, error) {
 			return false, nil
 		}
 	}
-	if v.InstanceID != "" {
-		if _, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, ""); err != nil {
-			return false, err
-		}
+	if _, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, ""); err != nil {
+		return false, err
 	}
 	msg := "the server failed holding changes to its sync home it couldn't push, so it is stopped with its instance kept and " +
 		"nothing is lost; start it so it pushes them, or ask an admin to force a terminate, which loses them"

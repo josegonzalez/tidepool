@@ -67,6 +67,27 @@ func TestSyncCleanupKeepsAReadyHolder(t *testing.T) {
 	}
 }
 
+func TestSyncCleanupOfAHolderWithoutAnInstance(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	// A ready, unpushed holder whose create never recorded its instance,
+	// with an instance labelled for it at the provider.
+	v := e.writer()
+	e.exec(`UPDATE sync_homes SET unpushed = 1`)
+	e.exec(`UPDATE vms SET state = 'failed', instance_id = NULL WHERE id = ?`, v.ID)
+	e.runOK(e.enqueue(vms.KindCleanup, v.ID))
+	e.wantState(v.ID, vms.StateFailed)
+	if e.holder(vmstest.Ada) != "" {
+		t.Errorf("holder = %q", e.holder(vmstest.Ada))
+	}
+	if d, _ := e.lastAudit(vmstest.Ada, "home.lease_release"); d["reason"] != "cleanup" {
+		t.Errorf("audit = %v", d)
+	}
+	if !strings.Contains(e.eventLog(v.ID), "instance "+v.InstanceID+" destroyed") {
+		t.Errorf("the labelled instance wasn't destroyed: %s", e.eventLog(v.ID))
+	}
+}
+
 func TestSyncMeasureAccountsForPushedKeys(t *testing.T) {
 	t.Parallel()
 	e := newSyncEnv(t)
@@ -76,9 +97,10 @@ func TestSyncMeasureAccountsForPushedKeys(t *testing.T) {
 	if _, err := e.syncOp(v.ID, homesync.OpPush, root); err != nil {
 		t.Fatal(err)
 	}
-	// The push's keys were found by its measurement, so they stop
-	// counting, and an 8M file in a 10M home can be replaced at once.
-	if bytes, pending, keys := e.measured(); bytes < 8<<20 || pending != 0 || keys != 0 {
+	// The push's blobs were found by its measurement, so they stop
+	// counting (its manifest counts until its URL expires), and an 8M
+	// file in a 10M home can be replaced at once.
+	if bytes, pending, keys := e.measured(); bytes < 8<<20 || pending == 0 || pending > 1<<10 || keys != 0 {
 		t.Errorf("measured %d, pending %d in %d keys", bytes, pending, keys)
 	}
 	e.clock.Advance(2 * time.Minute)
@@ -96,7 +118,7 @@ func TestSyncMeasureAccountsForPushedKeys(t *testing.T) {
 	if err := e.pushed(v.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, pending, keys := e.measured(); pending != 1<<20 || keys != 1 {
+	if _, pending, keys := e.measured(); pending < 1<<20 || pending > 1<<20+1<<10 || keys != 1 {
 		t.Errorf("pending %d in %d keys", pending, keys)
 	}
 	if n, err := e.svc.SweepSync(e.ctx); n != 0 || err != nil {
