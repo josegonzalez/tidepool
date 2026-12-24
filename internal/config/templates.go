@@ -106,6 +106,11 @@ type HomeNetwork struct {
 // MaxHomeCredentials is how many home credentials a template may name.
 const MaxHomeCredentials = 8
 
+// MaxHomeCredentialBytes bounds the bytes of a user's values of the
+// credentials one template names, so the plan that carries them fits
+// what the agent reads.
+const MaxHomeCredentialBytes = 256 << 10
+
 // HomeCredentialNameRE is a home credential's name: lowercase letters,
 // digits and underscores, starting with a letter, at most 32 long.
 var HomeCredentialNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)

@@ -234,6 +234,9 @@ func New(o Options) (*Agent, error) {
 		return nil, err
 	}
 	a.removeOutputs()
+	// A network home's credentials an earlier agent left, as one killed
+	// while a script ran, go (§7.9.6.1).
+	a.boot.steps.removeCredentials()
 	return a, nil
 }
 

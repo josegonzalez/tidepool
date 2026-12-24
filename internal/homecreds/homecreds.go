@@ -64,15 +64,20 @@ type Options struct {
 	Key    []byte
 	Clock  clock.Clock
 	Logger *slog.Logger
+	// Templates lists the templates, whose credentials' values Set
+	// keeps within config.MaxHomeCredentialBytes; none are checked
+	// when nil.
+	Templates func(ctx context.Context) ([]templates.Template, error)
 }
 
 // Service keeps users' home credentials.
 type Service struct {
-	st    *store.Store
-	rec   *audit.Recorder
-	key   []byte
-	clock clock.Clock
-	log   *slog.Logger
+	st        *store.Store
+	rec       *audit.Recorder
+	key       []byte
+	clock     clock.Clock
+	log       *slog.Logger
+	templates func(ctx context.Context) ([]templates.Template, error)
 }
 
 // New returns a Service. A key of the wrong size panics.
@@ -86,7 +91,7 @@ func New(o Options) *Service {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Service{st: o.Store, rec: o.Recorder, key: o.Key, clock: o.Clock, log: o.Logger}
+	return &Service{st: o.Store, rec: o.Recorder, key: o.Key, clock: o.Clock, log: o.Logger, templates: o.Templates}
 }
 
 // ad is a credential's associated data: its user and name.
@@ -138,6 +143,13 @@ func (s *Service) Set(ctx context.Context, userID, name string, value []byte) er
 	if len(value) == 0 || len(value) > MaxValue {
 		return &InputError{Field: "value", Msg: fmt.Sprintf("must hold 1 to %d bytes", MaxValue)}
 	}
+	var tpls []templates.Template
+	if s.templates != nil {
+		var err error
+		if tpls, err = s.templates(ctx); err != nil {
+			return err
+		}
+	}
 	sealed := providers.Seal(s.key, ad(userID, name), value)
 	actor := audit.ActorFrom(ctx)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
@@ -145,14 +157,57 @@ func (s *Service) Set(ctx context.Context, userID, name string, value []byte) er
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO home_credentials (user_id, name, value, set_at, set_by) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT (user_id, name) DO UPDATE SET value = excluded.value, set_at = excluded.set_at, set_by = excluded.set_by`,
-			userID, name, sealed, s.clock.Now().UTC(), sql.NullString{String: actor.Name, Valid: actor.Name != ""}); err != nil {
+		if err := fits(ctx, tx, userID, name, len(value), tpls); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO home_credentials (user_id, name, value, set_at, set_by, size) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (user_id, name) DO UPDATE SET value = excluded.value, set_at = excluded.set_at, set_by = excluded.set_by,
+			size = excluded.size`,
+			userID, name, sealed, s.clock.Now().UTC(), sql.NullString{String: actor.Name, Valid: actor.Name != ""}, len(value)); err != nil {
 			return err
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "home_credential.set",
 			Target: audit.Target{Type: "user", ID: userID, Name: user}, Details: map[string]any{"name": name}})
 	})
+}
+
+// fits checks that the user's values of each template's credentials,
+// with name's value of size bytes, stay within
+// config.MaxHomeCredentialBytes.
+func fits(ctx context.Context, tx *sql.Tx, userID, name string, size int, tpls []templates.Template) error {
+	sizes := map[string]int{}
+	rows, err := tx.QueryContext(ctx, `SELECT name, size FROM home_credentials WHERE user_id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var n string
+		var sz int
+		if err := rows.Scan(&n, &sz); err != nil {
+			return err
+		}
+		sizes[n] = sz
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sizes[name] = size
+	for _, t := range tpls {
+		names := t.Settings.HomeNetwork.Credentials
+		if !slices.Contains(names, name) {
+			continue
+		}
+		total := 0
+		for _, n := range names {
+			total += sizes[n]
+		}
+		if total > config.MaxHomeCredentialBytes {
+			return &InputError{Field: "value", Msg: fmt.Sprintf("would make the user's credentials for template %s %d bytes, over its %d",
+				t.Name, total, config.MaxHomeCredentialBytes)}
+		}
+	}
+	return nil
 }
 
 // Unset removes the user's credential, or answers ErrNotSet, and records

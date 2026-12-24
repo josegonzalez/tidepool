@@ -177,6 +177,53 @@ func (s steps) runScript(ctx context.Context, name, what, script string, env []s
 	return out.String(), nil
 }
 
+// bootIDFile is the kernel's id of the current boot, new at each boot.
+const bootIDFile = "/proc/sys/kernel/random/boot_id"
+
+// homeBootName is the file in the state folder that holds the boot id of
+// the last network home mount or temporary home, so a tunnel that opens
+// again in the same boot, as after a network blip or an agent upgrade,
+// doesn't mount the network home again (§7.9.6).
+const homeBootName = "home-boot"
+
+// bootID is the current boot's id, "" when it can't be read.
+func (s steps) bootID() string {
+	b, err := s.sys.ReadFile(bootIDFile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// recordBoot records that this boot's network home was mounted, or
+// given a temporary home, or tried.
+func (s steps) recordBoot() {
+	id := s.bootID()
+	if id == "" {
+		return
+	}
+	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+		return
+	}
+	p := filepath.Join(s.stateDir, homeBootName)
+	_ = os.Remove(p + ".new")
+	if writePrivate(p+".new", []byte(id+"\n")) == nil {
+		_ = os.Rename(p+".new", p)
+	}
+}
+
+// sameBoot reports whether the network home was mounted, or tried, in
+// this boot already. A boot id that can't be read counts as the same
+// boot, so nothing is mounted over a live home.
+func (s steps) sameBoot() bool {
+	id := s.bootID()
+	if id == "" {
+		return true
+	}
+	b, err := os.ReadFile(filepath.Join(s.stateDir, homeBootName))
+	return err == nil && strings.TrimSpace(string(b)) == id
+}
+
 // mounted reports whether p is a mount point.
 func (s steps) mounted(p string) (bool, error) {
 	info, err := s.sys.ReadFile(mountInfo)
@@ -350,6 +397,13 @@ func (h *homeState) mountedHome(mode string, isNew bool) {
 	h.mode, h.known, h.isNew = mode, true, &isNew
 }
 
+// currentMode is the server's home mode, "" when not known.
+func (h *homeState) currentMode() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mode
+}
+
 // notice is the line written into each new direct session, "" for none:
 // a temporary or missing home's warning.
 func (h *homeState) notice() string {
@@ -377,7 +431,7 @@ const localHomeNotice = "your network home couldn't be mounted, so this server h
 // unmountedHomeNotice is the warning of a network home that isn't
 // mounted, as the control server's (vms.UnmountedHomeMessage).
 const unmountedHomeNotice = "your network home isn't mounted: the server restarted, and the agent couldn't mount it again; " +
-	"don't save files in your home until it is, as they land on the server's own disk"
+	"don't save files in your home until it is, as they land on the server's own disk; a stop and start tries again"
 
 // networkMount is an attempt of the network_mount step.
 func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string, error) {
@@ -414,6 +468,7 @@ func (b *booter) homeMounted(local bool) *gen.AgentStepMessageHome {
 		home = gen.AgentStepMessageHomeLocal
 	}
 	b.recordHome(string(home), b.lastNew)
+	b.steps.recordBoot()
 	return &home
 }
 
@@ -426,11 +481,15 @@ func (b *booter) recordHome(mode string, isNew bool) {
 	}
 }
 
-// remountHome mounts the network home again at a tunnel open outside a
-// bootstrap run, as after a reboot Tidepool didn't make (§7.9.6), when
-// the plan names one that isn't mounted: one attempt of the mount
+// remountHome mounts the network home again at the first tunnel open
+// after a reboot Tidepool didn't make (§7.9.6), outside a bootstrap run,
+// when the plan names one that isn't mounted: one attempt of the mount
 // script, the temporary home when the template says so, and a home
-// message with the outcome. A home that is mounted is left alone.
+// message with the outcome. Nothing is done in a boot that mounted or
+// tried the home already, as when the tunnel opens again after a network
+// blip, a control server restart or an agent upgrade, nor for a home
+// that is mounted, nor over a temporary home, which only a start
+// replaces.
 func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 	nh := p.NetworkHome
 	if p.Bootstrap || nh == nil {
@@ -439,9 +498,14 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 	h := b.home()
 	h.op.Lock()
 	defer h.op.Unlock()
+	if b.steps.sameBoot() || h.currentMode() == string(gen.AgentNetworkHomeModeLocal) {
+		return
+	}
 	if ok, err := b.steps.mounted(nh.Home); err != nil || ok {
 		if err != nil {
 			b.log.Warn("agent: checking the network home failed", slog.String("error", err.Error()))
+		} else {
+			b.steps.recordBoot()
 		}
 		return
 	}
@@ -471,6 +535,7 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 		}
 	}
 	b.recordHome(string(mode), isNew)
+	b.steps.recordBoot()
 	b.out.sendRaw(tunnel.MessageHome, fit(tunnel.MaxHomeBody, "", keepEnd(strings.TrimSpace(detail), maxStepOutput), func(d string) any {
 		return gen.AgentHomeMessage{Home: mode, Detail: &d}
 	}))
@@ -488,8 +553,10 @@ func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 	var r tunnel.UnmountResult
 	acct, nh, err := unmountRequest(s)
 	if err == nil {
-		a.homes.op.Lock()
+		// The limit starts before the wait for a mount under way, as the
+		// control server's does.
 		uctx, cancel := context.WithTimeout(ctx, unmountTimeout)
+		a.homes.op.Lock()
 		var out string
 		_, _, id := a.homes.get()
 		out, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)

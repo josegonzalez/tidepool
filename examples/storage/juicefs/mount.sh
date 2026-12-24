@@ -50,6 +50,11 @@ for name in meta_url meta_password; do
   fi
 done
 
+# A home that is a link would mount, and be checked, where it leads.
+if [ -L "$TIDEPOOL_HOME" ]; then
+  echo "$TIDEPOOL_HOME is a link; refusing it" >&2
+  exit 1
+fi
 mkdir -p "$TIDEPOOL_HOME"
 if ! mountpoint -q "$TIDEPOOL_HOME"; then
   # The password stays out of the URL, the process list and the logs:
@@ -60,6 +65,17 @@ if ! mountpoint -q "$TIDEPOOL_HOME"; then
   chmod 0700 "$JFS_CACHE_DIR/$TIDEPOOL_UID"
   juicefs mount --background --cache-dir "$JFS_CACHE_DIR/$TIDEPOOL_UID" "$(cat "$TIDEPOOL_HOME_CREDENTIALS/meta_url")" "$TIDEPOOL_HOME"
 fi
+
+# From here on, a failure unmounts the home, so neither the agent's next
+# attempt nor its temporary home takes a home this script refused.
+unmount_on_failure() {
+  status=$?
+  if [ "$status" -ne 0 ] && mountpoint -q "$TIDEPOOL_HOME"; then
+    juicefs umount "$TIDEPOOL_HOME" || echo "couldn't unmount $TIDEPOOL_HOME after the failure" >&2
+  fi
+  exit "$status"
+}
+trap unmount_on_failure EXIT
 
 # The mounted home must be a real folder at the home's path, owned by
 # the user. It is new until the marker is written, last, so a run that

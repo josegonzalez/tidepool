@@ -450,6 +450,8 @@ func TestAgentBootstrapNetworkHome(t *testing.T) {
 	if err := e.Bootstrap(v.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The tunnel's open lets it report once.
+	vmsapi.AgentOpened(e.Service, slog.New(slog.DiscardHandler))(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, tunnel.Hello{Version: "1.0.0"})
 	b, _ = json.Marshal(gen.AgentHomeMessage{Home: gen.AgentHomeMessageHomeUnmounted, Detail: ptr("no route")})
 	if err := msgs[tunnel.MessageHome].Handle(t.Context(), pki.Identity{Kind: pki.KindVM, ID: v.ID}, b); err != nil {
 		t.Fatal(err)

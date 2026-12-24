@@ -410,7 +410,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	})
 	// Users' home credentials (§7.9.6.1) are sealed with the provider
 	// environment key, and go only into the plans of their own servers.
-	homeCreds := homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: envKey, Clock: c.clock, Logger: logger})
+	homeCreds := homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: envKey, Clock: c.clock, Logger: logger,
+		Templates: tplSvc.List})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
 		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels),

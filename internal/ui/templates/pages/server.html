@@ -74,7 +74,7 @@
   {{- with .Storage}}{{if .Local}}
   <p class="notice notice-warn" role="status" data-local-home>Your network home couldn't be mounted, so this server has a temporary home on its own disk. What you save in it isn't in your network home. The next start tries the network home again.</p>
   {{- end}}{{if .Unmounted}}
-  <p class="notice notice-warn" role="status" data-unmounted-home>Your network home isn't mounted: the server restarted, and the agent couldn't mount it again. Don't save files in your home until it is, as they land on the server's own disk. The agent tries again when it reconnects, and a stop and start tries too.</p>
+  <p class="notice notice-warn" role="status" data-unmounted-home>Your network home isn't mounted: the server restarted, and the agent couldn't mount it again. Don't save files in your home until it is, as they land on the server's own disk. A stop and start tries again.</p>
   {{- end}}{{end}}
   {{- if and (eq $vm.State "failed") $vm.Error}}
   <p class="server-failure">Failed: {{$vm.Error}}</p>

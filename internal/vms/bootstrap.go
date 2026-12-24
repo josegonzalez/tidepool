@@ -281,7 +281,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 			}
 			run = sql.NullString{String: newID(), Valid: true}
 			if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrap_run = ?, bootstrap_steps = ?, bootstrap_token = ?,
-				bootstrap_lines = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
+				bootstrap_lines = 0, home_lines = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
 				return err
 			}
 			if err := s.eventTx(ctx, tx, id, eventBootstrap, "the agent connected and is bootstrapping the server"); err != nil {
@@ -647,6 +647,8 @@ func (s *Service) AgentConnected(ctx context.Context, id, version string) error 
 	if err != nil {
 		return fmt.Errorf("vms: recording the agent of %s: %w", id, err)
 	}
+	// Each tunnel open may report its server's home once (§7.9.6).
+	s.homeOpen.Store(id, true)
 	return nil
 }
 

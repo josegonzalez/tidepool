@@ -635,6 +635,7 @@ func TestRemountHome(t *testing.T) {
 			var noticed []string
 			b.homeNotice = func(msg string) { noticed = append(noticed, msg) }
 			fakeScripts(t, b.m, false, false)
+			b.m.Write(bootIDFile, "boot-2\n")
 			if tc.setup != nil {
 				tc.setup(b)
 			}
@@ -671,11 +672,67 @@ func TestRemountHomeLeavesItAlone(t *testing.T) {
 	}
 	// One that ends while mounting says nothing.
 	b.m.Write(mountInfo, rootMountInfo)
+	b.m.Write(bootIDFile, "boot-2\n")
 	ctx, cancel := context.WithCancel(t.Context())
 	b.m.Handle("env", func(context.Context, io.Writer, []string) error { cancel(); return errors.New("killed") })
 	b.remountHome(ctx, runningPlan(gen.AgentNetworkHomeUnreachableFail))
 	if len(b.wire.homeMessages(t)) != 0 {
 		t.Error("a cancelled remount reported")
+	}
+}
+
+// TestRemountHomeOncePerBoot: the network home is mounted again only at
+// the first tunnel open of a boot, never over a temporary home, and not
+// when the boot can't be told.
+func TestRemountHomeOncePerBoot(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	runs := fakeScripts(t, b.m, false, false)
+	tries := func() int { return len(b.wire.homeMessages(t)) }
+	plan := runningPlan(gen.AgentNetworkHomeUnreachableFail)
+	// Without a boot id, nothing is mounted over what may be a live home.
+	b.remountHome(t.Context(), plan)
+	if len(runs()) != 0 {
+		t.Errorf("mounted without a boot id: %d runs", len(runs()))
+	}
+	// The first tunnel open of a boot tries once; another in the same
+	// boot, as after a network blip, doesn't, though the home isn't
+	// mounted.
+	b.m.Write(bootIDFile, "boot-1\n")
+	b.m.Fail("env", errors.New("exit status 32"), "no route\n")
+	b.remountHome(t.Context(), plan)
+	b.remountHome(t.Context(), plan)
+	if tries() != 1 {
+		t.Errorf("%d tries", tries())
+	}
+	// A reboot tries again.
+	b.m.Write(bootIDFile, "boot-2\n")
+	b.remountHome(t.Context(), plan)
+	if tries() != 2 {
+		t.Errorf("after a reboot: %d tries", tries())
+	}
+	// A temporary home is never mounted over outside a start.
+	b.m.Write(bootIDFile, "boot-3\n")
+	b.recordHome(string(gen.AgentNetworkHomeModeLocal), false)
+	b.remountHome(t.Context(), plan)
+	if tries() != 2 {
+		t.Errorf("mounted over a temporary home: %d tries", tries())
+	}
+	// A home found mounted counts for the boot.
+	b.home().mountedHome(string(gen.AgentNetworkHomeModeNetwork), false)
+	b.m.Write(mountInfo, homeMountInfo)
+	b.remountHome(t.Context(), plan)
+	b.m.Write(mountInfo, rootMountInfo)
+	b.remountHome(t.Context(), plan)
+	if tries() != 2 {
+		t.Errorf("mounted again in the boot it was found mounted: %d tries", tries())
+	}
+	// The network_mount step's home counts for its boot.
+	b.m.Write(bootIDFile, "boot-4\n")
+	b.homeMounted(false)
+	b.remountHome(t.Context(), plan)
+	if tries() != 2 {
+		t.Errorf("mounted again after the step: %d tries", tries())
 	}
 }
 

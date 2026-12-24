@@ -348,6 +348,16 @@ func TestTerminateUnmountWithinTheHold(t *testing.T) {
 	}
 }
 
+// reportHome reports the server's home as its agent does once its
+// tunnel opened.
+func (e *env) reportHome(id, home, detail string) error {
+	e.t.Helper()
+	if err := e.svc.AgentConnected(e.t.Context(), id, "1.0.0"); err != nil {
+		e.t.Fatal(err)
+	}
+	return e.svc.ReportHome(e.t.Context(), id, vms.HomeReport{Home: home, Detail: detail})
+}
+
 func TestReportHome(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -360,12 +370,12 @@ func TestReportHome(t *testing.T) {
 	})
 	v := e.networkServer("fail")
 	ctx := t.Context()
-	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: "volume"}); !errors.Is(err, vms.ErrBadReport) {
+	if err := e.reportHome(v.ID, "volume", ""); !errors.Is(err, vms.ErrBadReport) {
 		t.Errorf("unknown home = %v", err)
 	}
 	// Under unreachable fail, a mount that failed after a reboot leaves
 	// the server without its home, said in every session.
-	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeUnmounted, Detail: "the mount script failed: no route"}); err != nil {
+	if err := e.reportHome(v.ID, vms.HomeUnmounted, "the mount script failed: no route"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.homeMode(v.ID); got != vms.HomeUnmounted || e.svc.HomeNotice(ctx, v.ID) != vms.UnmountedHomeMessage {
@@ -374,20 +384,24 @@ func TestReportHome(t *testing.T) {
 	if p := e.plan(v.ID); p.NetworkHome == nil || p.NetworkHome.Mode != vms.HomeUnmounted || len(p.Steps) != 0 {
 		t.Errorf("plan = %+v", p)
 	}
-	if log := e.eventLog(v.ID); !strings.Contains(log, "the agent tries again when it reconnects:\nthe mount script failed: no route") {
+	if log := e.eventLog(v.ID); !strings.Contains(log, "a stop and start tries again:\nthe mount script failed: no route") {
 		t.Errorf("events = %s", log)
 	}
-	// Mounted again: the warning ends; a report of the same home says so
-	// in the log without another notice.
+	// Mounted again: the warning ends; a report of the same home writes
+	// nothing.
 	for range 2 {
-		if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeNetwork}); err != nil {
+		if err := e.reportHome(v.ID, vms.HomeNetwork, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := e.homeMode(v.ID); got != vms.HomeNetwork || e.svc.HomeNotice(ctx, v.ID) != "" {
 		t.Errorf("home = %q", got)
 	}
-	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeLocal}); err != nil {
+	// A second report on one tunnel is dropped.
+	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeLocal}); err != nil || e.homeMode(v.ID) != vms.HomeNetwork {
+		t.Errorf("second report = %v, %q", err, e.homeMode(v.ID))
+	}
+	if err := e.reportHome(v.ID, vms.HomeLocal, ""); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -395,7 +409,7 @@ func TestReportHome(t *testing.T) {
 		t.Errorf("notices = %v", notices)
 	}
 	mu.Unlock()
-	if n := strings.Count(e.eventLog(v.ID), "the agent mounted the network home again"); n != 2 {
+	if n := strings.Count(e.eventLog(v.ID), "the agent mounted the network home again"); n != 1 {
 		t.Errorf("mounted again %d times", n)
 	}
 	// A server without a network home, one that isn't running, and one
@@ -404,10 +418,10 @@ func TestReportHome(t *testing.T) {
 	if err := e.Bootstrap(other.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.ReportHome(ctx, other.ID, vms.HomeReport{Home: vms.HomeLocal}); err != nil || e.homeMode(other.ID) == vms.HomeLocal {
+	if err := e.reportHome(other.ID, vms.HomeLocal, ""); err != nil || e.homeMode(other.ID) == vms.HomeLocal {
 		t.Errorf("other = %v, %q", err, e.homeMode(other.ID))
 	}
-	if err := e.svc.ReportHome(ctx, "nope", vms.HomeReport{Home: vms.HomeLocal}); err != nil {
+	if err := e.reportHome("nope", vms.HomeLocal, ""); err != nil {
 		t.Errorf("unknown = %v", err)
 	}
 	_, job, err := e.svc.Stop(e.ctx, v.ID)
@@ -415,8 +429,46 @@ func TestReportHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.runOK(job)
-	if err := e.svc.ReportHome(ctx, v.ID, vms.HomeReport{Home: vms.HomeNetwork}); err != nil || e.homeMode(v.ID) != vms.HomeLocal {
+	if err := e.reportHome(v.ID, vms.HomeNetwork, ""); err != nil || e.homeMode(v.ID) != vms.HomeLocal {
 		t.Errorf("stopped = %v, %q", err, e.homeMode(v.ID))
+	}
+}
+
+// TestReportHomeLines: home reports write at most MaxHomeLines lines
+// between two bootstrap runs, whatever an agent sends.
+func TestReportHomeLines(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.networkServer("fail")
+	detail := strings.Repeat("A", vms.MaxDetail)
+	for i := range 3 * vms.MaxHomeLines {
+		home := vms.HomeUnmounted
+		if i%2 == 1 {
+			home = vms.HomeNetwork
+		}
+		if err := e.reportHome(v.ID, home, detail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(e.eventLog(v.ID), "the server restarted outside Tidepool"); n != vms.MaxHomeLines {
+		t.Errorf("%d lines", n)
+	}
+	// A start's run counts again.
+	_, job, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	_, job, err = e.svc.Start(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reportHome(v.ID, vms.HomeUnmounted, ""); err != nil || e.homeMode(v.ID) != vms.HomeUnmounted {
+		t.Errorf("after a start = %v, %q", err, e.homeMode(v.ID))
 	}
 }
 

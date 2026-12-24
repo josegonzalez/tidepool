@@ -62,7 +62,7 @@ const LocalHomeMessage = "your network home couldn't be mounted, so this server 
 // UnmountedHomeMessage is the warning of a server whose network home
 // couldn't be mounted again after it restarted outside Tidepool.
 const UnmountedHomeMessage = "your network home isn't mounted: the server restarted, and the agent couldn't mount it again; " +
-	"don't save files in your home until it is, as they land on the server's own disk"
+	"don't save files in your home until it is, as they land on the server's own disk; a stop and start tries again"
 
 // NetworkHomePlan is how a server's agent mounts its network home.
 type NetworkHomePlan struct {
@@ -115,6 +115,17 @@ func (s *Service) fillNetworkHome(ctx context.Context, nh *NetworkHomePlan, owne
 	vals, err := s.homeCreds(ctx, ownerID, nh.Credentials)
 	if err != nil {
 		return fmt.Errorf("reading the owner's home credentials: %w", err)
+	}
+	// Values set before a template named them all may hold more than a
+	// plan can carry: none go, and the mount says they aren't set.
+	total := 0
+	for _, v := range vals {
+		total += len(v)
+	}
+	if total > config.MaxHomeCredentialBytes {
+		s.log.Error("vms: a network home's credentials are over the plan's limit; sending none",
+			slog.String("owner", ownerID), slog.Int("bytes", total))
+		return nil
 	}
 	nh.Values = vals
 	return nil
@@ -188,13 +199,23 @@ type HomeReport struct {
 	Detail string
 }
 
+// MaxHomeLines bounds the progress log lines home reports write between
+// two bootstrap runs, as MaxRunLines bounds a run's.
+const MaxHomeLines = 10
+
 // ReportHome records a HomeReport: the server's home mode, and a line in
-// its progress log. A report from a server that isn't running, or has no
-// network home, is dropped; an unknown home is ErrBadReport. A home that
-// needs a warning is said in the sessions open on the server.
+// its progress log when it changed. Each tunnel open of the server's
+// agent may report once, and at most MaxHomeLines changes are recorded
+// until the next bootstrap run; other reports are dropped, as is one
+// from a server that isn't running or has no network home. An unknown
+// home is ErrBadReport. A home that needs a warning is said in the
+// sessions open on the server.
 func (s *Service) ReportHome(ctx context.Context, id string, r HomeReport) error {
 	if r.Home != HomeNetwork && r.Home != HomeLocal && r.Home != HomeUnmounted {
 		return ErrBadReport
+	}
+	if _, open := s.homeOpen.LoadAndDelete(id); !open {
+		return nil
 	}
 	detail := Printable(r.Detail, MaxDetail)
 	changed := false
@@ -202,26 +223,26 @@ func (s *Service) ReportHome(ctx context.Context, id string, r HomeReport) error
 		changed = false
 		var state State
 		var mode string
-		err := tx.QueryRowContext(ctx, `SELECT state, home_mode FROM vms WHERE id = ?`, id).Scan(&state, &mode)
+		var lines int
+		err := tx.QueryRowContext(ctx, `SELECT state, home_mode, home_lines FROM vms WHERE id = ?`, id).Scan(&state, &mode, &lines)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if state != StateRunning || (mode != HomeNetwork && mode != HomeLocal && mode != HomeUnmounted) {
+		if state != StateRunning || (mode != HomeNetwork && mode != HomeLocal && mode != HomeUnmounted) || mode == r.Home ||
+			lines >= MaxHomeLines {
 			return nil
 		}
-		if mode != r.Home {
-			if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ? WHERE id = ?`, r.Home, id); err != nil {
-				return err
-			}
-			changed = true
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET home_mode = ?, home_lines = home_lines + 1 WHERE id = ?`, r.Home, id); err != nil {
+			return err
 		}
+		changed = true
 		msg := map[string]string{
 			HomeNetwork:   "the server restarted outside Tidepool; the agent mounted the network home again",
 			HomeLocal:     "the server restarted outside Tidepool, and the network home couldn't be mounted again: a temporary home on the server's own disk",
-			HomeUnmounted: "the server restarted outside Tidepool, and the network home couldn't be mounted again; the agent tries again when it reconnects",
+			HomeUnmounted: "the server restarted outside Tidepool, and the network home couldn't be mounted again; a stop and start tries again",
 		}[r.Home]
 		if detail != "" {
 			msg += ":\n" + detail

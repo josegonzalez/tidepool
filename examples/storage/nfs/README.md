@@ -25,7 +25,7 @@ The agent and the scripts run as root, and whoever has root on a server can read
 
    The NFS server must map the principal to the user's Tidepool uid (in `idmapd.conf`, or with your directory). Users are numbered from `users.uid_base` (10000 by default); keep that range free on the NFS server.
 
-2. Make a folder per user on the NFS server, named by the user's uid and owned by their uid and gid, and export the parent with Kerberos and root squashed, for example in `/etc/exports`:
+2. Make a folder per user on the NFS server, named by the user's uid, owned by their uid and gid, with mode 0700 (`install -d -m 0700 -o 10001 -g 10001 /export/tidepool-homes/10001`), and export the parent with Kerberos and root squashed, for example in `/etc/exports`:
 
    ```
    /export/tidepool-homes 10.0.0.0/16(rw,sync,no_subtree_check,sec=krb5p,root_squash)

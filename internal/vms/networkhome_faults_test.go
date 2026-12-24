@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -15,12 +16,15 @@ func TestReportHomeFaults(t *testing.T) {
 	e := newEnv(t)
 	v := e.networkServer("fail")
 	drop := e.fault("UPDATE OF home_mode ON vms", "")
-	if err := e.svc.ReportHome(t.Context(), v.ID, vms.HomeReport{Home: vms.HomeUnmounted}); err == nil {
+	if err := e.reportHome(v.ID, vms.HomeUnmounted, ""); err == nil {
 		t.Error("recorded without updating the home")
 	}
 	drop()
 	if got := e.homeMode(v.ID); got != vms.HomeNetwork {
 		t.Errorf("home = %q", got)
+	}
+	if err := e.svc.AgentConnected(t.Context(), v.ID, "1.0.0"); err != nil {
+		t.Fatal(err)
 	}
 	e.exec(`ALTER TABLE vms RENAME TO vms_away`)
 	if err := e.svc.ReportHome(t.Context(), v.ID, vms.HomeReport{Home: vms.HomeUnmounted}); err == nil {
@@ -165,5 +169,20 @@ func TestTerminateJobLateFaults(t *testing.T) {
 		drop()
 		e.runOK(job)
 		e.wantState(v.ID, vms.StateTerminated)
+	}
+}
+
+// TestHomeCredentialsOverThePlansLimit: values over what a plan may
+// carry, as ones set before a template named them all, aren't sent.
+func TestHomeCredentialsOverThePlansLimit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.networkServer("fail")
+	e.svc.SetHomeCredentials(func(context.Context, string, []string) (map[string][]byte, error) {
+		half := make([]byte, config.MaxHomeCredentialBytes/2+1)
+		return map[string][]byte{"keytab": half, "realm": half}, nil
+	})
+	if p := e.plan(v.ID); p.NetworkHome == nil || len(p.NetworkHome.Values) != 0 {
+		t.Errorf("plan = %+v", p.NetworkHome)
 	}
 }

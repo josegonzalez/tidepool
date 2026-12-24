@@ -60,10 +60,26 @@ for id in "$TIDEPOOL_UID" 0; do
 done
 chown -R "$TIDEPOOL_UID:$TIDEPOOL_GID" "$KRB5_CLIENT_DIR/$TIDEPOOL_UID"
 
+# A home that is a link would mount, and be checked, where it leads.
+if [ -L "$TIDEPOOL_HOME" ]; then
+  echo "$TIDEPOOL_HOME is a link; refusing it" >&2
+  exit 1
+fi
 mkdir -p "$TIDEPOOL_HOME"
 if ! mountpoint -q "$TIDEPOOL_HOME"; then
   mount -t nfs4 -o "$NFS_OPTIONS" "$NFS_SERVER:$NFS_HOMES/$TIDEPOOL_UID" "$TIDEPOOL_HOME"
 fi
+
+# From here on, a failure unmounts the home, so neither the agent's next
+# attempt nor its temporary home takes a home this script refused.
+unmount_on_failure() {
+  status=$?
+  if [ "$status" -ne 0 ] && mountpoint -q "$TIDEPOOL_HOME"; then
+    umount "$TIDEPOOL_HOME" || echo "couldn't unmount $TIDEPOOL_HOME after the failure" >&2
+  fi
+  exit "$status"
+}
+trap unmount_on_failure EXIT
 
 # The mounted home must be a real folder at the home's path, owned by
 # the user. It is new until the marker is written, last, so a run that

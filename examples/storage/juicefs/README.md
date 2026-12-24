@@ -16,31 +16,41 @@ The agent and the scripts run as root, and whoever has root on a server can read
 
 ## Setting up
 
-1. Make a JuiceFS volume per user, from any machine with the `juicefs` client, each with its own metadata database and password and its own object storage bucket or prefix and key, for example:
+1. Give each user a metadata database that no other user's credentials can reach: a PostgreSQL or MySQL database of their own, owned by a role of their own with its own password and no rights on anyone else's, or a Redis instance of their own with its own `requirepass`. For PostgreSQL, for example:
+
+   ```sql
+   CREATE ROLE home_jose LOGIN PASSWORD '...';
+   CREATE DATABASE home_jose OWNER home_jose;
+   REVOKE ALL ON DATABASE home_jose FROM PUBLIC;
+   ```
+
+   Don't give users database numbers on one shared Redis server. Database numbers aren't a boundary: any client that can sign in can `SELECT` another database, Redis ACLs don't limit which database a user selects, and database 0 needs no `SELECT` at all, so root on one user's server could read and change every other user's metadata.
+
+2. Make a JuiceFS volume per user on their database, from any machine with the `juicefs` client, each with its own object storage bucket or prefix and key, for example:
 
    ```sh
    META_PASSWORD="$(cat jose.password)" juicefs format --storage s3 \
      --bucket https://tidepool-homes.s3.us-east-1.amazonaws.com/jose \
      --access-key "$JOSE_KEY_ID" --secret-key "$JOSE_SECRET" \
-     redis://jose@juicefs.example.com:6379/7 home-jose
+     postgres://home_jose@pg.example.com:5432/home_jose home-jose
    ```
 
    `juicefs format` keeps the object storage key in the volume's metadata, so the key is as safe as the metadata password. Scope each key to its own user's bucket or prefix.
 
-2. Set each user's `meta_url` and `meta_password` home credentials, on the user's admin page, with the API (`PUT /api/users/{id}/home-credentials/{name}`), or with the CLI:
+3. Set each user's `meta_url` and `meta_password` home credentials, on the user's admin page, with the API (`PUT /api/users/{id}/home-credentials/{name}`), or with the CLI:
 
    ```sh
-   printf %s 'redis://jose@juicefs.example.com:6379/7' | tidepool home-credentials set jose meta_url --file -
+   printf %s 'postgres://home_jose@pg.example.com:5432/home_jose' | tidepool home-credentials set jose meta_url --file -
    tidepool home-credentials set jose meta_password --file jose.password
    ```
 
    Values are encrypted at rest with the providers' environment key, and never shown again; an admin can only replace or remove them. A server whose owner hasn't both set fails its network home mount at once, or gets a temporary home under `unreachable: local`.
 
-3. Make sure the template's image has the `juicefs` client and FUSE, or install them in the template's setup script, which runs before the mount script on a new server. The server must be able to use FUSE: a VM can, and a container needs `/dev/fuse` and the `SYS_ADMIN` capability.
+4. Make sure the template's image has the `juicefs` client and FUSE, or install them in the template's setup script, which runs before the mount script on a new server. The server must be able to use FUSE: a VM can, and a container needs `/dev/fuse` and the `SYS_ADMIN` capability.
 
-4. Edit `JFS_CACHE_DIR` at the top of `mount.sh` if the local cache belongs elsewhere.
+5. Edit `JFS_CACHE_DIR` at the top of `mount.sh` if the local cache belongs elsewhere.
 
-5. Set the template's storage settings, pasting the scripts in the template editor's Network home row or in the configuration file:
+6. Set the template's storage settings, pasting the scripts in the template editor's Network home row or in the configuration file:
 
    ```yaml
    templates:

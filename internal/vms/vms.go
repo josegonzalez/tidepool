@@ -328,7 +328,10 @@ type Service struct {
 	// homeNoticed are told of a server's temporary local home
 	// (networkhome.go).
 	homeNoticed homeHooks
-	beats       heartbeats
+	// homeOpen holds the servers whose agent's tunnel opened since their
+	// last home message (networkhome.go).
+	homeOpen sync.Map
+	beats    heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
 	live liveSessions

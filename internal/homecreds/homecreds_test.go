@@ -237,3 +237,46 @@ func TestOverview(t *testing.T) {
 		t.Error("closed store")
 	}
 }
+
+// TestSetWithinTheTemplatesLimit: a value that would put the user's
+// values of one template's credentials over the limit is refused.
+func TestSetWithinTheTemplatesLimit(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var tpl templates.Template
+	tpl.Name = "nfs"
+	tpl.Settings.HomeNetwork.Credentials = []string{"a", "b", "c", "d", "e"}
+	fail := false
+	h.svc.templates = func(context.Context) ([]templates.Template, error) {
+		if fail {
+			return nil, errors.New("no templates")
+		}
+		return []templates.Template{tpl}, nil
+	}
+	ctx := context.Background()
+	full := bytes.Repeat([]byte{1}, MaxValue)
+	for _, n := range []string{"a", "b", "c", "d"} {
+		if err := h.svc.Set(ctx, "u1", n, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ie *InputError
+	if err := h.svc.Set(ctx, "u1", "e", []byte("x")); !errors.As(err, &ie) || !strings.Contains(ie.Msg, "template nfs") {
+		t.Errorf("over the limit = %v", err)
+	}
+	// Replacing a value counts its new size; a name no template has, and
+	// another user, aren't held back.
+	if err := h.svc.Set(ctx, "u1", "a", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.Set(ctx, "u1", "e", full[:MaxValue-1]); err != nil {
+		t.Errorf("within the limit = %v", err)
+	}
+	if err := h.svc.Set(ctx, "u1", "other", full); err != nil {
+		t.Errorf("other name = %v", err)
+	}
+	fail = true
+	if err := h.svc.Set(ctx, "u2", "a", full); err == nil {
+		t.Error("set without the templates")
+	}
+}

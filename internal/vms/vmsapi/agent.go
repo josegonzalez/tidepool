@@ -100,9 +100,21 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 				keys, bundle := o.Trust()
 				out.SshCaKey, out.SshCaKeys, out.CaBundle = keys[0], keys, string(bundle)
 			}
-			server.WriteJSON(w, http.StatusOK, out)
+			WritePlan(w, out)
 		})
 	}
+}
+
+// WritePlan writes a plan as GET /agent/bootstrap's answer. Its scripts
+// keep <, > and & as they are rather than escaped six bytes each, so
+// the largest plan fits what the agent reads (§7.9.6.1).
+func WritePlan(w http.ResponseWriter, out gen.AgentBootstrap) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(out)
 }
 
 // seconds is d in whole seconds, rounded up, so a wait of less than a

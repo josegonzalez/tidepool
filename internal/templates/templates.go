@@ -463,6 +463,34 @@ func checkSave(settings config.TemplateSettings) error {
 	return nil
 }
 
+// checkCredentialsTx refuses a network home whose credentials some
+// user's values already put over config.MaxHomeCredentialBytes, as its
+// servers' plans couldn't carry them (§7.9.6.1).
+func checkCredentialsTx(ctx context.Context, tx *sql.Tx, settings config.TemplateSettings) error {
+	names := settings.HomeNetwork.Credentials
+	if len(names) == 0 {
+		return nil
+	}
+	args := []any{}
+	for _, n := range names {
+		args = append(args, n)
+	}
+	args = append(args, config.MaxHomeCredentialBytes)
+	var user string
+	var total int
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(u.username, c.user_id), sum(c.size) FROM home_credentials c
+		LEFT JOIN users u ON u.id = c.user_id WHERE c.name IN (?`+strings.Repeat(", ?", len(names)-1)+`)
+		GROUP BY c.user_id HAVING sum(c.size) > ? ORDER BY 1 LIMIT 1`, args...).Scan(&user, &total)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &InvalidError{Problems: []string{fmt.Sprintf("home_network.credentials: %s's values of these credentials are %d bytes, over the %d a template's may hold",
+		user, total, config.MaxHomeCredentialBytes)}}
+}
+
 func target(t Template) audit.Target { return audit.Target{Type: "template", ID: t.ID, Name: t.Name} }
 
 func insertVersion(ctx context.Context, tx *sql.Tx, id string, version int, spec config.TemplateSpec, by string, at time.Time, apply bool) error {
@@ -495,6 +523,9 @@ func (s *Service) Create(ctx context.Context, by, name string, spec config.Templ
 			return err
 		}
 		if err := checkSave(settings); err != nil {
+			return err
+		}
+		if err := checkCredentialsTx(ctx, tx, settings); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO templates (id, name, source, current_version, created_at, updated_at)
@@ -635,6 +666,9 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 			// Only a new version must meet the saving rules, so a version
 			// saved before them can still be renamed.
 			if err := checkSave(next); err != nil {
+				return err
+			}
+			if err := checkCredentialsTx(ctx, tx, next); err != nil {
 				return err
 			}
 			version := t.Version + 1
