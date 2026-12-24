@@ -94,6 +94,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, vms.ErrProviderDegraded):
 		server.WriteError(w, http.StatusConflict, "provider_degraded",
 			"The template's provider is degraded; ask to queue the server to have it made once the provider recovers.")
+	case errors.Is(err, vms.ErrOwnerDisabled):
+		server.WriteError(w, http.StatusConflict, "user_disabled", "The server's owner is disabled; enable them to start it.")
 	case errors.Is(err, vms.ErrState):
 		server.WriteError(w, http.StatusConflict, "conflict", "The server's state doesn't allow this.")
 	case errors.Is(err, vms.ErrPauseOff):

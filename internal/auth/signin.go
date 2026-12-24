@@ -282,6 +282,7 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 	created := false
 	var u User
 	groups := []string{}
+	var cleared map[string]any
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		u, err = getUserByName(ctx, tx, b.Name)
@@ -299,7 +300,8 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 			return err
 		default:
 			u.Role, u.Source, u.PasswordHash, u.MustChangePassword = RoleAdmin, SourceBuiltin, hash, true
-			u.DisabledAt, u.VolumesDeleteAfter = time.Time{}, time.Time{}
+			u.DisabledAt = time.Time{}
+			cleared = u.clearOffboarding()
 			// A linked proxy identity loses the account too, with the
 			// groups it put the account in and any pending link invite.
 			if u.Linked() {
@@ -328,7 +330,8 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 			}
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &audit.System, Action: "auth.bootstrap", Target: userTarget(u),
-			Before: before, After: userView(u), Details: map[string]any{"created": created, "generated_password": generated, "groups_removed": groups}})
+			Before: before, After: userView(u), Details: map[string]any{"created": created, "generated_password": generated, "groups_removed": groups,
+				"offboarding_cleared": cleared}})
 	})
 	if err != nil {
 		return fmt.Errorf("auth: bootstrap admin: %w", err)

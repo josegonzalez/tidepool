@@ -78,6 +78,7 @@
 .selects { flex-direction: row; flex-wrap: wrap; gap: var(--space-3); }
 .selects label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 fieldset.plain { border: 0; margin: 0; padding: 0; min-width: 0; }
+.kept-list { margin: var(--space-2) 0 0; padding-left: var(--space-4); }
 input[type="datetime-local"] {
   min-height: 36px;
   padding: 0 var(--space-2);

@@ -353,6 +353,9 @@ func (s *Service) SyncLeaseOf(ctx context.Context, vmID string, take bool) (Sync
 			return err
 		}
 		if take && r.holder != v.ID {
+			if err := homeMovingTx(ctx, tx, v.OwnerID); err != nil {
+				return err
+			}
 			free := r.holder == ""
 			if !free {
 				var state string

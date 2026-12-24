@@ -290,6 +290,34 @@ func TestUsersAndInvites(t *testing.T) {
 		t.Errorf("disabled = %+v", disabled)
 	}
 	a.expect(http.MethodPost, "/api/users/"+me.Id+"/disable", "", http.StatusConflict)
+
+	// Offboarding: the date, the hold and its release.
+	users := "/api/users/" + dev.Id + "/offboarding"
+	var moved gen.User
+	a.expect(http.MethodPut, users, `{"delete_after":"2027-03-01T00:00:00Z"}`, http.StatusOK).JSON(t, &moved)
+	if moved.VolumesDeleteAfter == nil || moved.VolumesDeleteAfter.Year() != 2027 {
+		t.Errorf("moved = %+v", moved)
+	}
+	a.expect(http.MethodPut, users, `{`, http.StatusBadRequest)
+	var held gen.User
+	a.expect(http.MethodPut, users+"/hold", `{"reason":"legal hold"}`, http.StatusOK).JSON(t, &held)
+	if held.OffboardHold == nil || held.OffboardHold.Reason != "legal hold" || held.OffboardHold.By == nil {
+		t.Errorf("held = %+v", held)
+	}
+	a.expect(http.MethodPut, users+"/hold", `{"reason":""}`, http.StatusBadRequest)
+	a.expect(http.MethodPut, users+"/hold", `{`, http.StatusBadRequest)
+	var released gen.User
+	a.expect(http.MethodDelete, users+"/hold", "", http.StatusOK).JSON(t, &released)
+	if released.OffboardHold != nil {
+		t.Errorf("released = %+v", released)
+	}
+	if code(t, a.expect(http.MethodDelete, users+"/hold", "", http.StatusConflict)) != "not_held" {
+		t.Error("not held code")
+	}
+	if code(t, a.expect(http.MethodPut, "/api/users/"+me.Id+"/offboarding/hold", `{"reason":"x"}`, http.StatusConflict)) != "not_disabled" {
+		t.Error("not disabled code")
+	}
+	a.expect(http.MethodDelete, "/api/users/nope/offboarding/hold", "", http.StatusNotFound)
 	a.expect(http.MethodPost, "/api/users/"+dev.Id+"/enable", "", http.StatusOK)
 
 	// Developers can't manage users or read the audit log.

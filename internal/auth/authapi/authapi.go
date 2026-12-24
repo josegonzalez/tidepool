@@ -63,6 +63,9 @@ func Mount(o Options) func(chi.Router) {
 			r.Get("/api/users/{id}", a.getUser)
 			r.Get("/api/users/{id}/keys", a.listUserKeys)
 			r.Get("/api/invites", a.listInvites)
+			r.Put("/api/users/{id}/offboarding", a.setOffboardDate)
+			r.Put("/api/users/{id}/offboarding/hold", a.holdOffboarding)
+			r.Delete("/api/users/{id}/offboarding/hold", a.releaseOffboarding)
 			r.Group(func(r chi.Router) {
 				r.Use(auth.RequireSession)
 				r.Post("/api/users", a.createUser)
@@ -126,6 +129,9 @@ func writeErr(w http.ResponseWriter, err error) {
 		{auth.ErrNotLinked, http.StatusConflict, "not_linked", "The account isn't linked to a proxy identity."},
 		{auth.ErrProxyNameMismatch, http.StatusForbidden, "proxy_name_mismatch", "This invite is for another proxy user name than the one you are signed in to the proxy with."},
 		{auth.ErrWrongPassword, http.StatusBadRequest, "wrong_password", "The account's password is not right."},
+		{auth.ErrNotDisabled, http.StatusConflict, "not_disabled", "The user isn't disabled; disable them first."},
+		{auth.ErrOffboarded, http.StatusConflict, "offboarded", "The user's data was already deleted."},
+		{auth.ErrNotHeld, http.StatusConflict, "not_held", "The user has no offboarding hold."},
 	} {
 		if errors.Is(err, e.err) {
 			server.WriteError(w, e.status, e.code, e.message)
@@ -151,14 +157,62 @@ func optionalTime(t time.Time) *time.Time {
 
 // userJSON is a user as the API shows it.
 func userJSON(u auth.User) gen.User {
-	return gen.User{
+	out := gen.User{
 		Id: u.ID, Username: u.Username, Role: gen.Role(u.Role), Source: gen.UserSource(u.Source),
 		DisplayName: optional(u.DisplayName), Email: optional(u.Email), Uid: u.UID, Gid: u.GID,
 		Disabled: u.Disabled(), DisabledAt: optionalTime(u.DisabledAt), VolumesDeleteAfter: optionalTime(u.VolumesDeleteAfter),
 		MustChangePassword: u.MustChangePassword, LastSeenAt: optionalTime(u.LastSeenAt), CreatedAt: u.CreatedAt,
 		ProxyName: optional(u.ProxyName), ProxyLinkedAt: optionalTime(u.ProxyLinkedAt), ProxyLinkedBy: optional(u.ProxyLinkedBy),
-		HomeExcludes: list(u.HomeExcludes),
+		HomeExcludes: list(u.HomeExcludes), OffboardedAt: optionalTime(u.OffboardedAt),
+		OffboardHold: holdJSON(u),
 	}
+	if len(u.OffboardKept) > 0 {
+		out.OffboardKept = &u.OffboardKept
+	}
+	return out
+}
+
+// holdJSON is the user's offboarding hold, nil for none.
+func holdJSON(u auth.User) *gen.OffboardHold {
+	if !u.Held() {
+		return nil
+	}
+	return &gen.OffboardHold{Reason: u.HoldReason, By: optional(u.HoldBy), At: u.HoldAt}
+}
+
+func (a *api) setOffboardDate(w http.ResponseWriter, r *http.Request) {
+	var body gen.OffboardDate
+	if !server.DecodeJSON(w, r, MaxBody, &body) {
+		return
+	}
+	u, err := a.svc.SetDeleteAfter(r.Context(), chi.URLParam(r, "id"), body.DeleteAfter)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, userJSON(u))
+}
+
+func (a *api) holdOffboarding(w http.ResponseWriter, r *http.Request) {
+	var body gen.OffboardHoldRequest
+	if !server.DecodeJSON(w, r, MaxBody, &body) {
+		return
+	}
+	u, err := a.svc.SetHold(r.Context(), auth.FromContext(r.Context()), chi.URLParam(r, "id"), body.Reason)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, userJSON(u))
+}
+
+func (a *api) releaseOffboarding(w http.ResponseWriter, r *http.Request) {
+	u, err := a.svc.ReleaseHold(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, userJSON(u))
 }
 
 // list is s, or an empty list for none.

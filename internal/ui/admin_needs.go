@@ -53,6 +53,16 @@ type needsView struct {
 	// Held are the stopped servers whose unpushed sync home changes held
 	// off a system terminate (§7.9.5).
 	Held []needsHeld
+	// Offboarding are the disabled users whose data is deleted within 7
+	// days, and OffboardHeld those an offboarding hold keeps (§7.26.2).
+	Offboarding  []needsOffboard
+	OffboardHeld []needsOffboard
+}
+
+// needsOffboard is a disabled user whose data is deleted soon, or held.
+type needsOffboard struct {
+	UserID, Username, Reason string
+	At                       dateText
 }
 
 // needsHeld is a stopped server holding unpushed sync home changes whose
@@ -264,6 +274,19 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 	for _, h := range held {
 		v.Held = append(v.Held, needsHeld{VMID: h.VM.ID, VMName: h.VM.Name, Owner: h.VM.OwnerName, Reason: h.Reason,
 			Since: timeOf(h.Since)})
+	}
+	if u.offboard != nil {
+		soon, held, err := u.offboard.Attention(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range soon {
+			v.Offboarding = append(v.Offboarding, needsOffboard{UserID: o.UserID, Username: o.Username, At: dateOf(o.DeleteAfter)})
+		}
+		for _, o := range held {
+			v.OffboardHeld = append(v.OffboardHeld, needsOffboard{UserID: o.UserID, Username: o.Username, Reason: o.HoldReason,
+				At: dateOf(o.HoldAt)})
+		}
 	}
 	for _, c := range checks {
 		v.Checks = append(v.Checks, needsCheck{Provider: c.ProviderName, Checked: timeOf(c.CheckedAt), Error: c.Error,

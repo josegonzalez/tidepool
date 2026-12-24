@@ -1022,13 +1022,14 @@ paths:
       tags: [Users]
       summary: Disable a user
       description: |
-        Disables the user (PRD §7.26.2): their sessions end, they can't
-        sign in, and their volumes are kept for
-        `retention.offboarded_volumes` (30 days by default) before
-        deletion. Stopping their servers and revoking their tokens and SSH
-        certificates come with those features. An admin can't disable
-        themselves or the last enabled admin (`409`). Admins only, from a
-        browser session.
+        Disables the user (PRD §7.26.2): their sessions, gateway
+        connections and API tokens end, they can't sign in, their running
+        servers stop, and their data (servers, volumes, snapshots, sync
+        home, home credentials, SSH keys, groups and permission sets) is
+        deleted at `volumes_delete_after`, `retention.offboarded_volumes`
+        (30 days by default) away, unless a hold keeps it. An admin can't
+        disable themselves or the last enabled admin (`409`). Admins only,
+        from a browser session.
       responses:
         "200":
           description: The disabled user.
@@ -1059,7 +1060,9 @@ paths:
       summary: Enable a disabled user
       description: |
         Lets a disabled user sign in again and cancels the deletion of
-        their volumes. Admins only, from a browser session.
+        their data, clearing the date and any hold. A user whose data was
+        already deleted comes back with none. Admins only, from a browser
+        session.
       responses:
         "200":
           description: The enabled user.
@@ -1076,6 +1079,183 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/offboarding:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    put:
+      operationId: setOffboardDate
+      tags: [Users]
+      summary: Move a disabled user's deletion date
+      description: |
+        Moves the date a disabled user's data is deleted (PRD §7.26.2),
+        earlier or later; admins are warned 7 days and 1 day before, and
+        nothing is deleted before the 1-day warning has had a full day.
+        `409 not_disabled` for an enabled user, `409 offboarded` once the
+        data is deleted. Audited as `user.offboard_date`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OffboardDate"
+      responses:
+        "200":
+          description: The user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/offboarding/hold:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    put:
+      operationId: holdOffboarding
+      tags: [Users]
+      summary: Put an offboarding hold on a disabled user
+      description: |
+        Keeps a disabled user's data past its deletion date until the
+        hold is released (PRD §7.26.2), with a required reason; putting
+        one on a held user replaces the reason. `409 not_disabled` for an
+        enabled user, `409 offboarded` once the data is deleted. Audited
+        as `user.offboard_hold`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OffboardHoldRequest"
+      responses:
+        "200":
+          description: The user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: releaseOffboarding
+      tags: [Users]
+      summary: Release a disabled user's offboarding hold
+      description: |
+        Removes the hold. The warnings start again, so a date already
+        past deletes the data only after a fresh 1-day warning has had a
+        full day, never at once. `409 not_held` without a hold. Audited
+        as `user.offboard_release`. Admins only.
+      responses:
+        "200":
+          description: The user.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/users/{id}/volumes/transfer:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: transferUserVolumes
+      tags: [Volumes]
+      summary: Transfer a disabled user's volumes to another user
+      description: |
+        Gives a disabled user's home and data volumes, volume snapshots
+        and sync home (with its snapshots) to another, enabled user
+        (PRD §7.26.2); what moves is no longer deleted with the rest.
+        Nothing is merged: `409 home_exists` when the target has a home
+        in the same provider and region or a sync home, `409
+        volume_name_taken` for a data volume of the same server name.
+        `409 transfer_busy` while a volume is attached or changing, a
+        snapshot is being taken or deleted, or a server holds a sync
+        home's lease; `409 user_not_disabled`, `409 past_date` past the
+        user's deletion date unless their data is held, `409
+        home_deleting` while offboarding deletes either user's sync
+        home, `409 nothing_to_transfer`, `400 bad_target`; `409 quota_exceeded` past the target's storage
+        quota unless `override_quota`. A sync home moves in a job.
+        Audited as `volume.transfer` per volume, snapshot and home.
+        Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VolumeTransferRequest"
+      responses:
+        "200":
+          description: What moved.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeTransfer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -8459,7 +8639,25 @@ components:
         volumes_delete_after:
           type: string
           format: date-time
-          description: When a disabled user's volumes are deleted.
+          description: |
+            When a disabled user's data (servers, volumes, snapshots, sync
+            home, home credentials, SSH keys, groups and permission sets)
+            is deleted (PRD §7.26.2). Never before the 1-day warning to
+            admins has had a full day, nor while `offboard_hold` holds it.
+        offboard_hold:
+          $ref: "#/components/schemas/OffboardHold"
+        offboarded_at:
+          type: string
+          format: date-time
+          description: When the disabled user's data was deleted.
+        offboard_kept:
+          type: array
+          description: |
+            What the deletion left, one line each: snapshots a template
+            seeds data volumes from, and volumes and snapshots their
+            provider can't delete.
+          items:
+            type: string
         home_excludes:
           type: array
           description: The user's own exclude patterns for their sync home and home snapshots (PRD §7.9.5).
@@ -8491,6 +8689,74 @@ components:
         created_at:
           type: string
           format: date-time
+    OffboardHold:
+      type: object
+      description: An offboarding hold that keeps a disabled user's data past its deletion date (PRD §7.26.2).
+      required: [reason, at]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+        by:
+          type: string
+          description: The id of the admin who put it.
+        at:
+          type: string
+          format: date-time
+    OffboardDate:
+      type: object
+      required: [delete_after]
+      additionalProperties: false
+      properties:
+        delete_after:
+          type: string
+          format: date-time
+          description: |
+            The new deletion date, earlier or later. The warnings start
+            again from it, so a date less than a day away comes a day
+            after the 1-day warning.
+    OffboardHoldRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why the data is kept, such as a legal hold; one line.
+    VolumeTransferRequest:
+      type: object
+      required: [to]
+      additionalProperties: false
+      properties:
+        to:
+          type: string
+          description: The id of the enabled user who gets the volumes.
+        override_quota:
+          type: boolean
+          description: Transfer even when it takes the target past their storage quota; audited.
+    VolumeTransfer:
+      type: object
+      required: [volumes, snapshots, sync_home, storage_bytes]
+      additionalProperties: false
+      properties:
+        volumes:
+          type: integer
+          description: How many home and data volumes moved.
+        snapshots:
+          type: integer
+          description: How many volume snapshots moved.
+        sync_home:
+          type: boolean
+          description: The sync home and its snapshots are moving, in a job.
+        storage_bytes:
+          type: integer
+          format: int64
+          description: What the target's storage quota counted.
+        quota_override:
+          type: string
+          description: The storage quota the override went past, when it did.
     UserPage:
       type: object
       required: [items]

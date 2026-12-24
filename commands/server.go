@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
 	"github.com/josegonzalez/tidepool/internal/mosh"
+	"github.com/josegonzalez/tidepool/internal/offboard"
 	"github.com/josegonzalez/tidepool/internal/oidc"
 	"github.com/josegonzalez/tidepool/internal/oidc/oidcapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -498,6 +500,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnUserDisabled(direct)
 	authSvc.OnUserEnabled(direct)
 	authSvc.OnKeyDeleted(func(userID, _ string) { direct(userID) })
+	// Offboarding (§7.26.2): a disabled user's servers stop at once, and
+	// a sweep every 15 minutes deletes their data at its date, after
+	// warning admins, unless a hold keeps it.
+	offboarder := offboard.New(offboard.Options{Store: st, Recorder: rec, Feed: feed, Servers: vmSvc, Users: authSvc,
+		Cleanups: offboardCleanups(), Clock: c.clock, Logger: logger})
+	authSvc.OnUserDisabled(offboarder.UserDisabled)
 	authSvc.OnProxyUnlinked(direct)
 	authSvc.OnAccessChanged(func(ids []string) {
 		for _, id := range ids {
@@ -524,7 +532,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, HomeCredentials: homeCreds,
-		Homes: homeSvc, Terminal: true})
+		Homes: homeSvc, Offboard: offboarder, Terminal: true})
 	if err != nil {
 		return err
 	}
@@ -694,6 +702,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// every minute (§7.9.5).
 	syncSweepDone := make(chan struct{})
 	go func() { vmSvc.RunSyncSweep(runCtx); close(syncSweepDone) }()
+	offboardDone := make(chan struct{})
+	go func() { offboarder.Run(runCtx); close(offboardDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -754,6 +764,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-snapshotsDone
 	<-expiryDone
 	<-syncSweepDone
+	<-offboardDone
 	return err
 }
 
@@ -974,6 +985,25 @@ func providerHealthEntry(name string, h providers.Health, err error) activity.En
 		}
 	}
 	return e
+}
+
+// offboardCleanups are what offboarding deletes at the date besides the
+// servers' data: the user's home credentials (§7.9.6.1) and their home
+// files and archives (§7.9.2.1).
+func offboardCleanups() []offboard.Cleanup {
+	return []offboard.Cleanup{{Name: "home_creds", Run: func(ctx context.Context, tx *sql.Tx, userID string) (any, error) {
+		names, err := homecreds.DeleteUserTx(ctx, tx, userID)
+		if names == nil {
+			return nil, err
+		}
+		return names, err
+	}}, {Name: "home_files", Run: func(ctx context.Context, tx *sql.Tx, userID string) (any, error) {
+		n, err := homefiles.DeleteUserTx(ctx, tx, userID)
+		if err != nil || n == (homefiles.Deleted{}) {
+			return nil, err
+		}
+		return map[string]int{"files": n.Files, "archives": n.Archives}, nil
+	}}}
 }
 
 // stuckJobEntry is the activity feed's alert for a cleanup job that keeps

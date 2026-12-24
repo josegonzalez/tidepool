@@ -118,6 +118,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"volumes destroy": func() (cli.Command, error) {
 			return &VolumesDestroyCommand{apiCommand: api()}, nil
 		},
+		"volumes transfer": func() (cli.Command, error) {
+			return &VolumesTransferCommand{apiCommand: api()}, nil
+		},
 		"home snapshot": func() (cli.Command, error) {
 			return &HomeSnapshotCommand{apiCommand: api()}, nil
 		},
@@ -165,6 +168,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		},
 		"groups link-proxy": func() (cli.Command, error) {
 			return &GroupsLinkProxyCommand{apiCommand: api()}, nil
+		},
+		"users offboard-date": func() (cli.Command, error) {
+			return &UsersOffboardDateCommand{apiCommand: api()}, nil
+		},
+		"users hold": func() (cli.Command, error) {
+			return &UsersHoldCommand{apiCommand: api()}, nil
+		},
+		"users release": func() (cli.Command, error) {
+			return &UsersReleaseCommand{apiCommand: api()}, nil
 		},
 		"home-credentials list": func() (cli.Command, error) {
 			return &HomeCredentialsListCommand{apiCommand: api()}, nil

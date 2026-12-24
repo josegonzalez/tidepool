@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -357,3 +358,50 @@ func TestArchiveChunks(t *testing.T) {
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errEOF }
+
+func TestDeleteUserTx(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if _, err := e.svc.CreateFile(e.ctx, "u1", homeseed.File{Path: ".bashrc", Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AddArchive(e.ctx, "u1", "dotfiles.tar", bytes.NewReader(makeTar(t, map[string]string{"a": "b"}))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateFile(e.ctx, "u2", homeseed.File{Path: ".bashrc", Content: "y"}); err != nil {
+		t.Fatal(err)
+	}
+	del := func() (homefiles.Deleted, error) {
+		var d homefiles.Deleted
+		err := e.st.Tx(t.Context(), func(tx *sql.Tx) error {
+			var err error
+			d, err = homefiles.DeleteUserTx(t.Context(), tx, "u1")
+			return err
+		})
+		return d, err
+	}
+	if d, err := del(); err != nil || d != (homefiles.Deleted{Files: 1, Archives: 1}) {
+		t.Fatalf("deleted = %+v, %v", d, err)
+	}
+	var chunks int
+	if err := e.st.DB().QueryRow(`SELECT count(*) FROM home_archive_chunks`).Scan(&chunks); err != nil || chunks != 0 {
+		t.Errorf("chunks = %d, %v", chunks, err)
+	}
+	if files, _ := e.svc.Files(e.ctx, "u2"); len(files) != 1 {
+		t.Errorf("u2's files = %v", files)
+	}
+	if d, err := del(); err != nil || d != (homefiles.Deleted{}) {
+		t.Errorf("again = %+v, %v", d, err)
+	}
+	for _, table := range []string{"home_archives", "home_files"} {
+		if _, err := e.st.DB().Exec(`ALTER TABLE ` + table + ` RENAME TO away`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := del(); err == nil {
+			t.Errorf("deleted without %s", table)
+		}
+		if _, err := e.st.DB().Exec(`ALTER TABLE away RENAME TO ` + table); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

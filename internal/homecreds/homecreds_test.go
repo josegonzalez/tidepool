@@ -146,8 +146,23 @@ func TestDeleteUserTx(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := h.st.Tx(ctx, func(tx *sql.Tx) error { return DeleteUserTx(ctx, tx, "u1") }); err != nil {
+	var names []string
+	if err := h.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		names, err = DeleteUserTx(ctx, tx, "u1")
+		return err
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "keytab" {
+		t.Errorf("names = %v", names)
+	}
+	if err := h.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		names, err = DeleteUserTx(ctx, tx, "u1")
+		return err
+	}); err != nil || names != nil {
+		t.Errorf("again = %v, %v", names, err)
 	}
 	if l, _ := h.svc.List(ctx, "u1"); len(l) != 0 {
 		t.Errorf("u1 = %v", l)

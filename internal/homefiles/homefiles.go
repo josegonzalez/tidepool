@@ -487,6 +487,30 @@ func (s *Service) DeleteArchive(ctx context.Context, userID, id string) error {
 	return wrap(err, "deleting an archive")
 }
 
+// Deleted counts what DeleteUserTx deleted.
+type Deleted struct {
+	Files, Archives int
+}
+
+// DeleteUserTx deletes all the user's home files and archives in tx, at
+// offboarding (§7.26.2), and says how many; the caller audits them.
+func DeleteUserTx(ctx context.Context, tx *sql.Tx, userID string) (Deleted, error) {
+	var d Deleted
+	res, err := tx.ExecContext(ctx, `DELETE FROM home_files WHERE user_id = ?`, userID)
+	if err != nil {
+		return d, wrap(err, "deleting a user's files")
+	}
+	n, _ := res.RowsAffected()
+	d.Files = int(n)
+	// The chunks go with their archives (ON DELETE CASCADE).
+	if res, err = tx.ExecContext(ctx, `DELETE FROM home_archives WHERE user_id = ?`, userID); err != nil {
+		return d, wrap(err, "deleting a user's archives")
+	}
+	n, _ = res.RowsAffected()
+	d.Archives = int(n)
+	return d, nil
+}
+
 // Archive returns one of the user's archives, without its bytes.
 func (s *Service) Archive(ctx context.Context, userID, id string) (Archive, error) {
 	a, err := scanArchive(s.st.ReadDB().QueryRowContext(ctx, `SELECT `+archiveColumns+` FROM home_archives WHERE id = ? AND user_id = ?`,

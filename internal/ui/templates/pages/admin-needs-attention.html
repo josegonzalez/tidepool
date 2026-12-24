@@ -67,6 +67,33 @@
       </table>
     </section>
     {{- end}}
+    {{- if or .Offboarding .OffboardHeld}}
+    <section class="card" aria-labelledby="offboarding-heading" data-offboarding-users>
+      <div class="card-head">
+        <h2 id="offboarding-heading">Offboarding <span class="muted">({{len .Offboarding}} soon, {{len .OffboardHeld}} held)</span></h2>
+      </div>
+      <p class="muted small needs-note">A disabled user's servers, volumes, snapshots, sync home, home files and SSH keys are deleted at their date. Enable the user, hold their data or transfer their volumes on their page to keep them.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">User</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Since or on</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Offboarding}}
+          <tr role="row" data-offboarding-user="{{.UserID}}">
+            <td role="cell" data-label="User"><a href="/admin/users/{{.UserID}}">{{.Username}}</a></td>
+            <td role="cell" data-label="Status">deletion due</td>
+            <td role="cell" data-label="Since or on"><time datetime="{{.At.ISO}}">{{.At.Text}}</time></td>
+          </tr>
+          {{- end}}
+          {{- range .OffboardHeld}}
+          <tr role="row" data-offboard-held="{{.UserID}}">
+            <td role="cell" data-label="User"><a href="/admin/users/{{.UserID}}">{{.Username}}</a></td>
+            <td role="cell" data-label="Status">held: {{.Reason}}</td>
+            <td role="cell" data-label="Since or on"><time datetime="{{.At.ISO}}">{{.At.Text}}</time></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
     {{- if .Stuck}}
     <section class="card" aria-labelledby="stuck-heading" data-stuck-jobs>
       <div class="card-head">

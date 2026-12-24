@@ -3897,6 +3897,29 @@ type OIDCDiscovery struct {
 	SubjectTypesSupported            []string `json:"subject_types_supported"`
 }
 
+// OffboardDate defines model for OffboardDate.
+type OffboardDate struct {
+	// DeleteAfter The new deletion date, earlier or later. The warnings start
+	// again from it, so a date less than a day away comes a day
+	// after the 1-day warning.
+	DeleteAfter time.Time `json:"delete_after"`
+}
+
+// OffboardHold An offboarding hold that keeps a disabled user's data past its deletion date (PRD §7.26.2).
+type OffboardHold struct {
+	At time.Time `json:"at"`
+
+	// By The id of the admin who put it.
+	By     *string `json:"by,omitempty"`
+	Reason string  `json:"reason"`
+}
+
+// OffboardHoldRequest defines model for OffboardHoldRequest.
+type OffboardHoldRequest struct {
+	// Reason Why the data is kept, such as a legal hold; one line.
+	Reason string `json:"reason"`
+}
+
 // PKIKey One generation of a rotatable key (PRD §8.7.4).
 type PKIKey struct {
 	// ActivateAt When a next key may be activated.
@@ -5483,6 +5506,17 @@ type User struct {
 	// to a linked account doesn't use it, so isn't held back by it.
 	MustChangePassword bool `json:"must_change_password"`
 
+	// OffboardHold An offboarding hold that keeps a disabled user's data past its deletion date (PRD §7.26.2).
+	OffboardHold *OffboardHold `json:"offboard_hold,omitempty"`
+
+	// OffboardKept What the deletion left, one line each: snapshots a template
+	// seeds data volumes from, and volumes and snapshots their
+	// provider can't delete.
+	OffboardKept *[]string `json:"offboard_kept,omitempty"`
+
+	// OffboardedAt When the disabled user's data was deleted.
+	OffboardedAt *time.Time `json:"offboarded_at,omitempty"`
+
 	// ProxyLinkedAt When the account was linked to `proxy_name`.
 	ProxyLinkedAt *time.Time `json:"proxy_linked_at,omitempty"`
 
@@ -5507,7 +5541,10 @@ type User struct {
 	// Username Unique without regard to case.
 	Username string `json:"username"`
 
-	// VolumesDeleteAfter When a disabled user's volumes are deleted.
+	// VolumesDeleteAfter When a disabled user's data (servers, volumes, snapshots, sync
+	// home, home credentials, SSH keys, groups and permission sets)
+	// is deleted (PRD §7.26.2). Never before the 1-day warning to
+	// admins has had a full day, nor while `offboard_hold` holds it.
 	VolumesDeleteAfter *time.Time `json:"volumes_delete_after,omitempty"`
 }
 
@@ -5951,6 +5988,33 @@ type VolumeList struct {
 	Items []Volume `json:"items"`
 }
 
+// VolumeTransfer defines model for VolumeTransfer.
+type VolumeTransfer struct {
+	// QuotaOverride The storage quota the override went past, when it did.
+	QuotaOverride *string `json:"quota_override,omitempty"`
+
+	// Snapshots How many volume snapshots moved.
+	Snapshots int `json:"snapshots"`
+
+	// StorageBytes What the target's storage quota counted.
+	StorageBytes int64 `json:"storage_bytes"`
+
+	// SyncHome The sync home and its snapshots are moving, in a job.
+	SyncHome bool `json:"sync_home"`
+
+	// Volumes How many home and data volumes moved.
+	Volumes int `json:"volumes"`
+}
+
+// VolumeTransferRequest defines model for VolumeTransferRequest.
+type VolumeTransferRequest struct {
+	// OverrideQuota Transfer even when it takes the target past their storage quota; audited.
+	OverrideQuota *bool `json:"override_quota,omitempty"`
+
+	// To The id of the enabled user who gets the volumes.
+	To string `json:"to"`
+}
+
 // ActivityKindParam defines model for ActivityKindParam.
 type ActivityKindParam = ActivityKind
 
@@ -6319,8 +6383,17 @@ type UpdateUserJSONRequestBody = UserUpdate
 // SetHomeCredentialJSONRequestBody defines body for SetHomeCredential for application/json ContentType.
 type SetHomeCredentialJSONRequestBody = HomeCredentialSet
 
+// SetOffboardDateJSONRequestBody defines body for SetOffboardDate for application/json ContentType.
+type SetOffboardDateJSONRequestBody = OffboardDate
+
+// HoldOffboardingJSONRequestBody defines body for HoldOffboarding for application/json ContentType.
+type HoldOffboardingJSONRequestBody = OffboardHoldRequest
+
 // CreateUserTokenJSONRequestBody defines body for CreateUserToken for application/json ContentType.
 type CreateUserTokenJSONRequestBody = TokenCreate
+
+// TransferUserVolumesJSONRequestBody defines body for TransferUserVolumes for application/json ContentType.
+type TransferUserVolumesJSONRequestBody = VolumeTransferRequest
 
 // CreateVMJSONRequestBody defines body for CreateVM for application/json ContentType.
 type CreateVMJSONRequestBody = VMCreate

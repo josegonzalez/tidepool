@@ -157,6 +157,7 @@ func TestPlanDirectKeys(t *testing.T) {
 		p.OwnerID != vmstest.Ada {
 		t.Errorf("plan = %+v", p)
 	}
+	w := e.bootstrapping()
 	// A disabled owner's keys don't log in.
 	if _, err := e.Store.DB().Exec(`UPDATE users SET disabled_at = ? WHERE id = ?`, e.Clock.Now(), vmstest.Ada); err != nil {
 		t.Fatal(err)
@@ -165,7 +166,6 @@ func TestPlanDirectKeys(t *testing.T) {
 		t.Errorf("disabled = %v", p.DirectKeys)
 	}
 	// Without direct access, no keys.
-	w := e.bootstrapping()
 	if p := e.plan(w.ID); p.DirectKeys != nil {
 		t.Errorf("no direct access = %v", p.DirectKeys)
 	}

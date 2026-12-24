@@ -51,11 +51,16 @@ func newSite(t *testing.T) *site {
 // nil; keys gets the site's store and clock.
 func newSiteWith(t *testing.T, keys func(*store.Store, *clock.Fake) Keys) *site {
 	t.Helper()
+	return newSiteOn(t, storetest.New(t), clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)), keys, nil)
+}
+
+// newSiteOn is newSiteWith on the store st and clock fake, with mutate
+// changing the UI's options when it isn't nil.
+func newSiteOn(t *testing.T, st *store.Store, fake *clock.Fake, keys func(*store.Store, *clock.Fake) Keys, mutate func(*Options)) *site {
+	t.Helper()
 	s := &site{t: t, cfg: testConfig()}
 	s.cfg.Storage.DataDir = t.TempDir()
 	s.cfg.Auth.BootstrapAdmin = config.BootstrapAdmin{Name: "admin", Password: config.Secret(adminPassword)}
-	st := storetest.New(t)
-	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	logger := slog.New(slog.DiscardHandler)
 	rec := audit.New(audit.Options{Store: st, Clock: fake, Logger: logger})
 	tpl := templates.New(templates.Options{Store: st, Recorder: rec, Clock: fake, Logger: logger, Config: func() *config.Config { return s.cfg }})
@@ -86,6 +91,9 @@ func newSiteWith(t *testing.T, keys func(*store.Store, *clock.Fake) Keys) *site 
 		Homes: s.homes}
 	if keys != nil {
 		o.Keys = keys(st, fake)
+	}
+	if mutate != nil {
+		mutate(&o)
 	}
 	u, err := New(o)
 	if err != nil {

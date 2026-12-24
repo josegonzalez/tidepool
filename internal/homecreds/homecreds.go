@@ -236,10 +236,30 @@ func (s *Service) Unset(ctx context.Context, userID, name string) error {
 }
 
 // DeleteUserTx removes every credential of the user, inside tx, as the
-// user's offboarding does (#61).
-func DeleteUserTx(ctx context.Context, tx *sql.Tx, userID string) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM home_credentials WHERE user_id = ?`, userID)
-	return err
+// user's offboarding does (§7.26.2), and returns their names, nil for
+// none.
+func DeleteUserTx(ctx context.Context, tx *sql.Tx, userID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM home_credentials WHERE user_id = ? ORDER BY name`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM home_credentials WHERE user_id = ?`, userID)
+	return names, err
 }
 
 // Values returns the user's credentials of the names, the ones set,

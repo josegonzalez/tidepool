@@ -221,6 +221,7 @@ func (s *Service) registerSnapshots() {
 	s.queue.Register(KindVolumeRestore, s.sweptOnCancel(s.runVolumeRestore, s.sweepVolumeRestores), jobs.AttemptTimeout(AttemptTimeout))
 	s.queue.Register(KindVolumeDelete, s.runVolumeDelete, jobs.AttemptTimeout(AttemptTimeout))
 	s.registerSyncSnapshots()
+	s.queue.Register(KindHomeTransfer, s.runHomeTransfer, jobs.AttemptTimeout(snapshotTimeout))
 }
 
 // TakeSnapshot takes a snapshot of the volume on demand, for the actor

@@ -653,7 +653,7 @@ func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Con
 				refused = refusedQuota
 			} else if _, ok := errors.AsType[*vms.SyncUnpushedError](err); ok {
 				refused = refusedSync
-			} else if !errors.Is(err, vms.ErrState) {
+			} else if !errors.Is(err, vms.ErrState) && !errors.Is(err, vms.ErrOwnerDisabled) {
 				u.serversFailed(w, r, err)
 				return
 			}
