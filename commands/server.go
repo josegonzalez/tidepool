@@ -41,6 +41,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/gateway/gatewayapi"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/homecreds/homecredsapi"
+	"github.com/josegonzalez/tidepool/internal/homefiles"
+	"github.com/josegonzalez/tidepool/internal/homefiles/homefilesapi"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
@@ -412,10 +415,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// environment key, and go only into the plans of their own servers.
 	homeCreds := homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: envKey, Clock: c.clock, Logger: logger,
 		Templates: tplSvc.List})
+	// Users' home files and archives seed their new homes (§7.9.2.1).
+	homeSvc := homefiles.New(homefiles.Options{Store: st, Recorder: rec, Clock: c.clock})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
 		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels),
-		HomeCredentials: homeCreds.Values, Clock: c.clock, Logger: logger})
+		HomeCredentials: homeCreds.Values, Homes: homeSvc,
+		HomeApply: agentHomeApplier(tunnels), Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -518,7 +524,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, HostKeys: hostKeys, HomeCredentials: homeCreds,
-		Terminal: true})
+		Homes: homeSvc, Terminal: true})
 	if err != nil {
 		return err
 	}
@@ -572,6 +578,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountPools(vmSvc)(r)
+			homefilesapi.Mount(homefilesapi.Options{Service: homeSvc, Logger: logger})(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
@@ -753,6 +760,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 // agentRefresher returns the function that tells a server's agent to
 // read its plan again through its tunnel, as a claimed pool server's
 // must (§7.5). An agent without a tunnel reads it when its tunnel opens.
+// agentHomeApplier asks a server's agent to apply its owner's home seed
+// through its tunnel (§7.9.2.1).
+func agentHomeApplier(tunnels *tunnel.Hub) vms.HomeApplier {
+	return func(ctx context.Context, vmID string, prev *homeseed.Preview) (homeseed.Result, error) {
+		return tunnel.HomeApplyAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, prev)
+	}
+}
+
 func agentRefresher(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) error {
 	return func(ctx context.Context, vmID string) error {
 		t, ok := tunnels.Get(pki.Identity{Kind: pki.KindVM, ID: vmID})

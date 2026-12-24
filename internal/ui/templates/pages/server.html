@@ -184,6 +184,15 @@
         </dl>
       </section>
       {{- end}}
+      {{- if .HomeApply}}
+      <section class="card" aria-labelledby="home-files-heading" data-home-files>
+        <div class="card-head"><h2 id="home-files-heading">Home files</h2><span class="grow"></span><a class="muted small" href="/account/home">Your home files</a></div>
+        <form method="post" action="/vms/{{$vm.ID}}/home/apply" class="home-apply">
+          <p class="muted">Your home files and archives were written when this home was new. Write them again to bring it up to date; you see which files would be overwritten first.</p>
+          <button class="btn" type="submit">Re-apply home files</button>
+        </form>
+      </section>
+      {{- end}}
       <section class="card" aria-labelledby="progress-heading">
         <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
         <ol class="progress-log">

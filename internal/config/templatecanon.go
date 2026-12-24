@@ -171,6 +171,16 @@ func ScriptDigest(script string) map[string]any {
 func (s TemplateSpec) AuditMap() map[string]any {
 	m := s.Map()
 	digestScripts(m)
+	// Home files are listed by path and mode, with their text's digest.
+	if files, ok := m["home_files"].([]any); ok {
+		for _, f := range files {
+			if fm, ok := f.(map[string]any); ok {
+				if c, ok := fm["content"].(string); ok {
+					fm["content"] = ScriptDigest(c)
+				}
+			}
+		}
+	}
 	return m
 }
 

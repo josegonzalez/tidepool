@@ -16,6 +16,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
@@ -51,10 +52,13 @@ type TemplateSettings struct {
 	// SetupScript runs as root on every new server (§7.20.2).
 	SetupScript string `yaml:"setup_script"`
 	// HomeNetwork is how a network home is mounted (§7.9.6).
-	HomeNetwork   HomeNetwork `yaml:"home_network"`
-	HomeSeed      HomeSeed    `yaml:"home_seed"`
-	DataSeed      DataSeed    `yaml:"data_seed"`
-	Devcontainers bool        `yaml:"devcontainers"`
+	HomeNetwork HomeNetwork `yaml:"home_network"`
+	HomeSeed    HomeSeed    `yaml:"home_seed"`
+	DataSeed    DataSeed    `yaml:"data_seed"`
+	// HomeFiles are the template's home files, which seed new homes in
+	// files mode (§7.9.2.1), before the user's own.
+	HomeFiles     []homeseed.File `yaml:"home_files"`
+	Devcontainers bool            `yaml:"devcontainers"`
 	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
 	// unless the template turns it off.
 	Sudo    bool            `yaml:"sudo"`
@@ -285,6 +289,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 		AgentInstall:     "cloud_init",
 		HomeNetwork:      HomeNetwork{Unreachable: "fail", Credentials: []string{}},
 		HomeSeed:         HomeSeed{Mode: "files"},
+		HomeFiles:        []homeseed.File{},
 		Sudo:             true,
 		Connect:          TemplateConnect{OnStopped: c.Connect.OnStopped},
 		TemplateDefaults: d,
@@ -474,7 +479,9 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 	}
 	s.HomeNetwork.validate(ch, p, s.Home.Mode)
 	ch.oneOf(p+"home_seed.mode", s.HomeSeed.Mode, "files", "volume")
-	ch.providerIdent(p+"home_seed.snapshot", s.HomeSeed.Snapshot)
+	if s.HomeSeed.Snapshot != "" && !ValidSnapshotID(s.HomeSeed.Snapshot) {
+		ch.add(p+"home_seed.snapshot", "must be a snapshot's id, 26 of a-z and 2-7, as tidepool snapshots list shows it")
+	}
 	switch s.HomeSeed.Mode {
 	case "volume":
 		// Snapshots are tied to a provider and region (§7.9.2.1).
@@ -494,6 +501,16 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 	}
 	if s.DataSeed.Snapshot != "" && !ValidSnapshotID(s.DataSeed.Snapshot) {
 		ch.add(p+"data_seed.snapshot", "must be a snapshot's id, 26 of a-z and 2-7, as tidepool snapshots list shows it")
+	}
+	if s.HomeSeed.Mode == "volume" && len(s.HomeFiles) > 0 {
+		ch.add(p+"home_files", "apply only to home_seed.mode files")
+	}
+	for _, pr := range homeseed.CheckFiles(s.HomeFiles) {
+		key := p + "home_files"
+		if pr.Index >= 0 {
+			key = fmt.Sprintf("%s[%d].%s", key, pr.Index, pr.Field)
+		}
+		ch.add(key, "%s", pr.Msg)
 	}
 	ch.oneOf(p+"connect.on_stopped", s.Connect.OnStopped, "create", "prompt", "refuse")
 	if s.Pool.Region != "" && !slices.Contains(s.Regions, s.Pool.Region) {
@@ -532,6 +549,30 @@ func (n HomeNetwork) validate(ch *checker, p, mode string) {
 			ch.add(key, "%q is named twice", c)
 		}
 	}
+}
+
+// WithHomeFiles returns the spec with its home_files replaced by files,
+// or left out (inherited, which is none) when files is empty. Empty
+// fields of a file are left out.
+func (s TemplateSpec) WithHomeFiles(files []homeseed.File) TemplateSpec {
+	m := s.Map()
+	delete(m, "home_files")
+	if len(files) > 0 {
+		list := make([]any, len(files))
+		for i, f := range files {
+			e := map[string]any{"path": f.Path}
+			for k, v := range map[string]string{"mode": f.Mode, "content": f.Content, "secret": f.Secret} {
+				if v != "" {
+					e[k] = v
+				}
+			}
+			list[i] = e
+		}
+		m["home_files"] = list
+	}
+	// The map came from a spec and holds plain values.
+	out, _ := SpecFromMap(m)
+	return out
 }
 
 // SaveProblems lists what keeps valid settings from being saved as a new

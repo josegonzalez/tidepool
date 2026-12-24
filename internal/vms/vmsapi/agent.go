@@ -102,6 +102,7 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 			}
 			WritePlan(w, out)
 		})
+		mountHomeSeed(r, o.Service, log)
 	}
 }
 
@@ -158,6 +159,10 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	if p.Sync != nil {
 		out.Sync = &gen.AgentSyncPlan{Home: p.Sync.Home, PushIntervalSeconds: max(seconds(p.Sync.PushInterval), 1),
 			Excludes: list(p.Sync.Excludes), MaxBytes: p.Sync.MaxBytes}
+	}
+	if p.HomeSeed != nil {
+		onlyIfNew := p.HomeSeed.OnlyIfNew
+		out.HomeSeed = &gen.AgentHomeSeedPlan{OnlyIfNew: &onlyIfNew}
 	}
 	out.NetworkHome = NetworkHomeJSON(p.NetworkHome)
 	return out

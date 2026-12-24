@@ -76,6 +76,8 @@ type steps struct {
 	// are written for it.
 	self         string
 	accountReady func()
+	// seeder applies the owner's home seed (§7.9.2.1).
+	seeder *homeSeeder
 }
 
 // shell is the login shell's setup.

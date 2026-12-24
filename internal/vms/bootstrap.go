@@ -26,7 +26,8 @@ import (
 // root before the user exists (§7.20.2), a network home is mounted
 // (§7.9.6, StepNetworkMount in networkhome.go, only for a network home),
 // the owner's account is made, and a sync home is restored into it
-// (§7.9.5, StepSyncRestore in sync.go), only for a sync home server.
+// (§7.9.5, StepSyncRestore in sync.go), only for a sync home server, and a new home is seeded (§7.9.2.1,
+// homeseed.go).
 const (
 	StepMounts      = "mounts"
 	StepSSHD        = "sshd"
@@ -35,7 +36,7 @@ const (
 )
 
 // Steps lists the steps in order.
-var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore}
+var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore, StepHomeSeed}
 
 // A step's statuses in the progress log.
 const (
@@ -122,6 +123,8 @@ type Plan struct {
 	// NetworkHome is how the network_mount step mounts a network home
 	// (§7.9.6), nil for any other home.
 	NetworkHome *NetworkHomePlan
+	// HomeSeed is set when the run seeds the owner's home.
+	HomeSeed *HomeSeedPlan
 }
 
 // Account is a user's account on a server.
@@ -216,6 +219,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		if err := s.fillNetworkHome(ctx, p.NetworkHome, ownerID, homeMode); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the network home of %s: %w", id, err)
 		}
+		if p.HomeSeed, err = s.homeSeedPlan(ctx, id, set); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading whether the home of %s is new: %w", id, err)
+		}
 	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()
@@ -243,6 +249,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		case step == StepMounts && len(p.Volumes) == 0:
 		case step == StepSyncRestore && p.Sync == nil:
 		case step == StepNetworkMount && p.NetworkHome == nil:
+		case step == StepHomeSeed && p.HomeSeed == nil:
 		case step == StepAccount && unclaimed:
 			// A pool server waits for its user: a claim makes the account.
 		default:
@@ -368,6 +375,13 @@ func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error
 				return err
 			}
 		}
+		// The home is seeded once its step succeeds, whatever the rest of
+		// the run does, so a later run doesn't seed it again.
+		if r.Step == StepHomeSeed && r.Status == StatusSucceeded {
+			if err := s.homeSeededTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		lines := ru.lines
 		if lines > MaxRunLines {
 			return nil
@@ -472,6 +486,10 @@ func (s *Service) Bootstrapped(ctx context.Context, id string, r Result) error {
 				return err
 			}
 			return record(s.entry(ctx, cur, "vm.failed", "failed: "+msg))
+		}
+		// A home a run finished with isn't new any more, seeded or not.
+		if err := s.homeSeededTx(ctx, tx, id); err != nil {
+			return err
 		}
 		if cur.State == StateProvisioning {
 			// The create marks the server running when it returns; only

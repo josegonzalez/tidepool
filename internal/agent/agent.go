@@ -27,8 +27,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -150,6 +152,11 @@ type Agent struct {
 	sync *syncer
 	// homes is the server's network home (§7.9.6).
 	homes *homeState
+	// seedID is the identity the open tunnel came with, which reads the
+	// home seed, and account the owner's account of the last plan, whose
+	// home a home_apply stream writes (§7.9.2.1).
+	seedID  atomic.Pointer[Identity]
+	account atomic.Pointer[gen.AgentAccount]
 }
 
 const (
@@ -187,7 +194,8 @@ func New(o Options) (*Agent, error) {
 	a.refresh = make(chan struct{}, 1)
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
-		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream, next: a.streams}
+		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream,
+		homeApply: a.homeApply, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}
@@ -211,8 +219,9 @@ func New(o Options) (*Agent, error) {
 	a.out = &sender{}
 	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.off = newOffliner(o.System, o.StateDir, a.clock, a.log, a.sshd.managed)
-	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan},
-		out: a.out, sleep: a.sleep, log: a.log}
+	seeder := &homeSeeder{fetch: a.seedFetch, download: a.seedDownload, stateDir: o.StateDir, write: execWriter(o.Executable)}
+	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
+		seeder: seeder}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
@@ -222,6 +231,7 @@ func New(o Options) (*Agent, error) {
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
 	a.boot.syncRestore = a.sync.restore
+	a.sync.noteNew = a.boot.noteHomeNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice = a.homes.notice

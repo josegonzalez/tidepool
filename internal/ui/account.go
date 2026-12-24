@@ -176,7 +176,7 @@ func (u *UI) renderPassword(w http.ResponseWriter, r *http.Request, status int, 
 	data := pageData{Title: "Password", Bare: form.Forced, Form: form}
 	if !form.Forced {
 		data.Nav = nav("")
-		data.Page = &accountView{Tabs: accountTabs(auth.FromContext(r.Context()), auth.PasswordPage), Error: form.Error, Notice: notice}
+		data.Page = &accountView{Tabs: u.accountTabs(auth.FromContext(r.Context()), auth.PasswordPage), Error: form.Error, Notice: notice}
 	}
 	u.renderStatus(w, r, status, "password", data)
 }

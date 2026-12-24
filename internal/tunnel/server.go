@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
@@ -225,6 +227,49 @@ func UnmountAgent(ctx context.Context, h *Hub, agent pki.Identity, req UnmountRe
 		return "", ErrNoTunnel
 	}
 	return t.Unmount(ctx, req)
+}
+
+// HomeApplyTimeout bounds how long an agent takes to answer a home_apply
+// stream, which may download and unpack 200MB of archives.
+const HomeApplyTimeout = 10 * time.Minute
+
+// HomeApply asks the agent to write its owner's home seed (PRD
+// §7.9.2.1), holding to the preview prev, or, with no preview, what it
+// would write, and returns its answer: an agent that doesn't take home_apply streams answers
+// ErrRefused, and one whose apply failed an error with its reason.
+func (t *Tunnel) HomeApply(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, HomeApplyTimeout)
+	defer cancel()
+	c, err := t.open(ctx, Header{Type: TypeHomeApply, Confirm: prev != nil})
+	if err != nil {
+		return homeseed.Result{}, err
+	}
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	if prev != nil {
+		if err := json.NewEncoder(c).Encode(prev); err != nil {
+			return homeseed.Result{}, errors.Join(ctx.Err(), fmt.Errorf("tunnel: sending the preview to confirm: %w", err))
+		}
+	}
+	var ans HomeApplyAnswer
+	if err := json.NewDecoder(io.LimitReader(c, MaxHomeApplyAnswer)).Decode(&ans); err != nil {
+		return homeseed.Result{}, errors.Join(ctx.Err(), fmt.Errorf("tunnel: reading the agent's home_apply answer: %w", err))
+	}
+	if ans.Error != "" {
+		return homeseed.Result{}, fmt.Errorf("tunnel: the agent couldn't apply the home files: %s", clip(ans.Error))
+	}
+	return ans.Result, nil
+}
+
+// HomeApplyAgent is HomeApply for the agent's open tunnel, ErrNoTunnel
+// when it has none.
+func HomeApplyAgent(ctx context.Context, h *Hub, agent pki.Identity, prev *homeseed.Preview) (homeseed.Result, error) {
+	t, ok := h.Get(agent)
+	if !ok {
+		return homeseed.Result{}, ErrNoTunnel
+	}
+	return t.HomeApply(ctx, prev)
 }
 
 // open opens a stream with the header and returns it once the agent has

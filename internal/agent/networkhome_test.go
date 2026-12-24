@@ -243,7 +243,12 @@ func TestLocalHome(t *testing.T) {
 	if got := m.Ran(); !slices.Equal(got, []string{"chown -h 10000:10000 /home/ada"}) {
 		t.Errorf("ran %q", got)
 	}
-	// It isn't new the next time.
+	// An empty folder, as the mount point a failed mount attempt made,
+	// is new still; one with files isn't.
+	if _, isNew, _, err := s.localHome(t.Context(), ada(false), nh); err != nil || !isNew {
+		t.Errorf("empty = %v, %v", isNew, err)
+	}
+	m.Write("/home/ada/.profile", "x")
 	if _, isNew, _, err := s.localHome(t.Context(), ada(false), nh); err != nil || isNew {
 		t.Errorf("again = %v, %v", isNew, err)
 	}
@@ -365,6 +370,10 @@ func TestBooterMountsNetworkHome(t *testing.T) {
 	if b.homes.notice() != "" || b.homes.isNew == nil || !*b.homes.isNew {
 		t.Errorf("state = %+v", b.homes)
 	}
+	// The home_seed step after it seeds the new home.
+	if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+		t.Errorf("home new = %v", isNew)
+	}
 }
 
 func TestBooterFallsBackToLocalHome(t *testing.T) {
@@ -389,6 +398,10 @@ func TestBooterFallsBackToLocalHome(t *testing.T) {
 	}
 	if b.home().notice() != localHomeNotice || !slices.Equal(noticed, []string{localHomeNotice}) {
 		t.Errorf("notice = %q, noticed %q", b.home().notice(), noticed)
+	}
+	// A fresh temporary home is new, so the home_seed step seeds it.
+	if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+		t.Errorf("home new = %v", isNew)
 	}
 	// A plan without a network home ends the warning.
 	b.home().set(gen.AgentBootstrap{}, "")
@@ -698,6 +711,10 @@ func TestRemountHome(t *testing.T) {
 			if got := b.home().notice(); got != tc.notice || (tc.notice != "" && !slices.Equal(noticed, []string{tc.notice})) {
 				t.Errorf("notice = %q, noticed %q", got, noticed)
 			}
+			// A mount outside a run never seeds, even a new home.
+			if isNew := b.homeNew.Load(); isNew != nil {
+				t.Errorf("home new = %v", *isNew)
+			}
 		})
 	}
 }
@@ -733,6 +750,46 @@ func TestRemountHomeLeavesItAlone(t *testing.T) {
 }
 
 // setBoot gives the machine a kernel boot id and PID 1's start time.
+// TestRemountNewHomeSeedsNextRun: a network home a remount outside a run
+// found new is kept as new, in the state folder, until a home_seed step
+// runs on the network home, so the next run seeds it though its mount
+// finds the home mounted. A temporary home's step leaves it waiting.
+func TestRemountNewHomeSeedsNextRun(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	b.m.Exec("/usr/bin/chown")
+	fakeScripts(t, b.m, true, false)
+	setBoot(b, "boot-2", 100)
+	b.remountHome(t.Context(), runningPlan(gen.AgentNetworkHomeUnreachableFail))
+	if b.homeNew.Load() != nil || !b.steps.homePending() {
+		t.Fatalf("after the remount: new %v, pending %v", b.homeNew.Load(), b.steps.homePending())
+	}
+	b.plan(t.Context(), networkPlan("r1", gen.AgentNetworkHomeUnreachableFail))
+	if r := result(t, b.wire.waitFor(t, tunnel.MessageBootstrap, 1)[0]); !r.Ok {
+		t.Fatalf("result = %+v", r)
+	}
+	if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+		t.Errorf("the run's home new = %v", isNew)
+	}
+	// A temporary home's step leaves it waiting; the network home's ends
+	// the wait.
+	b.home().mountedHome(string(gen.AgentNetworkHomeModeLocal), true)
+	b.seedDone()
+	if !b.steps.homePending() {
+		t.Error("a temporary home's step ended the wait")
+	}
+	b.home().mountedHome(string(gen.AgentNetworkHomeModeNetwork), false)
+	b.seedDone()
+	if b.steps.homePending() {
+		t.Error("the network home's step left it waiting")
+	}
+	// A temporary home a mount found new never waits.
+	b.recordHome(string(gen.AgentNetworkHomeModeLocal), true)
+	if b.steps.homePending() {
+		t.Error("a temporary home waits")
+	}
+}
+
 func setBoot(b *testBooter, id string, start int) {
 	b.m.Write(bootIDFile, id+"\n")
 	b.m.Write(pid1Stat, fmt.Sprintf("1 (my init) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 %d 1000 10\n", start))

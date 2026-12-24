@@ -206,6 +206,8 @@ The OpenTofu runner (`internal/providers/tofu`) copies a module into the call's 
 | `internal/auth/` | Users, sessions, sign-in, invites, SSH keys, API tokens, groups, permission sets and the route rules, with their API in `authapi/` (see [signing in](#signing-in-and-authenticating-api-calls)). |
 | `internal/permissions/` | The permission set document, its validation, and the union and checks over it. |
 | `internal/templates/` | Templates and their versions, merged with the defaults block when read (`config.ResolveTemplate`), the declared templates' sync, and the API in `templatesapi/`. |
+| `internal/homeseed/` | Home seeding's rules and writer (PRD §7.9.2.1): home file paths, modes and variables, archive checks, the seed stream and the confined writer the agent's `home-write` command runs as the user. |
+| `internal/homefiles/` | A user's home files and archives, with their API in `homefilesapi/`. |
 | `internal/providers/` | The provider framework: requests, responses, state blobs and health, with the script runner in `script/`, the OpenTofu runner and its state backend in `tofu/`, the conformance suite and an in-memory `Fake` in `providertest/`, and the admin API in `providersapi/`. |
 | `internal/reconcile/` | Reconciliation (PRD §7.1.4): the periodic check that compares each provider's labelled instances with the servers, the needs attention list and its resolve actions, with the admin API in `reconcileapi/`. |
 | `internal/quotas/` | Quotas (PRD §7.21): the limits in effect for a user, their use from the servers and the cost ledger, the checks on create and start, warnings, the `stop` sweep and the settings, with the API in `quotasapi/`. |

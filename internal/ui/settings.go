@@ -146,12 +146,16 @@ func ago(t, now time.Time) string {
 }
 
 // accountTabs are the account pages' tabs. Proxy users have no Tidepool
-// password, so they get no Password tab.
-func accountTabs(p *auth.Principal, active string) []link {
+// password, so they get no Password tab, and Home files needs the home
+// files service.
+func (u *UI) accountTabs(p *auth.Principal, active string) []link {
 	tabs := []link{
 		{Label: "Profile", Href: accountPage},
 		{Label: "SSH keys", Href: keysPage},
 		{Label: "API tokens", Href: tokensPage},
+	}
+	if u.homes != nil {
+		tabs = append(tabs, link{Label: "Home files", Href: homeFilesPath})
 	}
 	if p.Method != auth.MethodProxy {
 		tabs = append(tabs, link{Label: "Password", Href: auth.PasswordPage})
@@ -210,7 +214,7 @@ func principal(r *http.Request) *auth.Principal { return auth.FromContext(r.Cont
 func (u *UI) profileView(r *http.Request) *accountView {
 	p := principal(r)
 	v := &accountView{
-		Tabs: accountTabs(p, accountPage), Username: p.User.Username, DisplayName: p.User.DisplayName,
+		Tabs: u.accountTabs(p, accountPage), Username: p.User.Username, DisplayName: p.User.DisplayName,
 		Email: p.User.Email, Role: p.Role, Proxy: p.Method == auth.MethodProxy, GroupAdmin: p.GroupAdmin,
 		HomeExcludes: strings.Join(p.User.HomeExcludes, "\n"),
 	}
@@ -275,7 +279,7 @@ func (u *UI) keysView(r *http.Request) (*accountView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &accountView{Tabs: accountTabs(p, keysPage), MaxKeys: auth.MaxKeysPerUser, Keys: make([]keyRow, len(keys))}
+	v := &accountView{Tabs: u.accountTabs(p, keysPage), MaxKeys: auth.MaxKeysPerUser, Keys: make([]keyRow, len(keys))}
 	for i, k := range keys {
 		v.Keys[i] = keyRow{ID: k.ID, Name: k.Name, Type: keyTypeName(k.Type), Fingerprint: k.Fingerprint, Added: dateOf(k.CreatedAt)}
 	}
@@ -287,7 +291,7 @@ func (u *UI) keysView(r *http.Request) (*accountView, error) {
 func (u *UI) showKeys(w http.ResponseWriter, r *http.Request, notice string, err error, form func(*accountView)) {
 	v, lerr := u.keysView(r)
 	if lerr != nil {
-		u.renderAccount(w, r, 0, "account-keys", "SSH keys", &accountView{Tabs: accountTabs(principal(r), keysPage)}, lerr)
+		u.renderAccount(w, r, 0, "account-keys", "SSH keys", &accountView{Tabs: u.accountTabs(principal(r), keysPage)}, lerr)
 		return
 	}
 	v.Notice = notice
@@ -363,7 +367,7 @@ func (u *UI) tokensView(r *http.Request) (*accountView, error) {
 	}
 	now := u.auth.Now()
 	v := &accountView{
-		Tabs: accountTabs(p, tokensPage), MaxTokens: auth.MaxTokensPerUser, Scope: auth.ScopeRead,
+		Tabs: u.accountTabs(p, tokensPage), MaxTokens: auth.MaxTokensPerUser, Scope: auth.ScopeRead,
 		AdminScope: p.User.Role == auth.RoleAdmin, Tokens: make([]tokenRow, len(tokens)), FormID: rand.Text(),
 	}
 	for i, t := range tokens {
@@ -385,7 +389,7 @@ func (u *UI) tokensView(r *http.Request) (*accountView, error) {
 func (u *UI) showTokens(w http.ResponseWriter, r *http.Request, notice, value string, err error, form func(*accountView)) {
 	v, lerr := u.tokensView(r)
 	if lerr != nil {
-		u.renderAccount(w, r, 0, "account-tokens", "API tokens", &accountView{Tabs: accountTabs(principal(r), tokensPage)}, lerr)
+		u.renderAccount(w, r, 0, "account-tokens", "API tokens", &accountView{Tabs: u.accountTabs(principal(r), tokensPage)}, lerr)
 		return
 	}
 	v.Notice, v.NewToken = notice, value

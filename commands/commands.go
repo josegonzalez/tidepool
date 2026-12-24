@@ -22,6 +22,12 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"mosh-attach": func() (cli.Command, error) {
 			return &MoshAttachCommand{Meta: meta}, nil
 		},
+		"home apply": func() (cli.Command, error) {
+			return &HomeApplyCommand{apiCommand: api()}, nil
+		},
+		"home-write": func() (cli.Command, error) {
+			return &HomeWriteCommand{Meta: meta}, nil
+		},
 		"session-record": func() (cli.Command, error) {
 			return &SessionRecordCommand{Meta: meta}, nil
 		},

@@ -54,6 +54,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
@@ -295,8 +296,14 @@ type Options struct {
 	// home's plan and unmount request (§7.9.6.1); without it a plan has
 	// none.
 	HomeCredentials HomeCredentials
-	Clock           clock.Clock
-	Logger          *slog.Logger
+	// Homes holds users' home files and archives, which seed their new
+	// homes (§7.9.2.1). Nil seeds homes with the template's files alone.
+	Homes *homefiles.Service
+	// HomeApply asks a server's agent to apply its owner's home seed,
+	// through its tunnel (§7.9.2.1). Nil answers ErrNoHomeApply.
+	HomeApply HomeApplier
+	Clock     clock.Clock
+	Logger    *slog.Logger
 }
 
 // Service manages servers.
@@ -338,8 +345,11 @@ type Service struct {
 	homeNoticed homeHooks
 	// homeOpen holds the servers whose agent's tunnel opened since their
 	// last home message (networkhome.go).
-	homeOpen sync.Map
-	beats    heartbeats
+	homeOpen  sync.Map
+	homes     *homefiles.Service
+	homeApply HomeApplier
+	applies   applyLimiter
+	beats     heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
 	live liveSessions
@@ -365,7 +375,8 @@ type Service struct {
 func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
 		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, syncPush: o.SyncPush,
-		objHTTP: o.ObjectStorageHTTP, unmount: o.Unmount, homeCreds: o.HomeCredentials, clock: o.Clock, log: o.Logger}
+		objHTTP: o.ObjectStorageHTTP, unmount: o.Unmount, homeCreds: o.HomeCredentials,
+		homes: o.Homes, homeApply: o.HomeApply, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

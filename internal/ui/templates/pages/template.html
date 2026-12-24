@@ -64,6 +64,15 @@
         <span class="caption tpl-row-label">{{.Label}}</span>
         <div class="tpl-fields">
           {{- range .Fields}}
+          {{- if eq .Input "homefiles"}}
+          <div class="tf-homefiles" data-home-files="{{$.Page.HomeFiles}}">
+            {{- if $.Page.New}}
+            <span class="muted">Home files: add them once the template is created</span>
+            {{- else}}
+            <span>Home files ({{$.Page.HomeFiles}})</span> <a class="btn btn-small" href="/admin/templates/{{$.Page.ID}}/home-files">{{if $.Page.ReadOnly}}View{{else}}Edit{{end}}</a>
+            {{- end}}
+          </div>
+          {{- else}}
           <div class="tf{{if .Set}} tf-set{{end}}{{if .Error}} tf-error{{end}}{{if eq .Input "textarea"}} tf-wide{{end}}" data-key="{{.Key}}" data-default="{{.Default}}" data-published="{{.Published}}" data-published-set="{{.PublishedSet}}">
             {{- if eq .Input "check"}}
             <label class="tf-check"><input type="checkbox" name="f.{{.Key}}" value="true"{{if .Checked ""}} checked{{end}}>{{.Label}}</label>
@@ -94,6 +103,7 @@
             <span class="tf-message">{{.}}</span>
             {{- end}}
           </div>
+          {{- end}}
           {{- end}}
           {{- with .Note}}
           <span class="tf-note">{{.}}</span>

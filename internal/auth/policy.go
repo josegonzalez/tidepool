@@ -102,8 +102,24 @@ var DefaultRules = map[string]Rule{
 	"POST /api/me/keys":        ruleBrowser,
 	"DELETE /api/me/keys/{id}": ruleBrowser,
 	"GET /api/me/access":       ruleRead,
-	"GET /api/me/tokens":       ruleRead,
-	"POST /api/me/tokens":      ruleBrowser,
+	// Home files and archives (§7.9.2.1, #59): written from a browser,
+	// as the account's other settings are.
+	"GET /api/me/home-files":                  ruleRead,
+	"GET /api/me/home-files/{id}":             ruleRead,
+	"POST /api/me/home-files":                 ruleBrowser,
+	"PATCH /api/me/home-files/{id}":           ruleBrowser,
+	"DELETE /api/me/home-files/{id}":          ruleBrowser,
+	"GET /api/me/home-archives":               ruleRead,
+	"POST /api/me/home-archives":              ruleBrowser,
+	"DELETE /api/me/home-archives/{id}":       ruleBrowser,
+	"GET /account/home":                       ruleRead,
+	"POST /account/home/files":                ruleBrowser,
+	"POST /account/home/files/{id}":           ruleBrowser,
+	"POST /account/home/files/{id}/delete":    ruleBrowser,
+	"POST /account/home/archives":             ruleBrowser,
+	"POST /account/home/archives/{id}/delete": ruleBrowser,
+	"GET /api/me/tokens":                      ruleRead,
+	"POST /api/me/tokens":                     ruleBrowser,
 	"DELETE /api/me/tokens/{id}": {
 		// Revoking only takes access away, so any token of the user may
 		// do it, such as a CLI signing out.
@@ -174,6 +190,8 @@ var DefaultRules = map[string]Rule{
 	"PATCH /api/admin/templates/{id}":                  ruleAdmin,
 	"DELETE /api/admin/templates/{id}":                 ruleAdmin,
 	"GET /api/admin/templates/{id}/versions":           ruleAdmin,
+	"GET /api/admin/templates/{id}/home-files":         ruleAdmin,
+	"PUT /api/admin/templates/{id}/home-files":         ruleAdmin,
 	"POST /api/admin/templates/{id}/versions":          ruleAdmin,
 	"GET /api/admin/templates/{id}/versions/{version}": ruleAdmin,
 	"GET /admin/templates":                             ruleAdmin,
@@ -182,6 +200,8 @@ var DefaultRules = map[string]Rule{
 	"GET /admin/templates/{id}":                        ruleAdmin,
 	"POST /admin/templates/{id}":                       ruleAdminBrowser,
 	"POST /admin/templates/{id}/delete":                ruleAdminBrowser,
+	"GET /admin/templates/{id}/home-files":             ruleAdmin,
+	"POST /admin/templates/{id}/home-files":            ruleAdminBrowser,
 
 	// Servers (PRD §7.1, §13.2): reading takes any token, and the
 	// actions vm_control; the handlers check whose servers they are.
@@ -194,8 +214,11 @@ var DefaultRules = map[string]Rule{
 	"PUT /api/vms/{id}/pause":    {Scope: ScopeVMControl},
 	"DELETE /api/vms/{id}/pause": {Scope: ScopeVMControl},
 	"POST /api/vms/{id}/extend":  {Scope: ScopeVMControl},
-	"GET /api/vms/{id}/events":   {},
-	"GET /api/vms/{id}/stream":   {},
+	// Re-applying home files (§7.9.2.1, #59): the handler checks the
+	// caller owns the server.
+	"POST /api/vms/{id}/home/apply": {Scope: ScopeVMControl},
+	"GET /api/vms/{id}/events":      {},
+	"GET /api/vms/{id}/stream":      {},
 
 	// Volumes (PRD §7.9, §13.3): reading takes any token, and changes
 	// vm_control; the handlers check whose volumes they are.
@@ -249,6 +272,7 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/pause":              ruleBrowser,
 	"POST /vms/{id}/resume":             ruleBrowser,
 	"POST /vms/{id}/extend":             ruleBrowser,
+	"POST /vms/{id}/home/apply":         ruleBrowser,
 	"GET /ui/vms/stream":                ruleRead,
 
 	// Sessions and recordings (PRD §7.15, §13.4): reading takes any
@@ -383,6 +407,10 @@ var DefaultRules = map[string]Rule{
 	// Bootstrap (§7.4.1, #38): an agent reads its steps with its
 	// certificate.
 	"GET /agent/bootstrap": {Agent: true},
+	// Home seeding (§7.9.2.1, #59): an agent reads its owner's home
+	// seed with its certificate.
+	"GET /agent/home-seed":               {Agent: true},
+	"GET /agent/home-seed/archives/{id}": {Agent: true},
 	// Direct sessions (§7.12, #48): an agent reports the direct sessions
 	// it recorded, and sends their recordings, with its certificate.
 	"POST /agent/sessions":             {Agent: true},

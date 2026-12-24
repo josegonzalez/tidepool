@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -119,6 +121,10 @@ type booter struct {
 	homes      *homeState
 	lastNew    bool
 	homeNotice func(msg string)
+	// homeNew is what the run's sync restore (§7.9.5) or network mount
+	// (§7.9.6) found: whether the owner's home was new, nil before one
+	// says. A home_seed step that runs only if the home is new reads it.
+	homeNew atomic.Pointer[bool]
 }
 
 // deferredPlan is a plan that came while an upgrade held the booter.
@@ -284,6 +290,7 @@ func (b *booter) stop() {
 // step that fails after its last attempt ends it.
 func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap) []byte {
 	b.log.Info("agent: bootstrapping the server", slog.String("run", run), slog.Int("steps", len(p.Steps)))
+	b.homeNew.Store(nil)
 	for _, step := range p.Steps {
 		if err := b.step(ctx, run, step, p); err != nil {
 			return fit(tunnel.MaxBootstrapBody, keepStart(err.Error(), maxReportedError), "", func(e string) any {
@@ -385,6 +392,8 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 		return func(ctx context.Context) (string, error) { return b.steps.account(ctx, p.Account) }, stepTimeout
 	case gen.NetworkMount:
 		return func(ctx context.Context) (string, error) { return b.networkMount(ctx, p) }, stepTimeout
+	case gen.HomeSeed:
+		return func(ctx context.Context) (string, error) { return b.homeSeed(ctx, p) }, homeSeedTimeout
 	case gen.Mounts:
 		var vols []gen.AgentVolume
 		if p.Volumes != nil {
@@ -399,6 +408,36 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	return func(context.Context) (string, error) {
 		return "", fmt.Errorf("the agent doesn't know the step %q", step)
 	}, stepTimeout
+}
+
+// noteHomeNew records what the run's sync restore or network mount
+// found: whether the owner's home was new. The sync_restore and
+// network_mount steps call it.
+func (b *booter) noteHomeNew(isNew bool) { b.homeNew.Store(&isNew) }
+
+// homeSeed is the home_seed step (§7.9.2.1): the owner's home seed,
+// written into their new home. In sync and network modes it waits on
+// the restore's or mount's word that the home is new, and does nothing
+// otherwise.
+func (b *booter) homeSeed(ctx context.Context, p gen.AgentBootstrap) (string, error) {
+	if hs := p.HomeSeed; hs != nil && hs.OnlyIfNew != nil && *hs.OnlyIfNew {
+		if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+			b.seedDone()
+			return "the home isn't new, so it isn't seeded", nil
+		}
+	}
+	res, err := b.steps.seeder.apply(ctx, p.Account, false, nil)
+	if ce, ok := errors.AsType[*contentError](err); ok {
+		// A seed that can't be written never keeps the server from
+		// starting: the home goes without it, and the step says why.
+		b.seedDone()
+		return "the home seed couldn't be written, so the home was left without it: " + ce.Error(), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	b.seedDone()
+	return seedSummary(res, false), nil
 }
 
 // sshCAKeys are the SSH CA keys a plan names: ssh_ca_keys, or the one
@@ -477,6 +516,7 @@ func (a *Agent) readPlan(ctx context.Context, id Identity) (gen.AgentBootstrap, 
 // hands it to the bootstrap. It then reads the plan's keys again each
 // time the control server opens a refresh stream. It ends with ctx.
 func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
+	a.seedID.Store(&id)
 	plans := make(chan gen.AgentHeartbeatPlan, 1)
 	beating := make(chan struct{})
 	go func() { a.heartbeats(ctx, gen.AgentHeartbeatPlan{}, plans); close(beating) }()
@@ -492,6 +532,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 		}
 		if err == nil {
 			a.applyTrust(p)
+			a.account.Store(&p.Account)
 			a.off.set(p.Offline)
 			a.homes.set(p, serverID(id))
 			a.direct.apply(p, serverID(id))
@@ -566,6 +607,7 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 		wait.Reset()
 		a.applyTrust(p)
 		a.homes.set(p, serverID(id))
+		a.account.Store(&p.Account)
 		a.direct.apply(p, serverID(id))
 		a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 		if p.Bootstrap {
@@ -586,7 +628,9 @@ type refreshStreams struct {
 	// (§7.9.5).
 	sync    func(ctx context.Context, s *tunnel.Stream)
 	unmount func(ctx context.Context, s *tunnel.Stream)
-	next    tunnel.StreamHandler
+	// homeApply answers home_apply streams (§7.9.2.1).
+	homeApply func(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error)
+	next      tunnel.StreamHandler
 }
 
 // ServeStream implements tunnel.StreamHandler.
@@ -603,6 +647,10 @@ func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tun
 		if err := s.Accept(); err == nil && h.Message != "" {
 			r.notice(h.Message)
 		}
+		return
+	}
+	if h.Type == tunnel.TypeHomeApply && r.homeApply != nil {
+		serveHomeApply(ctx, h, s, r.homeApply)
 		return
 	}
 	if h.Type != tunnel.TypeRefresh {

@@ -127,6 +127,16 @@ type syncer struct {
 	loop context.CancelFunc
 	// push serializes restores and pushes.
 	push sync.Mutex
+	// noteNew is told whether a sync_restore step found the owner's home
+	// new, for the home_seed step after it (§7.9.2.1).
+	noteNew func(isNew bool)
+}
+
+// note tells noteNew whether the restore found the home new.
+func (s *syncer) note(isNew bool) {
+	if s.noteNew != nil {
+		s.noteNew(isNew)
+	}
 }
 
 // configure takes the plan's sync settings and the agent's way to the
@@ -277,6 +287,7 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		// The home holds changes object storage doesn't: never restored
 		// over. A push that fails is reported, and the server comes up
 		// keeping them and the lease, and pushes again on its interval.
+		s.note(false)
 		res, err := s.run(ctx, homesync.OpPush, plan, uid, gid, req)
 		if err != nil {
 			return fmt.Sprintf("couldn't push the changes this server kept, so it keeps them and the write lease and tries again "+
@@ -288,6 +299,10 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Only the writer's home is new: a reader, as a snapshot_copy one
+	// that restores a snapshot, never pushes, so a seed it wrote would
+	// never reach the home (§7.9.2.1).
+	s.note(res.New && l.Role == gen.AgentSyncLeaseRoleWriter)
 	role := "it holds the write lease and pushes every " + strconv.Itoa(plan.PushIntervalSeconds) + "s"
 	if l.Role != gen.AgentSyncLeaseRoleWriter {
 		role = "read-only: another server holds the write lease, so this one doesn't push"

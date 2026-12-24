@@ -25,8 +25,8 @@ import (
 )
 
 // MaxBody caps the request bodies; a spec holds a setup script of up to
-// 64 KiB, which JSON escaping can grow.
-const MaxBody = 512 << 10
+// 64 KiB and home files of up to 256 KiB, which JSON escaping can grow.
+const MaxBody = 1 << 20
 
 // Options configures the routes.
 type Options struct {
@@ -60,6 +60,8 @@ func Mount(o Options) func(chi.Router) {
 			r.Get("/api/admin/templates/{id}/versions", a.versions)
 			r.Post("/api/admin/templates/{id}/versions", a.publish)
 			r.Get("/api/admin/templates/{id}/versions/{version}", a.version)
+			r.Get("/api/admin/templates/{id}/home-files", a.homeFiles)
+			r.Put("/api/admin/templates/{id}/home-files", a.putHomeFiles)
 		})
 	}
 }

@@ -600,6 +600,9 @@ func (s *Service) RestorableSnapshotTx(ctx context.Context, q querier, id string
 	what := "the snapshot"
 	if c.Seed {
 		what = "the template's data seed snapshot " + id
+		if c.Kind == VolumeHome {
+			what = "the template's home seed snapshot " + id
+		}
 	}
 	n, err := getSnapshot(ctx, q, id)
 	if err == nil && !s.usableBy(ctx, q, n, c) {
@@ -714,9 +717,9 @@ func (s *Service) RestoreSnapshot(ctx context.Context, id string, r RestoreReque
 		vol = Volume{ID: newID(), Kind: r.Kind, OwnerID: n.OwnerID, OwnerName: n.OwnerName, VMName: r.Name, ProviderID: n.ProviderID,
 			Region: n.Region, SizeBytes: size, State: VolumeCreating, SourceSnapshotID: n.ID, CreatedAt: now, UpdatedAt: now}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO volumes (id, kind, owner_id, vm_name, provider_id, region, size_bytes, state,
-			source_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			source_snapshot_id, seeded_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			vol.ID, vol.Kind, vol.OwnerID, nullStr(vol.VMName), vol.ProviderID, vol.Region, vol.SizeBytes, vol.State, n.ID,
-			now, now); err != nil {
+			seededAt(vol, now), now, now); err != nil {
 			return err
 		}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "snapshot.restore", Target: snapshotTarget(n),

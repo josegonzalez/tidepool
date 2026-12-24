@@ -430,6 +430,8 @@ type serverDetailView struct {
 	// TimerError why the last of them was refused.
 	Forms      timerForms
 	TimerError string
+	// HomeApply offers re-applying the owner's home files (§7.9.2.1).
+	HomeApply bool
 }
 
 // detailError is why a timers card's form was refused, and which form:
@@ -556,6 +558,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		d.ReloadURL += "?" + url.Values{warnedParam: {"1"}}.Encode()
 	}
 	d.VM.TerminalHref = u.terminalHref(auth.FromContext(r.Context()), v)
+	d.HomeApply = canApplyHome(auth.FromContext(r.Context()), v)
 	d.VM.Provider = v.ProviderID
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name

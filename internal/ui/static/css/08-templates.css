@@ -110,6 +110,12 @@
 .tpl-dialog p { margin: 0; font-size: var(--text-sm); }
 .tpl-dialog-actions { display: flex; gap: var(--space-2); justify-content: flex-end; }
 
+.tf-homefiles { display: inline-flex; align-items: center; gap: var(--space-2); }
+.tpl-home { display: flex; flex-direction: column; gap: var(--space-4); }
+.tpl-home > p { margin: 0; }
+.home-file-edit { padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
+.home-file-edit h2 { margin: 0; }
+
 .tpl-delete { padding: var(--space-3) var(--space-4); }
 .tpl-delete summary { cursor: pointer; color: var(--text-danger); font-size: var(--text-sm); }
 .tpl-delete form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-2); }

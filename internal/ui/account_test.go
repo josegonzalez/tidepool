@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
+	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
@@ -37,6 +38,7 @@ type site struct {
 	tpl   *templates.Service
 	prov  *providers.Service
 	creds *homecreds.Service
+	homes *homefiles.Service
 	u     *UI
 }
 
@@ -78,8 +80,10 @@ func newSiteWith(t *testing.T, keys func(*store.Store, *clock.Fake) Keys) *site 
 		New: func(config.Provider) (providers.Provider, error) { return nil, errors.New("not called") }})
 	s.svc, s.clock, s.st, s.rec, s.tpl, s.prov = svc, fake, st, rec, tpl, prov
 	s.creds = homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: make([]byte, providers.EnvKeySize), Clock: fake, Logger: logger})
+	s.homes = homefiles.New(homefiles.Options{Store: st, Recorder: rec, Clock: fake})
 	o := Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Providers: prov, Clock: fake,
-		Config: func() *config.Config { return s.cfg }, HomeCredentials: s.creds}
+		Config: func() *config.Config { return s.cfg }, HomeCredentials: s.creds,
+		Homes: s.homes}
 	if keys != nil {
 		o.Keys = keys(st, fake)
 	}
