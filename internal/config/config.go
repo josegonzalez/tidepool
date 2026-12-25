@@ -58,6 +58,9 @@ type Config struct {
 	// Gateway holds how the SSH gateway is advertised (§7.11.2).
 	Gateway   Gateway   `yaml:"gateway" secret:"false"`
 	Retention Retention `yaml:"retention" secret:"false"`
+	// JobStorage holds what the control server keeps of non-interactive
+	// jobs (§7.31).
+	JobStorage JobStorage `yaml:"jobs" secret:"false"`
 	// PermissionSets are permission sets declared in the file (§7.26.4),
 	// which win over a database set of the same name.
 	PermissionSets PermissionSets `yaml:"permission_sets" secret:"false"`
@@ -521,6 +524,30 @@ type RecordingRetention struct {
 	Floor RecordingFloor `yaml:"floor"`
 }
 
+// JobStorage holds what is kept of non-interactive jobs (§7.31): the
+// largest artifacts a job may leave (the tar of its files, before it is
+// compressed), the most the bundles kept for one user may take together,
+// and how long a job's output and artifacts are kept after it ended.
+type JobStorage struct {
+	ArtifactsMaxSize  Size     `yaml:"artifacts_max_size"`
+	ArtifactsMaxTotal Size     `yaml:"artifacts_max_total"`
+	Retention         Duration `yaml:"retention"`
+}
+
+// MaxJobArtifacts is the largest jobs.artifacts_max_size: what the
+// archive backend stores in one object.
+const MaxJobArtifacts = 5 << 30
+
+func (j JobStorage) validate(ch *checker) {
+	if j.ArtifactsMaxSize <= 0 || j.ArtifactsMaxSize > MaxJobArtifacts {
+		ch.add("jobs.artifacts_max_size", "must be a size above 0 and at most 5GB")
+	}
+	if j.ArtifactsMaxTotal <= 0 {
+		ch.add("jobs.artifacts_max_total", "must be a size above 0")
+	}
+	ch.positive("jobs.retention", j.Retention)
+}
+
 // RecordingFloor holds the minimum recording retention times; 0 (off)
 // sets no minimum.
 type RecordingFloor struct {
@@ -620,6 +647,7 @@ func Default() *Config {
 			Activity:          Duration(90 * Day),
 			OffboardedVolumes: Duration(30 * Day),
 		},
+		JobStorage: JobStorage{ArtifactsMaxSize: 1 << 30, ArtifactsMaxTotal: 10 << 30, Retention: Duration(30 * Day)},
 	}
 }
 

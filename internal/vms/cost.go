@@ -50,8 +50,9 @@ func (s *Service) closePeriodTx(ctx context.Context, tx *sql.Tx, id string, now 
 	var pool sql.NullString
 	var from sql.NullTime
 	var rate sql.NullFloat64
-	if err := tx.QueryRowContext(ctx, `SELECT owner_id, template_id, pool_state, accrued_at, cost_hourly_cents FROM vms WHERE id = ?`,
-		id).Scan(&owner, &template, &pool, &from, &rate); err != nil {
+	var job bool
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id, template_id, pool_state, accrued_at, cost_hourly_cents, is_job FROM vms WHERE id = ?`,
+		id).Scan(&owner, &template, &pool, &from, &rate, &job); err != nil {
 		return err
 	}
 	if !from.Valid {
@@ -61,7 +62,7 @@ func (s *Service) closePeriodTx(ctx context.Context, tx *sql.Tx, id string, now 
 	if pool.String == PoolUnclaimed {
 		billed = "pool"
 	}
-	return s.ledgerTx(ctx, tx, ledgerRow{vmID: id, template: template, billed: billed, rate: rate}, from.Time, now)
+	return s.ledgerTx(ctx, tx, ledgerRow{vmID: id, template: template, billed: billed, rate: rate, job: job}, from.Time, now)
 }
 
 // ledgerRow is what a cost period is for: a server's instance (vmID) or
@@ -69,6 +70,8 @@ func (s *Service) closePeriodTx(ctx context.Context, tx *sql.Tx, id string, now 
 type ledgerRow struct {
 	vmID, volumeID, template, billed string
 	rate                             sql.NullFloat64
+	// job is set for a job server's period (§7.31).
+	job bool
 }
 
 // ledgerTx writes the period from..now of r into the ledger, split at
@@ -85,8 +88,8 @@ func (s *Service) ledgerTx(ctx context.Context, tx *sql.Tx, r ledgerRow, from, n
 			cents = stop.Sub(start).Hours() * r.rate.Float64
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cost_ledger (vm_id, volume_id, template_id, period_start, period_end,
-			hourly_cents, estimate_cents, billed_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, nullStr(r.vmID), nullStr(r.volumeID),
-			r.template, start, stop, r.rate, cents, r.billed); err != nil {
+			hourly_cents, estimate_cents, billed_to, job) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, nullStr(r.vmID), nullStr(r.volumeID),
+			r.template, start, stop, r.rate, cents, r.billed, r.job); err != nil {
 			return err
 		}
 		start = stop

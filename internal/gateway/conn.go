@@ -50,6 +50,9 @@ type conn struct {
 	// and viaMosh for a mosh session's (mosh.go), which its bootstrap's
 	// SSH connection did. It is empty for an SSH client's.
 	via string
+	// job is which of a job's sessions an in-memory connection that came
+	// viaJob carries: JobCommand or JobArtifacts.
+	job string
 	// webCtx is an in-memory connection's context: once it ended, any
 	// close is the gateway's, as the web terminal or mosh closing its
 	// side then is.
@@ -59,6 +62,10 @@ type conn struct {
 	jump bool
 	// hopped is set once the connection's hop opened.
 	hopped atomic.Bool
+	// refusal is why the gateway refused the connection or its first
+	// session, once it did (noteRefusal): what an in-memory connection's
+	// opener reads apart from the message on the session's stderr.
+	refusal atomic.Pointer[Refusal]
 	// jumped is closed once the connection's client opened a ProxyJump.
 	jumpInit, jumpMark sync.Once
 	jumped             chan struct{}
@@ -184,11 +191,13 @@ const (
 const (
 	viaWeb  = "web"
 	viaMosh = "mosh"
+	// viaJob is a non-interactive job's session (job.go, §7.31).
+	viaJob = "job"
 )
 
 // pattern is how the audit log names where the connection came from:
-// "web" for a web terminal's, "mosh" for a mosh session's and "ssh" for
-// an SSH client's.
+// "web" for a web terminal's, "mosh" for a mosh session's, "job" for a
+// job's and "ssh" for an SSH client's.
 func (c *conn) pattern() string { return pattern(c.via) }
 
 // pattern is the audit log's name for a connection that came via.
@@ -591,12 +600,13 @@ func (s *Server) auditClosed(ctx context.Context, c *conn, u *auth.User, t Targe
 
 // viaDetails are an entry's details for an in-memory connection, which
 // name how the user came. A web terminal's user's web sign-in
-// authenticated them, so no key is named; a mosh session's keeps the key
-// its bootstrap authenticated with.
+// authenticated them, and a job's user the request that started it, so
+// no key is named; a mosh session's keeps the key its bootstrap
+// authenticated with.
 func viaDetails(via string, details map[string]any) map[string]any {
 	out := map[string]any{"via": via}
 	for k, v := range details {
-		if via != viaWeb || (k != "key_id" && k != "key_fingerprint") {
+		if via == viaMosh || (k != "key_id" && k != "key_fingerprint") {
 			out[k] = v
 		}
 	}

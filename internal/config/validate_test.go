@@ -238,6 +238,10 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Retention.Audit = 0 }, "retention.audit"},
 		{func(c *Config) { c.Retention.Activity = 0 }, "retention.activity"},
 		{func(c *Config) { c.Retention.OffboardedVolumes = 0 }, "retention.offboarded_volumes"},
+		{func(c *Config) { c.JobStorage.ArtifactsMaxSize = 0 }, "jobs.artifacts_max_size: must be a size above 0 and at most 5GB"},
+		{func(c *Config) { c.JobStorage.ArtifactsMaxSize = MaxJobArtifacts + 1 }, "jobs.artifacts_max_size"},
+		{func(c *Config) { c.JobStorage.ArtifactsMaxTotal = 0 }, "jobs.artifacts_max_total: must be a size above 0"},
+		{func(c *Config) { c.JobStorage.Retention = 0 }, "jobs.retention"},
 	}
 	for _, tt := range tests {
 		c := validDefault()

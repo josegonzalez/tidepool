@@ -39,6 +39,10 @@ type WebSession struct {
 	stdin  io.WriteCloser
 	out    *io.PipeReader
 
+	// refusal reads why the gateway refused the session, nil while it
+	// didn't.
+	refusal func() *Refusal
+
 	mu     sync.Mutex
 	status int
 	exited bool
@@ -75,6 +79,10 @@ type memRequest struct {
 	cols, rows int
 	env        [][2]string
 	command    string
+	// job is set for a job's session (job.go): it has no terminal, and
+	// stderr, when set, gets its stderr apart from its output.
+	job    string
+	stderr io.Writer
 }
 
 // openMem opens the session r over an in-memory connection into the
@@ -116,13 +124,14 @@ func (s *Server) openMem(ctx context.Context, r memRequest) (*WebSession, error)
 		_ = client.Close()
 		return nil, err
 	}
+	w.refusal = c.refusal.Load
 	return w, nil
 }
 
 // admitMem counts an in-memory connection as its user's, and its
 // goroutine in s.wg, or refuses it.
 func (s *Server) admitMem(ctx context.Context, raw net.Conn, r *memRequest) (*conn, error) {
-	c := &conn{srv: s, raw: raw, ip: r.ip, via: r.via, webCtx: ctx, slot: r.slot, closers: []func(){}}
+	c := &conn{srv: s, raw: raw, ip: r.ip, via: r.via, job: r.job, webCtx: ctx, slot: r.slot, closers: []func(){}}
 	s.mu.Lock()
 	switch {
 	case s.closed:
@@ -207,13 +216,18 @@ func startMem(client *ssh.Client, r memRequest) (*WebSession, error) {
 	pr, pw := io.Pipe()
 	out := &lockedWriter{w: pw}
 	sess.Stdout, sess.Stderr = out, out
-	term := r.term
-	if term == "" {
-		term = "xterm-256color"
+	if r.stderr != nil {
+		sess.Stderr = r.stderr
 	}
-	// The gateway answers these itself while a connect flow runs, and
-	// the server's answer reaches it after.
-	_ = sess.RequestPty(term, max(r.rows, 1), max(r.cols, 1), ssh.TerminalModes{})
+	if r.job == "" {
+		term := r.term
+		if term == "" {
+			term = "xterm-256color"
+		}
+		// The gateway answers these itself while a connect flow runs, and
+		// the server's answer reaches it after.
+		_ = sess.RequestPty(term, max(r.rows, 1), max(r.cols, 1), ssh.TerminalModes{})
+	}
 	start := sess.Shell
 	if r.command != "" {
 		start = func() error { return sess.Start(r.command) }

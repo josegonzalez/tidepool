@@ -26,6 +26,8 @@ func over(q Quota, u Usage, add int64) bool {
 	switch q.Name {
 	case ConcurrentVMs:
 		return float64(u.ConcurrentVMs+1) > q.Limit
+	case ConcurrentJobs:
+		return float64(u.ConcurrentJobs+1) > q.Limit
 	case Storage:
 		return float64(u.StorageBytes+add) > q.Limit
 	case Cost:
@@ -63,6 +65,11 @@ func (w warning) text(warnAt float64) string {
 			return fmt.Sprintf("you have used %s of your %s server hours this month (past %g%%)", hours(used), limit, warnAt)
 		}
 		return fmt.Sprintf("you have used %s of your %s server hours this month", hours(used), limit)
+	case JobHours:
+		if w.level == LevelWarnAt {
+			return fmt.Sprintf("you have used %s of your %s job hours this month (past %g%%)", hours(used), limit, warnAt)
+		}
+		return fmt.Sprintf("you have used %s of your %s job hours this month", hours(used), limit)
 	}
 	return fmt.Sprintf("you are past your quota of %s %s", limit, w.quota.Name.Label())
 }
@@ -82,7 +89,19 @@ func (s *Service) CheckTx(ctx context.Context, tx *sql.Tx, record activity.Recor
 // volumes to the user's storage (§7.21.1): the storage quota counts
 // them as if they were made.
 func (s *Service) CheckAddTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, userID, exclude string, add int64) ([]string, error) {
-	warns, exceeded, err := s.evaluate(ctx, tx, userID, exclude, add)
+	return s.checkTx(ctx, tx, record, userID, exclude, add, false)
+}
+
+// CheckJobTx is CheckAddTx for a job's start (§7.31): it checks the
+// user's concurrent jobs and job hours in place of their concurrent
+// servers and server hours, with storage and cost as for a server.
+func (s *Service) CheckJobTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, userID, exclude string, add int64) ([]string, error) {
+	return s.checkTx(ctx, tx, record, userID, exclude, add, true)
+}
+
+func (s *Service) checkTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, userID, exclude string, add int64,
+	job bool) ([]string, error) {
+	warns, exceeded, err := s.evaluate(ctx, tx, userID, exclude, add, job)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +123,17 @@ func (s *Service) CheckAddTx(ctx context.Context, tx *sql.Tx, record activity.Re
 // or start would get now, or the *ExceededError that would refuse it,
 // for a page that shows why after the fact.
 func (s *Service) Explain(ctx context.Context, userID, exclude string) ([]string, error) {
-	warns, exceeded, err := s.evaluate(ctx, s.st.ReadDB(), userID, exclude, 0)
+	return s.explain(ctx, userID, exclude, false)
+}
+
+// ExplainJob is Explain for a job's start (§7.31), leaving out the job
+// whose server is exclude.
+func (s *Service) ExplainJob(ctx context.Context, userID, exclude string) ([]string, error) {
+	return s.explain(ctx, userID, exclude, true)
+}
+
+func (s *Service) explain(ctx context.Context, userID, exclude string, job bool) ([]string, error) {
+	warns, exceeded, err := s.evaluate(ctx, s.st.ReadDB(), userID, exclude, 0, job)
 	if err != nil {
 		return nil, err
 	}
@@ -119,9 +148,9 @@ func (s *Service) Explain(ctx context.Context, userID, exclude string) ([]string
 	return out, nil
 }
 
-// evaluate checks the user's enforced quotas for one more server: the
-// first `block` or `stop` quota it goes past, else the warnings.
-func (s *Service) evaluate(ctx context.Context, q Querier, userID, exclude string, add int64) ([]warning, *ExceededError, error) {
+// evaluate checks the user's quotas for one more server, or one more
+// job: the first `block` or `stop` quota it goes past, else the warnings.
+func (s *Service) evaluate(ctx context.Context, q Querier, userID, exclude string, add int64, job bool) ([]warning, *ExceededError, error) {
 	eff, err := s.Effective(ctx, q, userID)
 	if err != nil {
 		return nil, nil, err
@@ -133,7 +162,7 @@ func (s *Service) evaluate(ctx context.Context, q Querier, userID, exclude strin
 	warnAt := float64(s.cfg().Quotas.WarnAt)
 	var warns []warning
 	for _, qu := range eff {
-		if !qu.Name.Enforced() {
+		if !qu.Name.checkedFor(job) {
 			continue
 		}
 		switch {
@@ -200,7 +229,7 @@ func (s *Service) Run(ctx context.Context) {
 func (s *Service) Sweep(ctx context.Context) (int, error) {
 	args := anys(AccruingStates)
 	// Unclaimed pool servers have no owner: the pool budget covers them.
-	users, err := s.strings(ctx, `SELECT DISTINCT owner_id FROM vms WHERE is_job = 0 AND owner_id != '' AND state IN (`+
+	users, err := s.strings(ctx, `SELECT DISTINCT owner_id FROM vms WHERE owner_id != '' AND state IN (`+
 		placeholders(len(AccruingStates))+`) ORDER BY owner_id`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("quotas: finding users to sweep: %w", err)
@@ -231,15 +260,18 @@ func (s *Service) sweepUser(ctx context.Context, userID string) (int, error) {
 	}
 	warnAt := float64(s.cfg().Quotas.WarnAt)
 	var warns []warning
-	stop := false
+	stop, stopJobs := false, false
 	for _, q := range eff {
-		if !q.Name.Enforced() || !q.Name.monthly() {
+		if !q.Name.monthly() {
 			continue
 		}
 		switch {
 		case over(q, u, 0):
 			warns = append(warns, warning{quota: q, level: LevelLimit, used: u.Of(q.Name)})
-			stop = stop || q.Action == ActionStop
+			// A cost cap stops servers and jobs alike; an hours cap what
+			// it counts.
+			stop = stop || (q.Action == ActionStop && q.Name != JobHours)
+			stopJobs = stopJobs || (q.Action == ActionStop && q.Name != VMHours)
 		case atWarn(q, u, warnAt):
 			warns = append(warns, warning{quota: q, level: LevelWarnAt, used: u.Of(q.Name)})
 		}
@@ -255,6 +287,11 @@ func (s *Service) sweepUser(ctx context.Context, userID string) (int, error) {
 		})
 		if err != nil {
 			return 0, fmt.Errorf("quotas: recording warnings: %w", err)
+		}
+	}
+	if stopJobs && s.stopJobs != nil {
+		if _, err := s.stopJobs(ctx, userID); err != nil {
+			s.log.Warn("quotas: canceling the jobs of a user past a cap", "user", userID, "error", err.Error())
 		}
 	}
 	if !stop || s.stop == nil {

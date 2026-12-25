@@ -25,8 +25,8 @@ info:
       `bad_request`, `unauthorized`, `forbidden`, `not_found`,
       `method_not_allowed`, `conflict`, `quota_exceeded`,
       `provider_degraded`, `template_not_allowed` and `internal_error`.
-    - Long operations answer `202` with a job id; `GET /api/jobs/{id}`
-      reports their progress.
+    - Long operations answer `202` with a job id; the server's stream
+      (`GET /api/vms/{id}/stream`) carries their progress.
     - Lists are paginated with an opaque `cursor` and a `limit` (default
       50, at most 200). A page carries `next_cursor`, which is absent on
       the last page.
@@ -66,6 +66,8 @@ tags:
     description: Servers and their lifecycle (PRD §7.1, §7.4, §13.2).
   - name: Previews
     description: HTTP previews of servers' ports (PRD §7.18).
+  - name: Jobs
+    description: Non-interactive jobs (PRD §7.31, §13.9).
   - name: Volumes
     description: Home and data volumes (PRD §7.9, §13.3).
   - name: Sessions
@@ -3820,6 +3822,267 @@ paths:
         "503":
           $ref: "#/components/responses/Unavailable"
 
+  /api/jobs:
+    get:
+      operationId: listRunJobs
+      tags: [Jobs]
+      summary: List jobs
+      description: |
+        The non-interactive jobs (PRD §7.31, §13.9) the caller can see,
+        newest first: a developer's own, and every job for an admin
+        signed in through the browser or with an `admin`-scope token. A
+        token limited to servers sees none.
+      parameters:
+        - name: owner
+          in: query
+          required: false
+          description: Only the jobs of this user, by user id or username. A developer sees only their own.
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: Only the jobs in this state.
+          schema:
+            $ref: "#/components/schemas/RunJobState"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of jobs.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunJobPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: startRunJob
+      tags: [Jobs]
+      summary: Start a job
+      description: |
+        Starts a non-interactive job (PRD §7.31): a server is made from
+        the template, as `POST /api/vms` makes one, `command` runs on it
+        as the caller, by their shell and without a terminal, and the
+        server is terminated when the command ends. The command's output
+        is kept with the job, and recorded as a session under the
+        template's recording policy. `artifact_path` names a folder on
+        the server, absolute or under the home, whose files are collected
+        when the command ends, however it ended. `keep_on_failure` keeps
+        the server when the command's exit status isn't 0: it becomes an
+        ordinary server of the caller's.
+
+        The command may run for the template's `jobs.max_runtime`, after
+        which it is ended and the job is `timed_out`. The caller's job
+        quotas are checked (PRD §7.21.1): concurrent jobs and job hours,
+        with storage and cost as for a server; a `block` or `stop` quota
+        the job would go past answers `409 quota_exceeded`, and the
+        answer's `warnings` hold the quota warnings. A template whose
+        provider is degraded answers `409 provider_degraded`. Needs the
+        `vm_control` scope; a token limited to servers can't start one
+        (`403 forbidden`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunJobStart"
+      responses:
+        "202":
+          description: The job, starting.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunJob"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getRunJob
+      tags: [Jobs]
+      summary: Read a job
+      description: |
+        A job with its state, its command's exit status, the sessions
+        that ran it and the files of its artifacts (the first 1,000). A
+        job the caller can't see answers `404`.
+      responses:
+        "200":
+          description: The job.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/jobs/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: cancelRunJob
+      tags: [Jobs]
+      summary: Cancel a job
+      description: |
+        Asks a job to cancel: its command is stopped and its server
+        terminated, whatever `keep_on_failure` said, and the job becomes
+        `canceled` a moment later. A job that ended answers `409
+        conflict`. Needs the `vm_control` scope.
+      responses:
+        "202":
+          description: The job, with `cancel_requested` set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/jobs/{id}/output:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: streamRunJobOutput
+      tags: [Jobs]
+      summary: Stream a job's output
+      description: |
+        A job's output, its command's stdout and stderr in order, as
+        Server-Sent Events: what is kept of it first, then the rest as it
+        arrives. Each `output` event holds a piece of the output in
+        base64 and the offset the next piece starts at, which is also the
+        event's `id`: a client that reconnects sends it in
+        `Last-Event-ID` (or `offset`) and gets what follows. A `state`
+        event with the job is sent first and each time the job's state
+        changes, and an `end` event with the job once it has ended and
+        all of its output was sent, after which the stream closes. At
+        most 16 MiB of output is kept; the job's `output_truncated` says
+        when the command wrote more.
+
+        The server asks for a 3-second `retry` and writes a `: heartbeat`
+        comment every 25 seconds while there is nothing to send. The
+        stream ends when the access it was opened with is revoked or the
+        server shuts down. A caller with 16 of these streams open gets
+        `429`.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The `id` of the last `output` event received, to resume after.
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: false
+          description: The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+      responses:
+        "200":
+          description: |
+            The event stream. Events are `output` (data: RunJobOutput),
+            `state` (data: RunJob) and `end` (data: RunJob); comments are
+            heartbeats.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/jobs/{id}/artifacts:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: downloadRunJobArtifacts
+      tags: [Jobs]
+      summary: Download a job's artifacts
+      description: |
+        The files the job left under its `artifact_path`, as one gzipped
+        tar, from the control server's disk or the archive backend. A job
+        without collected artifacts, or whose artifacts were deleted at
+        their retention (`jobs.retention`), answers `404`. Audited as
+        `job.artifacts_download`.
+      responses:
+        "200":
+          description: The artifacts.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Content-Disposition:
+              description: Names the file `job-<id>-artifacts.tar.gz`.
+              schema:
+                type: string
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/vms/{id}/terminal:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -7082,6 +7345,182 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    RunJobState:
+      type: string
+      description: |
+        Where a job is in its life (PRD §7.31): `starting` while its
+        server is made, `running` while its command runs, `collecting`
+        while its artifacts are read, and then `passed`, `failed` (the
+        command's exit status wasn't 0), `timed_out`, `canceled` or
+        `errored` (the job couldn't run to its end; `error` says why).
+      enum: [starting, running, collecting, passed, failed, timed_out, canceled, errored]
+    RunJobStart:
+      type: object
+      additionalProperties: false
+      required: [command]
+      properties:
+        template:
+          type: string
+          description: The template's id or name; the one template the caller may use when omitted.
+        region:
+          type: string
+          description: One of the template's regions; its first when omitted.
+        command:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: The command, one line, run by the caller's shell on the server.
+        artifact_path:
+          type: string
+          maxLength: 1024
+          description: A folder on the server, absolute or under the home, whose files are collected when the command ends.
+        keep_on_failure:
+          type: boolean
+          description: Keep the server, as an ordinary one, when the command fails. A server quota of the caller's that refuses one more server terminates it instead (`keep_refused`).
+    RunJob:
+      type: object
+      required: [id, state, command, owner_id, owner, vm_id, vm_name, template_id, template, keep_on_failure, max_runtime,
+        cancel_requested, server_kept, output_bytes, output_truncated, output_expired, artifacts, created_at]
+      properties:
+        id:
+          type: string
+        state:
+          $ref: "#/components/schemas/RunJobState"
+        command:
+          type: string
+        owner_id:
+          type: string
+        owner:
+          type: string
+          description: The username of the user who started the job, and whom its command runs as.
+        vm_id:
+          type: string
+          description: The job's server.
+        vm_name:
+          type: string
+        template_id:
+          type: string
+        template:
+          type: string
+        artifact_path:
+          type: string
+        keep_on_failure:
+          type: boolean
+        max_runtime:
+          type: string
+          description: How long the command may run, as a duration such as `2h`.
+        error:
+          type: string
+          description: Why an `errored` job couldn't run to its end.
+        exit_code:
+          type: integer
+          description: The command's exit status, or 128 plus the signal's number for one a signal ended; absent when the command didn't end by itself.
+        signal:
+          type: string
+          description: The signal that ended the command, when one did.
+        cancel_requested:
+          type: boolean
+        server_kept:
+          type: boolean
+          description: Whether the job failed and kept its server.
+        keep_refused:
+          type: string
+          description: Why a failed job that asked to keep its server didn't - the owner's server quota that refused one more server. The server was terminated.
+        output_bytes:
+          type: integer
+          format: int64
+          description: How much of the output is kept.
+        output_truncated:
+          type: boolean
+          description: Whether the command wrote more output than is kept.
+        output_expired:
+          type: boolean
+          description: Whether the output and artifacts were deleted at their retention.
+        artifacts:
+          $ref: "#/components/schemas/RunJobArtifacts"
+        sessions:
+          type: array
+          items:
+            type: string
+          description: The ids of the sessions that ran and followed the command, oldest first; only when one job is read.
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          description: When the command started.
+        ended_at:
+          type: string
+          format: date-time
+        keep_until:
+          type: string
+          format: date-time
+          description: When the output and artifacts are deleted.
+        warnings:
+          type: array
+          items:
+            type: string
+          description: The quota warnings of the start (PRD §7.21.1), absent when there are none.
+    RunJobArtifacts:
+      type: object
+      required: [state, bytes, files]
+      properties:
+        state:
+          type: string
+          description: |
+            `none` when the job has none (yet), `collected`, `too_large`
+            (their tar is larger than `jobs.artifacts_max_size`, or
+            keeping them would take the user past
+            `jobs.artifacts_max_total`), `failed` (`error` says why) or
+            `expired` (deleted at their retention).
+          enum: [none, collected, too_large, failed, expired]
+        bytes:
+          type: integer
+          format: int64
+          description: The size of the bundle, a gzipped tar.
+        files:
+          type: integer
+          description: How many files the bundle holds.
+        error:
+          type: string
+        list:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunJobFile"
+          description: The bundle's first files, at most 1,000, with paths cut to 4 KiB and 256 KiB of paths in all; only when one job is read.
+    RunJobFile:
+      type: object
+      required: [path, size]
+      properties:
+        path:
+          type: string
+          description: The file's path under the artifact path.
+        size:
+          type: integer
+          format: int64
+    RunJobPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunJob"
+        next_cursor:
+          type: string
+    RunJobOutput:
+      type: object
+      required: [offset, data]
+      properties:
+        offset:
+          type: integer
+          format: int64
+          description: Where the next piece of the output starts.
+        data:
+          type: string
+          format: byte
+          description: The piece of output, in base64.
     VMState:
       type: string
       description: Where a server is in its life (PRD §7.1.1).

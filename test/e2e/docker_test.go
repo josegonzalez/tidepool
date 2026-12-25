@@ -51,6 +51,7 @@ var steps = []step{
 	{"stop", stepStop},
 	{"start", stepStart},
 	{"reconnect", stepConnect},
+	{"job", stepJob},
 	{"stop on idle", stepIdle},
 	{"recreate", stepRecreate},
 	{"terminate", stepTerminate},

@@ -202,6 +202,8 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 		case t.info.Mosh:
 			// A mosh session's command (mosh host -- command).
 			kind = KindMosh
+		case t.info.Job != "":
+			kind = KindJob
 		}
 		return t.start(kind, m.Command)
 	}
@@ -226,7 +228,19 @@ func (t *tap) Output(p []byte) error { return t.output(p, false) }
 
 // Stderr sees the server's stderr, which is recorded as its output is
 // but isn't part of a transfer's protocol.
-func (t *tap) Stderr(p []byte) error { return t.output(p, true) }
+//
+// A job session's stderr isn't its command's, which the job's runner
+// merges into its output on the server: it carries the runner's own
+// result line and messages (§7.31), which are counted but not recorded.
+func (t *tap) Stderr(p []byte) error {
+	if t.info.Job != "" {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.bytesOut += int64(len(p))
+		return nil
+	}
+	return t.output(p, true)
+}
 
 func (t *tap) output(p []byte, stderr bool) error {
 	t.mu.Lock()
@@ -358,7 +372,12 @@ func (t *tap) start(kind, command string) error {
 	policy := ti.Policy
 	transfer := fileTransfer(kind, command, t.pty)
 	t.sess.Transfer = transfer
-	if transfer != "" && (policy == PolicyOutput || policy == PolicyOutputInput) {
+	switch {
+	case t.info.Job == gateway.JobArtifacts:
+		// A job's artifacts are files, whose contents are never recorded
+		// (§7.31): the session is metadata only.
+		policy = PolicyOff
+	case transfer != "" && (policy == PolicyOutput || policy == PolicyOutputInput):
 		t.sniff, t.policy, policy = &sniffer{proto: transfer}, policy, PolicyOff
 	}
 	var rec *Recording

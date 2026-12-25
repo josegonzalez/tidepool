@@ -70,6 +70,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/recording/archive"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 	"github.com/josegonzalez/tidepool/internal/recording/search"
+	"github.com/josegonzalez/tidepool/internal/runs"
+	"github.com/josegonzalez/tidepool/internal/runs/runsapi"
 	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/secretstores/secretstoresapi"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -523,6 +525,26 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions,
 		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Clock: c.clock, Logger: logger})
+	// Non-interactive jobs (§7.31): each runs its command on its own
+	// server through the gateway, as the user who started it. The jobs a
+	// stopped server left running are followed again once the gateway
+	// serves.
+	jobCtx, stopJobs := context.WithCancel(ctx)
+	defer stopJobs()
+	runSvc := runs.New(jobCtx, runs.Options{Store: st, Recorder: rec, Feed: feed, Servers: vmSvc, User: authSvc.GetUser,
+		DiskLow: func(ctx context.Context) bool { return sessions.CheckDisk(ctx).Low },
+		Open: func(ctx context.Context, r gateway.JobRequest) (runs.Session, error) {
+			s, err := gw.OpenJob(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			return s, nil
+		},
+		Archive: func() (archive.Backend, error) {
+			return archive.For(archive.Options{Config: mgr.Current, Clock: c.clock})
+		},
+		Config: mgr.Current, Clock: c.clock, Logger: logger})
+	quotaSvc.OnStopJobs(runSvc.CancelUser)
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
@@ -570,6 +592,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Config: mgr.Current, Dial: previews.TunnelDialer(tunnels), Traffic: vmSvc.PreviewTraffic, Sessions: previewsapi.Sessions{Auth: authSvc},
 		Key: authSvc.PreviewKey, ClientIP: clientIP, Secure: authSvc.SecureCookies,
 		HTTPS: func(r *http.Request) bool { return server.RequestHTTPS(r, mgr.Current().Auth.Proxy) }, Clock: c.clock, Logger: logger})
+	jobRoutes := runsapi.New(runsapi.Options{Service: runSvc, Permissions: authSvc.Permissions, ClientIP: clientIP, Clock: c.clock})
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
@@ -629,6 +652,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			previewsapi.Mount(previewsapi.Options{Service: previewSvc, Servers: vmSvc})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountPools(vmSvc)(r)
+			jobRoutes.Mount(r)
 			homefilesapi.Mount(homefilesapi.Options{Service: homeSvc, Logger: logger})(r)
 			secretstoresapi.Mount(secretstoresapi.Options{Service: secretSvc, Logger: logger})(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
@@ -651,6 +675,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			auditapi.MountStreams(auditOpts)(r)
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
 			vmsapi.MountStreams(vmsapi.StreamOptions{Service: vmSvc})(r)
+			jobRoutes.MountStreams(r)
 			// A recording's export bundle streams from the archive too.
 			recordingapi.MountStreams(recordingapi.StreamOptions{Service: sessions, Signer: keyring.GatewayHostKey,
 				PublicURL: func() string { return mgr.Current().Server.PublicURL }, Permissions: authSvc.Permissions,
@@ -772,7 +797,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { previewSvc.Run(runCtx); close(previewsDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
-	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
+	go func() { <-runCtx.Done(); stopJobs(); hub.Close(); tunnels.Close() }()
+	// Jobs that aren't final are followed again, and the hourly sweep
+	// deletes expired job output and artifacts.
+	if err := runSvc.Recover(runCtx); err != nil {
+		logger.Error("following the jobs again", "error", err.Error())
+	}
+	runsDone := make(chan struct{})
+	go func() { runSvc.Run(runCtx); runSvc.Wait(); close(runsDone) }()
 	logger.Info("job queue started")
 	// The gateway serves beside the HTTP server; its failing stops the
 	// server like the HTTP listeners failing does.
@@ -824,6 +856,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		logger.Error("recording the gateway's last activity", "error", ferr.Error())
 	}
 	<-quotasDone
+	<-runsDone
 	<-probesDone
 	<-failuresDone
 	<-poolsDone

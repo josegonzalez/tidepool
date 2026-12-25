@@ -32,6 +32,11 @@ type TapInfo struct {
 	// and Mosh for a mosh session's (Options.Mosh, §7.13.2).
 	Web  bool
 	Mosh bool
+	// Job is set for a non-interactive job's sessions (Server.OpenJob,
+	// §7.31): JobCommand for the session that runs the job's command,
+	// and JobArtifacts for the one that reads its artifacts, whose
+	// content is a file transfer's and never recorded.
+	Job string
 	// Forward is set for a forwarded channel (ForwardPort or
 	// ForwardAgent), which is metadata only: Command names its
 	// direction and address, and Input and Output count its bytes. Its
@@ -74,6 +79,12 @@ type StderrTap interface {
 	Stderr(p []byte) error
 }
 
+// The sessions of a job, for TapInfo.Job.
+const (
+	JobCommand   = "command"
+	JobArtifacts = "artifacts"
+)
+
 // Why a session ended, for SessionTap.Close.
 const (
 	EndClient  = "client_closed"
@@ -95,7 +106,7 @@ func (ss *session) openTap(ctx context.Context, t Target, slot *SessionSlot) Ses
 	var st SessionTap = noTap{}
 	if ss.srv.o.Tap != nil {
 		if o := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip,
-			Web: ss.c.via == viaWeb, Mosh: ss.c.via == viaMosh}); o != nil {
+			Web: ss.c.via == viaWeb, Mosh: ss.c.via == viaMosh, Job: ss.c.job}); o != nil {
 			st = o
 		}
 	}
@@ -375,7 +386,8 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 			}
 			if startRequests[req.Type] {
 				t.started = true
-				if req.Type == "subsystem" {
+				if ct, ok := t.tap.(connTap); req.Type == "subsystem" || (ok && ct.ss.c.job != "") {
+					// A job's output is its command's alone.
 					t.quiet.Store(true)
 				}
 			}

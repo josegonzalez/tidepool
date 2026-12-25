@@ -211,7 +211,7 @@ func TestDiskRefusalPatterns(t *testing.T) {
 	var free atomic.Int64
 	free.Store(1)
 	e.withReserve(5<<30, &free)
-	for _, info := range []gateway.TapInfo{{Web: true}, {Mosh: true}} {
+	for _, info := range []gateway.TapInfo{{Web: true}, {Mosh: true}, {Job: gateway.JobCommand}} {
 		if err := e.svc.diskRefusal(e.ctx, info, KindSSH); !errors.Is(err, refuseDisk) {
 			t.Errorf("diskRefusal(%+v) = %v", info, err)
 		}

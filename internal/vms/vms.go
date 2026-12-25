@@ -209,6 +209,12 @@ type VM struct {
 	// pool server no one has claimed, which has no owner, PoolClaimed for
 	// one a create claimed, and "" for a server made for its owner.
 	Pool string
+	// Job is set on a server made for a non-interactive job (§7.31), which
+	// counts toward its owner's job quotas rather than their server ones,
+	// and Bare on one whose home is its own disk's whatever its
+	// template's home mode, as its template attaches no volumes to jobs.
+	Job  bool
+	Bare bool
 }
 
 // Warm pool states of a server (§7.5).
@@ -504,7 +510,7 @@ const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.te
 	v.lifetime_extension_seconds,
 	v.agent_missing_at IS NOT NULL AND v.state = 'running',
 	EXISTS (SELECT 1 FROM jobs j WHERE j.vm_id = v.id AND j.state = 'pending' AND j.held_by IS NOT NULL),
-	coalesce(v.pool_state, '')`
+	coalesce(v.pool_state, ''), v.is_job, v.bare_home`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -519,7 +525,7 @@ func scanVM(r scanner) (VM, error) {
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
 		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension, &v.AgentMissing,
-		&v.WaitingForProvider, &v.Pool); err != nil {
+		&v.WaitingForProvider, &v.Pool, &v.Job, &v.Bare); err != nil {
 		return VM{}, err
 	}
 	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}

@@ -76,6 +76,9 @@ const (
 	// KindMosh is a mosh session's shell, or its command, through the
 	// gateway (§7.13.2).
 	KindMosh = "mosh"
+	// KindJob is a non-interactive job's command, or the read of its
+	// artifacts, through the gateway (§7.31).
+	KindJob = "job"
 	// KindForward and KindAgent are forwarded channels (§7.11.4):
 	// metadata only, with their direction and address as the command.
 	KindForward = gateway.ForwardPort

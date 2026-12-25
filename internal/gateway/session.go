@@ -159,6 +159,9 @@ func (ss *session) run(ctx context.Context) {
 		wg.Go(func() {
 			slot, err := ss.openSlot(ctx, t, ss.first.opened)
 			if err != nil {
+				if r := (&Refusal{}); errors.As(err, &r) {
+					ss.c.refusal.CompareAndSwap(nil, r)
+				}
 				ss.first.refuse(slotMessage(err))
 				return
 			}
@@ -273,6 +276,7 @@ func (ss *session) refusal(t Target, err error, msg string) *Refusal {
 // RefusalTimeout.
 func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
 	s := ss.srv
+	ss.c.refusal.CompareAndSwap(nil, r)
 	if ss.globals != nil {
 		ss.globals.serve(refuseGlobal)
 	}
