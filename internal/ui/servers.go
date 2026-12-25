@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -78,6 +79,9 @@ type serverView struct {
 	// TerminalHref is the web terminal's page, when the server offers one
 	// to the caller (terminal.go).
 	TerminalHref string
+	// SharedBy is the owner's username on a server shared with the
+	// viewer (§7.17.1), "" on their own.
+	SharedBy string
 	// Timers are the server's timers and pause, when read (timers.go).
 	Timers *timersView
 }
@@ -167,6 +171,19 @@ func (u *UI) serversList(w http.ResponseWriter, r *http.Request) {
 	if v.Admin && !v.All {
 		f.OwnerID = p.User.ID
 	}
+	if !v.All {
+		// The servers shared with the viewer are listed with their own
+		// (§7.17.1), marked with their owner.
+		shared, err := p.SharedServers(r.Context())
+		if err != nil {
+			u.serversFailed(w, r, err)
+			return
+		}
+		for id := range shared {
+			f.SharedIDs = append(f.SharedIDs, id)
+		}
+		slices.Sort(f.SharedIDs)
+	}
 	list, err := u.vms.List(r.Context(), f)
 	if err != nil {
 		u.serversFailed(w, r, err)
@@ -191,7 +208,11 @@ func (u *UI) serversList(w http.ResponseWriter, r *http.Request) {
 			v.MoreURL = serversPage + "?" + next.Encode()
 			break
 		}
-		v.Servers = append(v.Servers, viewServer(s, now, v.Admin))
+		row := viewServer(s, now, v.Admin)
+		if !v.All && s.OwnerID != p.User.ID {
+			row.SharedBy = s.OwnerName
+		}
+		v.Servers = append(v.Servers, row)
 	}
 	v.WhoOpts = []option{{Value: activity.WhoMine, Label: "Mine", Selected: !v.All}, {Value: activity.WhoAll, Label: "All", Selected: v.All}}
 	v.StateOpts = []option{{Value: "", Label: "All but terminated", Selected: f.State == ""}}
@@ -448,6 +469,8 @@ type serverDetailView struct {
 	// Previews is the previews card, nil when previews aren't served
 	// (previews.go).
 	Previews *previewsView
+	// Sharing is the sharing card (sharing.go).
+	Sharing *sharingView
 }
 
 // detailError is why a timers card's form was refused, and which form:
@@ -557,6 +580,14 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	// A user the server is shared with gets what their grants hold
+	// (§7.17.1); its owner and admins everything.
+	p := auth.FromContext(r.Context())
+	reach, err := vmsapi.ReachOf(r.Context(), p, v)
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
 	// The page follows the server's own stream from where its log was
 	// read, appending the lines that come after.
 	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: refusedMessage("The server", refused),
@@ -573,7 +604,16 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		// The live reloads keep showing them.
 		d.ReloadURL += "?" + url.Values{warnedParam: {"1"}}.Encode()
 	}
-	d.VM.TerminalHref = u.terminalHref(auth.FromContext(r.Context()), v)
+	d.VM.CanStart = d.VM.CanStart && reach.Can(permissions.ServerStop)
+	d.VM.CanStop = d.VM.CanStop && reach.Can(permissions.ServerStop)
+	d.VM.CanTerminate = d.VM.CanTerminate && reach.Can(permissions.ServerTerminate)
+	if !reach.Owner {
+		d.VM.SharedBy = v.OwnerName
+	}
+	if d.VM.TerminalHref, err = u.terminalHref(r.Context(), p, v); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
 	d.HomeApply = canApplyHome(auth.FromContext(r.Context()), v)
 	d.DotfilesRun = u.dotfiles != nil && d.HomeApply
 	d.VM.Provider = v.ProviderID
@@ -586,13 +626,16 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 	}
 	d.ShowSessions = u.sessions != nil
 	d.Joins = u.joins(r, v.ID)
-	if d.Storage, err = u.storage(r.Context(), v); err != nil {
-		u.serversFailed(w, r, err)
-		return
-	}
-	if d.Sync, err = u.syncCard(r.Context(), v); err != nil {
-		u.serversFailed(w, r, err)
-		return
+	// The volumes and the sync home are the owner's.
+	if reach.Owner {
+		if d.Storage, err = u.storage(r.Context(), v); err != nil {
+			u.serversFailed(w, r, err)
+			return
+		}
+		if d.Sync, err = u.syncCard(r.Context(), v); err != nil {
+			u.serversFailed(w, r, err)
+			return
+		}
 	}
 	t, err := u.vms.TimersOf(r.Context(), v)
 	if err != nil {
@@ -604,13 +647,28 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	if !reach.Owner {
+		// Pausing takes the pause permission, and extending is the
+		// owner's.
+		d.Forms.CanPause = d.Forms.CanPause && reach.Can(permissions.ServerPause)
+		d.Forms.CanExtend, d.Forms.NoResume = false, !reach.Can(permissions.ServerPause)
+	}
 	warningActions(&d.VM, d.Forms, "")
 	if d.Previews, err = u.previewsCard(r, v); err != nil {
 		u.serversFailed(w, r, err)
 		return
 	}
-	if derr.Field == previewField {
+	if d.Previews != nil && !reach.Can(permissions.ServerPreviews) {
+		d.Previews.readOnly()
+	}
+	if d.Sharing, err = u.sharingCard(r, v, reach); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	if derr.Field == previewField && d.Previews != nil {
 		d.Previews.Error = derr.Message
+	} else if derr.Field == sharingField && d.Sharing != nil {
+		d.Sharing.Error = derr.Message
 	} else {
 		d.Forms.Field, d.TimerError = derr.Field, derr.Message
 	}
@@ -624,7 +682,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 
 func (u *UI) serverPage(w http.ResponseWriter, r *http.Request) {
 	cursor := u.feed.Hub().Cursor()
-	v, err := vmsapi.Visible(r.Context(), u.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+	v, _, err := vmsapi.Allowed(r.Context(), u.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"), "")
 	if err != nil {
 		u.serversFailed(w, r, err)
 		return
@@ -660,14 +718,14 @@ func refusedMessage(subject, action string) string {
 // state doesn't allow it, an htmx form gets the server's page with why,
 // and a plain one is sent back with the refused action in the query, so
 // a reload doesn't post again.
-func (u *UI) serverAction(action string, do func(s *vms.Service, ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
+func (u *UI) serverAction(action, permission string, do func(s *vms.Service, ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if fp := parseForm(w, r, maxFormBody); fp != nil {
 			http.Error(w, fp.msg, fp.status)
 			return
 		}
 		ctx := r.Context()
-		v, err := vmsapi.Visible(ctx, u.vms, auth.FromContext(ctx), chi.URLParam(r, "id"))
+		v, _, err := vmsapi.Allowed(ctx, u.vms, auth.FromContext(ctx), chi.URLParam(r, "id"), permission)
 		if err != nil {
 			u.serversFailed(w, r, err)
 			return
@@ -819,14 +877,24 @@ func (u *UI) serversStream(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	id, mine := q.Get("vm"), q.Get("mine") != ""
+	// The servers shared with the caller, as they are now: a change to
+	// them ends the stream, and the page's next one reads them again.
+	shared, err := p.SharedServers(r.Context())
+	if err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
 	u.feed.Hub().Serve(w, r, events.StreamOptions{
 		Key: activity.StreamKey(activity.Viewer{ID: p.User.ID}, u.clientIP(r)),
 		Filter: func(ev events.Event) bool {
 			vmID, owner, ok := streamedServer(ev)
-			if !ok || (id != "" && vmID != id) || (mine && owner != p.User.ID) {
+			if !ok || (id != "" && vmID != id) {
 				return false
 			}
-			return vmsapi.Sees(p, vms.VM{ID: vmID, OwnerID: owner})
+			if _, ok := shared[vmID]; ok {
+				return true
+			}
+			return (!mine || owner == p.User.ID) && vmsapi.Sees(p, vms.VM{ID: vmID, OwnerID: owner})
 		},
 		Render: func(ev events.Event) ([]byte, error) {
 			vmID, _, _ := streamedServer(ev)
@@ -856,6 +924,11 @@ func streamedServer(ev events.Event) (id, owner string, ok bool) {
 func (u *UI) serversFailed(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, vms.ErrNotFound) {
 		u.renderStatus(w, r, http.StatusNotFound, "server-missing", pageData{Title: "No such server", Nav: nav("Servers")})
+		return
+	}
+	if errors.Is(err, vmsapi.ErrNotAllowed) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		http.Error(w, "The server is shared with you without the permission this needs.", http.StatusForbidden)
 		return
 	}
 	u.logger.Error("ui: a servers page failed", slog.String("error", err.Error()),

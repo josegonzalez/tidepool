@@ -293,6 +293,10 @@ func (s *Service) DeleteGroup(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM subject_permission_sets WHERE subject_kind = 'group' AND subject_id = ?`, g.ID); err != nil {
 			return err
 		}
+		// The servers shared with it (§7.17.1) no longer are.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vm_grants WHERE subject_kind = 'group' AND subject_id = ?`, g.ID); err != nil {
+			return err
+		}
 		// Its quota settings (§7.21.1) go with it.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM quotas WHERE subject_kind = 'group' AND subject_id = ?`, g.ID); err != nil {
 			return err

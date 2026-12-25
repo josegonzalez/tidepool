@@ -152,8 +152,8 @@ func (e *exporter) exports(ctx context.Context, p *auth.Principal, s recording.S
 	if p == nil || (p.Method == auth.MethodToken && len(p.Servers) > 0 && s.TargetKind != pki.KindVM) {
 		return false, nil
 	}
-	if Sees(p, s) {
-		return true, nil
+	if ok, err := SeesShared(ctx, p, s, LevelExport); ok || err != nil {
+		return ok, err
 	}
 	if e.o.Permissions == nil || p.ActsAsAdmin() || (s.TargetKind == pki.KindVM && !p.AllowsServer(s.TargetID)) {
 		return false, nil

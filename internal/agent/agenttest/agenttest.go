@@ -2,7 +2,8 @@
 // tests: a temporary folder with the files and commands of a small Linux
 // image, for an agent.HostSystem rooted there, and Run, which fakes its
 // commands: groupadd and useradd add their lines to /etc/group and
-// /etc/passwd, usermod sets a password in /etc/shadow, ssh-keygen -A
+// /etc/passwd and make the home, usermod sets a shell, a password, a
+// lock or an expiry date, ssh-keygen -A
 // makes a host key, sshd -t -f checks its file exists, sshd -o
 // PidFile=FILE starts a fake sshd daemon (its pid in FILE and a
 // /proc/<pid>/stat naming it), and the rest succeed, unless a test makes
@@ -37,6 +38,9 @@ type Machine struct {
 	lastPID int
 	// installs maps a package manager to the commands it installs.
 	installs map[string][]string
+	// OnKill, when set before the machine is used, is called for each
+	// signal Kill sends.
+	OnKill func(pid int, sig syscall.Signal)
 	// handlers fake commands as tests say (Handle).
 	handlers map[string]func(ctx context.Context, out io.Writer, args []string) error
 }
@@ -176,15 +180,12 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 	case "groupadd", "addgroup":
 		return m.add("/etc/group", fmt.Sprintf("%s:x:%s:\n", login, a(1)))
 	case "useradd":
-		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(6), a(2), a(8)), login)
+		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(6), a(2), a(8)), login, a(2))
 	case "adduser":
 		// adduser names the group; the fake gives the uid as the gid.
-		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(4), a(2), a(8)), login)
+		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(4), a(2), a(8)), login, a(2))
 	case "usermod":
-		if a(0) == "-s" {
-			return m.setShell(login, a(1))
-		}
-		return m.setPassword(login, a(1))
+		return m.usermod(login, args[:len(args)-1])
 	case "ssh-keygen":
 		_ = os.WriteFile(m.Path(HostKeyPub), []byte(PublicHostKey+" root@machine\n"), 0o600)
 		return os.WriteFile(m.Path(HostKey), []byte("key\n"), 0o600)
@@ -254,12 +255,69 @@ func (m *Machine) install(name string) error {
 }
 
 // addUser adds an account, locked in /etc/shadow as useradd and adduser
-// leave it.
-func (m *Machine) addUser(passwd, login string) error {
+// leave it, and makes its home, mode 0755, when it isn't there.
+func (m *Machine) addUser(passwd, login, home string) error {
 	if err := m.add("/etc/passwd", passwd); err != nil {
 		return err
 	}
+	if _, err := os.Stat(m.Path(home)); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(m.Path(home), 0o755); err != nil { // #nosec G301 -- a test machine's home.
+			return err
+		}
+	}
 	return m.add("/etc/shadow", login+":!:19000:0:99999:7:::\n")
+}
+
+// usermod fakes usermod's flags: -s SHELL, -p PASSWORD, -e EXPIRY, -L
+// and -U, which, as usermod, refuses to leave an account without a
+// password.
+func (m *Machine) usermod(login string, flags []string) error {
+	for i := 0; i < len(flags); i++ {
+		var err error
+		switch flags[i] {
+		case "-s":
+			i++
+			err = m.setShell(login, flags[i])
+		case "-p":
+			i++
+			err = m.setPassword(login, flags[i])
+		case "-e":
+			i++
+			err = m.editShadow(login, func(f []string) error { f[7] = flags[i]; return nil })
+		case "-L":
+			err = m.editShadow(login, func(f []string) error {
+				if !strings.HasPrefix(f[1], "!") {
+					f[1] = "!" + f[1]
+				}
+				return nil
+			})
+		case "-U":
+			err = m.editShadow(login, func(f []string) error {
+				if f[1] = strings.TrimPrefix(f[1], "!"); f[1] == "" {
+					return errors.New("usermod: unlocking the user's password would result in a passwordless account")
+				}
+				return nil
+			})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// editShadow changes an account's fields in /etc/shadow.
+func (m *Machine) editShadow(login string, edit func(f []string) error) error {
+	lines := strings.Split(m.Read("/etc/shadow"), "\n")
+	for i, l := range lines {
+		if f := strings.Split(l, ":"); len(f) == 9 && f[0] == login {
+			if err := edit(f); err != nil {
+				return err
+			}
+			lines[i] = strings.Join(f, ":")
+		}
+	}
+	return os.WriteFile(m.Path("/etc/shadow"), []byte(strings.Join(lines, "\n")), 0o600)
 }
 
 // setPassword sets an account's password field in /etc/shadow.
@@ -289,9 +347,16 @@ func (m *Machine) setShell(login, shell string) error {
 // "kill <signal> <pid>", and fails as Fail("kill") says.
 func (m *Machine) Kill(pid int, sig syscall.Signal) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.commands = append(m.commands, fmt.Sprintf("kill %s %d", sig, pid))
-	return m.fail["kill"]
+	err := m.fail["kill"]
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if m.OnKill != nil {
+		m.OnKill(pid, sig)
+	}
+	return nil
 }
 
 // add appends a line to a file on the machine.

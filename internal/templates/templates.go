@@ -168,21 +168,26 @@ type Options struct {
 	// or deleted through the service's writes, so what refers to
 	// templates by name is checked again.
 	Changed func(ctx context.Context)
+	// SharingChanged, when set, is called with a template's id after a
+	// new version of it turned sharing on or off (§7.17.1), so what its
+	// servers' grants give is checked again.
+	SharingChanged func(ctx context.Context, id string)
 }
 
 // Service manages templates.
 type Service struct {
-	st      *store.Store
-	rec     *audit.Recorder
-	cfg     func() *config.Config
-	clock   clock.Clock
-	logger  *slog.Logger
-	changed func(ctx context.Context)
+	st             *store.Store
+	rec            *audit.Recorder
+	cfg            func() *config.Config
+	clock          clock.Clock
+	logger         *slog.Logger
+	changed        func(ctx context.Context)
+	sharingChanged func(ctx context.Context, id string)
 }
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, logger: o.Logger, changed: o.Changed}
+	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, logger: o.Logger, changed: o.Changed, sharingChanged: o.SharingChanged}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -701,7 +706,7 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 	}
 	var next config.TemplateSettings
 	var out Published
-	renamed := false
+	renamed, sharing := false, false
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		cfg, err := s.view(ctx, tx)
 		if err != nil {
@@ -758,6 +763,7 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 				return err
 			}
 			out.NewVersion = true
+			sharing = t.Settings.Sharing != next.Sharing
 			out.Changed = changedKeys(t.Settings, next, t.Spec, *c.Spec)
 			for _, k := range out.Changed {
 				if config.IsPolicyKey(k) {
@@ -793,6 +799,9 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 	}
 	if renamed {
 		s.changed(ctx)
+	}
+	if sharing && s.sharingChanged != nil {
+		s.sharingChanged(ctx, id)
 	}
 	return out, nil
 }

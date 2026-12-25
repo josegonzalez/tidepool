@@ -52,6 +52,7 @@ var steps = []step{
 	{"connect", stepConnect},
 	{"recording", stepRecording},
 	{"direct", stepDirect},
+	{"sharing", stepSharing},
 	{"sshd restart", stepSSHDRestart},
 	{"stop", stepStop},
 	{"start", stepStart},

@@ -87,7 +87,7 @@ var editorRows = []rowDef{
 		text("provider", "Provider", widthMid), text("image", "Image", widthMid), text("size", "Size", widthMid),
 		choice("arch", "Arch", "amd64", "arm64"), text("regions", "Regions", widthMid),
 		choice("agent_install", "Agent", "cloud_init", "prebaked"), check("devcontainers", "devcontainers"),
-		check("sudo", "owner sudo"),
+		check("sudo", "owner sudo"), check("sharing", "sharing"),
 	}},
 	{Label: "Provider options", Fields: []fieldDef{{Key: "provider_options", Label: "One name=value per line, as the provider documents",
 		Input: inputTextarea}}},

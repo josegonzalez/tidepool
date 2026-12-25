@@ -166,7 +166,7 @@ test.describe("another user's server", () => {
     await expect(page.getByRole("link", { name: "Open web terminal" })).toHaveCount(0);
     const answer = await page.goto(`/vms/${vm.id}/terminal`);
     expect(answer.status()).toBe(403);
-    await expect(page.getByText("You can open a terminal only on your own servers.")).toBeVisible();
+    await expect(page.getByText("You can open a terminal only on your own servers and on those shared with you to connect to.")).toBeVisible();
     // The WebSocket refuses the admin too, and another origin's request.
     const origin = new URL(page.url()).origin;
     let ws = await request.get(`/api/vms/${vm.id}/terminal`, { headers: { Origin: origin } });

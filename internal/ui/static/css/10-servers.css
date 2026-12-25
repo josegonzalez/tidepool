@@ -47,6 +47,11 @@
 .timer-form { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }
 .timer-form-row { display: flex; gap: var(--space-2); }
 .timer-form-row input { flex: 1 1 auto; min-width: 0; }
+.share-form .timer-form-row select { flex: 1 1 auto; min-width: 0; }
+.share-form #share-kind { flex: 0 0 auto; }
+.share-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.share-list li { display: flex; gap: var(--space-2); align-items: flex-start; justify-content: space-between; }
+.share-who { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 
 /* A server's pending warning (§7.22), on its page and its card: the
    text, then the Pause and Extend buttons, which wrap under it. */

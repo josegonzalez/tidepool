@@ -158,8 +158,16 @@ func serve(w http.ResponseWriter, r *http.Request, o Options) {
 		return
 	}
 	v, err := o.Servers(ctx, chi.URLParam(r, "id"))
+	var reach vmsapi.Reach
+	can := false
+	if err == nil {
+		reach, err = vmsapi.ReachOf(ctx, p, v)
+	}
+	if err == nil {
+		can, err = vmsapi.CanConnect(ctx, p, v)
+	}
 	switch {
-	case errors.Is(err, vms.ErrNotFound), err == nil && !vmsapi.Sees(p, v):
+	case errors.Is(err, vms.ErrNotFound), err == nil && !reach.Sees():
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
 		return
 	case err != nil:
@@ -167,8 +175,9 @@ func serve(w http.ResponseWriter, r *http.Request, o Options) {
 			slog.String("request_id", server.RequestID(ctx)))
 		server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 		return
-	case v.OwnerID != p.User.ID:
-		server.WriteError(w, http.StatusForbidden, "forbidden", "You can open a terminal only on your own servers.")
+	case !can:
+		server.WriteError(w, http.StatusForbidden, "forbidden",
+			"You can open a terminal only on your own servers and on those shared with you to connect to.")
 		return
 	}
 	cols, rows := sizeParam(r, "cols", 80), sizeParam(r, "rows", 24)

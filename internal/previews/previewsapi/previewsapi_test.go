@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,6 +41,26 @@ type harness struct {
 	svc *previews.Service
 	// versionErr fails the template reads.
 	versionErr error
+	// shared is what eve may do on the servers shared with her, by
+	// server, and sharedErr fails reading it.
+	shared    map[string]auth.ServerAccess
+	sharedErr error
+}
+
+// ServerAccess implements auth.GrantReader: only eve has grants.
+func (h *harness) ServerAccess(_ context.Context, userID, vmID string) (auth.ServerAccess, error) {
+	if userID != "u3" {
+		return auth.ServerAccess{}, nil
+	}
+	return h.shared[vmID], h.sharedErr
+}
+
+// SharedServers implements auth.GrantReader.
+func (h *harness) SharedServers(_ context.Context, userID string) (map[string]auth.ServerAccess, error) {
+	if userID != "u3" {
+		return nil, nil
+	}
+	return maps.Clone(h.shared), h.sharedErr
 }
 
 func newHarness(t *testing.T) *harness {
@@ -56,7 +77,7 @@ func newHarness(t *testing.T) *harness {
 		}, Config: cfg, Clock: h.Clock, Key: func() []byte { return []byte("key") }})
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodSession}
+			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodSession, Grants: h}
 			switch r.Header.Get("X-Test-User") {
 			case "ada":
 				p.User, p.Role = auth.User{ID: vmstest.Ada, Username: "ada"}, auth.RoleAdmin
@@ -339,4 +360,45 @@ func TestSessions(t *testing.T) {
 		t.Errorf("Visible = %v", err)
 	}
 	var _ = vms.VM{}
+}
+
+// A user a server is shared with lists its previews, and changes them
+// when their grants hold previews (§7.17.1).
+func TestSharedServerPreviews(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	id := h.running()
+	base := "/api/vms/" + id + "/previews"
+	var p gen.Preview
+	h.expect("bob", http.MethodPost, base, `{"port":3000}`, http.StatusCreated).JSON(t, &p)
+	one := "/api/previews/" + p.Id
+
+	h.shared = map[string]auth.ServerAccess{id: {Shared: true, Permissions: permissions.Permissions{Server: []string{permissions.ServerConnect}}}}
+	var list gen.PreviewList
+	h.expect("eve", http.MethodGet, base, "", http.StatusOK).JSON(t, &list)
+	if len(list.Items) != 1 {
+		t.Errorf("a guest's list = %+v", list)
+	}
+	for _, c := range []struct{ method, target, body string }{{http.MethodPost, base, `{"port":3001}`},
+		{http.MethodPatch, one, `{"access":"private"}`}, {http.MethodDelete, one, ""}} {
+		if code := h.code("eve", c.method, c.target, c.body, http.StatusForbidden); code != "forbidden" {
+			t.Errorf("%s %s without previews = %s", c.method, c.target, code)
+		}
+	}
+	h.sharedErr = errors.New("database is locked")
+	for _, c := range []struct{ method, target, body string }{{http.MethodGet, base, ""}, {http.MethodPatch, one, `{"access":"private"}`}} {
+		h.expect("eve", c.method, c.target, c.body, http.StatusInternalServerError)
+	}
+	h.sharedErr = nil
+
+	h.shared[id] = auth.ServerAccess{Shared: true, Permissions: permissions.Permissions{Server: []string{permissions.ServerPreviews}}}
+	var added gen.Preview
+	h.expect("eve", http.MethodPost, base, `{"port":3001}`, http.StatusCreated).JSON(t, &added)
+	h.expect("eve", http.MethodPatch, one, `{"subdomain":"shared-demo"}`, http.StatusOK)
+	h.expect("eve", http.MethodDelete, "/api/previews/"+added.Id, "", http.StatusNoContent)
+
+	// No longer shared, the server and its previews aren't there.
+	h.shared = nil
+	h.expect("eve", http.MethodGet, base, "", http.StatusNotFound)
+	h.expect("eve", http.MethodDelete, one, "", http.StatusNotFound)
 }

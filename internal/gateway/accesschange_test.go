@@ -128,16 +128,45 @@ func TestCurrentForwarding(t *testing.T) {
 	e := newEnv(t)
 	vera := auth.User{ID: "u1", Username: "vera", Role: auth.RoleAdmin}
 	s := &Server{o: Options{Users: usersFunc(nil)}, log: e.gw.log}
-	if p := s.currentForwarding(e.ctx, vera); !p.port || !p.agent {
+	if p := s.currentForwarding(e.ctx, vera, ""); !p.port || !p.agent {
 		t.Errorf("as it was: %+v", p)
 	}
 	s.o.Users = usersAndGetter{get: func(context.Context, string) (auth.User, error) { return auth.User{}, errors.New("gone") }}
-	if p := s.currentForwarding(e.ctx, vera); p.port || p.agent {
+	if p := s.currentForwarding(e.ctx, vera, ""); p.port || p.agent {
 		t.Errorf("unreadable: %+v", p)
 	}
 	if !strings.Contains(e.logs.String(), "reading a user after their access changed") {
 		t.Error("the failure wasn't logged")
 	}
+	// On a server shared with the user it is their grants' there to
+	// give: nothing without them, or when they can't be read.
+	gus := auth.User{ID: "u2", Username: "gus", Role: auth.RoleDeveloper}
+	if p := s.forwarding(e.ctx, gus, "v1"); p.port || p.agent {
+		t.Errorf("without the grants: %+v", p)
+	}
+	s.o.Sharing = sharingFunc(func(context.Context, string, string) (auth.ServerAccess, error) {
+		return auth.ServerAccess{}, errors.New("locked")
+	})
+	if p := s.forwarding(e.ctx, gus, "v1"); p.port || p.agent || !strings.Contains(e.logs.String(), "reading a shared server's access; refusing forwarding") {
+		t.Errorf("with the grants unreadable: %+v", p)
+	}
+	s.o.Sharing = sharingFunc(func(context.Context, string, string) (auth.ServerAccess, error) {
+		return auth.ServerAccess{Shared: true, Permissions: permissions.Permissions{PortForwarding: true, AgentForwarding: true}}, nil
+	})
+	if p := s.forwarding(e.ctx, gus, "v1"); !p.port || p.agent {
+		t.Errorf("with a grant that forwards: %+v", p)
+	}
 	// A user without connections, or named twice, is no trouble.
 	e.gw.AccessChanged([]string{"nobody", "nobody"})
+}
+
+// sharingFunc reads a shared server's access with a function.
+type sharingFunc func(ctx context.Context, userID, vmID string) (auth.ServerAccess, error)
+
+func (f sharingFunc) ServerAccess(ctx context.Context, userID, vmID string) (auth.ServerAccess, error) {
+	return f(ctx, userID, vmID)
+}
+
+func (f sharingFunc) SharedServers(context.Context, string) (map[string]auth.ServerAccess, error) {
+	return nil, nil
 }

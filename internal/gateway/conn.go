@@ -92,6 +92,9 @@ type conn struct {
 	// gen counts the access changes of the connection's user
 	// (AccessChanged), guarded by mu.
 	gen uint64
+	// guest is the id of the server the connection is routed to when it
+	// is one shared with its user and not their own, guarded by mu.
+	guest string
 	// serverChans are the forwarded channels the hop's server opens
 	// (divertForwards).
 	serverChans <-chan ssh.NewChannel
@@ -123,6 +126,20 @@ func (c *conn) takeSlot() *SessionSlot {
 	slot := c.slot
 	c.slot = nil
 	return slot
+}
+
+// setGuest notes the server shared with its user that the connection is
+// routed to, and guestOf returns it, "" for the user's own.
+func (c *conn) setGuest(vmID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.guest = vmID
+}
+
+func (c *conn) guestOf() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.guest
 }
 
 // setPerms notes what u, the connection's user, may forward.
@@ -672,6 +689,17 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	timer := s.clock.AfterFunc(s.lim.HopTimeout, func() { timedOut.Store(true); cancel() })
 	defer timer.Stop()
 
+	if t.Guest {
+		// The connection is noted before the access is read, so a grant
+		// taken away from here on closes it (AccessChanged).
+		c.setGuest(t.Agent.ID)
+		if s.o.Guest == nil {
+			return nil, nil, &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf("server %q isn't yours to connect to", t.Name)}
+		}
+		if err := s.o.Guest(ctx, u, t); err != nil {
+			return nil, nil, err
+		}
+	}
 	nc, err := s.o.Dial(ctx, t)
 	if err != nil {
 		return nil, nil, err
@@ -688,7 +716,7 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		// The gateway proxies a session's pty request, and the
 		// forwarding the user may do (forward.go); nothing else of
 		// sshd's is used.
-		Extensions: certExtensions(c),
+		Extensions: certExtensions(c, t.Guest),
 		CriticalOptions: map[string]string{
 			// sshd sees the tunnel's connections come from its own
 			// loopback: the certificate is good for nothing else.

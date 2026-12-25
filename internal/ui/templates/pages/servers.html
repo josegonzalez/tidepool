@@ -57,7 +57,7 @@
 {{- $all := .All}}
 {{- range .Servers}}
 <tr role="row">
-  <td role="cell" data-label="Server"><a id="vms-row-{{.ID}}" href="{{.Href}}">{{.Name}}</a></td>
+  <td role="cell" data-label="Server"><a id="vms-row-{{.ID}}" href="{{.Href}}">{{.Name}}</a>{{with .SharedBy}} <span class="chip" data-shared-by>shared by {{.}}</span>{{end}}</td>
   {{- if $all}}
   <td role="cell" data-label="Owner">{{.Owner}}</td>
   {{- end}}

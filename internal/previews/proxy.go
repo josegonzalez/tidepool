@@ -641,7 +641,44 @@ func (x *proxy) holds(ctx context.Context, st stream, rt *route) bool {
 		x.s.log.Error("previews: checking an open request's viewer", "error", err.Error())
 		return true
 	}
-	return live && CanView(viewer.UserID, viewer.Admin || st.grant.GroupAdmin, rt.v)
+	if !live {
+		return false
+	}
+	ok, err := x.s.CanView(ctx, viewer.UserID, viewer.Admin || st.grant.GroupAdmin, rt.v)
+	if err != nil {
+		x.s.log.Error("previews: checking an open request's viewer", "error", err.Error())
+		return true
+	}
+	return ok
+}
+
+// AccessChanged ends the requests in flight of the users that wouldn't
+// be let through now, however long they have been open: what they may
+// reach changed, as a server no longer shared with them (§7.17.1).
+func (s *Service) AccessChanged(ctx context.Context, userIDs []string) {
+	x := s.proxy
+	x.mu.Lock()
+	var open []stream
+	for _, st := range x.streams {
+		if st.grant != nil && slices.Contains(userIDs, st.grant.UserID) {
+			open = append(open, st)
+		}
+	}
+	x.mu.Unlock()
+	for _, st := range open {
+		var rt *route
+		r, err := s.readRoute(ctx, st.sub)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			s.log.Error("previews: checking an open request", "error", err.Error())
+			continue
+		}
+		if err == nil {
+			rt = &r
+		}
+		if !x.holds(ctx, st, rt) {
+			st.cancel()
+		}
+	}
 }
 
 // reserved answers Tidepool's own paths on a preview host.
@@ -758,12 +795,16 @@ func navigation(r *http.Request) bool {
 func (x *proxy) authorize(w http.ResponseWriter, r *http.Request, rt route) (Grant, bool) {
 	if g, ok := x.cookieGrant(r, rt); ok && x.sessions != nil {
 		viewer, live, err := x.sessions.PreviewViewer(r.Context(), g)
+		can := false
+		if err == nil && live {
+			can, err = x.s.CanView(r.Context(), viewer.UserID, viewer.Admin || g.GroupAdmin, rt.v)
+		}
 		switch {
 		case err != nil:
 			x.s.log.Error("previews: checking a preview's viewer", "error", err.Error())
 			page(w, http.StatusInternalServerError, "Tidepool failed to check your sign-in.")
 			return Grant{}, false
-		case live && CanView(viewer.UserID, viewer.Admin || g.GroupAdmin, rt.v):
+		case live && can:
 			return g, true
 		case live:
 			page(w, http.StatusForbidden, "You don't have access to this preview.")

@@ -126,6 +126,9 @@ type uiTestHooks struct {
 	// dial, when set, replaces the gateway's dialer, so the web terminal
 	// reaches a shell without an instance.
 	dial func(keys *hostkeys.Service, next gateway.Dialer) gateway.Dialer
+	// guest, when set, stands in for the agents that make and end the
+	// accounts of the users servers are shared with.
+	guest func(ctx context.Context, vmID string, req tunnel.GuestRequest) (int, error)
 }
 
 // ServerCommand runs the control server.
@@ -252,7 +255,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// declared permission sets give again.
 	var authSvc *auth.Service
 	tplSvc := templates.New(templates.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
-		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) }})
+		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) },
+		// A template may have turned sharing off or on (§7.17.1): what
+		// the users its servers are shared with have open is checked
+		// again.
+		SharingChanged: func(ctx context.Context, id string) { authSvc.SharingChanged(ctx, id) }})
 	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
 		Logger: logger, HashParams: c.hashParams, Templates: templateRefs(tplSvc)}
 	if uiTest != nil {
@@ -512,7 +519,18 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// port forward (§7.11.2).
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	connect := gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
-		Config: mgr.Current, Clock: c.clock, Logger: logger}
+		Config: mgr.Current, Sharing: authSvc, Clock: c.clock, Logger: logger}
+	// Shared servers (§7.17.1): a grant gives nothing while the
+	// server's template turns sharing off, and a user a server is
+	// shared with logs in to an account of their own, which its agent
+	// makes before their hop and ends once they may no longer connect.
+	authSvc.SetSharingFilter(vmSvc.SharingAllowedIDs)
+	guestAgent := gateway.TunnelGuests(tunnels)
+	if uiTest != nil && uiTest.guest != nil {
+		guestAgent = uiTest.guest
+	}
+	guests := gateway.NewGuestAccounts(gateway.GuestOptions{Store: authSvc, Agent: guestAgent, Clock: c.clock, Logger: logger})
+	defer guests.Wait()
 	dial := gateway.TunnelDialer(tunnels, c.sshPort)
 	if uiTest != nil && uiTest.dial != nil {
 		dial = uiTest.dial(hostKeys, dial)
@@ -529,7 +547,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions,
-		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Clock: c.clock, Logger: logger})
+		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Sharing: authSvc, Guest: guests.Ensure,
+		Clock: c.clock, Logger: logger})
 	// Non-interactive jobs (§7.31): each runs its command on its own
 	// server through the gateway, as the user who started it. The jobs a
 	// stopped server left running are followed again once the gateway
@@ -554,6 +573,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
 	authSvc.OnAccessChanged(gw.AccessChanged)
+	authSvc.OnAccessChanged(guests.AccessChanged)
+	authSvc.OnUserDisabled(func(id string) { guests.AccessChanged([]string{id}) })
 	// A server's agent writes its owner's keys for direct access (§7.12),
 	// so it reads its plan again when they change.
 	direct := directRefresher(context.WithoutCancel(ctx), vmSvc, tunnels, c.clock, logger)
@@ -595,9 +616,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// preview's host has a cookie of its own, made from the UI session.
 	previewSvc := previews.New(previews.Options{Store: st, Recorder: rec, Feed: feed, Servers: vmSvc.Get, Versions: tplSvc.Version,
 		Config: mgr.Current, Dial: previews.TunnelDialer(tunnels), Traffic: vmSvc.PreviewTraffic, Sessions: previewsapi.Sessions{Auth: authSvc},
+		Shared: func(ctx context.Context, userID, vmID string) (bool, error) {
+			a, err := authSvc.ServerAccess(ctx, userID, vmID)
+			return a.Shared, err
+		},
 		Key: authSvc.PreviewKey, ClientIP: clientIP, Secure: authSvc.SecureCookies,
 		HTTPS: func(r *http.Request) bool { return server.RequestHTTPS(r, mgr.Current().Auth.Proxy) }, Clock: c.clock, Logger: logger})
 	jobRoutes := runsapi.New(runsapi.Options{Service: runSvc, Permissions: authSvc.Permissions, ClientIP: clientIP, Clock: c.clock})
+	// A user who lost access to a server loses its private previews'
+	// open requests at once (§7.18.2).
+	authSvc.OnAccessChanged(func(ids []string) { previewSvc.AccessChanged(context.WithoutCancel(ctx), ids) })
+	authSvc.OnUserDisabled(func(id string) { previewSvc.AccessChanged(context.WithoutCancel(ctx), []string{id}) })
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Jobs: runSvc, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
@@ -653,7 +682,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
-			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions, Previews: previewsapi.ListJSON(previewSvc)})(r)
+			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions, Previews: previewsapi.ListJSON(previewSvc),
+				Sharing: authSvc})(r)
 			previewsapi.Mount(previewsapi.Options{Service: previewSvc, Servers: vmSvc})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountPools(vmSvc)(r)
@@ -727,7 +757,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
-				Messages: agentMessages(vmsapi.AgentMessages(vmSvc), hostkeysapi.AgentMessages(hostKeys)), Opened: vmsapi.AgentOpened(vmSvc, logger)})(r)
+				Messages: agentMessages(vmsapi.AgentMessages(vmSvc), hostkeysapi.AgentMessages(hostKeys)), Opened: agentOpened(vmsapi.AgentOpened(vmSvc, logger), guests)})(r)
 			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
 		},
 	})
@@ -801,6 +831,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// still have them (§7.18.2).
 	previewsDone := make(chan struct{})
 	go func() { previewSvc.Run(runCtx); close(previewsDone) }()
+	// The guest accounts are checked against their users' access as the
+	// server starts, and the ones not yet ended tried again (§7.17.1).
+	guestsDone := make(chan struct{})
+	go func() { guests.Run(runCtx); close(guestsDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); stopJobs(); hub.Close(); tunnels.Close() }()
@@ -873,6 +907,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-retentionDone
 	<-diskDone
 	<-previewsDone
+	<-guestsDone
 	return err
 }
 
@@ -881,6 +916,18 @@ func (c *ServerCommand) run(ctx context.Context) error {
 // must (§7.5). An agent without a tunnel reads it when its tunnel opens.
 // agentHomeApplier asks a server's agent to apply its owner's home seed
 // through its tunnel (§7.9.2.1).
+// agentOpened tells the servers, and then the guest accounts, about a
+// tunnel an agent opened: the accounts revoked while a server's agent
+// was away are ended (§7.17.1).
+func agentOpened(next func(ctx context.Context, agent pki.Identity, h tunnel.Hello), guests *gateway.GuestAccounts) func(context.Context, pki.Identity, tunnel.Hello) {
+	return func(ctx context.Context, agent pki.Identity, h tunnel.Hello) {
+		next(ctx, agent, h)
+		if agent.Kind == pki.KindVM {
+			guests.TunnelOpened(agent.ID)
+		}
+	}
+}
+
 func agentHomeApplier(tunnels *tunnel.Hub) vms.HomeApplier {
 	return func(ctx context.Context, vmID string, prev *homeseed.Preview) (homeseed.Result, error) {
 		return tunnel.HomeApplyAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, prev)
@@ -1041,6 +1088,10 @@ func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Serv
 	if _, err := tpl.SyncConfig(ctx); err != nil {
 		warnings = append(warnings, "storing the templates the configuration declares failed: "+err.Error())
 	}
+	// A declared template may have turned sharing off or on (§7.17.1):
+	// once its new version is stored, what the grants on its servers
+	// give is checked again.
+	authSvc.SharingChanged(ctx)
 	warnings = append(warnings, declaredTemplateWarnings(ctx, tpl)...)
 	refs, err := authSvc.CheckTemplateRefs(ctx)
 	if err != nil {

@@ -38,7 +38,7 @@ func MountStreams(o StreamOptions) func(chi.Router) {
 // stream, and shares the caller's open-stream cap with it.
 func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
 	p := auth.FromContext(r.Context())
-	v, err := Visible(r.Context(), svc, p, chi.URLParam(r, "id"))
+	v, _, err := Allowed(r.Context(), svc, p, chi.URLParam(r, "id"), "")
 	if err != nil {
 		writeErr(w, err)
 		return

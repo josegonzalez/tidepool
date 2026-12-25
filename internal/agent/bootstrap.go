@@ -640,6 +640,10 @@ func (a *Agent) readPlan(ctx context.Context, id Identity) (gen.AgentBootstrap, 
 // time the control server opens a refresh stream. It ends with ctx.
 func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 	a.seedID.Store(&id)
+	// The guest accounts ended before are swept again (§7.17.1).
+	swept := make(chan struct{})
+	go func() { a.sweepGuests(ctx); close(swept) }()
+	defer func() { <-swept }()
 	plans := make(chan gen.AgentHeartbeatPlan, 1)
 	beating := make(chan struct{})
 	go func() { a.heartbeats(ctx, gen.AgentHeartbeatPlan{}, plans); close(beating) }()
@@ -753,6 +757,8 @@ type refreshStreams struct {
 	// (§7.9.5).
 	sync    func(ctx context.Context, s *tunnel.Stream)
 	unmount func(ctx context.Context, s *tunnel.Stream)
+	// guest answers guest streams (§7.17.1, guest.go).
+	guest func(ctx context.Context, s *tunnel.Stream)
 	// homeApply answers home_apply streams (§7.9.2.1).
 	homeApply func(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error)
 	// dotfiles answers dotfiles streams (§7.20.1).
@@ -768,6 +774,10 @@ func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tun
 	}
 	if h.Type == tunnel.TypeUnmount && r.unmount != nil {
 		r.unmount(ctx, s)
+		return
+	}
+	if h.Type == tunnel.TypeGuest && r.guest != nil {
+		r.guest(ctx, s)
 		return
 	}
 	if h.Type == tunnel.TypeNotice && r.notice != nil {

@@ -579,6 +579,9 @@ func (s *Service) Get(ctx context.Context, id string) (VM, error) { return get(c
 type Filter struct {
 	// OwnerID, when set, is the only owner listed.
 	OwnerID string
+	// SharedIDs are servers listed beside OwnerID's, whoever owns them:
+	// those shared with that user (§7.17.1).
+	SharedIDs []string
 	// Owner, when set, is the only owner listed, by id or username.
 	Owner string
 	// State, when set, is the only state listed.
@@ -618,7 +621,14 @@ const (
 func (s *Service) List(ctx context.Context, f Filter) ([]VM, error) {
 	var where []string
 	var args []any
-	if f.OwnerID != "" {
+	switch {
+	case f.OwnerID != "" && len(f.SharedIDs) > 0:
+		where = append(where, "(v.owner_id = ? OR v.id IN (?"+strings.Repeat(", ?", len(f.SharedIDs)-1)+"))")
+		args = append(args, f.OwnerID)
+		for _, id := range f.SharedIDs {
+			args = append(args, id)
+		}
+	case f.OwnerID != "":
 		where, args = append(where, "v.owner_id = ?"), append(args, f.OwnerID)
 	}
 	if f.Owner != "" {

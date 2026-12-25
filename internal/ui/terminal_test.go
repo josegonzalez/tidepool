@@ -23,7 +23,7 @@ func TestTerminalPage(t *testing.T) {
 
 	// An admin sees the server and gets no terminal on it.
 	w = s.send(http.MethodGet, page, nil, "X-Test-User", "ada")
-	expectPage(t, w, http.StatusForbidden, "You can open a terminal only on your own servers.")
+	expectPage(t, w, http.StatusForbidden, "You can open a terminal only on your own servers and on those shared with you to connect to.")
 	lacks(t, w, "data-socket", "vendor/xterm")
 
 	// Another developer's server, or none, is missing.
@@ -55,14 +55,15 @@ func TestTerminalHref(t *testing.T) {
 	p := &auth.Principal{User: auth.User{ID: "u1"}}
 	for state, want := range map[vms.State]bool{vms.StateRunning: true, vms.StateStopped: true, vms.StatePending: true,
 		vms.StateFailed: true, vms.StateTerminating: false, vms.StateTerminated: false} {
-		if got := u.terminalHref(p, vms.VM{ID: "v1", OwnerID: "u1", State: state}) != ""; got != want {
+		if href, err := u.terminalHref(t.Context(), p, vms.VM{ID: "v1", OwnerID: "u1", State: state}); err != nil || (href != "") != want {
+			got := href
 			t.Errorf("%s: %v", state, got)
 		}
 	}
-	if u.terminalHref(nil, vms.VM{ID: "v1", OwnerID: "u1"}) != "" {
+	if href, _ := u.terminalHref(t.Context(), nil, vms.VM{ID: "v1", OwnerID: "u1"}); href != "" {
 		t.Error("no principal offers a terminal")
 	}
-	if (&UI{}).terminalHref(p, vms.VM{ID: "v1", OwnerID: "u1", State: vms.StateRunning}) != "" {
+	if href, _ := (&UI{}).terminalHref(t.Context(), p, vms.VM{ID: "v1", OwnerID: "u1", State: vms.StateRunning}); href != "" {
 		t.Error("a UI without the terminal offers one")
 	}
 }

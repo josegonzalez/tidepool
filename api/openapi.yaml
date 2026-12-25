@@ -3066,10 +3066,13 @@ paths:
       tags: [Servers]
       summary: List servers
       description: |
-        The servers the caller can see, newest first: a developer's own,
+        The servers the caller can see, newest first: a developer's own
+        and those shared with them (PRD §7.17.1), which carry `access`,
         and every server for an admin signed in through the browser or
         with an `admin`-scope token (PRD §7.26.4, §13.2). An admin's
-        `read` or `vm_control` token sees only the admin's own.
+        `read` or `vm_control` token sees only the admin's own and those
+        shared with the admin. `shared=true` lists only the servers
+        shared with the caller, and `shared=false` leaves them out.
         Terminated servers are left out unless `state=terminated` asks
         for them. An API token limited to servers sees only those.
       parameters:
@@ -3082,9 +3085,15 @@ paths:
         - name: owner
           in: query
           required: false
-          description: Only the servers of this owner, by user id or username. A developer sees only their own.
+          description: Only the servers of this owner, by user id or username. A developer sees only their own and those shared with them.
           schema:
             type: string
+        - name: shared
+          in: query
+          required: false
+          description: "`true` for only the servers shared with the caller, `false` for none of them."
+          schema:
+            type: boolean
         - name: state
           in: query
           required: false
@@ -3183,7 +3192,11 @@ paths:
       operationId: getVM
       tags: [Servers]
       summary: Read a server
-      description: A server the caller can see; any other answers `404`.
+      description: |
+        A server the caller can see; any other answers `404`. A server
+        shared with the caller (PRD §7.17.1) carries `access`, the server
+        actions they may take on it. The owner, admins and a user granted
+        `share` also get `grants`.
       responses:
         "200":
           description: The server.
@@ -3475,6 +3488,137 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/grants:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listVMGrants
+      tags: [Servers]
+      summary: List whom a server is shared with
+      description: |
+        The grants on the server (PRD §7.17.1): users and then groups, by
+        name. For the server's owner, admins and a user granted `share`
+        on it; another user it is shared with gets `403`, and a server
+        the caller can't see `404`.
+      responses:
+        "200":
+          description: The grants.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMGrantList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/grants/{kind}/{subject}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - name: kind
+        in: path
+        required: true
+        description: Whom the server is shared with.
+        schema:
+          type: string
+          enum: [user, group]
+      - name: subject
+        in: path
+        required: true
+        description: The user's id or username, or the group's id or name.
+        schema:
+          type: string
+    put:
+      operationId: shareVM
+      tags: [Servers]
+      summary: Share a server with a user or a group
+      description: |
+        Grants a permission set on the server to a user or a group (PRD
+        §7.17.1), replacing the grant they had there. Of the set, its
+        server actions and recording levels apply on this server. A group
+        grant follows the group's membership. The owner, admins and a
+        user granted `share` may do it; an admin grants any set, and
+        anyone else only the sets their own permission sets list as
+        `grantable` (`403 not_grantable`). The owner needs no grant
+        (`409 owner`), a disabled user gets none (`409 user_disabled`), a
+        set hidden by one the configuration file declares can't be
+        granted (`409 config_managed`), a server has at most 50 grants
+        (`409 grant_limit`), and a template can turn sharing off
+        (`409 sharing_disabled`). A user, group or set that doesn't exist
+        answers `404`, and a `terminating` or `terminated` server
+        `409 conflict`. A user shares and unshares at most 30 times
+        a minute (`429 rate_limited`). Audited as `vm.share`. Needs the
+        `vm_control` scope. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VMGrantInput"
+      responses:
+        "200":
+          description: The grant.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VMGrant"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: unshareVM
+      tags: [Servers]
+      summary: Stop sharing a server with a user or a group
+      description: |
+        Removes the grant (PRD §7.17.1). The users it reached lose what
+        it gave at once: their connections to the server through the
+        gateway and the web terminal close, their watches of its sessions
+        end, and its private previews stop answering them. The owner,
+        admins and a user granted `share` may do it, and any user may
+        remove a grant made to themselves. No such grant answers `404`.
+        Audited as `vm.unshare`. Needs the `vm_control` scope.
+      responses:
+        "204":
+          description: Removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -7795,6 +7939,77 @@ components:
           $ref: "#/components/schemas/VMHome"
         sync:
           $ref: "#/components/schemas/VMSync"
+        access:
+          type: array
+          description: |
+            On a server shared with the caller (PRD §7.17.1), the server actions they may take on it, from the
+            permission sets granted there alone; absent on the caller's own servers.
+          items:
+            $ref: "#/components/schemas/ServerAction"
+        access_port_forwarding:
+          type: boolean
+          description: |
+            On a server shared with the caller (PRD §7.17.1), whether a permission set granted there has
+            `port_forwarding`, which forwarding a port to it takes whatever the caller's own sets allow; absent
+            on the caller's own servers.
+        grants:
+          type: array
+          description: |
+            Whom the server is shared with (PRD §7.17.1); set by `GET /api/vms/{id}` for the owner, admins and a
+            user granted `share`.
+          items:
+            $ref: "#/components/schemas/VMGrant"
+    ServerAction:
+      type: string
+      enum: [connect, view_sessions, join_read, join_write, pause, stop, terminate, share, previews]
+    VMGrant:
+      type: object
+      required: [kind, subject_id, subject, permission_set_id, permission_set, actions, granted_by_id, granted_by, created_at]
+      properties:
+        kind:
+          type: string
+          enum: [user, group]
+        subject_id:
+          type: string
+        subject:
+          type: string
+          description: The user's username or the group's name; empty when it is gone.
+        permission_set_id:
+          type: string
+        permission_set:
+          type: string
+          description: The granted set's name; empty for a set that no longer exists, which gives nothing.
+        actions:
+          type: array
+          description: The server actions the set gives on this server.
+          items:
+            $ref: "#/components/schemas/ServerAction"
+        granted_by_id:
+          type: string
+        granted_by:
+          type: string
+          description: The username of who granted it.
+        created_at:
+          type: string
+          format: date-time
+    VMGrantList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VMGrant"
+    VMGrantInput:
+      type: object
+      required: [permission_set]
+      additionalProperties: false
+      properties:
+        permission_set:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The permission set to grant, by name or id.
     VMTimers:
       type: object
       required: [idle_action, lifetime_action, offline]
@@ -11989,6 +12204,12 @@ components:
         sudo:
           type: boolean
           description: The server's owner gets passwordless sudo; true unless the template turns it off.
+        sharing:
+          type: boolean
+          description: |
+            The template's servers can be shared (PRD §7.17.1); true unless the template turns it off. Read from
+            the template's current version: turning it off refuses new grants and the grants its servers have
+            give nothing while it is off.
         connect:
           type: object
           additionalProperties: false
@@ -12225,7 +12446,7 @@ components:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_network, home_seed,
-            home_files, data_seed, devcontainers, sudo, connect, recording_retention, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            home_files, data_seed, devcontainers, sudo, sharing, connect, recording_retention, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:

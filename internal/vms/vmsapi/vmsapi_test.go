@@ -40,6 +40,9 @@ type harness struct {
 	mu       sync.Mutex
 	perms    permissions.Permissions
 	permsErr error
+	// auth, when set, reads the grants on shared servers and serves the
+	// sharing endpoints (grants_test.go).
+	auth *auth.Service
 }
 
 func newHarness(t *testing.T) *harness {
@@ -49,13 +52,26 @@ func newHarness(t *testing.T) *harness {
 
 func newHarnessOn(t *testing.T, env *vmstest.Env) *harness {
 	t.Helper()
-	h := &harness{Env: env, t: t, v: apitest.New(t),
+	return newHarnessWith(t, env, nil)
+}
+
+// newHarnessWith is newHarnessOn with sharing served by authSvc, when
+// it isn't nil: X-Test-User cat is then a second developer.
+func newHarnessWith(t *testing.T, env *vmstest.Env, authSvc *auth.Service) *harness {
+	t.Helper()
+	h := &harness{Env: env, t: t, v: apitest.New(t), auth: authSvc,
 		perms: permissions.Permissions{Templates: []string{permissions.Any}}}
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodSession}
 			if r.Header.Get("X-Test-User") == "ada" {
 				p.User, p.Role = auth.User{ID: vmstest.Ada, Username: "ada"}, auth.RoleAdmin
+			}
+			if r.Header.Get("X-Test-User") == "cat" {
+				p.User = auth.User{ID: cat, Username: "cat"}
+			}
+			if h.auth != nil {
+				p.Grants = h.auth
 			}
 			if s := r.Header.Get("X-Test-Scope"); s != "" {
 				p.Method, p.Scope = auth.MethodToken, s
@@ -75,7 +91,11 @@ func newHarnessOn(t *testing.T, env *vmstest.Env) *harness {
 	srv := server.New(server.Options{Config: cfg, Logger: slog.New(slog.DiscardHandler), Clock: h.Clock,
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
-			vmsapi.Mount(vmsapi.Options{Service: h.Service, Permissions: perms})(r)
+			o := vmsapi.Options{Service: h.Service, Permissions: perms}
+			if h.auth != nil {
+				o.Sharing = h.auth
+			}
+			vmsapi.Mount(o)(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: h.Service, Permissions: perms})(r)
 			vmsapi.MountPools(h.Service)(r)
 		},

@@ -11,8 +11,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
@@ -21,6 +23,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -45,26 +48,33 @@ type Options struct {
 	// Previews, when set, lists a server's previews for its detail
 	// (§13.2), as previewsapi.ListJSON does.
 	Previews func(ctx context.Context, v vms.VM) ([]gen.Preview, error)
+	// Sharing, when set, is who servers are shared with (§7.17.1):
+	// auth.Service. Without it the grant routes answer 404.
+	Sharing Sharing
 }
 
 type api struct {
 	svc      *vms.Service
 	perms    PermsFunc
 	previews func(ctx context.Context, v vms.VM) ([]gen.Preview, error)
+	sharing  Sharing
 }
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in and the route policy for the token scopes.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, perms: o.Permissions, previews: o.Previews}
+	a := &api{svc: o.Service, perms: o.Permissions, previews: o.Previews, sharing: o.Sharing}
 	return func(r chi.Router) {
+		r.Get("/api/vms/{id}/grants", a.listGrants)
+		r.Put("/api/vms/{id}/grants/{kind}/{subject}", a.share)
+		r.Delete("/api/vms/{id}/grants/{kind}/{subject}", a.unshare)
 		r.Get("/api/vms", a.list)
 		r.Post("/api/vms", a.create)
 		r.Get("/api/vms/{id}", a.get)
 		r.Delete("/api/vms/{id}", a.terminate)
-		r.Post("/api/vms/{id}/start", a.action(a.svc.Start))
-		r.Post("/api/vms/{id}/stop", a.action(a.svc.Stop))
+		r.Post("/api/vms/{id}/start", a.action(permissions.ServerStop, a.svc.Start))
+		r.Post("/api/vms/{id}/stop", a.action(permissions.ServerStop, a.svc.Stop))
 		r.Put("/api/vms/{id}/pause", a.pause)
 		r.Delete("/api/vms/{id}/pause", a.unpause)
 		r.Post("/api/vms/{id}/extend", a.extend)
@@ -97,6 +107,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, vms.ErrRepoNeedsSession):
 		server.WriteError(w, http.StatusForbidden, "session_required", "This template builds a repository's devcontainer, whose "+
 			"configuration runs code as you. Create a server with a repository on it from a browser session, not with an API token.")
+	case errors.Is(err, ErrNotAllowed):
+		server.WriteError(w, http.StatusForbidden, "forbidden", "The server is shared with you without the permission this needs.")
 	case errors.Is(err, vms.ErrNameTaken):
 		server.WriteError(w, http.StatusConflict, "name_taken", "You already have a server with that name.")
 	case errors.Is(err, vms.ErrProviderDegraded):
@@ -196,9 +208,16 @@ func VMJSON(v vms.VM) gen.VM {
 }
 
 // visible returns the server named by the route, when the caller sees
-// it.
+// it as its owner does.
 func (a *api) visible(r *http.Request) (vms.VM, error) {
 	return Visible(r.Context(), a.svc, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+}
+
+// allowed returns the server named by the route when the caller may
+// take the server action on it (Allowed), or sees it at all with an
+// empty action.
+func (a *api) allowed(r *http.Request, action string) (vms.VM, Reach, error) {
+	return Allowed(r.Context(), a.svc, auth.FromContext(r.Context()), chi.URLParam(r, "id"), action)
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
@@ -227,7 +246,28 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = n
 	}
-	Narrow(p, &f)
+	shared, err := NarrowShared(r.Context(), p, &f)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if v := q.Get("shared"); v != "" {
+		only, err := strconv.ParseBool(v)
+		switch {
+		case err != nil:
+			writeErr(w, &vms.InvalidError{Field: "shared", Problem: "must be true or false"})
+			return
+		case !only:
+			f.SharedIDs = nil
+		case f.IDs == nil:
+			// Only the shared ones: none of an admin's, who sees every
+			// server as its owner does.
+			f.OwnerID, f.IDs, f.SharedIDs = "", append([]string{}, slices.Sorted(maps.Keys(shared))...), nil
+		default:
+			f.OwnerID, f.SharedIDs = "", nil
+			f.IDs = slices.DeleteFunc(slices.Clone(f.IDs), func(id string) bool { _, ok := shared[id]; return !ok })
+		}
+	}
 	limit := f.Limit
 	f.Limit++
 	list, err := a.svc.List(r.Context(), f)
@@ -246,17 +286,32 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	for i := range items {
+		if a, ok := shared[items[i].Id]; ok && items[i].OwnerId != p.User.ID {
+			items[i].Access, items[i].AccessPortForwarding = accessJSON(a.Actions()), &a.Permissions.PortForwarding
+		}
+	}
 	page.Items = append(page.Items, items...)
 	server.WriteJSON(w, http.StatusOK, page)
 }
 
 func (a *api) get(w http.ResponseWriter, r *http.Request) {
-	v, err := a.visible(r)
+	v, reach, err := a.allowed(r, "")
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	out, err := DetailJSON(r.Context(), a.svc, v)
+	if reach.Access.Shared {
+		out.Access, out.AccessPortForwarding = accessJSON(reach.Access.Actions()), &reach.Access.Permissions.PortForwarding
+	}
+	if err == nil && a.sharing != nil && reach.Can(permissions.ServerShare) {
+		var grants []auth.Grant
+		if grants, err = a.sharing.ListGrants(r.Context(), v.ID); err == nil {
+			list := grantsJSON(grants)
+			out.Grants = &list
+		}
+	}
 	if err == nil && a.previews != nil {
 		var list []gen.Preview
 		list, err = a.previews(r.Context(), v)
@@ -270,7 +325,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
-	v, err := a.visible(r)
+	v, _, err := a.allowed(r, "")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -352,10 +407,11 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	a.actionJSON(w, r, v, job)
 }
 
-// action returns the handler of a server action.
-func (a *api) action(do func(ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
+// action returns the handler of a server action, which a user the
+// server is shared with needs the permission for.
+func (a *api) action(permission string, do func(ctx context.Context, id string) (vms.VM, jobs.Job, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		v, err := a.visible(r)
+		v, _, err := a.allowed(r, permission)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -388,7 +444,7 @@ func (a *api) terminate(w http.ResponseWriter, r *http.Request) {
 			do = a.svc.ForceTerminate
 		}
 	}
-	a.action(do)(w, r)
+	a.action(permissions.ServerTerminate, do)(w, r)
 }
 
 // actionJSON answers an action with the server, with its timers, and

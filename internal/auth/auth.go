@@ -62,10 +62,46 @@ type Principal struct {
 	// Servers are the servers an API token is limited to; empty means
 	// no limit.
 	Servers []string
+	// Grants reads what the user may do on servers shared with them
+	// (§7.17.1): the Service, for a principal it made. Without it no
+	// server is shared with the principal.
+	Grants GrantReader
 
 	sessionHash     string
 	sessionLastSeen time.Time
 	absolute        time.Time
+}
+
+// GrantReader reads what a user may do on the servers shared with them.
+type GrantReader interface {
+	ServerAccess(ctx context.Context, userID, vmID string) (ServerAccess, error)
+	SharedServers(ctx context.Context, userID string) (map[string]ServerAccess, error)
+}
+
+// ServerAccess returns what the principal may do on the server with the
+// id when it is shared with them and their API token, if any, isn't
+// limited to other servers; otherwise Shared is false.
+func (p *Principal) ServerAccess(ctx context.Context, vmID string) (ServerAccess, error) {
+	if p == nil || p.Grants == nil || !p.AllowsServer(vmID) {
+		return ServerAccess{}, nil
+	}
+	return p.Grants.ServerAccess(ctx, p.User.ID, vmID)
+}
+
+// SharedServers returns what the principal may do on each server shared
+// with them, by server id, leaving out those their API token isn't
+// limited to.
+func (p *Principal) SharedServers(ctx context.Context) (map[string]ServerAccess, error) {
+	if p == nil || p.Grants == nil {
+		return nil, nil
+	}
+	m, err := p.Grants.SharedServers(ctx, p.User.ID)
+	for id := range m {
+		if !p.AllowsServer(id) {
+			delete(m, id)
+		}
+	}
+	return m, err
 }
 
 // AllowsServer reports whether the principal's API token, if any, may
@@ -218,21 +254,24 @@ type Options struct {
 
 // Service is sign-in.
 type Service struct {
-	st        *store.Store
-	rec       *audit.Recorder
-	cfg       func() *config.Config
-	clock     clock.Clock
-	logger    *slog.Logger
-	hasher    *hasher
-	limiter   *limiter
-	extra     []Authenticator
-	rules     map[string]Rule
-	cop       *http.CrossOriginProtection
-	secret    []byte
-	warn      warnTimer
-	streams   streams
-	templates func(ctx context.Context) ([]TemplateRef, error)
-	matches   declaredMatches
+	st  *store.Store
+	rec *audit.Recorder
+	cfg func() *config.Config
+	// sharingFilter is SetSharingFilter's.
+	sharingFilter SharingFilter
+	grantRate     grantRate
+	clock         clock.Clock
+	logger        *slog.Logger
+	hasher        *hasher
+	limiter       *limiter
+	extra         []Authenticator
+	rules         map[string]Rule
+	cop           *http.CrossOriginProtection
+	secret        []byte
+	warn          warnTimer
+	streams       streams
+	templates     func(ctx context.Context) ([]TemplateRef, error)
+	matches       declaredMatches
 	// The gateway's hooks (OnUserDisabled, OnKeyDeleted,
 	// OnProxyUnlinked and OnAccessChanged), and OnKeyAdded.
 	hooksMu       sync.Mutex

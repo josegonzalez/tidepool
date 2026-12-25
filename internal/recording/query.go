@@ -96,6 +96,10 @@ type Filter struct {
 	// VisibleTo limits it to the sessions a user may see without
 	// acting as an admin: their own, and those on their servers.
 	VisibleTo string
+	// SharedTargets are servers whose sessions VisibleTo's user sees
+	// too, whoever's they are: those shared with them with
+	// view_sessions (§7.17.1).
+	SharedTargets []string
 	// TargetIDs, when set, limits it to these targets, for an API token
 	// limited to servers.
 	TargetIDs []string
@@ -157,8 +161,15 @@ func (f Filter) where() (string, []any) {
 		args = append(args, f.UserID)
 	}
 	if f.VisibleTo != "" {
-		where = append(where, "(s.user_id = ? OR v.owner_id = ?)")
+		cond := "s.user_id = ? OR v.owner_id = ?"
 		args = append(args, f.VisibleTo, f.VisibleTo)
+		if len(f.SharedTargets) > 0 {
+			cond += " OR (s.target_kind = 'vm' AND s.target_id IN (?" + strings.Repeat(", ?", len(f.SharedTargets)-1) + "))"
+			for _, id := range f.SharedTargets {
+				args = append(args, id)
+			}
+		}
+		where = append(where, "("+cond+")")
 	}
 	if len(f.TargetIDs) > 0 {
 		where = append(where, "s.target_id IN (?"+strings.Repeat(", ?", len(f.TargetIDs)-1)+")")

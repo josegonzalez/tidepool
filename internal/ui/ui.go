@@ -40,6 +40,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/offboard"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
@@ -348,14 +349,18 @@ func (u *UI) Mount(r chi.Router) {
 			if u.terminal {
 				r.Get(serversPage+"/{id}/terminal", u.terminalPage)
 			}
-			r.Post(serversPage+"/{id}/start", u.serverAction("start", (*vms.Service).Start))
-			r.Post(serversPage+"/{id}/stop", u.serverAction("stop", (*vms.Service).Stop))
-			r.Post(serversPage+"/{id}/terminate", u.serverAction("terminate", (*vms.Service).Terminate))
+			r.Post(serversPage+"/{id}/start", u.serverAction("start", permissions.ServerStop, (*vms.Service).Start))
+			r.Post(serversPage+"/{id}/stop", u.serverAction("stop", permissions.ServerStop, (*vms.Service).Stop))
+			r.Post(serversPage+"/{id}/terminate", u.serverAction("terminate", permissions.ServerTerminate, (*vms.Service).Terminate))
 			r.Post(serversPage+"/{id}/pause", u.pauseServer)
 			r.Post(serversPage+"/{id}/resume", u.resumeServer)
 			r.Post(serversPage+"/{id}/extend", u.extendServer)
 			r.Post(serversPage+"/{id}/home/apply", u.applyHome)
 			r.Post(serversPage+"/{id}/dotfiles/run", u.runDotfiles)
+			if u.auth != nil {
+				r.Post(serversPage+"/{id}/grants", u.shareServer)
+				r.Post(serversPage+"/{id}/grants/remove", u.unshareServer)
+			}
 			if u.previews != nil {
 				r.Post(serversPage+"/{id}/previews", u.addPreview)
 				r.Post("/previews/{id}", u.changePreview)

@@ -8,6 +8,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -72,11 +73,16 @@ func WarningJSON(w *vms.Warning) *gen.VMWarning {
 }
 
 // DetailJSON is a server as GET /api/vms/{id} shows it: with its timers
-// and its pause.
+// and its pause, and for its owner and admins its volumes, home and
+// sync. Those stay the owner's (§7.17.1): a user the server is shared
+// with gets none of them.
 func DetailJSON(ctx context.Context, svc *vms.Service, v vms.VM) (gen.VM, error) {
 	out, err := withTimers(ctx, svc, []vms.VM{v})
 	if err != nil {
 		return gen.VM{}, err
+	}
+	if p := auth.FromContext(ctx); p != nil && !Sees(p, v) {
+		return out[0], nil
 	}
 	if err := withVolumes(ctx, svc, &out[0]); err != nil {
 		return gen.VM{}, err
@@ -114,7 +120,7 @@ func (a *api) timerAction(w http.ResponseWriter, r *http.Request, v vms.VM, ov *
 }
 
 func (a *api) pause(w http.ResponseWriter, r *http.Request) {
-	v, err := a.visible(r)
+	v, _, err := a.allowed(r, permissions.ServerPause)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -147,7 +153,7 @@ func (a *api) pause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) unpause(w http.ResponseWriter, r *http.Request) {
-	v, err := a.visible(r)
+	v, _, err := a.allowed(r, permissions.ServerPause)
 	if err != nil {
 		writeErr(w, err)
 		return

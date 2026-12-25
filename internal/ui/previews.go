@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/previews/previewsapi"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -46,6 +47,17 @@ type previewsView struct {
 	// Domain is the preview domain, for the form's hint.
 	Domain string
 	Error  string
+	// ReadOnly leaves out the forms that change previews.
+	ReadOnly bool
+}
+
+// readOnly leaves the card with nothing to change: the server is shared
+// with the viewer without the previews permission (§7.17.1).
+func (c *previewsView) readOnly() {
+	c.CanAdd, c.ReadOnly = false, true
+	for i := range c.Items {
+		c.Items[i].Other = ""
+	}
 }
 
 // previewsCard returns the server's previews card, nil when previews
@@ -129,7 +141,8 @@ func (u *UI) previewAction(find func(r *http.Request, p *auth.Principal) (vms.VM
 
 func (u *UI) addPreview(w http.ResponseWriter, r *http.Request) {
 	u.previewAction(func(r *http.Request, p *auth.Principal) (vms.VM, error) {
-		return vmsapi.Visible(r.Context(), u.vms, p, chi.URLParam(r, "id"))
+		v, _, err := vmsapi.Allowed(r.Context(), u.vms, p, chi.URLParam(r, "id"), permissions.ServerPreviews)
+		return v, err
 	}, func(r *http.Request, v vms.VM, p *auth.Principal) error {
 		port, err := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("port")))
 		if err != nil {

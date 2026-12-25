@@ -232,7 +232,9 @@ func (u *UI) recentSessions(r *http.Request, serverID string) ([]sessionView, er
 		return nil, nil
 	}
 	f := recording.Filter{TargetKind: pki.KindVM, TargetID: serverID, Limit: serverSessions}
-	recordingapi.Narrow(auth.FromContext(r.Context()), &f)
+	if err := recordingapi.NarrowShared(r.Context(), auth.FromContext(r.Context()), false, recordingapi.LevelSee, &f); err != nil {
+		return nil, err
+	}
 	list, err := u.sessions.List(r.Context(), f)
 	if err != nil {
 		return nil, err

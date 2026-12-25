@@ -26,6 +26,8 @@ type env struct {
 	clock   *clock.Fake
 	svc     *Service
 	changed atomic.Int32
+	// sharing counts the SharingChanged calls.
+	sharing atomic.Int32
 }
 
 func newEnv(t *testing.T, mutate func(*config.Config)) *env {
@@ -34,7 +36,7 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 	e.setConfig(mutate)
 	rec := audit.New(audit.Options{Store: e.st, Clock: e.clock})
 	e.svc = New(Options{Store: e.st, Recorder: rec, Config: e.cfg.Load, Clock: e.clock,
-		Changed: func(context.Context) { e.changed.Add(1) }})
+		Changed: func(context.Context) { e.changed.Add(1) }, SharingChanged: func(context.Context, string) { e.sharing.Add(1) }})
 	_, err := e.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('u1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, start)
 	if err != nil {
@@ -236,6 +238,20 @@ func TestUpdate(t *testing.T) {
 	if !strings.Contains(joined, "template.publish go-dev") || !strings.Contains(joined, `"apply_policy_to_running":true`) ||
 		!strings.Contains(joined, "template.rename golang") || strings.Count(joined, "template.publish") != 2 {
 		t.Errorf("audit = %s", joined)
+	}
+	if e.sharing.Load() != 0 {
+		t.Errorf("SharingChanged called %d times by versions that left sharing alone", e.sharing.Load())
+	}
+	// Only a version that turns sharing off or on tells of it.
+	for i, body := range []string{`{"provider":"docker","sharing":false}`, `{"provider":"docker","sharing":false,"description":"x"}`,
+		`{"provider":"docker","description":"x"}`} {
+		sp := spec(t, body)
+		if _, err := e.svc.Update(ctx, "u1", tpl.ID, Change{Spec: &sp}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []int32{1, 1, 2}[i]; e.sharing.Load() != want {
+			t.Errorf("after %s: SharingChanged called %d times, want %d", body, e.sharing.Load(), want)
+		}
 	}
 	if e.changed.Load() != 4 {
 		t.Errorf("Changed called %d times", e.changed.Load())

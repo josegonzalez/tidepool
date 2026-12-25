@@ -164,6 +164,10 @@ func TestListAndGet(t *testing.T) {
 	if got := cmds(Filter{VisibleTo: bo.ID}); !slices.Equal(got, []string{"echo 3", "echo 2"}) {
 		t.Errorf("bo sees %q", got)
 	}
+	// With ana's server shared with bo, bo sees every session on it.
+	if got := cmds(Filter{VisibleTo: bo.ID, SharedTargets: []string{dev, "vm-other"}}); !slices.Equal(got, []string{"echo 3", "echo 2", "echo 1"}) {
+		t.Errorf("bo sees %q with dev shared", got)
+	}
 	if got := cmds(Filter{TargetKind: "vm", TargetID: dev, UserID: ana.ID}); !slices.Equal(got, []string{"echo 1"}) {
 		t.Errorf("ana on dev = %q", got)
 	}
