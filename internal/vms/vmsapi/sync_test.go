@@ -224,3 +224,41 @@ func TestSyncTerminateAndDetail(t *testing.T) {
 		t.Errorf("force = %+v", act.Vm)
 	}
 }
+
+// TestAgentSyncUnmeasured asks for a PUT while URLs presigned before
+// expired unmeasured: the agent is told to wait and ask again, not that
+// the home is over a limit (#255).
+func TestAgentSyncUnmeasured(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	v := e.syncServer(t)
+	c := e.agent(t, v.ID)
+	if resp := e.post(t, c, "/agent/sync/lease", gen.AgentSyncLeaseRequest{Take: true}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("lease = %d %s", resp.StatusCode, resp.Body)
+	}
+	isNew := true
+	if resp := e.post(t, c, "/agent/sync/report", gen.AgentSyncReport{Kind: gen.AgentSyncReportKindRestore, Ok: true, New: &isNew}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("report = %d %s", resp.StatusCode, resp.Body)
+	}
+	put := gen.AgentSyncPresignRequest{Ops: []gen.AgentSyncOp{{Op: gen.AgentSyncOpOpPUT, Key: "manifest.json", Size: ptr(int64(3))}}}
+	if resp := e.post(t, c, "/agent/sync/presign", put); resp.StatusCode != http.StatusOK {
+		t.Fatalf("presign = %d %s", resp.StatusCode, resp.Body)
+	}
+	e.Clock.Advance(vms.SyncURLTTL)
+	resp := e.post(t, c, "/agent/sync/presign", put)
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(resp.Body), "sync_unmeasured") ||
+		resp.Header.Get("Retry-After") != "60" {
+		t.Errorf("unmeasured = %d %s, Retry-After %q", resp.StatusCode, resp.Body, resp.Header.Get("Retry-After"))
+	}
+	// Deletes go on, and PUTs once the sweep measured the home.
+	del := gen.AgentSyncPresignRequest{Ops: []gen.AgentSyncOp{{Op: gen.AgentSyncOpOpDELETE, Key: "blobs/" + strings.Repeat("a", 64)}}}
+	if resp := e.post(t, c, "/agent/sync/presign", del); resp.StatusCode != http.StatusOK {
+		t.Errorf("delete = %d %s", resp.StatusCode, resp.Body)
+	}
+	if n, err := e.Service.SweepSync(t.Context()); n != 1 || err != nil {
+		t.Fatalf("sweep = %d, %v", n, err)
+	}
+	if resp := e.post(t, c, "/agent/sync/presign", put); resp.StatusCode != http.StatusOK {
+		t.Errorf("measured = %d %s", resp.StatusCode, resp.Body)
+	}
+}

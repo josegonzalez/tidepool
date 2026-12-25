@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -48,7 +49,26 @@ func TestLastAttemptThatTimesOutFailsTheServer(t *testing.T) {
 	hang := e.fake.HangNext()
 	e.runQueue()
 	<-hang.Started
-	e.clock.Advance(vms.AttemptTimeout)
+	// The attempt's timeout, its lease's renewal and the queue's next
+	// look wait on the clock. It moves on by a renewal at a time, each
+	// once the timers before it are waiting again: moved past the timeout
+	// in one step, the queue's look could find the lease of the running
+	// attempt expired before its renewal was written, and fail the job
+	// as one whose worker stopped (#255).
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := e.clock.BlockUntil(ctx, 3); err != nil {
+		t.Fatalf("the attempt's timers: %v", err)
+	}
+	const step = jobs.DefaultLease / 3
+	for left := vms.AttemptTimeout; left > 0; left -= step {
+		e.clock.Advance(min(step, left))
+		if left > step {
+			if err := e.clock.BlockUntil(ctx, 3); err != nil {
+				t.Fatalf("the attempt's timers, %s before its timeout: %v", left-step, err)
+			}
+		}
+	}
 	waitFor(t, func() bool { return e.state(v.ID) == vms.StateFailed })
 	got, _ := e.svc.Get(t.Context(), v.ID)
 	if got.Error != "the attempt timed out" {

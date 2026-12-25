@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // TestHashingReaderStop reads a hashingReader to its end and stops it:
@@ -25,8 +26,8 @@ func TestHashingReaderStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := sha256.Sum256([]byte("alpha"))
-	n, sum, ended := r.stop()
-	if n != 5 || sum != hex.EncodeToString(want[:]) || !ended {
+	n, sum, ended, rerr := r.stop()
+	if n != 5 || sum != hex.EncodeToString(want[:]) || !ended || rerr != nil {
 		t.Errorf("stop = %d, %s, %v", n, sum, ended)
 	}
 	if n, err := r.Read(buf); n != 0 || !errors.Is(err, errReaderStopped) {
@@ -35,7 +36,7 @@ func TestHashingReaderStop(t *testing.T) {
 	// A reader stopped before its end didn't end.
 	short := &hashingReader{r: strings.NewReader("alpha"), h: sha256.New()}
 	_, _ = short.Read(buf)
-	if n, _, ended := short.stop(); n != 3 || ended {
+	if n, _, ended, _ := short.stop(); n != 3 || ended {
 		t.Errorf("short stop = %d, %v", n, ended)
 	}
 }
@@ -67,14 +68,28 @@ func TestHashingReaderStopWhileRead(t *testing.T) {
 		done <- err
 	}()
 	<-started
-	n, _, ended := r.stop()
+	n, _, ended, _ := r.stop()
 	if n < 512 || n%512 != 0 || ended {
 		t.Errorf("stop = %d, %v", n, ended)
 	}
 	if err := <-done; !errors.Is(err, errReaderStopped) {
 		t.Errorf("the reader ended with %v", err)
 	}
-	if again, _, _ := r.stop(); again != n {
+	if again, _, _, _ := r.stop(); again != n {
 		t.Errorf("read %d more after stop", again-n)
+	}
+}
+
+// TestHashingReaderError keeps the error a read failed with, which its
+// end isn't.
+func TestHashingReaderError(t *testing.T) {
+	t.Parallel()
+	bad := errors.New("input/output error")
+	r := &hashingReader{r: io.MultiReader(strings.NewReader("al"), iotest.ErrReader(bad)), h: sha256.New()}
+	if _, err := io.ReadAll(r); !errors.Is(err, bad) {
+		t.Fatalf("ReadAll = %v", err)
+	}
+	if n, _, ended, err := r.stop(); n != 2 || ended || !errors.Is(err, bad) {
+		t.Errorf("stop = %d, %v, %v", n, ended, err)
 	}
 }

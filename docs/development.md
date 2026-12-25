@@ -58,7 +58,7 @@ Never widen the pattern, for example to `modernc.org/sqlite/...`. The linker kee
 
 `mise run test:bats` runs the tests side by side when GNU `parallel` is installed, as it is on CI's runners; each test works in its own `BATS_TEST_TMPDIR`.
 
-Code that reads the time or waits on timers takes an `internal/clock.Clock`. Production code uses `clock.New()`, and tests use `clock.NewFake(start)`, move time with `Advance` or `Set`, and use `BlockUntil` to know the code under test has started waiting. Tests never sleep to wait for a timer.
+Code that reads the time or waits on timers takes an `internal/clock.Clock`. Production code uses `clock.New()`, and tests use `clock.NewFake(start)`, move time with `Advance` or `Set`, and use `BlockUntil` to know the code under test has started waiting. Tests never sleep to wait for a timer. A goroutine woken by a timer runs beside the `Advance` that woke it, so the wait it starts next may or may not end in the same `Advance` when that moves the clock further than the first wait: a test that counts a loop's waits, or that moves past several deadlines of a goroutine whose order matters (a job's lease renewal and its queue's next look, say), advances by one wait at a time with `BlockUntil` in between.
 
 ## The coverage gate
 

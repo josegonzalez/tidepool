@@ -185,7 +185,7 @@ func (s *syncer) periodic(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C():
 		}
-		if _, err := s.pushIfHolder(ctx); err != nil && ctx.Err() == nil {
+		if _, err := s.pushIfHolder(ctx, false); err != nil && ctx.Err() == nil {
 			s.log.Warn("agent: pushing the sync home failed", slog.String("error", err.Error()))
 		}
 	}
@@ -239,9 +239,11 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 	})
 }
 
-// run runs one job and reports it to the control server.
-func (s *syncer) run(ctx context.Context, op string, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
-	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: s.vmID}
+// run runs one job and reports it to the control server. final is a
+// push the control server asked for before it stops or terminates the
+// server.
+func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
+	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: s.vmID, Final: final}
 	res, err := s.runner.Run(ctx, job, uid, gid, s.broker(req))
 	rep := gen.AgentSyncReport{Kind: gen.AgentSyncReportKind(op), Ok: err == nil}
 	if err != nil {
@@ -288,14 +290,14 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		// over. A push that fails is reported, and the server comes up
 		// keeping them and the lease, and pushes again on its interval.
 		s.note(false)
-		res, err := s.run(ctx, homesync.OpPush, plan, uid, gid, req)
+		res, err := s.run(ctx, homesync.OpPush, false, plan, uid, gid, req)
 		if err != nil {
 			return fmt.Sprintf("couldn't push the changes this server kept, so it keeps them and the write lease and tries again "+
 				"every %ds: %s", plan.PushIntervalSeconds, keepStart(err.Error(), 512)), nil
 		}
 		return fmt.Sprintf("pushed the changes this server kept (%d files, %d bytes); it holds the write lease", res.Files, res.Bytes), nil
 	}
-	res, err := s.run(ctx, homesync.OpRestore, plan, uid, gid, req)
+	res, err := s.run(ctx, homesync.OpRestore, false, plan, uid, gid, req)
 	if err != nil {
 		return "", err
 	}
@@ -314,8 +316,9 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 }
 
 // pushIfHolder pushes the home when the server holds the lease with a
-// finished restore, reporting whether it pushed.
-func (s *syncer) pushIfHolder(ctx context.Context) (bool, error) {
+// finished restore, reporting whether it pushed. final is the push
+// before a stop or terminate (homesync.Job.Final).
+func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 	plan, uid, gid, req := s.state()
 	if plan == nil || req == nil {
 		return false, errNoSyncPlan
@@ -329,16 +332,18 @@ func (s *syncer) pushIfHolder(ctx context.Context) (bool, error) {
 	if l.Role != gen.AgentSyncLeaseRoleWriter || !l.Ready {
 		return false, nil
 	}
-	_, err = s.run(ctx, homesync.OpPush, plan, uid, gid, req)
+	_, err = s.run(ctx, homesync.OpPush, final, plan, uid, gid, req)
 	return err == nil, err
 }
 
-// serve answers a sync stream: it pushes now and writes the outcome.
+// serve answers a sync stream, which the control server opens before it
+// stops or terminates the server: it makes the final push now and writes
+// the outcome.
 func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	if err := st.Accept(); err != nil {
 		return
 	}
-	_, err := s.pushIfHolder(ctx)
+	_, err := s.pushIfHolder(ctx, true)
 	if err != nil {
 		s.log.Warn("agent: the control server's sync push failed", slog.String("error", err.Error()))
 	}

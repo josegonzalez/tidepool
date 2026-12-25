@@ -87,6 +87,11 @@ type Job struct {
 	MaxBytes int64 `json:"max_bytes,omitempty"`
 	// VMID is the server, named in the manifests it pushes.
 	VMID string `json:"vm_id,omitempty"`
+	// Final is a push made before the server stops or is terminated,
+	// the last chance to store its home: a file that can't be read
+	// while it is sent fails the push, rather than being left out of it
+	// with a warning, so the server keeps what wasn't pushed.
+	Final bool `json:"final,omitempty"`
 }
 
 // Result is what a restore or push did.
@@ -682,8 +687,9 @@ func (e *Engine) push(ctx context.Context) (Result, error) {
 }
 
 // upload stores the manifest's blobs that aren't in have. A file that
-// changed while it was sent is left out of m, or keeps its entry of
-// the manifest before, with a warning; its blob is deleted.
+// changed or couldn't be read while it was sent is left out of m, or
+// keeps its entry of the manifest before, with a warning; its blob is
+// deleted.
 func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, prev map[string]Entry, warn func(string),
 	res *Result) error {
 	want := map[string]Entry{}
@@ -699,7 +705,8 @@ func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, 
 		list = append(list, en)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
-	bad := map[string]bool{}
+	// The blobs left out, with why.
+	bad := map[string]string{}
 	for i := 0; i < len(list); i += batch {
 		part := list[i:min(i+batch, len(list))]
 		ops := make([]Op, len(part))
@@ -711,12 +718,12 @@ func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, 
 			return err
 		}
 		for j, en := range part {
-			ok, err := e.uploadOne(ctx, en, signed[j])
+			why, err := e.uploadOne(ctx, en, ops[j:], signed[j:])
 			if err != nil {
 				return err
 			}
-			if !ok {
-				bad[en.Hash] = true
+			if why != "" {
+				bad[en.Hash] = why
 				continue
 			}
 			res.Transferred++
@@ -739,8 +746,8 @@ func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, 
 	}
 	kept := m.Entries[:0]
 	for _, en := range m.Entries {
-		if en.Type == TypeFile && bad[en.Hash] {
-			warn(fmt.Sprintf("%s changed while it was pushed; the next push takes it", en.Path))
+		if en.Type == TypeFile && bad[en.Hash] != "" {
+			warn(fmt.Sprintf("%s %s; the next push takes it", en.Path, bad[en.Hash]))
 			if p, ok := prev[en.Path]; ok && p.Type == TypeFile {
 				kept = append(kept, p)
 			}
@@ -755,13 +762,57 @@ func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, 
 // errShortUpload is an upload object storage took without its whole body.
 var errShortUpload = errors.New("object storage answered before the file was sent")
 
-// uploadOne sends one file as its blob, reporting false when what it
-// read wasn't the blob (the file changed since it was hashed, or went).
-// Any other failure of the upload is an error, which fails the push.
-func (e *Engine) uploadOne(ctx context.Context, en Entry, s Signed) (bool, error) {
+// uploadOne sends one file as its blob, with the first of signed, which
+// are the URLs of ops: the file's and those of the batch after it. It
+// returns why the file is left out of the push when what it read wasn't
+// the blob (the file changed since it was hashed, went, or couldn't be
+// read; a final push fails on a file it can't read instead, at once).
+// Any other failure of the upload is an error, which fails the push,
+// after at most two more tries: one with new URLs when object
+// storage refuses the file's (403), as its URL may have expired while
+// the files before it went, which signs the rest of the batch's again
+// too, and one when the upload failed before any of the file was read,
+// so nothing of it was sent.
+func (e *Engine) uploadOne(ctx context.Context, en Entry, ops []Op, signed []Signed) (string, error) {
+	var resigned, resent bool
+	for {
+		why, n, err := e.send(ctx, en, signed[0])
+		if err == nil {
+			return why, nil
+		}
+		se, refused := errors.AsType[*objstore.StatusError](err)
+		switch {
+		case ctx.Err() != nil || errors.Is(err, errUnreadable):
+			return "", fmt.Errorf("homesync: pushing %s: %w", en.Path, err)
+		case refused && se.Status == http.StatusForbidden && !resigned:
+			resigned = true
+			fresh, perr := e.presignAll(ctx, ops)
+			if perr != nil {
+				return "", perr
+			}
+			copy(signed, fresh)
+		case n == 0 && !resent:
+			resent = true
+		default:
+			return "", fmt.Errorf("homesync: pushing %s: %w", en.Path, err)
+		}
+	}
+}
+
+// whyChanged is why a file that changed since it was hashed is left out
+// of a push.
+const whyChanged = "changed while it was pushed"
+
+// errUnreadable is a file a final push couldn't read while it sent it.
+var errUnreadable = errors.New("the file couldn't be read")
+
+// send makes one upload of a file as its blob. It returns why the file
+// is left out of the push, if it is, and otherwise the upload's error,
+// with how much of the file was read for it.
+func (e *Engine) send(ctx context.Context, en Entry, s Signed) (string, int64, error) {
 	f, err := os.Open(e.abs(en.Path))
 	if err != nil {
-		return false, nil
+		return whyChanged, 0, nil
 	}
 	defer func() { _ = f.Close() }()
 	body := &hashingReader{r: io.LimitReader(f, en.Size), h: sha256.New()}
@@ -771,19 +822,26 @@ func (e *Engine) uploadOne(ctx context.Context, en Entry, s Signed) (bool, error
 	}
 	// The transport can still be reading the body after the request
 	// ends, when it failed or was answered early: stop it first.
-	n, sum, ended := body.stop()
+	n, sum, ended, rerr := body.stop()
+	if rerr != nil && e.Job.Final {
+		// Nothing pushes the file later: the push fails, and the server
+		// keeps its changes.
+		return "", n, fmt.Errorf("%w (%w)", errUnreadable, unwrapPath(rerr))
+	}
+	if rerr != nil {
+		// The file can't be read any more: the push goes on without it,
+		// as without one that changed, and the next push takes it.
+		return fmt.Sprintf("couldn't be read while it was pushed (%v)", unwrapPath(rerr)), n, nil
+	}
 	if (ended || n == en.Size) && (n != en.Size || sum != en.Hash) {
 		// The file changed since it was hashed: short, so the request
 		// couldn't be sent whole, or refused by its signed checksum.
-		return false, nil
+		return whyChanged, n, nil
 	}
 	if err == nil && n != en.Size {
 		err = errShortUpload
 	}
-	if err != nil {
-		return false, fmt.Errorf("homesync: pushing %s: %w", en.Path, err)
-	}
-	return true, nil
+	return "", n, err
 }
 
 // errReaderStopped is a read of a hashingReader after its stop.
@@ -798,6 +856,8 @@ type hashingReader struct {
 	n       int64
 	ended   bool
 	stopped bool
+	// err is the error, other than its end, that a read of r failed with.
+	err error
 }
 
 func (r *hashingReader) Read(p []byte) (int, error) {
@@ -809,19 +869,23 @@ func (r *hashingReader) Read(p []byte) (int, error) {
 	n, err := r.r.Read(p)
 	r.h.Write(p[:n])
 	r.n += int64(n)
-	if err == io.EOF {
+	switch {
+	case err == io.EOF:
 		r.ended = true
+	case err != nil && r.err == nil:
+		r.err = err
 	}
 	return n, err
 }
 
 // stop ends the reading: later reads fail. It returns how much was
-// read, its hash, and whether the reader was read to its end.
-func (r *hashingReader) stop() (int64, string, bool) {
+// read, its hash, whether the reader was read to its end, and the error
+// a read failed with, if one did.
+func (r *hashingReader) stop() (int64, string, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = true
-	return r.n, hex.EncodeToString(r.h.Sum(nil)), r.ended
+	return r.n, hex.EncodeToString(r.h.Sum(nil)), r.ended, r.err
 }
 
 // dropBlobs deletes the blobs in have that neither m nor prev names, so

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -231,7 +232,7 @@ func TestSyncPushes(t *testing.T) {
 	tc := tickerClock{Fake: clk, made: make(chan time.Duration, 4)}
 	r := &fakeRunner{res: homesync.Result{Files: 1, Warnings: []string{strings.Repeat("w", 600)}}}
 	s, logs := newSyncer(r, tc)
-	if _, err := s.pushIfHolder(t.Context()); !errors.Is(err, errNoSyncPlan) {
+	if _, err := s.pushIfHolder(t.Context(), false); !errors.Is(err, errNoSyncPlan) {
 		t.Errorf("no plan = %v", err)
 	}
 	c := &syncControl{lease: gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter, Ready: true}}
@@ -274,13 +275,13 @@ func TestSyncPushes(t *testing.T) {
 	c.mu.Lock()
 	c.lease = gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter}
 	c.mu.Unlock()
-	if pushed, err := s.pushIfHolder(t.Context()); pushed || err != nil {
+	if pushed, err := s.pushIfHolder(t.Context(), false); pushed || err != nil {
 		t.Errorf("not ready = %v, %v", pushed, err)
 	}
 	c.mu.Lock()
 	c.leaseFn = func(bool) (gen.AgentSyncLease, error) { return gen.AgentSyncLease{}, errors.New("down") }
 	c.mu.Unlock()
-	if _, err := s.pushIfHolder(t.Context()); err == nil {
+	if _, err := s.pushIfHolder(t.Context(), false); err == nil {
 		t.Error("a lease error pushed")
 	}
 	// A plan without a sync home stops the loop.
@@ -321,6 +322,20 @@ func TestSyncServesPushStreams(t *testing.T) {
 		if !replies[0].OK || replies[1].OK != (fail == nil) || (fail != nil && replies[1].Error != "disk full") {
 			t.Errorf("replies = %+v", replies)
 		}
+	}
+	// The control server asks before a stop or terminate: its pushes are
+	// final ones, which an interval's push isn't.
+	if _, err := s.pushIfHolder(t.Context(), false); err == nil {
+		t.Error("the runner's failure wasn't the push's")
+	}
+	r.mu.Lock()
+	var finals []bool
+	for _, j := range r.jobs {
+		finals = append(finals, j.Final)
+	}
+	r.mu.Unlock()
+	if !slices.Equal(finals, []bool{true, true, false}) {
+		t.Errorf("final pushes = %v", finals)
 	}
 	// A stream that can't be accepted ends.
 	a, b := net.Pipe()
@@ -530,5 +545,80 @@ func TestExecSyncRunner(t *testing.T) {
 	_, _ = lb.Write([]byte("more"))
 	if lb.b.String() != "hel" {
 		t.Errorf("limited = %q", lb.b.String())
+	}
+}
+
+// TestSyncPushGivesUpUnmeasured pushes a home while the control server
+// keeps answering that it waits to be measured, as when its sweep keeps
+// failing: the agent asks again after each wait it is told, for its
+// bounded tries, and then the push fails instead of waiting for ever
+// (#255).
+func TestSyncPushGivesUpUnmeasured(t *testing.T) {
+	t.Parallel()
+	store := objstoretest.New(t, nil)
+	cl, err := objstore.New(store.Config(), time.Now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unmeasured := &APIError{Status: http.StatusTooManyRequests, Code: "sync_unmeasured", RetryAfter: time.Minute}
+	var asks atomic.Int32
+	c := &syncControl{presign: func(in gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+		var out gen.AgentSyncPresign
+		for _, op := range in.Ops {
+			if op.Op == gen.AgentSyncOpOpPUT {
+				asks.Add(1)
+				return out, unmeasured
+			}
+			after := ""
+			if op.After != nil {
+				after = *op.After
+			}
+			m, u, err := cl.Presign(string(op.Op), "h/"+op.Key, after, -1, time.Minute)
+			if err != nil {
+				return out, err
+			}
+			out.Urls = append(out.Urls, gen.AgentSyncSigned{Method: m, Url: u})
+		}
+		return out, nil
+	}}
+	clk := clock.NewFake(time.Now())
+	s, _ := newSyncer(&fakeRunner{}, clk)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	en := &homesync.Engine{Job: homesync.Job{Op: homesync.OpPush, Root: home, VMID: "vm1"}, Broker: s.broker(retryLimited(clk, c.req)),
+		HTTP: &http.Client{Transport: tr}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := en.Run(t.Context())
+		done <- err
+	}()
+	// Each wait is the minute the control server said, and is advanced
+	// by exactly that. A push that ended early, or one that isn't waiting
+	// within a minute, fails the test rather than hanging it.
+	for range syncRetries - 1 {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		blocked := make(chan error, 1)
+		go func() { blocked <- clk.BlockUntil(ctx, 1) }()
+		select {
+		case err := <-blocked:
+			cancel()
+			if err != nil {
+				t.Fatalf("the push isn't waiting to ask again: %v", err)
+			}
+		case err := <-done:
+			cancel()
+			t.Fatalf("the push ended before its tries did: %v", err)
+		}
+		clk.Advance(unmeasured.RetryAfter)
+	}
+	if err := <-done; !errors.Is(err, unmeasured) || asks.Load() != syncRetries {
+		t.Errorf("push = %v after %d asks", err, asks.Load())
+	}
+	if keys := store.Keys(""); len(keys) != 0 {
+		t.Errorf("a push that gave up stored %v", keys)
 	}
 }

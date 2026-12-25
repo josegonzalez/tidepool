@@ -119,6 +119,37 @@ type SyncLimitError struct{ Message string }
 
 func (e *SyncLimitError) Error() string { return "vms: " + e.Message }
 
+// SyncUnmeasuredError is a presign of PUTs held off while URLs presigned
+// for the home expired before a measurement accounted for them
+// (§7.9.5). The next sweep measures the home, in about RetryAfter, and
+// the PUTs may be asked for again then.
+type SyncUnmeasuredError struct{ RetryAfter time.Duration }
+
+func (e *SyncUnmeasuredError) Error() string { return "vms: " + e.Message() }
+
+// Message is safe to show.
+func (e *SyncUnmeasuredError) Message() string {
+	return "URLs presigned for this sync home expired before it was measured; " +
+		"wait a minute while the control server measures it"
+}
+
+// untilSweep is how long from now a presign held off for a measurement
+// should wait: until the next SweepSync is due, a SyncSweepInterval
+// after the last ended, as RunSyncSweep waits, at least a second, as
+// when one is overdue, and at most SyncSweepInterval. It is
+// SyncSweepInterval too before the first sweep and while one runs,
+// which may take a while and may have begun before the URLs expired.
+func (s *Service) untilSweep(now time.Time) time.Duration {
+	if s.syncSweeping.Load() {
+		return SyncSweepInterval
+	}
+	d := SyncSweepInterval
+	if at := s.syncSwept.Load(); at != 0 {
+		d = time.Unix(0, at).Add(SyncSweepInterval).Sub(now)
+	}
+	return min(max(d, time.Second), SyncSweepInterval)
+}
+
 // SyncUnpushedError is a terminate of a stopped server that holds its
 // home's write lease with changes it couldn't push.
 type SyncUnpushedError struct{}
@@ -503,7 +534,8 @@ func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.O
 // presigned, twice home.size, so one push can replace the whole home
 // before its old blobs go; and the measured and presigned bytes the
 // storage quota. PUTs wait while URLs presigned before expired without a
-// measurement since, until SweepSync measures the home.
+// measurement since, until SweepSync measures the home: they are
+// refused with a SyncUnmeasuredError, which says when to ask again.
 func (s *Service) allowWritesTx(ctx context.Context, tx *sql.Tx, v VM, set config.TemplateSettings, ops []homesync.Op) error {
 	now := s.clock.Now().UTC()
 	r, err := readSyncRow(ctx, tx, v.OwnerID)
@@ -541,8 +573,7 @@ func (s *Service) putsAllowedTx(ctx context.Context, tx *sql.Tx, v VM, set confi
 		return err
 	}
 	if expired {
-		return &SyncLimitError{Message: "URLs presigned for this sync home expired before it was measured; " +
-			"wait a minute while the control server measures it"}
+		return &SyncUnmeasuredError{RetryAfter: s.untilSweep(now)}
 	}
 	// What the batch adds to the presigned totals: a key presigned before
 	// counts only what its length grows by.
@@ -799,6 +830,13 @@ func (s *Service) RunSyncSweep(ctx context.Context) {
 // pool whose last listing failed, and reports how many
 // it measured.
 func (s *Service) SweepSync(ctx context.Context) (int, error) {
+	// Set before the sweep's end is, and cleared after it, so a presign
+	// never takes a sweep that has begun for one that is still to come.
+	s.syncSweeping.Store(true)
+	defer func() {
+		s.syncSwept.Store(s.clock.Now().UnixNano())
+		s.syncSweeping.Store(false)
+	}()
 	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT DISTINCT user_id FROM sync_presigns WHERE expires_at <= ? ORDER BY user_id`,
 		s.clock.Now().UTC())
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -87,6 +88,11 @@ type Env struct {
 	Homes *homefiles.Service
 	// Secrets are the secret stores and the users' secret refs (§7.19).
 	Secrets *secretstores.Service
+	// ObjectStorageHTTP makes the Service's own object storage requests
+	// on connections of its own: every httptest.Server closes
+	// http.DefaultTransport's idle connections as its test ends, which
+	// can fail a request of another test on that transport (#248).
+	ObjectStorageHTTP *http.Client
 	// HomeApply answers the Service's home applies, which fail when it
 	// is nil, as for a server without a tunnel. Set it before the test
 	// applies.
@@ -177,6 +183,9 @@ func New(tb testing.TB, p providers.Provider) *Env {
 		}
 		return e.HomeApply(ctx, id, prev)
 	}
+	tr := &http.Transport{}
+	tb.Cleanup(tr.CloseIdleConnections)
+	e.ObjectStorageHTTP = &http.Client{Transport: tr}
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
 		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
 		Homes: e.Homes, Secrets: e.Secrets, HomeApply: homeApply, Clock: e.Clock, Logger: logger, Unmount: e.unmounter, HomeCredentials: e.HomeCreds.Values, SyncPush: func(ctx context.Context, id string) error {
@@ -184,7 +193,7 @@ func New(tb testing.TB, p providers.Provider) *Env {
 				return errNoAgent
 			}
 			return e.SyncPush(ctx, id)
-		}})
+		}, ObjectStorageHTTP: e.ObjectStorageHTTP})
 	check(tb, err)
 	for i, u := range []struct{ id, name, role string }{{Ada, "ada", "admin"}, {Bob, "bob", "developer"}} {
 		_, err := e.Store.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)

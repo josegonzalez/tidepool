@@ -290,7 +290,7 @@ func TestSyncPresignChecks(t *testing.T) {
 	// the sweep measures the home.
 	e.clock.Advance(vms.SyncURLTTL)
 	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(9), Size: 1}})
-	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "measure") {
+	if ue, ok := errors.AsType[*vms.SyncUnmeasuredError](err); !ok || !strings.Contains(ue.Message(), "measure") {
 		t.Errorf("expired unmeasured = %v", err)
 	}
 	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: key(9)}}); err != nil {

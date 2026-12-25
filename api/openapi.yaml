@@ -5259,10 +5259,13 @@ paths:
         hold twice `home.size`, the objects 200,000, and the measured size
         plus the presigned PUTs the owner's storage quota (`409 sync_limit`
         or `409 quota_exceeded`). While URLs expired before a measurement
-        accounted for them, PUTs wait for the next one, within a minute
-        (`409 sync_limit`). URLs live five minutes. Rate-limited per
-        server (`429`), listing pages under a lighter limit. Served on
-        the agent listener.
+        accounted for them, PUTs wait for the next one, within a minute:
+        they answer `429 sync_unmeasured` with a `Retry-After` of the
+        seconds until it is due, 1 to 60, and 60 while it runs, and the
+        agent asks again.
+        URLs live five minutes. Rate-limited per server
+        (`429 rate_limited`), listing pages under a lighter limit.
+        Served on the agent listener.
       security: []
       requestBody:
         required: true
