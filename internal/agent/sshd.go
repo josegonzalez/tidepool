@@ -278,7 +278,13 @@ func sshdPID(sys System) int {
 // "pid (comm) state ...", where comm may itself hold spaces and
 // parentheses.
 func procStat(sys System, pid int) (comm, state string, ok bool) {
-	b, err := sys.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	return statOf(sys, "/proc/"+strconv.Itoa(pid)+"/stat")
+}
+
+// statOf reads a name and state from a /proc stat file, a process's or
+// a thread's.
+func statOf(sys System, path string) (comm, state string, ok bool) {
+	b, err := sys.ReadFile(path)
 	if err != nil {
 		return "", "", false
 	}

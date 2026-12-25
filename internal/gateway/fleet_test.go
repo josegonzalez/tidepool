@@ -77,7 +77,13 @@ func (f *fakeFleet) List(_ context.Context, flt vms.Filter) ([]vms.VM, error) {
 	}
 	var out []vms.VM
 	for _, v := range slices.Backward(f.list) {
-		if v.OwnerID == flt.OwnerID && (flt.Name == "" || v.Name == flt.Name) && v.State != vms.StateTerminated {
+		// The owner's, with those shared with them; IDs narrows them,
+		// or lists those servers when no owner is named.
+		reach := v.OwnerID == flt.OwnerID || slices.Contains(flt.SharedIDs, v.ID)
+		if flt.IDs != nil {
+			reach = (flt.OwnerID == "" || reach) && slices.Contains(flt.IDs, v.ID)
+		}
+		if reach && (flt.Name == "" || v.Name == flt.Name) && v.State != vms.StateTerminated {
 			out = append(out, v)
 		}
 		if flt.Limit > 0 && len(out) == flt.Limit {

@@ -86,6 +86,11 @@ func (u *UI) archiveOf(r *http.Request, s recording.Session) *archiveView {
 	v.ArchiveAfter, v.Local, v.Archive = config.FormatDuration(eff.ArchiveAfter), config.FormatDuration(eff.Local),
 		config.FormatDuration(eff.Archive)
 	v.CanFetch = !v.OnDisk && rec.ArchiveRef != "" && (rec.State == recording.StateArchived || rec.State == recording.StateRehydrated)
+	if v.CanFetch {
+		// Only those who may watch it fetch it back.
+		ok, err := recordingapi.SeesShared(r.Context(), auth.FromContext(r.Context()), s, recordingapi.LevelWatch)
+		v.CanFetch = ok && err == nil
+	}
 	if v.CanFetch && u.sessions.ArchiveAvailable(*rec) != nil {
 		v.CanFetch, v.Unavailable = false, true
 	}
@@ -117,7 +122,9 @@ func fetchOf(st recording.RehydrateStatus, admin bool) *fetchView {
 // fetch is going, POST starts one.
 func (u *UI) sessionArchive(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
-	s, err := recordingapi.Visible(r.Context(), u.sessions, p, chi.URLParam(r, "id"))
+	// Fetching a recording back is for those who may watch it: on a
+	// shared server, with the grant's watch level (§7.17.1).
+	s, err := recordingapi.VisibleFor(r.Context(), u.sessions, p, chi.URLParam(r, "id"), recordingapi.LevelWatch)
 	if errors.Is(err, recording.ErrNotFound) || (err == nil && s.Recording == nil) {
 		http.Error(w, "No such session.", http.StatusNotFound)
 		return

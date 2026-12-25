@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
@@ -24,7 +26,17 @@ func (c *connector) menu(u auth.User) func(ctx context.Context, term *Term) (Tar
 				Message: "name a server to connect to, as in ssh <server>@<gateway>, or connect from a terminal for a menu of your servers"}
 		}
 		for range menuTries {
-			list, err := c.o.Fleet.List(ctx, vms.Filter{OwnerID: u.ID, Limit: c.o.MaxListed + 1})
+			f := vms.Filter{OwnerID: u.ID, Limit: c.o.MaxListed + 1}
+			// The servers shared with the user are listed with theirs.
+			shared, err := c.shared(ctx, u)
+			if err != nil {
+				return Target{}, err
+			}
+			for id := range shared {
+				f.SharedIDs = append(f.SharedIDs, id)
+			}
+			slices.Sort(f.SharedIDs)
+			list, err := c.o.Fleet.List(ctx, f)
 			if err != nil {
 				return Target{}, err
 			}
@@ -48,7 +60,11 @@ func (c *connector) menu(u auth.User) func(ctx context.Context, term *Term) (Tar
 				return c.menuPick(ctx, term, u, list[n-1].ID)
 			}
 			if p, err := parseAddress(a, u.Username, vms.Login(u.Username, u.UID)); err == nil && p.ref != "" {
-				v, found, err := c.find(ctx, u, p.ref, p.id)
+				v, found, err := c.find(ctx, u, p)
+				if r, ok := errors.AsType[*Refusal](err); ok {
+					term.Line("%s.", strings.ToUpper(r.Message[:1])+r.Message[1:])
+					continue
+				}
 				if err != nil {
 					return Target{}, err
 				}
@@ -70,13 +86,20 @@ func (c *connector) drawMenu(term *Term, u auth.User, list []vms.VM, more bool) 
 		term.Line("tidepool: %s has no servers yet.", u.Username)
 	} else {
 		term.Line("tidepool: servers of %s", u.Username)
+		// A server shared with the user is listed as <owner>+<name>,
+		// the name that connects to it, here and as the SSH user.
+		names := make([]string, len(list))
 		width := len("NAME")
-		for _, v := range list {
-			width = max(width, len(v.Name))
+		for i, v := range list {
+			names[i] = v.Name
+			if v.OwnerID != u.ID {
+				names[i] = printable(v.OwnerName) + "+" + v.Name
+			}
+			width = max(width, len(names[i]))
 		}
 		term.Line("  %3s  %-*s  %-13s  %s", "#", width, "NAME", "STATE", "TEMPLATE")
 		for i, v := range list {
-			term.Line("  %3d  %-*s  %s  %s", i+1, width, v.Name, term.State(string(v.State), 13), v.TemplateName)
+			term.Line("  %3d  %-*s  %s  %s", i+1, width, names[i], term.State(string(v.State), 13), v.TemplateName)
 		}
 		if more {
 			term.Line("  and more, not listed; connect to one with ssh <server>@<gateway>")
@@ -95,10 +118,10 @@ func (c *connector) menuPick(ctx context.Context, term *Term, u auth.User, id st
 	if err != nil {
 		return Target{}, err
 	}
-	if v.State == vms.StateStopped && c.onStopped(ctx, v) != modeRefuse {
+	r, err := c.route(ctx, u, v)
+	if v.State == vms.StateStopped && c.onStopped(ctx, v) != modeRefuse && (err == nil || v.OwnerID == u.ID) {
 		return c.start(ctx, term, u, v, false)
 	}
-	r, err := c.route(ctx, u, v)
 	switch {
 	case err != nil:
 		return r.Target, err
@@ -136,7 +159,10 @@ func (c *connector) menuCreate(ctx context.Context, term *Term, u auth.User) (Ta
 				vms.MaxName)
 		}
 		if name != "" {
-			if _, found, err := c.find(ctx, u, name, false); err != nil {
+			if _, found, err := c.find(ctx, u, address{ref: name, owner: ""}); errors.As(err, new(*Refusal)) {
+				// A name several shared servers have is free for the
+				// user's own.
+			} else if err != nil {
 				return Target{}, err
 			} else if found {
 				return Target{}, &Refusal{Code: CodeCreateFailed,

@@ -67,6 +67,10 @@ type harness struct {
 	signer    ssh.Signer
 	exportAll map[string]bool
 	rec       *audit.Recorder
+	// shared is what users may do on the servers shared with them, by
+	// user and server, and sharedErr fails reading it (sharing_test.go).
+	shared    map[string]map[string]auth.ServerAccess
+	sharedErr error
 }
 
 // newHarness serves the routes with the principal X-Test-User names.
@@ -121,7 +125,7 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			id := r.Header.Get("X-Test-User")
-			p := &auth.Principal{User: auth.User{ID: id, Username: names[id]}, Role: auth.RoleDeveloper, Method: auth.MethodSession}
+			p := &auth.Principal{User: auth.User{ID: id, Username: names[id]}, Role: auth.RoleDeveloper, Method: auth.MethodSession, Grants: h}
 			if id == ada {
 				p.Role = auth.RoleAdmin
 			}

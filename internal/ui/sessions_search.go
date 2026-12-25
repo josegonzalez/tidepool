@@ -120,7 +120,14 @@ func (u *UI) renderSessions(w http.ResponseWriter, r *http.Request, q string, be
 		ctx, cancel = u.search.Bound(ctx)
 		defer cancel()
 	}
-	recordingapi.NarrowSearch(p, all, &f)
+	what := recordingapi.LevelSee
+	if v.Searched {
+		what = recordingapi.LevelSearch
+	}
+	if err := recordingapi.NarrowShared(ctx, p, all, what, &f); err != nil {
+		u.sessionPageFailed(w, r, err)
+		return
+	}
 	list, err := u.sessions.List(ctx, f)
 	if err != nil {
 		u.searchFailed(w, r, v, search.TimedOut(ctx, err))

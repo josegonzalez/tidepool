@@ -361,6 +361,10 @@ func (s *Service) DeletePermissionSet(ctx context.Context, id string) error {
 			return err
 		}
 		n, _ = res.RowsAffected()
+		// And the grants of it on servers (§7.17.1).
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vm_grants WHERE permission_set_id = ?`, ps.ID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM permission_sets WHERE id = ?`, ps.ID); err != nil {
 			return err
 		}
@@ -373,9 +377,19 @@ func (s *Service) DeletePermissionSet(ctx context.Context, id string) error {
 	return err
 }
 
-// setUsers returns the users a set reaches: those it is assigned to and
-// the members of the groups it is assigned to.
+// setUsers returns the users a set reaches: those it is assigned to, the
+// members of the groups it is assigned to, and those it was granted to
+// on a server (§7.17.1).
 func setUsers(ctx context.Context, q querier, setID string) ([]string, error) {
+	assigned, err := assignedUsers(ctx, q, setID)
+	if err != nil {
+		return nil, err
+	}
+	granted, err := grantSetUsers(ctx, q, setID)
+	return append(assigned, granted...), err
+}
+
+func assignedUsers(ctx context.Context, q querier, setID string) ([]string, error) {
 	return queryStrings(ctx, q, `SELECT subject_id FROM subject_permission_sets WHERE permission_set_id = ? AND subject_kind = 'user'
 		UNION SELECT m.user_id FROM group_members m JOIN subject_permission_sets a
 		ON a.subject_kind = 'group' AND a.subject_id = m.group_id WHERE a.permission_set_id = ?`, setID, setID)

@@ -46,6 +46,10 @@ type serversAPI struct {
 	drain atomic.Bool
 	// keys are the servers' host keys.
 	keys *hostkeys.Service
+	// auth is the auth service of an API made with sharing
+	// (share_test.go): its callers read their grants from it, and the
+	// token "gus" names a third user.
+	auth *auth.Service
 }
 
 func newServersAPI(t *testing.T) *serversAPI { t.Helper(); return newServersAPIOn(t, nil) }
@@ -54,14 +58,45 @@ func newServersAPI(t *testing.T) *serversAPI { t.Helper(); return newServersAPIO
 // provider p, the Fake when nil.
 func newServersAPIOn(t *testing.T, p providers.Provider) *serversAPI {
 	t.Helper()
+	return newServersAPIWith(t, p, false)
+}
+
+// gusID is the user the token "gus" names on an API with sharing.
+const gusID = "u3"
+
+// newServersAPIWith is newServersAPIOn, with an auth service on the
+// store and the sharing endpoints when sharing is set.
+func newServersAPIWith(t *testing.T, p providers.Provider, sharing bool) *serversAPI {
+	t.Helper()
 	s := &serversAPI{Env: vmstest.New(t, p)}
+	var grants auth.GrantReader
+	var shares vmsapi.Sharing
+	if sharing {
+		svc, err := auth.New(t.Context(), auth.Options{Store: s.Store, Recorder: s.Recorder, Config: func() *config.Config { return s.Config },
+			Clock: s.Clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.SetSharingFilter(s.Service.SharingAllowedIDs)
+		if _, err := s.Store.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
+			VALUES (?, 'gus', 'developer', 'builtin', 0, 10002, 10002, ?)`, gusID, vmstest.Start); err != nil {
+			t.Fatal(err)
+		}
+		s.auth, grants, shares = svc, svc, svc
+	}
 	s.keys = hostkeys.New(hostkeys.Options{Store: s.Store, Recorder: s.Recorder, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	s.drain.Store(true)
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodToken, Scope: auth.ScopeVMControl}
-			if r.Header.Get("Authorization") == "Bearer ada" {
+			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodToken, Scope: auth.ScopeVMControl,
+				Grants: grants}
+			switch r.Header.Get("Authorization") {
+			case "Bearer ada":
 				p.User, p.Role, p.Scope = auth.User{ID: vmstest.Ada, Username: "ada"}, auth.RoleAdmin, auth.ScopeAdmin
+			case "Bearer gus":
+				if sharing {
+					p.User = auth.User{ID: gusID, Username: "gus"}
+				}
 			}
 			if s.drain.Load() {
 				// A job's failure shows in the server's state.
@@ -78,7 +113,7 @@ func newServersAPIOn(t *testing.T, p providers.Provider) *serversAPI {
 		Mount: func(r chi.Router) {
 			pv := previews.New(previews.Options{Store: s.Store, Recorder: s.Recorder, Feed: s.Feed, Servers: s.Service.Get,
 				Versions: s.Templates.Version, Config: func() *config.Config { return s.Config }, Clock: s.Clock})
-			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms, Previews: previewsapi.ListJSON(pv)})(r)
+			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms, Previews: previewsapi.ListJSON(pv), Sharing: shares})(r)
 			previewsapi.Mount(previewsapi.Options{Service: pv, Servers: s.Service})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)

@@ -153,7 +153,7 @@ func (s *Service) resolveSession(r *http.Request) (*Principal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{User: u, Role: u.Role, Method: MethodSession, sessionHash: sess.IDHash,
+	return &Principal{User: u, Role: u.Role, Grants: s, Method: MethodSession, sessionHash: sess.IDHash,
 		sessionLastSeen: sess.LastSeenAt, absolute: sess.AbsoluteExpiresAt}, nil
 }
 

@@ -448,7 +448,7 @@ func (s *Service) resolveProxy(r *http.Request, linking bool) (*Principal, pendi
 			return nil, pendingProxy{}, err
 		}
 	}
-	p := &Principal{User: u, Role: u.Role, Method: MethodProxy}
+	p := &Principal{User: u, Role: u.Role, Grants: s, Method: MethodProxy}
 	if ag := pc.AdminGroup; ag != "" {
 		for _, g := range groups {
 			if g == ag {

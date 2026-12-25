@@ -99,7 +99,11 @@ func (c *SSHConfigCommand) Run(args []string) int {
 		if err != nil {
 			return err
 		}
-		hosts := sshHosts(me.Username, gw, servers)
+		shared, err := c.sharedServers()
+		if err != nil {
+			return err
+		}
+		hosts := sshHosts(me.Username, gw, servers, shared)
 		if err := checkSSHConfig(gw, hosts); err != nil {
 			return err
 		}
@@ -141,16 +145,43 @@ func (c *SSHConfigCommand) ownServers(username string) ([]gen.VM, error) {
 	}
 }
 
+// sharedServers lists the servers shared with the user to connect to
+// (§7.17.1), every page.
+func (c *SSHConfigCommand) sharedServers() ([]gen.VM, error) {
+	q := url.Values{"limit": {"200"}, "shared": {"true"}}
+	var out []gen.VM
+	for {
+		var page gen.VMPage
+		if err := c.call(http.MethodGet, "/api/vms?"+q.Encode(), nil, &page); err != nil {
+			return nil, err
+		}
+		for _, v := range page.Items {
+			if v.Access != nil && slices.Contains(*v.Access, gen.ServerActionConnect) {
+				out = append(out, v)
+			}
+		}
+		if page.NextCursor == nil {
+			return out, nil
+		}
+		q.Set("cursor", *page.NextCursor)
+	}
+}
+
 // sshHosts are the Host entries for the servers, by name: each is
 // reached with ProxyJump through the gateway as the user, and its host
 // key, which is the gateway's own, is checked as the gateway's
 // (HostKeyAlias), so the client's known_hosts entry for the gateway
-// serves every server.
-func sshHosts(username string, gw gen.Gateway, servers []gen.VM) []sshHost {
+// serves every server. A server shared with the user is the Host
+// <owner>+<name>, which the gateway takes for it (§7.17.1).
+func sshHosts(username string, gw gen.Gateway, servers, shared []gen.VM) []sshHost {
 	jump, alias := gatewayAddr(gw)
-	hosts := make([]sshHost, 0, len(servers))
+	hosts := make([]sshHost, 0, len(servers)+len(shared))
 	for _, v := range servers {
 		hosts = append(hosts, sshHost{Host: v.Name, HostName: v.Name, Port: sshPort, User: username, ProxyJump: username + "@" + jump, HostKeyAlias: alias})
+	}
+	for _, v := range shared {
+		name := v.Owner + "+" + v.Name
+		hosts = append(hosts, sshHost{Host: name, HostName: name, Port: sshPort, User: username, ProxyJump: username + "@" + jump, HostKeyAlias: alias})
 	}
 	slices.SortFunc(hosts, func(a, b sshHost) int { return strings.Compare(a.Host, b.Host) })
 	return hosts

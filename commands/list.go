@@ -85,6 +85,9 @@ func (c *ListCommand) Run(args []string) int {
 			if v.Warning != nil {
 				state += " (" + warningText(*v.Warning) + ")"
 			}
+			if v.Access != nil {
+				state += " (shared with you)"
+			}
 			rows = append(rows, []string{v.Id, v.Name, v.Owner, v.Template, v.Region, state})
 		}
 		return c.OutputTable([]string{"ID", "Name", "Owner", "Template", "Region", "State"}, rows)

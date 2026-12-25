@@ -415,17 +415,29 @@ func isAdmin(u auth.User) bool { return u.Role == auth.RoleAdmin }
 
 // mayJoin checks that u may watch, or with write join, the session: the
 // session's user and admins may; anyone else must see the session (its
-// server's owner, until sharing, §7.17.1) and hold join_read or
-// join_write. A session u can't see is refused as no session.
+// server's owner, or a user the server is shared with who holds
+// view_sessions there, §7.17.1) and hold join_read or join_write, which
+// a grant on the server gives too. A session u can't see is refused as
+// no session.
 func (s *Server) mayJoin(ctx context.Context, u auth.User, ls *liveSession, write bool) error {
 	if isAdmin(u) || u.ID == ls.info.UserID {
 		return nil
 	}
-	if u.ID != ls.info.OwnerID {
-		return &Refusal{Code: CodeNoLiveSession, Message: noLiveSessionMessage}
-	}
 	var p permissions.Permissions
-	if s.o.Permissions != nil {
+	switch {
+	case u.ID != ls.info.OwnerID:
+		if s.o.Sharing == nil || ls.info.Target.Agent.Kind != pki.KindVM {
+			return &Refusal{Code: CodeNoLiveSession, Message: noLiveSessionMessage}
+		}
+		acc, err := s.o.Sharing.ServerAccess(ctx, u.ID, ls.info.Target.Agent.ID)
+		if err != nil {
+			return err
+		}
+		if !acc.Can(permissions.ServerViewSessions) {
+			return &Refusal{Code: CodeNoLiveSession, Message: noLiveSessionMessage}
+		}
+		p = acc.Permissions
+	case s.o.Permissions != nil:
 		var err error
 		if p, err = s.o.Permissions(ctx, u.ID); err != nil {
 			return err

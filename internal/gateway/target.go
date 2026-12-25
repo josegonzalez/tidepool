@@ -24,6 +24,12 @@ type Target struct {
 	Name string
 	// Login is the account the hop logs in to (Login).
 	Login string
+	// Guest is set when the target is a server shared with the user
+	// (§7.17.1) and not their own: the hop logs in to an account of
+	// their own there, which Options.Guest makes first. Owner is then
+	// the username of the server's owner.
+	Guest bool
+	Owner string
 	// Action is what connecting did before the hop, audited in
 	// gateway.connect: "" for a server that was running, or one of
 	// ActionStart, ActionCreate, ActionWait and ActionMenu.

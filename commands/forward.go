@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -97,10 +99,11 @@ func ForwardArgs(gw gen.Gateway, id, listen string, port int) []string {
 		"-p", strconv.Itoa(gw.Port), "--", id + "@" + gw.Host}
 }
 
-// ownVM finds the server arg names among the caller's own, which are
-// the ones the gateway forwards to: by id, or by name among the
-// servers me owns, so another user's server of the same name, which an
-// admin sees too, is never in the way.
+// ownVM finds the server arg names among those the gateway forwards
+// to for the caller: by id, by name among the servers me owns, so
+// another user's server of the same name, which an admin sees too, is
+// never in the way, and then among those shared with me (§7.17.1), by
+// name or as <owner>+<name>.
 func (c *ForwardCommand) ownVM(me gen.User, arg string) (gen.VM, error) {
 	var v gen.VM
 	err := c.call(http.MethodGet, "/api/vms/"+url.PathEscape(arg), nil, &v)
@@ -115,18 +118,36 @@ func (c *ForwardCommand) ownVM(me gen.User, arg string) (gen.VM, error) {
 	}
 	switch len(page.Items) {
 	case 0:
-		return gen.VM{}, command.NewUserError(fmt.Sprintf("you have no server %q", arg), "List servers with `tidepool list`.")
 	case 1:
 		return page.Items[0], nil
+	default:
+		return gen.VM{}, command.NewUserError(fmt.Sprintf("more than one of your servers is named %q", arg), "Name it by its id; `tidepool list` shows them.")
 	}
-	return gen.VM{}, command.NewUserError(fmt.Sprintf("more than one of your servers is named %q", arg), "Name it by its id; `tidepool list` shows them.")
+	name, owner := arg, ""
+	if i := strings.LastIndex(arg, "+"); i > 0 {
+		name, owner = arg[i+1:], arg[:i]
+	}
+	q = url.Values{"limit": {"200"}, "name": {name}, "shared": {"true"}}
+	if err := c.call(http.MethodGet, "/api/vms?"+q.Encode(), nil, &page); err != nil {
+		return gen.VM{}, err
+	}
+	shared := slices.DeleteFunc(page.Items, func(v gen.VM) bool { return owner != "" && v.Owner != owner })
+	switch len(shared) {
+	case 0:
+		return gen.VM{}, command.NewUserError(fmt.Sprintf("you have no server %q, and none is shared with you", arg), "List servers with `tidepool list`.")
+	case 1:
+		return shared[0], nil
+	}
+	return gen.VM{}, command.NewUserError(fmt.Sprintf("more than one server shared with you is named %q", arg),
+		"Name it as <owner>+<name> or by its id; `tidepool list` shows them.")
 }
 
 // target checks that the caller can forward to the server arg names and
 // returns it: with no session, ssh has nowhere to show why the gateway
 // refuses, so what it would refuse is said here first, by the gateway's
-// own rules (only the stored admin role forwards without the
-// permission).
+// own rules: only the stored admin role forwards without the
+// permission, which on a server shared with the caller is their grants'
+// there to give and on their own is their permission sets'.
 func (c *ForwardCommand) target(arg string) (gen.VM, error) {
 	var me gen.User
 	if err := c.call(http.MethodGet, "/api/me", nil, &me); err != nil {
@@ -136,14 +157,22 @@ func (c *ForwardCommand) target(arg string) (gen.VM, error) {
 	if err != nil {
 		return gen.VM{}, err
 	}
-	if v.OwnerId != me.Id {
-		return gen.VM{}, command.NewUserError(fmt.Sprintf("server %s is %s's", v.Name, v.Owner), "The gateway forwards only to your own servers.")
+	if v.OwnerId != me.Id && (v.Access == nil || !slices.Contains(*v.Access, gen.ServerActionConnect)) {
+		return gen.VM{}, command.NewUserError(fmt.Sprintf("server %s is %s's", v.Name, v.Owner),
+			"The gateway forwards only to your own servers and to those shared with you to connect to.")
 	}
 	if v.State != gen.VMStateRunning {
 		return gen.VM{}, command.NewUserError(fmt.Sprintf("server %s is %s", v.Name, v.State),
 			fmt.Sprintf("A forward doesn't start a server. Start it with `tidepool start %s`.", v.Name))
 	}
 	if me.Role == gen.RoleAdmin {
+		return v, nil
+	}
+	if v.OwnerId != me.Id {
+		if !boolValue(v.AccessPortForwarding) {
+			return gen.VM{}, command.NewUserError(fmt.Sprintf("server %s of %s is shared with you without port forwarding", v.Name, v.Owner),
+				fmt.Sprintf("Ask %s to share it with a permission set that has port_forwarding.", v.Owner))
+		}
 		return v, nil
 	}
 	var access gen.Access

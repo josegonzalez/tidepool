@@ -69,6 +69,8 @@ type forwardWorld struct {
 	gwErr     bool
 	meErr     bool
 	listErr   bool
+	// sharedErr fails the list of the servers shared with the caller.
+	sharedErr bool
 }
 
 // forwardAPI serves w, with the caller's token in the environment.
@@ -97,11 +99,12 @@ func forwardAPI(t *testing.T, w *forwardWorld) {
 		q := r.URL.Query()
 		page := gen.VMPage{Items: []gen.VM{}}
 		for _, v := range w.vms {
-			if v.Name == q.Get("name") && (q.Get("owner") == "" || q.Get("owner") == v.OwnerId) {
+			if v.Name == q.Get("name") && (q.Get("owner") == "" || q.Get("owner") == v.OwnerId) &&
+				(q.Get("shared") != "true" || v.Access != nil) {
 				page.Items = append(page.Items, v)
 			}
 		}
-		write(rw, w.listErr, page)
+		write(rw, w.listErr || (w.sharedErr && q.Get("shared") == "true"), page)
 	})
 	mux.HandleFunc("GET /api/me", func(rw http.ResponseWriter, _ *http.Request) { write(rw, w.meErr, w.me) })
 	mux.HandleFunc("GET /api/me/access", func(rw http.ResponseWriter, _ *http.Request) {
@@ -319,5 +322,69 @@ func TestForwardArgs(t *testing.T) {
 	got := ForwardArgs(gen.Gateway{Host: "2001:db8::1", Port: 22}, "-v", "[::1]:1", 2)
 	if i := slices.Index(got, "--"); i != len(got)-2 || got[i+1] != "-v@2001:db8::1" || !slices.Contains(got, "[::1]:1:127.0.0.1:2") {
 		t.Errorf("args %q", got)
+	}
+}
+
+// TestForwardShared forwards to servers shared with the caller
+// (§7.17.1). It sets the environment, so it isn't parallel.
+func TestForwardShared(t *testing.T) {
+	w := newForwardWorld()
+	forwardAPI(t, w)
+	args := fakeSSH(t, 0)
+	connect, see := []gen.ServerAction{gen.ServerActionConnect}, []gen.ServerAction{}
+	yes := true
+	// The caller's own port_forwarding gives nothing on a shared
+	// server, and isn't asked for: the grants there give it.
+	w.accessErr = true
+	const sharedID, seenID = "omaromaromaromaromaromaro3", "olgaolgaolgaolgaolgaolgao4"
+	w.vms = append(w.vms,
+		gen.VM{Id: sharedID, Name: "calm-heron", Owner: "omar", OwnerId: "u2", State: gen.VMStateRunning, Access: &connect,
+			AccessPortForwarding: &yes},
+		gen.VM{Id: "omaromaromaromaromaromaro6", Name: "shy-newt", Owner: "omar", OwnerId: "u2", State: gen.VMStateRunning, Access: &connect},
+		gen.VM{Id: seenID, Name: "quiet-crane", Owner: "olga", OwnerId: "u3", State: gen.VMStateRunning, Access: &see})
+	sent := func() string {
+		t.Helper()
+		b, err := os.ReadFile(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(args)
+		return string(b)
+	}
+	// By its name, as its owner's, and by id.
+	for _, name := range []string{"calm-heron", "omar+calm-heron", sharedID} {
+		ok(t, "forward", name, "5432")
+		if got := sent(); !strings.HasSuffix(got, "--\n"+sharedID+"@tidepool.example.com\n") {
+			t.Errorf("forward %s: ssh args %q", name, got)
+		}
+	}
+	// Shared without connect, it isn't forwarded to.
+	if out := fail(t, "forward", "quiet-crane", "5432"); !strings.Contains(out, "server quiet-crane is olga's") ||
+		!strings.Contains(out, "shared with you to connect to") {
+		t.Errorf("without connect = %q", out)
+	}
+	// Shared with connect and without port forwarding, neither.
+	if out := fail(t, "forward", "shy-newt", "5432"); !strings.Contains(out, "server shy-newt of omar is shared with you without port forwarding") ||
+		!strings.Contains(out, "Ask omar to share it with a permission set that has port_forwarding") {
+		t.Errorf("without port forwarding = %q", out)
+	}
+	// Another owner's name, and a name nothing has.
+	for _, name := range []string{"olga+calm-heron", "lost-lynx"} {
+		if out := fail(t, "forward", name, "5432"); !strings.Contains(out, "none is shared with you") {
+			t.Errorf("forward %s = %q", name, out)
+		}
+	}
+	// Two shared servers of one name need their owner.
+	w.vms = append(w.vms, gen.VM{Id: "olgaolgaolgaolgaolgaolgao5", Name: "calm-heron", Owner: "olga", OwnerId: "u3",
+		State: gen.VMStateRunning, Access: &connect, AccessPortForwarding: &yes})
+	if out := fail(t, "forward", "calm-heron", "5432"); !strings.Contains(out, "more than one server shared with you") ||
+		!strings.Contains(out, "<owner>+<name>") {
+		t.Errorf("an ambiguous name = %q", out)
+	}
+	ok(t, "forward", "omar+calm-heron", "5432")
+	_ = sent()
+	w.sharedErr = true
+	if out := fail(t, "forward", "calm-heron", "5432"); !strings.Contains(out, "broken") {
+		t.Errorf("a failed list = %q", out)
 	}
 }

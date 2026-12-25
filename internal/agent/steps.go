@@ -91,6 +91,9 @@ type steps struct {
 	clock clock.Clock
 	// rootUID is root's uid, for tests (ownedByRoot).
 	rootUID uint32
+	// killWait replaces the wait between two rounds of ending an
+	// account's processes, for tests.
+	killWait func(ctx context.Context) error
 }
 
 // shell is the login shell's setup.
@@ -514,10 +517,18 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 		return "", err
 	}
 	if _, ok := users.byName[a.Login]; !ok {
+		_, herr := s.sys.Stat(homeOf(a.Login))
 		if err := s.addUser(ctx, a); err != nil {
 			return "", err
 		}
 		made = "made"
+		// Only a home made with the account is made private: one that
+		// was there keeps the mode it was given.
+		if errors.Is(herr, fs.ErrNotExist) {
+			if err := s.privateHome(homeOf(a.Login)); err != nil {
+				return "", err
+			}
+		}
 	}
 	if err := s.unlock(ctx, a.Login); err != nil {
 		return "", err
@@ -543,6 +554,26 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 		s.accountReady()
 	}
 	return fmt.Sprintf("account %s (uid %d, gid %d) %s; %s; %s", a.Login, a.Uid, a.Gid, made, sudo, shell), nil
+}
+
+// homeOf is the home of an account the agent makes.
+func homeOf(login string) string { return "/home/" + login }
+
+// privateHome makes a home that was just made with its account the
+// account's alone (0700): on a shared server (§7.17.1) the accounts
+// don't read each other's files. It runs once, so a mode the server's
+// owner gives a home later stands. A mount point is left to the mounts
+// step, and so is a home that wasn't made or whose mode the agent may
+// not change.
+func (s steps) privateHome(home string) error {
+	if info, err := s.sys.ReadFile(mountInfo); err == nil && mountPoints(string(info))[home] {
+		return nil
+	}
+	err := s.sys.Chmod(home, 0o700)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+	return fmt.Errorf("making the home %s the account's alone: %w", home, err)
 }
 
 // ids are the names and ids of /etc/passwd or /etc/group.
@@ -619,7 +650,7 @@ func (s steps) addUser(ctx context.Context, a gen.AgentAccount) error {
 		return err
 	}
 	shell := directsession.ShellPath
-	home := "/home/" + a.Login
+	home := homeOf(a.Login)
 	if err := s.sys.MkdirAll("/home", 0o755); err != nil {
 		return err
 	}

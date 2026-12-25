@@ -65,7 +65,11 @@ type TemplateSettings struct {
 	Devcontainers bool          `yaml:"devcontainers"`
 	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
 	// unless the template turns it off.
-	Sudo    bool            `yaml:"sudo"`
+	Sudo bool `yaml:"sudo"`
+	// Sharing lets the template's servers be shared (§7.17.1); true
+	// unless the template turns it off, and then the grants its servers
+	// already have give nothing.
+	Sharing bool            `yaml:"sharing"`
 	Connect TemplateConnect `yaml:"connect"`
 	// RecordingRetention is how long the template's recordings are
 	// kept (§7.16); each value it doesn't set is the global one of
@@ -342,6 +346,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 		HomeFiles:          []homeseed.File{},
 		SecretRefs:         []secrets.Ref{},
 		Sudo:               true,
+		Sharing:            true,
 		Connect:            TemplateConnect{OnStopped: c.Connect.OnStopped},
 		RecordingRetention: c.Retention.Recordings.RetentionTimes(),
 		TemplateDefaults:   d,

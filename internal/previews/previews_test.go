@@ -83,6 +83,10 @@ type env struct {
 	// hub, when set, is where servers' ports are dialed: through their
 	// agents' tunnels, in place of the app's address.
 	hub *tunnel.Hub
+	// shared are the users servers are shared with, as "user/server",
+	// and sharedErr fails the read (sharing_test.go).
+	shared    map[string]bool
+	sharedErr error
 }
 
 func newEnv(t *testing.T) *env {
@@ -108,6 +112,11 @@ func newEnv(t *testing.T) *env {
 	e.svc = previews.New(previews.Options{Store: e.Store, Recorder: e.Recorder, Feed: e.Feed, Servers: e.Service.Get,
 		Versions: e.Templates.Version, Config: cfg, Clock: e.Clock, Sessions: e.sessions, Key: func() []byte { return []byte("key") },
 		Traffic: func(string) { e.mu.Lock(); e.traffic++; e.mu.Unlock() },
+		Shared: func(_ context.Context, userID, vmID string) (bool, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.shared[userID+"/"+vmID], e.sharedErr
+		},
 		Dial: func(ctx context.Context, vmID string, port int) (net.Conn, error) {
 			e.mu.Lock()
 			e.dialed = append(e.dialed, fmt.Sprintf("%s:%d", vmID, port))

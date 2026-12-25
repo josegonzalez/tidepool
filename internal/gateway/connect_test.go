@@ -200,7 +200,10 @@ func TestAddressParsing(t *testing.T) {
 		{"jose+", address{self: true}, ""},
 		{"jose+web", address{ref: "web"}, ""},
 		{"u10000+" + vmID, address{ref: vmID, id: true}, ""},
-		{"bob+web", address{}, CodeNoServer},
+		{"bob+web", address{ref: "web", owner: "bob"}, ""},
+		{"bob+" + vmID, address{ref: vmID, id: true, owner: "bob"}, ""},
+		{"bob+Web.", address{}, CodeNoServer},
+		{"+web", address{}, CodeNoServer},
 		{"web-", address{}, CodeNoServer},
 	}
 	for _, c := range cases {
@@ -232,8 +235,10 @@ func TestAddressParsing(t *testing.T) {
 			t.Errorf("%q for a+b = %+v, %v; want %+v", c.in, got, err, c.want)
 		}
 	}
-	if _, err := parseAddress("a+web", "a+b", "u1"); err == nil {
-		t.Error("a+web for a+b was taken")
+	// Another user's name before the "+" names a server shared with
+	// the caller.
+	if got, err := parseAddress("a+web", "a+b", "u1"); err != nil || got != (address{ref: "web", owner: "a"}) {
+		t.Errorf("a+web for a+b = %+v, %v", got, err)
 	}
 	// A username shaped like an id names the user, not a server by id.
 	if got, err := parseAddress(vmID, vmID, "u1"); err != nil || !got.self || got.id {

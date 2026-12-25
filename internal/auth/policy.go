@@ -244,6 +244,10 @@ var DefaultRules = map[string]Rule{
 	"PUT /api/vms/{id}/pause":    {Scope: ScopeVMControl},
 	"DELETE /api/vms/{id}/pause": {Scope: ScopeVMControl},
 	"POST /api/vms/{id}/extend":  {Scope: ScopeVMControl},
+	// Sharing (§7.17.1): the handlers check who may share the server.
+	"GET /api/vms/{id}/grants":                     {},
+	"PUT /api/vms/{id}/grants/{kind}/{subject}":    {Scope: ScopeVMControl},
+	"DELETE /api/vms/{id}/grants/{kind}/{subject}": {Scope: ScopeVMControl},
 	// Re-applying home files (§7.9.2.1, #59): the handler checks the
 	// caller owns the server.
 	"POST /api/vms/{id}/home/apply": {Scope: ScopeVMControl},
@@ -318,6 +322,8 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/previews":           ruleBrowser,
 	"POST /previews/{id}":               ruleBrowser,
 	"POST /previews/{id}/remove":        ruleBrowser,
+	"POST /vms/{id}/grants":             ruleBrowser,
+	"POST /vms/{id}/grants/remove":      ruleBrowser,
 	"GET /ui/vms/stream":                ruleRead,
 	// The jobs pages (§7.31), as the servers pages.
 	"GET /jobs":              ruleRead,

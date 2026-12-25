@@ -60,6 +60,9 @@ type vmSite struct {
 	permsErr error
 	// free is the free disk space the sessions see; plenty when 0.
 	free int64
+	// auth is the site's auth service, on a site made with it
+	// (sharing_test.go); its principals read their grants from it.
+	auth *auth.Service
 }
 
 func (s *vmSite) freeSpace(string) (int64, error) {
@@ -77,8 +80,34 @@ func newVMSite(t *testing.T) *vmSite { t.Helper(); return newVMSiteOn(t, nil) }
 // change the search index's options.
 func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Options)) *vmSite {
 	t.Helper()
+	return newVMSiteWith(t, p, false, opts...)
+}
+
+// gusID is the user sharing tests share servers with, as X-Test-User
+// gus on a site with an auth service.
+const gusID = "u3"
+
+// newVMSiteWith is newVMSiteOn, with an auth service on the store when
+// withAuth is set: the site then has the sharing forms, a third user,
+// gus, and principals that read their grants and permissions from it.
+func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...func(*search.Options)) *vmSite {
+	t.Helper()
 	s := &vmSite{Env: vmstest.New(t, p), t: t, perms: permissions.Permissions{Templates: []string{permissions.Any}},
 		live: newFakeLive()}
+	var grants auth.GrantReader
+	if withAuth {
+		svc, err := auth.New(t.Context(), auth.Options{Store: s.Store, Recorder: s.Recorder, Config: func() *config.Config { return s.Config },
+			Clock: s.Clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.SetSharingFilter(s.Service.SharingAllowedIDs)
+		if _, err := s.Store.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
+			VALUES (?, 'gus', 'developer', 'builtin', 0, 10002, 10002, ?)`, gusID, vmstest.Start); err != nil {
+			t.Fatal(err)
+		}
+		s.auth, grants = svc, svc
+	}
 	viewer := func(r *http.Request) (activity.Viewer, error) {
 		if p := auth.FromContext(r.Context()); p != nil {
 			return activity.Viewer{ID: p.User.ID, Admin: p.ActsAsAdmin()}, nil
@@ -114,15 +143,17 @@ func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Option
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
 		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true, Live: s.live,
-		Dotfiles: s.Dotfiles})
+		Dotfiles: s.Dotfiles, Auth: s.auth})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodSession}
+			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper, Method: auth.MethodSession, Grants: grants}
 			switch r.Header.Get("X-Test-User") {
+			case "gus":
+				p.User = auth.User{ID: gusID, Username: "gus"}
 			case "ada":
 				p.User, p.Role = auth.User{ID: vmstest.Ada, Username: "ada"}, auth.RoleAdmin
 			case "nobody":

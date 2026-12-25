@@ -229,6 +229,16 @@ type Options struct {
 	// session to the target that starts a shell or a command, "" for
 	// none, as a temporary home's warning (ServerNotice, §7.9.6).
 	Notice func(ctx context.Context, t Target) string
+	// Sharing, when set, reads what a user may do on a server shared
+	// with them (§7.17.1, auth.Service): who else sees and joins its
+	// sessions, and whether a connection to it may stay open. Without
+	// it only a server's owner reaches it.
+	Sharing Sharing
+	// Guest, when set, is called before the hop of a connection to a
+	// server shared with its user (Target.Guest): it makes the user's
+	// account there, and returns a *Refusal when they may not connect
+	// or it can't be made.
+	Guest func(ctx context.Context, u auth.User, t Target) error
 	// LiveChanged, when set, is told the server whose live sessions or
 	// join requests changed (§7.17.2), for its page to show them
 	// (vms.Service.SessionsChanged). It may be called with the gateway's
@@ -584,18 +594,30 @@ func (s *Server) AccessChanged(userIDs []string) {
 		}
 		seen[id] = true
 		s.accessChanged(ctx, id)
-		var now *forwardPerms
+		// What the user may forward now, by the shared server a
+		// connection is routed to, "" for their own.
+		now := map[string]forwardPerms{}
 		for _, c := range s.userConns(id, "") {
+			// A connection to a server shared with the user ends when
+			// they may no longer connect to it (§7.17.1).
+			vm := c.guestOf()
+			if vm != "" && !s.mayConnect(ctx, id, vm) {
+				s.log.Info("gateway: closing a connection: the server is no longer shared with the user to connect to",
+					slog.String("user_id", id), slog.String("server", vm), slog.String("client_ip", c.ip))
+				c.closeBy(byGateway)
+				continue
+			}
 			// A connection being routed reads the permissions again.
 			had, u := c.accessChanged()
 			if !had.port && !had.agent {
 				continue
 			}
-			if now == nil {
-				p := s.currentForwarding(ctx, u)
-				now = &p
+			p, ok := now[vm]
+			if !ok {
+				p = s.currentForwarding(ctx, u, vm)
+				now[vm] = p
 			}
-			if (had.port && !now.port) || (had.agent && !now.agent) {
+			if (had.port && !p.port) || (had.agent && !p.agent) {
 				s.log.Info("gateway: closing a connection: the user may no longer forward what it may",
 					slog.String("user_id", id), slog.String("client_ip", c.ip))
 				c.closeBy(byGateway)
@@ -604,16 +626,32 @@ func (s *Server) AccessChanged(userIDs []string) {
 	}
 }
 
+// mayConnect reports whether the server is shared with the user with
+// connect. A failed read keeps the connection: the next change checks
+// it again.
+func (s *Server) mayConnect(ctx context.Context, userID, vmID string) bool {
+	if s.o.Sharing == nil {
+		return false
+	}
+	acc, err := s.o.Sharing.ServerAccess(ctx, userID, vmID)
+	if err != nil {
+		s.log.Error("gateway: reading a shared server's access", slog.String("error", err.Error()))
+		return true
+	}
+	return acc.Can(permissions.ServerConnect)
+}
+
 // userGetter reads a user (auth.Service), for AccessChanged to see a
 // changed role.
 type userGetter interface {
 	GetUser(ctx context.Context, id string) (auth.User, error)
 }
 
-// currentForwarding is what u may forward now: as forwarding works it
+// currentForwarding is what u may forward now, on the server shared
+// with them that guest names or on their own: as forwarding works it
 // out, with u read again when Options.Users can, and nothing when it
 // can't be.
-func (s *Server) currentForwarding(ctx context.Context, u auth.User) forwardPerms {
+func (s *Server) currentForwarding(ctx context.Context, u auth.User, guest string) forwardPerms {
 	if g, ok := s.o.Users.(userGetter); ok {
 		cur, err := g.GetUser(ctx, u.ID)
 		if err != nil {
@@ -623,7 +661,7 @@ func (s *Server) currentForwarding(ctx context.Context, u auth.User) forwardPerm
 		}
 		u = cur
 	}
-	return s.forwarding(ctx, u)
+	return s.forwarding(ctx, u, guest)
 }
 
 // userConns returns the user's open connections, only those keyID

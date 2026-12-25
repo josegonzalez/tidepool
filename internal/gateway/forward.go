@@ -71,11 +71,28 @@ const (
 )
 
 // forwarding works out what the user may forward: everything for an
-// admin, and what their permission sets allow otherwise. A failure to
-// read them allows nothing.
-func (s *Server) forwarding(ctx context.Context, u auth.User) forwardPerms {
+// admin, and what their permission sets allow otherwise. On a server
+// shared with them (guest is its id, §7.17.1) it is what their grants
+// there allow and nothing of their own sets: ports when a granted set
+// has port_forwarding, and never their agent. A failure to read them
+// allows nothing.
+func (s *Server) forwarding(ctx context.Context, u auth.User, guest string) forwardPerms {
 	if u.Role == auth.RoleAdmin {
 		return forwardPerms{port: true, agent: true}
+	}
+	if guest != "" {
+		if s.o.Sharing == nil {
+			return forwardPerms{}
+		}
+		acc, err := s.o.Sharing.ServerAccess(ctx, u.ID, guest)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Error("gateway: reading a shared server's access; refusing forwarding", slog.String("user", u.Username),
+					slog.String("server", guest), slog.String("error", err.Error()))
+			}
+			return forwardPerms{}
+		}
+		return forwardPerms{port: acc.Shared && acc.Permissions.PortForwarding}
 	}
 	if s.o.Permissions == nil {
 		return forwardPerms{}
@@ -97,6 +114,11 @@ func (s *Server) forwarding(ctx context.Context, u auth.User) forwardPerms {
 // read it again and are refused when it still can't be.
 func (ss *session) routed(ctx context.Context, t Target) {
 	ss.ctx, ss.target = ctx, t
+	if t.Guest {
+		// Noted before the permissions are read, so a change to the
+		// grants from here on is checked against them (AccessChanged).
+		ss.c.setGuest(t.Agent.ID)
+	}
 	ss.routeForwarding(ctx)
 	p, err := ss.srv.sessionPolicy(ctx, t)
 	if err != nil {
@@ -121,13 +143,17 @@ func (ss *session) routeForwarding(ctx context.Context) {
 		c.setPerms(ss.user, forwardPerms{})
 		return
 	}
+	guest := ""
+	if ss.target.Guest {
+		guest = ss.target.Agent.ID
+	}
 	for i := range maxForwardingReads {
 		gen := c.accessGen()
 		var p forwardPerms
 		if i == 0 {
-			p = ss.srv.forwarding(ctx, ss.user)
+			p = ss.srv.forwarding(ctx, ss.user, guest)
 		} else {
-			p = ss.srv.currentForwarding(ctx, ss.user)
+			p = ss.srv.currentForwarding(ctx, ss.user, guest)
 		}
 		if c.setPermsIf(gen, ss.user, p) {
 			return
@@ -137,13 +163,15 @@ func (ss *session) routeForwarding(ctx context.Context) {
 }
 
 // certExtensions are the hop certificate's extensions for c: a PTY, and
-// the forwarding its user may do.
-func certExtensions(c *conn) map[string]string {
+// the forwarding its user may do. A guest on a shared server (§7.17.1)
+// never forwards their agent, an admin included: the server's owner,
+// as root there, could use it.
+func certExtensions(c *conn, guest bool) map[string]string {
 	ext := map[string]string{"permit-pty": ""}
 	if c.perms().port {
 		ext["permit-port-forwarding"] = ""
 	}
-	if c.perms().agent {
+	if c.perms().agent && !guest {
 		ext["permit-agent-forwarding"] = ""
 	}
 	return ext

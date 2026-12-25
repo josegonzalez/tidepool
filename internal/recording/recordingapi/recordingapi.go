@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -61,17 +62,90 @@ func Sees(p *auth.Principal, s recording.Session) bool {
 	return p.ActsAsAdmin() || s.UserID == p.User.ID || (s.OwnerID != "" && s.OwnerID == p.User.ID)
 }
 
-// Visible returns the session with the id when the principal sees it,
-// and recording.ErrNotFound when it doesn't.
+// What a user a server is shared with does with another user's session
+// there (§7.17.1), beyond seeing it, which takes view_sessions: each
+// needs its level of the permission sets' recordings to be shared or
+// all (§7.26.4).
+const (
+	LevelSee    = ""
+	LevelWatch  = "watch"
+	LevelSearch = "search"
+	LevelExport = "export"
+)
+
+// level is the recordings level a document holds for what.
+func level(r permissions.Recordings, what string) string {
+	switch what {
+	case LevelWatch:
+		return r.Watch
+	case LevelSearch:
+		return r.Search
+	case LevelExport:
+		return r.Export
+	}
+	return permissions.RecordingsShared
+}
+
+// SeesShared reports whether the principal may see the session, and do
+// what with its recording: Sees, or the session is on a server shared
+// with them, their grants there hold view_sessions and, for a level
+// other than LevelSee, their recordings level for it isn't none.
+func SeesShared(ctx context.Context, p *auth.Principal, s recording.Session, what string) (bool, error) {
+	if Sees(p, s) {
+		return true, nil
+	}
+	if p == nil || s.TargetKind != pki.KindVM {
+		return false, nil
+	}
+	a, err := p.ServerAccess(ctx, s.TargetID)
+	if err != nil {
+		return false, err
+	}
+	return a.Can(permissions.ServerViewSessions) && level(a.Permissions.Recordings, what) != permissions.RecordingsNone, nil
+}
+
+// Visible returns the session with the id when the principal sees it
+// (SeesShared with LevelSee), and recording.ErrNotFound when it doesn't.
 func Visible(ctx context.Context, svc *recording.Service, p *auth.Principal, id string) (recording.Session, error) {
+	return VisibleFor(ctx, svc, p, id, LevelSee)
+}
+
+// VisibleFor returns the session with the id when the principal may do
+// what with it (SeesShared), and recording.ErrNotFound when not.
+func VisibleFor(ctx context.Context, svc *recording.Service, p *auth.Principal, id, what string) (recording.Session, error) {
 	s, err := svc.Get(ctx, id)
 	if err != nil {
 		return recording.Session{}, err
 	}
-	if !Sees(p, s) {
+	ok, err := SeesShared(ctx, p, s, what)
+	if err != nil {
+		return recording.Session{}, err
+	}
+	if !ok {
 		return recording.Session{}, recording.ErrNotFound
 	}
 	return s, nil
+}
+
+// NarrowShared limits f as NarrowSearch does, and adds the sessions on
+// the servers shared with the principal that they may do what with
+// (SeesShared).
+func NarrowShared(ctx context.Context, p *auth.Principal, all bool, what string, f *recording.Filter) error {
+	NarrowSearch(p, all, f)
+	if f.VisibleTo == "" {
+		return nil
+	}
+	shared, err := p.SharedServers(ctx)
+	if err != nil {
+		return err
+	}
+	for id, a := range shared {
+		if a.Can(permissions.ServerViewSessions) && level(a.Permissions.Recordings, what) != permissions.RecordingsNone {
+			f.SharedTargets = append(f.SharedTargets, id)
+		}
+	}
+	slices.Sort(f.SharedTargets)
+	return nil
 }
 
 // Narrow limits f to the sessions the principal sees.
@@ -411,7 +485,14 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = a.index.Bound(ctx)
 		defer cancel()
 	}
-	NarrowSearch(p, all, &f)
+	what := LevelSee
+	if q.Get("q") != "" {
+		what = LevelSearch
+	}
+	if err := NarrowShared(ctx, p, all, what, &f); err != nil {
+		writeErr(w, err)
+		return
+	}
 	limit := f.Limit
 	f.Limit++
 	list, err := a.svc.List(ctx, f)
@@ -468,7 +549,7 @@ func (a *api) matches(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "q", err.Error())
 		return
 	}
-	s, err := Visible(r.Context(), a.svc, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+	s, err := VisibleFor(r.Context(), a.svc, auth.FromContext(r.Context()), chi.URLParam(r, "id"), LevelSearch)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -489,10 +570,7 @@ func (a *api) matches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) download(w http.ResponseWriter, r *http.Request) {
-	s, err := a.svc.ByRecording(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !Sees(auth.FromContext(r.Context()), s) {
-		err = recording.ErrNotFound
-	}
+	s, err := a.visibleRecording(r)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -527,7 +605,11 @@ func (a *api) download(w http.ResponseWriter, r *http.Request) {
 // the caller sees it.
 func (a *api) visibleRecording(r *http.Request) (recording.Session, error) {
 	s, err := a.svc.ByRecording(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !Sees(auth.FromContext(r.Context()), s) {
+	if err != nil {
+		return s, err
+	}
+	ok, err := SeesShared(r.Context(), auth.FromContext(r.Context()), s, LevelWatch)
+	if err == nil && !ok {
 		err = recording.ErrNotFound
 	}
 	return s, err

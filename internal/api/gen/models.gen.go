@@ -1318,6 +1318,45 @@ func (e SecretStoreType) Valid() bool {
 	}
 }
 
+// Defines values for ServerAction.
+const (
+	ServerActionConnect      ServerAction = "connect"
+	ServerActionJoinRead     ServerAction = "join_read"
+	ServerActionJoinWrite    ServerAction = "join_write"
+	ServerActionPause        ServerAction = "pause"
+	ServerActionPreviews     ServerAction = "previews"
+	ServerActionShare        ServerAction = "share"
+	ServerActionStop         ServerAction = "stop"
+	ServerActionTerminate    ServerAction = "terminate"
+	ServerActionViewSessions ServerAction = "view_sessions"
+)
+
+// Valid indicates whether the value is a known member of the ServerAction enum.
+func (e ServerAction) Valid() bool {
+	switch e {
+	case ServerActionConnect:
+		return true
+	case ServerActionJoinRead:
+		return true
+	case ServerActionJoinWrite:
+		return true
+	case ServerActionPause:
+		return true
+	case ServerActionPreviews:
+		return true
+	case ServerActionShare:
+		return true
+	case ServerActionStop:
+		return true
+	case ServerActionTerminate:
+		return true
+	case ServerActionViewSessions:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionEndReason.
 const (
 	AccessRevoked   SessionEndReason = "access_revoked"
@@ -2395,6 +2434,24 @@ func (e VMPoolState) Valid() bool {
 	case Claimed:
 		return true
 	case Unclaimed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VMGrantKind.
+const (
+	VMGrantKindGroup VMGrantKind = "group"
+	VMGrantKindUser  VMGrantKind = "user"
+)
+
+// Valid indicates whether the value is a known member of the VMGrantKind enum.
+func (e VMGrantKind) Valid() bool {
+	switch e {
+	case VMGrantKindGroup:
+		return true
+	case VMGrantKindUser:
 		return true
 	default:
 		return false
@@ -5406,6 +5463,9 @@ type SecretStoreUpdate struct {
 	UserRefs *bool   `json:"user_refs,omitempty"`
 }
 
+// ServerAction defines model for ServerAction.
+type ServerAction string
+
 // Session A shell, command or subsystem a user ran on a server (PRD §7.15, §10.1).
 type Session struct {
 	// BytesIn Bytes the user sent.
@@ -5899,6 +5959,11 @@ type TemplateSettings struct {
 	} `json:"sessions"`
 	SetupScript string `json:"setup_script"`
 
+	// Sharing The template's servers can be shared (PRD §7.17.1); true unless the template turns it off. Read from
+	// the template's current version: turning it off refuses new grants and the grants its servers have
+	// give nothing while it is off.
+	Sharing bool `json:"sharing"`
+
 	// Size The provider's instance size.
 	Size      string `json:"size"`
 	Snapshots struct {
@@ -6128,6 +6193,11 @@ type TemplateSpec struct {
 		MaxPerUser  *int      `json:"max_per_user,omitempty"`
 	} `json:"sessions,omitempty"`
 	SetupScript *string `json:"setup_script,omitempty"`
+
+	// Sharing The template's servers can be shared (PRD §7.17.1); true unless the template turns it off. Read from
+	// the template's current version: turning it off refuses new grants and the grants its servers have
+	// give nothing while it is off.
+	Sharing *bool `json:"sharing,omitempty"`
 
 	// Size The provider's instance size.
 	Size      *string `json:"size,omitempty"`
@@ -6549,7 +6619,15 @@ type UserUpdate struct {
 
 // VM defines model for VM.
 type VM struct {
-	Addresses VMAddresses `json:"addresses"`
+	// Access On a server shared with the caller (PRD §7.17.1), the server actions they may take on it, from the
+	// permission sets granted there alone; absent on the caller's own servers.
+	Access *[]ServerAction `json:"access,omitempty"`
+
+	// AccessPortForwarding On a server shared with the caller (PRD §7.17.1), whether a permission set granted there has
+	// `port_forwarding`, which forwarding a port to it takes whatever the caller's own sets allow; absent
+	// on the caller's own servers.
+	AccessPortForwarding *bool       `json:"access_port_forwarding,omitempty"`
+	Addresses            VMAddresses `json:"addresses"`
 
 	// AgentLastSeenAt When the server's agent last opened its tunnel or sent a heartbeat.
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
@@ -6570,6 +6648,10 @@ type VM struct {
 
 	// Error Why the server failed.
 	Error *string `json:"error,omitempty"`
+
+	// Grants Whom the server is shared with (PRD §7.17.1); set by `GET /api/vms/{id}` for the owner, admins and a
+	// user granted `share`.
+	Grants *[]VMGrant `json:"grants,omitempty"`
 
 	// Home How the server got its home (PRD §7.9.3).
 	Home *VMHome `json:"home,omitempty"`
@@ -6715,6 +6797,40 @@ type VMEventList struct {
 type VMExtendRequest struct {
 	// Duration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 	Duration Duration `json:"duration"`
+}
+
+// VMGrant defines model for VMGrant.
+type VMGrant struct {
+	// Actions The server actions the set gives on this server.
+	Actions   []ServerAction `json:"actions"`
+	CreatedAt time.Time      `json:"created_at"`
+
+	// GrantedBy The username of who granted it.
+	GrantedBy   string      `json:"granted_by"`
+	GrantedById string      `json:"granted_by_id"`
+	Kind        VMGrantKind `json:"kind"`
+
+	// PermissionSet The granted set's name; empty for a set that no longer exists, which gives nothing.
+	PermissionSet   string `json:"permission_set"`
+	PermissionSetId string `json:"permission_set_id"`
+
+	// Subject The user's username or the group's name; empty when it is gone.
+	Subject   string `json:"subject"`
+	SubjectId string `json:"subject_id"`
+}
+
+// VMGrantKind defines model for VMGrant.Kind.
+type VMGrantKind string
+
+// VMGrantInput defines model for VMGrantInput.
+type VMGrantInput struct {
+	// PermissionSet The permission set to grant, by name or id.
+	PermissionSet string `json:"permission_set"`
+}
+
+// VMGrantList defines model for VMGrantList.
+type VMGrantList struct {
+	Items []VMGrant `json:"items"`
 }
 
 // VMHome How the server got its home (PRD §7.9.3).
@@ -7262,8 +7378,11 @@ type ListVMsParams struct {
 	// Name Only the servers with this name.
 	Name *string `form:"name,omitempty" json:"name,omitempty"`
 
-	// Owner Only the servers of this owner, by user id or username. A developer sees only their own.
+	// Owner Only the servers of this owner, by user id or username. A developer sees only their own and those shared with them.
 	Owner *string `form:"owner,omitempty" json:"owner,omitempty"`
+
+	// Shared `true` for only the servers shared with the caller, `false` for none of them.
+	Shared *bool `form:"shared,omitempty" json:"shared,omitempty"`
 
 	// State Only the servers in this state.
 	State *VMState `form:"state,omitempty" json:"state,omitempty"`
@@ -7457,6 +7576,9 @@ type CreateVMJSONRequestBody = VMCreate
 
 // ExtendVMJSONRequestBody defines body for ExtendVM for application/json ContentType.
 type ExtendVMJSONRequestBody = VMExtendRequest
+
+// ShareVMJSONRequestBody defines body for ShareVM for application/json ContentType.
+type ShareVMJSONRequestBody = VMGrantInput
 
 // ApplyVMHomeJSONRequestBody defines body for ApplyVMHome for application/json ContentType.
 type ApplyVMHomeJSONRequestBody = HomeApplyRequest

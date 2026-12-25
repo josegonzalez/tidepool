@@ -161,6 +161,8 @@ type Agent struct {
 	sync *syncer
 	// homes is the server's network home (§7.9.6).
 	homes *homeState
+	// guests serializes the guest account requests (guest.go).
+	guests guests
 	// seedID is the identity the open tunnel came with, which reads the
 	// home seed, and account the owner's account of the last plan, whose
 	// home a home_apply stream writes (§7.9.2.1).
@@ -211,7 +213,7 @@ func New(o Options) (*Agent, error) {
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
 		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream,
-		homeApply: a.homeApply, dotfiles: a.startDotfiles, next: a.streams}
+		guest: a.guestStream, homeApply: a.homeApply, dotfiles: a.startDotfiles, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}

@@ -660,6 +660,11 @@ func ServerLookup(servers Servers, versions Versions) func(ctx context.Context, 
 		default:
 			policy = PolicyOutput
 		}
+		// A guest's sessions on a shared server are always recorded in
+		// full, whatever the template says (§7.17.1).
+		if t.Guest {
+			policy = PolicyOutputInput
+		}
 		tpl, err := versions.Get(ctx, v.TemplateID)
 		if err != nil {
 			return TargetInfo{}, err

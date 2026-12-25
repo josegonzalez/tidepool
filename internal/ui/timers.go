@@ -12,6 +12,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 )
@@ -169,6 +170,9 @@ type timerForms struct {
 	PauseHoldsLifetime bool
 	// Admin says the caller may pass the limits, as an override.
 	Admin bool
+	// NoResume hides the resume form: the server is shared with the
+	// viewer without the pause permission (§7.17.1).
+	NoResume bool
 	// Field names the form an error is about: pause or extend.
 	Field string
 }
@@ -234,7 +238,7 @@ func formDuration(r *http.Request, field string) (time.Duration, error) {
 // the detail page: it acts through the service with the API's access
 // rules and goes back to the page, or shows the page with why it was
 // refused.
-func (u *UI) timerAction(field string, do func(r *http.Request, v vms.VM, p *auth.Principal) error) http.HandlerFunc {
+func (u *UI) timerAction(field, permission string, do func(r *http.Request, v vms.VM, p *auth.Principal) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if fp := parseForm(w, r, maxFormBody); fp != nil {
 			http.Error(w, fp.msg, fp.status)
@@ -242,7 +246,15 @@ func (u *UI) timerAction(field string, do func(r *http.Request, v vms.VM, p *aut
 		}
 		ctx := r.Context()
 		p := auth.FromContext(ctx)
-		v, err := vmsapi.Visible(ctx, u.vms, p, chi.URLParam(r, "id"))
+		// A user the server is shared with needs the permission; without
+		// one named, the form is its owner's and admins' alone.
+		var v vms.VM
+		var err error
+		if permission == "" {
+			v, err = vmsapi.Visible(ctx, u.vms, p, chi.URLParam(r, "id"))
+		} else {
+			v, _, err = vmsapi.Allowed(ctx, u.vms, p, chi.URLParam(r, "id"), permission)
+		}
 		if err != nil {
 			u.serversFailed(w, r, err)
 			return
@@ -269,7 +281,7 @@ func (u *UI) timerAction(field string, do func(r *http.Request, v vms.VM, p *aut
 }
 
 func (u *UI) pauseServer(w http.ResponseWriter, r *http.Request) {
-	u.timerAction("pause", func(r *http.Request, v vms.VM, p *auth.Principal) error {
+	u.timerAction("pause", permissions.ServerPause, func(r *http.Request, v vms.VM, p *auth.Principal) error {
 		d, err := formDuration(r, "duration")
 		if err != nil {
 			return err
@@ -280,14 +292,14 @@ func (u *UI) pauseServer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *UI) resumeServer(w http.ResponseWriter, r *http.Request) {
-	u.timerAction("pause", func(r *http.Request, v vms.VM, p *auth.Principal) error {
+	u.timerAction("pause", permissions.ServerPause, func(r *http.Request, v vms.VM, p *auth.Principal) error {
 		_, err := u.vms.Unpause(r.Context(), v.ID, p.User.ID)
 		return err
 	})(w, r)
 }
 
 func (u *UI) extendServer(w http.ResponseWriter, r *http.Request) {
-	u.timerAction("extend", func(r *http.Request, v vms.VM, p *auth.Principal) error {
+	u.timerAction("extend", "", func(r *http.Request, v vms.VM, p *auth.Principal) error {
 		d, err := formDuration(r, "duration")
 		if err != nil {
 			return err

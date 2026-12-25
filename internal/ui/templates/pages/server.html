@@ -26,7 +26,12 @@
      the caller allow (timers.go); an admin's forms say they may pass the
      template's limits, as an override. A pending warning (§7.22) shows
      as a banner above the columns, with Pause and Extend where allowed,
-     and a warning event on the stream reloads the panel. */}}
+     and a warning event on the stream reloads the panel. The sharing
+     card (sharing.go) lists whom the server is shared with, each with a
+     permission set, with the forms to add and remove grants, for its
+     owner, admins and users granted share; a user it is shared with
+     sees its owner, what they may do there and a button to leave, and
+     only the actions their grants hold. */}}
 {{define "content" -}}
 {{with .Page -}}
 {{- $vm := .VM}}
@@ -41,6 +46,9 @@
     <div class="server-title">
       <h1 id="server-heading" tabindex="-1">{{$vm.Name}}</h1>
       {{template "state" $vm.State}}{{template "flags" $vm}}
+      {{- with $vm.SharedBy}}
+      <span class="chip" data-shared-by>shared by {{.}}</span>
+      {{- end}}
       <span class="muted server-meta">{{$vm.Template}} v{{$vm.TemplateVersion}} · {{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}} · {{$vm.Arch}}</span>
     </div>
     {{- if or $vm.TerminalHref $vm.CanStart $vm.CanStop $vm.CanTerminate}}
@@ -137,10 +145,12 @@
                   <button id="preview-access-{{.ID}}" class="btn btn-small" type="submit" aria-label="Make the preview of port {{.Port}} {{.Other}}">Make {{.Other}}</button>
                 </form>
                 {{- end}}
+                {{- if not $.Page.Previews.ReadOnly}}
                 <form method="post" action="/previews/{{.ID}}/remove" hx-post="/previews/{{.ID}}/remove" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
                       hx-confirm="Remove the preview of port {{.Port}}?">
                   <button id="preview-remove-{{.ID}}" class="btn btn-small" type="submit" aria-label="Remove the preview of port {{.Port}}">Remove</button>
                 </form>
+                {{- end}}
               </div></td>
             </tr>
             {{- end}}
@@ -314,7 +324,7 @@
           <span id="vm-pause-hint" class="muted small">{{if $f.PauseOff}}The template doesn't allow pausing; as an admin you may pause it anyway, as an override.{{else}}Up to {{$f.PauseMax}}, the template's longest pause; empty for as long as is allowed. At most {{$f.PauseTotal}} paused in all in a lifetime and in a month.{{if $f.Admin}} As an admin you may go past it, as an override.{{end}}{{end}}</span>
         </form>
         {{- end}}
-        {{- if .Paused}}
+        {{- if and .Paused (not $f.NoResume)}}
         <form method="post" action="{{$vm.Href}}/resume" hx-post="{{$vm.Href}}/resume" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
           <button id="vm-resume" class="btn" type="submit">Resume timers</button>
         </form>
@@ -328,6 +338,75 @@
           </div>
           <span id="vm-extend-hint" class="muted small">{{if $f.ExtendOff}}The template doesn't allow extending; as an admin you may extend it anyway, as an override.{{else}}{{$f.ExtendLeft}} left of the template's {{$f.ExtendMax}} in all.{{if $f.Admin}} As an admin you may go past it, as an override.{{end}}{{end}}</span>
         </form>
+        {{- end}}
+      </section>
+      {{- end}}
+      {{- with .Sharing}}
+      <section class="card side-card" aria-labelledby="sharing-heading" data-sharing>
+        <h2 id="sharing-heading" class="caption">Sharing</h2>
+        {{- with .Error}}
+        <p id="vm-sharing-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
+        {{- end}}
+        {{- if .Guest}}
+        <p class="small" data-shared-with-you>{{.Owner}} shared this server with you. You can: {{.Actions}}.</p>
+        <p class="muted small">You sign in to it with an account of your own, without sudo, and can do here exactly what this grant gives, whatever your own permission sets allow. {{.Owner}} is root on this server and can see that account and its files. Your home there is yours alone, but the server's data volume is open to every account on it. Your terminal sessions here are always recorded in full; file transfers stay metadata-only.</p>
+        {{- if .Self}}
+        <form method="post" action="{{$vm.Href}}/grants/remove" hx-post="{{$vm.Href}}/grants/remove" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
+              hx-confirm="Leave {{$vm.Name}}? You lose your access to it.">
+          <input type="hidden" name="kind" value="user">
+          <input type="hidden" name="subject" value="{{.Self}}">
+          <button id="vm-leave" class="btn btn-small" type="submit">Leave</button>
+        </form>
+        {{- end}}
+        {{- end}}
+        {{- if .Manage}}
+        {{- if .Off}}
+        <p class="notice notice-warn" data-sharing-off>This server's template doesn't allow sharing. Grants give nothing while it doesn't.</p>
+        {{- end}}
+        {{- if .Grants}}
+        <ul class="share-list" aria-label="Shared with">
+          {{- range .Grants}}
+          <li data-grant="{{.Kind}}:{{.Subject}}">
+            <div class="share-who"><span>{{.Subject}}{{if eq .Kind "group"}} <span class="chip">group</span>{{end}}</span>
+              <span class="muted small">{{if .Set}}{{.Set}}: {{.Actions}}{{else}}a set that no longer exists: gives nothing{{end}}{{with .By}} · by {{.}}{{end}}</span></div>
+            <form method="post" action="{{$vm.Href}}/grants/remove" hx-post="{{$vm.Href}}/grants/remove" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
+                  hx-confirm="Stop sharing {{$vm.Name}} with {{.Subject}}? Their open sessions end.">
+              <input type="hidden" name="kind" value="{{.Kind}}">
+              <input type="hidden" name="subject" value="{{.SubjectID}}">
+              <button id="share-remove-{{.Kind}}-{{.SubjectID}}" class="btn btn-small" type="submit" aria-label="Stop sharing with {{.Subject}}">Remove</button>
+            </form>
+          </li>
+          {{- end}}
+        </ul>
+        {{- else}}
+        <p class="muted small" data-empty="grants">Not shared with anyone.</p>
+        {{- end}}
+        {{- if .Full}}
+        <p class="muted small">Shared with the most users and groups a server can be.</p>
+        {{- else if .CanAdd}}
+        <form class="timer-form share-form" method="post" action="{{$vm.Href}}/grants" hx-post="{{$vm.Href}}/grants" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+          <label for="share-subject">Share with</label>
+          <div class="timer-form-row">
+            <select id="share-kind" name="kind" aria-label="User or group">
+              <option value="user">user</option>
+              <option value="group">group</option>
+            </select>
+            <input id="share-subject" type="text" name="subject" required maxlength="128" placeholder="username or group" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="share-hint{{if .Error}} vm-sharing-error{{end}}">
+          </div>
+          <label for="share-set">Permission set</label>
+          <div class="timer-form-row">
+            <select id="share-set" name="set">
+              {{- range .Sets}}
+              <option value="{{.Value}}">{{.Label}}</option>
+              {{- end}}
+            </select>
+            <button id="share-add" class="btn" type="submit">Share</button>
+          </div>
+          <span id="share-hint" class="muted small">They get exactly the set's server actions, recording levels and port forwarding here: nothing else of it, and nothing from their own sets. Each signs in with an account of their own, without sudo, in a home that is theirs alone; the server's data volume is open to every account on it. As root on this server, its owner can see those accounts and their files. Their terminal sessions here are always recorded in full; file transfers stay metadata-only.</span>
+        </form>
+        {{- else if not .Off}}
+        <p class="muted small" data-no-sets>Your permission sets list no set you may grant; an admin sets that with grantable.</p>
+        {{- end}}
         {{- end}}
       </section>
       {{- end}}

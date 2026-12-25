@@ -150,6 +150,10 @@ type Options struct {
 	// Sessions checks the viewers of private previews. Without it no
 	// one can open a private preview.
 	Sessions Sessions
+	// Shared reports whether a server is shared with a user (§7.17.1),
+	// who may then open its private previews as its owner does. Without
+	// it only owners and admins do.
+	Shared func(ctx context.Context, userID, vmID string) (bool, error)
 	// Key returns the key that signs preview cookies and sign-in
 	// tokens. Required for private previews.
 	Key func() []byte
@@ -173,6 +177,7 @@ type Service struct {
 	servers  func(ctx context.Context, id string) (vms.VM, error)
 	versions func(ctx context.Context, templateID string, version int) (templates.Version, error)
 	cfg      func() *config.Config
+	shared   func(ctx context.Context, userID, vmID string) (bool, error)
 	clock    clock.Clock
 	log      *slog.Logger
 
@@ -191,7 +196,7 @@ type Service struct {
 // New returns a Service.
 func New(o Options) *Service {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, servers: o.Servers, versions: o.Versions, cfg: o.Config,
-		clock: o.Clock, log: o.Logger, routes: map[string]cachedRoute{}, authorized: map[string]time.Time{}}
+		shared: o.Shared, clock: o.Clock, log: o.Logger, routes: map[string]cachedRoute{}, authorized: map[string]time.Time{}}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -641,7 +646,21 @@ func (s *Service) Authorized(ctx context.Context, p Preview, v vms.VM) error {
 const authorizeEvery = 10 * time.Minute
 
 // CanView reports whether the user may open the server's private
-// previews: its owner, and admins. Sharing (§7.17.1) adds to it.
+// previews as its owner or an admin. Service.CanView adds the users the
+// server is shared with.
 func CanView(userID string, admin bool, v vms.VM) bool {
 	return admin || (userID != "" && v.OwnerID == userID)
+}
+
+// CanView reports whether the user may open the server's private
+// previews: its owner, admins, and the users it is shared with
+// (§7.17.1), whatever their grant holds.
+func (s *Service) CanView(ctx context.Context, userID string, admin bool, v vms.VM) (bool, error) {
+	if CanView(userID, admin, v) {
+		return true, nil
+	}
+	if s.shared == nil || userID == "" {
+		return false, nil
+	}
+	return s.shared(ctx, userID, v.ID)
 }

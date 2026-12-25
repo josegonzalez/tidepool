@@ -199,6 +199,8 @@ func OffboardDueTx(ctx context.Context, q rowQuerier, id string, now time.Time) 
 // RemovedAccess is what CompleteOffboarding removed of the user's access.
 type RemovedAccess struct {
 	Keys, Groups, PermissionSets int
+	// Grants are the grants on servers shared with them.
+	Grants int
 }
 
 // CompleteOffboarding is offboarding's last step, in one transaction
@@ -313,6 +315,13 @@ func (s *Service) removeAccessTx(ctx context.Context, tx *sql.Tx, u User) ([]str
 		}
 		out.PermissionSets++
 	}
+	// The servers shared with them (§7.17.1) no longer are.
+	res, err := tx.ExecContext(ctx, `DELETE FROM vm_grants WHERE subject_kind = ? AND subject_id = ?`, SubjectUser, id)
+	if err != nil {
+		return nil, out, err
+	}
+	n, _ := res.RowsAffected()
+	out.Grants = int(n)
 	out.Keys = len(keys)
 	return keys, out, nil
 }

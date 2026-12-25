@@ -340,8 +340,9 @@ func TestServerLookup(t *testing.T) {
 		"c": {ID: "c", TemplateID: "gone"},
 		"e": {ID: "e", TemplateID: "broken"},
 		"f": {ID: "f", TemplateID: "undeclared"},
-	}, fakeVersions{policies: map[string]string{"t1": "output_input", "t2": "something new", "broken": "output", "undeclared": "output"},
-		local: map[string]time.Duration{"t1": 90 * 24 * time.Hour, "t2": versionLocal}})
+		"g": {ID: "g", OwnerID: "u1", TemplateID: "quiet"},
+	}, fakeVersions{policies: map[string]string{"quiet": "off", "t1": "output_input", "t2": "something new", "broken": "output", "undeclared": "output"},
+		local: map[string]time.Duration{"t1": 90 * 24 * time.Hour, "t2": versionLocal, "quiet": versionLocal}})
 	ctx := context.Background()
 	vm := func(id string) gateway.Target { return gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: id}} }
 	// The retention is the current version's, not the server's.
@@ -355,6 +356,16 @@ func TestServerLookup(t *testing.T) {
 	}
 	if _, err := lookup(ctx, vm("e")); err == nil {
 		t.Error("a failing template read succeeded")
+	}
+	// A guest's sessions on a shared server are recorded in full,
+	// whatever the template says; the owner's as it says.
+	if ti, err := lookup(ctx, vm("g")); err != nil || ti.Policy != PolicyOff {
+		t.Errorf("the owner's on a template that records nothing = %+v, %v", ti, err)
+	}
+	guest := vm("g")
+	guest.Guest = true
+	if ti, err := lookup(ctx, guest); err != nil || ti.Policy != PolicyOutputInput {
+		t.Errorf("a guest's on a template that records nothing = %+v, %v", ti, err)
 	}
 	// A template the file no longer declares isn't found, so the
 	// session is refused.

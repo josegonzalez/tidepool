@@ -31,6 +31,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"home-write": func() (cli.Command, error) {
 			return &HomeWriteCommand{Meta: meta}, nil
 		},
+		"guest-kill": func() (cli.Command, error) {
+			return &GuestKillCommand{Meta: meta}, nil
+		},
 		"session-record": func() (cli.Command, error) {
 			return &SessionRecordCommand{Meta: meta}, nil
 		},
@@ -87,6 +90,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		},
 		"terminate": func() (cli.Command, error) {
 			return &TerminateCommand{apiCommand: api()}, nil
+		},
+		"sharing add": func() (cli.Command, error) {
+			return &ShareCommand{apiCommand: api()}, nil
+		},
+		"sharing remove": func() (cli.Command, error) {
+			return &UnshareCommand{apiCommand: api()}, nil
+		},
+		"sharing list": func() (cli.Command, error) {
+			return &SharingListCommand{apiCommand: api()}, nil
 		},
 		"ssh-config": func() (cli.Command, error) {
 			return &SSHConfigCommand{apiCommand: api()}, nil

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 
@@ -48,16 +49,24 @@ type terminalView struct {
 // terminalHref is the terminal page of the server v for the principal,
 // or "" when it doesn't offer one: only the caller's own servers that
 // aren't terminating or terminated do.
-func (u *UI) terminalHref(p *auth.Principal, v vms.VM) string {
-	if !u.terminal || p == nil || v.OwnerID != p.User.ID || v.State == vms.StateTerminating || v.State == vms.StateTerminated {
-		return ""
+func (u *UI) terminalHref(ctx context.Context, p *auth.Principal, v vms.VM) (string, error) {
+	if !u.terminal || p == nil || v.State == vms.StateTerminating || v.State == vms.StateTerminated {
+		return "", nil
 	}
-	return serversPage + "/" + url.PathEscape(v.ID) + "/terminal"
+	// Its owner, and a user it is shared with to connect to (§7.17.1).
+	if ok, err := vmsapi.CanConnect(ctx, p, v); err != nil || !ok {
+		return "", err
+	}
+	return serversPage + "/" + url.PathEscape(v.ID) + "/terminal", nil
 }
 
 func (u *UI) terminalPage(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
-	v, err := vmsapi.Visible(r.Context(), u.vms, p, chi.URLParam(r, "id"))
+	v, _, err := vmsapi.Allowed(r.Context(), u.vms, p, chi.URLParam(r, "id"), "")
+	can := false
+	if err == nil {
+		can, err = vmsapi.CanConnect(r.Context(), p, v)
+	}
 	if err != nil {
 		u.serversFailed(w, r, err)
 		return
@@ -65,7 +74,7 @@ func (u *UI) terminalPage(w http.ResponseWriter, r *http.Request) {
 	d := &terminalView{Name: v.Name, ServerHref: serversPage + "/" + url.PathEscape(v.ID),
 		SocketPath: "/api/vms/" + url.PathEscape(v.ID) + "/terminal"}
 	status := http.StatusOK
-	if v.OwnerID != p.User.ID {
+	if !can {
 		d.Forbidden, status = true, http.StatusForbidden
 	}
 	w.Header().Set("Content-Security-Policy", TerminalContentSecurityPolicy)

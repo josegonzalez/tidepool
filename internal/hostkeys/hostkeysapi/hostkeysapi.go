@@ -86,7 +86,7 @@ func WaitingJSON(w hostkeys.Waiting) gen.NeedsAttentionHostKey {
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
-	v, err := vmsapi.Visible(r.Context(), a.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+	v, _, err := vmsapi.Allowed(r.Context(), a.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"), "")
 	if err != nil {
 		writeErr(w, err)
 		return

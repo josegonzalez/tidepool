@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -83,6 +84,8 @@ func WriteErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusConflict, code, msg)
 	case errors.Is(err, previews.ErrNotFound), errors.Is(err, vms.ErrNotFound):
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
+	case errors.Is(err, vmsapi.ErrNotAllowed):
+		server.WriteError(w, http.StatusForbidden, "forbidden", "The server is shared with you without the permission this needs.")
 	default:
 		server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 	}
@@ -108,25 +111,37 @@ func Refusal(err error) (code, message string) {
 	return "", ""
 }
 
-func (a *api) visible(r *http.Request) (vms.VM, error) {
-	return vmsapi.Visible(r.Context(), a.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"))
+// allowed returns the route's server when the caller may take the
+// server action on it, or sees it at all with none (vmsapi.Allowed).
+func (a *api) allowed(r *http.Request, action string) (vms.VM, error) {
+	v, _, err := vmsapi.Allowed(r.Context(), a.vms, auth.FromContext(r.Context()), chi.URLParam(r, "id"), action)
+	return v, err
 }
 
 // Visible returns the preview with the id and its server when the
-// principal sees the server, and previews.ErrNotFound otherwise.
+// principal may manage the server's previews: its owner, an admin, or a
+// user it is shared with whose grants hold previews (§7.17.1). It
+// answers previews.ErrNotFound for a server the principal doesn't see,
+// and vmsapi.ErrNotAllowed for one shared with them without previews.
 func Visible(ctx context.Context, svc *previews.Service, p *auth.Principal, id string) (previews.Preview, vms.VM, error) {
 	pv, v, err := svc.Get(ctx, id)
 	if err != nil {
 		return previews.Preview{}, vms.VM{}, err
 	}
-	if !vmsapi.Sees(p, v) {
+	reach, err := vmsapi.ReachOf(ctx, p, v)
+	switch {
+	case err != nil:
+		return previews.Preview{}, vms.VM{}, err
+	case !reach.Sees():
 		return previews.Preview{}, vms.VM{}, previews.ErrNotFound
+	case !reach.Can(permissions.ServerPreviews):
+		return previews.Preview{}, vms.VM{}, vmsapi.ErrNotAllowed
 	}
 	return pv, v, nil
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
-	v, err := a.visible(r)
+	v, err := a.allowed(r, "")
 	if err != nil {
 		WriteErr(w, err)
 		return
@@ -147,7 +162,7 @@ func value(s *string) string {
 }
 
 func (a *api) add(w http.ResponseWriter, r *http.Request) {
-	v, err := a.visible(r)
+	v, err := a.allowed(r, permissions.ServerPreviews)
 	if err != nil {
 		WriteErr(w, err)
 		return
@@ -202,8 +217,11 @@ func (a *api) remove(w http.ResponseWriter, r *http.Request) {
 func (a *api) authorize(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
 	pv, v, err := a.svc.Get(r.Context(), r.URL.Query().Get("preview"))
-	if err == nil && !previews.CanView(p.User.ID, p.ActsAsAdmin(), v) {
-		err = previews.ErrNotFound
+	if err == nil {
+		var can bool
+		if can, err = a.svc.CanView(r.Context(), p.User.ID, p.ActsAsAdmin(), v); err == nil && !can {
+			err = previews.ErrNotFound
+		}
 	}
 	grant, ok := auth.PreviewGrantFor(p)
 	switch {

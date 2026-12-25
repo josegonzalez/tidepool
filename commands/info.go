@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,9 +50,17 @@ func (c *InfoCommand) FlagSet() *flag.FlagSet {
 // Run runs the command.
 func (c *InfoCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		v, err := c.resolveVM(arguments["server"].StringValue())
+		arg := arguments["server"].StringValue()
+		v, err := c.resolveVM(arg)
 		if err != nil {
 			return err
+		}
+		if v.Id != arg {
+			// Found by name in a list, which leaves out what only the
+			// server's own read has: whom it is shared with.
+			if err := c.call(http.MethodGet, "/api/vms/"+url.PathEscape(v.Id), nil, &v); err != nil {
+				return err
+			}
 		}
 		var evs gen.VMEventList
 		if c.events {
@@ -136,6 +145,18 @@ func vmText(v gen.VM) string {
 	if v.Error != nil {
 		text += "\nError:        " + *v.Error
 	}
+	if v.Access != nil {
+		text += "\nShared with you: " + actionsText(*v.Access)
+	}
+	if v.Grants != nil {
+		for _, g := range *v.Grants {
+			set := g.PermissionSet + " (" + actionsText(g.Actions) + ")"
+			if g.PermissionSet == "" {
+				set = "a set that no longer exists (gives nothing)"
+			}
+			text += fmt.Sprintf("\nShared with:  %s %s: %s, by %s", g.Kind, orDash(g.Subject), set, orDash(g.GrantedBy))
+		}
+	}
 	return text
 }
 
@@ -173,25 +194,58 @@ func orDash(s string) string {
 	return s
 }
 
-// resolveVM returns the server named by arg: an id, or the name of a
-// server the caller can see. A name more than one owner uses (which an
-// admin can see) must be given as an id.
+// resolveVM returns the server named by arg: an id, the name of a
+// server the caller can see, or <owner>+<name> for a server of another
+// user, as one shared with the caller is named at the gateway (PRD
+// §7.17.1). Of the servers with a name, the one that isn't shared with
+// the caller comes first: their own. A name that is still more than one
+// server's must be given as <owner>+<name> or an id.
 func (c *apiCommand) resolveVM(arg string) (gen.VM, error) {
 	var v gen.VM
 	err := c.call(http.MethodGet, "/api/vms/"+url.PathEscape(arg), nil, &v)
 	if err == nil || !isStatus(err, http.StatusNotFound) {
 		return v, err
 	}
-	// Two are enough to tell the name is ambiguous.
-	var page gen.VMPage
-	if err := c.call(http.MethodGet, "/api/vms?limit=2&name="+url.QueryEscape(arg), nil, &page); err != nil {
+	found, err := c.namedVMs(arg, "")
+	if err != nil {
 		return gen.VM{}, err
 	}
-	switch len(page.Items) {
+	if i := strings.LastIndex(arg, "+"); len(found) == 0 && i > 0 {
+		if found, err = c.namedVMs(arg[i+1:], arg[:i]); err != nil {
+			return gen.VM{}, err
+		}
+	}
+	if own := slices.DeleteFunc(slices.Clone(found), func(v gen.VM) bool { return v.Access != nil }); len(own) == 1 {
+		found = own
+	}
+	switch len(found) {
 	case 0:
 		return gen.VM{}, command.NewUserError(fmt.Sprintf("no server %q", arg), "List servers with `tidepool list`.")
 	case 1:
-		return page.Items[0], nil
+		return found[0], nil
 	}
-	return gen.VM{}, command.NewUserError(fmt.Sprintf("more than one server is named %q", arg), "Name it by its id; `tidepool list` shows them.")
+	return gen.VM{}, command.NewUserError(fmt.Sprintf("more than one server is named %q", arg),
+		"Name it as <owner>+<name> or by its id; `tidepool list` shows them.")
+}
+
+// namedVMs lists the servers the caller sees with the name, of the
+// owner with the username when one is given.
+func (c *apiCommand) namedVMs(name, owner string) ([]gen.VM, error) {
+	var page gen.VMPage
+	if err := c.call(http.MethodGet, "/api/vms?limit=200&name="+url.QueryEscape(name), nil, &page); err != nil {
+		return nil, err
+	}
+	if owner == "" {
+		return page.Items, nil
+	}
+	return slices.DeleteFunc(page.Items, func(v gen.VM) bool { return v.Owner != owner }), nil
+}
+
+// actionsText lists the server actions of a shared server or a grant.
+func actionsText(actions []gen.ServerAction) string {
+	out := make([]string, len(actions))
+	for i, a := range actions {
+		out[i] = string(a)
+	}
+	return orDash(strings.Join(out, ", "))
 }

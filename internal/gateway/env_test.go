@@ -73,6 +73,10 @@ type env struct {
 	// keys pins and checks host keys; the sshd's are pinned as its agent
 	// reported them.
 	keys *hostkeys.Service
+	// guests makes and ends the accounts of the users servers are
+	// shared with, through guestAgent (sharing_test.go).
+	guests     *GuestAccounts
+	guestAgent *fakeGuestAgent
 }
 
 type envConfig struct {
@@ -104,6 +108,8 @@ type envConfig struct {
 	notice func(context.Context, Target) string
 	// liveChanged is Options.LiveChanged.
 	liveChanged func(string)
+	// noGuests leaves Options.Guest unset.
+	noGuests bool
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -155,14 +161,19 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	}
 	e.servers = newFakeFleet(e.clock)
 	co := ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
-		Config: e.config, MaxListed: ec.maxListed, Clock: e.clock, Logger: log}
+		Config: e.config, MaxListed: ec.maxListed, Sharing: e.auth, Clock: e.clock, Logger: log}
+	e.guestAgent = &fakeGuestAgent{}
+	e.guests = NewGuestAccounts(GuestOptions{Store: e.auth, Agent: e.guestAgent.do, Logger: log})
 	jump := Jumper(co)
 	if ec.jump != nil {
 		jump = ec.jump(jump)
 	}
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
-		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Clock: e.clock, Logger: log}
+		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Sharing: e.auth, Clock: e.clock, Logger: log}
+	if !ec.noGuests {
+		o.Guest = e.guests.Ensure
+	}
 	if ec.sign != nil {
 		o.CA = ec.sign
 	}
@@ -232,7 +243,7 @@ func (e *env) server(u auth.User, name string, state vms.State) {
 
 // serverID adds a server of u's with the id.
 func (e *env) serverID(u auth.User, id, name string, state vms.State) {
-	e.servers.add(vms.VM{ID: id, OwnerID: u.ID, Name: name, State: state})
+	e.servers.add(vms.VM{ID: id, OwnerID: u.ID, OwnerName: u.Username, Name: name, State: state})
 }
 
 // dial connects to the gateway as login with signers.

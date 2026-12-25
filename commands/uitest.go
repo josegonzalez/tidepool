@@ -21,13 +21,14 @@ import (
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/recording"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // The browser tests (test/ui) build the binary with the uitest tag, which
 // adds these hooks; release builds never have them.
 func init() {
-	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, dial: uiTestDial, rules: map[string]auth.Rule{
+	uiTest = &uiTestHooks{routes: uiTestRoutes, viewer: uiTestViewer, dial: uiTestDial, guest: uiTestGuest, rules: map[string]auth.Rule{
 		// Any signed-in browser test may publish entries.
 		"POST /test/activity":          {},
 		"POST /test/activity/seed":     {},
@@ -310,3 +311,8 @@ func sftpSteps(tap gateway.SessionTap) []func() error {
 		func() error { return tap.Request(false, "exit-status", ssh.Marshal(struct{ Status uint32 }{0})) },
 	}
 }
+
+// uiTestGuest stands in for the agents that make the accounts of the
+// users servers are shared with (§7.17.1): the browser tests' servers
+// have no agent, and their shell takes any login.
+func uiTestGuest(context.Context, string, tunnel.GuestRequest) (int, error) { return 0, nil }
