@@ -17,6 +17,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 // session is an authenticated connection: its routing, hop and
@@ -221,7 +222,7 @@ func (ss *session) run(ctx context.Context) {
 				return
 			}
 			defer slot.Close()
-			proxySession(client, nc, ss.openTap(ctx, t, slot))
+			proxySession(client, nc, ss.openTap(ctx, t, slot), ss.srv.clock)
 		})
 	}
 	ss.c.closeBy(byUser)
@@ -397,7 +398,7 @@ func requested(name string) string {
 // proxySession proxies one session channel to a session of its own on
 // the server: data both ways, the server's stderr, and the requests
 // toServer and toUser allow, with tap seeing all of it.
-func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap) {
+func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap, clk clock.Clock) {
 	up, upReqs, err := client.OpenChannel("session", nc.ExtraData())
 	if err != nil {
 		reason, msg := ssh.ConnectionFailed, "the server refused the session"
@@ -413,15 +414,15 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap) {
 		_ = up.Close()
 		return
 	}
-	bridge(up, upReqs, down, downReqs, tap, false, nil)
+	bridge(up, upReqs, down, downReqs, tap, clk, false, nil)
 }
 
 // bridge relays an open session between the server's channel (up) and
 // the user's (down), with tap seeing all of it; started is set when the
 // session's shell, command or subsystem already started, and live when
 // that was a shell or a command with a terminal, which goes live.
-func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, started bool,
-	live *liveStart) {
+func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, clk clock.Clock,
+	started bool, live *liveStart) {
 	t := &tapped{tap: tap, down: down, up: up, started: started}
 	defer t.close()
 	t.bind()
@@ -437,9 +438,16 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	}
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down.Stderr(), stderr}, up.Stderr()) })
 	// The end of the server's output is passed on once both of its
-	// streams have ended; the channel's EOF can't race a write.
+	// streams have ended; the channel's EOF can't race a write. It waits
+	// for the exit status, which usually follows: a client whose input
+	// ended too, as one on a shared connection, closes its channel at the
+	// end of the output, and nothing can be sent on it after.
+	exited, held := make(chan struct{}), make(chan struct{})
+	exit := sync.OnceFunc(func() { close(exited) })
 	go func() {
 		data.Wait()
+		holdEnd(exited, clk)
+		close(held)
 		t.waitTold()
 		t.eofMu.Lock()
 		t.eof = true
@@ -465,8 +473,14 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// from the server that waits for the user's answer, such as a
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
-	forward(upReqs, down, toUser, data.Wait, t.request(false), nil, &t.turn, false)
-	data.Wait()
+	forward(upReqs, down, toUser, data.Wait, t.request(false), func(req *ssh.Request, _ bool) {
+		if isExit(req.Type) {
+			exit()
+		}
+	}, &t.turn, false)
+	// The server's side closed: no status follows.
+	exit()
+	<-held
 	t.waitTold()
 	// An end under way finishes first, its exit status included, and
 	// none starts after.
@@ -480,6 +494,25 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	}
 	t.turn.Unlock()
 }
+
+// exitWait is how long the end of a session's output waits for the exit
+// status. The user of a command that closes its output and runs on sees
+// the end of the output that much later.
+const exitWait = time.Second
+
+// holdEnd waits until exited is closed, for exitWait at most.
+func holdEnd(exited <-chan struct{}, clk clock.Clock) {
+	timer := clk.NewTimer(exitWait)
+	defer timer.Stop()
+	select {
+	case <-exited:
+	case <-timer.C():
+	}
+}
+
+// isExit reports whether a request from the server says how the session's
+// command ended.
+func isExit(typ string) bool { return typ == "exit-status" || typ == "exit-signal" }
 
 // forward sends the requests allowed names from reqs to dst, with dst's
 // answers, and refuses the rest, each holding turn; one that wants an
@@ -497,7 +530,7 @@ func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool,
 			}
 			continue
 		}
-		if before != nil && (req.Type == "exit-status" || req.Type == "exit-signal") {
+		if before != nil && isExit(req.Type) {
 			before()
 		}
 		if !see(req) {

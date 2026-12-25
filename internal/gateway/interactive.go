@@ -316,7 +316,7 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	if f.in != nil {
 		down = inputChannel{Channel: f.ch, in: f.in}
 	}
-	bridge(up, upReqs, down, f.reqs, tap, true, f.liveStart(granted))
+	bridge(up, upReqs, down, f.reqs, tap, f.ss.srv.clock, true, f.liveStart(granted))
 }
 
 // inputChannel is a session channel whose input was read for the menu:
