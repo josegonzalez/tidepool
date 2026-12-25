@@ -291,6 +291,13 @@ func TestServerEndsSessions(t *testing.T) {
 	if r := <-tap.closed; r != gateway.EndGateway {
 		t.Errorf("reason = %q", r)
 	}
+	// The server forgets the session just after its tap closes, and End
+	// counts each one it still has.
+	until(t, "the server forgetting the ended session", func() bool {
+		h.srv.mu.Lock()
+		defer h.srv.mu.Unlock()
+		return len(h.srv.conns) == 0
+	})
 	// A revocation ends the account's sessions.
 	h.taps.fail = ""
 	c = h.dial()

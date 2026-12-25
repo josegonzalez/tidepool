@@ -1,7 +1,6 @@
 package directsession
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,9 +104,9 @@ type Server struct {
 	o   ServerOptions
 	log *slog.Logger
 
-	// noticeTimeout bounds a notice's write; noticeWriteTimeout but in
-	// tests.
-	noticeTimeout time.Duration
+	// noticeBy, when set, is when a notice written now must have been
+	// taken; noticeWriteTimeout from now but in tests.
+	noticeBy func() time.Time
 
 	mu    sync.Mutex
 	ln    *net.UnixListener
@@ -305,7 +304,7 @@ func (s *Server) Notify(msg string) int {
 	for c, l := range conns {
 		l.mu.Lock()
 		if l.started && !l.ended && !l.quiet && !l.dropped {
-			_ = c.SetWriteDeadline(time.Now().Add(cmp.Or(s.noticeTimeout, noticeWriteTimeout)))
+			_ = c.SetWriteDeadline(s.noticeDeadline())
 			if err := WriteJSON(c, FrameNotice, Message{Message: msg}); err != nil {
 				l.dropped = true
 				_ = c.Close()
@@ -321,6 +320,15 @@ func (s *Server) Notify(msg string) int {
 
 // noticeWriteTimeout bounds writing a notice to one session's recorder.
 const noticeWriteTimeout = 5 * time.Second
+
+// noticeDeadline is when a notice written now must have been taken. It
+// is a socket's deadline, so it is in real time, not the server's clock's.
+func (s *Server) noticeDeadline() time.Time {
+	if s.noticeBy != nil {
+		return s.noticeBy()
+	}
+	return time.Now().Add(noticeWriteTimeout)
+}
 
 // liveOf is the live session of c.
 func (s *Server) liveOf(c *net.UnixConn) *live {
@@ -455,7 +463,7 @@ func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, t g
 	err := WriteJSON(c, FrameAccept, acc)
 	if err == nil && fresh && !l.quiet && s.o.Notice != nil {
 		if msg := s.o.Notice(); msg != "" {
-			_ = c.SetWriteDeadline(time.Now().Add(cmp.Or(s.noticeTimeout, noticeWriteTimeout)))
+			_ = c.SetWriteDeadline(s.noticeDeadline())
 			err = WriteJSON(c, FrameNotice, Message{Message: msg})
 			_ = c.SetWriteDeadline(time.Time{})
 		}

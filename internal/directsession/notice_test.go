@@ -1,7 +1,12 @@
 package directsession
 
 import (
+	"errors"
+	"io"
+	"net"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,41 +85,63 @@ func TestWrapNotice(t *testing.T) {
 // TestNoticeStalls: a recorder that stops reading has its notice's write
 // time out, which may leave part of a frame behind, so its connection is
 // closed and the session ends as the client's; the other sessions, and
-// the server, go on.
+// the server, go on. The test sets the write's deadline: an hour away no
+// write is late, and at the epoch every write is.
 func TestNoticeStalls(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, 1000)
-	h.srv.noticeTimeout = 20 * time.Millisecond
-	stuck := h.dial()
+	var late atomic.Bool
+	taps := &tapper{taps: make(chan *fakeTap, 4)}
+	path := filepath.Join(socketDir(t), "run", "s.sock")
+	srv, _ := serve(t, path, taps, nil)
+	srv.noticeBy = func() time.Time {
+		if late.Load() {
+			return time.Unix(0, 0)
+		}
+		return time.Now().Add(time.Hour)
+	}
+	stuck := dialT(t, path)
 	_ = WriteJSON(stuck, FrameHello, Hello{Request: RequestShell, PTY: true})
-	expect(t, stuck, FrameAccept)
-	tap := <-h.taps.taps
-	// The stuck recorder reads nothing more, so its socket fills.
-	long := strings.Repeat("x", 900)
-	for i := 0; h.srv.Notify(long) == 1; i++ {
-		if i > 100000 {
-			t.Fatal("the notices never stalled")
-		}
+	expectIn(t, stuck, FrameAccept)
+	tap := recv(t, taps.taps, "the session's tap")
+	// In time, it gets its notices.
+	if n := srv.Notify(notice); n != 1 {
+		t.Fatalf("notified %d sessions, want 1", n)
 	}
-	select {
-	case r := <-tap.closed:
-		if r != gateway.EndClient {
-			t.Errorf("reason = %q, want %q", r, gateway.EndClient)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stalled session didn't end")
+	expectIn(t, stuck, FrameNotice)
+	// Its next one is late.
+	late.Store(true)
+	if n := srv.Notify(notice); n != 0 {
+		t.Fatalf("notified %d stalled sessions", n)
 	}
-	if n := h.srv.Notify(notice); n != 0 {
+	if r := recv(t, tap.closed, "the stalled session's end"); r != gateway.EndClient {
+		t.Errorf("reason = %q, want %q", r, gateway.EndClient)
+	}
+	// Its connection is closed, with no notice on it.
+	_ = stuck.SetReadDeadline(time.Now().Add(waitTime))
+	if typ, b, err := ReadFrame(stuck); !errors.Is(err, io.EOF) {
+		t.Errorf("after the stall: frame = %q %s, %v; want EOF", typ, b, err)
+	}
+	late.Store(false)
+	if n := srv.Notify(notice); n != 0 {
 		t.Errorf("notified %d sessions after the stall", n)
 	}
 	// A new session still gets them.
-	sh := h.dial()
+	sh := dialT(t, path)
 	_ = WriteJSON(sh, FrameHello, Hello{Request: RequestShell, PTY: true})
-	expect(t, sh, FrameAccept)
-	<-h.taps.taps
-	if n := h.srv.Notify(notice); n != 1 {
+	expectIn(t, sh, FrameAccept)
+	recv(t, taps.taps, "the new session's tap")
+	if n := srv.Notify(notice); n != 1 {
 		t.Errorf("notified %d sessions, want 1", n)
 	}
+	expectIn(t, sh, FrameNotice)
+}
+
+// expectIn is expect, failing the test when no frame comes in waitTime.
+func expectIn(t *testing.T, c net.Conn, want byte) []byte {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(waitTime))
+	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
+	return expect(t, c, want)
 }
 
 // TestServerStartNotice: a new session but a file transfer's gets the
