@@ -158,6 +158,32 @@ type syncer struct {
 	// that comes before a stop or terminate, and keeps it from starting
 	// until the func it returns is called with the push's error.
 	quiesce func(ctx context.Context) func(error)
+	// hold, when set, keeps an upgrade from replacing the process until
+	// the func it returns is called. It reports false when a push should
+	// wait for the upgrade instead (booter.holdPush).
+	hold func(final bool) (func(), bool)
+}
+
+// maxPushHold is how long an upgrade waits for an interval's push: one
+// that takes longer, as when its owner stopped the worker, is cut short,
+// and the next push goes on from the files it stored. A final push has its
+// own limit (finalPushLimit).
+const maxPushHold = 10 * time.Minute
+
+// holdUpgrade is hold for an interval's push, for at most maxPushHold.
+func (s *syncer) holdUpgrade() (func(), bool) {
+	if s.hold == nil {
+		return func() {}, true
+	}
+	release, ok := s.hold(false)
+	if !ok {
+		return nil, false
+	}
+	t := s.clock.AfterFunc(maxPushHold, release)
+	return func() {
+		t.Stop()
+		release()
+	}, true
 }
 
 // note tells noteNew whether the restore found the home new.
@@ -267,9 +293,10 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 	})
 }
 
-// run runs one job and reports it to the control server. final is a
-// push the control server asked for before it stops or terminates the
-// server.
+// run runs one job and reports it to the control server. A restore whose
+// report the control server didn't take failed (reportRestored); any other
+// report is best effort. final is a push the control server asked for
+// before it stops or terminates the server.
 func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
 	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: s.vmID, Final: final}
 	res, err := s.work(ctx, job, uid, gid, s.broker(req))
@@ -288,7 +315,13 @@ func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.Agent
 			rep.Warnings = &w
 		}
 	}
-	// The report is best effort: the outcome stands either way.
+	if op == homesync.OpRestore && err == nil {
+		// The home is whole, whatever comes of the report: when only its
+		// answer is lost, a final push may already be due.
+		s.partial = false
+		return res, s.reportRestored(ctx, req, rep)
+	}
+	// The outcome stands whether the report arrives or not.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attemptTimeout)
 	defer cancel()
 	if rerr := req(rctx, http.MethodPost, "/agent/sync/report", rep, nil); rerr != nil {
@@ -328,6 +361,31 @@ func (s *syncer) unlockPush() {
 	go func() { <-left; s.push.unlock() }()
 }
 
+// reportRestored reports a restore that succeeded, again until the control
+// server takes it or ctx ends: until then the server counts as holding an
+// incomplete home, which no push stores.
+func (s *syncer) reportRestored(ctx context.Context, req syncRequester, rep gen.AgentSyncReport) error {
+	backoff := DefaultBackoff
+	for {
+		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		err := req(rctx, http.MethodPost, "/agent/sync/report", rep, nil)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		err = fmt.Errorf("reporting the restored home: %w", err)
+		if ae, ok := errors.AsType[*APIError](err); ok && ae.Status < 500 && ae.Status != http.StatusTooManyRequests {
+			return err
+		}
+		s.log.Warn("agent: reporting a sync home restore failed; trying again", slog.String("error", err.Error()))
+		select {
+		case <-ctx.Done():
+			return err
+		case <-s.clock.After(backoff.Next()):
+		}
+	}
+}
+
 // restore is the sync_restore step: it takes the lease when it is free,
 // pushes a holder's unpushed changes, and otherwise restores the home.
 func (s *syncer) restore(ctx context.Context) (string, error) {
@@ -364,7 +422,6 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.partial = false
 	// Only the writer's home is new: a reader, as a snapshot_copy one
 	// that restores a snapshot, never pushes, so a seed it wrote would
 	// never reach the home (§7.9.2.1).
@@ -381,11 +438,20 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 
 // pushIfHolder pushes the home when the server holds the lease with a
 // finished restore, reporting whether it pushed. final is the push
-// before a stop or terminate (homesync.Job.Final).
+// before a stop or terminate (homesync.Job.Final), which holds an upgrade
+// itself (serve). An upgrade waits for any other push, which waits for an
+// upgrade in turn: it is left to the next interval.
 func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 	plan, uid, gid, req := s.state()
 	if plan == nil || req == nil {
 		return false, errNoSyncPlan
+	}
+	if !final {
+		release, ok := s.holdUpgrade()
+		if !ok {
+			return false, nil
+		}
+		defer release()
 	}
 	if err := s.push.lock(ctx); err != nil {
 		return false, errSyncUnderWay(err)
@@ -424,6 +490,12 @@ func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, finalPushLimit)
 	defer cancel()
+	if s.hold != nil {
+		// Before the writers end, as an upgrade that waits for them would
+		// come in and cut the push short.
+		release, _ := s.hold(true)
+		defer release()
+	}
 	pushed := func(error) {}
 	if s.quiesce != nil {
 		pushed = s.quiesce(ctx)

@@ -405,6 +405,13 @@ func (s *Service) SyncLeaseOf(ctx context.Context, vmID string, take bool) (Sync
 				}
 				r = syncRow{holder: v.ID}
 			}
+		} else if take && r.ready && !r.unpushed {
+			// A restore begins over what an earlier one left, and until it
+			// succeeded the home may hold only some of its files.
+			if err := s.forgetRestoreTx(ctx, tx, v.ID); err != nil {
+				return err
+			}
+			r.ready = false
 		}
 		out.Role = SyncReader
 		if r.holder == v.ID {
@@ -443,6 +450,16 @@ func (s *Service) takeLeaseTx(ctx context.Context, tx *sql.Tx, v VM, was string)
 		return err
 	}
 	return s.eventTx(ctx, tx, v.ID, "sync", "took the sync home's write lease: this server pushes the home")
+}
+
+// forgetRestoreTx forgets that the restore of the lease holder id
+// succeeded, and any changes it didn't push: its home isn't the one they
+// were said of, or is about to be restored again. Nothing pushes it until
+// a restore succeeds.
+func (s *Service) forgetRestoreTx(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE sync_homes SET lease_ready = 0, unpushed = 0, final_since = NULL, updated_at = ?
+		WHERE lease_vm_id = ?`, s.clock.Now().UTC(), id)
+	return err
 }
 
 // releaseLeaseTx drops v's lease, when it holds it, audited as action

@@ -191,9 +191,8 @@ func TestStopEndsAHomeApply(t *testing.T) {
 		t.Errorf("the apply's end = %v", err)
 	}
 	e.clock.Advance(finalPushHold)
-	if !a.boot.claim() {
-		t.Fatal("no claim after the apply")
-	}
+	// The push holds an upgrade until its answer is sent.
+	eventually(t, "a claim after the apply", a.boot.claim)
 	upgrading, over := context.WithTimeout(t.Context(), 5*time.Second)
 	defer over()
 	if _, err := a.homeApply(upgrading, &homeseed.Preview{}); err == nil || err.Error() != upgradingError {
@@ -307,7 +306,13 @@ func TestStopEndsTheBootstrap(t *testing.T) {
 		var next gen.AgentBootstrap
 		_ = json.Unmarshal([]byte(plan("r2")), &next)
 		a.boot.plan(t.Context(), next, a.boot.epoch())
-		a.boot.waitIdle(t.Context())
+		// The push itself holds the booter, so only a run is waited for.
+		a.boot.mu.Lock()
+		began := a.boot.done
+		a.boot.mu.Unlock()
+		if began != nil {
+			<-began
+		}
 		if _, n := count(); n != 1 {
 			t.Errorf("%d runs began by the push's end", n)
 		}

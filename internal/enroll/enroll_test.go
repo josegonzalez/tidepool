@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"database/sql"
 	"encoding/pem"
 	"errors"
 	"strings"
@@ -170,6 +171,33 @@ func TestCreateAndJoin(t *testing.T) {
 	}
 	if got := e.actions(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("audit =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestOnServerJoin: the hook runs in the join's transaction, after the
+// server's earlier certificates are revoked, and its error refuses the join
+// and leaves the token usable.
+func TestOnServerJoin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	bad := errors.New("no")
+	fail := bad
+	var live int
+	e.svc.OnServerJoin(func(ctx context.Context, tx *sql.Tx, id string) error {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM agent_certs WHERE agent_id = ? AND revoked_at IS NULL`, id).Scan(&live); err != nil {
+			return err
+		}
+		return fail
+	})
+	v, _ := e.vmToken(t, "vm1")
+	if _, err := e.svc.Join(e.ctx, v, newCSR(t)); !errors.Is(err, bad) {
+		t.Fatalf("Join() = %v", err)
+	}
+	fail = nil
+	for _, token := range []string{v, func() string { v, _ := e.vmToken(t, "vm1"); return v }()} {
+		if _, err := e.svc.Join(e.ctx, token, newCSR(t)); err != nil || live != 1 {
+			t.Errorf("Join() = %v with %d live certificates", err, live)
+		}
 	}
 }
 

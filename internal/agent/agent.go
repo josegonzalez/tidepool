@@ -286,6 +286,7 @@ func New(o Options) (*Agent, error) {
 	a.stop.clock = a.clock
 	a.sync.quiesce = a.beginFinalPush
 	a.boot.replan = a.replan
+	a.sync.hold = a.boot.holdPush
 	a.boot.syncRestore = a.sync.restore
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
