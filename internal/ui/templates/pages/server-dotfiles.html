@@ -1,0 +1,13 @@
+{{/* Why a run of the owner's dotfiles couldn't be started on a server
+     (PRD §7.20.1). A run that starts goes back to the server's page,
+     whose progress log shows it. */}}
+{{define "content" -}}
+{{- with .Page}}
+<div class="server-home">
+  <p><a href="/vms/{{.ID}}">← {{.Name}}</a></p>
+  <h1>Dotfiles on {{.Name}}</h1>
+  <p class="form-error" role="alert" data-dotfiles-error>{{.Error}}</p>
+  <p class="form-actions"><a class="btn" href="/vms/{{.ID}}">Back to the server</a></p>
+</div>
+{{- end}}
+{{- end}}

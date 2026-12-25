@@ -99,7 +99,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M10.1 HTTP previews
 - [x] M10.2 TCP forwarding
 - [x] M10.3 secrets
-- [ ] M10.4 dotfiles, repo clone and devcontainers
+- [x] M10.4 dotfiles, repo clone and devcontainers (sessions inside the devcontainer and the host shell are pending, §7.20.3, #260)
 - [x] M10.5 non-interactive jobs
 - [ ] M10.6 sharing
 

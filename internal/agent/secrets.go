@@ -298,6 +298,7 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 		if err := s.writeSecretEnv(ctx, a, nil); err != nil {
 			return "", fmt.Errorf("removing the secret variables: %w", err)
 		}
+		s.owner.setSecretFiles(a, nil)
 		return "the server has no secret refs", nil
 	}
 	ss := s.fetcher.sessions(p.Secrets.Stores)
@@ -385,6 +386,10 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 	var files bytes.Buffer
 	st := homeseed.NewStream(&files)
 	nfiles := 0
+	// What the files hold is masked in what the owner's commands print
+	// (§7.20.1), as the variables' values are.
+	held := map[string][]byte{}
+	defer func() { s.owner.setSecretFiles(a, held) }()
 	for _, f := range use {
 		switch {
 		case f.ref.Env != nil:
@@ -393,6 +398,7 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 			if err := st.File(*f.ref.File, f.mode, f.value); err != nil {
 				return "", fmt.Errorf("the secret %s: %w", secretName(f.ref.Source), err)
 			}
+			held[*f.ref.File] = f.value
 			nfiles++
 		}
 		fetched = append(fetched, secretName(f.ref.Source))

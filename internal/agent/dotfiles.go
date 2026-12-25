@@ -1,0 +1,977 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/directsession"
+	"github.com/josegonzalez/tidepool/internal/dotfiles"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+)
+
+// The owner's own steps (§7.20): their dotfiles and setup script in a
+// new home, the repository the server was created with, and its
+// devcontainer. Each runs as the owner, with their groups, home and
+// secret variables, as a login of theirs would, and never as root. They
+// are the owner's own inputs, so a failure of theirs never fails the
+// server: the step succeeds, and its line in the progress log says what
+// failed, with the end of the output. Each is tried once, since a
+// script may not be safe to run twice. The owner's home may be one root
+// can't read, as a root-squashed NFS export or a FUSE mount, so what is
+// there is asked as the owner too, never by the agent itself. What the
+// commands print leaves the agent with the owner's secrets masked: the
+// values of their secret variables, and what their secret files hold.
+
+const (
+	// dotfilesTimeout bounds the dotfiles step, and a run the owner asks
+	// for: the clone, the install command and the setup script.
+	dotfilesTimeout = 10 * time.Minute
+	// repoTimeout bounds the clone of the server's repository.
+	repoTimeout = 15 * time.Minute
+	// devcontainerTimeout bounds building and starting a devcontainer.
+	devcontainerTimeout = 30 * time.Minute
+	// cleanTimeout bounds removing what a failed clone left.
+	cleanTimeout = time.Minute
+	// maxDotfiles bounds GET /agent/dotfiles's answer: a 64 KiB script,
+	// more once escaped.
+	maxDotfiles = 1 << 20
+	// ownerPath is the PATH the owner's commands get.
+	ownerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	// gitSSH is the ssh git runs: it never asks, and trusts a host's key
+	// the first time it sees it, as there is no one to ask.
+	gitSSH = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+)
+
+// devcontainerFiles are where a repository's devcontainer.json may be.
+var devcontainerFiles = []string{".devcontainer/devcontainer.json", ".devcontainer.json"}
+
+// OwnerCommand is a command the agent runs as a server's owner.
+type OwnerCommand struct {
+	// Dir is where it runs.
+	Dir  string
+	Name string
+	Args []string
+	// Env is its environment, whole.
+	Env []string
+	// Groups are the account's other groups.
+	Groups []uint32
+	// Stdin is what the command reads; nothing when empty.
+	Stdin string
+}
+
+// readScript is the sh line that runs a script given on its input: it
+// reads all of it first, so the script isn't among the arguments, where
+// every account on the server could read it, and a command of the
+// script's that reads its input finds it at its end rather than the
+// script's own lines.
+const readScript = `script=$(cat) && eval "$script"`
+
+// OwnerRunner runs a command as the account, writing the end of what it
+// prints to out, until it exits or ctx ends. The command reads its
+// Stdin, and nothing without one: its input is /dev/null.
+type OwnerRunner func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error
+
+// execOwner runs commands with the account's uid, gid and groups, their
+// output in a file in dir, as runCommand's, so a daemon a script leaves
+// running doesn't hold the command up. An agent that isn't root runs
+// only an account of its own uid.
+func execOwner(dir string) OwnerRunner {
+	return func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error {
+		if dir != "" {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return err
+			}
+		}
+		f, err := os.CreateTemp(dir, "command-*.out")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}()
+		cmd := exec.CommandContext(ctx, c.Name, c.Args...) // #nosec G204 -- the owner's own commands, run as the owner.
+		cmd.Dir, cmd.Env = c.Dir, c.Env
+		cmd.Stdout, cmd.Stderr = f, f
+		if c.Stdin != "" {
+			cmd.Stdin = strings.NewReader(c.Stdin)
+		}
+		cmd.WaitDelay = commandWait
+		setProcessGroup(cmd)
+		switch euid := os.Geteuid(); {
+		case euid == 0:
+			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: c.Groups} // #nosec G115 -- checked above 0.
+		case euid != a.Uid:
+			return fmt.Errorf("the agent runs as uid %d, so it can't run commands as uid %d", euid, a.Uid)
+		}
+		err = cmd.Run()
+		copyTail(out, f.Name())
+		return err
+	}
+}
+
+// ownerSteps runs the owner's own steps.
+type ownerSteps struct {
+	sys System
+	// fetch reads a JSON answer from the agent listener.
+	fetch func(ctx context.Context, path string, out any, limit int64) error
+	run   OwnerRunner
+	// secretEnv reads an account's secret variables (§7.19);
+	// directsession.ReadSecretEnv's when nil.
+	secretEnv func(uid int) []string
+	// mu holds one dotfiles run at a time: the step's, or one the owner
+	// asked for.
+	mu sync.Mutex
+	// stateDir keeps where the owner's secret files are (secretFilesName).
+	stateDir string
+	// now names a folder moved aside; the real time when nil.
+	now func() time.Time
+	// fileMu guards files: what each account's secret files hold, for
+	// masking, nil until the secrets step set it or it was read.
+	fileMu   sync.Mutex
+	files    map[string][]string
+	filesUID int
+}
+
+// secretVars are the account's secret variables (§7.19), as NAME=value.
+func (o *ownerSteps) secretVars(uid int) []string {
+	if o.secretEnv != nil {
+		return o.secretEnv(uid)
+	}
+	return directsession.ReadSecretEnv(directsession.SecretEnvFile(directsession.SecretEnvDir, uid))
+}
+
+// minMasked is the shortest secret value masked: a shorter one would
+// hide ordinary text more often than a secret.
+const minMasked = 4
+
+// maxMaskedFile is the largest secret file whose text is masked.
+const maxMaskedFile = 64 << 10
+
+// masked is what stands for a secret's value.
+const masked = "***"
+
+// cutMark starts output whose start was cut (tail.String).
+const cutMark = "...\n"
+
+// secretFilesName is the file in the state folder that keeps where the
+// owner's secret files are, so an agent that started again masks what
+// they hold. It never holds a secret.
+const secretFilesName = "secret-files.json"
+
+// secretFilesState is secretFilesName's content: the files the secrets
+// step wrote, and those of the home seed that hold a secret.
+type secretFilesState struct {
+	UID       int      `json:"uid"`
+	Paths     []string `json:"paths"`
+	SeedPaths []string `json:"seed_paths,omitempty"`
+}
+
+// The steps that write secret files, each of which keeps its own.
+const (
+	fromSecrets = "secrets"
+	fromSeed    = "seed"
+)
+
+// of is the paths the step keeps.
+func (st *secretFilesState) of(from string) *[]string {
+	if from == fromSeed {
+		return &st.SeedPaths
+	}
+	return &st.Paths
+}
+
+// maskable reports whether a secret's value is text worth masking.
+func maskable(v []byte) bool {
+	return len(v) >= minMasked && len(v) <= maxMaskedFile && utf8.Valid(v) && !bytes.ContainsRune(v, 0)
+}
+
+// setSecretFiles takes the secret files the secrets step wrote into the
+// account's home, by their paths in it, and what they hold.
+func (o *ownerSteps) setSecretFiles(a gen.AgentAccount, files map[string][]byte) {
+	o.keepSecretFiles(a, fromSecrets, files)
+}
+
+// setSeedSecretFiles takes the files of the account's home seed that
+// hold a secret (§7.9.2.1), as setSecretFiles does the secrets step's.
+func (o *ownerSteps) setSeedSecretFiles(a gen.AgentAccount, files map[string][]byte) {
+	o.keepSecretFiles(a, fromSeed, files)
+}
+
+// keepSecretFiles replaces the secret files a step keeps for the
+// account: what they hold, for this process, and where they are, in the
+// state folder, for the next.
+func (o *ownerSteps) keepSecretFiles(a gen.AgentAccount, from string, files map[string][]byte) {
+	if o == nil {
+		return
+	}
+	paths, values := []string{}, []string{}
+	for rel, v := range files {
+		paths = append(paths, path.Join("/home/"+a.Login, rel))
+		if maskable(v) {
+			values = append(values, string(v))
+		}
+	}
+	slices.Sort(paths)
+	o.fileMu.Lock()
+	defer o.fileMu.Unlock()
+	if o.files == nil || o.filesUID != a.Uid {
+		o.files, o.filesUID = map[string][]string{}, a.Uid
+	}
+	o.files[from] = values
+	if o.stateDir == "" {
+		return
+	}
+	st := o.secretFilesState(a)
+	*st.of(from) = paths
+	name := filepath.Join(o.stateDir, secretFilesName)
+	_ = os.Remove(name)
+	if b, err := json.Marshal(st); err == nil && len(st.Paths)+len(st.SeedPaths) > 0 && os.MkdirAll(o.stateDir, 0o700) == nil {
+		_ = writePrivate(name, b)
+	}
+}
+
+// secretFilesState reads where the account's secret files are from the
+// state folder: nothing for another account's, or without one.
+func (o *ownerSteps) secretFilesState(a gen.AgentAccount) secretFilesState {
+	var st secretFilesState
+	if b, err := os.ReadFile(filepath.Join(o.stateDir, secretFilesName)); o.stateDir == "" || err != nil || // #nosec G304 -- the agent's own file.
+		json.Unmarshal(b, &st) != nil || st.UID != a.Uid {
+		return secretFilesState{UID: a.Uid}
+	}
+	return st
+}
+
+// secretFiles is what the account's secret files hold: what the secrets
+// step and the home seed wrote, or, for those an agent that started
+// since didn't write, what the files hold now, read as the account.
+func (o *ownerSteps) secretFiles(a gen.AgentAccount) []string {
+	o.fileMu.Lock()
+	defer o.fileMu.Unlock()
+	if o.files == nil || o.filesUID != a.Uid {
+		o.files, o.filesUID = map[string][]string{}, a.Uid
+	}
+	var st *secretFilesState
+	out := []string{}
+	for _, from := range []string{fromSecrets, fromSeed} {
+		values, ok := o.files[from]
+		if !ok {
+			if st == nil {
+				read := o.secretFilesState(a)
+				st = &read
+			}
+			values = o.readSecretFiles(a, *st.of(from))
+			o.files[from] = values
+		}
+		out = append(out, values...)
+	}
+	return out
+}
+
+// readSecretFiles reads the files as the account, and returns what
+// those that are text worth masking hold.
+func (o *ownerSteps) readSecretFiles(a gen.AgentAccount, paths []string) []string {
+	values := []string{}
+	if o.run == nil || len(paths) == 0 {
+		return values
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cleanTimeout)
+	defer cancel()
+	for _, p := range paths {
+		var out bytes.Buffer
+		err := o.run(ctx, a, OwnerCommand{Dir: "/", Name: "/bin/sh", Args: []string{"-c", `test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`, "sh", p},
+			Env: []string{"PATH=" + ownerPath}, Groups: o.groups(a.Login)}, &out)
+		if err == nil && maskable(out.Bytes()) {
+			values = append(values, out.String())
+		}
+	}
+	return values
+}
+
+// secretValues are the account's secrets worth masking, longest first:
+// the values of its secret variables and what its secret files hold,
+// each as it is and without the space around it, as a command that
+// prints one often leaves it.
+func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
+	if o == nil {
+		return nil
+	}
+	var out []string
+	add := func(v string) {
+		for _, v := range []string{v, strings.TrimSpace(v)} {
+			if len(v) >= minMasked && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	for _, kv := range o.secretVars(a.Uid) {
+		_, v, _ := strings.Cut(kv, "=")
+		add(v)
+	}
+	for _, v := range o.secretFiles(a) {
+		add(v)
+	}
+	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out
+}
+
+// maskSecrets replaces each of values in text with "***", values that
+// overlap or touch with one. Text that starts with the mark of a cut
+// may begin with the end of a value, which is masked too.
+func maskSecrets(text string, values []string) string { return maskText(text, values, false) }
+
+// maskText is maskSecrets for text whose start is known to be cut, or
+// not: where a cut may have split a value, at the text's start or after
+// its mark, any end of a value that stands there is masked, however
+// short; elsewhere only an end of minMasked bytes or more at the start.
+func maskText(text string, values []string, cut bool) string {
+	if text == "" || len(values) == 0 {
+		return text
+	}
+	type span struct{ a, b int }
+	var spans []span
+	for _, v := range values {
+		for i := 0; i < len(text); {
+			j := strings.Index(text[i:], v)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{i + j, i + j + len(v)})
+			i += j + 1
+		}
+	}
+	at, least := 0, minMasked
+	if cut {
+		least = 1
+	} else if strings.HasPrefix(text, cutMark) {
+		at, least = len(cutMark), 1
+	}
+	best := 0
+	for _, v := range values {
+		for n := min(len(v)-1, len(text)-at); n >= least && n > best; n-- {
+			if strings.HasPrefix(text[at:], v[len(v)-n:]) {
+				best = n
+				break
+			}
+		}
+	}
+	if best > 0 {
+		spans = append(spans, span{at, at + best})
+	}
+	if len(spans) == 0 {
+		return text
+	}
+	slices.SortFunc(spans, func(x, y span) int { return x.a - y.a })
+	var b strings.Builder
+	pos, end := 0, -1
+	for _, sp := range spans {
+		if sp.a > end {
+			if end >= 0 {
+				b.WriteString(masked)
+				pos = end
+			}
+			b.WriteString(text[pos:sp.a])
+			pos, end = sp.a, sp.b
+		} else {
+			end = max(end, sp.b)
+		}
+	}
+	b.WriteString(masked)
+	b.WriteString(text[end:])
+	return b.String()
+}
+
+// maskOutput is what a command printed, kept in t, with the secrets
+// masked: before anything cuts it further, so no cut splits a value.
+func maskOutput(t *tail, values []string) string {
+	t.mu.Lock()
+	raw, cut := string(t.buf), t.cut || len(t.buf) >= outputKeep
+	t.mu.Unlock()
+	return maskText(raw, values, cut)
+}
+
+// ownerResult is what one of the owner's steps did.
+type ownerResult struct {
+	// done are what ran, and failed what didn't, in order.
+	done, failed []string
+	output       string
+	// unread means the owner's settings couldn't be read, so nothing
+	// ran and the home still waits for its dotfiles.
+	unread bool
+}
+
+func (r ownerResult) ok() bool { return len(r.failed) == 0 }
+
+// detail is the result as one line: what failed first.
+func (r ownerResult) detail() string {
+	parts := append(append([]string{}, r.failed...), r.done...)
+	if len(parts) == 0 {
+		return "there was nothing to run"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// text is the result as a step's line in the progress log.
+func (r ownerResult) text() string {
+	if r.output == "" {
+		return r.detail()
+	}
+	return r.detail() + "\n" + r.output
+}
+
+// account checks the account has what running as it needs, and returns
+// its home.
+func (o *ownerSteps) account(a gen.AgentAccount) (string, error) {
+	if o == nil || o.run == nil {
+		return "", errors.New("the agent can't run commands as the owner")
+	}
+	if !loginRE.MatchString(a.Login) || a.Uid <= 0 || a.Gid <= 0 {
+		return "", fmt.Errorf("the account %q has no login, uid and gid to run commands as", a.Login)
+	}
+	return "/home/" + a.Login, nil
+}
+
+// groups are the account's other groups, as /etc/group lists them, so
+// its commands run with what a login of the account has, such as the
+// docker group.
+func (o *ownerSteps) groups(login string) []uint32 {
+	data, err := o.sys.ReadFile(groupFile)
+	if err != nil {
+		return []uint32{}
+	}
+	out := []uint32{}
+	for line := range strings.Lines(string(data)) {
+		f := strings.Split(strings.TrimSpace(line), ":")
+		if len(f) < 4 {
+			continue
+		}
+		gid, err := strconv.ParseUint(f[2], 10, 32)
+		if err != nil {
+			continue
+		}
+		for m := range strings.SplitSeq(f[3], ",") {
+			if m == login {
+				out = append(out, uint32(gid)) // #nosec G115 -- parsed as 32 bits.
+			}
+		}
+	}
+	return out
+}
+
+// env is the environment of the owner's commands: a login's, with the
+// account's secret variables, and git set never to ask.
+func (o *ownerSteps) env(a gen.AgentAccount, home string) []string {
+	env := []string{"PATH=" + ownerPath, "HOME=" + home, "USER=" + a.Login, "LOGNAME=" + a.Login, "SHELL=/bin/sh",
+		"LANG=C.UTF-8", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=" + gitSSH}
+	// A secret variable never replaces the ones above.
+	for _, kv := range o.secretVars(a.Uid) {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, "GIT_") && !hasEnv(env, name) {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+// hasEnv reports whether env sets the variable.
+func hasEnv(env []string, name string) bool {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// ownerRun is one of the owner's steps under way: the account's
+// commands, their results gathered in res.
+type ownerRun struct {
+	o      *ownerSteps
+	a      gen.AgentAccount
+	home   string
+	env    []string
+	groups []uint32
+	// secrets are the values masked in what leaves the agent, and
+	// longest the longest's length.
+	secrets []string
+	longest int
+	// note is told each command before it runs, when set.
+	note func(what string)
+	res  ownerResult
+	out  *tail
+}
+
+func (o *ownerSteps) begin(a gen.AgentAccount, home string) *ownerRun {
+	r := &ownerRun{o: o, a: a, home: home, env: o.env(a, home), groups: o.groups(a.Login), secrets: o.secretValues(a),
+		out: newTail(maxStepOutput)}
+	for _, v := range r.secrets {
+		r.longest = max(r.longest, len(v))
+	}
+	return r
+}
+
+// cmd is a command of the owner's.
+func (r *ownerRun) cmd(dir, name string, args ...string) OwnerCommand {
+	return OwnerCommand{Dir: dir, Name: name, Args: args, Env: r.env, Groups: r.groups}
+}
+
+// quiet runs a command as the owner without noting it, its output
+// written to out.
+func (r *ownerRun) quiet(ctx context.Context, dir string, out io.Writer, name string, args ...string) error {
+	return r.o.run(ctx, r.a, r.cmd(dir, name, args...), out)
+}
+
+// sh runs a line of sh as the owner, the paths its "$1" and "$2".
+func (r *ownerRun) sh(ctx context.Context, line string, paths ...string) error {
+	return r.quiet(ctx, r.home, io.Discard, "/bin/sh", append([]string{"-c", line, "sh"}, paths...)...)
+}
+
+// is asks, as the owner, whether test's flag holds of the path: e for a
+// path that is there, f for a regular file, x for one the owner may
+// execute.
+func (r *ownerRun) is(ctx context.Context, flag, path string) bool {
+	return r.sh(ctx, `test -`+flag+` "$1"`, path) == nil
+}
+
+// do runs a command as the owner and notes what it did as what, or why
+// it failed. It reports whether it succeeded.
+func (r *ownerRun) do(ctx context.Context, what, dir string, name string, args ...string) bool {
+	return r.exec(ctx, what, r.cmd(dir, name, args...))
+}
+
+// script runs text as the owner's sh script, in dir, as do does a
+// command: sh reads it whole from its input (readScript).
+func (r *ownerRun) script(ctx context.Context, what, dir, text string) bool {
+	c := r.cmd(dir, "/bin/sh", "-c", readScript)
+	c.Stdin = text
+	return r.exec(ctx, what, c)
+}
+
+// exec is do for a command made already. What the command prints is
+// masked whole, before the run's output keeps its end.
+func (r *ownerRun) exec(ctx context.Context, what string, c OwnerCommand) bool {
+	if ctx.Err() != nil {
+		r.res.failed = append(r.res.failed, what+" didn't run: the time ran out")
+		return false
+	}
+	if r.note != nil {
+		r.note(what)
+	}
+	raw := newTail(maxStepOutput + r.longest)
+	err := r.o.run(ctx, r.a, c, raw)
+	_, _ = io.WriteString(r.out, maskOutput(raw, r.secrets))
+	switch {
+	case err == nil:
+		r.res.done = append(r.res.done, what)
+		return true
+	case ctx.Err() != nil:
+		r.res.failed = append(r.res.failed, what+" ran out of time")
+	default:
+		r.res.failed = append(r.res.failed, what+" failed: "+err.Error())
+	}
+	return false
+}
+
+// end is the run's result, its secrets masked, or the context's error
+// when the run was stopped rather than out of time.
+func (r *ownerRun) end(ctx context.Context) (ownerResult, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ownerResult{}, ctx.Err()
+	}
+	// Each command's output was masked as it came, untrimmed.
+	r.res.output = strings.TrimSpace(r.out.String())
+	for _, list := range [][]string{r.res.done, r.res.failed} {
+		for i := range list {
+			list[i] = maskSecrets(list[i], r.secrets)
+		}
+	}
+	return r.res, nil
+}
+
+// git finds git, or notes that what couldn't be done without it.
+func (r *ownerRun) git(what string) (string, bool) {
+	git, err := r.o.sys.LookPath("git")
+	if err != nil {
+		r.res.failed = append(r.res.failed, what+" wasn't done: git isn't installed on this server")
+		return "", false
+	}
+	return git, true
+}
+
+// cloneTemp is the folder a clone into dir is made in, beside it, until
+// it is whole.
+func cloneTemp(dir string) string {
+	i := strings.LastIndexByte(dir, '/')
+	return dir[:i+1] + ".tidepool-clone-" + dir[i+1:]
+}
+
+// clone clones the repository into dir, noted as what: into a folder
+// beside it, which takes dir's place once the clone is whole, so a
+// clone that failed or was killed at its limit leaves nothing that
+// reads as done. What an earlier clone left half made goes first.
+// Nothing may be at dir.
+func (r *ownerRun) clone(ctx context.Context, what, git, url, branch, dir string) bool {
+	tmp := cloneTemp(dir)
+	clean := func() {
+		// Also once the time ran out, on a short limit of its own.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanTimeout)
+		defer cancel()
+		_ = r.sh(cctx, `rm -rf -- "$1"`, tmp)
+	}
+	clean()
+	args := []string{"clone"}
+	if branch != "" {
+		args = append(args, "--branch", branch)
+	}
+	n := len(r.res.done)
+	if !r.do(ctx, what, r.home, git, append(args, "--", url, tmp)...) {
+		clean()
+		return false
+	}
+	if err := r.sh(ctx, `test ! -e "$2" && mv -- "$1" "$2"`, tmp, dir); err != nil {
+		clean()
+		r.res.done = r.res.done[:n]
+		r.res.failed = append(r.res.failed, what+" failed: the clone couldn't be moved into place: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// origin is the URL the clone in dir was cloned from.
+func (r *ownerRun) origin(ctx context.Context, git, dir string) (string, error) {
+	var out strings.Builder
+	if err := r.quiet(ctx, dir, &out, git, "config", "--get", "remote.origin.url"); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// aside moves the folder at dir, which is in the home, to a name
+// beside it that says when, and returns the name. Nothing of the
+// owner's is ever removed: a clone they no longer want is theirs to
+// delete.
+func (r *ownerRun) aside(ctx context.Context, dir string) (string, error) {
+	now := time.Now
+	if r.o.now != nil {
+		now = r.o.now
+	}
+	old := dir + ".old-" + now().UTC().Format("20060102T150405Z")
+	if err := r.sh(ctx, `test ! -e "$2" && mv -- "$1" "$2"`, dir, old); err != nil {
+		return "", err
+	}
+	return old, nil
+}
+
+// runDotfiles runs the account's dotfiles (§7.20.1): it reads the
+// owner's settings, clones their dotfiles repository into ~/.dotfiles,
+// or updates the clone that is there, runs its install command, or the
+// first install script it has, and then the owner's setup script. An
+// error is the agent's own failure; the owner's are in the result, and
+// so are settings that can't be read. note, when set, is told each
+// command before it runs.
+func (o *ownerSteps) runDotfiles(ctx context.Context, a gen.AgentAccount, note func(what string)) (ownerResult, error) {
+	home, err := o.account(a)
+	if err != nil {
+		return ownerResult{}, err
+	}
+	var set gen.AgentDotfiles
+	if err := o.fetch(ctx, "/agent/dotfiles", &set, maxDotfiles); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ownerResult{}, ctx.Err()
+		}
+		return ownerResult{unread: true, failed: []string{"the dotfiles settings couldn't be read, so the dotfiles didn't run: " +
+			keepStart(strings.ReplaceAll(err.Error(), "\n", " "), maxReportedError/2)}}, nil
+	}
+	r := o.begin(a, home)
+	r.note = note
+	if set.Repo != "" {
+		r.dotfilesRepo(ctx, home, set)
+	}
+	if set.Script != "" {
+		r.script(ctx, "the setup script", home, set.Script)
+	}
+	return r.end(ctx)
+}
+
+// dotfilesRepo clones or updates the dotfiles repository and installs
+// it. A clone of another repository, as after the owner changed their
+// settings, or one whose origin git can't say, is moved aside, never
+// removed, and the repository set now cloned in its place. A clone of
+// the same repository is updated where it is, whatever the owner
+// changed in it: an update that can't be a fast-forward fails, and
+// says so.
+func (r *ownerRun) dotfilesRepo(ctx context.Context, home string, set gen.AgentDotfiles) {
+	if p := dotfiles.RepoProblem(set.Repo); p != "" {
+		r.res.failed = append(r.res.failed, "the dotfiles repository "+p)
+		return
+	}
+	git, ok := r.git("cloning the dotfiles")
+	if !ok {
+		return
+	}
+	dir := home + "/" + dotfiles.Dir
+	switch {
+	case r.is(ctx, "e", dir+"/.git"):
+		origin, err := r.origin(ctx, git, dir)
+		if err == nil && dotfiles.SameRepo(origin, set.Repo) {
+			if !r.do(ctx, "updating ~/"+dotfiles.Dir, dir, git, "pull", "--ff-only") {
+				return
+			}
+			break
+		}
+		why := "a clone of another repository"
+		if err != nil {
+			why = "a clone whose origin couldn't be read"
+		}
+		old, err := r.aside(ctx, dir)
+		if err != nil {
+			r.res.failed = append(r.res.failed, "~/"+dotfiles.Dir+" is "+why+" and couldn't be moved aside, so the dotfiles weren't cloned: "+err.Error())
+			return
+		}
+		r.res.done = append(r.res.done, "~/"+dotfiles.Dir+" was "+why+" and is kept as ~/"+strings.TrimPrefix(old, home+"/"))
+		if !r.clone(ctx, "cloning the dotfiles into ~/"+dotfiles.Dir+" from the repository set now", git, set.Repo, "", dir) {
+			return
+		}
+	case r.is(ctx, "e", dir):
+		r.res.failed = append(r.res.failed, "~/"+dotfiles.Dir+" is there and isn't a clone, so the dotfiles weren't cloned")
+		return
+	default:
+		if !r.clone(ctx, "cloning the dotfiles into ~/"+dotfiles.Dir, git, set.Repo, "", dir) {
+			return
+		}
+	}
+	if set.Command != "" {
+		r.script(ctx, "the install command", dir, set.Command)
+		return
+	}
+	for _, name := range dotfiles.InstallScripts {
+		if !r.is(ctx, "f", dir+"/"+name) {
+			continue
+		}
+		// One that can be executed runs with the interpreter it names.
+		if r.is(ctx, "x", dir+"/"+name) {
+			r.do(ctx, name, dir, dir+"/"+name)
+		} else {
+			r.do(ctx, name, dir, "/bin/sh", "./"+name)
+		}
+		return
+	}
+}
+
+// dotfiles is the dotfiles step: the owner's dotfiles, run in their new
+// home. In sync and network modes it waits on the restore's or mount's
+// word that the home is new, as home_seed does. It is the last of a new
+// home's steps, so it ends the home's wait for them.
+func (b *booter) dotfiles(ctx context.Context, p gen.AgentBootstrap) (string, error) {
+	if d := p.Dotfiles; d != nil && d.OnlyIfNew != nil && *d.OnlyIfNew {
+		if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
+			b.seedDone()
+			return "the home isn't new, so the dotfiles don't run", nil
+		}
+	}
+	o := b.steps.owner
+	if o != nil {
+		// One run at a time: the step waits for one the owner asked for.
+		o.mu.Lock()
+		defer o.mu.Unlock()
+	}
+	res, err := o.runDotfiles(ctx, p.Account, nil)
+	if err != nil {
+		return "", err
+	}
+	// Settings that couldn't be read leave the home waiting: the next
+	// run tries again, and the step's report says so (step).
+	b.dotUnread.Store(res.unread)
+	if !res.unread {
+		b.seedDone()
+	}
+	return res.text(), nil
+}
+
+// repo is the repo step: the repository the server was created with,
+// cloned into the plan's folder. A folder that is there is left as it
+// is, so a data volume or a home that outlived its server keeps its
+// work.
+func (o *ownerSteps) repo(ctx context.Context, a gen.AgentAccount, plan *gen.AgentRepoPlan) (string, error) {
+	home, err := o.account(a)
+	if err != nil {
+		return "", err
+	}
+	if plan == nil || !strings.HasPrefix(plan.Dir, "/") {
+		return "", errors.New("the plan names no repository to clone")
+	}
+	r := o.begin(a, home)
+	if r.is(ctx, "e", plan.Dir) {
+		return plan.Dir + " is already there, so the repository wasn't cloned again", nil
+	}
+	if p := dotfiles.RepoProblem(plan.Url); p != "" {
+		return "the repository " + p + ", so it wasn't cloned", nil
+	}
+	if git, ok := r.git("cloning the repository"); ok {
+		branch := ""
+		if plan.Branch != nil && *plan.Branch != "" {
+			if p := dotfiles.BranchProblem(*plan.Branch); p != "" {
+				return "the branch " + p + ", so the repository wasn't cloned", nil
+			}
+			branch = *plan.Branch
+		}
+		r.clone(ctx, "cloning the repository into "+plan.Dir, git, plan.Url, branch, plan.Dir)
+	}
+	res, err := r.end(ctx)
+	return res.text(), err
+}
+
+// devcontainer is the devcontainer step (§7.20.3): when the cloned
+// repository has a devcontainer.json, the devcontainer CLI builds and
+// starts its container, as the owner. The CLI and Docker come with the
+// image or the template's setup script; without them the server starts
+// without the container.
+func (o *ownerSteps) devcontainer(ctx context.Context, a gen.AgentAccount, plan *gen.AgentRepoPlan) (string, error) {
+	home, err := o.account(a)
+	if err != nil {
+		return "", err
+	}
+	if plan == nil || !strings.HasPrefix(plan.Dir, "/") {
+		return "", errors.New("the plan names no repository to build a devcontainer for")
+	}
+	r := o.begin(a, home)
+	found := false
+	for _, f := range devcontainerFiles {
+		found = found || r.is(ctx, "f", plan.Dir+"/"+f)
+	}
+	if !found {
+		return "the repository has no devcontainer.json, so no devcontainer was built", nil
+	}
+	cli, err := o.sys.LookPath("devcontainer")
+	if err != nil {
+		return "the devcontainer CLI isn't installed on this server, so the devcontainer wasn't built", nil
+	}
+	if _, err := o.sys.LookPath("docker"); err != nil {
+		return "Docker isn't installed on this server, so the devcontainer wasn't built", nil
+	}
+	r.do(ctx, "building and starting the devcontainer", plan.Dir, cli, "up", "--workspace-folder", plan.Dir)
+	res, err := r.end(ctx)
+	return res.text(), err
+}
+
+// startDotfiles answers a dotfiles stream: it starts the run of the
+// owner's dotfiles the header names, for the account of the agent's
+// plan, and says so, or says one is under way. A stream that only asks
+// says whether one is. The run isn't the stream's: it goes on when the
+// stream or its tunnel ends, on a limit of its own, and reports what it
+// does in dotfiles messages (dotfilesRun). An upgrade waits for it, and
+// none starts while an upgrade may replace the process.
+func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
+	o := a.boot.steps.owner
+	if h.Probe {
+		if !o.mu.TryLock() {
+			return tunnel.DotfilesAnswer{Busy: true}
+		}
+		o.mu.Unlock()
+		// A run whose end is being sent, or that no tunnel took yet,
+		// isn't over for the control server: the end goes out now, and
+		// the next answer says so.
+		if !a.dotMu.TryLock() {
+			return tunnel.DotfilesAnswer{Busy: true}
+		}
+		defer a.dotMu.Unlock()
+		return tunnel.DotfilesAnswer{Busy: a.flushDotfilesEnd()}
+	}
+	acct := a.account.Load()
+	if acct == nil || acct.Login == "" {
+		return tunnel.DotfilesAnswer{Error: "the server has no owner's account yet"}
+	}
+	if _, err := o.account(*acct); err != nil {
+		return tunnel.DotfilesAnswer{Error: keepStart(err.Error(), maxReportedError)}
+	}
+	life := a.life.Load()
+	if life == nil || (*life).Err() != nil {
+		return tunnel.DotfilesAnswer{Error: "the agent is stopping"}
+	}
+	release, ok := a.boot.hold()
+	if !ok {
+		return tunnel.DotfilesAnswer{Error: "the agent is upgrading; try again in a moment"}
+	}
+	// One at a time, the bootstrap's step among them.
+	if !o.mu.TryLock() {
+		release()
+		return tunnel.DotfilesAnswer{Busy: true}
+	}
+	a.dots.Go(func() {
+		defer release()
+		defer o.mu.Unlock()
+		a.dotfilesRun(*life, *acct, h.Run)
+	})
+	return tunnel.DotfilesAnswer{Started: true}
+}
+
+// dotfilesRun runs the owner's dotfiles again, on their own limit, and
+// reports each command before it runs and then how the run ended, with
+// the end of what it printed, as a bootstrap step does, each message
+// with the run's id. The end is kept until a tunnel takes it.
+func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int64) {
+	ctx, cancel := context.WithTimeout(ctx, dotfilesTimeout)
+	defer cancel()
+	o := a.boot.steps.owner
+	secrets := o.secretValues(acct)
+	// The output is masked already, and what heads it is masked here,
+	// the run's own error among it, before either is cut.
+	message := func(status gen.BootstrapStatus, head, tail string) []byte {
+		head, tail = keepStart(maskSecrets(head, secrets), maxReportedError), keepEnd(tail, maxStepOutput)
+		return fit(tunnel.MaxDotfilesBody, head, tail, func(d string) any {
+			return gen.AgentDotfilesMessage{Run: run, Status: status, Detail: &d}
+		})
+	}
+	res, err := o.runDotfiles(ctx, acct, func(what string) {
+		a.out.sendRaw(tunnel.MessageDotfiles, message(gen.BootstrapStatusStarted, what, ""))
+	})
+	var end []byte
+	switch {
+	case err != nil:
+		end = message(gen.BootstrapStatusFailed, "the dotfiles didn't run: "+strings.ReplaceAll(err.Error(), "\n", " "), "")
+	case !res.ok():
+		end = message(gen.BootstrapStatusFailed, res.detail(), res.output)
+	default:
+		end = message(gen.BootstrapStatusSucceeded, res.detail(), res.output)
+	}
+	a.dotMu.Lock()
+	a.dotEnd = end
+	a.dotMu.Unlock()
+	a.sendDotfilesEnd()
+}
+
+// sendDotfilesEnd sends the end of a dotfiles run no tunnel took yet,
+// as when the tunnel was down when the run ended.
+func (a *Agent) sendDotfilesEnd() {
+	a.dotMu.Lock()
+	defer a.dotMu.Unlock()
+	a.flushDotfilesEnd()
+}
+
+// flushDotfilesEnd sends the end no tunnel took yet, with dotMu held,
+// and reports whether there was one.
+func (a *Agent) flushDotfilesEnd() bool {
+	if a.dotEnd == nil {
+		return false
+	}
+	if a.out.sendRaw(tunnel.MessageDotfiles, a.dotEnd) {
+		a.dotEnd = nil
+	}
+	return true
+}

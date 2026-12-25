@@ -218,6 +218,23 @@ type editorRow struct {
 	Note   string
 }
 
+// DockerRoot reports whether the form turns devcontainers on and owner
+// sudo off, which the editor warns about: building devcontainers puts
+// the owner in the docker group, and the docker group makes them root
+// on the server whatever sudo says (PRD §7.20.3). js/03-templates.js
+// reads the two boxes the same way as they are ticked.
+func (e *templateEditor) DockerRoot() bool {
+	on := map[string]bool{}
+	for _, row := range e.Rows {
+		for _, f := range row.Fields {
+			if f.Key == "devcontainers" || f.Key == "sudo" {
+				on[f.Key] = f.Checked("")
+			}
+		}
+	}
+	return on["devcontainers"] && !on["sudo"]
+}
+
 // versionView is one published version in the editor's history.
 type versionView struct {
 	Version     int

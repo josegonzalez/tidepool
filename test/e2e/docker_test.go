@@ -209,6 +209,8 @@ func (s *suite) waitState(t *testing.T, state gen.VMState, timeout time.Duration
 // stepCreate creates a server from the template, and waits for its agent
 // to join and finish the bootstrap.
 func stepCreate(t *testing.T, s *suite) {
+	// The owner's setup script (§7.20.1) runs in the new home, as them.
+	s.api.do(t, http.MethodPut, "/api/me/dotfiles", map[string]string{"script": dotfilesScript}, http.StatusOK, nil)
 	var created gen.VMAction
 	s.api.do(t, http.MethodPost, "/api/vms", map[string]string{"name": "e2e", "template": templateName}, http.StatusAccepted, &created)
 	s.vm = created.Vm
@@ -228,7 +230,7 @@ func stepCreate(t *testing.T, s *suite) {
 			succeeded[*e.Step] = true
 		}
 	}
-	for _, want := range []gen.BootstrapStep{gen.Mounts, gen.Sshd, gen.Account} {
+	for _, want := range []gen.BootstrapStep{gen.Mounts, gen.Sshd, gen.Account, gen.StepDotfiles} {
 		if !succeeded[want] {
 			t.Errorf("no succeeded %s step in the events: %+v", want, events.Items)
 		}
@@ -246,6 +248,27 @@ func stepCreate(t *testing.T, s *suite) {
 	// The container made its own host key, and sshd left the agent's
 	// process for tini, PID 1, to reap.
 	name := s.container(t)
+	// The setup script ran as the owner, in their home, never as root.
+	ran := strings.Fields(dockerExec(t, name, "sh", "-c", `cat /home/*/.dotfiles-ran && stat -c %U /home/*/.dotfiles-ran`))
+	if len(ran) != 3 || ran[0] == "root" || ran[0] != ran[2] || ran[1] != "/home/"+ran[0] {
+		t.Errorf("the setup script left %q, want the owner's login, their home and the file's owner", ran)
+	}
+	// Running them again is the server's own (§7.20.1): the request is
+	// answered at once, and the run's lines come to the progress log.
+	dockerExec(t, name, "sh", "-c", "rm /home/*/.dotfiles-ran")
+	var again gen.DotfilesRunStarted
+	s.api.do(t, http.MethodPost, "/api/vms/"+s.vm.Id+"/dotfiles/run", nil, http.StatusAccepted, &again)
+	eventually(t, time.Minute, "the end of the dotfiles run", func() (bool, string) {
+		var evs gen.VMEventList
+		s.api.do(t, http.MethodGet, "/api/vms/"+s.vm.Id+"/events", nil, http.StatusOK, &evs)
+		for _, e := range evs.Items {
+			if e.Id > again.EventId && e.Step != nil && *e.Step == gen.StepDotfiles && e.Status != nil && *e.Status != gen.BootstrapStatusStarted {
+				return *e.Status == gen.BootstrapStatusSucceeded, "it " + string(*e.Status) + ": " + e.Detail
+			}
+		}
+		return false, "it hasn't ended"
+	})
+	dockerExec(t, name, "sh", "-c", "test -s /home/*/.dotfiles-ran")
 	s.installation = dockerInspect(t, name, `{{index .Config.Labels "tidepool.installation"}}`)
 	dockerExec(t, name, "test", "-s", "/etc/ssh/ssh_host_ed25519_key")
 	// sshd logs to the agent's state folder, and takes no passwords.
@@ -278,6 +301,11 @@ func dockerExec(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	return run(t, "docker", append([]string{"exec", name}, args...)...)
 }
+
+// dotfilesScript is the owner's setup script: it leaves who ran it, and
+// where, in their home.
+const dotfilesScript = `printf '%s\n%s\n' "$(id -un)" "$PWD" > "$HOME/.dotfiles-ran"
+`
 
 // marker is what the command prints; the command line holds the sum, not
 // its result, so the output can only come from the server's shell.

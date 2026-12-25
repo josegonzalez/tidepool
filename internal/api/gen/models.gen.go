@@ -426,14 +426,17 @@ func (e BootstrapStatus) Valid() bool {
 
 // Defines values for BootstrapStep.
 const (
-	Account      BootstrapStep = "account"
-	HomeSeed     BootstrapStep = "home_seed"
-	Mounts       BootstrapStep = "mounts"
-	NetworkMount BootstrapStep = "network_mount"
-	Secrets      BootstrapStep = "secrets"
-	SetupScript  BootstrapStep = "setup_script"
-	Sshd         BootstrapStep = "sshd"
-	SyncRestore  BootstrapStep = "sync_restore"
+	Account          BootstrapStep = "account"
+	HomeSeed         BootstrapStep = "home_seed"
+	Mounts           BootstrapStep = "mounts"
+	NetworkMount     BootstrapStep = "network_mount"
+	Secrets          BootstrapStep = "secrets"
+	SetupScript      BootstrapStep = "setup_script"
+	Sshd             BootstrapStep = "sshd"
+	StepDevcontainer BootstrapStep = "devcontainer"
+	StepDotfiles     BootstrapStep = "dotfiles"
+	StepRepo         BootstrapStep = "repo"
+	SyncRestore      BootstrapStep = "sync_restore"
 )
 
 // Valid indicates whether the value is a known member of the BootstrapStep enum.
@@ -452,6 +455,12 @@ func (e BootstrapStep) Valid() bool {
 	case SetupScript:
 		return true
 	case Sshd:
+		return true
+	case StepDevcontainer:
+		return true
+	case StepDotfiles:
+		return true
+	case StepRepo:
 		return true
 	case SyncRestore:
 		return true
@@ -2955,8 +2964,11 @@ type AgentBootstrap struct {
 	DirectKeys *[]string `json:"direct_keys,omitempty"`
 
 	// DirectPortForwarding The direct keys allow port forwarding, as the owner's permissions do (PRD §7.11.4).
-	DirectPortForwarding *bool              `json:"direct_port_forwarding,omitempty"`
-	Heartbeat            AgentHeartbeatPlan `json:"heartbeat"`
+	DirectPortForwarding *bool `json:"direct_port_forwarding,omitempty"`
+
+	// Dotfiles How the `dotfiles` step runs the owner's dotfiles (PRD §7.20.1).
+	Dotfiles  *AgentDotfilesPlan `json:"dotfiles,omitempty"`
+	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
 
 	// HomeSeed How the `home_seed` step seeds the owner's home (PRD §7.9.2.1).
 	HomeSeed *AgentHomeSeedPlan `json:"home_seed,omitempty"`
@@ -2969,6 +2981,9 @@ type AgentBootstrap struct {
 
 	// Recording The recording policy of the template version the server was made from, which the agent records direct sessions under (PRD §7.12).
 	Recording *AgentBootstrapRecording `json:"recording,omitempty"`
+
+	// Repo The repository the `repo` step clones for the owner, and the `devcontainer` step builds (PRD §7.20).
+	Repo *AgentRepoPlan `json:"repo,omitempty"`
 
 	// Run The bootstrap run, which the agent's reports name; set when `bootstrap` is.
 	Run *string `json:"run,omitempty"`
@@ -3004,7 +3019,7 @@ type AgentBootstrapMessage struct {
 	Ok    bool    `json:"ok"`
 	Run   string  `json:"run"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo` clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer (PRD §7.20).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -3025,6 +3040,26 @@ type AgentCertificate struct {
 
 	// Serial The certificate's serial number in hex.
 	Serial string `json:"serial"`
+}
+
+// AgentDotfiles The owner's dotfiles settings as the agent runs them (PRD §7.20.1); empty values for none.
+type AgentDotfiles struct {
+	Command string `json:"command"`
+	Repo    string `json:"repo"`
+	Script  string `json:"script"`
+}
+
+// AgentDotfilesMessage The control stream's `dotfiles` message (PRD §7.20.1): the progress of a run of the owner's dotfiles the control server asked for. `run` is the run's id, which the dotfiles stream that started it gave; a message of another run than the server's current one is dropped. `started` names a command about to run, and `succeeded` or `failed` ends the run, with what ran or failed and the end of the output in `detail`. At most 8 KiB.
+type AgentDotfilesMessage struct {
+	Detail *string         `json:"detail,omitempty"`
+	Run    int64           `json:"run"`
+	Status BootstrapStatus `json:"status"`
+}
+
+// AgentDotfilesPlan How the `dotfiles` step runs the owner's dotfiles (PRD §7.20.1).
+type AgentDotfilesPlan struct {
+	// OnlyIfNew Run only when the run found the home new, as `home_seed.only_if_new`. Otherwise the control server decided the home is new.
+	OnlyIfNew *bool `json:"only_if_new,omitempty"`
 }
 
 // AgentHeartbeatMessage The control stream's `heartbeat` message (PRD §7.6.3), every 30 seconds. At most 4 KiB.
@@ -3200,6 +3235,16 @@ type AgentRenewRequest struct {
 	Csr string `json:"csr"`
 }
 
+// AgentRepoPlan The repository the `repo` step clones for the owner, and the `devcontainer` step builds (PRD §7.20).
+type AgentRepoPlan struct {
+	// Branch The branch or tag to check out; the repository's default when absent.
+	Branch *string `json:"branch,omitempty"`
+
+	// Dir The folder the repository is cloned into, an absolute path. One that exists is left as it is.
+	Dir string `json:"dir"`
+	Url string `json:"url"`
+}
+
 // AgentSecretRef A secret the `secrets` step fetches, and where its value goes - one of `env` and `file`.
 type AgentSecretRef struct {
 	Env *string `json:"env,omitempty"`
@@ -3322,12 +3367,15 @@ type AgentSessionStartKind string
 type AgentStepMessage struct {
 	Detail *string `json:"detail,omitempty"`
 
+	// DotfilesPending The owner's home still waits for their dotfiles (PRD §7.20.1): on a `sync_restore` or `network_mount` step's success, the step found the home new; on a `dotfiles` step's success, the dotfiles settings couldn't be read, so nothing ran.
+	DotfilesPending *bool `json:"dotfiles_pending,omitempty"`
+
 	// Home On a `network_mount` step's success, the home the server got: `network` for the network home, or `local` for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
 	Home   *AgentStepMessageHome `json:"home,omitempty"`
 	Run    string                `json:"run"`
 	Status BootstrapStatus       `json:"status"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo` clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer (PRD §7.20).
 	Step BootstrapStep `json:"step"`
 }
 
@@ -3567,11 +3615,37 @@ type AuditTarget struct {
 // BootstrapStatus defines model for BootstrapStatus.
 type BootstrapStatus string
 
-// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
+// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo` clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer (PRD §7.20).
 type BootstrapStep string
 
 // CheckStatus defines model for CheckStatus.
 type CheckStatus string
+
+// Dotfiles A user's dotfiles settings (PRD §7.20.1); empty values for none.
+type Dotfiles struct {
+	// Command What installs the repository, run with `sh` from its folder. Empty runs the first of `install.sh`, `bootstrap.sh` and `setup.sh` the repository has, and only clones when it has none.
+	Command string `json:"command"`
+
+	// Repo The dotfiles repository's URL, cloned into `~/.dotfiles`.
+	Repo string `json:"repo"`
+
+	// Script The user's own setup script, run with `sh` from the home after the repository is installed.
+	Script    string     `json:"script"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// DotfilesInput defines model for DotfilesInput.
+type DotfilesInput struct {
+	Command *string `json:"command,omitempty"`
+	Repo    *string `json:"repo,omitempty"`
+	Script  *string `json:"script,omitempty"`
+}
+
+// DotfilesRunStarted A run of the owner's dotfiles that was started (PRD §7.20.1).
+type DotfilesRunStarted struct {
+	// EventId The id of the progress line that records the request. The run's lines are the `dotfiles` step lines after it, and it is over at the first that `succeeded` or `failed`.
+	EventId int64 `json:"event_id"`
+}
 
 // Duration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 type Duration = string
@@ -6487,6 +6561,9 @@ type VM struct {
 	AgentVersion *string `json:"agent_version,omitempty"`
 	Arch         VMArch  `json:"arch"`
 
+	// Branch The branch or tag of `repo` it checks out; absent for the repository's default.
+	Branch *string `json:"branch,omitempty"`
+
 	// CostHourlyCents The hourly estimate the server's provider last reported for its instance, in cents (PRD §7.21.2); absent when it reported none.
 	CostHourlyCents *float64  `json:"cost_hourly_cents,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -6516,9 +6593,12 @@ type VM struct {
 	PoolState *VMPoolState `json:"pool_state,omitempty"`
 
 	// Previews The server's previews (PRD §7.18), on the detail only.
-	Previews     *[]Preview `json:"previews,omitempty"`
-	ProviderId   string     `json:"provider_id"`
-	Region       string     `json:"region"`
+	Previews   *[]Preview `json:"previews,omitempty"`
+	ProviderId string     `json:"provider_id"`
+	Region     string     `json:"region"`
+
+	// Repo The repository the server was created with (PRD §7.20); absent for none.
+	Repo         *string    `json:"repo,omitempty"`
 	RunningSince *time.Time `json:"running_since,omitempty"`
 
 	// State Where a server is in its life (PRD §7.1.1).
@@ -6581,7 +6661,7 @@ type VMAddresses struct {
 
 // VMCreate defines model for VMCreate.
 type VMCreate struct {
-	// Branch Refused until repo clones arrive.
+	// Branch The branch or tag of `repo` to check out, the repository's default without it. Needs `repo`.
 	Branch *string `json:"branch,omitempty"`
 
 	// DataSize A new data volume's size, such as `100G`, at least the template's `data.size`.
@@ -6603,7 +6683,7 @@ type VMCreate struct {
 	Queue  *bool   `json:"queue,omitempty"`
 	Region *string `json:"region,omitempty"`
 
-	// Repo Refused until repo clones arrive.
+	// Repo A repository the agent clones for the owner once the server is set up (PRD §7.20): an `https://` or `ssh://` URL or `git@host:path`, at most 2048 bytes, whose last part names the repository and doesn't start with a dot. An `https://` URL has no user part, and an `ssh://` one no password. It is cloned into the data volume's mount path, or the home without a data volume, in a folder of the repository's name. A clone that fails is shown in the progress log and doesn't fail the server. On a template with devcontainers on, the repository's devcontainer configuration runs code as the owner, so a create with a `repo` needs a browser session there: an API token answers `403 session_required`.
 	Repo *string `json:"repo,omitempty"`
 
 	// Template A template's id or name.
@@ -6622,7 +6702,7 @@ type VMEvent struct {
 	Kind   string           `json:"kind"`
 	Status *BootstrapStatus `json:"status,omitempty"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo` clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer (PRD §7.20).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -7308,6 +7388,9 @@ type StartRunJobJSONRequestBody = RunJobStart
 
 // UpdateMeJSONRequestBody defines body for UpdateMe for application/json ContentType.
 type UpdateMeJSONRequestBody = ProfileUpdate
+
+// SetMyDotfilesJSONRequestBody defines body for SetMyDotfiles for application/json ContentType.
+type SetMyDotfilesJSONRequestBody = DotfilesInput
 
 // CreateMyHomeFileJSONRequestBody defines body for CreateMyHomeFile for application/json ContentType.
 type CreateMyHomeFileJSONRequestBody = HomeFileCreate

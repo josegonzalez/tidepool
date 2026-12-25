@@ -348,6 +348,20 @@ func TestEditorProviderOptions(t *testing.T) {
 	form.Set("f.provider_options", " runtime = privileged ")
 	expectRedirect(t, s.send(http.MethodPost, page, form), page+"?published=3")
 	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-privileged-warning x-show="privileged">`, "root on its Docker host")
+
+	// The docker group warning is hidden too, until devcontainers are on
+	// and owner sudo is off: the docker group makes the owner root
+	// whatever sudo says.
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-docker-root-warning x-show="dockerRoot" x-cloak>`)
+	form.Set("base_version", "3")
+	form.Set("f.devcontainers", "true")
+	expectRedirect(t, s.send(http.MethodPost, page, form), page+"?published=4")
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-docker-root-warning x-show="dockerRoot" x-cloak>`)
+	form.Set("base_version", "4")
+	form.Del("f.sudo")
+	expectRedirect(t, s.send(http.MethodPost, page, form), page+"?published=5")
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-docker-root-warning x-show="dockerRoot">`,
+		"the docker group makes the owner root on the server")
 }
 
 func TestEditorFieldHelpers(t *testing.T) {

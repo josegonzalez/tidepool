@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -83,6 +84,10 @@ type Options struct {
 	// SecretsHTTP makes the requests to secret stores (§7.19); a client
 	// that follows no redirect when nil.
 	SecretsHTTP *http.Client
+	// OwnerRun runs the owner's own commands (§7.20): their dotfiles,
+	// the clone of their repository and its devcontainer. Commands run
+	// with the owner's uid, gid and groups when nil.
+	OwnerRun OwnerRunner
 
 	// Executable is the agent's own binary, which an upgrade replaces
 	// (§7.6.4); upgrades are off when it is empty.
@@ -161,6 +166,13 @@ type Agent struct {
 	// home a home_apply stream writes (§7.9.2.1).
 	seedID  atomic.Pointer[Identity]
 	account atomic.Pointer[gen.AgentAccount]
+	// life is Run's context, which a run of the owner's dotfiles the
+	// control server asked for runs on (§7.20.1), dots waits for those
+	// runs, and dotEnd is the end of one no tunnel took yet.
+	life   atomic.Pointer[context.Context]
+	dots   sync.WaitGroup
+	dotMu  sync.Mutex
+	dotEnd []byte
 }
 
 const (
@@ -199,7 +211,7 @@ func New(o Options) (*Agent, error) {
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
 		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream,
-		homeApply: a.homeApply, next: a.streams}
+		homeApply: a.homeApply, dotfiles: a.startDotfiles, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}
@@ -228,7 +240,12 @@ func New(o Options) (*Agent, error) {
 		secrets: fetcher}
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
 		installs: &shellInstalls{}, clock: a.clock,
-		seeder: seeder, fetcher: fetcher}, out: a.out, sleep: a.sleep, log: a.log}
+		seeder: seeder, fetcher: fetcher, owner: &ownerSteps{sys: o.System, fetch: a.seedFetch, run: o.OwnerRun, stateDir: o.StateDir, now: a.clock.Now}},
+		out: a.out, sleep: a.sleep, log: a.log}
+	if a.boot.steps.owner.run == nil {
+		a.boot.steps.owner.run = execOwner(o.StateDir)
+	}
+	seeder.held = a.boot.steps.owner.setSeedSecretFiles
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
@@ -238,7 +255,7 @@ func New(o Options) (*Agent, error) {
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
 	a.boot.syncRestore = a.sync.restore
-	a.sync.noteNew = a.boot.noteHomeNew
+	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice = a.homes.notice
@@ -296,6 +313,9 @@ func (a *Agent) removeOutputs() {
 // Run keeps the agent's identity and tunnel until ctx ends, and returns
 // nil then.
 func (a *Agent) Run(ctx context.Context) error {
+	// A dotfiles run the owner asked for ends with the agent.
+	a.life.Store(&ctx)
+	defer a.dots.Wait()
 	a.resumeUpgrade()
 	defer a.stopUpgrade()
 	sctx, stopSSHD := context.WithCancel(ctx)

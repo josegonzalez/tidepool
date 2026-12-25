@@ -51,13 +51,16 @@ const (
 
 // serverView is a server as the pages show it.
 type serverView struct {
-	ID, Name, Href     string
-	State              string
-	Owner              string
-	Template           string
-	TemplateVersion    int
-	TemplateHref       string
-	Provider, Region   string
+	ID, Name, Href   string
+	State            string
+	Owner            string
+	Template         string
+	TemplateVersion  int
+	TemplateHref     string
+	Provider, Region string
+	// Repo and Branch are the repository the server was created with
+	// (§7.20).
+	Repo, Branch       string
 	Arch               string
 	Error              string
 	InstanceID         string
@@ -87,7 +90,7 @@ var transitional = []vms.State{vms.StatePending, vms.StateProvisioning, vms.Stat
 // template to the editor.
 func viewServer(v vms.VM, now time.Time, admin bool) serverView {
 	s := serverView{ID: v.ID, Name: v.Name, Href: serversPage + "/" + v.ID, State: string(v.State), Owner: v.OwnerName,
-		Template: v.TemplateName, TemplateVersion: v.TemplateVersion, Region: v.Region, Arch: v.Arch, Error: v.Error,
+		Template: v.TemplateName, TemplateVersion: v.TemplateVersion, Region: v.Region, Repo: v.Repo, Branch: v.Branch, Arch: v.Arch, Error: v.Error,
 		InstanceID: v.InstanceID, Public: strings.Join(v.Addresses.Public, ", "), Private: strings.Join(v.Addresses.Private, ", "),
 		Created: dateOf(v.CreatedAt), CreatedAt: v.CreatedAt.UTC().Format("Jan 2, 2006 15:04 UTC"),
 		CanStart:     v.State == vms.StateStopped,
@@ -230,8 +233,12 @@ type newServerView struct {
 	// may be restored from, DataSnapshot the one picked.
 	Snapshots    []option
 	DataSnapshot string
-	Templates    []option
-	Regions      []option
+	// Repo and Branch are the repository to clone and its branch
+	// (§7.20).
+	Repo      string
+	Branch    string
+	Templates []option
+	Regions   []option
 	// Blocked says why the caller can't create a server here.
 	Blocked string
 	// Degraded names the picked template's provider when it is degraded
@@ -339,6 +346,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	pauseText := strings.TrimSpace(r.PostForm.Get("pause"))
 	sizeText := strings.TrimSpace(r.PostForm.Get("data_size"))
 	snapshot := r.PostForm.Get("data_snapshot")
+	repo, branch := strings.TrimSpace(r.PostForm.Get("repo")), strings.TrimSpace(r.PostForm.Get("branch"))
 	queue := r.PostForm.Get("queue") != ""
 	p := auth.FromContext(ctx)
 	c, err := vmsapi.CreatorFor(ctx, p, u.perms)
@@ -360,7 +368,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 	var v vms.VM
 	if err == nil {
 		v, _, err = u.vms.Create(ctx, c, vms.CreateRequest{Name: name, Template: template, Region: region, Pause: pause, Admin: p.ActsAsAdmin(),
-			Queue: queue, DataSize: dataSize, DataSnapshot: snapshot})
+			Queue: queue, DataSize: dataSize, DataSnapshot: snapshot, Repo: repo, Branch: branch, Session: p.Method != auth.MethodToken})
 	}
 	if err != nil {
 		status, field, msg := createError(err)
@@ -374,7 +382,7 @@ func (u *UI) createServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		form.Error, form.Field, form.Pause, form.Queue, form.DataSize = msg, field, pauseText, queue, sizeText
-		form.DataSnapshot = snapshot
+		form.DataSnapshot, form.Repo, form.Branch = snapshot, repo, branch
 		u.renderStatus(w, r, status, "server-new", pageData{Title: "New server", Nav: nav("Servers"), Page: form})
 		return
 	}
@@ -435,6 +443,8 @@ type serverDetailView struct {
 	TimerError string
 	// HomeApply offers re-applying the owner's home files (§7.9.2.1).
 	HomeApply bool
+	// DotfilesRun offers running the owner's dotfiles again (§7.20.1).
+	DotfilesRun bool
 	// Previews is the previews card, nil when previews aren't served
 	// (previews.go).
 	Previews *previewsView
@@ -565,6 +575,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 	}
 	d.VM.TerminalHref = u.terminalHref(auth.FromContext(r.Context()), v)
 	d.HomeApply = canApplyHome(auth.FromContext(r.Context()), v)
+	d.DotfilesRun = u.dotfiles != nil && d.HomeApply
 	d.VM.Provider = v.ProviderID
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name

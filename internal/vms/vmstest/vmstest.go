@@ -23,6 +23,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/dotfiles"
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
@@ -97,6 +98,11 @@ type Env struct {
 	// is nil, as for a server without a tunnel. Set it before the test
 	// applies.
 	HomeApply vms.HomeApplier
+	// Dotfiles are the users' dotfiles settings (§7.20.1), and
+	// DotfilesRun answers the Service's dotfiles runs, which fail when
+	// it is nil, as for a server without a tunnel.
+	Dotfiles    *dotfiles.Service
+	DotfilesRun vms.DotfilesRunner
 
 	unmountMu sync.Mutex
 	unmount   vms.Unmounter
@@ -183,12 +189,19 @@ func New(tb testing.TB, p providers.Provider) *Env {
 		}
 		return e.HomeApply(ctx, id, prev)
 	}
+	e.Dotfiles = dotfiles.New(dotfiles.Options{Store: e.Store, Recorder: e.Recorder, Clock: e.Clock})
+	dotfilesRun := func(ctx context.Context, id string, run int64) (vms.DotfilesState, error) {
+		if e.DotfilesRun == nil {
+			return vms.DotfilesIdle, errors.New("vmstest: no tunnel")
+		}
+		return e.DotfilesRun(ctx, id, run)
+	}
 	tr := &http.Transport{}
 	tb.Cleanup(tr.CloseIdleConnections)
 	e.ObjectStorageHTTP = &http.Client{Transport: tr}
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
 		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
-		Homes: e.Homes, Secrets: e.Secrets, HomeApply: homeApply, Clock: e.Clock, Logger: logger, Unmount: e.unmounter, HomeCredentials: e.HomeCreds.Values, SyncPush: func(ctx context.Context, id string) error {
+		Homes: e.Homes, Secrets: e.Secrets, HomeApply: homeApply, Dotfiles: e.Dotfiles, DotfilesRun: dotfilesRun, Clock: e.Clock, Logger: logger, Unmount: e.unmounter, HomeCredentials: e.HomeCreds.Values, SyncPush: func(ctx context.Context, id string) error {
 			if e.SyncPush == nil {
 				return errNoAgent
 			}

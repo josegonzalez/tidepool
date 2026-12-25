@@ -1,0 +1,48 @@
+{{/* The account's Dotfiles tab (PRD §7.20.1): the user's dotfiles
+     repository, the command that installs it and their setup script,
+     which run as them in every new home of theirs. */}}
+{{define "content" -}}
+{{with .Page -}}
+{{template "account-head" .}}
+<div id="account-panel" class="account-panel" data-panel>
+  {{template "account-messages" .}}
+  <p class="muted">Your dotfiles run as you in each new home of yours, after your secrets and home files are in place and before the server is ready. They never run again on their own; run them again from a server's page or with <code>tidepool dotfiles run</code>. A failure is shown in the server's progress log and never keeps the server from starting.</p>
+  <section class="card" aria-labelledby="dotfiles-heading">
+    <div class="card-head"><h2 id="dotfiles-heading">Dotfiles</h2>{{if .Updated.Text}}<span class="grow"></span><span class="muted small">Saved {{.Updated.Text}}</span>{{end}}</div>
+    <form method="post" action="/account/dotfiles" hx-post="/account/dotfiles" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors autocomplete="off">
+      <div class="form-row">
+        <label class="caption" for="dotfiles_repo">Repository</label>
+        <div class="field">
+          <input id="dotfiles_repo" type="text" name="repo" class="mono" value="{{.Repo}}" maxlength="2048" spellcheck="false" autocapitalize="none" placeholder="https://github.com/you/dotfiles.git"{{if eq .Field "repo"}} aria-invalid="true"{{end}}>
+          <span class="muted small">An <code>https://</code> or <code>ssh://</code> URL, or <code>git@host:path</code>, cloned into <code>~/.dotfiles</code>. The URL can't hold a password.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="dotfiles_command">Install command</label>
+        <div class="field">
+          <input id="dotfiles_command" type="text" name="command" class="mono" value="{{.Command}}" maxlength="1024" spellcheck="false" autocapitalize="none" placeholder="./install.sh"{{if eq .Field "command"}} aria-invalid="true"{{end}}>
+          <span class="muted small">Run with <code>sh</code> from <code>~/.dotfiles</code>. Left empty, the first of {{range $i, $s := .InstallScripts}}{{if $i}}, {{end}}<code>{{$s}}</code>{{end}} the repository has runs, and with none of them it is only cloned.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="dotfiles_script">Setup script</label>
+        <div class="field">
+          <textarea id="dotfiles_script" name="script" class="mono" rows="8" maxlength="65536" spellcheck="false" autocapitalize="none"{{if eq .Field "script"}} aria-invalid="true"{{end}}>{{.Script}}</textarea>
+          <span class="muted small">Optional. Run with <code>sh</code> from your home after the repository is installed, as you, never as root. At most 64 KiB.</span>
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">Save dotfiles</button></div>
+    </form>
+  </section>
+  <section class="card" aria-labelledby="dotfiles-private-heading">
+    <div class="card-head"><h2 id="dotfiles-private-heading">Private repositories</h2></div>
+    <p class="muted">Tidepool keeps no git credential. A clone runs as you, with your <a href="/account/secrets">secrets</a> and <a href="/account/home">home files</a> already in your home, so give git what it needs with them:</p>
+    <ul class="muted">
+      <li>for an <code>ssh</code> URL, a secret ref with the file <code>.ssh/id_ed25519</code> that holds a deploy key. A host's key is trusted the first time it is seen and kept in your <code>~/.ssh/known_hosts</code>;</li>
+      <li>for an <code>https</code> URL, a secret ref with the file <code>.git-credentials</code> and a home file <code>.gitconfig</code> that sets <code>credential.helper = store</code>.</li>
+    </ul>
+    <p class="muted">The same goes for the repository you give when you create a server. git never asks for a password: a clone that can't sign in fails, and the progress log says so.</p>
+  </section>
+</div>
+{{- end}}
+{{- end}}

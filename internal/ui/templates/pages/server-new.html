@@ -77,6 +77,20 @@
         </div>
       </div>
       {{- end}}
+      <div class="form-row" id="repo-row">
+        <label class="caption" for="server_repo">Repository</label>
+        <div class="field">
+          <input id="server_repo" type="text" name="repo" class="mono" value="{{.Repo}}" maxlength="2048" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="https://github.com/acme/api.git" aria-describedby="server_repo_hint{{if eq .Field "repo"}} new-server-error{{end}}"{{if eq .Field "repo"}} aria-invalid="true"{{end}}>
+          <span id="server_repo_hint" class="muted small">Optional. Cloned for you once the server is set up, into the data volume, or your home without one. A clone that fails is shown in the progress log and doesn't fail the server.</span>
+        </div>
+      </div>
+      <div class="form-row" id="branch-row">
+        <label class="caption" for="server_branch">Branch</label>
+        <div class="field">
+          <input id="server_branch" type="text" name="branch" class="mono" value="{{.Branch}}" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="main" aria-describedby="server_branch_hint{{if eq .Field "branch"}} new-server-error{{end}}"{{if eq .Field "branch"}} aria-invalid="true"{{end}}>
+          <span id="server_branch_hint" class="muted small">Optional. The branch or tag of the repository to check out; its default when left empty.</span>
+        </div>
+      </div>
       {{- if .Degraded}}
       <div class="form-row" data-degraded="{{.Degraded}}">
         <span class="caption">Provider</span>

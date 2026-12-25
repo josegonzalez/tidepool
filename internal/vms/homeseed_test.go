@@ -436,8 +436,10 @@ func TestHomeSeedVolume(t *testing.T) {
 	if got.SourceSnapshotID != n.ID || got.OwnerID != vmstest.Bob || got.Scratch {
 		t.Errorf("bob's seeded home = %+v", got)
 	}
-	if c := e.count(`SELECT count(*) FROM volumes WHERE id = ? AND seeded_at IS NOT NULL`, got.ID); c != 1 {
-		t.Error("a home made from the seed snapshot isn't seeded")
+	// It holds the template's files, not its owner's: it is new still,
+	// for the owner's dotfiles (§7.20.1).
+	if c := e.count(`SELECT count(*) FROM volumes WHERE id = ? AND seeded_at IS NOT NULL`, got.ID); c != 0 {
+		t.Error("a home made from the seed snapshot counts as seeded")
 	}
 	// The seed is the home's start: the files step doesn't run.
 	if p := e.plan(bv.ID); p.HomeSeed != nil || slices.Contains(p.Steps, vms.StepHomeSeed) {

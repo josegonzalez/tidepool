@@ -72,6 +72,10 @@ type homeSeeder struct {
 	// secrets fetches the values of the files that hold a secret
 	// (§7.19).
 	secrets *secretFetcher
+	// held, when set, is told the files holding a secret that were
+	// written, and what they hold, which is masked in what the owner's
+	// commands print (§7.20.1).
+	held func(a gen.AgentAccount, files map[string][]byte)
 }
 
 // apply writes the account's home seed, or, for a dry run, says what it
@@ -210,6 +214,15 @@ func (h *homeSeeder) writeSeed(ctx context.Context, a gen.AgentAccount, p *prepa
 		return homeseed.Result{}, fmt.Errorf("streaming the seed: %w", serr)
 	}
 	res.Merge(mine)
+	if !dryRun && h.held != nil {
+		files := map[string][]byte{}
+		for i, f := range p.seed.Files {
+			if _, skipped := p.unfetched[i]; f.Secret != nil && !skipped {
+				files[f.Path] = []byte(f.Content)
+			}
+		}
+		h.held(a, files)
+	}
 	return res, nil
 }
 

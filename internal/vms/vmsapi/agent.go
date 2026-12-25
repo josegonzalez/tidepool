@@ -104,6 +104,7 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 			WritePlan(w, out)
 		})
 		mountHomeSeed(r, o.Service, log)
+		mountDotfiles(r, o.Service, log)
 	}
 }
 
@@ -167,6 +168,13 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	}
 	out.NetworkHome = NetworkHomeJSON(p.NetworkHome)
 	out.Secrets = SecretsJSON(p.Secrets)
+	if p.Dotfiles != nil {
+		onlyIfNew := p.Dotfiles.OnlyIfNew
+		out.Dotfiles = &gen.AgentDotfilesPlan{OnlyIfNew: &onlyIfNew}
+	}
+	if p.Repo != nil {
+		out.Repo = &gen.AgentRepoPlan{Url: p.Repo.URL, Branch: optional(p.Repo.Branch), Dir: p.Repo.Dir}
+	}
 	return out
 }
 
@@ -245,10 +253,14 @@ func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
 			if m.Home != nil {
 				r.Home = string(*m.Home)
 			}
+			r.DotfilesPending = m.DotfilesPending != nil && *m.DotfilesPending
 			return svc.ReportStep(ctx, id, r)
 		})},
 		tunnel.MessageHome: {MaxBody: tunnel.MaxHomeBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentHomeMessage) error {
 			return svc.ReportHome(ctx, id, vms.HomeReport{Home: string(m.Home), Detail: deref(m.Detail), Tunnel: tunnel.From(ctx)})
+		})},
+		tunnel.MessageDotfiles: {MaxBody: tunnel.MaxDotfilesBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentDotfilesMessage) error {
+			return svc.ReportDotfiles(ctx, id, vms.DotfilesReport{Run: m.Run, Status: string(m.Status), Detail: deref(m.Detail)})
 		})},
 		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
 			step := ""

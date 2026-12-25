@@ -35,6 +35,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth/authapi"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/dotfiles"
+	"github.com/josegonzalez/tidepool/internal/dotfiles/dotfilesapi"
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/events"
@@ -434,11 +436,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	for _, w := range secretStoreWarnings(ctx, secretSvc) {
 		logger.Warn("secretstores: " + w)
 	}
+	// Users' dotfiles settings (§7.20.1), which their servers' agents run.
+	dotfilesSvc := dotfiles.New(dotfiles.Options{Store: st, Recorder: rec, Clock: c.clock})
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
 		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels),
 		HomeCredentials: homeCreds.Values, Homes: homeSvc, Secrets: secretSvc,
-		HomeApply: agentHomeApplier(tunnels), Clock: c.clock, Logger: logger})
+		HomeApply: agentHomeApplier(tunnels), Dotfiles: dotfilesSvc, DotfilesRun: agentDotfilesRunner(tunnels),
+		Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -596,7 +601,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Jobs: runSvc, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
-		Homes: homeSvc, Secrets: secretSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
+		Homes: homeSvc, Secrets: secretSvc, Dotfiles: dotfilesSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
 	if err != nil {
 		return err
 	}
@@ -654,6 +659,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			vmsapi.MountPools(vmSvc)(r)
 			jobRoutes.Mount(r)
 			homefilesapi.Mount(homefilesapi.Options{Service: homeSvc, Logger: logger})(r)
+			dotfilesapi.Mount(dotfilesapi.Options{Service: dotfilesSvc, Logger: logger})(r)
 			secretstoresapi.Mount(secretstoresapi.Options{Service: secretSvc, Logger: logger})(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions, Index: searchIndex, Permissions: authSvc.Permissions})(r)
@@ -879,6 +885,31 @@ func agentHomeApplier(tunnels *tunnel.Hub) vms.HomeApplier {
 	return func(ctx context.Context, vmID string, prev *homeseed.Preview) (homeseed.Result, error) {
 		return tunnel.HomeApplyAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, prev)
 	}
+}
+
+// agentDotfilesRunner asks a server's agent to run its owner's dotfiles
+// again through its tunnel (§7.20.1).
+func agentDotfilesRunner(tunnels *tunnel.Hub) vms.DotfilesRunner {
+	return func(ctx context.Context, vmID string, run int64) (vms.DotfilesState, error) {
+		return dotfilesState(tunnel.DotfilesAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, run))
+	}
+}
+
+// dotfilesState is an agent's answer on a dotfiles stream as the
+// service takes it. An answer that was lost is told from a refusal: the
+// agent may have started the run.
+func dotfilesState(ans tunnel.DotfilesAnswer, err error) (vms.DotfilesState, error) {
+	switch {
+	case errors.Is(err, tunnel.ErrDotfilesUnanswered):
+		return vms.DotfilesIdle, fmt.Errorf("%w: %w", vms.ErrDotfilesUnanswered, err)
+	case err != nil:
+		return vms.DotfilesIdle, err
+	case ans.Started:
+		return vms.DotfilesStarted, nil
+	case ans.Busy:
+		return vms.DotfilesTaken, nil
+	}
+	return vms.DotfilesIdle, nil
 }
 
 func agentRefresher(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) error {
@@ -1126,7 +1157,8 @@ func providerHealthEntry(name string, h providers.Health, err error) activity.En
 
 // offboardCleanups are what offboarding deletes at the date besides the
 // servers' data: the user's home credentials (§7.9.6.1) and their home
-// files and archives (§7.9.2.1), and their secret refs (§7.19.2).
+// files and archives (§7.9.2.1), their secret refs (§7.19.2) and their
+// dotfiles settings (§7.20.1).
 func offboardCleanups() []offboard.Cleanup {
 	return []offboard.Cleanup{{Name: "home_creds", Run: func(ctx context.Context, tx *sql.Tx, userID string) (any, error) {
 		names, err := homecreds.DeleteUserTx(ctx, tx, userID)
@@ -1146,6 +1178,12 @@ func offboardCleanups() []offboard.Cleanup {
 			return nil, err
 		}
 		return names, err
+	}}, {Name: "dotfiles", Run: func(ctx context.Context, tx *sql.Tx, userID string) (any, error) {
+		had, err := dotfiles.DeleteUserTx(ctx, tx, userID)
+		if err != nil || !had {
+			return nil, err
+		}
+		return true, nil
 	}}}
 }
 

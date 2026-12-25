@@ -69,6 +69,7 @@ func Mount(o Options) func(chi.Router) {
 		r.Delete("/api/vms/{id}/pause", a.unpause)
 		r.Post("/api/vms/{id}/extend", a.extend)
 		r.Post("/api/vms/{id}/home/apply", a.applyHome)
+		r.Post("/api/vms/{id}/dotfiles/run", a.runDotfiles)
 		r.Get("/api/vms/{id}/events", a.events)
 	}
 }
@@ -93,6 +94,9 @@ func writeErr(w http.ResponseWriter, err error) {
 	case writeQuota(w, err):
 	case errors.Is(err, vms.ErrNotFound):
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
+	case errors.Is(err, vms.ErrRepoNeedsSession):
+		server.WriteError(w, http.StatusForbidden, "session_required", "This template builds a repository's devcontainer, whose "+
+			"configuration runs code as you. Create a server with a repository on it from a browser session, not with an API token.")
 	case errors.Is(err, vms.ErrNameTaken):
 		server.WriteError(w, http.StatusConflict, "name_taken", "You already have a server with that name.")
 	case errors.Is(err, vms.ErrProviderDegraded):
@@ -180,6 +184,7 @@ func VMJSON(v vms.VM) gen.VM {
 		out.LastActivityAt = &v.LastActivityAt
 	}
 	out.AgentVersion = optional(v.AgentVersion)
+	out.Repo, out.Branch = optional(v.Repo), optional(v.Branch)
 	if v.Cost.Known {
 		out.CostHourlyCents = &v.Cost.HourlyCents
 	}
@@ -287,7 +292,7 @@ func unsupported(b gen.VMCreate) string {
 	for _, f := range []struct {
 		name string
 		v    *string
-	}{{"repo", b.Repo}, {"branch", b.Branch}, {"preset", b.Preset}} {
+	}{{"preset", b.Preset}} {
 		if f.v != nil {
 			return f.name
 		}
@@ -338,7 +343,8 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	}
 	v, job, err := a.svc.Create(r.Context(), c, vms.CreateRequest{Name: deref(body.Name), Template: deref(body.Template),
 		Region: deref(body.Region), Pause: pause, Admin: p.ActsAsAdmin(), Queue: body.Queue != nil && *body.Queue,
-		DataSize: dataSize, DataSnapshot: deref(body.DataSnapshot)})
+		DataSize: dataSize, DataSnapshot: deref(body.DataSnapshot), Repo: deref(body.Repo), Branch: deref(body.Branch),
+		Session: p.Method != auth.MethodToken})
 	if err != nil {
 		writeErr(w, err)
 		return

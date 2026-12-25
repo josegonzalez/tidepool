@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -260,5 +262,54 @@ func TestHealthyBackoffWithinOpenLimit(t *testing.T) {
 		}
 		now = now.Add(d / 2)
 		d = min(2*d, time.Minute)
+	}
+}
+
+// TestMessageBurstFitsARun: an agent that does nothing wrong never
+// sends more control messages at once than it may. The most it sends
+// with no time between them is the largest plan's run, a dotfiles run
+// its owner asks for as the run ends, and the first steps of the run of
+// a start right after that. A new bootstrap step or message that no
+// longer fits fails here, and not as a tunnel closed in the middle of a
+// run.
+func TestMessageBurstFitsARun(t *testing.T) {
+	t.Parallel()
+	spec, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\n    BootstrapStep:\n.*?\n      enum: \[([a-z_, ]+)\]\n      x-enum-varnames: \[Mounts,`).FindSubmatch(spec)
+	if m == nil {
+		t.Fatal("the API description has no BootstrapStep enum")
+	}
+	steps := strings.Split(string(m[1]), ", ")
+	if !strings.Contains(string(m[1]), "network_mount") || !strings.Contains(string(m[1]), "sync_restore") {
+		t.Fatalf("steps = %q", steps)
+	}
+	// A home is a network home or a sync home, so a plan has one of
+	// network_mount and sync_restore.
+	largest := len(steps) - 1
+	const (
+		// Each step reports that it started and how it ended.
+		perStep = 2
+		// A tunnel's hello and first heartbeat, and a run's host keys
+		// and result.
+		hello, heartbeat, hostKeys, result = 1, 1, 1, 1
+		// A dotfiles run: a line for the clone, the install and the
+		// setup script, and its end.
+		dotfilesRun = 4
+		// What comes beside a run: a step's line for a retry, the
+		// report of a network home mounted again as the tunnel opens,
+		// the next heartbeat, and host keys reported again.
+		retrying, home, beat, keysAgain = 1, 1, 1, 1
+	)
+	run := hello + heartbeat + largest*perStep + hostKeys + result
+	// The start's run on a new tunnel: its hello, its first step, and
+	// the second step's start.
+	next := hello + perStep + 1
+	beside := retrying + home + beat + keysAgain
+	if total := run + dotfilesRun + next + beside; total > messageBurst {
+		t.Errorf("a run of %d steps (%d messages), a dotfiles run (%d), the next run's start (%d) and what comes beside them (%d) are %d messages at once, over the %d an agent may send",
+			largest, run, dotfilesRun, next, beside, total, messageBurst)
 	}
 }

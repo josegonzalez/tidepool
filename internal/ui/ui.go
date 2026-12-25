@@ -35,6 +35,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/dotfiles"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
@@ -133,6 +134,10 @@ type Options struct {
 	// Without them the admins' Secret stores pages and the account's
 	// Secrets tab aren't mounted.
 	Secrets *secretstores.Service
+	// Dotfiles are the users' dotfiles settings (§7.20.1). Without them
+	// the account's Dotfiles tab isn't mounted, and a server's page
+	// doesn't offer to run them.
+	Dotfiles *dotfiles.Service
 	// Offboard lists the disabled users whose data is deleted soon, or
 	// held, on the needs attention page (§7.26.2).
 	Offboard *offboard.Service
@@ -176,6 +181,7 @@ type UI struct {
 	homeCreds *homecreds.Service
 	homes     *homefiles.Service
 	secrets   *secretstores.Service
+	dotfiles  *dotfiles.Service
 	offboard  *offboard.Service
 	jobs      *runs.Service
 	terminal  bool
@@ -203,7 +209,8 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
-		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, offboard: o.Offboard, live: o.Live, previews: o.Previews, jobs: o.Jobs}
+		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, dotfiles: o.Dotfiles, offboard: o.Offboard, live: o.Live, previews: o.Previews,
+		jobs: o.Jobs}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -311,6 +318,9 @@ func (u *UI) Mount(r chi.Router) {
 			if u.secrets != nil {
 				u.mountSecrets(r)
 			}
+			if u.dotfiles != nil {
+				u.mountDotfiles(r)
+			}
 			u.mountAdmin(r)
 		}
 		if u.templates != nil {
@@ -345,6 +355,7 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/resume", u.resumeServer)
 			r.Post(serversPage+"/{id}/extend", u.extendServer)
 			r.Post(serversPage+"/{id}/home/apply", u.applyHome)
+			r.Post(serversPage+"/{id}/dotfiles/run", u.runDotfiles)
 			if u.previews != nil {
 				r.Post(serversPage+"/{id}/previews", u.addPreview)
 				r.Post("/previews/{id}", u.changePreview)

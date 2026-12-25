@@ -47,6 +47,15 @@ type CreateRequest struct {
 	// volume, in the create's provider and region, that a new data volume
 	// is restored from (cloning, §7.29).
 	DataSnapshot string
+	// Repo is a repository the agent clones for the owner, and Branch
+	// the branch or tag of it to check out (§7.20).
+	Repo   string
+	Branch string
+	// Session says the create came from a person at a browser, not
+	// with an API token: only then may it name a Repo on a template
+	// with devcontainers on (ErrRepoNeedsSession). A caller that
+	// doesn't say is taken for a token.
+	Session bool
 }
 
 // JobHook runs in the transaction of a job server's create once the
@@ -103,6 +112,12 @@ func (s *Service) createFor(ctx context.Context, c Creator, req CreateRequest, f
 	if req.DataSize != 0 && (req.DataSize < int64(tpl.Settings.Data.Size) || req.DataSize > MaxVolumeSize) {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "data_size", Problem: fmt.Sprintf("must be from the template's %s to %s",
 			config.FormatSize(int64(tpl.Settings.Data.Size)), config.FormatSize(MaxVolumeSize))}
+	}
+	if err := checkRepo(req); err != nil {
+		return VM{}, jobs.Job{}, err
+	}
+	if req.Repo != "" && !req.Session && tpl.Settings.Devcontainers {
+		return VM{}, jobs.Job{}, ErrRepoNeedsSession
 	}
 	if problem := s.installProblem(tpl); problem != "" {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: problem}
@@ -212,6 +227,9 @@ func (s *Service) createFor(ctx context.Context, c Creator, req CreateRequest, f
 					return err
 				}
 			}
+			if err := setRepoTx(ctx, tx, &v, req); err != nil {
+				return err
+			}
 			if err := s.claimedTx(ctx, tx, record, c, tpl, &v, req, &job); err != nil {
 				return err
 			}
@@ -229,11 +247,14 @@ func (s *Service) createFor(ctx context.Context, c Creator, req CreateRequest, f
 		if err := s.eventTx(ctx, tx, v.ID, "state", string(StatePending)); err != nil {
 			return err
 		}
+		if err := setRepoTx(ctx, tx, &v, req); err != nil {
+			return err
+		}
 		if err := s.applyVolumesTx(ctx, tx, v, plan); err != nil {
 			return err
 		}
-		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.create", Target: target(v), Details: map[string]any{
-			"owner": c.Username, "template": tpl.Name, "template_version": tpl.Version, "region": region}}); err != nil {
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.create", Target: target(v), Details: withRepo(map[string]any{
+			"owner": c.Username, "template": tpl.Name, "template_version": tpl.Version, "region": region}, req)}); err != nil {
 			return err
 		}
 		if err := record(s.entry(ctx, v, "vm.create", fmt.Sprintf("created  %s v%d", tpl.Name, tpl.Version))); err != nil {
@@ -305,9 +326,9 @@ func (s *Service) KeepJobTx(ctx context.Context, tx *sql.Tx, record activity.Rec
 // read its plan, and a refill, which replaces the server.
 func (s *Service) claimedTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, c Creator, tpl templates.Template,
 	v *VM, req CreateRequest, job *jobs.Job) error {
-	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.create", Target: target(*v), Details: map[string]any{
+	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.create", Target: target(*v), Details: withRepo(map[string]any{
 		"owner": c.Username, "template": tpl.Name, "template_version": tpl.Version, "region": v.Region,
-		"from_pool": true}}); err != nil {
+		"from_pool": true}, req)}); err != nil {
 		return err
 	}
 	if err := record(s.entry(ctx, *v, "vm.create", fmt.Sprintf("created from the warm pool  %s v%d", tpl.Name, tpl.Version))); err != nil {
@@ -381,16 +402,22 @@ func (s *Service) eventTx(ctx context.Context, tx *sql.Tx, id, kind, detail stri
 // publishes it on the hub once tx commits (StreamProgress). tx must be
 // one the store's Tx runs, as feed.Tx's is.
 func (s *Service) lineTx(ctx context.Context, tx *sql.Tx, id string, e Event) error {
+	_, err := s.addLineTx(ctx, tx, id, e)
+	return err
+}
+
+// addLineTx is lineTx, and returns the line as it was written.
+func (s *Service) addLineTx(ctx context.Context, tx *sql.Tx, id string, e Event) (Event, error) {
 	e.At = s.clock.Now().UTC()
 	res, err := tx.ExecContext(ctx, `INSERT INTO vm_events (vm_id, at, kind, detail, step, status) VALUES (?, ?, ?, ?, ?, ?)`,
 		id, e.At, e.Kind, e.Detail, nullStr(e.Step), nullStr(e.Status))
 	if err != nil {
-		return err
+		return Event{}, err
 	}
 	// SQLite always has the row's id.
 	e.ID, _ = res.LastInsertId()
 	s.publishTx(tx, StreamProgress, Line{VMID: id, Event: e})
-	return nil
+	return e, nil
 }
 
 // publishTx publishes data on the hub once tx commits.
@@ -453,7 +480,9 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	}
 	// A change of state ends an agent missing flag: it is a running
 	// server's.
-	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL`
+	// It also ends a run of the owner's dotfiles (§7.20.1): one asked for
+	// before a stop or a start isn't under way after it.
+	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL, dotfiles_run_at = NULL`
 	args := []any{string(to), now, nullStr(errMsg), now}
 	switch to {
 	case StateRunning:

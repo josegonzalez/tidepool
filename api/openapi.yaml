@@ -612,6 +612,74 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/dotfiles:
+    get:
+      operationId: getMyDotfiles
+      tags: [Account]
+      summary: Read the signed-in user's dotfiles settings
+      description: |
+        The caller's dotfiles settings (PRD §7.20.1), which apply to
+        every new home of theirs: a dotfiles repository, the command
+        that installs it and a setup script of their own. A user who set
+        none gets empty values.
+      responses:
+        "200":
+          description: The settings.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dotfiles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: setMyDotfiles
+      tags: [Account]
+      summary: Set the signed-in user's dotfiles settings
+      description: |
+        Replaces the caller's dotfiles settings; a field left out is
+        emptied. The repository is an `https://` or `ssh://` URL or
+        `git@host:path`, at most 2048 bytes, without a password. The
+        command is one line of at most 1 KiB and needs a repository; the
+        script is at most 64 KiB. They run as the caller on their own
+        servers, when a home is new and when the caller re-runs them.
+        Browser sessions only. Audited (`dotfiles.update`), without the
+        script's text.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DotfilesInput"
+      responses:
+        "200":
+          description: The settings.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dotfiles"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/me/home-files:
     get:
       operationId: listMyHomeFiles
@@ -3558,6 +3626,55 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/vms/{id}/dotfiles/run:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: runVMDotfiles
+      tags: [Servers]
+      summary: Run the owner's dotfiles again
+      description: |
+        Asks the server's agent to run the owner's dotfiles again (PRD
+        §7.20.1), as when the home was new: it clones the dotfiles
+        repository into `~/.dotfiles`, or updates the clone that is
+        there, runs its install command, and then the owner's setup
+        script, all as the owner. The run is asynchronous: the answer
+        comes at once, and the run goes on for up to 10 minutes on the
+        server. Its progress is in the server's progress log, as
+        `dotfiles` step lines after the `event_id` line: a `started`
+        line for the request and each command, and then `succeeded` or
+        `failed` with what ran or failed and the end of the output, the
+        owner's secrets masked. Follow them on
+        the server's stream or its events. Only the owner, with the
+        `vm_control` scope, on a running server whose agent is
+        connected; another caller answers `403 not_owner`, and a server
+        that isn't running, whose agent isn't connected, or that has a
+        run under way, `409 conflict`. An owner who asked for more than
+        6 runs in a minute answers `429 too_many_requests`. Audited
+        (`dotfiles.run`) before the agent is asked.
+      responses:
+        "202":
+          description: The run was started.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DotfilesRunStarted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/vms/{id}/home/apply:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -5304,6 +5421,45 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /agent/dotfiles:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    get:
+      operationId: agentDotfiles
+      tags: [Agent]
+      summary: Read the owner's dotfiles settings
+      description: |
+        With its certificate as the TLS client certificate, a server's
+        agent reads its owner's dotfiles settings (PRD §7.20.1), for the
+        `dotfiles` step and for running them again. A host's agent
+        answers `403 not_a_server`, a server without an owner or that
+        doesn't exist `404 unknown_server`. Served on the agent
+        listener.
+      security: []
+      responses:
+        "200":
+          description: The settings.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentDotfiles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -7597,6 +7753,12 @@ components:
         agent_version:
           type: string
           description: The version the agent's last tunnel named.
+        repo:
+          type: string
+          description: The repository the server was created with (PRD §7.20); absent for none.
+        branch:
+          type: string
+          description: The branch or tag of `repo` it checks out; absent for the repository's default.
         cost_hourly_cents:
           type: number
           format: double
@@ -8180,10 +8342,17 @@ components:
             volume is restored from (PRD §7.29). Refused when the server name already has a data volume.
         repo:
           type: string
-          description: Refused until repo clones arrive.
+          description: >-
+            A repository the agent clones for the owner once the server is set up (PRD §7.20): an `https://` or
+            `ssh://` URL or `git@host:path`, at most 2048 bytes, whose last part names the repository and doesn't
+            start with a dot. An `https://` URL has no user part, and an `ssh://` one no password. It is cloned
+            into the data volume's mount path, or the home without a data volume, in a folder of the repository's
+            name. A clone that fails is shown in the progress log and doesn't fail the server. On a template with
+            devcontainers on, the repository's devcontainer configuration runs code as the owner, so a create with
+            a `repo` needs a browser session there: an API token answers `403 session_required`.
         branch:
           type: string
-          description: Refused until repo clones arrive.
+          description: The branch or tag of `repo` to check out, the repository's default without it. Needs `repo`.
         preset:
           type: string
           description: Refused until presets arrive.
@@ -8465,8 +8634,11 @@ components:
         A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD
         §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and
         `secrets` fetches the server's secrets (PRD §7.19) and
-        `home_seed` seeds a new home (PRD §7.9.2.1).
-      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore, secrets, home_seed]
+        `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo`
+        clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer
+        (PRD §7.20).
+      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore, secrets, home_seed, dotfiles, repo, devcontainer]
+      x-enum-varnames: [Mounts, Sshd, SetupScript, NetworkMount, Account, SyncRestore, Secrets, HomeSeed, StepDotfiles, StepRepo, StepDevcontainer]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -8616,6 +8788,10 @@ components:
           $ref: "#/components/schemas/AgentHomeSeedPlan"
         secrets:
           $ref: "#/components/schemas/AgentSecrets"
+        dotfiles:
+          $ref: "#/components/schemas/AgentDotfilesPlan"
+        repo:
+          $ref: "#/components/schemas/AgentRepoPlan"
         direct_keys:
           type: array
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
@@ -8880,6 +9056,101 @@ components:
         copy_of:
           type: string
           description: The snapshot a `snapshot_copy` reader restores; absent when it restores the live home.
+    AgentDotfilesPlan:
+      type: object
+      additionalProperties: false
+      description: How the `dotfiles` step runs the owner's dotfiles (PRD §7.20.1).
+      properties:
+        only_if_new:
+          type: boolean
+          description: >-
+            Run only when the run found the home new, as `home_seed.only_if_new`. Otherwise the control server
+            decided the home is new.
+    AgentRepoPlan:
+      type: object
+      required: [url, dir]
+      additionalProperties: false
+      description: The repository the `repo` step clones for the owner, and the `devcontainer` step builds (PRD §7.20).
+      properties:
+        url:
+          type: string
+        branch:
+          type: string
+          description: The branch or tag to check out; the repository's default when absent.
+        dir:
+          type: string
+          description: The folder the repository is cloned into, an absolute path. One that exists is left as it is.
+    AgentDotfiles:
+      type: object
+      required: [repo, command, script]
+      additionalProperties: false
+      description: The owner's dotfiles settings as the agent runs them (PRD §7.20.1); empty values for none.
+      properties:
+        repo:
+          type: string
+        command:
+          type: string
+        script:
+          type: string
+    Dotfiles:
+      type: object
+      required: [repo, command, script]
+      additionalProperties: false
+      description: A user's dotfiles settings (PRD §7.20.1); empty values for none.
+      properties:
+        repo:
+          type: string
+          description: The dotfiles repository's URL, cloned into `~/.dotfiles`.
+        command:
+          type: string
+          description: >-
+            What installs the repository, run with `sh` from its folder. Empty runs the first of `install.sh`,
+            `bootstrap.sh` and `setup.sh` the repository has, and only clones when it has none.
+        script:
+          type: string
+          description: The user's own setup script, run with `sh` from the home after the repository is installed.
+        updated_at:
+          type: string
+          format: date-time
+    DotfilesInput:
+      type: object
+      additionalProperties: false
+      properties:
+        repo:
+          type: string
+        command:
+          type: string
+        script:
+          type: string
+    DotfilesRunStarted:
+      type: object
+      required: [event_id]
+      additionalProperties: false
+      description: A run of the owner's dotfiles that was started (PRD §7.20.1).
+      properties:
+        event_id:
+          type: integer
+          format: int64
+          description: >-
+            The id of the progress line that records the request. The run's lines are the `dotfiles` step lines
+            after it, and it is over at the first that `succeeded` or `failed`.
+    AgentDotfilesMessage:
+      type: object
+      description: >-
+        The control stream's `dotfiles` message (PRD §7.20.1): the progress of a run of the owner's dotfiles the
+        control server asked for. `run` is the run's id, which the dotfiles stream that started it gave; a message
+        of another run than the server's current one is dropped. `started` names a command about to run, and
+        `succeeded` or `failed` ends the run, with what ran or failed and the end of the output in `detail`. At
+        most 8 KiB.
+      required: [run, status]
+      properties:
+        run:
+          type: integer
+          format: int64
+        status:
+          $ref: "#/components/schemas/BootstrapStatus"
+        detail:
+          type: string
     AgentHomeSeedPlan:
       type: object
       additionalProperties: false
@@ -9913,6 +10184,12 @@ components:
           description: >-
             On a `network_mount` step's success, the home the server got: `network` for the network home, or `local`
             for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
+        dotfiles_pending:
+          type: boolean
+          description: >-
+            The owner's home still waits for their dotfiles (PRD §7.20.1): on a `sync_restore` or `network_mount`
+            step's success, the step found the home new; on a `dotfiles` step's success, the dotfiles settings
+            couldn't be read, so nothing ran.
     AgentHomeMessage:
       type: object
       description: >-

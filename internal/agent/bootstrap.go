@@ -111,6 +111,13 @@ type booter struct {
 	// deferred until the claim is released.
 	claimed  bool
 	deferred *deferredPlan
+	// holds counts what else an upgrade waits for: a run of the owner's
+	// dotfiles they asked for (hold). held is closed when the last ends.
+	holds int
+	held  chan struct{}
+	// dotUnread is whether the run's dotfiles step couldn't read the
+	// owner's settings, which its report says.
+	dotUnread atomic.Bool
 	// sshdDone runs once the sshd step succeeded, which may have made
 	// the host keys: they are reported before the run ends.
 	sshdDone func()
@@ -215,6 +222,9 @@ func (b *booter) busy() bool {
 }
 
 func (b *booter) busyLocked() bool {
+	if b.holds > 0 {
+		return true
+	}
 	if b.done == nil {
 		return false
 	}
@@ -251,6 +261,29 @@ func (b *booter) release() {
 	}
 }
 
+// hold keeps an upgrade from replacing the process until the func it
+// returns is called, as a bootstrap run does. It reports false while an
+// upgrade holds the booter.
+func (b *booter) hold() (func(), bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.claimed {
+		return nil, false
+	}
+	if b.holds == 0 {
+		b.held = make(chan struct{})
+	}
+	b.holds++
+	return sync.OnceFunc(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.holds--; b.holds == 0 {
+			close(b.held)
+			b.held = nil
+		}
+	}), true
+}
+
 // claimWhenIdle waits until no run is under way and claims the booter,
 // reporting false when ctx ends first.
 func (b *booter) claimWhenIdle(ctx context.Context) bool {
@@ -268,14 +301,17 @@ func (b *booter) claimWhenIdle(ctx context.Context) bool {
 // waitIdle waits until no run is under way, or ctx ends.
 func (b *booter) waitIdle(ctx context.Context) {
 	b.mu.Lock()
-	done := b.done
+	done, held := b.done, b.held
 	b.mu.Unlock()
-	if done == nil {
-		return
-	}
-	select {
-	case <-done:
-	case <-ctx.Done():
+	for _, c := range []chan struct{}{done, held} {
+		if c == nil {
+			continue
+		}
+		select {
+		case <-c:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
@@ -296,10 +332,13 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 		// A server without secret refs keeps no secret variables, as
 		// one whose refs were all removed since its last run.
 		b.steps.clearSecretEnv()
+		b.steps.owner.setSecretFiles(p.Account, nil)
 	}
 	for _, step := range p.Steps {
 		if err := b.step(ctx, run, step, p); err != nil {
-			return fit(tunnel.MaxBootstrapBody, keepStart(err.Error(), maxReportedError), "", func(e string) any {
+			// The run's own error leaves masked too, as its steps' do.
+			msg := maskSecrets(err.Error(), b.steps.owner.secretValues(p.Account))
+			return fit(tunnel.MaxBootstrapBody, keepStart(msg, maxReportedError), "", func(e string) any {
 				return gen.AgentBootstrapMessage{Run: run, Step: &step, Error: &e}
 			})
 		}
@@ -313,11 +352,37 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p gen.AgentBootstrap) error {
 	// home is what a network_mount step's success reports.
 	var home *gen.AgentStepMessageHome
+	// pending is what a step's success says of the owner's dotfiles:
+	// that the home still waits for them (§7.20.1).
+	var pending *bool
 	report := func(status gen.BootstrapStatus, head, tail string) {
+		// The owner's secrets never leave in a step's line (§7.19),
+		// whichever step printed them: masked before anything is cut.
+		secrets := b.steps.owner.secretValues(p.Account)
+		head, tail = maskSecrets(head, secrets), maskSecrets(tail, secrets)
 		head, tail = keepStart(head, maxReportedError), keepEnd(tail, maxStepOutput)
 		b.out.sendRaw(tunnel.MessageStep, fit(tunnel.MaxStepBody, head, tail, func(d string) any {
-			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home}
+			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home, DotfilesPending: pending}
 		}))
+	}
+	// wait says whether the home the step found, or left, waits for
+	// the owner's dotfiles: one a restore or a mount found new, in a
+	// run that has them to run, or one whose settings couldn't be read.
+	wait := func() *bool {
+		yes := true
+		switch step {
+		case gen.SyncRestore, gen.NetworkMount:
+			isNew := b.homeNew.Load()
+			local := home != nil && *home == gen.AgentStepMessageHomeLocal
+			if isNew != nil && *isNew && !local && slices.Contains(p.Steps, gen.StepDotfiles) {
+				return &yes
+			}
+		case gen.StepDotfiles:
+			if b.dotUnread.Load() {
+				return &yes
+			}
+		}
+		return nil
 	}
 	fn, timeout := b.stepFunc(step, p)
 	// mountedBefore is whether a network home was mounted before the
@@ -328,7 +393,12 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	}
 	report(gen.BootstrapStatusStarted, "", "")
 	attempts := min(max(p.Attempts, 1), maxStepAttempts)
-	wait := min(time.Duration(p.BackoffSeconds)*time.Second, maxStepWait)
+	if slices.Contains(ownerStepNames, step) {
+		// The owner's own steps are tried once (§7.20): a script may
+		// not be safe to run twice, and the deadline counts one try.
+		attempts = 1
+	}
+	backoff := min(time.Duration(p.BackoffSeconds)*time.Second, maxStepWait)
 	for n := 1; ; n++ {
 		sctx, cancel := context.WithTimeout(ctx, timeout)
 		out, err := fn(sctx)
@@ -340,6 +410,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 			if step == gen.NetworkMount {
 				home = b.homeMounted(false)
 			}
+			pending = wait()
 			report(gen.BootstrapStatusSucceeded, "", out)
 			if step == gen.Sshd && b.sshdDone != nil {
 				b.sshdDone()
@@ -377,8 +448,8 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		}
 		msg, output := details(err)
 		report(gen.BootstrapStatusRetrying, fmt.Sprintf("attempt %d of %d failed: %s", n, attempts, msg), output)
-		b.sleep(ctx, wait)
-		wait = min(wait*2, maxStepWait)
+		b.sleep(ctx, backoff)
+		backoff = min(backoff*2, maxStepWait)
 	}
 }
 
@@ -412,6 +483,13 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 		return func(ctx context.Context) (string, error) { return b.homeSeed(ctx, p) }, homeSeedTimeout
 	case gen.Secrets:
 		return func(ctx context.Context) (string, error) { return b.steps.secrets(ctx, p) }, stepTimeout
+	case gen.StepDotfiles:
+		return func(ctx context.Context) (string, error) { return b.dotfiles(ctx, p) }, dotfilesTimeout
+	case gen.StepRepo:
+		return func(ctx context.Context) (string, error) { return b.steps.owner.repo(ctx, p.Account, p.Repo) }, repoTimeout
+	case gen.StepDevcontainer:
+		return func(ctx context.Context) (string, error) { return b.steps.owner.devcontainer(ctx, p.Account, p.Repo) },
+			devcontainerTimeout
 	case gen.Mounts:
 		var vols []gen.AgentVolume
 		if p.Volumes != nil {
@@ -428,6 +506,26 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	}, stepTimeout
 }
 
+// ownerStepNames are the owner's own steps (§7.20).
+var ownerStepNames = []gen.BootstrapStep{gen.StepDotfiles, gen.StepRepo, gen.StepDevcontainer}
+
+// noteSyncNew records what the run's sync restore found. A home found
+// new stays new, in the state folder, until the last of its steps ran
+// on it, as a network home's does (homePendingName): a run that ended
+// between them pushed the home, so the next restore finds a manifest,
+// and still owes the home its seed and dotfiles. A reader's home is
+// never new, as a seed it wrote would never reach the home.
+func (b *booter) noteSyncNew(isNew, writer bool) {
+	if !writer {
+		b.noteHomeNew(false)
+		return
+	}
+	if isNew {
+		b.steps.setHomePending(true)
+	}
+	b.noteHomeNew(isNew || b.steps.homePending())
+}
+
 // noteHomeNew records what the run's sync restore or network mount
 // found: whether the owner's home was new. The sync_restore and
 // network_mount steps call it.
@@ -436,8 +534,15 @@ func (b *booter) noteHomeNew(isNew bool) { b.homeNew.Store(&isNew) }
 // homeSeed is the home_seed step (§7.9.2.1): the owner's home seed,
 // written into their new home. In sync and network modes it waits on
 // the restore's or mount's word that the home is new, and does nothing
-// otherwise.
+// otherwise. A home found new stops waiting once the last of its steps
+// ran: this one, or the dotfiles step when the plan has one, so a run
+// that ends between the two leaves the home new for the next run, which
+// runs both again (§7.20.1).
 func (b *booter) homeSeed(ctx context.Context, p gen.AgentBootstrap) (string, error) {
+	done := b.seedDone
+	if slices.Contains(p.Steps, gen.StepDotfiles) {
+		done = func() {}
+	}
 	if hs := p.HomeSeed; hs != nil && hs.OnlyIfNew != nil && *hs.OnlyIfNew {
 		if isNew := b.homeNew.Load(); isNew == nil || !*isNew {
 			b.seedDone()
@@ -448,13 +553,13 @@ func (b *booter) homeSeed(ctx context.Context, p gen.AgentBootstrap) (string, er
 	if ce, ok := errors.AsType[*contentError](err); ok {
 		// A seed that can't be written never keeps the server from
 		// starting: the home goes without it, and the step says why.
-		b.seedDone()
+		done()
 		return "the home seed couldn't be written, so the home was left without it: " + ce.Error(), nil
 	}
 	if err != nil {
 		return "", err
 	}
-	b.seedDone()
+	done()
 	return seedSummary(res, false), nil
 }
 
@@ -556,6 +661,8 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.direct.apply(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p)
+			// The end of a dotfiles run the last tunnel didn't take.
+			a.sendDotfilesEnd()
 			// A network home a reboot Tidepool didn't make left
 			// unmounted is mounted again (§7.9.6).
 			remounted := make(chan struct{})
@@ -648,7 +755,9 @@ type refreshStreams struct {
 	unmount func(ctx context.Context, s *tunnel.Stream)
 	// homeApply answers home_apply streams (§7.9.2.1).
 	homeApply func(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error)
-	next      tunnel.StreamHandler
+	// dotfiles answers dotfiles streams (§7.20.1).
+	dotfiles func(ctx context.Context, h tunnel.Header) tunnel.DotfilesAnswer
+	next     tunnel.StreamHandler
 }
 
 // ServeStream implements tunnel.StreamHandler.
@@ -669,6 +778,15 @@ func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tun
 	}
 	if h.Type == tunnel.TypeHomeApply && r.homeApply != nil {
 		serveHomeApply(ctx, h, s, r.homeApply)
+		return
+	}
+	if h.Type == tunnel.TypeDotfiles && r.dotfiles != nil {
+		defer func() { _ = s.Close() }()
+		if err := s.Accept(); err == nil {
+			// The run it starts isn't the stream's.
+			b, _ := json.Marshal(r.dotfiles(ctx, h))
+			_, _ = s.Write(b)
+		}
 		return
 	}
 	if h.Type != tunnel.TypeRefresh {
