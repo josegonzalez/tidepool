@@ -44,8 +44,8 @@ type HomeSyncRunner interface {
 const HomeSyncCommand = "home-sync"
 
 // ExecSyncRunner runs the worker as `<Executable> home-sync`, started
-// with the owner's uid and gid, in the home, with no environment but
-// HOME and PATH.
+// with the owner's uid and gid, in /, with no environment but HOME and
+// PATH.
 type ExecSyncRunner struct {
 	Executable string
 	// Credential is whether the worker gets the owner's uid and gid,
@@ -58,12 +58,21 @@ func (r ExecSyncRunner) Run(ctx context.Context, job homesync.Job, uid, gid int,
 	if r.Executable == "" {
 		return homesync.Result{}, errors.New("the agent doesn't know its own binary to run the sync worker")
 	}
+	// The worker is the agent's binary, but it runs as the owner, who can
+	// stop it, or have it start others that keep its pipes open: once ctx
+	// ends, it is killed and its pipes close. It isn't asked to end first: it
+	// has no handler that would do more.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, r.Executable, HomeSyncCommand) // #nosec G204 -- the agent's own binary.
-	cmd.Dir = job.Root
+	// Not the home, as execOwner's commands (inDir).
+	cmd.Dir = "/"
+	cmd.WaitDelay = commandWait
+	setProcessGroup(cmd)
 	cmd.Env = []string{"HOME=" + job.Root, "PATH=/usr/local/bin:/usr/bin:/bin"}
 	if r.Credential {
 		// #nosec G115 -- uids and gids come from the plan, checked positive.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedBuffer{b: &stderr, n: 4 << 10}
@@ -78,8 +87,15 @@ func (r ExecSyncRunner) Run(ctx context.Context, job homesync.Job, uid, gid int,
 	if err := cmd.Start(); err != nil {
 		return homesync.Result{}, fmt.Errorf("starting the sync worker: %w", err)
 	}
+	// WaitDelay isn't enough to end the read: with stderr closed there is
+	// nothing left for it to wait for, and it leaves stdout open.
+	stop := context.AfterFunc(ctx, func() { _, _ = in.Close(), out.Close() })
+	defer stop()
 	res, derr := homesync.Drive(ctx, job, in, out, broker)
 	_ = in.Close()
+	// It has nothing left to do.
+	late := time.AfterFunc(commandWait, cancel)
+	defer late.Stop()
 	werr := cmd.Wait()
 	if derr != nil {
 		if stderr.Len() > 0 && werr != nil {
@@ -394,14 +410,14 @@ func errSyncUnderWay(err error) error {
 
 // finalPushLimit bounds a final push, with the wait for what writes into
 // the home and for a push before it, as the control server's own limit on
-// it does (vms.finalPushTimeout): what the push refuses may start again
-// then.
+// it does (vms.finalPushTimeout). It ends the worker, one its owner
+// stopped too, and what the push refuses may start again then.
 const finalPushLimit = 10 * time.Minute
 
 // serve answers a sync stream, which the control server opens before it
 // stops or terminates the server: it makes the final push now and writes
-// the outcome, at its limit also when the worker or what writes into the
-// home doesn't end.
+// the outcome, at its limit also when what writes into the home, or the
+// killed worker, doesn't end (work).
 func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	if err := st.Accept(); err != nil {
 		return

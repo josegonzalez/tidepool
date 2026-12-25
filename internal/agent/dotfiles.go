@@ -84,6 +84,12 @@ type OwnerCommand struct {
 // script's own lines.
 const readScript = `script=$(cat) && eval "$script"`
 
+// inDir is the sh line that runs a command in a folder of the owner's.
+// The agent doesn't start the command there itself: entering a folder on
+// a file system the owner serves (FUSE) can take for ever, and a command
+// that hasn't started yet can't be killed when its time is up.
+const inDir = `cd -- "$1" && shift && exec "$@"`
+
 // OwnerRunner runs a command as the account, writing the end of what it
 // prints to out, until it exits or ctx ends. The command reads its
 // Stdin, and nothing without one: its input is /dev/null.
@@ -113,8 +119,12 @@ func execOwnerWait(dir string, wait time.Duration) OwnerRunner {
 			_ = f.Close()
 			_ = os.Remove(f.Name())
 		}()
-		cmd := exec.CommandContext(ctx, c.Name, c.Args...) // #nosec G204 -- the owner's own commands, run as the owner.
-		cmd.Dir, cmd.Env = c.Dir, c.Env
+		name, args := c.Name, c.Args
+		if c.Dir != "" {
+			name, args = "/bin/sh", append([]string{"-c", inDir, "sh", c.Dir, c.Name}, c.Args...)
+		}
+		cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the owner's own commands, run as the owner.
+		cmd.Dir, cmd.Env = "/", c.Env
 		cmd.Stdout, cmd.Stderr = f, f
 		if c.Stdin != "" {
 			cmd.Stdin = strings.NewReader(c.Stdin)

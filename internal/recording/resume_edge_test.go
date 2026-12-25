@@ -26,8 +26,8 @@ func TestSpoolResumeEdges(t *testing.T) {
 	}
 	tp.Close(gateway.EndTarget)
 	// Holding twice keeps one timer.
-	sp.hold("x", "ada")
-	sp.hold("x", "ada")
+	sp.hold("x", "ada", time.Time{})
+	sp.hold("x", "ada", time.Time{})
 	if len(sp.held) != 1 {
 		t.Errorf("held %v", sp.held)
 	}

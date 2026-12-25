@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/user"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
@@ -70,7 +73,7 @@ func startRealSSHD(t *testing.T) (int, ssh.Signer, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-E", "/tmp/sshd.log", "-o", "PidFile=" + SSHDPIDFile, "-o", "AuthorizedKeysFile=" + keys, "-o", "MaxStartups=500", "-o", "AllowTcpForwarding=yes"}
+	args := []string{"-E", "/tmp/sshd.log", "-o", "PidFile=" + SSHDPIDFile, "-o", "AuthorizedKeysFile=" + keys + " " + AuthorizedKeysDir + "/%u", "-o", "MaxStartups=500", "-o", "AllowTcpForwarding=yes"}
 	// From 9.8 on sshd turns away an address whose logins fail.
 	if exec.Command(sshd, "-t", "-o", "PerSourcePenalties=no").Run() == nil { //nolint:gosec // G204: the system's sshd
 		args = append(args, "-o", "PerSourcePenalties=no")
@@ -408,4 +411,132 @@ func TestEndConnectionsWithSSHD(t *testing.T) { //nolint:paralleltest // one ssh
 		t.Errorf("%d direct logins outlived the key", n)
 	}
 	alive("with the key")
+
+	// One whose user stopped its process, which then takes no SIGTERM.
+	setKeys(allowed)
+	frozen := hold(t, direct, key, false)
+	frozenPids := 0
+	for _, p := range sshdProcesses(g.sys) {
+		if p.uid == uid && !g.serves(g.chain(p)) && syscall.Kill(p.pid, syscall.SIGSTOP) == nil {
+			frozenPids++
+		}
+	}
+	if frozenPids == 0 {
+		t.Fatal("found no process to stop")
+	}
+	setKeys(nil)
+	end()
+	if outlives([]*ssh.Client{frozen.Client}) > 0 {
+		t.Error("a connection whose process was stopped wasn't ended")
+	}
+	alive("with a stopped one")
+
+	endWithStuckRecorder(t, g, uid, key, alive)
+}
+
+// stuckSocket has TestStuckRecorderProcess be a recorder at that socket.
+const stuckSocket = "TIDEPOOL_TEST_STUCK_SOCKET"
+
+// TestStuckRecorderProcess is the process endWithStuckRecorder starts as
+// the account: a recorder that sends and never reads.
+func TestStuckRecorderProcess(t *testing.T) { //nolint:paralleltest // a process of its own
+	socket := os.Getenv(stuckSocket)
+	if socket == "" {
+		t.Skip("started by TestEndConnectionsWithSSHD")
+	}
+	closed := stuckRecorder(t, socket)
+	fmt.Println("stuck")
+	<-closed
+}
+
+// endWithStuckRecorder takes a key away while a process of the account's
+// has the agent's answers to it stuck, and then has an agent killed as it
+// does so, which the next one finishes.
+func endWithStuckRecorder(t *testing.T, g *gatewayConns, uid int, key ssh.Signer, alive func(string)) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, socket := t.TempDir(), "/run/tidepool-test/s.sock"
+	agent := func(sys System) *directSessions {
+		return newDirectSessions(sys, state, exe, socket, clock.New(), slog.New(slog.NewTextHandler(t.Output(), nil)), Backoff{})
+	}
+	d := agent(HostSystem{})
+	d.gateway = g
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() { d.run(ctx); close(stopped) }()
+	eventually(t, "the socket", func() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.srv != nil })
+	k := string(ssh.MarshalAuthorizedKey(key.PublicKey()))
+	d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k), "vm-1")
+	conn := hold(t, dialFunc((&net.Dialer{}).DialContext), key, true)
+
+	cmd := exec.Command(exe, "-test.run", "^TestStuckRecorderProcess$") // #nosec G204 -- this test.
+	cmd.Env = []string{stuckSocket + "=" + socket}
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(uid)}} // #nosec G115 -- the account's.
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if _, err := io.ReadFull(out, make([]byte, len("stuck\n"))); err != nil {
+		t.Fatalf("the recorder didn't get stuck: %v", err)
+	}
+
+	start := time.Now()
+	applied := make(chan struct{})
+	go func() {
+		d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false), "vm-1")
+		close(applied)
+	}()
+	waitFor(t, applied)
+	t.Logf("the plan was applied in %s", time.Since(start))
+	if outlives([]*ssh.Client{conn.Client}) > 0 {
+		t.Error("the revoked connection outlived its key")
+	}
+	t.Logf("and the connection ended after %s", time.Since(start))
+	alive("with a stuck recorder")
+	d.ending.Wait()
+	cancel()
+	waitFor(t, stopped)
+
+	d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k), "vm-1")
+	conn = hold(t, dialFunc((&net.Dialer{}).DialContext), key, true)
+	killed := make(chan struct{})
+	go func() {
+		defer close(killed)
+		agent(killedSystem{}).apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false), "vm-1")
+	}()
+	waitFor(t, killed)
+	if err := conn.ping(); err != nil {
+		t.Fatalf("the connection ended with the agent: %v", err)
+	}
+	// The gateway's connections end with the agent that made them.
+	d = agent(HostSystem{})
+	d.finishRevoking()
+	d.ending.Wait()
+	if outlives([]*ssh.Client{conn.Client}) > 0 {
+		t.Error("a revocation cut short wasn't finished by the next agent")
+	}
+}
+
+// TestSinceBoot: a process's start time and sinceBoot are on one clock.
+func TestSinceBoot(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+	me := procID{pid: os.Getpid(), start: f[19]}
+	now := sinceBoot()
+	if now <= 0 || me.startedAfter(now) || !me.startedAfter(now-time.Hour) {
+		t.Errorf("started at %s ticks, now %s", me.start, now)
+	}
 }

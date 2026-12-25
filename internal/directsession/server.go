@@ -1,6 +1,7 @@
 package directsession
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -104,9 +106,11 @@ type Server struct {
 	o   ServerOptions
 	log *slog.Logger
 
-	// noticeBy, when set, is when a notice written now must have been
-	// taken; noticeWriteTimeout from now but in tests.
-	noticeBy func() time.Time
+	// writeBy, when set, is when what is written to a recorder now must
+	// have been taken; writeTimeout from now but in tests.
+	writeBy func() time.Time
+	// endWait is endTimeout but in tests.
+	endWait time.Duration
 
 	mu    sync.Mutex
 	ln    *net.UnixListener
@@ -159,7 +163,7 @@ func NewServer(o ServerOptions) (*Server, error) {
 	if o.Clock == nil {
 		o.Clock = clock.New()
 	}
-	s := &Server{o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{}}
+	s := &Server{endWait: endTimeout, o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -226,7 +230,7 @@ func (s *Server) Serve(ctx context.Context) {
 		s.mu.Lock()
 		if len(s.conns) >= MaxSessions || ctx.Err() != nil {
 			s.mu.Unlock()
-			_ = WriteJSON(c, FrameRefuse, Message{Message: "this server has too many direct sessions open; try again later"})
+			s.refuse(c, "this server has too many direct sessions open; try again later")
 			_ = c.Close()
 			continue
 		}
@@ -247,8 +251,13 @@ func (s *Server) Serve(ctx context.Context) {
 
 // live is a session the Server serves.
 type live struct {
-	// mu orders what is written to the wrapper.
+	// mu orders what is written to the wrapper, and is held for as long
+	// as a write takes, which the wrapper decides, up to writeTimeout. So
+	// nothing takes it that a user's process mustn't hold up.
 	mu sync.Mutex
+
+	// state guards what follows, and is never held for a write.
+	state sync.Mutex
 	// uid is the caller's, from SO_PEERCRED, once its Hello came.
 	uid     int
 	ended   bool
@@ -256,78 +265,164 @@ type live struct {
 	// quiet is set for a file transfer's session, which takes no
 	// notices.
 	quiet bool
-	// dropped is set for a session whose notice couldn't be written in
-	// time, part of a frame perhaps: its connection is closed, and the
-	// session ends as the client's.
+	// dropped is set for a session whose recorder didn't take what was
+	// written to it in time, part of a frame perhaps: its connection is
+	// closed, and the session ends as the client's.
 	dropped bool
+}
+
+// start says that the session of uid is served from now on.
+func (l *live) start(uid int) {
+	l.state.Lock()
+	defer l.state.Unlock()
+	l.uid, l.started = uid, true
+}
+
+// end takes a running session of uid for ended, and reports whether it
+// was one.
+func (l *live) end(uid int) bool {
+	l.state.Lock()
+	defer l.state.Unlock()
+	if !l.started || l.ended || l.uid != uid {
+		return false
+	}
+	l.ended = true
+	return true
+}
+
+// drop takes the session for one whose recorder doesn't read.
+func (l *live) drop() {
+	l.state.Lock()
+	defer l.state.Unlock()
+	l.dropped = true
+}
+
+// notified reports whether the session takes notices.
+func (l *live) notified() bool {
+	l.state.Lock()
+	defer l.state.Unlock()
+	return l.started && !l.ended && !l.quiet && !l.dropped
+}
+
+// why is why the agent closed the session's connection, "" when it
+// didn't.
+func (l *live) why() string {
+	l.state.Lock()
+	defer l.state.Unlock()
+	switch {
+	case l.ended:
+		return EndedReason
+	case l.dropped:
+		return gateway.EndClient
+	}
+	return ""
 }
 
 // EndedReason is why a session End ended went: its owner's access was
 // taken away (recording.EndAccessRevoked).
 const EndedReason = "access_revoked"
 
+const (
+	// writeTimeout is how long a recorder has to take what the agent
+	// writes to it, before its session is closed. A recorder waits for an
+	// Ack once it has DefaultMaxBuffer unsaved, so the agent owes it a
+	// handful of Acks of a few bytes at most, which a socket holds many
+	// times over: a write waits only for a recorder that goes on sending
+	// and doesn't read, never for one that is slow or stopped, however
+	// long.
+	writeTimeout = 5 * time.Second
+	// endTimeout is how long End waits for a recorder to take its End
+	// frame. There is room for it at once but in the socket of a recorder
+	// that doesn't read.
+	endTimeout = time.Second
+)
+
+// writeDeadline is when what is written now must have been taken. It is
+// a socket's deadline, so it is in real time, not the server's clock's.
+func (s *Server) writeDeadline() time.Time {
+	if s.writeBy != nil {
+		return s.writeBy()
+	}
+	return time.Now().Add(writeTimeout)
+}
+
+// send writes a frame to the recorder of a session, whose mu is held. One
+// the recorder doesn't take in time may leave part of a frame behind, so
+// it closes the session's connection. A write that fails otherwise, as
+// one to a connection that is closed, is left for the next read to show.
+func (s *Server) send(c *net.UnixConn, l *live, typ byte, v any) error {
+	_ = c.SetWriteDeadline(s.writeDeadline())
+	err := WriteJSON(c, typ, v)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		s.log.Warn("agent: closed a direct session whose recorder doesn't read what the agent sends it")
+		l.drop()
+		_ = c.Close()
+	}
+	return err
+}
+
 // End ends the running sessions of uid, with msg for the user, as when
 // the owner's key was deleted, the owner disabled or a forwarding
 // permission taken away (§7.12). The caller is told apart by SO_PEERCRED,
-// which the user can't forge. It returns how many it ended.
+// which the user can't forge. It returns how many it ended. Nothing a
+// recorder does holds it up for longer than endTimeout: a connection
+// that hasn't taken the message by then is closed without it.
 func (s *Server) End(uid int, msg string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	n := 0
-	for c, l := range s.conns {
-		l.mu.Lock()
-		if l.started && l.uid == uid {
-			l.ended = true
+	var wg sync.WaitGroup
+	for c, l := range s.sessions() {
+		if !l.end(uid) {
+			continue
+		}
+		n++
+		wg.Go(func() {
+			// Closing the connection also ends a write that is stuck,
+			// which holds mu.
+			late := time.AfterFunc(s.endWait, func() { _ = c.Close() })
+			defer late.Stop()
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			_ = c.SetWriteDeadline(time.Time{})
 			_ = WriteJSON(c, FrameEnd, Message{Message: msg})
 			_ = c.Close()
-			n++
-		}
-		l.mu.Unlock()
+		})
 	}
+	wg.Wait()
 	return n
+}
+
+// sessions are the connections served now.
+func (s *Server) sessions() map[*net.UnixConn]*live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.conns)
 }
 
 // Notify writes msg to the user of each running session, as a line on
 // its terminal or stderr, as a warning before the server's idle or
 // lifetime action (§7.22). It isn't recorded, and a file transfer's
-// session gets none. It returns how many it wrote to. It writes outside
-// the server's lock, each write within noticeWriteTimeout, so a recorder
-// that stops reading holds up neither the server nor the other sessions
-// for long. A write that fails may leave part of a frame behind, so it
-// closes the session's connection, and the session ends as the client's
-// (client_closed).
+// session gets none. It returns how many it wrote to. It writes to all
+// of them at once, each write within writeTimeout, so a recorder that
+// stops reading holds up neither the server nor the other sessions. Its
+// session ends as the client's (client_closed).
 func (s *Server) Notify(msg string) int {
-	s.mu.Lock()
-	conns := maps.Clone(s.conns)
-	s.mu.Unlock()
-	n := 0
-	for c, l := range conns {
-		l.mu.Lock()
-		if l.started && !l.ended && !l.quiet && !l.dropped {
-			_ = c.SetWriteDeadline(s.noticeDeadline())
-			if err := WriteJSON(c, FrameNotice, Message{Message: msg}); err != nil {
-				l.dropped = true
-				_ = c.Close()
-			} else {
-				n++
-			}
-			_ = c.SetWriteDeadline(time.Time{})
+	var n atomic.Int64
+	var wg sync.WaitGroup
+	for c, l := range s.sessions() {
+		if !l.notified() {
+			continue
 		}
-		l.mu.Unlock()
+		wg.Go(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			// It may have ended while another write went on.
+			if l.notified() && s.send(c, l, FrameNotice, Message{Message: msg}) == nil {
+				n.Add(1)
+			}
+		})
 	}
-	return n
-}
-
-// noticeWriteTimeout bounds writing a notice to one session's recorder.
-const noticeWriteTimeout = 5 * time.Second
-
-// noticeDeadline is when a notice written now must have been taken. It
-// is a socket's deadline, so it is in real time, not the server's clock's.
-func (s *Server) noticeDeadline() time.Time {
-	if s.noticeBy != nil {
-		return s.noticeBy()
-	}
-	return time.Now().Add(noticeWriteTimeout)
+	wg.Wait()
+	return int(n.Load())
 }
 
 // liveOf is the live session of c.
@@ -363,7 +458,8 @@ type (
 )
 
 // refuse answers a wrapper's Hello with a refusal.
-func refuse(c net.Conn, msg string) {
+func (s *Server) refuse(c net.Conn, msg string) {
+	_ = c.SetWriteDeadline(s.writeDeadline())
 	_ = WriteJSON(c, FrameRefuse, Message{Message: msg})
 }
 
@@ -382,13 +478,13 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 	uid, err := s.o.peer(c)
 	if err != nil {
 		s.log.Error("agent: reading who started a direct session", slog.String("error", err.Error()))
-		refuse(c, "the agent can't tell who started this session")
+		s.refuse(c, "the agent can't tell who started this session")
 		return
 	}
 	acct, ok := s.account(uid)
 	if !ok {
 		s.log.Warn("agent: refused a direct session of a user with no Tidepool account", slog.Int("uid", uid))
-		refuse(c, "this account has no direct access through Tidepool")
+		s.refuse(c, "this account has no direct access through Tidepool")
 		return
 	}
 	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
@@ -403,13 +499,13 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		err = ErrFrame
 	}
 	if err != nil {
-		refuse(c, "the session didn't start as Tidepool's wrapper starts it")
+		s.refuse(c, "the session didn't start as Tidepool's wrapper starts it")
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	if !s.allow(acct.UID) {
 		s.log.Warn("agent: refused a direct session: too many started at once", slog.String("login", acct.Login))
-		refuse(c, "too many direct sessions started at once; try again in a moment")
+		s.refuse(c, "too many direct sessions started at once; try again in a moment")
 		return
 	}
 	info := gateway.TapInfo{User: auth.User{Username: acct.Login, UID: acct.UID},
@@ -417,15 +513,15 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		ClientIP: cutString(h.ClientAddr, 64), Mosh: h.Mosh, Key: cutString(h.Key, 128)}
 	t := s.o.Taps.Open(ctx, info)
 	if err := start(t, h); err != nil {
-		refuse(c, refusalMessage(err))
+		s.refuse(c, refusalMessage(err))
 		t.Close(gateway.EndTarget)
 		return
 	}
 	if h.Request == RequestSubsystem {
 		l := s.liveOf(c)
-		l.mu.Lock()
+		l.state.Lock()
 		l.quiet = true
-		l.mu.Unlock()
+		l.state.Unlock()
 	}
 	var acc Accepted
 	if r, ok := t.(Resumable); ok {
@@ -441,13 +537,13 @@ func (s *Server) resume(ctx context.Context, c *net.UnixConn, acct Account, b []
 	var r Resume
 	res, ok := s.o.Taps.(Resumer)
 	if !ok || json.Unmarshal(b, &r) != nil {
-		refuse(c, "the session can't be resumed")
+		s.refuse(c, "the session can't be resumed")
 		return
 	}
 	t, n, err := res.Resume(ctx, r.ID, r.Token, acct.Login)
 	if err != nil {
 		s.log.Warn("agent: a direct session couldn't be resumed", slog.String("login", acct.Login), slog.String("error", err.Error()))
-		refuse(c, "the session can't be resumed")
+		s.refuse(c, "the session can't be resumed")
 		return
 	}
 	s.log.Info("agent: resumed a direct session", slog.String("session", r.ID))
@@ -459,18 +555,16 @@ func (s *Server) resume(ctx context.Context, c *net.UnixConn, acct Account, b []
 func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, t gateway.SessionTap, acc Accepted, fresh bool) {
 	l := s.liveOf(c)
 	l.mu.Lock()
-	l.uid, l.started = acct.UID, true
-	err := WriteJSON(c, FrameAccept, acc)
-	if err == nil && fresh && !l.quiet && s.o.Notice != nil {
-		if msg := s.o.Notice(); msg != "" {
-			_ = c.SetWriteDeadline(s.noticeDeadline())
-			err = WriteJSON(c, FrameNotice, Message{Message: msg})
-			_ = c.SetWriteDeadline(time.Time{})
+	l.start(acct.UID)
+	err := s.send(c, l, FrameAccept, acc)
+	if err == nil && fresh && s.o.Notice != nil {
+		if msg := s.o.Notice(); msg != "" && l.notified() {
+			err = s.send(c, l, FrameNotice, Message{Message: msg})
 		}
 	}
 	l.mu.Unlock()
 	if err != nil {
-		t.Close(gateway.EndClient)
+		t.Close(cmp.Or(l.why(), gateway.EndClient))
 		return
 	}
 	if reason := s.relay(ctx, c, l, t, acc.Frames); reason != "" {
@@ -519,7 +613,9 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 		}
 		since = 0
 		l.mu.Lock()
-		_ = WriteJSON(c, FrameAck, Ack{Frames: n})
+		// A recorder that didn't take it has its connection closed, which
+		// the next read shows.
+		_ = s.send(c, l, FrameAck, Ack{Frames: n})
 		l.mu.Unlock()
 		return nil
 	}
@@ -548,14 +644,10 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 	// the session ended when it did. rmu is held.
 	step := func(typ byte, b []byte, err error) (string, bool) {
 		if err != nil {
-			l.mu.Lock()
-			closed, dropped := l.ended, l.dropped
-			l.mu.Unlock()
+			if why := l.why(); why != "" {
+				return why, true
+			}
 			switch {
-			case closed:
-				return EndedReason, true
-			case dropped:
-				return gateway.EndClient, true
 			case ctx.Err() != nil && r != nil && r.Suspend(n) == nil:
 				// The agent is stopping: the next one resumes the
 				// session.
@@ -612,7 +704,7 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 		}
 		if terr != nil {
 			l.mu.Lock()
-			_ = WriteJSON(c, FrameEnd, Message{Message: refusalMessage(terr)})
+			_ = s.send(c, l, FrameEnd, Message{Message: refusalMessage(terr)})
 			l.mu.Unlock()
 			return gateway.EndGateway, true
 		}

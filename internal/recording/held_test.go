@@ -117,7 +117,7 @@ func TestSpoolResumeRevokedEndsTheFile(t *testing.T) {
 	clk := clock.NewFake(start)
 	sp, id, token := heldSpool(t, clk, 0, "x")
 	sp.claim(id)
-	sp.EndHeld("ada")
+	sp.EndHeld("ada", time.Time{})()
 	tp, n, err := sp.resume(context.Background(), id, token, "ada")
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestSpoolResumeRevokedEndsTheFile(t *testing.T) {
 	// held: Sweep and its window's end leave it to the attempt.
 	sp, id, token = heldSpool(t, clk, 0, "x")
 	sp.claim(id)
-	sp.EndHeld("ada")
+	sp.EndHeld("ada", time.Time{})()
 	tp, _, err = sp.resume(context.Background(), id, token, "ada")
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestSpoolResumeEndsMeanwhile(t *testing.T) {
 	clk := clock.NewFake(start)
 	sp, id, token := heldSpool(t, clk, 0, "x")
 	sp.claim(id)
-	if n := sp.EndHeld("ada"); n != 0 {
+	if n := sp.EndHeld("ada", time.Time{})(); n != 0 {
 		t.Errorf("ended %d busy sessions at once", n)
 	}
 	tp, n, err := sp.resume(context.Background(), id, token, "ada")
@@ -248,13 +248,46 @@ func TestSpoolResumeEndsMeanwhile(t *testing.T) {
 	}
 	// Access taken away from a session no attempt has ends it at once.
 	sp, id, token = heldSpool(t, clk, 0, "x")
-	if n := sp.EndHeld("bob"); n != 0 {
+	if n := sp.EndHeld("bob", time.Time{})(); n != 0 {
 		t.Errorf("ended %d of another account", n)
 	}
-	if n := sp.EndHeld("ada"); n != 1 || !ended(t, sp, id) {
+	if n := sp.EndHeld("ada", time.Time{})(); n != 1 || !ended(t, sp, id) {
 		t.Errorf("ended %d", n)
 	}
 	if _, _, err := sp.Resume(context.Background(), id, token, "ada"); err == nil {
 		t.Error("resumed after access was taken away")
+	}
+}
+
+// TestEndHeldStaysHeld: a session whose end is being saved stays held, so
+// Sweep doesn't end it too, and none may be resumed. One that started
+// after the moment asked for is left alone.
+func TestEndHeldStaysHeld(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(start)
+	sp, id, token := heldSpool(t, clk, 0, "x")
+	e, err := sp.read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := sp.EndHeld("ada", e.StartedAt.Add(-time.Second))(); n != 0 || ended(t, sp, id) {
+		t.Errorf("ended %d sessions that started later", n)
+	}
+	finish := sp.EndHeld("ada", e.StartedAt)
+	if n := sp.EndHeld("ada", time.Time{})(); n != 0 {
+		t.Errorf("ended %d sessions being ended", n)
+	}
+	clk.Advance(time.Minute)
+	if n := sp.Sweep(); n != 0 || ended(t, sp, id) {
+		t.Errorf("swept %d sessions being ended", n)
+	}
+	if _, _, err := sp.Resume(context.Background(), id, token, "ada"); err == nil {
+		t.Error("resumed after access was taken away")
+	}
+	if n := finish(); n != 1 || !ended(t, sp, id) {
+		t.Errorf("ended %d", n)
+	}
+	if len(sp.held) != 0 {
+		t.Errorf("held %v", sp.held)
 	}
 }

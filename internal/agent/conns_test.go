@@ -302,6 +302,79 @@ func TestEndConnectionsLongFiles(t *testing.T) {
 	f.ends(0, monitor, user)
 }
 
+// untitledSystem is a machine whose processes' command lines can't be
+// read.
+type untitledSystem struct{ System }
+
+func (s untitledSystem) ReadFileMax(p string, limit int64) ([]byte, error) {
+	if strings.HasSuffix(p, "/cmdline") {
+		return nil, os.ErrInvalid
+	}
+	return s.System.ReadFileMax(p, limit)
+}
+
+// TestEndConnectionsUntitled: a process whose command line can't be read
+// is ended like the others, the user's and a monitor that may be the
+// account's; only the gateway's and sshd's listener stay.
+func TestEndConnectionsUntitled(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	_, _, _ = f.gateway(40000)
+	f.g.sys = untitledSystem{f.g.sys}
+	user := f.logIn(f.accept("0B007BCB:C350"))
+	monitor := f.titled("0B007BCB:C351")
+	done := make(chan struct{})
+	go func() { defer close(done); f.ends(0, user, monitor) }()
+	for range untitledTries {
+		f.waiting()
+		if ran := strings.Join(f.Ran(), "\n"); !strings.Contains(ran, fmt.Sprintf("terminated %d", user)) || strings.Contains(ran, fmt.Sprintf("terminated %d", monitor)) {
+			t.Errorf("ran %q before the wait is over", ran)
+		}
+		f.clk.Advance(untitledWait)
+	}
+	waitFor(t, done)
+}
+
+// TestEndConnectionsTitledLater: a process of root's that has no title
+// for a moment, as one that is running a new program, is judged by the
+// one it gets: only the account's is ended.
+func TestEndConnectionsTitledLater(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	titles := map[int]string{}
+	for i, title := range []string{"sshd-session: alice [priv]", "sshd-session: bob [priv]", "/usr/lib/openssh/sshd-session\x00-R"} {
+		pid := f.accept(fmt.Sprintf("0B007BCB:C35%d", i))
+		f.Write(fmt.Sprintf("/proc/%d/cmdline", pid), "")
+		titles[pid] = title
+	}
+	child := f.accept("0B007BCB:C359")
+	f.Write(fmt.Sprintf("/proc/%d/cmdline", child), "")
+	done := make(chan *revocation, 1)
+	go func() { done <- f.g.revoke(fakeLogin, fakeUID) }()
+	f.waiting()
+	// The child a monitor of another user's forked.
+	f.Write(fmt.Sprintf("/proc/%d/status", child), "Name:\tsshd-session\nUid:\t1001\t1001\t1001\t1001\n")
+	want := ""
+	for pid, title := range titles {
+		f.Write(fmt.Sprintf("/proc/%d/cmdline", pid), title+"\x00")
+		if strings.Contains(title, "alice") {
+			want = fmt.Sprintf("kill terminated %d", pid)
+		}
+	}
+	f.clk.Advance(untitledWait)
+	v := <-done
+	if ran := f.Ran(); len(ran) != 1 || ran[0] != want {
+		t.Errorf("ran %q, want %q", ran, want)
+	}
+	// One that names the account only later read the keys as they are now.
+	for pid := range titles {
+		f.Write(fmt.Sprintf("/proc/%d/cmdline", pid), "sshd-session: alice [priv]\x00")
+	}
+	if r := v.finish(); r.ended != 1 {
+		t.Errorf("ended %+v", r)
+	}
+}
+
 // changingSystem has a process become the user's between two reads: it
 // has the user's uid from the after-th read of one of its files on, and
 // the user's title from then on too, or gap reads later.
@@ -332,7 +405,7 @@ func (s changingSystem) ReadFileMax(p string, limit int64) ([]byte, error) {
 // its files are read.
 func TestEndConnectionsChangingUID(t *testing.T) {
 	t.Parallel()
-	for i := range 8 {
+	for i := range 10 {
 		after, gap := i/2, i%2
 		f := newFakeSSHD(t)
 		monitor := f.accept("0B007BCB:C350")
@@ -710,7 +783,7 @@ func TestReadSSHD(t *testing.T) {
 	m.Write("/proc/5/stat", "5 (sshd) S 1"+rest)
 	m.Write("/proc/5/status", "Name:\tsshd\nUid:\t7\t7\t7\t7\n")
 	m.Write("/proc/5/cmdline", "sshd: x")
-	if p, ok := readSSHD(sys, 5); !ok || p != (sshdProcess{procID: procID{5, "42"}, name: "sshd", title: "sshd: x", ppid: 1, uid: 7}) {
+	if p, ok := readSSHD(sys, 5); !ok || p != (sshdProcess{procID: procID{5, "42"}, name: "sshd", ppid: 1, uid: 7}) {
 		t.Errorf("read %+v, %v", p, ok)
 	}
 	if procUID(sys, 6) != -1 {
