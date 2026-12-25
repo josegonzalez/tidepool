@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/recording/archive"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 var (
@@ -374,6 +375,20 @@ func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file stri
 	return a, files, nil
 }
 
+// fileName is a tar's name of a file, cut to MaxFilePath bytes and safe
+// to show on one line: a file on the server can have any name.
+func fileName(name string) string {
+	if len(name) > MaxFilePath {
+		name = name[:MaxFilePath]
+	}
+	name = strings.ToValidUTF8(strings.TrimPrefix(path.Clean(name), "./"), "?")
+	name = strings.NewReplacer("\n", "?", "\t", "?").Replace(name)
+	if name = vms.Printable(name, MaxFilePath); name == "" {
+		return "?"
+	}
+	return name
+}
+
 // list reads a tar to its end and returns its first regular files and
 // how many it has in all. At most MaxFiles are listed, each path cut to
 // MaxFilePath bytes and the paths together to MaxFilePaths: a tar names
@@ -396,11 +411,7 @@ func list(r io.Reader) ([]File, int, error) {
 		if n++; len(files) >= MaxFiles {
 			continue
 		}
-		name := h.Name
-		if len(name) > MaxFilePath {
-			name = name[:MaxFilePath]
-		}
-		name = strings.ToValidUTF8(strings.TrimPrefix(path.Clean(name), "./"), "?")
+		name := fileName(h.Name)
 		if bytes += len(name); bytes > MaxFilePaths {
 			continue
 		}

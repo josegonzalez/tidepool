@@ -12,6 +12,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/jobrun"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -428,5 +429,54 @@ func TestServerTextIsCleaned(t *testing.T) {
 	}
 	if got := runnerFailure(1, "tidepool: "+long); got != serverText(long) {
 		t.Errorf("runnerFailure() = %q", got)
+	}
+
+	// A runner that failed without a message of its own, a result that
+	// couldn't be written, and the signal a result names.
+	hostile := func(what, text string) {
+		t.Helper()
+		if text == "" || len(text) > 2*maxServerText || strings.ContainsAny(text, "\x1b\x07\t\u202e") {
+			t.Errorf("%s: %d bytes, %q", what, len(text), text)
+		}
+	}
+	for what, answer := range map[string]func(j Job, c *call){
+		"no message": func(_ Job, c *call) { c.end(long+"\n", 3) },
+		"unwritten": func(j Job, c *call) {
+			c.end(signed(j, jobrun.Result{State: jobrun.StateUnwritten, Error: long[:20<<10]}), 0)
+		},
+		"signal": func(j Job, c *call) {
+			c.end(signed(j, jobrun.Result{State: jobrun.StateExited, ExitCode: 143, Signal: strings.ToValidUTF8(long[:20<<10], "?")}), 0)
+		},
+	} {
+		j, c = e.running(StartRequest{})
+		answer(j, c)
+		j = e.done(j.ID)
+		if what == "signal" {
+			if j.State != StateFailed {
+				t.Errorf("%s: the job ended %s (%s)", what, j.State, j.Error)
+			}
+			hostile(what, j.Signal)
+			continue
+		}
+		if j.State != StateErrored {
+			t.Errorf("%s: the job ended %s", what, j.State)
+		}
+		hostile(what, j.Error)
+		var details string
+		e.check(e.Store.DB().QueryRow(`SELECT details FROM audit_events WHERE action = 'job.end' AND target_id = ?`, j.ID).Scan(&details))
+		if strings.Contains(details, `\u001b`) || strings.Contains(details, `\u0007`) || len(details) > 4*maxServerText {
+			t.Errorf("%s: the job.end entry holds %q", what, details)
+		}
+	}
+
+	// The names of artifact files.
+	name := "a\x1b[31m\x07\n\t\u202eb"
+	j, c = e.collecting(0)
+	c.write(string(tarOf(map[string]string{name: "x", "\x07": "y"}, name, "\x07")))
+	c.end("", 0)
+	e.done(j.ID)
+	files, err := e.svc.Files(t.Context(), j.ID)
+	if err != nil || len(files) != 2 || files[0].Path != "a[31m??b" || files[1].Path != "?" {
+		t.Errorf("Files() = %+v, %v", files, err)
 	}
 }

@@ -597,11 +597,11 @@ func (s *Service) attach(ctx context.Context, r *runner, j Job, deadline time.Ti
 	case ok && res.State == jobrun.StateLost:
 		err = s.finish(ctx, j, StateErrored, "the job's command was lost on its server, as after a reboot; it isn't run again")
 	case ok && res.State == jobrun.StateUnwritten:
-		why := res.Error
+		why := serverText(res.Error)
 		if why == "" {
 			why = "its disk may be full"
 		}
-		err = s.finish(ctx, j, StateErrored, "the job's command ended, but its result couldn't be written on its server: "+brief(why))
+		err = s.finish(ctx, j, StateErrored, "the job's command ended, but its result couldn't be written on its server: "+why)
 	case ok && !res.Verify(j.token):
 		err = s.finish(ctx, j, StateErrored, "the job's result on its server wasn't written by Tidepool, so it isn't trusted")
 	case ok:
@@ -632,7 +632,7 @@ func runnerFailure(status int, stderr string) string {
 	msg := fmt.Sprintf("its runner ended with status %d", status)
 	// The runner's own word that it started isn't why it ended.
 	stderr = strings.TrimPrefix(strings.TrimSpace(stderr), jobrun.StartedLine)
-	if line := brief(strings.SplitN(strings.TrimSpace(stderr), "\n", 2)[0]); line != "" {
+	if line := serverText(strings.SplitN(strings.TrimSpace(stderr), "\n", 2)[0]); line != "" {
 		msg += ": " + line
 	}
 	return msg
@@ -649,6 +649,9 @@ func (s *Service) grow(id string, size int64) {
 // decide records how the job's command ended, and moves the job on: to
 // collecting when it has artifacts to read, and otherwise to its end.
 func (s *Service) decide(ctx context.Context, j Job, res jobrun.Result) error {
+	// The signal's name is the server's word, though the result is signed:
+	// its owner can read the key there.
+	signal := serverText(res.Signal)
 	outcome := StateFailed
 	var exit sql.NullInt64
 	switch res.State {
@@ -664,7 +667,7 @@ func (s *Service) decide(ctx context.Context, j Job, res jobrun.Result) error {
 	}
 	ctx = context.WithoutCancel(ctx)
 	if _, err := s.st.DB().ExecContext(ctx, `UPDATE run_jobs SET exit_code = ?, signal = ?, outcome = ?,
-		output_truncated = output_truncated OR ? WHERE id = ?`, exit, sql.NullString{String: res.Signal, Valid: res.Signal != ""},
+		output_truncated = output_truncated OR ? WHERE id = ?`, exit, sql.NullString{String: signal, Valid: signal != ""},
 		string(outcome), res.Truncated, j.ID); err != nil {
 		return err
 	}
