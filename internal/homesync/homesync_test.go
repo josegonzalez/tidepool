@@ -25,6 +25,13 @@ const prefix = "tp/homes/u1/"
 type store struct {
 	fake   *objstoretest.Fake
 	client *objstore.Client
+	// http makes the store's presigned requests on connections of its
+	// own. http.DefaultTransport is shared by every test of the binary,
+	// and each fake's httptest.Server closes that transport's idle
+	// connections as its test ends, which fails a request of another
+	// test whose connection has just been handed back: "CloseIdleConnections
+	// called" (#248).
+	http *http.Client
 	// before, when set, runs before each batch is presigned.
 	before func(ops []homesync.Op) error
 	calls  int
@@ -37,7 +44,14 @@ func newStore(t *testing.T) *store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &store{fake: f, client: c}
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &store{fake: f, client: c, http: &http.Client{Transport: tr}}
+}
+
+// engine is an Engine that runs job with b, over the store's connections.
+func (s *store) engine(job homesync.Job, b homesync.Broker) *homesync.Engine {
+	return &homesync.Engine{Job: job, Broker: b, HTTP: s.http}
 }
 
 func (s *store) Presign(_ context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
@@ -63,8 +77,7 @@ func (s *store) Presign(_ context.Context, ops []homesync.Op) ([]homesync.Signed
 
 func run(t *testing.T, s *store, op, root string, excludes []string, maxBytes int64) (homesync.Result, error) {
 	t.Helper()
-	e := &homesync.Engine{Job: homesync.Job{Op: op, Root: root, Excludes: excludes, MaxBytes: maxBytes, VMID: "vm1"}, Broker: s}
-	return e.Run(context.Background())
+	return s.engine(homesync.Job{Op: op, Root: root, Excludes: excludes, MaxBytes: maxBytes, VMID: "vm1"}, s).Run(context.Background())
 }
 
 func write(t *testing.T, root, rel, body string, mode os.FileMode) {
@@ -472,7 +485,7 @@ func TestWorker(t *testing.T) {
 		toWorker, fromAgent := io.Pipe()
 		toAgent, fromWorker := io.Pipe()
 		go func() {
-			done <- homesync.Serve(context.Background(), toWorker, fromWorker, nil)
+			done <- homesync.Serve(context.Background(), toWorker, fromWorker, s.engine)
 			_ = fromWorker.Close()
 		}()
 		return fromAgent, toAgent
