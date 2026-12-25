@@ -82,16 +82,21 @@ func agentAddrs(t *testing.T) (bind, host string) {
 	return gw, gw
 }
 
-// freePort returns a port nothing listens on at host.
-func freePort(t *testing.T, host string) string {
+// freePorts returns a port nothing listens on at each of hosts, in
+// order. It holds every listener open until all are picked, so it
+// never hands out one port twice.
+func freePorts(t *testing.T, hosts ...string) []string {
 	t.Helper()
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
-	if err != nil {
-		t.Fatal(err)
+	ports := make([]string, len(hosts))
+	for i, host := range hosts {
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		_, ports[i], _ = net.SplitHostPort(ln.Addr().String())
 	}
-	defer ln.Close()
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	return port
+	return ports
 }
 
 // build builds cmd/tidepool for goos and goarch into dir, statically so
@@ -184,11 +189,16 @@ func startServer(t *testing.T, bin, agentBin, arch string) *server {
 	}
 
 	bind, agentHost := agentAddrs(t)
-	agentPort := freePort(t, bind)
+	// agent_url needs the agent listener's port before the server starts,
+	// so it can't use port 0. The HTTP listener binds before it, and on
+	// port 0 could take the agent's port once it's free, so all three
+	// ports are picked together instead.
+	ports := freePorts(t, bind, "127.0.0.1", "127.0.0.1")
+	agentPort := ports[0]
 	s := &server{dataDir: data, log: filepath.Join(dir, "server.log")}
-	httpAddr := net.JoinHostPort("127.0.0.1", freePort(t, "127.0.0.1"))
+	httpAddr := net.JoinHostPort("127.0.0.1", ports[1])
 	s.base = "http://" + httpAddr
-	s.sshPort = freePort(t, "127.0.0.1")
+	s.sshPort = ports[2]
 	cfg := map[string]any{
 		"server": map[string]any{
 			"http_listen":    httpAddr,

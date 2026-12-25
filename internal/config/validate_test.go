@@ -42,6 +42,11 @@ func TestValidAlternatives(t *testing.T) {
 			c.Server.HTTPListen, c.Server.MetricsListen = "10.0.0.1:8080", "127.0.0.1:8080"
 		}},
 		{"metrics off on the http port", func(c *Config) { c.Server.MetricsListen = MetricsOff }},
+		{"every listener on port 0", func(c *Config) {
+			c.Server.HTTPListen, c.Server.MetricsListen = "127.0.0.1:0", "127.0.0.1:0"
+			c.Server.SSHListen, c.Server.AgentListen = ":0", "0.0.0.0:0"
+			c.Server.AgentURL = "https://localhost"
+		}},
 		{"preview tls", func(c *Config) {
 			c.Users.Preview.Domain = "preview.example.com"
 			c.Users.Preview.TLSCertFile, c.Users.Preview.TLSKeyFile = "/c", "/k"
@@ -94,13 +99,15 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Server.PublicURL = "https://u:hunter2@x" }, "server.public_url"},
 		{func(c *Config) { c.Server.PublicURL = "https://u:12/ss@host" }, "server.public_url"},
 		{func(c *Config) { c.Server.PublicURL = "https://x/?a=1" }, "server.public_url"},
-		{func(c *Config) { c.Server.HTTPListen = "8080" }, `server.http_listen: must be host:port or :port with a port from 1 to 65535; got "8080"`},
-		{func(c *Config) { c.Server.HTTPListen = ":0" }, "server.http_listen"},
+		{func(c *Config) { c.Server.HTTPListen = "8080" }, `server.http_listen: must be host:port or :port with a port from 0 to 65535; got "8080"`},
+		{func(c *Config) { c.Server.HTTPListen = ":-1" }, "server.http_listen"},
+		{func(c *Config) { c.Server.HTTPListen = ":65536" }, "server.http_listen"},
+		{func(c *Config) { c.Server.AgentListen = "127.0.0.1:0" }, "server.agent_url: must be set when server.agent_listen's port is 0"},
 		{func(c *Config) { c.Server.MetricsListen = ":8080" }, `server.metrics_listen: must not share a port with server.http_listen (":8080"); got ":8080"`},
 		{func(c *Config) { c.Server.MetricsListen = "127.0.0.1:8080" }, "server.metrics_listen: must not share a port"},
 		{func(c *Config) { c.Server.HTTPListen, c.Server.MetricsListen = "127.0.0.1:8080", "[::]:8080" }, "server.metrics_listen: must not share a port"},
 		{func(c *Config) { c.Server.HTTPListen, c.Server.MetricsListen = "0.0.0.0:9", "127.0.0.1:9" }, "server.metrics_listen: must not share a port"},
-		{func(c *Config) { c.Server.MetricsListen = "9464" }, `server.metrics_listen: must be host:port or :port with a port from 1 to 65535; got "9464"`},
+		{func(c *Config) { c.Server.MetricsListen = "9464" }, `server.metrics_listen: must be host:port or :port with a port from 0 to 65535; got "9464"`},
 		{func(c *Config) { c.Server.SSHListen = ":ssh" }, "server.ssh_listen"},
 		{func(c *Config) { c.Server.SSHListen = ":70000" }, "server.ssh_listen"},
 		{func(c *Config) { c.Server.AgentListen = "8443" }, "server.agent_listen: must be host:port"},

@@ -1103,6 +1103,8 @@ Configuration is a YAML file (`/data/tidepool.yml`) plus environment variables (
 
 Every key has an environment variable named after its path, upper-cased with dots as underscores (`defaults.idle_timeout` is `TIDEPOOL_DEFAULTS_IDLE_TIMEOUT`). Lists are comma-separated. There are no shorter aliases: the path name is the only name, so `server.public_url` is `TIDEPOOL_SERVER_PUBLIC_URL`. The one variable without a YAML key is `TIDEPOOL_TOFU_STATE_KEY` (§7.33.1). Durations take Go's units plus `d` and `y` (365 days), and `off` for 0; sizes are binary (`20G` is 20 GiB). The file holds one YAML document; unknown keys and invalid values stop startup with an error naming each key, and an error never repeats a secret or a URL. `/data/tidepool.yml` may be missing, but a file named explicitly must exist, and a reload fails if the file it started from is gone. Secret values (passwords, keys and tokens) print and log as `***` wherever they appear.
 
+The four listen addresses (`server.http_listen`, `server.metrics_listen`, `server.ssh_listen` and `server.agent_listen`) take a port from 0 to 65535. Two of them must not share a port on a shared address. Port 0 takes any free port, which the server logs with each listener's address as it starts listening, so listeners on port 0 never share one. `server.agent_url` must be set when `server.agent_listen` uses port 0, since it can't be made from a port that isn't known until the listener opens.
+
 #### 7.25.1 Configuration reference
 
 ```yaml
@@ -1112,7 +1114,7 @@ server:
   metrics_listen: "127.0.0.1:9464"  # GET /metrics only; "off" serves no metrics
   ssh_listen: ":22"
   agent_listen: ":8443"        # the agent endpoints, with TLS Tidepool ends itself (§7.4.4)
-  agent_url: ""                # https URL agents reach agent_listen at; empty is public_url's host on agent_listen's port
+  agent_url: ""                # https URL agents reach agent_listen at; empty is public_url's host on agent_listen's port; required when that port is 0
   mosh_udp_ports: "60000-61000"
   time_zone: UTC
 

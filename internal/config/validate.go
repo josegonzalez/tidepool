@@ -178,6 +178,11 @@ func (s Server) validate(ch *checker) {
 	if s.AgentURL != "" && !validAgentURL(s.AgentURL) {
 		ch.add("server.agent_url", `must be an https URL with a host and nothing after it but "/"`)
 	}
+	// Port 0 is any free port, unknown until the listener opens, so
+	// agent_url can't be made from it.
+	if _, port, err := net.SplitHostPort(s.AgentListen); err == nil && port == "0" && s.AgentURL == "" {
+		ch.add("server.agent_url", "must be set when server.agent_listen's port is 0")
+	}
 	if r := s.MoshUDPPorts; r.Low < 1 || r.High > 65535 || r.Low > r.High {
 		ch.add("server.mosh_udp_ports", "must be low-high with ports from 1 to 65535; got %d-%d", r.Low, r.High)
 	}
@@ -188,11 +193,12 @@ func (s Server) validate(ch *checker) {
 
 // listensOverlap reports whether two listen addresses would take the same
 // port on a shared address: the same port, with the same host or either
-// one on every interface.
+// one on every interface. Port 0 never overlaps, since each listener on
+// it gets a free port of its own.
 func listensOverlap(a, b string) bool {
 	hostA, portA, errA := net.SplitHostPort(a)
 	hostB, portB, errB := net.SplitHostPort(b)
-	if errA != nil || errB != nil || portA != portB {
+	if errA != nil || errB != nil || portA != portB || portA == "0" {
 		return false
 	}
 	return hostA == hostB || wildcardHost(hostA) || wildcardHost(hostB)
@@ -208,12 +214,12 @@ func validListen(ch *checker, key, addr string) {
 	if err == nil {
 		var n int
 		n, err = strconv.Atoi(port)
-		if err == nil && (n < 1 || n > 65535) {
+		if err == nil && (n < 0 || n > 65535) {
 			err = strconv.ErrRange
 		}
 	}
 	if err != nil {
-		ch.add(key, "must be host:port or :port with a port from 1 to 65535; got %q", addr)
+		ch.add(key, "must be host:port or :port with a port from 0 to 65535; got %q", addr)
 	}
 }
 
