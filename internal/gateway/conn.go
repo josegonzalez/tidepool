@@ -95,6 +95,9 @@ type conn struct {
 	// guest is the id of the server the connection is routed to when it
 	// is one shared with its user and not their own, guarded by mu.
 	guest string
+	// host is set once the connection hopped to the server itself
+	// rather than its devcontainer (§7.20.3).
+	host bool
 	// serverChans are the forwarded channels the hop's server opens
 	// (divertForwards).
 	serverChans <-chan ssh.NewChannel
@@ -126,6 +129,20 @@ func (c *conn) takeSlot() *SessionSlot {
 	slot := c.slot
 	c.slot = nil
 	return slot
+}
+
+// setHost notes that the connection reaches the server itself, and
+// isHost reports it.
+func (c *conn) setHost() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.host = true
+}
+
+func (c *conn) isHost() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.host
 }
 
 // setGuest notes the server shared with its user that the connection is
@@ -689,6 +706,16 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	timer := s.clock.AfterFunc(s.lim.HopTimeout, func() { timedOut.Store(true); cancel() })
 	defer timer.Stop()
 
+	if t.Host {
+		// Noted before the hop opens, so a role or a permission set
+		// taken away from here on closes it (AccessChanged).
+		c.setHost()
+		// And the user is read again after that: one who waited for
+		// the server to start may have lost it meanwhile.
+		if !s.mayHostShell(ctx, u.ID) {
+			return nil, nil, noHostShell()
+		}
+	}
 	if t.Guest {
 		// The connection is noted before the access is read, so a grant
 		// taken away from here on closes it (AccessChanged).
@@ -716,7 +743,7 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		// The gateway proxies a session's pty request, and the
 		// forwarding the user may do (forward.go); nothing else of
 		// sshd's is used.
-		Extensions: certExtensions(c, t.Guest),
+		Extensions: certExtensions(c, t),
 		CriticalOptions: map[string]string{
 			// sshd sees the tunnel's connections come from its own
 			// loopback: the certificate is good for nothing else.

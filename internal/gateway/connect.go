@@ -57,6 +57,10 @@ type ConnectOptions struct {
 	// Permissions returns a user's effective permissions, for the
 	// templates a developer may create from (auth.Service.Permissions).
 	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
+	// User, when set, reads a user again (auth.Service.GetUser): a
+	// create is for the user as they are once they answered its prompts,
+	// not as they signed in.
+	User func(ctx context.Context, userID string) (auth.User, error)
 	// Config returns the configuration in effect, for connect.on_missing
 	// and connect.on_stopped (§7.1.3).
 	Config func() *config.Config
@@ -217,7 +221,24 @@ func noSharedServer(requested, username string) *Refusal {
 			shown(requested), username)}
 }
 
+// HostSuffix ends an address that asks for the server itself rather
+// than its devcontainer (§7.20.3): `tidepool connect --host-shell`, and the
+// web terminal's "host shell". `~` is in no server name, username or
+// login, and ssh, scp, rsync and git pass it through as part of the
+// user, where a slash would make scp, rsync and git read a local path.
+const HostSuffix = "~host"
+
 func (c *connector) resolve(ctx context.Context, u auth.User, requested string) (Route, error) {
+	if rest, ok := strings.CutSuffix(requested, HostSuffix); ok {
+		return c.resolveHost(ctx, u, rest)
+	}
+	return c.resolveAddress(ctx, u, requested, false)
+}
+
+// resolveAddress routes an address without HostSuffix. One that asks
+// for the server itself (host) never creates a server, as the server
+// it names would have no devcontainer to stay out of yet.
+func (c *connector) resolveAddress(ctx context.Context, u auth.User, requested string, host bool) (Route, error) {
 	a, err := parseAddress(requested, u.Username, vms.Login(u.Username, u.UID))
 	if err != nil {
 		return Route{}, err
@@ -237,8 +258,65 @@ func (c *connector) resolve(ctx context.Context, u auth.User, requested string) 
 		return Route{Connect: c.menu(u)}, nil
 	case a.id:
 		return Route{}, &Refusal{Code: CodeNoServer, Message: "you have no server with the id " + shown(a.ref)}
+	case host:
+		return Route{}, noServerNamed(a.ref)
 	}
 	return c.missing(u, a.ref)
+}
+
+// resolveHost routes an address that asks for the server itself
+// (HostSuffix): the route of the address before it, whose hop marks the
+// server itself (Target.Host). Admins and users whose permission sets
+// have host_shell may ask for it on their own servers; on a server
+// shared with them a user is on the server itself anyway, in their own
+// account, so it changes nothing there. It needs a server named.
+func (c *connector) resolveHost(ctx context.Context, u auth.User, requested string) (Route, error) {
+	r, err := c.resolveAddress(ctx, u, requested, true)
+	if err != nil {
+		return r, err
+	}
+	if r.Target.Agent.ID == "" && r.Connect != nil {
+		return Route{}, &Refusal{Code: CodeNoServer, Message: "name the server whose host to connect to, as <server>" + HostSuffix}
+	}
+	if !r.Target.Guest && r.Target.Agent.ID != "" {
+		if err := c.mayHostShell(ctx, u); err != nil {
+			return Route{Target: r.Target}, err
+		}
+	}
+	mark := func(t Target) Target {
+		t.Host = !t.Guest
+		return t
+	}
+	r.Target = mark(r.Target)
+	if next := r.Connect; next != nil {
+		r.Connect = func(ctx context.Context, term *Term) (Target, error) {
+			t, err := next(ctx, term)
+			if err == nil && !t.Guest {
+				err = c.mayHostShell(ctx, u)
+			}
+			return mark(t), err
+		}
+	}
+	return r, nil
+}
+
+// mayHostShell refuses a user who may not reach a server of their own
+// itself: anyone but an admin or a user whose permission sets have
+// host_shell. Permissions that can't be read allow nothing.
+func (c *connector) mayHostShell(ctx context.Context, u auth.User) error {
+	if u.Role == auth.RoleAdmin {
+		return nil
+	}
+	if p, err := c.o.Permissions(ctx, u.ID); err == nil && p.HostShell {
+		return nil
+	}
+	return noHostShell()
+}
+
+// noHostShell refuses a connection to the server itself.
+func noHostShell() *Refusal {
+	return &Refusal{Code: CodeNotAllowed,
+		Message: "connecting to the server itself, outside its devcontainer, needs the host_shell permission; ask an admin for it"}
 }
 
 // shared returns what the user may do on the servers shared with them.
@@ -330,23 +408,8 @@ func target(u auth.User, v vms.VM, action string) Target {
 // reach it and stop to start it (§7.17.1).
 func (c *connector) route(ctx context.Context, u auth.User, v vms.VM) (Route, error) {
 	t := target(u, v, "")
-	if t.Guest {
-		var acc auth.ServerAccess
-		if c.o.Sharing != nil {
-			var err error
-			if acc, err = c.o.Sharing.ServerAccess(ctx, u.ID, v.ID); err != nil {
-				return Route{Target: t}, err
-			}
-		}
-		switch {
-		case !acc.Can(permissions.ServerConnect):
-			return Route{Target: t}, &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf(
-				"server %q of %s is shared with you without the connect permission", v.Name, v.OwnerName)}
-		case v.State == vms.StateStopped && !acc.Can(permissions.ServerStop):
-			return Route{Target: t}, &Refusal{Code: CodeNotRunning, Message: fmt.Sprintf(
-				"server %q of %s is stopped, and it is shared with you without the stop permission, which starting it takes; ask %s to start it",
-				v.Name, v.OwnerName, v.OwnerName)}
-		}
+	if err := c.guestMay(ctx, u, v); err != nil {
+		return Route{Target: t}, err
 	}
 	switch v.State {
 	case vms.StateRunning:
@@ -410,6 +473,32 @@ func answerRefusal(term *Term, err error) error {
 	return err
 }
 
+// guestMay checks, for a server shared with the user, that they may
+// connect to it, and start it when it is stopped, by the grants they
+// have now. Their own server needs none.
+func (c *connector) guestMay(ctx context.Context, u auth.User, v vms.VM) error {
+	if v.OwnerID == u.ID {
+		return nil
+	}
+	var acc auth.ServerAccess
+	if c.o.Sharing != nil {
+		var err error
+		if acc, err = c.o.Sharing.ServerAccess(ctx, u.ID, v.ID); err != nil {
+			return err
+		}
+	}
+	switch {
+	case !acc.Can(permissions.ServerConnect):
+		return &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf(
+			"server %q of %s is shared with you without the connect permission", v.Name, v.OwnerName)}
+	case v.State == vms.StateStopped && !acc.Can(permissions.ServerStop):
+		return &Refusal{Code: CodeNotRunning, Message: fmt.Sprintf(
+			"server %q of %s is stopped, and it is shared with you without the stop permission, which starting it takes; ask %s to start it",
+			v.Name, v.OwnerName, v.OwnerName)}
+	}
+	return nil
+}
+
 // start starts the stopped server v and waits for it, asking first when
 // ask is set.
 func (c *connector) start(ctx context.Context, term *Term, u auth.User, v vms.VM, ask bool) (Target, error) {
@@ -423,6 +512,10 @@ func (c *connector) start(ctx context.Context, term *Term, u auth.User, v vms.VM
 		}
 		if !ok {
 			return Target{}, &Refusal{Code: CodeCanceled, Message: fmt.Sprintf("server %q was left stopped", v.Name)}
+		}
+		// The grants may have changed while the user was asked.
+		if err := c.guestMay(ctx, u, v); err != nil {
+			return Target{}, err
 		}
 	}
 	return c.follow(ctx, term, u, v, ActionStart, func(ctx context.Context) (vms.VM, error) {
@@ -456,17 +549,29 @@ func (c *connector) start(ctx context.Context, term *Term, u auth.User, v vms.VM
 func (c *connector) missing(u auth.User, name string) (Route, error) {
 	mode := c.o.Config().Connect.OnMissing
 	if mode == modeRefuse {
-		return Route{}, &Refusal{Code: CodeNoServer,
-			Message: fmt.Sprintf("you have no server named %q; create it with `tidepool create %s`", name, name)}
+		return Route{}, noServerNamed(name)
 	}
 	return Route{Connect: func(ctx context.Context, term *Term) (Target, error) {
 		return c.create(ctx, term, u, name, mode == modePrompt, mode == modePrompt)
 	}}, nil
 }
 
+// noServerNamed refuses a server name the user has no server by.
+func noServerNamed(name string) *Refusal {
+	return &Refusal{Code: CodeNoServer, Message: fmt.Sprintf("you have no server named %q; create it with `tidepool create %s`", name, name)}
+}
+
 // creator is who a create on connect is for: an admin may use any
-// template, and a developer those their permission sets allow.
+// template, and a developer those their permission sets allow. The user
+// is read again: they may have signed in long before, and been demoted
+// since.
 func (c *connector) creator(ctx context.Context, u auth.User) (vms.Creator, error) {
+	if c.o.User != nil {
+		var err error
+		if u, err = c.o.User(ctx, u.ID); err != nil {
+			return vms.Creator{}, err
+		}
+	}
 	cr := vms.Creator{UserID: u.ID, Username: u.Username, Perms: permissions.Permissions{Templates: []string{permissions.Any}}}
 	if u.Role != auth.RoleAdmin {
 		var err error
@@ -537,6 +642,11 @@ func (c *connector) create(ctx context.Context, term *Term, u auth.User, name st
 		region = regions[i]
 	}
 	return c.follow(ctx, term, u, vms.VM{Name: name}, ActionCreate, func(ctx context.Context) (vms.VM, error) {
+		// Answering took the user a while: their templates are read again.
+		cr, err := c.creator(ctx, u)
+		if err != nil {
+			return vms.VM{}, err
+		}
 		v, _, err := c.o.Fleet.Create(ctx, cr, vms.CreateRequest{Name: name, Template: tpl.ID, Region: region})
 		var ie *vms.InvalidError
 		var qe *quotas.ExceededError

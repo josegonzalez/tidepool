@@ -56,6 +56,9 @@
       {{- with $vm.TerminalHref}}
       <a id="vm-terminal" class="btn btn-primary" href="{{.}}">Open web terminal</a>
       {{- end}}
+      {{- with $vm.HostShellHref}}
+      <a id="vm-host-shell" class="btn" href="{{.}}" title="A shell on the server itself, outside its devcontainer">Open host shell</a>
+      {{- end}}
       {{- if $vm.CanStart}}
       <form method="post" action="{{$vm.Href}}/start" hx-post="{{$vm.Href}}/start" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
         <button id="vm-start" class="btn" type="submit">Start</button>

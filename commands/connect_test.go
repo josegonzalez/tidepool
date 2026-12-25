@@ -65,6 +65,11 @@ func TestConnect(t *testing.T) {
 	if got := read(sshArgs); got != dest+strings.Join(extra, "\n")+"\n" {
 		t.Errorf("ssh with arguments: args %q", got)
 	}
+	// --host-shell asks the gateway for the server itself.
+	ok(t, sshCLI("--host-shell", "brave-otter")...)
+	if got := read(sshArgs); got != "-p\n2222\n"+forwardID+"~host@tidepool.example.com\n" {
+		t.Errorf("ssh --host-shell: args %q", got)
+	}
 	// mosh starts over ssh at the gateway's port, the destination and
 	// the command after "--".
 	ok(t, sshCLI("--mosh", "brave-otter", "--", "tmux", "new", "-A", "-s", "a b")...)
@@ -233,7 +238,7 @@ func TestConnectInterrupt(t *testing.T) {
 func TestConnectArgs(t *testing.T) {
 	t.Parallel()
 	c := &ConnectCommand{}
-	if f := c.AutocompleteFlags(); !hasKey(f, "--mosh") || !hasKey(f, "--server") {
+	if f := c.AutocompleteFlags(); !hasKey(f, "--mosh") || !hasKey(f, "--host-shell") || !hasKey(f, "--server") {
 		t.Errorf("flags %v", f)
 	}
 	gw := gen.Gateway{Host: "2001:db8::1", Port: 22}

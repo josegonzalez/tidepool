@@ -7,16 +7,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/josegonzalez/tidepool/internal/clock"
+
+	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/devcontainer"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -139,7 +146,7 @@ func TestRepoStep(t *testing.T) {
 		if _, err := o.repo(t.Context(), a, p); err == nil {
 			t.Errorf("plan %+v was cloned", p)
 		}
-		if _, err := o.devcontainer(t.Context(), a, p); err == nil {
+		if _, _, err := o.devcontainer(t.Context(), a, p); err == nil {
 			t.Errorf("plan %+v got a devcontainer", p)
 		}
 	}
@@ -164,34 +171,99 @@ func TestDevcontainerStep(t *testing.T) {
 	o, m, f := newOwner(t, &gen.AgentDotfiles{})
 	a := ada(false)
 	plan := &gen.AgentRepoPlan{Url: "https://example.com/acme/api.git", Dir: "/workspace/api"}
-	step := func() string {
+	step := func() (string, *devcontainer.Record) {
 		t.Helper()
-		out, err := o.devcontainer(t.Context(), a, plan)
+		out, rec, err := o.devcontainer(t.Context(), a, plan)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out
+		return out, rec
 	}
-	if out := step(); !strings.Contains(out, "no devcontainer.json") {
-		t.Errorf("none = %q", out)
+	if out, rec := step(); !strings.Contains(out, "no devcontainer.json") || rec != nil {
+		t.Errorf("none = %q, %+v", out, rec)
 	}
 	m.Write("/workspace/api/.devcontainer/devcontainer.json", "{}")
-	if out := step(); !strings.Contains(out, "the devcontainer CLI isn't installed on this server") {
-		t.Errorf("no CLI = %q", out)
+	if out, rec := step(); !strings.Contains(out, "the devcontainer CLI isn't installed on this server") ||
+		rec == nil || rec.Error != "the devcontainer CLI isn't installed" || rec.UID != a.Uid || rec.LocalFolder != "/workspace/api" {
+		t.Errorf("no CLI = %q, %+v", out, rec)
 	}
 	m.Exec("/usr/local/bin/devcontainer")
-	if out := step(); !strings.Contains(out, "Docker isn't installed on this server") {
-		t.Errorf("no docker = %q", out)
+	if out, rec := step(); !strings.Contains(out, "Docker isn't installed on this server") || rec.Error != "Docker isn't installed" {
+		t.Errorf("no docker = %q, %+v", out, rec)
 	}
 	if len(f.lines()) != 0 {
 		t.Errorf("ran %q", f.lines())
 	}
 	m.Exec("/usr/bin/docker")
 	m.Write(groupFile, "docker:x:998:ada\n")
-	if out := step(); out != "building and starting the devcontainer" ||
-		!slices.Equal(f.lines(), []string{"/usr/local/bin/devcontainer up --workspace-folder /workspace/api"}) ||
+	// An up that doesn't say which container it started.
+	if out, rec := step(); !strings.HasPrefix(out, "building and starting the devcontainer; sessions start on the server itself") ||
+		rec.Error == "" ||
+		!slices.Equal(f.lines(), []string{"/usr/local/bin/devcontainer up --docker-path /usr/bin/docker --workspace-folder /workspace/api"}) ||
 		f.cmds[0].Dir != "/workspace/api" || !slices.Equal(f.cmds[0].Groups, []uint32{998}) {
-		t.Errorf("up = %q, ran %q, %+v", out, f.lines(), f.cmds)
+		t.Errorf("up = %q, %+v, ran %q, %+v", out, rec, f.lines(), f.cmds)
+	}
+	id := strings.Repeat("ab", 32)
+	upLine := `{"outcome":"success","containerId":"` + id + `","remoteUser":"vscode","remoteWorkspaceFolder":"/workspaces/api"}`
+	f.on = func(_ context.Context, line string, _ OwnerCommand, out io.Writer) error {
+		switch {
+		case strings.Contains(line, " up "):
+			_, _ = io.WriteString(out, "[1 ms] Start: Run: docker build\n"+upLine+"\n")
+		case strings.Contains(line, "inspect"):
+			_, _ = io.WriteString(out, `["PATH=/usr/local/bin:/usr/bin","HOME=/home/vscode"]`+"\n")
+		}
+		return nil
+	}
+	// The remoteEnv can't be read: sessions enter without it.
+	f.reset()
+	out, rec := step()
+	if !strings.Contains(out, "without its remoteEnv") || rec.Error != "" || rec.Container != id || rec.RemoteUser != "vscode" ||
+		rec.Workspace != "/workspaces/api" || rec.LocalFolder != "/workspace/api" || len(rec.Env) != 0 {
+		t.Errorf("no remoteEnv = %q, %+v", out, rec)
+	}
+	// The remote user is checked, and docker talks to Tidepool's daemon.
+	check := "/usr/bin/docker --config " + devcontainer.DockerConfigDir + " --host " + devcontainer.DockerSocket +
+		" exec -u vscode -- " + id + " true"
+	if !slices.Contains(f.lines(), check) {
+		t.Errorf("ran %q", f.lines())
+	}
+	// Its remoteEnv, resolved against the container's variables.
+	f.config = "[2 ms] log line\n" + `{"configuration":{},"mergedConfiguration":{"remoteEnv":{` +
+		`"PATH":"${containerEnv:PATH}:/opt/bin","EDITOR":"vim","LATER":"${localWorkspaceFolder}"}}}`
+	out, rec = step()
+	if !strings.Contains(out, "without the remoteEnv variables LATER") ||
+		!slices.Equal(rec.Env, []string{"EDITOR=vim", "PATH=/usr/local/bin:/usr/bin:/opt/bin"}) {
+		t.Errorf("remoteEnv = %q, %+v", out, rec)
+	}
+	f.config = `{"mergedConfiguration":{"remoteEnv":{"EDITOR":"vim"}}}`
+	if out, rec := step(); !strings.Contains(out, "sessions start in the devcontainer") || strings.Contains(out, "without") ||
+		!slices.Equal(rec.Env, []string{"EDITOR=vim"}) {
+		t.Errorf("all resolved = %q, %+v", out, rec)
+	}
+	f.config = `{"mergedConfiguration":{}}`
+	if out, rec := step(); !strings.Contains(out, "sessions start in the devcontainer") || len(rec.Env) != 0 {
+		t.Errorf("no remoteEnv set = %q, %+v", out, rec)
+	}
+	// A remote user that isn't in the container.
+	on := f.on
+	f.on = func(ctx context.Context, line string, c OwnerCommand, out io.Writer) error {
+		if strings.HasSuffix(line, " true") {
+			return errors.New("unable to find user vscode")
+		}
+		return on(ctx, line, c, out)
+	}
+	if out, rec := step(); !strings.Contains(out, "sessions start on the server itself: its remote user vscode can't run") ||
+		!strings.Contains(rec.Error, "remote user vscode") {
+		t.Errorf("no remote user = %q, %+v", out, rec)
+	}
+	f.on = on
+	// An up whose result names no container sessions can run in.
+	f.on = func(_ context.Context, _ string, _ OwnerCommand, out io.Writer) error {
+		_, _ = io.WriteString(out, `{"outcome":"success","containerId":"`+id+`","remoteUser":"a b","remoteWorkspaceFolder":"/w"}`+"\n")
+		return nil
+	}
+	if out, rec := step(); !strings.Contains(out, "sessions start on the server itself") || !strings.Contains(rec.Error, "remote user") {
+		t.Errorf("bad user = %q, %+v", out, rec)
 	}
 	// The other place a devcontainer.json may be, and a build that
 	// fails.
@@ -201,8 +273,98 @@ func TestDevcontainerStep(t *testing.T) {
 		_, _ = io.WriteString(out, "the build failed\n")
 		return errors.New("exit status 1")
 	}
-	if out := step(); out != "building and starting the devcontainer failed: exit status 1\nthe build failed" {
-		t.Errorf("failed = %q", out)
+	if out, rec := step(); out != "building and starting the devcontainer failed: exit status 1\nthe build failed" ||
+		rec.Error != "its build failed" {
+		t.Errorf("failed = %q, %+v", out, rec)
+	}
+}
+
+// TestDevcontainerRecordKept: the step writes the owner's record where
+// the login shell reads it, root's, and removes it when the repository
+// has no devcontainer.
+func TestDevcontainerRecordKept(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	s.rootUID = uint32(os.Geteuid()) // #nosec G115 -- a uid fits.
+	o, _, f := newOwner(t, &gen.AgentDotfiles{})
+	o.sys, f.m = s.sys, m
+	s.owner = o
+	m.Exec("/usr/bin/chown")
+	a := ada(false)
+	plan := &gen.AgentRepoPlan{Url: "https://example.com/acme/api.git", Dir: "/workspace/api"}
+	m.Write("/workspace/api/.devcontainer.json", "{}")
+	file := devcontainer.File(devcontainer.Dir, a.Uid)
+	if _, err := s.devcontainer(t.Context(), a, plan); err != nil {
+		t.Fatal(err)
+	}
+	var rec devcontainer.Record
+	if err := json.Unmarshal([]byte(m.Read(file)), &rec); err != nil || rec.Error != "the devcontainer CLI isn't installed" {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+	// The record is root's and its group's alone: the remote
+	// environment may hold secrets.
+	mode := func() os.FileMode {
+		info, err := os.Stat(m.Path(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	if got := mode(); got != 0o440 || !slices.Contains(m.Ran(), "chown 0:"+strconv.Itoa(a.Gid)+" "+file+".new") {
+		t.Errorf("mode %o, ran %q", got, m.Ran())
+	}
+	for _, d := range []string{devcontainer.Dir, devcontainer.DockerConfigDir} {
+		if info, err := os.Stat(m.Path(d)); err != nil || info.Mode().Perm() != 0o755 {
+			t.Errorf("folder %s = %v, %v", d, info, err)
+		}
+	}
+	// Its mode is set again when the record didn't change.
+	_ = os.Chmod(m.Path(file), 0o644)
+	if _, err := s.devcontainer(t.Context(), a, plan); err != nil || mode() != 0o440 {
+		t.Errorf("unchanged: %o, %v", mode(), err)
+	}
+	// chown missing or failing fails the step.
+	m.Fail("chown", errors.New("exit status 1"), "not permitted")
+	if _, err := s.devcontainer(t.Context(), a, plan); err == nil || !strings.Contains(err.Error(), "chown failed") {
+		t.Errorf("a failed chown: %v", err)
+	}
+	m.Fail("chown", nil, "")
+	m.RemoveAll("/usr/bin/chown")
+	if _, err := s.devcontainer(t.Context(), a, plan); err == nil || !strings.Contains(err.Error(), "chown isn't installed") {
+		t.Errorf("no chown: %v", err)
+	}
+	m.Exec("/usr/bin/chown")
+	// A run without a devcontainer step removes every record.
+	s.clearDevcontainers()
+	if has(m, file) {
+		t.Error("the record outlived a plan without the step")
+	}
+	s.clearDevcontainers()
+	if _, err := s.devcontainer(t.Context(), a, plan); err != nil {
+		t.Fatal(err)
+	}
+	m.RemoveAll("/workspace/api/.devcontainer.json")
+	if _, err := s.devcontainer(t.Context(), a, plan); err != nil || has(m, file) {
+		t.Errorf("no devcontainer left its record: %v", err)
+	}
+	// Removing a record that isn't there is no failure.
+	if err := s.keepDevcontainer(t.Context(), a, nil); err != nil {
+		t.Error(err)
+	}
+	// A record that isn't valid isn't written.
+	if err := s.keepDevcontainer(t.Context(), a, &devcontainer.Record{UID: a.Uid, Container: "x"}); err == nil || has(m, file) {
+		t.Errorf("an invalid record = %v", err)
+	}
+	// The owner's step failing is the step's failure.
+	if _, err := s.devcontainer(t.Context(), a, nil); err == nil {
+		t.Error("no plan succeeded")
+	}
+	// A folder that can't be made fails the step.
+	m.RemoveAll(devcontainer.Dir)
+	m.Write(devcontainer.Dir, "a file")
+	m.Write("/workspace/api/.devcontainer.json", "{}")
+	if _, err := s.devcontainer(t.Context(), a, plan); err == nil {
+		t.Error("a record was kept in a file")
 	}
 }
 
@@ -812,4 +974,294 @@ func TestAgentRunsDotfiles(t *testing.T) {
 	if len(got) < 2 || !strings.Contains(last, "the dotfiles didn't run: context canceled") {
 		t.Errorf("the stopped run sent %q and kept %q", got, last)
 	}
+}
+
+// followEnv is an agent's steps with ada's devcontainer record, and the
+// Docker and devcontainer CLI followDevcontainer asks.
+type followEnv struct {
+	t     *testing.T
+	s     steps
+	m     *agenttest.Machine
+	f     *ownerFake
+	a     gen.AgentAccount
+	file  string
+	last  followed
+	now   time.Time
+	gone  bool
+	ps    string
+	state string
+	// during runs as the new container's remote user is checked, whose
+	// failure is noUser's.
+	during func()
+	noUser error
+	// user is what the container runs as.
+	user string
+}
+
+var goneID, rebuiltID = strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+
+func newFollowEnv(t *testing.T) *followEnv {
+	t.Helper()
+	o, m, f := newOwner(t, &gen.AgentDotfiles{})
+	e := &followEnv{t: t, m: m, f: f, a: ada(false), now: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), state: "true false false 42"}
+	e.s = steps{records: &devcontainerRecords{}, sys: o.sys, owner: o, rootUID: uint32(os.Geteuid())} // #nosec G115 -- a uid fits.
+	e.file = devcontainer.File(devcontainer.Dir, e.a.Uid)
+	m.Exec("/usr/bin/chown")
+	m.Exec("/usr/bin/docker")
+	m.Exec("/usr/local/bin/devcontainer")
+	m.Handle("docker", func(_ context.Context, out io.Writer, args []string) error {
+		switch id := args[len(args)-1]; {
+		case slices.Contains(args, "inspect"):
+			if id == goneID && e.gone {
+				_, _ = io.WriteString(out, "Error: No such container: "+goneID+"\n")
+				return errors.New("exit status 1")
+			}
+			_, _ = io.WriteString(out, id+" "+e.state+"\n")
+		case slices.Contains(args, "ps"):
+			if e.ps == "fail" {
+				return errors.New("exit status 1")
+			}
+			_, _ = io.WriteString(out, e.ps)
+		}
+		return nil
+	})
+	f.on = func(_ context.Context, line string, _ OwnerCommand, out io.Writer) error {
+		switch {
+		case strings.HasSuffix(line, " true"):
+			if e.during != nil {
+				e.during()
+			}
+			return e.noUser
+		case strings.Contains(line, "{{.Config.User}}"):
+			_, _ = io.WriteString(out, e.user+"\n")
+		case strings.Contains(line, "{{json .Config.Env}}"):
+			_, _ = io.WriteString(out, `["PATH=/bin"]`+"\n")
+		}
+		return nil
+	}
+	return e
+}
+
+func (e *followEnv) write(rec devcontainer.Record) {
+	e.t.Helper()
+	b, err := devcontainer.Marshal(rec)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	_ = os.Chmod(e.m.Path(e.file), 0o644)
+	e.m.Write(e.file, string(b))
+}
+
+// follow follows once and returns the record then, empty without one.
+func (e *followEnv) follow() (devcontainer.Record, error) {
+	e.t.Helper()
+	err := e.s.followDevcontainer(e.t.Context(), e.a, &e.last, e.now)
+	var got devcontainer.Record
+	_ = json.Unmarshal([]byte(e.m.Read(e.file)), &got)
+	return got, err
+}
+
+// still follows once and wants the record of the old container kept.
+func (e *followEnv) still(what string) {
+	e.t.Helper()
+	if got, _ := e.follow(); got.Container != goneID {
+		e.t.Errorf("%s: %+v", what, got)
+	}
+}
+
+func oldRecord(uid int) devcontainer.Record {
+	return devcontainer.Record{UID: uid, Container: goneID, RemoteUser: "vscode", Workspace: "/workspaces/api",
+		LocalFolder: "/workspace/api", Env: []string{"EDITOR=vim"}}
+}
+
+// newConfig is what the devcontainer CLI prints of a container rebuilt
+// with other settings.
+const newConfig = `{"configuration":{},"workspace":{"workspaceFolder":"/srv/api"},"mergedConfiguration":{"remoteUser":"node",` +
+	`"remoteEnv":{"EDITOR":"nano","PATH":"${containerEnv:PATH}:/x"}}}`
+
+// TestFollowDevcontainer: a container rebuilt under another id is found
+// by its folder's label once the old one is gone, and the record takes
+// its settings as they are now.
+func TestFollowDevcontainer(t *testing.T) {
+	t.Parallel()
+	e := newFollowEnv(t)
+	e.f.config = newConfig
+	// No record.
+	if got, err := e.follow(); err != nil || got.Container != "" {
+		t.Errorf("none = %+v, %v", got, err)
+	}
+	old := oldRecord(e.a.Uid)
+	e.write(old)
+	// No docker.
+	e.m.RemoveAll("/usr/bin/docker")
+	if e.still("no docker"); len(e.m.Ran()) != 0 {
+		t.Errorf("ran %q", e.m.Ran())
+	}
+	e.m.Exec("/usr/bin/docker")
+	e.still("the container is there")
+	// It's gone: none, or several, running in its folder leaves it.
+	e.gone = true
+	for _, out := range []string{"", goneID + "\n" + rebuiltID + "\n", "fail"} {
+		e.ps = out
+		e.still("ps " + out)
+	}
+	e.ps = rebuiltID + "\n"
+	// The step builds one: it is the step's to record, whose container
+	// runs before its setup commands have.
+	done := e.s.buildDevcontainer()
+	e.still("while the step builds")
+	done()
+	got, err := e.follow()
+	want := devcontainer.Record{UID: e.a.Uid, Container: rebuiltID, RemoteUser: "node", Workspace: "/srv/api",
+		LocalFolder: "/workspace/api", Env: []string{"EDITOR=nano", "PATH=/bin:/x"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("rebuilt = %+v, %v", got, err)
+	}
+	ps := "docker --config " + devcontainer.DockerConfigDir + " --host " + devcontainer.DockerSocket +
+		" ps --quiet --no-trunc --filter label=devcontainer.local_folder=/workspace/api --filter status=running"
+	if !slices.Contains(e.m.Ran(), ps) {
+		t.Errorf("ran %q", e.m.Ran())
+	}
+	if info, err := os.Stat(e.m.Path(e.file)); err != nil || info.Mode().Perm() != 0o440 {
+		t.Errorf("mode = %v, %v", info, err)
+	}
+	// Without a remoteUser it is the container's user, or root.
+	e.f.config = `{"workspace":{"workspaceFolder":"/w"},"mergedConfiguration":{}}`
+	for user, want := range map[string]string{"games:games": "games", "": "root"} {
+		e.user = user
+		e.write(old)
+		if got, err := e.follow(); err != nil || got.RemoteUser != want || got.Workspace != "/w" || len(got.Env) != 0 {
+			t.Errorf("user %q = %+v, %v", user, got, err)
+		}
+	}
+	// Records it doesn't follow: one without a folder, another
+	// account's.
+	for _, r := range []devcontainer.Record{{UID: e.a.Uid, Error: "its build failed"},
+		{UID: e.a.Uid, Container: goneID, RemoteUser: "vscode", Workspace: "/w"}, oldRecord(e.a.Uid + 1)} {
+		e.write(r)
+		if got, err := e.follow(); err != nil || got.Container != r.Container {
+			t.Errorf("%+v = %+v, %v", r, got, err)
+		}
+	}
+	// An owner no command can run as.
+	e.write(old)
+	e.s.owner = nil
+	if _, err := e.follow(); err == nil {
+		t.Error("followed without the owner's commands")
+	}
+}
+
+// TestFollowDevcontainerKeepsTheSteps: a record the step wrote, or
+// removed, while the agent read the old one and asked Docker stays, with
+// its user, workspace and remoteEnv, and so does one the step is about
+// to write.
+func TestFollowDevcontainerKeepsTheSteps(t *testing.T) {
+	t.Parallel()
+	e := newFollowEnv(t)
+	e.f.config, e.gone, e.ps = newConfig, true, rebuiltID+"\n"
+	e.write(oldRecord(e.a.Uid))
+	e.during = e.s.clearDevcontainers
+	if got, err := e.follow(); err != nil || got.Container != "" {
+		t.Errorf("a removed record came back: %+v, %v", got, err)
+	}
+	stepped := devcontainer.Record{UID: e.a.Uid, Container: strings.Repeat("ef", 32), RemoteUser: "step", Workspace: "/workspaces/step",
+		LocalFolder: "/workspace/api", Env: []string{"EDITOR=step"}}
+	e.write(oldRecord(e.a.Uid))
+	e.during = func() {
+		if err := e.s.keepDevcontainer(t.Context(), e.a, &stepped); err != nil {
+			t.Error(err)
+		}
+	}
+	if got, err := e.follow(); err != nil || !reflect.DeepEqual(got, stepped) {
+		t.Errorf("the step's record was written over: %+v, %v", got, err)
+	}
+	e.write(oldRecord(e.a.Uid))
+	e.during = func() { e.s.buildDevcontainer() }
+	e.still("a step that began meanwhile")
+}
+
+// TestFollowUnusableDevcontainer: one sessions can't use is recorded
+// with why, which is said once, and is looked at again later; one the
+// owner starts after a build that failed is entered.
+func TestFollowUnusableDevcontainer(t *testing.T) {
+	t.Parallel()
+	e := newFollowEnv(t)
+	e.f.config, e.gone, e.ps = newConfig, true, rebuiltID+"\n"
+	e.noUser = errors.New("exit status 126")
+	e.write(oldRecord(e.a.Uid))
+	// It stopped meanwhile: that says nothing of its user.
+	e.state = "false false false 0"
+	e.still("one that stopped")
+	e.state = "true false false 42"
+	got, err := e.follow()
+	if err == nil || !strings.Contains(err.Error(), "remote user node can't run") || got.Container != "" ||
+		got.Error != "its remote user node can't run a command in it" || got.LocalFolder != "/workspace/api" {
+		t.Errorf("no user = %+v, %v", got, err)
+	}
+	ran := len(e.f.lines())
+	if _, err := e.follow(); err != nil || len(e.f.lines()) != ran {
+		t.Errorf("asked again at once: %v", err)
+	}
+	// Later, the same trouble isn't said again.
+	e.now = e.now.Add(followRetry)
+	if _, err := e.follow(); err != nil || len(e.f.lines()) == ran {
+		t.Errorf("later = %v", err)
+	}
+	// Another container is looked at at once.
+	e.noUser = nil
+	e.ps = strings.Repeat("ef", 32) + "\n"
+	if got, err := e.follow(); err != nil || got.RemoteUser != "node" || got.Error != "" {
+		t.Errorf("fixed = %+v, %v", got, err)
+	}
+	// Its configuration, or the CLI that reads it, may be missing.
+	e.f.config = ""
+	e.write(devcontainer.Record{UID: e.a.Uid, LocalFolder: "/workspace/api", Error: "its build failed"})
+	if got, err := e.follow(); err == nil || got.Error != "its configuration couldn't be read" {
+		t.Errorf("no configuration = %+v, %v", got, err)
+	}
+	e.last = followed{}
+	e.m.RemoveAll("/usr/local/bin/devcontainer")
+	if got, err := e.follow(); err == nil || got.Error != "the devcontainer CLI isn't installed" {
+		t.Errorf("no CLI = %+v, %v", got, err)
+	}
+	// The agent stopping says nothing of the container.
+	e.last = followed{}
+	e.write(oldRecord(e.a.Uid))
+	ctx, cancel := context.WithCancel(t.Context())
+	e.m.Exec("/usr/local/bin/devcontainer")
+	e.f.config, e.noUser, e.during = newConfig, errors.New("killed"), cancel
+	if err := e.s.followDevcontainer(ctx, e.a, &e.last, e.now); !errors.Is(err, context.Canceled) || !strings.Contains(e.m.Read(e.file), goneID) {
+		t.Errorf("stopping = %v, record %s", err, e.m.Read(e.file))
+	}
+	// A record that can't be written.
+	e.noUser, e.during = nil, nil
+	e.m.RemoveAll("/usr/bin/chown")
+	if _, err := e.follow(); err == nil || !strings.Contains(err.Error(), "chown") {
+		t.Errorf("no chown = %v", err)
+	}
+}
+
+// TestWatchDevcontainer: the agent follows the account's devcontainer
+// on its clock, until it stops.
+func TestWatchDevcontainer(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	m.Exec("/usr/bin/docker")
+	c := clock.NewFake(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
+	a := &Agent{clock: c, log: slog.New(slog.DiscardHandler), boot: &booter{steps: s}}
+	acct := ada(false)
+	rec := devcontainer.Record{UID: acct.Uid, Container: strings.Repeat("ab", 32), RemoteUser: "vscode", Workspace: "/w", LocalFolder: "/w"}
+	b, _ := devcontainer.Marshal(rec)
+	m.Write(devcontainer.File(devcontainer.Dir, acct.Uid), string(b))
+	m.Fail("docker", errors.New("exit status 1"), "No such container")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { a.watchDevcontainer(ctx); close(done) }()
+	eventually(t, "the agent to watch", func() bool { return c.Waiters() == 1 })
+	// Without an account it asks nothing.
+	c.Advance(devcontainerEvery)
+	a.account.Store(&acct)
+	eventually(t, "a question to Docker", func() bool { c.Advance(devcontainerEvery); return len(m.Ran()) > 0 })
+	cancel()
+	<-done
 }

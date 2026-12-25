@@ -30,6 +30,11 @@ type Target struct {
 	// the username of the server's owner.
 	Guest bool
 	Owner string
+	// Host is set for a connection to the server itself rather than its
+	// devcontainer (§7.20.3): the hop's certificate carries
+	// devcontainer.HostExtension, which keeps its sessions out of the
+	// container.
+	Host bool
 	// Action is what connecting did before the hop, audited in
 	// gateway.connect: "" for a server that was running, or one of
 	// ActionStart, ActionCreate, ActionWait and ActionMenu.

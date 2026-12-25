@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/devcontainer"
 	"github.com/josegonzalez/tidepool/internal/directsession"
 	"github.com/josegonzalez/tidepool/internal/dotfiles"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
@@ -844,14 +845,17 @@ func (o *ownerSteps) repo(ctx context.Context, a gen.AgentAccount, plan *gen.Age
 // repository has a devcontainer.json, the devcontainer CLI builds and
 // starts its container, as the owner. The CLI and Docker come with the
 // image or the template's setup script; without them the server starts
-// without the container.
-func (o *ownerSteps) devcontainer(ctx context.Context, a gen.AgentAccount, plan *gen.AgentRepoPlan) (string, error) {
+// without the container. The record is what sessions enter: the
+// container `devcontainer up` started, with its remote user, workspace
+// and remoteEnv, or why there is none; nil when the repository has no
+// devcontainer.
+func (o *ownerSteps) devcontainer(ctx context.Context, a gen.AgentAccount, plan *gen.AgentRepoPlan) (string, *devcontainer.Record, error) {
 	home, err := o.account(a)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if plan == nil || !strings.HasPrefix(plan.Dir, "/") {
-		return "", errors.New("the plan names no repository to build a devcontainer for")
+		return "", nil, errors.New("the plan names no repository to build a devcontainer for")
 	}
 	r := o.begin(a, home)
 	found := false
@@ -859,18 +863,152 @@ func (o *ownerSteps) devcontainer(ctx context.Context, a gen.AgentAccount, plan 
 		found = found || r.is(ctx, "f", plan.Dir+"/"+f)
 	}
 	if !found {
-		return "the repository has no devcontainer.json, so no devcontainer was built", nil
+		return "the repository has no devcontainer.json, so no devcontainer was built", nil, nil
+	}
+	failed := func(why string) *devcontainer.Record { return failedRecord(a.Uid, plan.Dir, why) }
+	cli, err := o.sys.LookPath("devcontainer")
+	if err != nil {
+		return "the devcontainer CLI isn't installed on this server, so the devcontainer wasn't built", failed("the devcontainer CLI isn't installed"), nil
+	}
+	// The CLI uses the docker the login shell enters the container with.
+	docker := findDocker(o.sys)
+	if docker == "" {
+		return "Docker isn't installed on this server, so the devcontainer wasn't built", failed("Docker isn't installed"), nil
+	}
+	if !r.do(ctx, "building and starting the devcontainer", plan.Dir, cli, "up", "--docker-path", docker, "--workspace-folder", plan.Dir) {
+		res, err := r.end(ctx)
+		return res.text(), failed("its build failed"), err
+	}
+	rec, note := r.record(ctx, cli, docker, plan.Dir, r.out.String())
+	res, err := r.end(ctx)
+	if note != "" {
+		res.done = append(res.done, note)
+	}
+	return res.text(), rec, err
+}
+
+// foundDevcontainer is the record of the running container id the owner
+// started in dir themselves, as found reads it, within followTimeout.
+func (o *ownerSteps) foundDevcontainer(ctx context.Context, a gen.AgentAccount, docker, dir, id string) (*devcontainer.Record, error) {
+	home, err := o.account(a)
+	if err != nil {
+		return nil, err
 	}
 	cli, err := o.sys.LookPath("devcontainer")
 	if err != nil {
-		return "the devcontainer CLI isn't installed on this server, so the devcontainer wasn't built", nil
+		return failedRecord(a.Uid, dir, "the devcontainer CLI isn't installed"), nil
 	}
-	if _, err := o.sys.LookPath("docker"); err != nil {
-		return "Docker isn't installed on this server, so the devcontainer wasn't built", nil
+	ctx, cancel := context.WithTimeout(ctx, followTimeout)
+	defer cancel()
+	return o.begin(a, home).found(ctx, cli, docker, dir, id), nil
+}
+
+// maxConfiguration bounds what `devcontainer read-configuration` and
+// docker inspect print that the record is read from.
+const maxConfiguration = 4 << 20
+
+// failedRecord is the record of a devcontainer in dir that sessions
+// can't use, and why. It keeps the folder, so the agent finds a
+// container the owner starts there later (followDevcontainer).
+func failedRecord(uid int, dir, why string) *devcontainer.Record {
+	return &devcontainer.Record{UID: uid, LocalFolder: dir, Error: why}
+}
+
+// record is the devcontainer record of what `devcontainer up` printed
+// (out), with the remoteEnv of the merged configuration, resolved
+// against the container's own variables, and a note of what of it was
+// left out.
+func (r *ownerRun) record(ctx context.Context, cli, docker, dir, out string) (*devcontainer.Record, string) {
+	up, ok := devcontainer.ParseUp(out)
+	if !ok || up.Outcome != "success" {
+		return failedRecord(r.a.Uid, dir, "devcontainer up didn't say which container it started"),
+			"sessions start on the server itself: devcontainer up didn't say which container it started"
 	}
-	r.do(ctx, "building and starting the devcontainer", plan.Dir, cli, "up", "--workspace-folder", plan.Dir)
-	res, err := r.end(ctx)
-	return res.text(), err
+	rec := &devcontainer.Record{UID: r.a.Uid, Container: up.ContainerID, RemoteUser: up.RemoteUser, Workspace: up.RemoteWorkspaceFolder,
+		LocalFolder: dir}
+	if why := r.unusable(ctx, docker, rec); why != "" {
+		return failedRecord(r.a.Uid, dir, why), "sessions start on the server itself: " + why
+	}
+	conf, err := r.configuration(ctx, cli, dir, rec.Container)
+	if err != nil {
+		return rec, "sessions start in the devcontainer, without its remoteEnv, which couldn't be read"
+	}
+	if skipped := r.remoteEnv(ctx, docker, rec, conf.RemoteEnv); len(skipped) > 0 {
+		return rec, "sessions start in the devcontainer, without the remoteEnv variables " + strings.Join(skipped, ", ") +
+			", whose values couldn't be worked out, hold a line break or can't be passed on"
+	}
+	return rec, "sessions start in the devcontainer"
+}
+
+// found is the record of the running container id the owner started in
+// dir themselves, by its configuration as it is now: what `devcontainer
+// up` told them, its remote user and workspace.
+func (r *ownerRun) found(ctx context.Context, cli, docker, dir, id string) *devcontainer.Record {
+	conf, err := r.configuration(ctx, cli, dir, id)
+	if err != nil {
+		return failedRecord(r.a.Uid, dir, "its configuration couldn't be read")
+	}
+	rec := &devcontainer.Record{UID: r.a.Uid, Container: id, RemoteUser: conf.RemoteUser, Workspace: conf.Workspace, LocalFolder: dir}
+	if rec.RemoteUser == "" {
+		// As the CLI does: the user the container runs as.
+		out := newTail(maxConfiguration)
+		if r.quiet(ctx, dir, out, docker, append(devcontainer.DockerArgs(""), "inspect", "--type", "container", "--format",
+			"{{.Config.User}}", id)...) == nil {
+			rec.RemoteUser, _, _ = strings.Cut(strings.TrimSpace(out.String()), ":")
+		}
+		if rec.RemoteUser == "" {
+			rec.RemoteUser = "root"
+		}
+	}
+	if why := r.unusable(ctx, docker, rec); why != "" {
+		return failedRecord(r.a.Uid, dir, why)
+	}
+	r.remoteEnv(ctx, docker, rec, conf.RemoteEnv)
+	return rec
+}
+
+// unusable is why sessions can't run in the record's container, "" when
+// they can: they run as the remote user, so it must be one in the
+// container. docker talks to Tidepool's daemon with an empty
+// configuration, as the login shell's does.
+func (r *ownerRun) unusable(ctx context.Context, docker string, rec *devcontainer.Record) string {
+	if err := rec.Validate(); err != nil {
+		return strings.TrimPrefix(err.Error(), "devcontainer: ")
+	}
+	if r.quiet(ctx, rec.LocalFolder, io.Discard, docker, append(devcontainer.DockerArgs(""), "exec", "-u", rec.RemoteUser, "--",
+		rec.Container, "true")...) != nil {
+		return "its remote user " + rec.RemoteUser + " can't run a command in it"
+	}
+	return ""
+}
+
+// configuration is the merged configuration of the container id of the
+// repository in dir. The CLI's log lines go to stderr, apart from the
+// JSON.
+func (r *ownerRun) configuration(ctx context.Context, cli, dir, id string) (devcontainer.Configuration, error) {
+	out := newTail(maxConfiguration)
+	if err := r.quiet(ctx, dir, out, "/bin/sh", "-c",
+		`"$1" read-configuration --workspace-folder "$2" --container-id "$3" --include-merged-configuration 2>/dev/null`,
+		"sh", cli, dir, id); err != nil {
+		return devcontainer.Configuration{}, err
+	}
+	return devcontainer.ReadConfiguration([]byte(out.String()))
+}
+
+// remoteEnv gives the record the remoteEnv, resolved against the
+// container's own variables, and returns the names it left out.
+func (r *ownerRun) remoteEnv(ctx context.Context, docker string, rec *devcontainer.Record, remote map[string]string) []string {
+	if len(remote) == 0 {
+		return nil
+	}
+	out := newTail(maxConfiguration)
+	var cenv, skipped []string
+	if r.quiet(ctx, rec.LocalFolder, out, docker, append(devcontainer.DockerArgs(""), "inspect", "--type", "container", "--format",
+		"{{json .Config.Env}}", rec.Container)...) == nil {
+		_ = json.Unmarshal([]byte(strings.TrimSpace(out.String())), &cenv)
+	}
+	rec.Env, skipped = devcontainer.Resolve(remote, cenv)
+	return skipped
 }
 
 // startDotfiles answers a dotfiles stream: it starts the run of the

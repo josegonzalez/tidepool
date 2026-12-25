@@ -335,6 +335,11 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 		o.remember(p.Account, o.secretValues(p.Account))
 		b.steps.clearSecretEnv()
 	}
+	if !slices.Contains(p.Steps, gen.StepDevcontainer) {
+		// Nor does one without a devcontainer step keep a record that
+		// sessions would enter.
+		b.steps.clearDevcontainers()
+	}
 	// And, once the home is there, none of the files it wrote for refs
 	// since removed (pruneSecrets).
 	pruned := slices.Contains(p.Steps, gen.Secrets)
@@ -521,7 +526,7 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	case gen.StepRepo:
 		return func(ctx context.Context) (string, error) { return b.steps.owner.repo(ctx, p.Account, p.Repo) }, repoTimeout
 	case gen.StepDevcontainer:
-		return func(ctx context.Context) (string, error) { return b.steps.owner.devcontainer(ctx, p.Account, p.Repo) },
+		return func(ctx context.Context) (string, error) { return b.steps.devcontainer(ctx, p.Account, p.Repo) },
 			devcontainerTimeout
 	case gen.Mounts:
 		var vols []gen.AgentVolume
@@ -711,6 +716,9 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			uploaded := make(chan struct{})
 			go func() { a.direct.upload(ctx, a.directSender(&id.Cert)); close(uploaded) }()
 			defer func() { <-uploaded }()
+			followed := make(chan struct{})
+			go func() { a.watchDevcontainer(ctx); close(followed) }()
+			defer func() { <-followed }()
 			a.refreshes(ctx, runCtx, id)
 			return
 		}

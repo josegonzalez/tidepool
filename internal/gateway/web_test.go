@@ -136,6 +136,21 @@ func TestWebTerminalRefusalsShowInTheTerminal(t *testing.T) {
 	e.waitAudited("gateway.refuse failure no_server vera ")
 }
 
+// TestWebTerminalHostShell: the web terminal's host shell asks for the
+// server itself, which a developer without host_shell is refused.
+func TestWebTerminalHostShell(t *testing.T) {
+	t.Parallel()
+	e, vera, _ := webEnv(t)
+	w, err := e.gw.OpenWeb(e.ctx, WebRequest{User: vera, ClientIP: "127.0.0.1", Server: vmID, Cols: 100, Rows: 30, Host: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readWeb(w).waitEnd(t); !strings.Contains(got, "needs the host_shell permission") {
+		t.Errorf("output %q", got)
+	}
+	_ = w.Close()
+}
+
 func TestWebTerminalRunsTheConnectFlow(t *testing.T) {
 	t.Parallel()
 	e, vera, _ := webEnv(t)

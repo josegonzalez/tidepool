@@ -79,6 +79,10 @@ type serverView struct {
 	// TerminalHref is the web terminal's page, when the server offers one
 	// to the caller (terminal.go).
 	TerminalHref string
+	// HostShellHref is the terminal page for a shell on the server
+	// itself rather than its devcontainer, when the caller may open one
+	// (§7.20.3).
+	HostShellHref string
 	// SharedBy is the owner's username on a server shared with the
 	// viewer (§7.17.1), "" on their own.
 	SharedBy string
@@ -617,6 +621,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	d.VM.HostShellHref = u.hostShellHref(r.Context(), p, v, d.VM.TerminalHref)
 	d.HomeApply = canApplyHome(auth.FromContext(r.Context()), v)
 	d.DotfilesRun = u.dotfiles != nil && d.HomeApply
 	d.SecretsRefresh = u.secrets != nil && d.HomeApply

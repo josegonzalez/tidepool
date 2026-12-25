@@ -147,6 +147,10 @@ func (ss *session) run(ctx context.Context) {
 		// A server shared with the user (§7.17.1), named with its owner.
 		details["shared"], details["owner"] = true, t.Owner
 	}
+	if t.Host {
+		// The server itself, not its devcontainer (§7.20.3).
+		details["host"] = true
+	}
 	s.audit(ctx, ss.c, &ss.user, auditConnect, t, "", details)
 	s.log.Info("gateway: connected", slog.String("user", ss.user.Username), slog.String("server", t.Agent.String()),
 		slog.String("login", t.Login), slog.String("client_ip", ss.c.ip), slog.String("cert_serial", serial))

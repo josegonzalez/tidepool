@@ -21,6 +21,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/devcontainer"
 	"github.com/josegonzalez/tidepool/internal/directsession"
 )
 
@@ -28,8 +29,8 @@ import (
 // Tidepool's SSH CA for the accounts that have a principals file, each
 // holding the one principal that logs in as that account.
 const (
-	SSHCAFile        = "/etc/ssh/tidepool_user_ca.pub"
-	PrincipalsDir    = "/etc/ssh/tidepool_principals"
+	SSHCAFile        = devcontainer.UserCAFile
+	PrincipalsDir    = devcontainer.PrincipalsDir
 	SSHDConfig       = "/etc/ssh/sshd_config"
 	SSHDDropIn       = "/etc/ssh/sshd_config.d/10-tidepool.conf"
 	SudoersFile      = "/etc/sudoers.d/tidepool"
@@ -90,6 +91,9 @@ type steps struct {
 	installs *shellInstalls
 	// clock times the waits for dpkg's lock; the real clock when nil.
 	clock clock.Clock
+	// records is held for each read and write of the devcontainer
+	// records (lockRecords); the agent always sets it.
+	records *devcontainerRecords
 	// rootUID is root's uid, for tests (ownedByRoot).
 	rootUID uint32
 	// killWait replaces the wait between two rounds of ending an

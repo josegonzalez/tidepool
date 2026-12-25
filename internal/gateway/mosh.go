@@ -129,7 +129,13 @@ func (ss *session) startMosh(ctx context.Context, t Target, slot *SessionSlot, c
 			if !taken.CompareAndSwap(false, true) {
 				return nil, errors.New("gateway: a mosh session opens once, and not after it was released")
 			}
-			w, err := s.openMem(octx, memRequest{via: viaMosh, user: ss.user, ip: ss.c.ip, server: t.Agent.ID, keyID: ss.keyID,
+			// The session goes where the bootstrap did: the server
+			// itself when it asked for it (§7.20.3).
+			server := t.Agent.ID
+			if t.Host {
+				server += HostSuffix
+			}
+			w, err := s.openMem(octx, memRequest{via: viaMosh, user: ss.user, ip: ss.c.ip, server: server, keyID: ss.keyID,
 				fp: ss.fp, slot: handed, term: o.Term, cols: o.Cols, rows: o.Rows, env: o.Env, command: o.Command})
 			if err != nil {
 				return nil, err

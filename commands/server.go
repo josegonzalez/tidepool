@@ -528,7 +528,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// port forward (§7.11.2).
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	connect := gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
-		Config: mgr.Current, Sharing: authSvc, Clock: c.clock, Logger: logger}
+		User: authSvc.GetUser, Config: mgr.Current, Sharing: authSvc, Clock: c.clock, Logger: logger}
 	// Shared servers (§7.17.1): a grant gives nothing while the
 	// server's template turns sharing off, and a user a server is
 	// shared with logs in to an account of their own, which its agent
