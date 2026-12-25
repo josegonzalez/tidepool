@@ -16,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 )
@@ -328,9 +329,7 @@ func TestShellScript(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "provider.sh")
 	script := "#!/bin/sh\nset -eu\n[ \"$1\" = regions ] || exit 64\ncat >/dev/null\necho 'working' >&2\n" +
 		"printf '%s\\n' '{\"result\":{\"regions\":[\"one\"]}}'\n"
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, path, script)
 	r := New(config.Provider{Name: "sh", Script: config.ProviderScript{Path: path, Timeout: config.Duration(time.Minute)}},
 		Options{RunDir: filepath.Join(t.TempDir(), "runs")})
 	resp, pe := call(t, r, providers.ModeRegions)

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/josegonzalez/tidepool/internal/exectest"
 )
 
 // fakeSSH puts an ssh on PATH that writes its arguments to a file and
@@ -14,9 +16,7 @@ func fakeSSH(t *testing.T, status int) string {
 	dir := t.TempDir()
 	args := filepath.Join(dir, "args")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + args + "\nexit " + string(rune('0'+status)) + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(dir, "ssh"), script)
 	t.Setenv("PATH", dir)
 	return args
 }

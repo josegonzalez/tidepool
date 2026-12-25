@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -933,9 +934,7 @@ shift
 echo "MOSH CONNECT 60001 BBBBBBBBBBBBBBBBBBBBBB"
 MOSH_FAKE_CHILD=1 "$@" </dev/null >/dev/null 2>&1 &
 `
-	if err := os.WriteFile(server, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, server, script)
 	f := newFixture(t, func(o *Options) {
 		o.Server, o.Run, o.Attach, o.Clock = server, nil, []string{os.Args[0]}, clock.New()
 	})

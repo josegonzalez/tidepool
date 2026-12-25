@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/agent"
 	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 )
 
@@ -28,7 +29,7 @@ func TestServerSpawnReachesRunning(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "provider.sh")
-	if err := os.WriteFile(script, []byte(`#!/bin/sh
+	exectest.Write(t, script, `#!/bin/sh
 set -eu
 case "$1" in
 create)
@@ -48,9 +49,7 @@ volume-*)
   printf '%s\n' '{"result":{}}'
   ;;
 esac
-`), 0o700); err != nil {
-		t.Fatal(err)
-	}
+`)
 	st := newServerTest(t, `server:
   public_url: "https://localhost"
   http_listen: ":8282"

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 )
 
 // fakeSSHReady names, for the test binary run as ssh, the FIFO it
@@ -232,9 +233,7 @@ func TestForward(t *testing.T) {
 		t.Errorf("exit %d", r.code)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nexit 255\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(dir, "ssh"), "#!/bin/sh\nexit 255\n")
 	t.Setenv("PATH", dir)
 	if r := runCLI(t, "forward", "brave-otter", "5432"); r.code != 255 {
 		t.Errorf("exit %d for ssh's 255", r.code)

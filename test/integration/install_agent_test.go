@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/agentbin"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -123,7 +124,7 @@ func TestInstallScript(t *testing.T) {
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write("bin/systemctl", []byte("#!/bin/sh\necho \"$*\" >> \"$SYSTEMCTL_LOG\"\n"), 0o755)
+	exectest.Write(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\necho \"$*\" >> \"$SYSTEMCTL_LOG\"\n")
 
 	for _, tc := range []struct {
 		name, url, want, ca string

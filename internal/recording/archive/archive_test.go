@@ -16,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
 	"github.com/josegonzalez/tidepool/internal/recording/archive"
 )
@@ -56,9 +57,7 @@ func writeScript(t *testing.T) (path, store string) {
 	dir := t.TempDir()
 	store = filepath.Join(dir, "store")
 	path = filepath.Join(dir, "archive.sh")
-	if err := os.WriteFile(path, []byte(strings.ReplaceAll(storeScript, "%STORE%", store)), 0o700); err != nil { //nolint:gosec // G306: a test script must be executable
-		t.Fatal(err)
-	}
+	exectest.Write(t, path, strings.ReplaceAll(storeScript, "%STORE%", store))
 	return path, store
 }
 

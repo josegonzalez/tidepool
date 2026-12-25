@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 )
 
 // sshCLI is the command's arguments after its name.
@@ -23,9 +24,7 @@ func fakeClient(t *testing.T, dir, name string, status int) string {
 	t.Helper()
 	args := filepath.Join(dir, name+".args")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + args + "'\nexit " + strconv.Itoa(status) + "\n"
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(dir, name), script)
 	return args
 }
 
@@ -200,9 +199,7 @@ func TestConnectInterrupt(t *testing.T) {
 	// Writing to the FIFO waits for the test to read it; then ssh waits
 	// for a signal.
 	script := "#!/bin/sh\necho $$ > '" + ready + "'\nexec sleep 600\n"
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(dir, "ssh"), script)
 	t.Setenv("PATH", dir+":/bin:/usr/bin")
 
 	done := make(chan cliResult, 1)

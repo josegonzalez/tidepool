@@ -12,6 +12,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/recording/archive"
 )
@@ -41,9 +42,7 @@ func writeStoreScript(t *testing.T) (path, store string) {
 	body := "#!/bin/sh\nset -eu\ncase \"$2\" in */fail/*) echo 'secret bucket name' >&2; exit 4;; esac\n" +
 		"case \"$1\" in\nput) mkdir -p \"" + store + "/$(dirname \"$2\")\"; cp \"$3\" \"" + store + "/$2\";;\n" +
 		"get) cp \"" + store + "/$2\" \"$3\";;\ndelete) rm -f \"" + store + "/$2\";;\nesac\n"
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil { //nolint:gosec // G306: the script must run
-		t.Fatal(err)
-	}
+	exectest.Write(t, path, body)
 	return path, store
 }
 
@@ -398,9 +397,7 @@ func TestSweepSparesRunningRehydrate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "archive.sh")
 	body := "#!/bin/sh\nset -eu\ncase \"$1\" in\nput) mkdir -p \"" + store + "/$(dirname \"$2\")\"; cp \"$3\" \"" + store + "/$2\";;\n" +
 		"get) touch \"" + store + "/started\"; while [ ! -f \"" + store + "/release\" ]; do sleep 0.05; done; cp \"" + store + "/$2\" \"$3\";;\nesac\n"
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil { //nolint:gosec // G306: the script must run
-		t.Fatal(err)
-	}
+	exectest.Write(t, path, body)
 	e.setConfig(func(c *config.Config) {
 		c.Archive = config.Archive{Backend: archive.BackendScript, Script: config.ArchiveScript{Path: path}}
 	})

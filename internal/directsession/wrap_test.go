@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -241,9 +242,7 @@ func TestWrapSFTP(t *testing.T) {
 	h := newHarness(t, 1000)
 	dir := t.TempDir()
 	server := filepath.Join(dir, "sftp-server")
-	if err := os.WriteFile(server, []byte("#!/bin/sh\necho sftp $0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, server, "#!/bin/sh\necho sftp $0\n")
 	s := newSession(t, h.path, map[string]string{"SSH_ORIGINAL_COMMAND": "internal-sftp"})
 	s.o.SFTPServers = []string{filepath.Join(dir, "missing"), server}
 	_ = s.stdin.Close()
@@ -340,9 +339,7 @@ func TestWrapMosh(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "mosh-server")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"$@\"\necho key=$"+keyEnv+"\nexit 5\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, fake, "#!/bin/sh\necho \"$@\"\necho key=$"+keyEnv+"\nexit 5\n")
 	s := newSession(t, "", map[string]string{"SSH_ORIGINAL_COMMAND": "mosh-server new -s -c 256 -l LANG=C.UTF-8 -- htop"})
 	s.o.MoshServers, s.o.Self = []string{fake}, "/usr/local/bin/tidepool"
 	if code := s.run(); code != 5 {
@@ -361,14 +358,14 @@ func TestWrapMosh(t *testing.T) {
 		t.Errorf("no mosh-server: %d %q", code, s.stderr.String())
 	}
 	ok := filepath.Join(dir, "ok")
-	_ = os.WriteFile(ok, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	exectest.Write(t, ok, "#!/bin/sh\nexit 0\n")
 	s = newSession(t, "", map[string]string{"SSH_ORIGINAL_COMMAND": "mosh-server new"})
 	s.o.MoshServers = []string{ok}
 	if code := s.run(); code != 0 {
-		t.Errorf("mosh-server = %d", code)
+		t.Errorf("mosh-server = %d %q", code, s.stderr.String())
 	}
 	notExec := filepath.Join(dir, "notexec")
-	_ = os.WriteFile(notExec, []byte("#!/nonexistent/interp\n"), 0o755)
+	exectest.Write(t, notExec, "#!/nonexistent/interp\n")
 	s = newSession(t, "", map[string]string{"SSH_ORIGINAL_COMMAND": "mosh-server new"})
 	s.o.MoshServers = []string{notExec}
 	if code := s.run(); code != 1 || !strings.Contains(s.stderr.String(), "couldn't start") {

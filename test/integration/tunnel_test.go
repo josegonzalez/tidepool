@@ -19,6 +19,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // the database driver
+
+	"github.com/josegonzalez/tidepool/internal/exectest"
 )
 
 // logBuffer collects a process's log lines as they come.
@@ -175,9 +177,7 @@ func checkAgentUpgrade(t *testing.T, oldBin, agentAddr, dataDir string, serverLo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(exe, data, 0o755); err != nil { // #nosec G306 -- an executable.
-		t.Fatal(err)
-	}
+	exectest.Write(t, exe, string(data))
 	_, port, _ := strings.Cut(agentAddr, ":")
 	cmd := exec.Command(exe, "agent", "--agent-url", "https://localhost:"+port, "--ca-file", caFile,
 		"--join-token-file", tokenFile, "--state-dir", filepath.Join(dir, "state"))
