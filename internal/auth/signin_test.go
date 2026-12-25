@@ -393,6 +393,28 @@ func TestProxySignIn(t *testing.T) {
 	if me := b.me(); me["role"] != RoleAdmin || me["group_admin"] != true {
 		t.Errorf("admin group: %v", me)
 	}
+	// Outside a request, the group's role counts for an hour.
+	stored := e.user("carol")
+	if stored.Role == RoleAdmin || !e.svc.StillAdmin(stored) {
+		t.Errorf("a member of the admin group is no admin: %+v", stored)
+	}
+	e.clock.Advance(groupAdminFor + time.Second)
+	if e.svc.StillAdmin(stored) {
+		t.Error("the group's role never ends")
+	}
+	b.me()
+	if !e.svc.StillAdmin(stored) {
+		t.Error("a new request doesn't count")
+	}
+	b.header.Set("X-Forwarded-Groups", "dev")
+	b.me()
+	if e.svc.StillAdmin(stored) {
+		t.Error("leaving the group doesn't end the role")
+	}
+	b.header.Set("X-Forwarded-Groups", "dev, ops")
+	if e.svc.StillAdmin(User{ID: "x", Role: RoleAdmin, DisabledAt: e.clock.Now()}) || !e.svc.StillAdmin(User{ID: "x", Role: RoleAdmin}) {
+		t.Error("a stored admin counts unless disabled")
+	}
 	if !contains(e.actions(), "user.proxy_create success user") {
 		t.Errorf("actions = %v", e.actions())
 	}

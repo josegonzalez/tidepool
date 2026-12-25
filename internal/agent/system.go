@@ -25,6 +25,10 @@ type System interface {
 	// WriteFile replaces the file at path with data and mode, whole: a
 	// reader sees the old file or the new one.
 	WriteFile(path string, data []byte, mode fs.FileMode) error
+	// WriteFileIf is WriteFile, but calls ready once the new file only
+	// has to take the old one's place, and leaves the old one when ready
+	// fails.
+	WriteFileIf(path string, data []byte, mode fs.FileMode, ready func() error) error
 	Remove(path string) error
 	// Rename moves the file at from over the one at to, whole.
 	Rename(from, to string) error
@@ -97,7 +101,28 @@ func (h HostSystem) ReadDir(p string) ([]fs.DirEntry, error) { return os.ReadDir
 // WriteFile writes a temporary file beside path and renames it into
 // place, so a crash leaves the old file or the new one.
 func (h HostSystem) WriteFile(p string, data []byte, mode fs.FileMode) error {
-	full := h.path(p)
+	return h.WriteFileIf(p, data, mode, func() error { return nil })
+}
+
+func (h HostSystem) WriteFileIf(p string, data []byte, mode fs.FileMode, ready func() error) error {
+	return withPath(p, h.replace(h.path(p), data, mode, ready))
+}
+
+// withPath has err name path rather than the temporary file whose random
+// name it holds, so a failure that lasts reads the same each time.
+func withPath(path string, err error) error {
+	var pe *fs.PathError
+	var le *os.LinkError
+	switch {
+	case errors.As(err, &pe):
+		return &fs.PathError{Op: pe.Op, Path: path, Err: pe.Err}
+	case errors.As(err, &le):
+		return &fs.PathError{Op: le.Op, Path: path, Err: le.Err}
+	}
+	return err
+}
+
+func (h HostSystem) replace(full string, data []byte, mode fs.FileMode, ready func() error) error {
 	f, err := os.CreateTemp(filepath.Dir(full), "."+filepath.Base(full)+".tmp-*")
 	if err != nil {
 		return err
@@ -121,6 +146,9 @@ func (h HostSystem) WriteFile(p string, data []byte, mode fs.FileMode) error {
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil {
+		err = ready()
 	}
 	if err != nil {
 		return err

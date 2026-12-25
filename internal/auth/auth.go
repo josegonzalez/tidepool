@@ -293,6 +293,7 @@ type Service struct {
 	enabledHooks  []func(userID string)
 	unlinkHooks   []func(userID string)
 	accessHooks   []func(userIDs []string)
+	groupAdmins   groupAdmins
 }
 
 // sessionSecretName is the auth_secrets row holding the generated

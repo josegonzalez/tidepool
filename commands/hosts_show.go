@@ -44,9 +44,26 @@ func hostText(h gen.Host) string {
 	out := fmt.Sprintf("ID:           %s\nName:         %s\nMode:         %s\nProfile:      %s (%s)\nState:        %s\nLabels:       %s\nEnrolled:     %s",
 		h.Id, h.Name, hostWhere(h), cmp.Or(h.ProfileName, "deleted"), h.ProfileId, h.State, labelsText(h.Labels), h.EnrolledAt.UTC().Format("2006-01-02T15:04:05Z"))
 	if h.Mode == gen.HostModeAgent {
-		out += "\nAgent seen:   " + seen
+		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)
 	}
 	return printable(out)
+}
+
+// trustText says whether the host's sshd follows the SSH CA's keys.
+func trustText(h gen.Host) string {
+	switch {
+	case h.CaTrust == nil:
+		return "not reported"
+	case *h.CaTrust == gen.HostCaTrustOk && h.CaTrustMatchFile != nil:
+		return "trusted by sshd, except logins of a Match block that uses " + *h.CaTrustMatchFile
+	case *h.CaTrust == gen.HostCaTrustOk && h.CaTrustMatchBlock != nil && *h.CaTrustMatchBlock:
+		return "trusted by sshd, except logins of a Match block that uses another file"
+	case *h.CaTrust == gen.HostCaTrustOk:
+		return "trusted by sshd"
+	case h.CaTrustError == nil:
+		return "not trusted by sshd"
+	}
+	return "not trusted by sshd: " + *h.CaTrustError
 }
 
 // Run runs the command.

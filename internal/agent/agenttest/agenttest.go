@@ -3,7 +3,8 @@
 // image, for an agent.HostSystem rooted there, and Run, which fakes its
 // commands: groupadd and useradd add their lines to /etc/group and
 // /etc/passwd and make the home, usermod sets a shell, a password, a
-// lock or an expiry date, ssh-keygen -A
+// lock or an expiry date, sshd -T says which CA keys the settings
+// trust, ssh-keygen -A
 // makes a host key, sshd -t -f checks its file exists, sshd -o
 // PidFile=FILE starts a fake sshd daemon (its pid in FILE and a
 // /proc/<pid>/stat naming it), and the rest succeed, unless a test makes
@@ -141,6 +142,10 @@ func (m *Machine) Ran() []string {
 	return slices.Clone(m.commands)
 }
 
+// ErrDefault, from a function given to Handle, has Run fake the command
+// as it does without one.
+var ErrDefault = errors.New("agenttest: the default")
+
 // Handle makes the command named name (its base name) run fn, with its
 // arguments, rather than what Run fakes for it. Fail still wins.
 func (m *Machine) Handle(name string, fn func(ctx context.Context, out io.Writer, args []string) error) {
@@ -169,7 +174,9 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		return ctx.Err()
 	}
 	if h != nil {
-		return h(ctx, out, args)
+		if err := h(ctx, out, args); !errors.Is(err, ErrDefault) {
+			return err
+		}
 	}
 	// The agent's commands name the account last, after their flags.
 	a := func(i int) string {
@@ -197,6 +204,14 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 			_, err := os.Stat(m.Path(a(i + 1)))
 			return err
 		}
+		if a(0) == "-T" {
+			ca := m.trustedCA("/etc/ssh/sshd_config", new(bool))
+			if ca == "" {
+				ca = "none"
+			}
+			_, err := fmt.Fprintf(out, "port 22\ntrustedusercakeys %s\n", ca)
+			return err
+		}
 		if i := slices.Index(args, "-o"); i >= 0 && strings.HasPrefix(a(i+1), "PidFile=") {
 			m.startSSHD(strings.TrimPrefix(a(i+1), "PidFile="))
 		}
@@ -211,6 +226,41 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		}
 	}
 	return nil
+}
+
+// trustedCA is the first TrustedUserCAKeys of the sshd settings at p and
+// the files they include, outside Match blocks, as sshd -T says; none
+// sets done, as sshd takes a setting's first value.
+func (m *Machine) trustedCA(p string, done *bool) string {
+	for line := range strings.Lines(m.Read(p)) {
+		w := strings.Fields(strings.NewReplacer("=", " ", `"`, "").Replace(line))
+		if len(w) < 2 {
+			continue
+		}
+		switch strings.ToLower(w[0]) {
+		case "match":
+			return ""
+		case "trustedusercakeys":
+			if *done = true; w[1] != "none" {
+				return w[1]
+			}
+			return ""
+		case "include":
+			for _, pattern := range w[1:] {
+				if !filepath.IsAbs(pattern) {
+					pattern = "/etc/ssh/" + pattern
+				}
+				files, _ := filepath.Glob(m.Path(pattern))
+				for _, f := range files {
+					ca := m.trustedCA(strings.TrimPrefix(f, m.Root), done)
+					if *done {
+						return ca
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // startSSHD fakes sshd starting as a daemon: a process named sshd, its

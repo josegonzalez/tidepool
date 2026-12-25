@@ -80,6 +80,7 @@ type apartStep struct {
 var apart = []apartStep{
 	{"job", stepJob},
 	{"stop on idle", stepIdle},
+	{"registered host", stepHost},
 }
 
 // TestDocker runs the steps against the real server, the Docker example

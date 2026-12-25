@@ -406,8 +406,11 @@ func (s *Service) accessChanged(ids []string) {
 	}
 }
 
-// userDisabled calls the OnUserDisabled functions.
+// userDisabled calls the OnUserDisabled functions, and forgets a role
+// from the proxy's admin group, which enabling the user again doesn't
+// give back.
 func (s *Service) userDisabled(id string) {
+	s.groupAdmins.forget(id)
 	s.hooksMu.Lock()
 	hooks := slices.Clone(s.disabledHooks)
 	s.hooksMu.Unlock()

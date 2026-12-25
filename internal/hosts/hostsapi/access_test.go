@@ -75,7 +75,8 @@ func newAccessEnv(t *testing.T, roles map[string]string) *accessEnv {
 	e.h = server.New(server.Options{Config: cfgFn, Logger: logger, Clock: fake, Registry: prometheus.NewRegistry(),
 		Middleware: []func(http.Handler) http.Handler{authSvc.Middleware},
 		Mount: func(r chi.Router) {
-			Mount(Options{Service: svc, Logger: logger, Permissions: authSvc.Permissions})(r)
+			Mount(Options{Service: svc, Logger: logger, Permissions: authSvc.Permissions,
+				AgentURL: func() string { return "https://tidepool.test:8443" }, CAPEM: keys.TLSCAPEM})(r)
 		}}).Handler()
 
 	const password = "a long enough password"

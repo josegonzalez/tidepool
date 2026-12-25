@@ -1,6 +1,6 @@
 // Package enrollapi serves the agent listener's enrollment endpoints
-// (PRD §13.12): POST /agent/join, which takes a join token, and POST
-// /agent/renew, which takes the agent's client certificate. Their access
+// (PRD §13.12): POST /agent/join and POST /agent/enroll, which take a
+// server's and a host's join token, and POST /agent/renew, which takes the agent's client certificate. Their access
 // rules are in internal/auth's route policy, checked by auth.AgentGate
 // with the Authenticator here. Refused join tokens count against the
 // client's address, as refused invite tokens do, and renewals count
@@ -87,6 +87,7 @@ func Mount(o Options) func(chi.Router) {
 	}
 	return func(r chi.Router) {
 		r.Post("/agent/join", a.join)
+		r.Post("/agent/enroll", a.enroll)
 		r.Post("/agent/renew", a.renew)
 	}
 }
@@ -133,17 +134,55 @@ func (a *api) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := a.svc.Join(r.Context(), body.Token, csr)
+	a.joined(w, r, key, e, err, "This join token is for a host; hosts enroll with `tidepool agent enroll`.")
+}
+
+func (a *api) enroll(w http.ResponseWriter, r *http.Request) {
+	key := clientKey(r)
+	if wait := a.limit.Wait(key, a.clock.Now()); wait > 0 {
+		rateLimited(w, r, wait)
+		return
+	}
+	var body gen.AgentEnrollRequest
+	if !server.DecodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	csr, ok := parseCSR(w, body.Csr)
+	if !ok {
+		return
+	}
+	e, err := a.svc.Enroll(r.Context(), body.Token, csr, enroll.HostFacts{Name: body.Name, OS: body.Os, Arch: body.Arch, Hostname: body.Hostname,
+		HostID: deref(body.HostId)})
+	a.joined(w, r, key, e, err, "This join token is for a server; servers join with `tidepool agent`.")
+}
+
+// joined answers an exchange of a join token: with the certificate, or
+// why it was refused, counting a token that isn't valid against key.
+func (a *api) joined(w http.ResponseWriter, r *http.Request, key string, e enroll.Enrollment, err error, wrongKind string) {
 	switch {
 	case errors.Is(err, enroll.ErrTokenInvalid):
 		a.limit.Fail(key, a.clock.Now())
 		server.WriteError(w, http.StatusUnauthorized, "invalid_token", "The join token is unknown, used, revoked or expired.")
 	case errors.Is(err, enroll.ErrTokenKind):
-		server.WriteError(w, http.StatusConflict, "token_kind", "This join token is for a host; hosts enroll with `tidepool agent enroll`.")
+		server.WriteError(w, http.StatusConflict, "token_kind", wrongKind)
+	case errors.Is(err, enroll.ErrHostName):
+		server.WriteError(w, http.StatusBadRequest, "invalid_name",
+			"A host's name is 1-64 letters, digits, ., _ and -, starting with a letter or digit; enroll with another --name.")
+	case errors.Is(err, enroll.ErrHostNameTaken):
+		server.WriteError(w, http.StatusConflict, "name_taken", "Another host has that name; enroll with another --name.")
+	case errors.Is(err, enroll.ErrTokenNameTaken):
+		server.WriteError(w, http.StatusConflict, "token_name_taken", "Another host has the name this join token gives the host.")
+	case errors.Is(err, enroll.ErrEnrolled):
+		server.WriteError(w, http.StatusConflict, "already_enrolled", "This machine is enrolled as another host than the one the join token is for.")
 	case err != nil:
 		a.fail(w, r, err)
 	default:
 		a.limit.Success(key)
-		server.WriteJSON(w, http.StatusOK, certificate(e.Identity, e.Cert, e.CAPEM))
+		c := certificate(e.Identity, e.Cert, e.CAPEM)
+		if e.HostName != "" {
+			c.Agent.Name = &e.HostName
+		}
+		server.WriteJSON(w, http.StatusOK, c)
 	}
 }
 
@@ -184,6 +223,13 @@ func (a *api) renew(w http.ResponseWriter, r *http.Request) {
 	default:
 		server.WriteJSON(w, http.StatusOK, certificate(agent.Identity, c, a.svc.CAPEM()))
 	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func parseCSR(w http.ResponseWriter, s string) (*x509.CertificateRequest, bool) {

@@ -43,6 +43,9 @@ type AgentOptions struct {
 	// proxy sign-in is stale, whose keys the gateway refuses too
 	// (§7.26.3). A failure answers 500. When nil, every owner may.
 	DirectAllowed func(ctx context.Context, userID string) (bool, error)
+	// Host answers a registered host's agent with the host's plan
+	// (§7.35.1), given the host's id. When nil, hosts have no plan.
+	Host func(w http.ResponseWriter, r *http.Request, id string)
 }
 
 // MountAgent returns the function that adds GET /agent/bootstrap, for
@@ -59,6 +62,10 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 			// AgentGate's authenticator always sets the agent on this route.
 			agent, _ := enrollapi.AgentFrom(r.Context())
 			if agent.Identity.Kind != pki.KindVM {
+				if o.Host != nil {
+					o.Host(w, r, agent.Identity.ID)
+					return
+				}
 				server.WriteError(w, http.StatusForbidden, "not_a_server", "Only servers' agents bootstrap.")
 				return
 			}

@@ -352,6 +352,26 @@ func TestUnlinkCleansUp(t *testing.T) {
 		t.Fatalf("proxy sign-in = %v", me)
 	}
 	linked := e.user("ada")
+	// Bob's admin right is the proxy group's, and ends with his link.
+	if status, _, _ := e.proxied("bob.l").acceptWith(e.mustLinkInvite(ada, bob.ID, "bob.l"), testPassword); status != http.StatusCreated {
+		t.Fatalf("link = %d", status)
+	}
+	pb := e.proxied("bob.l")
+	pb.header.Set("X-Forwarded-Groups", "ops")
+	if me := pb.me(); me["username"] != "bob" || !e.svc.StillAdmin(e.user("bob")) {
+		t.Fatalf("bob through the admin group = %v", me)
+	}
+	if _, err := e.svc.UnlinkProxy(ctx, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if e.svc.StillAdmin(e.user("bob")) || len(e.svc.groupAdmins.at) != 0 {
+		t.Error("the group's admin right outlives the link")
+	}
+	// Nor does a request that was under way bring it back.
+	e.svc.groupAdmins.seen(bob.ID, true, e.clock.Now())
+	if e.svc.StillAdmin(e.user("bob")) {
+		t.Error("a request from before the unlink counts after it")
+	}
 	viaProxy := &Principal{User: linked, Role: RoleAdmin, Method: MethodProxy}
 	proxyValue, proxyToken, err := e.svc.CreateToken(ctx, viaProxy, ada.ID,
 		NewToken{Name: "proxy", Scope: ScopeRead, ExpiresAt: start.Add(60 * 24 * time.Hour)})

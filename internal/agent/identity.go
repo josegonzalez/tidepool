@@ -120,6 +120,10 @@ func dropIdentity(dir string) error {
 // writeFile writes data to dir/name, mode 0600, through a temporary
 // file renamed into place, and syncs dir so the rename lasts.
 func writeFile(dir, name string, data []byte) error {
+	return withPath(filepath.Join(dir, name), replaceFile(dir, name, data))
+}
+
+func replaceFile(dir, name string, data []byte) error {
 	f, err := os.CreateTemp(dir, name+".*")
 	if err != nil {
 		return err

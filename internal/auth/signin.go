@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -457,6 +459,7 @@ func (s *Service) resolveProxy(r *http.Request, linking bool) (*Principal, pendi
 			}
 		}
 	}
+	s.groupAdmins.seen(u.ID, p.GroupAdmin, now)
 	if now.Sub(u.LastProxySignInAt) >= time.Minute {
 		// Also keeps the user's API tokens working (§7.26.3).
 		_, _ = s.st.DB().ExecContext(context.WithoutCancel(r.Context()),
@@ -517,4 +520,53 @@ func (s *Service) proxyAccountTx(ctx context.Context, tx *sql.Tx, name string) (
 	s.logger.Info("auth: created a proxy user", slog.String("user", name))
 	return u, s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &actor, Action: "user.proxy_create", Target: userTarget(u),
 		After: userView(u), Details: map[string]any{"uid": u.UID}})
+}
+
+// groupAdminFor is how long a request by an admin through the proxy's
+// admin group is remembered.
+const groupAdminFor = time.Hour
+
+// groupAdmins remembers, in memory, when each user last came through the
+// proxy as a member of its admin group. The role such a user has isn't
+// stored, since it ends with the membership.
+type groupAdmins struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+func (g *groupAdmins) seen(id string, admin bool, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !admin {
+		delete(g.at, id)
+		return
+	}
+	if g.at == nil {
+		g.at = map[string]time.Time{}
+	}
+	maps.DeleteFunc(g.at, func(_ string, t time.Time) bool { return now.Sub(t) > groupAdminFor })
+	g.at[id] = now
+}
+
+// forget drops what is remembered of the user.
+func (g *groupAdmins) forget(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.at, id)
+}
+
+// StillAdmin reports whether u, outside a request of theirs, is an admin:
+// their stored role is, or their latest request through the proxy, within
+// the last hour, came as a member of its admin group. A restart, and the
+// end of the account's link to its proxy identity, forget the latter.
+func (s *Service) StillAdmin(u User) bool {
+	if u.Disabled() {
+		return false
+	}
+	s.groupAdmins.mu.Lock()
+	defer s.groupAdmins.mu.Unlock()
+	t, ok := s.groupAdmins.at[u.ID]
+	// A request under way as the link ended may have come after forget.
+	ok = ok && (u.Linked() || u.Source == SourceProxy)
+	return u.Role == RoleAdmin || (ok && s.clock.Now().Sub(t) <= groupAdminFor)
 }

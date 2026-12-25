@@ -311,6 +311,9 @@ const (
 	// MessageSecrets is AgentSecretsMessage: the end of a refresh of
 	// the server's secrets the control server asked for (PRD §7.19.2).
 	MessageSecrets = "secrets"
+	// MessageHostTrust is AgentHostTrustMessage: whether a registered
+	// host's sshd follows the SSH CA's keys (PRD §7.35.1).
+	MessageHostTrust = "host_trust"
 
 	MaxStepBody      = 8 << 10
 	MaxBootstrapBody = 2 << 10
@@ -319,6 +322,7 @@ const (
 	MaxHomeBody      = 8 << 10
 	MaxDotfilesBody  = 8 << 10
 	MaxSecretsBody   = 8 << 10
+	MaxHostTrustBody = 8 << 10
 )
 
 // Hello is MessageHello's body: the agent's version and architecture,

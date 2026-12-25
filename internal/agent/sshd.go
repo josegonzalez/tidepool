@@ -439,6 +439,12 @@ func (s steps) prepareSSHD(ctx context.Context, out io.Writer) error {
 	if err := s.hostKeys(ctx, out); err != nil {
 		return fmt.Errorf("making sshd's host keys failed: %w", err)
 	}
+	return s.privsepDir()
+}
+
+// privsepDir makes sshd's privilege separation folder, which it doesn't
+// run without, not to check its settings either.
+func (s steps) privsepDir() error {
 	if _, err := s.sys.Stat(sshdPrivsepDir); err != nil {
 		if err := s.sys.MkdirAll(sshdPrivsepDir, 0o755); err != nil {
 			return fmt.Errorf("making sshd's privilege separation folder %s failed: %w", sshdPrivsepDir, err)

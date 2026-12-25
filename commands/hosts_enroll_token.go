@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
@@ -82,8 +83,8 @@ func (c *HostsEnrollTokenCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(out)
 		}
-		c.Ui.Output(printable(fmt.Sprintf("Token:    %s\nID:       %s\nProfile:  %s\nExpires:  %s\n\nOn the host, within 15 minutes:\n  tidepool agent enroll --token %s",
-			out.Token, out.Id, out.ProfileName, out.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"), out.Token)))
+		c.Ui.Output(printable(fmt.Sprintf("Token:    %s\nID:       %s\nProfile:  %s\nExpires:  %s\n\nOn the host, save this as tidepool-ca.pem:\n\n%s\n\nand within 15 minutes, as root, run this and paste the token when it asks:\n  tidepool agent enroll --agent-url %s --ca-file tidepool-ca.pem",
+			out.Token, out.Id, out.ProfileName, out.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"), strings.TrimSpace(out.Ca), out.AgentUrl)))
 		return nil
 	})
 }

@@ -794,6 +794,7 @@ func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 	for _, k := range keys {
 		s.keyDeleted(u.ID, k)
 	}
+	s.groupAdmins.forget(u.ID)
 	s.proxyUnlinked(u.ID)
 	return u, nil
 }

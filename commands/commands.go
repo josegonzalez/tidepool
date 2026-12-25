@@ -19,6 +19,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"agent": func() (cli.Command, error) {
 			return &AgentCommand{Meta: meta}, nil
 		},
+		"agent enroll": func() (cli.Command, error) {
+			return &AgentEnrollCommand{AgentCommand: AgentCommand{Meta: meta}}, nil
+		},
 		"login": func() (cli.Command, error) {
 			return &LoginCommand{apiCommand: api()}, nil
 		},

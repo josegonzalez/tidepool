@@ -677,7 +677,6 @@ func (a *Agent) readPlan(ctx context.Context, id Identity) (gen.AgentBootstrap, 
 // hands it to the bootstrap. It then reads the plan's keys again each
 // time the control server opens a refresh stream. It ends with ctx.
 func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
-	a.seedID.Store(&id)
 	// The guest accounts ended before are swept again (§7.17.1).
 	swept := make(chan struct{})
 	go func() { a.sweepGuests(ctx); close(swept) }()
@@ -795,7 +794,10 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 // every other stream to next.
 type refreshStreams struct {
 	refresh chan struct{}
-	notice  func(msg string)
+	// host reports whether the agent is a registered host's, which
+	// serves no stream made for a server: next refuses those.
+	host   func() bool
+	notice func(msg string)
 	// sync serves a sync stream: a push the control server asks for
 	// (§7.9.5).
 	sync    func(ctx context.Context, s *tunnel.Stream)
@@ -825,6 +827,10 @@ func (r refreshStreams) starter(typ string) func(ctx context.Context, h tunnel.H
 
 // ServeStream implements tunnel.StreamHandler.
 func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
+	if r.host != nil && r.host() && h.Type != tunnel.TypeRefresh {
+		r.next.ServeStream(ctx, h, s)
+		return
+	}
 	if h.Type == tunnel.TypeSync && r.sync != nil {
 		r.sync(ctx, s)
 		return
