@@ -176,6 +176,9 @@ type HostKeys interface {
 	// Check verifies the key the machine presented, answering a
 	// *hostkeys.Mismatch for one that isn't pinned.
 	Check(ctx context.Context, id pki.Identity, key ssh.PublicKey) error
+	// Held reports whether a key Check passed waits for an admin's
+	// decision since, as another machine has it.
+	Held(ctx context.Context, id pki.Identity, fingerprint string) (bool, error)
 }
 
 // Signer signs the hop's certificates (pki.PKI).

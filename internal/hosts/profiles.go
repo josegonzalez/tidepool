@@ -25,6 +25,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/store"
 )
 
@@ -110,6 +111,9 @@ type Options struct {
 	// Changed, when set, is called after a profile is created, renamed
 	// or deleted, as the declared permission sets name profiles by name.
 	Changed func(ctx context.Context)
+	// Keys pins the SSH host keys admins paste; one of its own over
+	// Store when nil.
+	Keys *hostkeys.Service
 	// Tokens makes and revokes host join tokens. Required for join
 	// tokens and deregistration.
 	Tokens Tokens
@@ -134,6 +138,7 @@ type Service struct {
 	clock   clock.Clock
 	log     *slog.Logger
 	tokens  Tokens
+	keys    *hostkeys.Service
 	changed func(ctx context.Context)
 	creator CreatorFunc
 	feed    *activity.Feed
@@ -149,7 +154,7 @@ type Service struct {
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, changed: o.Changed,
+	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, keys: o.Keys, changed: o.Changed,
 		creator: o.Creator, feed: o.Feed, reports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents),
 		enforceReports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents)}
 	if s.clock == nil {
@@ -157,6 +162,9 @@ func New(o Options) *Service {
 	}
 	if s.log == nil {
 		s.log = slog.Default()
+	}
+	if s.keys == nil {
+		s.keys = hostkeys.New(hostkeys.Options{Store: s.st, Recorder: s.rec, Clock: s.clock, Logger: s.log})
 	}
 	if s.changed == nil {
 		s.changed = func(context.Context) {}

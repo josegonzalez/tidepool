@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -54,6 +57,45 @@ func TestReadHostKeys(t *testing.T) {
 		t.Errorf("keys of no folder = %q", got)
 	}
 }
+
+// TestSSHDKeyFiles: a registered host's keys are those its sshd's settings
+// name, wherever they are, not the others in /etc/ssh.
+func TestSSHDKeyFiles(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	m.Write(SSHHostKeyDir+"/ssh_host_ed25519_key.pub", agenttest.PublicHostKey+"\n")
+	m.Write("/srv/ssh/key.pub", otherEd+"\n")
+	var settings string
+	var broken bool
+	m.Handle("sshd", func(_ context.Context, out io.Writer, _ []string) error {
+		if broken {
+			return errors.New("exit status 255")
+		}
+		_, err := io.WriteString(out, settings)
+		return err
+	})
+	for name, c := range map[string]struct {
+		settings, want string
+		broken         bool
+	}{
+		"named elsewhere": {settings: "port 22\nhostkey /srv/ssh/key\nhostkey /srv/ssh/gone\nhostkeyalgorithms x\n", want: otherEd},
+		"none readable":   {settings: "HostKey /srv/ssh/gone\n", want: agenttest.PublicHostKey},
+		"sshd can't say":  {broken: true, want: agenttest.PublicHostKey},
+	} {
+		settings, broken = c.settings, c.broken
+		if got := readHostKeys(s.sys, s.sshdKeyFiles(t.Context())...); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%s: keys = %q", name, got)
+		}
+	}
+	if got := (steps{sys: noSSHD{s.sys}}).sshdKeyFiles(t.Context()); got != nil {
+		t.Errorf("without sshd: %q", got)
+	}
+}
+
+// noSSHD is a System without sshd.
+type noSSHD struct{ System }
+
+func (noSSHD) LookPath(string) (string, error) { return "", errors.New("not found") }
 
 func TestHostKeyReporter(t *testing.T) {
 	t.Parallel()

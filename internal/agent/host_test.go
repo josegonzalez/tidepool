@@ -68,11 +68,12 @@ func (e *env) setEnforcement(how gen.AgentHostPlanEnforcement, pinned []string, 
 }
 
 // TestHostAgent enrolls a host, whose agent has sshd trust the SSH CA,
-// follows its keys, and sends heartbeats and nothing else.
+// follows its keys, and sends heartbeats and its sshd's host keys, and
+// nothing else.
 func TestHostAgent(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, server.AgentLimits{})
-	// With the agent's version, a server's agent would report host keys.
+	// With the agent's version, the agent reports host keys.
 	e.mu.Lock()
 	e.version = "test"
 	e.mu.Unlock()
@@ -122,10 +123,14 @@ func TestHostAgent(t *testing.T) {
 		t.Errorf("the principals folder: %v", err)
 	}
 	e.advanceUntil(t, "another heartbeat", 10*time.Second, func() bool { return len(e.sent(tunnel.MessageHeartbeat)) > 1 })
-	for _, typ := range []string{tunnel.MessageStep, tunnel.MessageBootstrap, tunnel.MessageHostKeys, tunnel.MessageDotfiles} {
+	for _, typ := range []string{tunnel.MessageStep, tunnel.MessageBootstrap, tunnel.MessageDotfiles} {
 		if got := e.sent(typ); len(got) > 0 {
 			t.Errorf("the host sent %s: %q", typ, got)
 		}
+	}
+	keys := e.sent(tunnel.MessageHostKeys)
+	if len(keys) != 1 || !slices.Equal(hostKeysOf(t, keys[0]), []string{agenttest.PublicHostKey}) {
+		t.Errorf("the host's keys: %q", keys)
 	}
 	if again, _ := e.hub.Get(who); again != tn {
 		t.Error("the tunnel didn't stay open")

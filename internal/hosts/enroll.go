@@ -61,9 +61,11 @@ func (s *Service) EnrollHostTx(ctx context.Context, tx *sql.Tx, t enroll.Token, 
 		return enroll.EnrolledHost{}, err
 	}
 	now := s.clock.Now().UTC()
-	h := Host{ID: newID(), Name: name, ProfileID: t.ProfileID, Mode: ModeAgent, State: StateActive, EnrolledBy: t.CreatedBy}
-	_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, h.ID, h.Name, h.ProfileID, h.Mode, h.State, h.EnrolledBy, now, now)
+	h := Host{ID: newID(), Name: name, ProfileID: t.ProfileID, Mode: ModeAgent, State: StateActive, EnrolledBy: t.CreatedBy,
+		NamedByAdmin: by.Admin}
+	_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at,
+		named_by_admin, enrolled_by_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, h.ID, h.Name, h.ProfileID, h.Mode, h.State,
+		h.EnrolledBy, now, now, by.Admin, by.Admin)
 	switch {
 	case isUnique(err) && t.HostName != "":
 		return enroll.EnrolledHost{}, enroll.ErrTokenNameTaken
@@ -149,6 +151,11 @@ func (s *Service) enrollAgainTx(ctx context.Context, tx *sql.Tx, by Caller, t en
 		return enroll.EnrolledHost{}, err
 	}
 	if h.Labels, err = putAgentLabels(ctx, tx, h.ID, f); err != nil {
+		return enroll.EnrolledHost{}, err
+	}
+	// The machine is now the one whoever made this token enrolled, and the
+	// name stays that of who enrolled the host first.
+	if _, err := tx.ExecContext(ctx, `UPDATE hosts SET enrolled_by_admin = ?, agent_enrolled_by = ? WHERE id = ?`, by.Admin, by.UserID, h.ID); err != nil {
 		return enroll.EnrolledHost{}, err
 	}
 	if err := s.touch(ctx, tx, &h); err != nil {

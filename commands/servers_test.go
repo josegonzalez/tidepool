@@ -27,6 +27,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/hosts/hostsapi"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/previews/previewsapi"
@@ -117,6 +119,8 @@ func newServersAPIWith(t *testing.T, p providers.Provider, sharing bool) *server
 			previewsapi.Mount(previewsapi.Options{Service: pv, Servers: s.Service})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)
+			hostsapi.Mount(hostsapi.Options{Service: hosts.New(hosts.Options{Store: s.Store, Recorder: s.Recorder,
+				Config: func() *config.Config { return s.Config }, Clock: s.Clock, Keys: s.keys}), Keys: s.keys})(r)
 			quotasapi.Mount(quotasapi.Options{Service: s.Quotas})(r)
 			vmsapi.MountPools(s.Service)(r)
 		},

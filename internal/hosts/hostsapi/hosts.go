@@ -12,6 +12,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -33,6 +34,7 @@ func (a *api) mountHosts(r chi.Router) {
 	r.Delete("/api/host-join-tokens/{id}", a.revokeToken)
 	r.With(auth.RequireAdmin).Get("/api/admin/host-join-tokens", a.listTokens)
 	r.Get("/api/host-profiles", a.enrollable)
+	a.mountHostKeys(r)
 }
 
 // refuseLimited refuses changes with a token limited to certain servers
@@ -117,6 +119,10 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 		if admin {
 			out.Enforcement.Error = optional(e.Error)
 		}
+	}
+	if h.KeyState != "" {
+		state := gen.HostHostKeyState(h.KeyState)
+		out.HostKeyState = &state
 	}
 	for i, l := range h.Labels {
 		out.Labels[i] = gen.HostLabel{Key: l.Key, Value: l.Value, Source: gen.HostLabelSource(l.Source)}
@@ -356,6 +362,9 @@ var hostErrors = []struct {
 	{hosts.ErrConfirmAdmin, http.StatusForbidden, "forbidden", "Only an admin can create a join token that confirms in advance that the gateway becomes the only way in to a host."},
 	{hosts.ErrNoAgent, http.StatusConflict, "agentless_host", "The host has no agent, so nothing is enforced on it."},
 	{enroll.ErrTooManyTokens, http.StatusConflict, "too_many_tokens", "You have 100 host join tokens that can still be used, the most allowed; revoke one or wait for one to expire."},
+	{hosts.ErrAgentKeys, http.StatusConflict, "agent_host", "The host's agent reports its keys; accept or dismiss those instead."},
+	{hostkeys.ErrNotFound, http.StatusNotFound, "not_found", "No such object."},
+	{hostkeys.ErrState, http.StatusConflict, "conflict", "The key isn't waiting for a decision: it was accepted, dismissed or reported since."},
 	{hosts.ErrMode, http.StatusConflict, "agent_host", "Only an agentless host has an address and port."},
 }
 

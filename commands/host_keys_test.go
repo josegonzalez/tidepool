@@ -3,13 +3,17 @@ package commands
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
 func hostKey(t *testing.T) (string, ssh.PublicKey) {
@@ -76,6 +80,93 @@ func TestHostKeysCLI(t *testing.T) {
 	fail(t, "host-keys", "accept", "nobody", otherID)
 	if err := s.keys.Check(t.Context(), vm, presented); err != nil {
 		t.Errorf("the accepted key = %v", err)
+	}
+}
+
+// TestRegisteredHostKeysCLI: an admin lists, accepts, dismisses and pins
+// a registered host's keys.
+func TestRegisteredHostKeysCLI(t *testing.T) {
+	s := newServersAPI(t)
+	for _, h := range []struct{ id, mode, address string }{{"h1", "agentless", "10.0.0.5"}, {"h2", "agent", ""}} {
+		if _, err := s.Store.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, address, state, enrolled_by, enrolled_at, updated_at,
+			enrolled_by_admin) VALUES (?, 'db-' || ?, 'p', ?, ?, 'active', ?, ?, ?, 1)`, h.id, h.id, h.mode, h.address, vmstest.Ada,
+			vmstest.Start, vmstest.Start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, two := pki.Identity{Kind: pki.KindHost, ID: "h1"}, pki.Identity{Kind: pki.KindHost, ID: "h2"}
+	line, key := hostKey(t)
+	_, other := hostKey(t)
+	_ = s.keys.Check(t.Context(), one, key)
+	_ = s.keys.Check(t.Context(), one, other)
+	idOf := func(who pki.Identity, k ssh.PublicKey) string {
+		t.Helper()
+		ks, err := s.keys.List(t.Context(), pki.KindHost, who.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, have := range ks {
+			if have.Fingerprint == hostkeys.Fingerprint(k) {
+				return have.ID
+			}
+		}
+		t.Fatalf("%s doesn't have the key", who)
+		return ""
+	}
+	s.useToken(t, "ada")
+	if out := ok(t, "host-keys", "list", "db-h1", "--registered-host"); strings.Count(out, "pending") != 2 {
+		t.Errorf("host-keys list = %q", out)
+	}
+	if out := ok(t, "hosts", "show", "db-h1"); !strings.Contains(out, "waits for an admin (tidepool host-keys list --registered-host db-h1)") {
+		t.Errorf("hosts show = %q", out)
+	}
+	fail(t, "host-keys", "list", "nobody", "--registered-host")
+	if out := ok(t, "host-keys", "accept", "db-h1", idOf(one, key), "--registered-host"); !strings.Contains(out, "of host db-h1") {
+		t.Errorf("host-keys accept = %q", out)
+	}
+	ok(t, "host-keys", "dismiss", "db-h1", idOf(one, other), "--registered-host")
+
+	// The other host's agent reports the same key.
+	if err := s.keys.Report(t.Context(), two, []string{line}); err != nil {
+		t.Fatal(err)
+	}
+	id := idOf(two, key)
+	if out := fail(t, "host-keys", "accept", "db-h2", id, "--registered-host"); !strings.Contains(out, "whoever is root on one") {
+		t.Errorf("accepting a shared key = %q", out)
+	}
+	fail(t, "host-keys", "accept", "db-h2", id, "--shared")
+	ok(t, "host-keys", "accept", "db-h2", id, "--registered-host", "--shared")
+
+	next, _ := hostKey(t)
+	file := filepath.Join(t.TempDir(), "next.pub")
+	if err := os.WriteFile(file, []byte(next+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := ok(t, "host-keys", "pin", "db-h1", "--host-key-file", file); !strings.Contains(out, "Pinned the host key of host db-h1") {
+		t.Errorf("host-keys pin = %q", out)
+	}
+	if out := ok(t, "host-keys", "pin", "db-h1", "--host-key-file", file, "--replace", "--json"); strings.Count(out, `"fingerprint"`) != 1 {
+		t.Errorf("host-keys pin --replace --json = %q", out)
+	}
+	fail(t, "host-keys", "pin", "db-h1")
+	fail(t, "host-keys", "pin", "db-h1", "--host-key-file", file+".gone")
+	fail(t, "host-keys", "pin", "nobody", "--host-key-file", file)
+	fail(t, "host-keys", "pin", "db-h2", "--host-key-file", file)
+}
+
+func TestHostKeyText(t *testing.T) {
+	t.Parallel()
+	pinned, changed, pending := gen.HostHostKeyStatePinned, gen.HostHostKeyStateChanged, gen.HostHostKeyStatePending
+	for want, h := range map[string]gen.Host{
+		"pinned": {HostKeyState: &pinned},
+		"pinned, and another one waits for an admin":                             {HostKeyState: &changed},
+		"waits for an admin (tidepool host-keys list --registered-host db)":      {Name: "db", HostKeyState: &pending},
+		"not reported by its agent yet":                                          {Mode: gen.HostModeAgent},
+		"not known; the first connection shows it, and an admin then accepts it": {Mode: gen.HostModeAgentless},
+	} {
+		if got := hostKeyText(h); got != want {
+			t.Errorf("hostKeyText = %q, want %q", got, want)
+		}
 	}
 }
 

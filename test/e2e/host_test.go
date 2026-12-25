@@ -141,8 +141,19 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	}
 	h.sh(t, "mv /tmp/login-cert.pub /tmp/kept; ! "+login+" 2> /dev/null; mv /tmp/kept /tmp/login-cert.pub")
 
+	// The agent reported the host's keys, so its account is reached through
+	// the tunnel.
+	h.keys(t, s, gen.HostHostKeyStatePinned)
+	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
+		t.Fatalf("ssh ada+e2e-host: %q, %v\n%s", out, err, stderr)
+	}
 	h.mapped(t, s)
-	h.own(t, s)
+	// An admin pasted the key for the other registration, so this one
+	// waits.
+	h.keys(t, s, gen.HostHostKeyStatePending)
+	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err == nil || !strings.Contains(stderr, "SSH host key") {
+		t.Errorf("ssh ada+e2e-host with a key another host has: %q, %v\n%s", out, err, stderr)
+	}
 
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
@@ -233,6 +244,20 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if got := h.others(t); got != others {
 		t.Errorf("the other processes were\n%s\nand are\n%s", others, got)
 	}
+}
+
+// keys waits until the API says want of the host keys of e2e-host.
+func (h *host) keys(t *testing.T, s *suite, want gen.HostHostKeyState) {
+	t.Helper()
+	eventually(t, 10*time.Second, "the host's keys being "+string(want), func() (bool, string) {
+		_, b := s.api.raw(t, http.MethodGet, "/api/hosts", nil)
+		var hosts gen.HostList
+		if err := json.Unmarshal(b, &hosts); err != nil || len(hosts.Items) == 0 {
+			return false, string(b)
+		}
+		got := hosts.Items[0].HostKeyState
+		return got != nil && *got == want, string(b)
+	})
 }
 
 // trust waits until the API says want of the host's trust in the SSH CA,

@@ -328,6 +328,7 @@ type anyHostKey struct{}
 
 func (anyHostKey) Algorithms(context.Context, pki.Identity) ([]string, error) { return nil, nil }
 func (anyHostKey) Check(context.Context, pki.Identity, ssh.PublicKey) error   { return nil }
+func (anyHostKey) Held(context.Context, pki.Identity, string) (bool, error)   { return false, nil }
 
 // testCA signs the hop's certificates with a key of its own; testSSHD
 // takes any key.

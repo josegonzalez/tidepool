@@ -50,6 +50,9 @@ const (
 	// CodeHostAddress is a host whose address leads only to addresses the
 	// gateway doesn't connect to.
 	CodeHostAddress = "host_address_refused"
+	// CodeAmbiguous is an address that names both a registered host a
+	// user enrolled and a server shared with the caller.
+	CodeAmbiguous = "ambiguous_name"
 )
 
 // registered reports whether the target is a registered host.
@@ -167,9 +170,10 @@ func (c *connector) registeredHost(ctx context.Context, u auth.User, requested s
 		if a.Own != "" && !a.Allows(login) && strings.EqualFold(login, u.Username) {
 			login = a.Own
 		}
-		return Route{Target: hostTarget(a, login, "")}, true, mayLogin(a, login)
+		return Route{Target: hostTarget(a, login, ""), userNamed: !a.Host.NamedByAdmin}, true, mayLogin(a, login)
 	}
 	r, err := plainHost(a)
+	r.userNamed = !a.Host.NamedByAdmin
 	return r, true, err
 }
 
@@ -279,6 +283,8 @@ type hostConn struct {
 	// policies are the recording policies the open sessions started
 	// under, by their slots.
 	policies map[*SessionSlot]string
+	// key is the fingerprint of the SSH host key the host showed.
+	key string
 }
 
 // leastRecorded is the recording policy of the open session that records
@@ -300,6 +306,15 @@ func (c *conn) setRegistered(h hostConn) {
 	defer c.mu.Unlock()
 	h.policies = map[*SessionSlot]string{}
 	c.reg = &h
+}
+
+// setHostKey notes the SSH host key the registered host showed.
+func (c *conn) setHostKey(fingerprint string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg != nil {
+		c.reg.key = fingerprint
+	}
 }
 
 func (c *conn) hostOf() (hostConn, bool) {
@@ -464,9 +479,10 @@ func recordingRank(policy string) int {
 }
 
 // checkHost closes the connection when it goes to a registered host and
-// may not go on: the user lost its login, or sudo with it, or can't
-// see the host, the host's profile allows it no more or records more than one of its open
-// sessions does, the host has another address, or it can't be read. Its
+// may not go on: the user lost its login, or sudo with it, or can't see
+// the host, the host's profile allows it no more or records more than one
+// of its open sessions does, the host has another address, its SSH host key
+// is held back as another machine has it, or it can't be read. Its
 // sessions are told why first.
 func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	h, ok := c.hostOf()
@@ -481,6 +497,10 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	name := h.target.Name
 	a, err := s.o.Hosts.Access(ctx, userID, h.target.Agent.ID)
 	h, _ = c.hostOf()
+	held := false
+	if err == nil && h.key != "" {
+		held, err = s.o.HostKeys.Held(ctx, h.target.Agent, h.key)
+	}
 	least, open := h.leastRecorded()
 	switch {
 	case errors.Is(err, hosts.ErrNotFound):
@@ -494,6 +514,9 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	case !a.Allows(h.target.Login):
 		why = "the user no longer has the login on the host"
 		says = fmt.Sprintf("you no longer have the login %s on host %q", shown(h.target.Login), name)
+	case held:
+		why = "the host's SSH key is held back"
+		says = fmt.Sprintf("the SSH host key of host %q waits for an admin, since another machine has it", name)
 	case !h.seen:
 	case h.own != a.IsOwn(h.target.Login):
 		why = "the login is no longer the account it was"

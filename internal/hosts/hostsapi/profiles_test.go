@@ -21,6 +21,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
@@ -43,6 +44,7 @@ type harness struct {
 	v   *apitest.Validator
 	// logs is what the routes log.
 	logs *logtest.Buffer
+	keys *hostkeys.Service
 	// perms are the developers' permissions by name, set before the
 	// requests; "broken" fails the lookup.
 	perms map[string]permissions.Permissions
@@ -69,7 +71,8 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger,
+	h.keys = hostkeys.New(hostkeys.Options{Store: h.st, Recorder: rec, Clock: fake, Logger: logger})
+	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger, Keys: h.keys,
 		Creator: func(_ context.Context, id string) (hosts.Caller, bool, error) {
 			return hosts.Caller{UserID: id, Admin: true, Login: "ada", UID: 10000, GID: 10000}, true, h.usersErr
 		},
@@ -93,7 +96,7 @@ func newHarness(t *testing.T) *harness {
 	srv := server.New(server.Options{Config: cfgFn, Logger: logger, Clock: fake, Registry: prometheus.NewRegistry(),
 		Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
-			Mount(Options{Service: h.svc, Permissions: perms, Logger: slog.New(slog.NewTextHandler(h.logs, nil)),
+			Mount(Options{Service: h.svc, Keys: h.keys, Permissions: perms, Logger: slog.New(slog.NewTextHandler(h.logs, nil)),
 				AgentURL: func() string { return "https://tidepool.test:8443" }, CAPEM: keys.TLSCAPEM})(r)
 		}})
 	h.h = srv.Handler()

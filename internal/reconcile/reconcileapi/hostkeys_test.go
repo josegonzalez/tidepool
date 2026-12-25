@@ -36,7 +36,7 @@ func TestNeedsAttentionHostKeys(t *testing.T) {
 		t.Fatalf("host keys = %+v", got.HostKeys)
 	}
 	k := got.HostKeys[0]
-	if k.VmId != v.ID || k.VmName != "one" || k.Owner != "ada" || k.Key.State != gen.HostKeyStateChanged ||
+	if k.VmId == nil || *k.VmId != v.ID || *k.VmName != "one" || k.HostId != nil || k.Owner != "ada" || k.Key.State != gen.HostKeyStateChanged ||
 		k.Key.Fingerprint != hostkeys.Fingerprint(presented) || len(k.Pinned) != 1 || k.Pinned[0] != hostkeys.Fingerprint(pinned) {
 		t.Errorf("host key = %+v", k)
 	}

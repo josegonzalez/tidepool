@@ -319,7 +319,7 @@ func TestAcceptAndDismiss(t *testing.T) {
 		t.Fatalf("keys = %v", states(ks))
 	}
 	waiting, total, err := e.svc.Attention(e.ctx)
-	if err != nil || total != 2 || len(waiting) != 2 || waiting[0].VMName != "brave-otter" || waiting[0].Owner != "vera" ||
+	if err != nil || total != 2 || len(waiting) != 2 || waiting[0].Name != "brave-otter" || waiting[0].Owner != "vera" ||
 		len(waiting[0].Pinned) != 2 || waiting[0].AgentVersion != "" || waiting[0].AgentCurrent {
 		t.Fatalf("Attention = %+v, %d, %v", waiting, total, err)
 	}

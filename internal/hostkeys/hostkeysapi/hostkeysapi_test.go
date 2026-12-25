@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/ssh"
@@ -155,13 +156,11 @@ func TestAgentMessageRefusals(t *testing.T) {
 	h := newHarness(t)
 	handle := AgentMessages(h.keys)[tunnel.MessageHostKeys].Handle
 	vm := pki.Identity{Kind: pki.KindVM, ID: "aaaaaaaaaaaaaaaaaaaaaaaaaa"}
-	line, _ := edLine(t)
-	good, _ := json.Marshal(gen.AgentHostKeysMessage{Keys: []string{line}})
 	for name, c := range map[string]struct {
 		id   pki.Identity
 		body string
 	}{
-		"host":    {pki.Identity{Kind: pki.KindHost, ID: vm.ID}, string(good)},
+		"host":    {pki.Identity{Kind: pki.KindHost, ID: vm.ID}, "{"},
 		"garbage": {vm, "{"},
 		"empty":   {vm, `{"keys": []}`},
 		"bad key": {vm, `{"keys": ["nope"]}`},
@@ -176,5 +175,13 @@ func TestWaitingJSON(t *testing.T) {
 	t.Parallel()
 	if out := WaitingJSON(hostkeys.Waiting{}); out.Pinned == nil {
 		t.Error("no pinned keys is null")
+	}
+	now := time.Now()
+	out := WaitingJSON(hostkeys.Waiting{Name: "db-1", ByAdmin: true,
+		Key:   hostkeys.Key{TargetKind: pki.KindHost, TargetID: "h1", State: hostkeys.StatePending, DecidedBy: "agent", DecidedAt: &now},
+		Known: []hostkeys.Known{{Fingerprint: "SHA256:x", State: hostkeys.StatePinned, Kind: pki.KindHost, ID: "h2", Name: "db-2", By: "vera"}}})
+	if out.VmId != nil || *out.HostId != "h1" || *out.HostName != "db-1" || !*out.EnrolledByAdmin || len(*out.Known) != 1 ||
+		(*out.Known)[0].By != "vera" || out.Key.DecidedBy != nil || out.Key.DecidedAt != nil {
+		t.Errorf("a host's key = %+v", out)
 	}
 }

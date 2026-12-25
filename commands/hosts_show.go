@@ -43,6 +43,7 @@ func hostText(h gen.Host) string {
 	}
 	out := fmt.Sprintf("ID:           %s\nName:         %s\nMode:         %s\nProfile:      %s (%s)\nState:        %s\nLabels:       %s\nEnrolled:     %s",
 		h.Id, h.Name, hostWhere(h), cmp.Or(h.ProfileName, "deleted"), h.ProfileId, h.State, labelsText(h.Labels), h.EnrolledAt.UTC().Format("2006-01-02T15:04:05Z"))
+	out += "\nHost key:     " + hostKeyText(h)
 	if h.Mode == gen.HostModeAgent {
 		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)
 	}
@@ -146,6 +147,22 @@ func loginsText(h gen.Host) string {
 		out += " (stale)"
 	}
 	return out
+}
+
+// hostKeyText says whether Tidepool has pinned the host's SSH host key,
+// without which nobody connects to it.
+func hostKeyText(h gen.Host) string {
+	switch {
+	case h.HostKeyState != nil && *h.HostKeyState == gen.HostHostKeyStatePinned:
+		return "pinned"
+	case h.HostKeyState != nil && *h.HostKeyState == gen.HostHostKeyStateChanged:
+		return "pinned, and another one waits for an admin"
+	case h.HostKeyState != nil:
+		return "waits for an admin (tidepool host-keys list --registered-host " + h.Name + ")"
+	case h.Mode == gen.HostModeAgent:
+		return "not reported by its agent yet"
+	}
+	return "not known; the first connection shows it, and an admin then accepts it"
 }
 
 // trustText says whether the host's sshd follows the SSH CA's keys.

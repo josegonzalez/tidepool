@@ -121,6 +121,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"host-keys list": func() (cli.Command, error) {
 			return &HostKeysListCommand{apiCommand: api()}, nil
 		},
+		"host-keys pin": func() (cli.Command, error) {
+			return &HostKeysPinCommand{apiCommand: api()}, nil
+		},
 		"host-keys accept": func() (cli.Command, error) {
 			return &HostKeysAcceptCommand{apiCommand: api()}, nil
 		},

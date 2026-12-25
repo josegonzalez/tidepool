@@ -53,9 +53,10 @@ func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []
 }
 
 // AgentMessages are the servers' control messages with a host's
-// heartbeat and its trust and enforcement reports handled too. A host's agent sends no
-// other message, so the servers' handlers refuse the rest, and the tunnel's message budget
-// counts a host's heartbeats as it does a server's.
+// heartbeat and its trust and enforcement reports handled too. A host's
+// agent sends no other message but its SSH host keys, which hostkeysapi's
+// handler takes from both, so the servers' handlers refuse the rest, and the
+// tunnel's message budget counts a host's heartbeats as it does a server's.
 func AgentMessages(svc *hosts.Service, servers map[string]tunnel.MessageType) map[string]tunnel.MessageType {
 	out := maps.Clone(servers)
 	next := servers[tunnel.MessageHeartbeat]

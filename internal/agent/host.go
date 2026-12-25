@@ -303,9 +303,11 @@ func (a *Agent) forHost() bool {
 // open, in place of tunnelWork: it sends heartbeats, and reads the
 // host's plan and applies the keys it names, at once, each time the
 // control server opens a refresh stream (§8.7.4) and every planEvery,
-// until ctx ends. It takes none of a server's bootstrap steps. The users'
-// own accounts are made and ended as the control server asks (guest.go).
-func (a *Agent) hostWork(ctx context.Context, id Identity) {
+// until ctx ends. With each plan it asks sshd which host keys it uses and
+// reports them (§7.11.7), when the control server takes them (keys). It
+// takes none of a server's bootstrap steps. The users' own accounts are
+// made and ended as the control server asks (guest.go).
+func (a *Agent) hostWork(ctx context.Context, id Identity, keys bool) {
 	a.trustSaid, a.enforceSaid = "", ""
 	// The accounts ended before are swept again (§7.35.3).
 	swept := make(chan struct{})
@@ -329,6 +331,7 @@ func (a *Agent) hostWork(ctx context.Context, id Identity) {
 		case err == nil:
 			wait.Reset()
 			a.applyHostPlan(ctx, id, p)
+			a.reportHostKeys(ctx, keys)
 			if p.Heartbeat.IntervalSeconds != interval {
 				interval = p.Heartbeat.IntervalSeconds
 				select {
@@ -348,6 +351,20 @@ func (a *Agent) hostWork(ctx context.Context, id Identity) {
 		case <-every.C():
 		case <-retry:
 		}
+	}
+}
+
+// reportHostKeys reports the host keys that the host's sshd uses, when
+// the control server takes them.
+func (a *Agent) reportHostKeys(ctx context.Context, takes bool) {
+	if !takes {
+		return
+	}
+	tctx, cancel := context.WithTimeout(ctx, stepTimeout)
+	defer cancel()
+	files := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock}.sshdKeyFiles(tctx)
+	if ctx.Err() == nil {
+		a.keys.use(files)
 	}
 }
 

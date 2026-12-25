@@ -19,8 +19,10 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -142,7 +144,9 @@ func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...fu
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
-		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true, Live: s.live,
+		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Hosts: hosts.New(hosts.Options{Store: s.Store, Recorder: s.Recorder,
+			Config: func() *config.Config { return s.Config }, Clock: s.Clock, Keys: s.keys,
+			Tokens: enroll.New(enroll.Options{Store: s.Store, Recorder: s.Recorder, Clock: s.Clock})}), Quotas: s.Quotas, Terminal: true, Live: s.live,
 		Dotfiles: s.Dotfiles, Auth: s.auth, Secrets: s.Secrets})
 	if err != nil {
 		t.Fatal(err)

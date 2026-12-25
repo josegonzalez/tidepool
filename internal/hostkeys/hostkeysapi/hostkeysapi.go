@@ -1,4 +1,5 @@
 // Package hostkeysapi serves the SSH host keys of servers (PRD §7.11.7,
+// those of registered hosts are hostsapi's,
 // §13.2): GET /api/vms/{id}/host-keys for those who may read the server,
 // and the admin's decisions on a key a server presented, accept and
 // dismiss, under /api/admin/vms/{id}/host-keys. The decisions are
@@ -68,9 +69,24 @@ func writeErr(w http.ResponseWriter, err error) {
 func KeyJSON(k hostkeys.Key) gen.HostKey {
 	out := gen.HostKey{Id: k.ID, Algorithm: k.Algorithm, PublicKey: k.PublicKey, Fingerprint: k.Fingerprint,
 		Source: gen.HostKeySource(k.Source), State: gen.HostKeyState(k.State), SeenAt: k.SeenAt, DecidedAt: k.DecidedAt}
-	if k.DecidedBy != "" {
+	if k.State == hostkeys.StatePending || k.State == hostkeys.StateChanged {
+		// Nobody decided about it yet: what is kept is that the agent
+		// reported it.
+		out.DecidedAt = nil
+	} else if k.DecidedBy != "" {
 		by := k.DecidedBy
 		out.DecidedBy = &by
+	}
+	return out
+}
+
+// KnownJSON is what is known of keys at other machines as the API shows
+// it.
+func KnownJSON(ks []hostkeys.Known) []gen.KnownHostKey {
+	out := make([]gen.KnownHostKey, len(ks))
+	for i, k := range ks {
+		out[i] = gen.KnownHostKey{Fingerprint: k.Fingerprint, State: gen.KnownHostKeyState(k.State), Kind: gen.KnownHostKeyKind(k.Kind),
+			Id: k.ID, Name: k.Name, By: k.By, ByAdmin: k.ByAdmin}
 	}
 	return out
 }
@@ -82,7 +98,14 @@ func WaitingJSON(w hostkeys.Waiting) gen.NeedsAttentionHostKey {
 	if pinned == nil {
 		pinned = []string{}
 	}
-	return gen.NeedsAttentionHostKey{Key: KeyJSON(w.Key), VmId: w.TargetID, VmName: w.VMName, Owner: w.Owner, Pinned: pinned}
+	out := gen.NeedsAttentionHostKey{Key: KeyJSON(w.Key), Owner: w.Owner, Pinned: pinned}
+	if w.TargetKind != pki.KindHost {
+		out.VmId, out.VmName = &w.TargetID, &w.Name
+		return out
+	}
+	known := KnownJSON(w.Known)
+	out.HostId, out.HostName, out.EnrolledByAdmin, out.Known = &w.TargetID, &w.Name, &w.ByAdmin, &known
+	return out
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
@@ -121,17 +144,14 @@ func (a *api) decide(fn func(ctx context.Context, kind, id, keyID string) (hostk
 }
 
 // AgentMessages handles the agents' host_keys control message (PRD
-// §7.11.7): a server's agent reporting its sshd host keys over its mTLS
-// tunnel, which replace the keys pinned for the server. The server is
-// the one the agent's certificate names, never one the body names. A
-// host's message, a body that doesn't decode or a report the service
+// §7.11.7): the agent of a server or a registered host reporting its sshd
+// host keys over its mTLS tunnel, which replace the keys pinned for the
+// machine. The machine is the one the agent's certificate names, never one
+// the body names. A body that doesn't decode or a report the service
 // refuses breaks the protocol, which closes the tunnel.
 func AgentMessages(svc *hostkeys.Service) map[string]tunnel.MessageType {
 	return map[string]tunnel.MessageType{
 		tunnel.MessageHostKeys: {MaxBody: tunnel.MaxHostKeysBody, Handle: func(ctx context.Context, agent pki.Identity, body json.RawMessage) error {
-			if agent.Kind != pki.KindVM {
-				return fmt.Errorf("a host's agent sent a server's message: %w", tunnel.ErrProtocol)
-			}
 			var m gen.AgentHostKeysMessage
 			if err := json.Unmarshal(body, &m); err != nil {
 				return fmt.Errorf("the body isn't valid: %w", tunnel.ErrProtocol)

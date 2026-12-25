@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -25,19 +26,31 @@ var hostKeyTypes = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgo
 
 // readHostKeys reads sshd's public host keys, of the types the control
 // server pins, in authorized_keys form without their comments, sorted:
-// the set compares equal while the keys don't change.
-func readHostKeys(sys System) []string {
+// the set compares equal while the keys don't change. files are the public
+// keys to read; those in SSHHostKeyDir when there are none, or none of
+// them holds a key.
+func readHostKeys(sys System, files ...string) []string {
+	if out := publicKeys(sys, files); len(out) > 0 {
+		return out
+	}
 	entries, err := sys.ReadDir(SSHHostKeyDir)
 	if err != nil {
 		return nil
 	}
-	var out []string
+	files = nil
 	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "ssh_host_") || !strings.HasSuffix(name, "_key.pub") {
-			continue
+		if name := e.Name(); strings.HasPrefix(name, "ssh_host_") && strings.HasSuffix(name, "_key.pub") {
+			files = append(files, SSHHostKeyDir+"/"+name)
 		}
-		b, err := sys.ReadFile(SSHHostKeyDir + "/" + name)
+	}
+	return publicKeys(sys, files)
+}
+
+// publicKeys are the keys in files, as readHostKeys returns them.
+func publicKeys(sys System, files []string) []string {
+	var out []string
+	for _, f := range files {
+		b, err := sys.ReadFile(f)
 		if err != nil {
 			continue
 		}
@@ -75,6 +88,9 @@ type hostKeyReporter struct {
 	sent string
 	// beats counts the tunnel's heartbeats.
 	beats int
+	// files are the public keys sshd's settings name, on a registered
+	// host; none reads those in SSHHostKeyDir.
+	files []string
 }
 
 // resendEvery is how many heartbeats pass between resends of unchanged
@@ -85,7 +101,39 @@ const resendEvery = 10
 func (r *hostKeyReporter) reset(on bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.on, r.sent, r.beats = on, "", 0
+	r.on, r.sent, r.beats, r.files = on, "", 0, nil
+}
+
+// use turns the reporter on for a registered host, with the public keys of
+// the host keys that sshd's settings name (nil when they can't be read),
+// and reports them.
+func (r *hostKeyReporter) use(files []string) {
+	r.mu.Lock()
+	r.on, r.files = true, files
+	r.mu.Unlock()
+	r.report()
+}
+
+// sshdKeyFiles asks sshd which host keys it uses and returns the files of
+// their public halves. A registered host's sshd is its operator's, whose
+// keys can be anywhere, and one left in /etc/ssh, as by an image, needn't
+// be used. It returns nil when sshd can't say.
+func (s steps) sshdKeyFiles(ctx context.Context) []string {
+	sshd, err := s.sys.LookPath("sshd")
+	if err != nil {
+		return nil
+	}
+	conf, err := s.showSSHD(ctx, sshd)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for line := range strings.Lines(conf) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "HostKey") {
+			out = append(out, v+".pub")
+		}
+	}
+	return out
 }
 
 // heartbeat reports the keys with a heartbeat: when they changed, and
@@ -107,7 +155,7 @@ func (r *hostKeyReporter) report() {
 	if !r.on {
 		return
 	}
-	keys := readHostKeys(r.sys)
+	keys := readHostKeys(r.sys, r.files...)
 	if len(keys) == 0 {
 		return
 	}

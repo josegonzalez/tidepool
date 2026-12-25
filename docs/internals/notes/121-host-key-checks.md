@@ -1,0 +1,23 @@
+# #121 Gateway host key checks for hosts
+
+## What the PRD said
+
+§7.11.7 said an agent-enrolled host's keys are pinned as its agent reports them, that an agentless host's key is pasted or accepted on first use, and that a key that doesn't match blocks the host until an admin accepts it or deregisters the host. It didn't say what happens when a host reports a key that another machine has. §7.11.2 put every registered host before the servers shared with the caller, whoever enrolled the host.
+
+## What was done
+
+A certificate for a registered host names only the login, so someone who is root on one host and has an account on another could report the other's key and relay their tunnel there. A host's reported keys are therefore compared with every key known for another live machine. A key an admin accepted or pasted stays with its host, an admin-enrolled host takes a key from one another user enrolled, and any other two hosts both wait for an admin. One known key holds back everything the host reports. Hosts that wait lose their open connections. The same comparison runs when a key becomes known later, because a host presented it or an admin pasted it.
+
+Accepting a key for two hosts needs a second confirmation. An admin can also accept keys already pinned on an agent's word, which keeps other hosts' reports from holding them. Dismissed reported keys stay dismissed for later reports.
+
+A host's agent asks sshd which host keys it uses rather than reading only `/etc/ssh`. Connections made with a replaced key go on. An agent reads its plan at once when the host's pinned keys change.
+
+A name that both a server shared with the caller and a host a non-admin enrolled have is refused, naming both by id.
+
+§7.11.2, §7.11.7, §10.1, §13.8, §13.13 and §14.6 are updated.
+
+## Why
+
+The lead decided the rules for copied keys and for names. Only an admin's decision holds against another host, since the first to report a key needn't own it. The cost is that root on a host can put another on hold until an admin decides, which is audited and named on the page. Naming the host in the certificate would remove the need for this, and is a separate issue.
+
+Servers aren't affected: sshd on a server takes only a certificate naming that server, which an integration test checks against OpenSSH in both directions.

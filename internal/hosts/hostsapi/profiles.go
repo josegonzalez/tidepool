@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -31,6 +32,8 @@ const MaxBody = 64 << 10
 type Options struct {
 	// Service is hosts. Required.
 	Service *hosts.Service
+	// Keys is the hosts' SSH host keys. Required.
+	Keys *hostkeys.Service
 	// Logger gets the errors behind 500 answers; slog.Default() when nil.
 	Logger *slog.Logger
 	// Permissions returns a user's effective permissions, with host
@@ -46,6 +49,7 @@ type Options struct {
 
 type api struct {
 	svc      *hosts.Service
+	keys     *hostkeys.Service
 	log      *slog.Logger
 	perms    func(ctx context.Context, userID string) (permissions.Permissions, error)
 	agentURL func() string
@@ -56,7 +60,7 @@ type api struct {
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, log: cmp.Or(o.Logger, slog.Default()), perms: o.Permissions, agentURL: o.AgentURL, caPEM: o.CAPEM}
+	a := &api{svc: o.Service, keys: o.Keys, log: cmp.Or(o.Logger, slog.Default()), perms: o.Permissions, agentURL: o.AgentURL, caPEM: o.CAPEM}
 	if a.perms == nil {
 		a.perms = noPerms
 	}
@@ -90,7 +94,7 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 			Details: &map[string]any{"field": ie.Field(), "problems": ie.Problems}}})
 		return
 	}
-	if writeHostErr(w, err) {
+	if writeSharedErr(w, err) || writeHostErr(w, err) {
 		return
 	}
 	if se, ok := errors.AsType[*specError](err); ok {

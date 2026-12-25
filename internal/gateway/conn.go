@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -876,6 +877,9 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	// certificate is offered: a machine that isn't the server never sees
 	// it.
 	hostKey := func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		// Noted before the check, so a key held back from here on closes
+		// the connection (checkHost).
+		c.setHostKey(hostkeys.Fingerprint(key))
 		if err := hostKeyRefusal(t, s.o.HostKeys.Check(ctx, t.Agent, key)); err != nil {
 			return err
 		}

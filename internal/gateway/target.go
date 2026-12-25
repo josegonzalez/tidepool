@@ -66,6 +66,9 @@ type Route struct {
 	// logins are the user's logins on a registered host the address named
 	// without one, for a ProxyJump whose SSH user name is one of them.
 	logins []string
+	// userNamed is set for a registered host that a user other than an
+	// admin enrolled, and so named.
+	userNamed bool
 }
 
 // Resolver finds the route the SSH user name of a connection asks for,
@@ -151,11 +154,11 @@ func hostKeyRefusal(t Target, err error) error {
 		return err
 	case m.Pending && t.registered():
 		return &Refusal{Code: CodeHostKeyUnknown, Message: fmt.Sprintf("host %q presented an SSH host key Tidepool hasn't pinned (%s), "+
-			"so the gateway didn't connect. Ask an admin to check the key, which the audit log shows", t.Name, m.Fingerprint)}
+			"so the gateway didn't connect. Ask an admin to review the key on Needs attention", t.Name, m.Fingerprint)}
 	case t.registered():
 		return &Refusal{Code: CodeHostKeyChanged, Message: fmt.Sprintf("host %q presented an SSH host key that doesn't match "+
 			"the keys Tidepool pinned for it (%s), so the gateway didn't connect, in case it isn't the host. Ask an admin to "+
-			"check the key, which the audit log shows", t.Name, m.Fingerprint)}
+			"review the key on Needs attention", t.Name, m.Fingerprint)}
 	case m.Pending:
 		return &Refusal{Code: CodeHostKeyUnknown, Message: fmt.Sprintf("server %q presented an SSH host key Tidepool hasn't pinned (%s), "+
 			"so the gateway didn't connect: its agent hasn't reported its keys yet. Try again in a minute, or ask an admin to "+
