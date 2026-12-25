@@ -10,12 +10,13 @@ import (
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
-// TunnelDialer is the Options.Dial that connects to a port on a
-// server's loopback through its agent's tunnel (§7.6.2), naming the
-// failures the proxy tells apart.
+// TunnelDialer is the Options.Dial that connects to a port through a
+// server's agent's tunnel (§7.6.2): in its owner's devcontainer while
+// one runs, and on the server's own loopback when it doesn't or nothing
+// answers there (§7.20.3), naming the failures the proxy tells apart.
 func TunnelDialer(tunnels *tunnel.Hub) func(ctx context.Context, vmID string, port int) (net.Conn, error) {
 	return func(ctx context.Context, vmID string, port int) (net.Conn, error) {
-		c, err := tunnel.DialAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, port)
+		c, err := tunnel.DialAgentPreview(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, port)
 		return c, dialError(err)
 	}
 }

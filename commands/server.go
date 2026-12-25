@@ -558,7 +558,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	defer moshSvc.Close()
 	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
-		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
+		ContainerDial: gateway.TunnelContainerDialer(tunnels),
+		Allow:         gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions,
 		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Sharing: authSvc, Guest: guests.Ensure,
 		Clock: c.clock, Logger: logger})

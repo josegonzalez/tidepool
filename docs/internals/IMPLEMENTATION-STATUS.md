@@ -102,7 +102,8 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M10.3.1 stored-credential secret store fallback (#240)
 - [x] M10.3.2 refresh a server's secrets without a restart (#241)
 - [x] M10.4 dotfiles, repo clone and devcontainers
-- [x] M10.4.1 sessions inside the devcontainer and the host shell (#260; port forwarding and previews into the container follow)
+- [x] M10.4.1 sessions inside the devcontainer and the host shell (#260)
+- [x] M10.4.2 port forwarding and previews into the devcontainer (#260)
 - [x] M10.5 non-interactive jobs
 - [x] M10.6 sharing
 

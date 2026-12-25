@@ -2,7 +2,7 @@
 
 - [Product requirements document](internals/PRD.md) - Tidepool's scope, requirements and design decisions.
 - [Development](development.md) - setting up, tasks, test tiers, the coverage gate and the code layout, for people working on Tidepool.
-- [Devcontainers](devcontainers.md) - where sessions start on a server with a devcontainer, reaching the server itself, and what keeps running after a session.
+- [Devcontainers](devcontainers.md) - where sessions start on a server with a devcontainer, reaching the server itself, which ports forwards and previews reach, and what keeps running after a session.
 - [Registered hosts](registered-hosts.md) - enrolling a host, its sshd and other CAs, and labels: where they come from and which of them to trust in access rules.
 - [Docker provider](../examples/providers/docker/README.md) - installing and configuring the Docker example provider: hosts, sizes and the options templates choose.
 - [OpenTofu Docker module](../examples/providers/opentofu-docker/README.md) - installing and configuring the OpenTofu Docker example module: its host, sizes, the options templates choose and what it doesn't support yet.

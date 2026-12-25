@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -171,6 +173,28 @@ func TestReadConfiguration(t *testing.T) {
 	}
 	if _, err := ReadConfiguration([]byte("not json")); err == nil {
 		t.Error("not json was read")
+	}
+}
+
+// TestResolveStaysSmall: references that would expand to gigabytes are
+// left out without being expanded, and so is what comes after the most
+// variables a record holds.
+func TestResolveStaysSmall(t *testing.T) {
+	big := []string{"BIG=" + strings.Repeat("x", 100<<10), "HALF=" + strings.Repeat("y", maxEnvValue/2)}
+	refs := strings.Repeat("${containerEnv:BIG}", 5000)
+	halves := map[string]string{"A": refs, "B": "${containerEnv:HALF}${containerEnv:HALF}", "C": "${containerEnv:HALF}${containerEnv:HALF}z"}
+	for i := range 4 * MaxEnv {
+		halves["V"+strconv.Itoa(i)] = "${containerEnv:HALF}"
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	env, skipped := Resolve(halves, big)
+	runtime.ReadMemStats(&after)
+	if len(env) != MaxEnv || len(env[0]) != len("B=")+maxEnvValue || !slices.Equal(skipped, []string{"A", "C", "and every variable after the first 256"}) {
+		t.Errorf("resolved %d, %q", len(env), skipped)
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 64<<20 {
+		t.Errorf("resolving took %d MiB", used>>20)
 	}
 }
 

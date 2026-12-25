@@ -198,6 +198,10 @@ type Options struct {
 	Jump JumpResolver
 	// Dial connects to a server's sshd. Required.
 	Dial Dialer
+	// ContainerDial, when set, connects a local forward to a server's
+	// loopback to the port in its owner's devcontainer (container.go,
+	// §7.20.3); without it every forward goes through the server's sshd.
+	ContainerDial ContainerDialer
 	// HostKeys checks the host key the server's sshd presents against
 	// the keys pinned for it (§7.11.7). Required.
 	HostKeys HostKeys

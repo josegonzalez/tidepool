@@ -118,12 +118,14 @@ jobs:
         run: mise run coverage
       # What the kill helper reaches, and what can reach it, is the
       # kernel's to say, and only root can start processes of other uids.
+      # Entering another network namespace, as a forward into a
+      # devcontainer does, needs root too.
       # The build flags are the coverage run's, so only the link is new.
       # A test that is renamed or skipped fails the step.
-      - name: Guest kill helper's tests as root
+      - name: Agent tests that need root
         run: |
           go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -covermode=atomic -c -o "$RUNNER_TEMP/agent.test" ./internal/agent
-          tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling)
+          tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling TestNetnsDial)
           status=0
           sudo "$RUNNER_TEMP/agent.test" -test.run "^($(IFS='|'; echo "${tests[*]}"))\$" -test.v -test.timeout 1m > "$RUNNER_TEMP/agent.out" || status=$?
           cat "$RUNNER_TEMP/agent.out"

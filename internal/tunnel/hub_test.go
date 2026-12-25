@@ -139,4 +139,10 @@ func TestDialAgentWithoutTunnel(t *testing.T) {
 	if _, err := DialAgent(context.Background(), h, vm1, 22); err != ErrNoTunnel {
 		t.Errorf("DialAgent = %v", err)
 	}
+	if _, err := DialAgentPreview(context.Background(), h, vm1, 22); err != ErrNoTunnel {
+		t.Errorf("DialAgentPreview = %v", err)
+	}
+	if _, err := DialAgentForward(context.Background(), h, vm1, "::1", 22); err != ErrNoTunnel {
+		t.Errorf("DialAgentForward = %v", err)
+	}
 }

@@ -93,6 +93,12 @@ const (
 	// TypeDial opens a TCP connection on the agent's machine, to the
 	// loopback port Port, such as sshd's or a preview's.
 	TypeDial = "dial"
+	// TypeContainer opens a TCP connection to Port in the owner's
+	// devcontainer, in its network namespace (PRD §7.20.3). The agent
+	// answers that there is none (Stream.RefuseNoContainer), or with
+	// Fallback connects to the server's own loopback then. An agent of
+	// a version without it refuses it.
+	TypeContainer = "container"
 	// TypeControl is the agent's control stream.
 	TypeControl = "control"
 	// TypeRefresh tells the agent that the keys it trusts changed (PRD
@@ -265,8 +271,18 @@ const MaxNotice = 1 << 10
 // Header starts every stream.
 type Header struct {
 	Type string `json:"type"`
-	// Port is a dial stream's port.
+	// Port is a dial or container stream's port.
 	Port int `json:"port,omitempty"`
+	// Host is a container stream's address: 127.0.0.1, ::1, or
+	// localhost, also when empty, which tries both in that order.
+	Host string `json:"host,omitempty"`
+	// Fallback makes a container stream connect to the server's own
+	// loopback when no devcontainer runs or nothing in it listens on
+	// the port, as previews do.
+	Fallback bool `json:"fallback,omitempty"`
+	// Framed makes a container stream carry its bytes in frames
+	// (framedConn), as forwards do.
+	Framed bool `json:"framed,omitempty"`
 	// Message is a notice stream's message, at most MaxNotice bytes.
 	Message string `json:"message,omitempty"`
 	// Confirm makes a home_apply stream write the files.
@@ -282,7 +298,17 @@ type Header struct {
 type Reply struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	// Code says which refusal it is. An agent of a version before
+	// container streams sends none.
+	Code string `json:"code,omitempty"`
 }
+
+// The codes of a Reply.
+const (
+	codeRefused     = "refused"
+	codeFull        = "full"
+	codeNoContainer = "no_container"
+)
 
 // Message is one message on the control stream.
 type Message struct {
@@ -591,6 +617,9 @@ type slotConn struct {
 	net.Conn
 	once  sync.Once
 	slots slots
+	// also, when set, holds one more slot, given back with the stream's:
+	// that of a forward into the devcontainer.
+	also slots
 	// reader is held by the stream's one reader: a Read while it reads,
 	// then the drain, which keeps it for good.
 	reader chan struct{}
@@ -665,7 +694,12 @@ func (c *slotConn) Close() error {
 		// doesn't end before yamux drops the stream.
 		deadline := time.Now().Add(closeTimeout)
 		go func() {
-			defer c.slots.give()
+			defer func() {
+				if c.also != nil {
+					c.also.give()
+				}
+				c.slots.give()
+			}()
 			// The drain keeps the reader for good.
 			c.reader <- struct{}{}
 			_ = c.SetReadDeadline(deadline)
@@ -675,17 +709,19 @@ func (c *slotConn) Close() error {
 	return err
 }
 
-// Proxy copies between a and b until both directions end, then closes
-// both. A direction that ends cleanly closes its destination for
-// writing, and the other then has closeTimeout to end too; one that
-// fails, as when the tunnel ended, closes both at once. Either way the
-// copy doesn't wait on a peer that holds its connection open.
-func Proxy(a, b net.Conn) { proxy(a, b, clock.New()) }
+// Proxy copies between the stream s and c, a connection to a local
+// service, until both directions end, then closes both. A direction that
+// ends cleanly closes its destination for writing, and the other then
+// has closeTimeout to end too; one that fails, as when the tunnel ended,
+// closes both at once. Either way the copy doesn't wait on a peer that
+// holds its connection open, nor on a service that takes nothing once
+// the stream is gone (pour).
+func Proxy(s, c net.Conn) { proxy(s, c, clock.New()) }
 
-func proxy(a, b net.Conn, clk clock.Clock) {
+func proxy(s, c net.Conn, clk clock.Clock) {
 	closeBoth := func() {
-		_ = a.Close()
-		_ = b.Close()
+		_ = s.Close()
+		_ = c.Close()
 	}
 	var (
 		wg    sync.WaitGroup
@@ -693,17 +729,11 @@ func proxy(a, b net.Conn, clk clock.Clock) {
 		timer clock.Timer
 		mu    sync.Mutex
 	)
-	wg.Add(2)
-	pipe := func(dst, src net.Conn) {
-		defer wg.Done()
-		if _, err := io.Copy(dst, src); err != nil {
+	// ended is told how a direction ended.
+	ended := func(err error) {
+		if err != nil {
 			closeBoth()
 			return
-		}
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = dst.Close()
 		}
 		once.Do(func() {
 			mu.Lock()
@@ -711,8 +741,32 @@ func proxy(a, b net.Conn, clk clock.Clock) {
 			mu.Unlock()
 		})
 	}
-	go pipe(a, b)
-	go pipe(b, a)
+	closeWrite := func(dst net.Conn) {
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = dst.Close()
+		}
+	}
+	wg.Add(1)
+	wg.Go(func() {
+		err := pour(c, s, s, clk, func(err error) {
+			defer wg.Done()
+			ended(err)
+		})
+		if err != nil {
+			closeBoth()
+			return
+		}
+		closeWrite(c)
+	})
+	wg.Go(func() {
+		_, err := io.Copy(s, c)
+		if err == nil {
+			closeWrite(s)
+		}
+		ended(err)
+	})
 	wg.Wait()
 	mu.Lock()
 	if timer != nil {

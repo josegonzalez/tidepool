@@ -110,3 +110,35 @@ func TestSharedPrivatePreview(t *testing.T) {
 		t.Errorf("without a cookie = %d", resp.StatusCode)
 	}
 }
+
+// A server unshared as a request's viewer is checked, after what the
+// check read, ends the request: it was noted before the check, so the
+// change finds it.
+func TestUnsharedDuringTheCheck(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v := e.running("brave-otter")
+	const guest = "u3"
+	private := e.add(v, previews.AddRequest{Port: 4000})
+	e.share(guest, v.ID, true)
+	// An event stream that ends only when its client goes.
+	e.serve(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	e.mu.Lock()
+	e.afterShared = func() {
+		e.share(guest, v.ID, false)
+		e.svc.AccessChanged(ctx, []string{guest})
+	}
+	e.mu.Unlock()
+	resp := e.open(ctx, http.MethodGet, host(private), "/events", nil, "Cookie", e.cookie(private, previews.Grant{UserID: guest, Session: "s"}))
+	if _, err := io.Copy(io.Discard, resp.Body); ctx.Err() != nil {
+		t.Fatalf("the stream stayed open (%v)", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		t.Error("the request was let through")
+	}
+}
