@@ -65,6 +65,33 @@ func run(tb *fakeTB, fn func(testing.TB)) {
 	<-done
 }
 
+func TestSeed(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "seeded.db")
+	Seed(t, path)
+	// The store opens it with the server's settings and finds every
+	// migration applied.
+	s, err := store.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := New(t).SchemaVersion(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.SchemaVersion(context.Background()); err != nil || got != want || got == 0 {
+		t.Errorf("SchemaVersion = %d, %v, want %d", got, err, want)
+	}
+	if err := s.Close(); err != nil {
+		t.Error(err)
+	}
+	tb := &fakeTB{TB: t}
+	run(tb, func(tb testing.TB) { Seed(tb, filepath.Join(t.TempDir(), "missing", "x.db")) })
+	if !strings.Contains(tb.fatal, "storetest: copying the template database") {
+		t.Errorf("Fatalf message = %q", tb.fatal)
+	}
+}
+
 func TestNewCopyFails(t *testing.T) {
 	t.Parallel()
 	tb := &fakeTB{TB: t, dir: filepath.Join(t.TempDir(), "missing")}

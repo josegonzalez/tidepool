@@ -34,20 +34,36 @@ func New(tb testing.TB, opts ...store.Option) *store.Store {
 // open is New with the template it copies.
 func open(tb testing.TB, template func() ([]byte, error), opts ...store.Option) *store.Store {
 	tb.Helper()
-	data, err := template()
-	if err != nil {
-		tb.Fatalf("storetest: migrating the template database: %v", err)
-	}
 	path := filepath.Join(tb.TempDir(), "tidepool.db")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		tb.Fatalf("storetest: copying the template database: %v", err)
-	}
+	seed(tb, template, path)
 	s, err := store.Open(context.Background(), path, append([]store.Option{withoutSync()}, opts...)...)
 	if err != nil {
 		tb.Fatalf("storetest: opening database: %v", err)
 	}
 	tb.Cleanup(func() { closeStore(tb, s) })
 	return s
+}
+
+// Seed writes a database with every migration applied to path, for a
+// test that opens the file itself, such as one that starts the server
+// on a data directory or closes the store: store.Open then finds
+// nothing to migrate. The file is a copy of the database New copies.
+// The folder must exist, and a file already at path is replaced.
+func Seed(tb testing.TB, path string) {
+	tb.Helper()
+	seed(tb, template, path)
+}
+
+// seed is Seed with the template it copies.
+func seed(tb testing.TB, template func() ([]byte, error), path string) {
+	tb.Helper()
+	data, err := template()
+	if err != nil {
+		tb.Fatalf("storetest: migrating the template database: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		tb.Fatalf("storetest: copying the template database: %v", err)
+	}
 }
 
 // newTemplate migrates a database in a new folder under parent and
