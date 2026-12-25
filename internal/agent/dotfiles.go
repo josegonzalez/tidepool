@@ -1017,7 +1017,8 @@ func (r *ownerRun) remoteEnv(ctx context.Context, docker string, rec *devcontain
 // says whether one is. The run isn't the stream's: it goes on when the
 // stream or its tunnel ends, on a limit of its own, and reports what it
 // does in dotfiles messages (dotfilesRun). An upgrade waits for it, and
-// none starts while an upgrade may replace the process.
+// none starts while an upgrade may replace the process, or once a stop's
+// final push began (finalPush).
 func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
 	if h.Probe {
@@ -1049,6 +1050,11 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 	if life == nil || (*life).Err() != nil {
 		return tunnel.DotfilesAnswer{Error: "the agent is stopping"}
 	}
+	a.stop.mu.Lock()
+	defer a.stop.mu.Unlock()
+	if a.stop.stopping() {
+		return tunnel.DotfilesAnswer{Error: stoppingError}
+	}
 	release, ok := a.boot.hold()
 	if !ok {
 		return tunnel.DotfilesAnswer{Error: "the agent is upgrading; try again in a moment"}
@@ -1060,20 +1066,24 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 	}
 	a.dots.Go(func() {
 		defer release()
-		a.dotfilesRun(*life, *acct, h.Run)
+		end, last := a.dotfilesRun(*life, *acct, h.Run)
 		// The run is over for the control server once it has the end, so
-		// another may start before the end goes out.
+		// another may start before anything can send it, which takes
+		// dotMu.
+		a.dotMu.Lock()
+		a.dotEnd, a.dotLast = end, last
 		o.mu.Unlock()
+		a.dotMu.Unlock()
 		a.sendDotfilesEnd()
 	})
 	return tunnel.DotfilesAnswer{Started: true}
 }
 
 // dotfilesRun runs the owner's dotfiles again, on their own limit, and
-// reports each command before it runs, then keeps how the run ended for
-// sendDotfilesEnd, with the end of what it printed, as a bootstrap step
-// does, each message with the run's id.
-func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int64) {
+// reports each command before it runs, as a bootstrap step does, each
+// message with the run's id. It returns how the run ended, as a message
+// with the end of what it printed and as the answer to a probe.
+func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int64) ([]byte, tunnel.DotfilesAnswer) {
 	ctx, cancel := context.WithTimeout(ctx, dotfilesTimeout)
 	defer cancel()
 	o := a.boot.steps.owner
@@ -1100,9 +1110,7 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 		status = gen.BootstrapStatusSucceeded
 		end = message(status, res.detail(), res.output)
 	}
-	a.dotMu.Lock()
-	a.dotEnd, a.dotLast = end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
-	a.dotMu.Unlock()
+	return end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
 }
 
 // sendDotfilesEnd sends the end of a dotfiles run no tunnel took yet: as

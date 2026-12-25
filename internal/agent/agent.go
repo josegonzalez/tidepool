@@ -197,6 +197,9 @@ type Agent struct {
 	secLast tunnel.DotfilesAnswer
 	// secRun is the refresh under way, nil for none.
 	secRun atomic.Pointer[secretsRun]
+	// stop keeps a refresh and a run of the dotfiles from starting once a
+	// stop's final push began.
+	stop finalPush
 }
 
 const (
@@ -277,7 +280,8 @@ func New(o Options) (*Agent, error) {
 		runner = ExecSyncRunner{Executable: o.Executable, Credential: true}
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
-	a.sync.quiesce = a.stopSecretsRefresh
+	a.stop.clock = a.clock
+	a.sync.quiesce = a.beginFinalPush
 	a.boot.syncRestore = a.sync.restore
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
