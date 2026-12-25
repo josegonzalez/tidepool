@@ -210,6 +210,19 @@ var DefaultRules = map[string]Rule{
 	"POST /api/admin/host-profiles/{id}/versions":          ruleAdmin,
 	"GET /api/admin/host-profiles/{id}/versions/{version}": ruleAdmin,
 
+	// Registered hosts (§7.35). Enrollers, usually developers, act with
+	// vm_control tokens; the service checks what each caller may do.
+	"GET /api/hosts":                    ruleRead,
+	"POST /api/hosts":                   ruleAdmin,
+	"GET /api/hosts/{id}":               ruleRead,
+	"PATCH /api/hosts/{id}/labels":      {Scope: ScopeVMControl},
+	"POST /api/hosts/{id}/deregister":   {Scope: ScopeVMControl},
+	"PATCH /api/admin/hosts/{id}":       ruleAdmin,
+	"POST /api/host-join-tokens":        {Scope: ScopeVMControl},
+	"DELETE /api/host-join-tokens/{id}": {Scope: ScopeVMControl},
+	"GET /api/admin/host-join-tokens":   ruleAdmin,
+	"GET /api/host-profiles":            ruleRead,
+
 	// Templates (PRD §7.2, §7.28): developers read the ones their
 	// permission sets allow; admins manage them, in the API and the
 	// editor pages.

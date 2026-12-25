@@ -529,18 +529,57 @@ func (e HomeArchiveFormat) Valid() bool {
 	}
 }
 
+// Defines values for HostMode.
+const (
+	HostModeAgent     HostMode = "agent"
+	HostModeAgentless HostMode = "agentless"
+)
+
+// Valid indicates whether the value is a known member of the HostMode enum.
+func (e HostMode) Valid() bool {
+	switch e {
+	case HostModeAgent:
+		return true
+	case HostModeAgentless:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostState.
+const (
+	Active       HostState = "active"
+	Deregistered HostState = "deregistered"
+)
+
+// Valid indicates whether the value is a known member of the HostState enum.
+func (e HostState) Valid() bool {
+	switch e {
+	case Active:
+		return true
+	case Deregistered:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostKeySource.
 const (
-	Agent    HostKeySource = "agent"
-	FirstUse HostKeySource = "first_use"
+	HostKeySourceAgent    HostKeySource = "agent"
+	HostKeySourceFirstUse HostKeySource = "first_use"
+	HostKeySourcePasted   HostKeySource = "pasted"
 )
 
 // Valid indicates whether the value is a known member of the HostKeySource enum.
 func (e HostKeySource) Valid() bool {
 	switch e {
-	case Agent:
+	case HostKeySourceAgent:
 		return true
-	case FirstUse:
+	case HostKeySourceFirstUse:
+		return true
+	case HostKeySourcePasted:
 		return true
 	default:
 		return false
@@ -565,6 +604,30 @@ func (e HostKeyState) Valid() bool {
 	case HostKeyStatePinned:
 		return true
 	case HostKeyStateRetired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostLabelSource.
+const (
+	HostLabelSourceAgent      HostLabelSource = "agent"
+	HostLabelSourceDiscovery  HostLabelSource = "discovery"
+	HostLabelSourceEnrollment HostLabelSource = "enrollment"
+	HostLabelSourceUi         HostLabelSource = "ui"
+)
+
+// Valid indicates whether the value is a known member of the HostLabelSource enum.
+func (e HostLabelSource) Valid() bool {
+	switch e {
+	case HostLabelSourceAgent:
+		return true
+	case HostLabelSourceDiscovery:
+		return true
+	case HostLabelSourceEnrollment:
+		return true
+	case HostLabelSourceUi:
 		return true
 	default:
 		return false
@@ -1602,16 +1665,16 @@ func (e SessionPath) Valid() bool {
 
 // Defines values for SessionTargetKind.
 const (
-	Host SessionTargetKind = "host"
-	Vm   SessionTargetKind = "vm"
+	SessionTargetKindHost SessionTargetKind = "host"
+	SessionTargetKindVm   SessionTargetKind = "vm"
 )
 
 // Valid indicates whether the value is a known member of the SessionTargetKind enum.
 func (e SessionTargetKind) Valid() bool {
 	switch e {
-	case Host:
+	case SessionTargetKindHost:
 		return true
-	case Vm:
+	case SessionTargetKindVm:
 		return true
 	default:
 		return false
@@ -3053,6 +3116,9 @@ type Access struct {
 		Source MemberSource `json:"source"`
 	} `json:"groups"`
 
+	// HostProfiles The host profiles the effective permissions' `enroll_hosts` entries name, by id with their names.
+	HostProfiles *[]TemplateRef `json:"host_profiles,omitempty"`
+
 	// PermissionSets The sets that reach the user, each once per way it does.
 	PermissionSets []struct {
 		GroupId       *string                 `json:"group_id,omitempty"`
@@ -4109,6 +4175,100 @@ type HomeRestore struct {
 	Snapshot Snapshot `json:"snapshot"`
 }
 
+// Host defines model for Host.
+type Host struct {
+	// Address An agentless host's address.
+	Address         *string    `json:"address,omitempty"`
+	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
+	AgentVersion    *string    `json:"agent_version,omitempty"`
+	DeregisteredAt  *time.Time `json:"deregistered_at,omitempty"`
+	EnrolledAt      time.Time  `json:"enrolled_at"`
+	EnrolledBy      *string    `json:"enrolled_by,omitempty"`
+	EnrolledByName  *string    `json:"enrolled_by_name,omitempty"`
+	Id              string     `json:"id"`
+
+	// Labels Ordered by key.
+	Labels []HostLabel `json:"labels"`
+	Mode   HostMode    `json:"mode"`
+	Name   string      `json:"name"`
+
+	// Port An agentless host's SSH port.
+	Port      *int   `json:"port,omitempty"`
+	ProfileId string `json:"profile_id"`
+
+	// ProfileName Empty for a deregistered host whose profile was deleted since.
+	ProfileName string    `json:"profile_name"`
+	State       HostState `json:"state"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// HostMode defines model for Host.Mode.
+type HostMode string
+
+// HostState defines model for Host.State.
+type HostState string
+
+// HostDeregistered defines model for HostDeregistered.
+type HostDeregistered struct {
+	AgentCertsRevoked int  `json:"agent_certs_revoked"`
+	Host              Host `json:"host"`
+	JoinTokensRevoked int  `json:"join_tokens_revoked"`
+}
+
+// HostJoinToken defines model for HostJoinToken.
+type HostJoinToken struct {
+	ExpiresAt   time.Time         `json:"expires_at"`
+	HostId      *string           `json:"host_id,omitempty"`
+	Id          string            `json:"id"`
+	Labels      map[string]string `json:"labels"`
+	Name        *string           `json:"name,omitempty"`
+	ProfileId   string            `json:"profile_id"`
+	ProfileName string            `json:"profile_name"`
+
+	// Token The token's value, shown only now.
+	Token string `json:"token"`
+}
+
+// HostJoinTokenCreate defines model for HostJoinTokenCreate.
+type HostJoinTokenCreate struct {
+	// HostId An agent-enrolled host the token enrolls again, which keeps its profile and labels, so `labels` must be absent.
+	HostId *string `json:"host_id,omitempty"`
+
+	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
+	Labels *HostLabels `json:"labels,omitempty"`
+
+	// Name The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`.
+	Name *string `json:"name,omitempty"`
+
+	// Profile The profile's id or name. Required without `host_id`; with it, absent or the host's.
+	Profile *string `json:"profile,omitempty"`
+}
+
+// HostJoinTokenInfo defines model for HostJoinTokenInfo.
+type HostJoinTokenInfo struct {
+	CreatedAt     time.Time `json:"created_at"`
+	CreatedBy     string    `json:"created_by"`
+	CreatedByName *string   `json:"created_by_name,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at"`
+
+	// HostId The host the token enrolls again.
+	HostId *string           `json:"host_id,omitempty"`
+	Id     string            `json:"id"`
+	Labels map[string]string `json:"labels"`
+
+	// Name The name the token gives the host.
+	Name      *string `json:"name,omitempty"`
+	ProfileId string  `json:"profile_id"`
+
+	// ProfileName Empty when the profile is gone.
+	ProfileName string `json:"profile_name"`
+}
+
+// HostJoinTokenList defines model for HostJoinTokenList.
+type HostJoinTokenList struct {
+	Items []HostJoinTokenInfo `json:"items"`
+}
+
 // HostKey defines model for HostKey.
 type HostKey struct {
 	// Algorithm The key's type, such as `ssh-ed25519`.
@@ -4128,7 +4288,7 @@ type HostKey struct {
 	// SeenAt When it was reported, or last presented.
 	SeenAt time.Time `json:"seen_at"`
 
-	// Source The server's agent reported it, or the server presented it to the gateway.
+	// Source The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it when registering an agentless host.
 	Source HostKeySource `json:"source"`
 
 	// State `pinned` keys pass; `pending` was presented while nothing was
@@ -4137,7 +4297,7 @@ type HostKey struct {
 	State HostKeyState `json:"state"`
 }
 
-// HostKeySource The server's agent reported it, or the server presented it to the gateway.
+// HostKeySource The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it when registering an agentless host.
 type HostKeySource string
 
 // HostKeyState `pinned` keys pass; `pending` was presented while nothing was
@@ -4148,6 +4308,34 @@ type HostKeyState string
 // HostKeyList defines model for HostKeyList.
 type HostKeyList struct {
 	Items []HostKey `json:"items"`
+}
+
+// HostLabel defines model for HostLabel.
+type HostLabel struct {
+	Key string `json:"key"`
+
+	// Source Where the label comes from (PRD §7.35.8); agent and discovery labels are read-only.
+	Source HostLabelSource `json:"source"`
+	Value  string          `json:"value"`
+}
+
+// HostLabelSource Where the label comes from (PRD §7.35.8); agent and discovery labels are read-only.
+type HostLabelSource string
+
+// HostLabels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
+type HostLabels map[string]string
+
+// HostLabelsChange defines model for HostLabelsChange.
+type HostLabelsChange struct {
+	Remove *[]string `json:"remove,omitempty"`
+
+	// Set Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
+	Set *HostLabels `json:"set,omitempty"`
+}
+
+// HostList defines model for HostList.
+type HostList struct {
+	Items []Host `json:"items"`
 }
 
 // HostProfile defines model for HostProfile.
@@ -4300,6 +4488,18 @@ type HostProfileSpecPreviewsAccess string
 // HostProfileSpecRecording defines model for HostProfileSpec.Recording.
 type HostProfileSpecRecording string
 
+// HostProfileSummary defines model for HostProfileSummary.
+type HostProfileSummary struct {
+	Description *string `json:"description,omitempty"`
+	Id          string  `json:"id"`
+	Name        string  `json:"name"`
+}
+
+// HostProfileSummaryList defines model for HostProfileSummaryList.
+type HostProfileSummaryList struct {
+	Items []HostProfileSummary `json:"items"`
+}
+
 // HostProfileVersion defines model for HostProfileVersion.
 type HostProfileVersion struct {
 	Problems        []string  `json:"problems"`
@@ -4323,6 +4523,44 @@ type HostProfileVersion struct {
 // HostProfileVersionList defines model for HostProfileVersionList.
 type HostProfileVersionList struct {
 	Items []HostProfileVersion `json:"items"`
+}
+
+// HostRegister defines model for HostRegister.
+type HostRegister struct {
+	// Address An IP address or host name, not an unspecified, loopback, link-local or multicast address in any spelling.
+	Address string `json:"address"`
+
+	// HostKey The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
+	HostKey *string `json:"host_key,omitempty"`
+
+	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
+	Labels *HostLabels `json:"labels,omitempty"`
+
+	// Name 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+	Name string `json:"name"`
+
+	// Port The SSH port; 22 when absent.
+	Port *int `json:"port,omitempty"`
+
+	// Profile The profile's id or name.
+	Profile string `json:"profile"`
+}
+
+// HostRegistered defines model for HostRegistered.
+type HostRegistered struct {
+	Host Host `json:"host"`
+
+	// HostKeyFingerprint The pinned host key's SHA256 fingerprint, when one was given.
+	HostKeyFingerprint *string `json:"host_key_fingerprint,omitempty"`
+}
+
+// HostUpdate defines model for HostUpdate.
+type HostUpdate struct {
+	Address *string `json:"address,omitempty"`
+	Port    *int    `json:"port,omitempty"`
+
+	// Profile The profile's id or name.
+	Profile *string `json:"profile,omitempty"`
 }
 
 // Invite defines model for Invite.
@@ -4481,7 +4719,10 @@ type JobAccepted struct {
 	JobId string `json:"job_id"`
 }
 
-// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+// Labels Host labels to match; `*` matches any value of the key, and no labels
+// match every host. `os`, `arch` and `hostname` are what the machine says
+// about itself: a compromised or malicious host can report anything, so
+// don't grant access on them alone.
 type Labels map[string]string
 
 // MemberSource `local` members were added by an admin, `proxy` members by the auth proxy's groups header.
@@ -4764,6 +5005,9 @@ type PermissionSet struct {
 	// HiddenByConfig A database set whose name a configuration set takes; that set's permissions apply to its assignments.
 	HiddenByConfig *bool `json:"hidden_by_config,omitempty"`
 
+	// HostProfiles The host profiles `permissions.enroll_hosts` names, each with its id and current name, as `templates` does templates.
+	HostProfiles *[]TemplateRef `json:"host_profiles,omitempty"`
+
 	// Id The set's id; `config:` and the name in lower case for a configuration set.
 	Id   string `json:"id"`
 	Name string `json:"name"`
@@ -4825,14 +5069,26 @@ type Permissions struct {
 
 	// ApproveAccess Approving access requests for hosts matching labels.
 	ApproveAccess *[]struct {
-		// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+		// Labels Host labels to match; `*` matches any value of the key, and no labels
+		// match every host. `os`, `arch` and `hostname` are what the machine says
+		// about itself: a compromised or malicious host can report anything, so
+		// don't grant access on them alone.
 		Labels *Labels `json:"labels,omitempty"`
 	} `json:"approve_access,omitempty"`
 	BreakGlass *bool `json:"break_glass,omitempty"`
 
-	// EnrollHosts Enrolling hosts with these profiles, carrying labels within these.
+	// EnrollHosts Enrolling hosts with these profiles, carrying labels within
+	// these. A set stored in the database holds profile ids, so a
+	// rename doesn't change it; requests may give names or ids, which
+	// are resolved to ids when the set is written (`400` for one no
+	// profile has). A set declared in the configuration file holds
+	// names, resolved each time, so it follows whichever profile has
+	// the name. The set's `host_profiles` shows both.
 	EnrollHosts *[]struct {
-		// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+		// Labels Host labels to match; `*` matches any value of the key, and no labels
+		// match every host. `os`, `arch` and `hostname` are what the machine says
+		// about itself: a compromised or malicious host can report anything, so
+		// don't grant access on them alone.
 		Labels   *Labels  `json:"labels,omitempty"`
 		Profiles []string `json:"profiles"`
 	} `json:"enroll_hosts,omitempty"`
@@ -4842,7 +5098,10 @@ type Permissions struct {
 
 	// HostLogins Logins on registered hosts matching labels, with or without sudo.
 	HostLogins *[]struct {
-		// Labels Host labels to match; `*` matches any value of the key, and no labels match every host.
+		// Labels Host labels to match; `*` matches any value of the key, and no labels
+		// match every host. `os`, `arch` and `hostname` are what the machine says
+		// about itself: a compromised or malicious host can report anything, so
+		// don't grant access on them alone.
 		Labels *Labels  `json:"labels,omitempty"`
 		Logins []string `json:"logins"`
 		Sudo   *bool    `json:"sudo,omitempty"`
@@ -7851,6 +8110,9 @@ type RenameHostProfileJSONRequestBody = HostProfileRename
 // PublishHostProfileJSONRequestBody defines body for PublishHostProfile for application/json ContentType.
 type PublishHostProfileJSONRequestBody = HostProfilePublish
 
+// UpdateHostJSONRequestBody defines body for UpdateHost for application/json ContentType.
+type UpdateHostJSONRequestBody = HostUpdate
+
 // RotateKeyJSONRequestBody defines body for RotateKey for application/json ContentType.
 type RotateKeyJSONRequestBody = PKIKeyRotate
 
@@ -7892,6 +8154,15 @@ type PutTemplateHomeFilesJSONRequestBody = TemplateHomeFilesUpdate
 
 // PublishTemplateJSONRequestBody defines body for PublishTemplate for application/json ContentType.
 type PublishTemplateJSONRequestBody = TemplatePublish
+
+// CreateHostJoinTokenJSONRequestBody defines body for CreateHostJoinToken for application/json ContentType.
+type CreateHostJoinTokenJSONRequestBody = HostJoinTokenCreate
+
+// RegisterHostJSONRequestBody defines body for RegisterHost for application/json ContentType.
+type RegisterHostJSONRequestBody = HostRegister
+
+// SetHostLabelsJSONRequestBody defines body for SetHostLabels for application/json ContentType.
+type SetHostLabelsJSONRequestBody = HostLabelsChange
 
 // CreateInviteJSONRequestBody defines body for CreateInvite for application/json ContentType.
 type CreateInviteJSONRequestBody = InviteCreate

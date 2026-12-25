@@ -283,6 +283,33 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"permission-sets revoke": func() (cli.Command, error) {
 			return &PermissionSetsRevokeCommand{apiCommand: api()}, nil
 		},
+		"hosts list": func() (cli.Command, error) {
+			return &HostsListCommand{apiCommand: api()}, nil
+		},
+		"hosts show": func() (cli.Command, error) {
+			return &HostsShowCommand{apiCommand: api()}, nil
+		},
+		"hosts add": func() (cli.Command, error) {
+			return &HostsAddCommand{apiCommand: api()}, nil
+		},
+		"hosts labels": func() (cli.Command, error) {
+			return &HostsLabelsCommand{apiCommand: api()}, nil
+		},
+		"hosts edit": func() (cli.Command, error) {
+			return &HostsEditCommand{apiCommand: api()}, nil
+		},
+		"hosts deregister": func() (cli.Command, error) {
+			return &HostsDeregisterCommand{apiCommand: api()}, nil
+		},
+		"hosts enroll-token": func() (cli.Command, error) {
+			return &HostsEnrollTokenCommand{apiCommand: api()}, nil
+		},
+		"hosts revoke-token": func() (cli.Command, error) {
+			return &HostsRevokeTokenCommand{apiCommand: api()}, nil
+		},
+		"hosts tokens": func() (cli.Command, error) {
+			return &HostsTokensCommand{apiCommand: api()}, nil
+		},
 		"host-profiles list": func() (cli.Command, error) {
 			return &HostProfilesListCommand{apiCommand: api()}, nil
 		},

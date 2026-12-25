@@ -2,14 +2,17 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/store"
 )
 
 // templateSource is a template list a test can make fail.
@@ -125,5 +128,40 @@ func TestTemplateRefs(t *testing.T) {
 	e.breakTable("permission_sets")
 	if _, err := e.svc.ListPermissionSets(ctx); err == nil {
 		t.Error("listed a broken table")
+	}
+}
+
+// TestRefsResolvedInTheTransaction checks that no other write commits
+// between a set's names being resolved and the set being written, so
+// nothing it names is deleted in between.
+func TestRefsResolvedInTheTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var st *store.Store
+	seen := make(chan int, 1)
+	var once sync.Once
+	e := newEnv(t, nil, func(o *Options) {
+		o.Templates = func(context.Context) ([]TemplateRef, error) {
+			if st != nil {
+				once.Do(func() {
+					go func() {
+						n := -1
+						_ = st.Tx(ctx, func(tx *sql.Tx) error {
+							return tx.QueryRow(`SELECT count(*) FROM permission_sets WHERE name = 'builders'`).Scan(&n)
+						})
+						seen <- n
+					}()
+				})
+			}
+			return []TemplateRef{{ID: "T1", Name: "go"}}, nil
+		}
+	})
+	st = e.st
+	if _, err := e.svc.CreatePermissionSet(ctx, PermissionSetInput{Name: ptr("builders"),
+		Permissions: &permissions.Permissions{Templates: []string{"go"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-seen; n != 1 {
+		t.Errorf("a write started while names were resolved found %d sets called builders, want 1", n)
 	}
 }

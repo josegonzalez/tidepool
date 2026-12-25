@@ -61,8 +61,11 @@ type PermissionSet struct {
 	// Templates describes the templates the document names, each with
 	// its id and current name. Only the exported reads fill it in.
 	Templates []TemplateRef
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// HostProfiles describes the host profiles its enroll_hosts entries
+	// name, as Templates does the templates.
+	HostProfiles []TemplateRef
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // ReadOnly reports whether the API may not change the set.
@@ -131,7 +134,7 @@ func (s *Service) ListPermissionSets(ctx context.Context) ([]PermissionSet, erro
 		return nil, err
 	}
 	for i := range out {
-		out[i].Templates = refs(idx, out[i])
+		out[i].Templates, out[i].HostProfiles = refs(idx, out[i]), profileRefs(idx.profiles(), out[i])
 	}
 	return out, nil
 }
@@ -189,7 +192,7 @@ func (s *Service) withRefs(ctx context.Context, ps PermissionSet) (PermissionSet
 	if err != nil {
 		return PermissionSet{}, err
 	}
-	ps.Templates = refs(idx, ps)
+	ps.Templates, ps.HostProfiles = refs(idx, ps), profileRefs(idx.profiles(), ps)
 	return ps, nil
 }
 
@@ -238,18 +241,18 @@ func (s *Service) CreatePermissionSet(ctx context.Context, in PermissionSetInput
 	if err := s.nameFree(*in.Name); err != nil {
 		return PermissionSet{}, err
 	}
-	if err := s.resolveForWrite(ctx, in.Permissions); err != nil {
-		return PermissionSet{}, err
-	}
 	now := s.clock.Now().UTC()
 	ps := PermissionSet{ID: newID(), Name: *in.Name, Source: SourceDatabase, CreatedAt: now, UpdatedAt: now}
 	if in.Description != nil {
 		ps.Description = *in.Description
 	}
-	if in.Permissions != nil {
-		ps.Permissions = in.Permissions.Normalize()
-	}
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.resolveForWrite(ctx, in.Permissions); err != nil {
+			return err
+		}
+		if in.Permissions != nil {
+			ps.Permissions = in.Permissions.Normalize()
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO permission_sets (id, name, description, permissions, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?)`, ps.ID, ps.Name, nullString(ps.Description), ps.Permissions.Encode(), now, now)
 		if isUnique(err) {
@@ -282,12 +285,12 @@ func (s *Service) UpdatePermissionSet(ctx context.Context, id string, in Permiss
 	if err := in.check(); err != nil {
 		return PermissionSet{}, err
 	}
-	if err := s.resolveForWrite(ctx, in.Permissions); err != nil {
-		return PermissionSet{}, err
-	}
 	var ps PermissionSet
 	var affected []string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.resolveForWrite(ctx, in.Permissions); err != nil {
+			return err
+		}
 		var err error
 		if ps, err = s.getPermSet(ctx, tx, id); err != nil {
 			return err
@@ -554,6 +557,9 @@ type Access struct {
 	Permissions permissions.Permissions
 	// Templates describes the template ids Permissions holds.
 	Templates []TemplateRef
+	// HostProfiles describes the host profile ids its enroll_hosts
+	// entries hold.
+	HostProfiles []TemplateRef
 }
 
 // Membership is a user's membership of a group.
@@ -622,13 +628,14 @@ func (s *Service) UserAccess(ctx context.Context, userID string) (Access, error)
 		if err != nil {
 			return Access{}, err
 		}
-		ps.Templates = refs(idx, ps)
+		ps.Templates, ps.HostProfiles = refs(idx, ps), profileRefs(idx.profiles(), ps)
 		r.Set = ps
 		a.Sets = append(a.Sets, r)
 		docs = append(docs, s.effective(idx, ps))
 	}
 	a.Permissions = permissions.Union(docs...)
 	a.Templates = effectiveRefs(idx, a.Permissions)
+	a.HostProfiles = profileRefs(idx.profiles(), PermissionSet{Source: SourceDatabase, Permissions: a.Permissions})
 	return a, nil
 }
 

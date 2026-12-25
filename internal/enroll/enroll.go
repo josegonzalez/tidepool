@@ -48,6 +48,9 @@ const (
 	TokenTTL = 15 * time.Minute
 	// TokenPrefix starts every join token.
 	TokenPrefix = "tpj_"
+	// MaxHostTokensPerUser bounds the host join tokens a user has made
+	// that can still be used.
+	MaxHostTokensPerUser = 100
 	// tokenHexLen is the length of a token's random part in hex.
 	tokenHexLen = 64
 	// MinRenewInterval is the least time between two certificates of an
@@ -95,6 +98,9 @@ var (
 	// ErrTooSoon means a renewal came within MinRenewInterval of the
 	// last certificate.
 	ErrTooSoon = errors.New("enroll: the certificate was issued too recently to renew")
+	// ErrTooManyTokens means the creator has MaxHostTokensPerUser host
+	// join tokens that can still be used.
+	ErrTooManyTokens = errors.New("enroll: too many host join tokens")
 	// ErrNotFound means there is no join token with the id.
 	ErrNotFound = errors.New("enroll: no such join token")
 )
@@ -142,11 +148,15 @@ func New(o Options) *Service {
 type NewToken struct {
 	// Kind is pki.KindVM or pki.KindHost.
 	Kind string
-	// TargetID is the server a vm token is for.
+	// TargetID is the server a vm token is for, or the enrolled host a
+	// host token enrolls again.
 	TargetID string
 	// ProfileID and Labels are what a host enrolls with.
 	ProfileID string
 	Labels    map[string]string
+	// HostName is the name an admin gives the host a host token
+	// enrolls, or "" for the one its agent sends.
+	HostName string
 }
 
 // Token is a stored join token, without its value.
@@ -156,6 +166,7 @@ type Token struct {
 	TargetID  string
 	ProfileID string
 	Labels    map[string]string
+	HostName  string
 	CreatedBy string
 	CreatedAt time.Time
 	ExpiresAt time.Time
@@ -183,7 +194,21 @@ func tokenShaped(s string) bool {
 // CreateToken makes a join token, valid for TokenTTL, and returns its
 // value, which is shown only now, with the stored token. The actor in
 // ctx is its creator. It is audited as join_token.create.
-func (s *Service) CreateToken(ctx context.Context, n NewToken) (string, Token, error) {
+func (s *Service) CreateToken(ctx context.Context, n NewToken) (value string, t Token, err error) {
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		value, t, err = s.CreateTokenTx(ctx, tx, n)
+		return err
+	})
+	if err != nil {
+		return "", Token{}, fmt.Errorf("enroll: creating a join token: %w", err)
+	}
+	return value, t, nil
+}
+
+// CreateTokenTx is CreateToken inside tx, so what the token names can be
+// checked in the same transaction. A user with MaxHostTokensPerUser
+// usable host tokens gets ErrTooManyTokens.
+func (s *Service) CreateTokenTx(ctx context.Context, tx *sql.Tx, n NewToken) (string, Token, error) {
 	if err := n.check(); err != nil {
 		return "", Token{}, err
 	}
@@ -192,7 +217,7 @@ func (s *Service) CreateToken(ctx context.Context, n NewToken) (string, Token, e
 	value := TokenPrefix + hex.EncodeToString(b)
 	now := s.clock.Now().UTC()
 	actor := audit.ActorFrom(ctx)
-	t := Token{ID: rand.Text(), Kind: n.Kind, TargetID: n.TargetID, ProfileID: n.ProfileID, Labels: n.Labels,
+	t := Token{ID: rand.Text(), Kind: n.Kind, TargetID: n.TargetID, ProfileID: n.ProfileID, Labels: n.Labels, HostName: n.HostName,
 		CreatedBy: actorRef(actor), CreatedAt: now, ExpiresAt: now.Add(TokenTTL)}
 	var labels sql.NullString
 	if n.Kind == pki.KindHost {
@@ -201,32 +226,54 @@ func (s *Service) CreateToken(ctx context.Context, n NewToken) (string, Token, e
 		}
 		lb, _ := json.Marshal(t.Labels)
 		labels = sql.NullString{String: string(lb), Valid: true}
-	}
-	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO join_tokens (id, token_hash, kind, target_id, profile_id, labels,
-			created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			t.ID, hashToken(value), t.Kind, nullStr(t.TargetID), nullStr(t.ProfileID), labels,
-			t.CreatedBy, t.CreatedAt, t.ExpiresAt); err != nil {
-			return err
+		var made int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM join_tokens WHERE kind = ? AND created_by = ? AND used_at IS NULL
+			AND revoked_at IS NULL AND expires_at > ?`, pki.KindHost, t.CreatedBy, now).Scan(&made); err != nil {
+			return "", Token{}, err
 		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.create", Target: tokenTarget(t),
-			Details: tokenDetails(t)})
-	})
-	if err != nil {
-		return "", Token{}, fmt.Errorf("enroll: creating a join token: %w", err)
+		if made >= MaxHostTokensPerUser {
+			return "", Token{}, ErrTooManyTokens
+		}
 	}
-	return value, t, nil
+	if _, err := tx.ExecContext(ctx, `INSERT INTO join_tokens (id, token_hash, kind, target_id, profile_id, labels,
+		host_name, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, hashToken(value), t.Kind, nullStr(t.TargetID), nullStr(t.ProfileID), labels, nullStr(t.HostName),
+		t.CreatedBy, t.CreatedAt, t.ExpiresAt); err != nil {
+		return "", Token{}, err
+	}
+	return value, t, s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.create", Target: tokenTarget(t),
+		Details: tokenDetails(t)})
+}
+
+// UsableHostTokens lists the host join tokens that can still be used,
+// newest first, without their values.
+func (s *Service) UsableHostTokens(ctx context.Context) ([]Token, error) {
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE kind = ? AND used_at IS NULL
+		AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC, id`, pki.KindHost, s.clock.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Token
+	for rows.Next() {
+		t, err := scanToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 func (n NewToken) check() error {
 	switch n.Kind {
 	case pki.KindVM:
-		if !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid() || n.ProfileID != "" || n.Labels != nil {
-			return errors.New("enroll: a vm join token needs a server id, and no profile or labels")
+		if !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid() || n.ProfileID != "" || n.Labels != nil || n.HostName != "" {
+			return errors.New("enroll: a vm join token needs a server id, and no profile, labels or host name")
 		}
 	case pki.KindHost:
-		if n.ProfileID == "" || n.TargetID != "" {
-			return errors.New("enroll: a host join token needs a profile, and no server id")
+		if n.ProfileID == "" || (n.TargetID != "" && !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid()) {
+			return errors.New("enroll: a host join token needs a profile, and a valid host id if any")
 		}
 	default:
 		return fmt.Errorf("enroll: %q is not a kind of join token", n.Kind)
@@ -257,6 +304,9 @@ func tokenDetails(t Token) map[string]any {
 		d["profile_id"] = t.ProfileID
 		d["labels"] = t.Labels
 	}
+	if t.HostName != "" {
+		d["host_name"] = t.HostName
+	}
 	return d
 }
 
@@ -270,7 +320,7 @@ func (s *Service) GetToken(ctx context.Context, id string) (Token, error) {
 	return t, err
 }
 
-const joinColumns = `id, kind, coalesce(target_id, ''), coalesce(profile_id, ''), labels, created_by, created_at,
+const joinColumns = `id, kind, coalesce(target_id, ''), coalesce(profile_id, ''), labels, coalesce(host_name, ''), created_by, created_at,
 	expires_at, used_at, coalesce(used_by, ''), revoked_at`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -279,7 +329,7 @@ func scanToken(r scanner) (Token, error) {
 	var t Token
 	var labels sql.NullString
 	var used, revoked sql.NullTime
-	if err := r.Scan(&t.ID, &t.Kind, &t.TargetID, &t.ProfileID, &labels, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt,
+	if err := r.Scan(&t.ID, &t.Kind, &t.TargetID, &t.ProfileID, &labels, &t.HostName, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt,
 		&used, &t.UsedBy, &revoked); err != nil {
 		return Token{}, err
 	}
@@ -372,6 +422,21 @@ func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs in
 	}
 	s.notifyRevoked(serials)
 	return tokens, len(serials), nil
+}
+
+// RevokeHostTx revokes, inside tx, a host's usable join tokens and then
+// its certificates (reason deregistered), as when the host is
+// deregistered, and returns how many of each. Call the returned func
+// once tx commits.
+func (s *Service) RevokeHostTx(ctx context.Context, tx *sql.Tx, id string) (tokens, certs int, notify func(), err error) {
+	if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindHost, id); err != nil {
+		return 0, 0, nil, err
+	}
+	serials, err := s.revokeAgentTx(ctx, tx, pki.Identity{Kind: pki.KindHost, ID: id}, ReasonDeregistered)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return tokens, len(serials), func() { s.notifyRevoked(serials) }, nil
 }
 
 // RevokeReplacedTx revokes, inside tx, the server's certificates that
