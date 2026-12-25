@@ -49,7 +49,7 @@ func TestSSHDStepDropIn(t *testing.T) {
 	if fi, err := os.Stat(m.Path(PrincipalsDir)); err != nil || !fi.IsDir() {
 		t.Errorf("principals folder: %v", err)
 	}
-	want := []string{"sshd -t -f " + sshdCandidate, "sshd -t", "systemctl is-active --quiet ssh.service", "systemctl show --property=MainPID ssh.service", "sshd -T", "sshd -T",
+	want := []string{"sshd -T -f /dev/null", "sshd -t -f " + sshdCandidate, "sshd -t", "systemctl is-active --quiet ssh.service", "systemctl show --property=MainPID ssh.service", "sshd -T", "sshd -T",
 		"systemctl try-reload-or-restart ssh.service", "systemctl is-active --quiet ssh.service", "systemctl is-active --quiet sshd.service",
 		"systemctl show --property=MainPID sshd.service", "sshd -T", "sshd -T", "systemctl try-reload-or-restart sshd.service",
 		"systemctl is-active --quiet sshd.service"}

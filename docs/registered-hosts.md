@@ -62,6 +62,14 @@ The gateway connects only to a host whose SSH host key Tidepool has pinned. For 
 
 An agentless host also needs the SSH CA's public keys, which `tidepool keys list` prints, in a file that `TrustedUserCAKeys` names in its `sshd_config`. When the gateway says that a host didn't accept a login, check that file and that the account exists and may log in. Its address can't be a loopback, link-local, multicast or cloud metadata address. The gateway checks the address a name resolves to each time it connects.
 
+From OpenSSH 9.8 on, sshd turns an address away for a while after a few failed logins from it, or after connections that never log in. All users of an agentless host share the address the gateway comes from, so one user's failures can keep everyone out. When the gateway says that the host's sshd takes no new connections right now, exempt that address in the host's `sshd_config` and reload sshd:
+
+```text
+PerSourcePenaltyExemptList 192.0.2.10/32
+```
+
+Use the address the host sees, which sshd's log shows for the gateway's logins: the control server's, that of the NAT in front of it, or a relay's. Older versions of sshd don't know the option and refuse to start with it; `sshd -T -f /dev/null | grep -i persourcepenaltyexemptlist` prints a line when yours does. Logins from that address are then no longer slowed down, so list it only when nobody else can log in from there. `MaxStartups` and `PerSourceMaxStartups` limit how many connections may log in at once, and can turn the gateway away in the same way.
+
 ## Your own account on a host
 
 On a host with an agent, a user can have an account of their own instead of, or beside, a shared one like `deploy`. The agent makes it when they first connect. Two settings allow it: the host's profile, with `login_mode: created` or `both`, and a permission set that names `"@self"`:

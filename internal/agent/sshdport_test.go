@@ -651,13 +651,16 @@ func TestOverlappingAddresses(t *testing.T) {
 		// taken is what the agent notes after it started sshd.
 		taken []string
 	}{
-		"every address first":    {named: []string{v4, lo4}, own: []string{anyV4}},
-		"the loopback first":     {named: []string{lo4, v4}, own: []string{loV4}},
-		"both families":          {named: []string{v4, v6, lo4, "[::1]:22"}, own: []string{anyV4, anyV6}},
-		"a user has every one":   {named: []string{v4, v6}, own: []string{anyV6}, others: []string{anyV4}, taken: []string{v4}},
-		"a user has another":     {named: []string{lo4, v4}, own: []string{loV4}, others: []string{"0500000A:0016"}, taken: []string{v4}},
-		"a user on the loopback": {named: []string{v4, lo4}, own: []string{anyV4}, others: []string{loV4}, taken: []string{lo4}},
-		"a user's other port":    {named: []string{lo4, v4}, own: []string{loV4}, others: []string{"0500000A:0017"}},
+		"every address first":       {named: []string{v4, lo4}, own: []string{anyV4}},
+		"the loopback first":        {named: []string{lo4, v4}, own: []string{loV4}},
+		"both families":             {named: []string{v4, v6, lo4, "[::1]:22"}, own: []string{anyV4, anyV6}},
+		"a user has every one":      {named: []string{v4, v6}, own: []string{anyV6}, others: []string{anyV4}, taken: []string{v4}},
+		"a user has another":        {named: []string{lo4, v4}, own: []string{loV4}, others: []string{"0500000A:0016"}, taken: []string{v4}},
+		"a user on the loopback":    {named: []string{v4, lo4}, own: []string{anyV4}, others: []string{loV4}, taken: []string{lo4}},
+		"another on every IPv6 one": {named: []string{v4, lo4}, own: []string{anyV4}, others: []string{anyV6}},
+		"that, the loopback first":  {named: []string{lo4, v4}, own: []string{loV4}, others: []string{anyV6}},
+		"another on every IPv4 one": {named: []string{v6, "[::1]:22"}, own: []string{anyV6}, others: []string{anyV4}},
+		"a user's other port":       {named: []string{lo4, v4}, own: []string{loV4}, others: []string{"0500000A:0017"}},
 	} {
 		s, m, _ := newContainer(t)
 		bootOf(m, 5)

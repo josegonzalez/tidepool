@@ -780,6 +780,34 @@ func TestHostRefusesTheLogin(t *testing.T) {
 	}
 }
 
+// TestTurnedAway: an sshd that closes the connection before SSH starts,
+// as it does for a while after failed logins, is said to do that, and to
+// be worth another try later.
+func TestTurnedAway(t *testing.T) {
+	t.Parallel()
+	h := newHostEnv(t)
+	for _, said := range []string{"Not allowed at this time\r\n", "Exceeded MaxStartups\r\n", "-"} {
+		h.sshd.mu.Lock()
+		h.sshd.turnAway = said
+		h.sshd.mu.Unlock()
+		msg := h.refused("db-1", h.key)
+		for _, want := range []string{"the host's sshd takes no new connections from Tidepool right now", "try again in a minute", "PerSourcePenalties"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%q: %q doesn't say %q", said, msg, want)
+			}
+		}
+	}
+	// One that began SSH, or that isn't sshd, is another failure.
+	for _, said := range []string{"SSH-2.0-x\r\n", "hello\r\nSSH-2.0-x\r\n", strings.Repeat("x", 2*maxGreeting)} {
+		h.sshd.mu.Lock()
+		h.sshd.turnAway = said
+		h.sshd.mu.Unlock()
+		if msg := h.refused("db-1", h.key); strings.Contains(msg, "takes no new connections") {
+			t.Errorf("%q: %q", said, msg)
+		}
+	}
+}
+
 func TestHostSessionLimitMessages(t *testing.T) {
 	t.Parallel()
 	var h *hostEnv

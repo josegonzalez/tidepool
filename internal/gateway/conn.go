@@ -881,7 +881,8 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		}
 		return s.ownAccount(ctx, c, u, t)
 	}
-	cc, chans, reqs, err := ssh.NewClientConn(nc, net.JoinHostPort(t.Name, strconv.Itoa(SSHPort)), &ssh.ClientConfig{
+	greeted := &greeting{Conn: nc}
+	cc, chans, reqs, err := ssh.NewClientConn(greeted, net.JoinHostPort(t.Name, strconv.Itoa(SSHPort)), &ssh.ClientConfig{
 		User:              t.Login,
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
 		HostKeyCallback:   hostKey,
@@ -905,6 +906,12 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 			s.log.Warn("gateway: a host didn't accept a login", slog.String("host", t.Agent.ID), slog.String("login", t.Login),
 				slog.String("error", err.Error()))
 			err = hostLoginRefusal(t)
+		default:
+			if said, away := greeted.turnedAway(); away {
+				s.log.Warn("gateway: sshd turned the gateway away", slog.String("server", t.Agent.String()),
+					slog.String("said", said), slog.String("error", err.Error()))
+				err = turnedAwayRefusal(t)
+			}
 		}
 		return nil, nil, err
 	}

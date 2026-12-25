@@ -486,6 +486,9 @@ type testSSHD struct {
 	plain bool
 	// refuseLogin is an account it lets nobody log in to.
 	refuseLogin string
+	// turnAway, when set, has it write that to a new connection, unless
+	// it is "-", and close it.
+	turnAway string
 	// exec, when set, runs the commands the tiny shell doesn't know, and
 	// returns their exit status.
 	exec func(command string, ch ssh.Channel) uint32
@@ -595,6 +598,16 @@ func (d *testSSHD) authorizedHostKeys() []string {
 }
 
 func (d *testSSHD) serve(c net.Conn, cfg *ssh.ServerConfig) {
+	d.mu.Lock()
+	away := d.turnAway
+	d.mu.Unlock()
+	if away != "" {
+		if away != "-" {
+			_, _ = io.WriteString(c, away)
+		}
+		_ = c.Close()
+		return
+	}
 	sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		_ = c.Close()
