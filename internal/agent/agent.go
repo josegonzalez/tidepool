@@ -197,6 +197,9 @@ type Agent struct {
 	secLast tunnel.DotfilesAnswer
 	// secRun is the refresh under way, nil for none.
 	secRun atomic.Pointer[secretsRun]
+	// stop keeps a refresh and a run of the dotfiles from starting once a
+	// stop's final push began.
+	stop finalPush
 }
 
 const (
@@ -277,7 +280,8 @@ func New(o Options) (*Agent, error) {
 		runner = ExecSyncRunner{Executable: o.Executable, Credential: true}
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
-	a.sync.quiesce = a.stopSecretsRefresh
+	a.stop.clock = a.clock
+	a.sync.quiesce = a.beginFinalPush
 	a.boot.syncRestore = a.sync.restore
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
@@ -616,22 +620,31 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	// holding is set while an upgrade waits for the bootstrap, and
 	// unheld says that it may go on.
 	holding, unheld := false, make(chan struct{}, 1)
+	// arrived ends the wait's hold on new runs (await).
+	arrived := func() {}
+	defer func() { arrived() }()
 	upgrade := func() bool {
 		for ctx.Err() == nil {
 			at, ok := a.upgradeAt(sv)
 			if !ok {
+				arrived()
 				return false
 			}
 			if wait := a.clock.Until(at); wait > 0 {
+				arrived()
 				upgradeAt.Reset(wait)
 				return false
 			}
 			// A new process would kill or orphan the bootstrap under way
 			// and run its steps again, so the upgrade waits until the run
-			// has ended, and no run starts while it is tried.
+			// has ended, and no run starts while it is tried. Nor does one
+			// the owner asks for while it waits.
 			if !a.boot.claim() {
 				if !holding {
 					holding = true
+					again := a.boot.await()
+					arrived()
+					arrived = again
 					a.log.Info("agent: holding the upgrade until the bootstrap ends", slog.String("target", sv))
 					go func() {
 						a.boot.waitIdle(sctx)
@@ -643,6 +656,7 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 				}
 				return false
 			}
+			arrived()
 			failed := a.upgrade(ctx, id, sv, func() {
 				stop()
 				_ = t.Close()

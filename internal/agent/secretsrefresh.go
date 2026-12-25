@@ -20,8 +20,8 @@ const secretsRefreshTimeout = 2 * time.Minute
 // dotfiles (startDotfiles), the refresh isn't the stream's: it goes on
 // when the stream or its tunnel ends, on a limit of its own, and
 // reports its end in a secrets message (secretsRefresh). An upgrade
-// waits for it, and none starts while an upgrade may replace the
-// process. The bootstrap's secrets step and a refresh run one at a
+// waits for it, and none starts while an upgrade waits or may replace the
+// process, or once a stop's final push began (finalPush). The bootstrap's secrets step and a refresh run one at a
 // time.
 func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
@@ -50,9 +50,14 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 	if life == nil || (*life).Err() != nil {
 		return tunnel.DotfilesAnswer{Error: "the agent is stopping"}
 	}
+	a.stop.mu.Lock()
+	defer a.stop.mu.Unlock()
+	if a.stop.stopping() {
+		return tunnel.DotfilesAnswer{Error: stoppingError}
+	}
 	release, ok := a.boot.hold()
 	if !ok {
-		return tunnel.DotfilesAnswer{Error: "the agent is upgrading; try again in a moment"}
+		return tunnel.DotfilesAnswer{Error: upgradingError}
 	}
 	if !o.secMu.TryLock() {
 		release()
@@ -67,10 +72,14 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 		defer close(run.done)
 		// The next refresh may have started by then.
 		defer a.secRun.CompareAndSwap(run, nil)
-		a.secretsRefresh(ctx, h.Run)
+		end, last := a.secretsRefresh(ctx, h.Run)
 		// The refresh is over for the control server once it has the end,
-		// so another may start before the end goes out.
+		// so another may start before anything can send it, which takes
+		// secEndMu.
+		a.secEndMu.Lock()
+		a.secEnd, a.secLast = end, last
 		o.secMu.Unlock()
+		a.secEndMu.Unlock()
 		a.sendSecretsEnd()
 	})
 	return tunnel.DotfilesAnswer{Started: true}
@@ -103,12 +112,13 @@ func (a *Agent) stopSecretsRefresh(ctx context.Context) {
 
 // secretsRefresh reads the plan again, so refs changed or removed since
 // the server started apply, and runs the secrets step with it, on its
-// own limit, then keeps how it ended for sendSecretsEnd, with the run's
-// id: the secrets fetched and skipped, by name and store, never a value. A failure to fetch changes nothing: the
-// step writes nothing until every ref it needs was fetched. One while
-// it writes leaves the variables as they were, and may leave some files
-// with their new values (fetchSecrets).
-func (a *Agent) secretsRefresh(ctx context.Context, run int64) {
+// own limit, and returns how it ended with the run's id, as a message and
+// as the answer to a probe: the secrets fetched and skipped, by name and
+// store, never a value. A failure to fetch changes nothing: the step
+// writes nothing until every ref it needs was fetched. One while it writes
+// leaves the variables as they were, and may leave some files with their
+// new values (fetchSecrets).
+func (a *Agent) secretsRefresh(ctx context.Context, run int64) ([]byte, tunnel.DotfilesAnswer) {
 	ctx, cancel := context.WithTimeout(ctx, secretsRefreshTimeout)
 	defer cancel()
 	detail, err := a.refreshSecrets(ctx)
@@ -127,9 +137,7 @@ func (a *Agent) secretsRefresh(ctx context.Context, run int64) {
 	end := fit(tunnel.MaxSecretsBody, keepStart(detail, maxStepOutput), "", func(d string) any {
 		return gen.AgentSecretsMessage{Run: run, Status: status, Detail: &d}
 	})
-	a.secEndMu.Lock()
-	a.secEnd, a.secLast = end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
-	a.secEndMu.Unlock()
+	return end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
 }
 
 // refreshSecrets reads the plan and runs its secrets step. A network
