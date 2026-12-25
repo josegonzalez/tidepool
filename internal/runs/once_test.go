@@ -201,6 +201,17 @@ func TestKeepRefusedByAQuota(t *testing.T) {
 		t.Errorf("the job ended as %+v", j)
 	}
 
+	// Nor is one that is being terminated: the job doesn't point its
+	// owner to a server that goes away.
+	j, c = e.running(StartRequest{KeepOnFailure: true})
+	if _, _, err := e.Service.TerminateFor(e.Ctx, j.VMID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	c.end(result(j, jobrun.StateExited, 1), 0)
+	if j = e.done(j.ID); j.State != StateFailed || j.ServerKept || j.KeepRefused != "" || !e.vm(j.VMID).Job {
+		t.Errorf("the job ended as %+v", j)
+	}
+
 	// An end that finds the job ended keeps nothing.
 	j, c = e.running(StartRequest{KeepOnFailure: true})
 	e.exec(`UPDATE run_jobs SET state = 'canceled' WHERE id = ?`, j.ID)

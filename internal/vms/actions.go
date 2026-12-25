@@ -289,10 +289,12 @@ func (s *Service) createFor(ctx context.Context, c Creator, req CreateRequest, f
 // lifetime rules. The owner's server quotas are checked as for one more
 // server (§7.21): when a `block` or `stop` quota refuses it, nothing
 // changes and refused says why, for the caller to terminate the server
-// as a job that keeps nothing does.
+// as a job that keeps nothing does. A server that is being terminated,
+// or was, can't be kept: that is ErrNotFound, whatever the quotas say.
 func (s *Service) KeepJobTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, id string) (refused string, err error) {
 	var owner sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM vms WHERE id = ? AND is_job = 1`, id).Scan(&owner); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM vms WHERE id = ? AND is_job = 1
+		AND state NOT IN ('terminating', 'terminated')`, id).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
