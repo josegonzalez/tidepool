@@ -68,6 +68,13 @@ func (f *Fake) Config() objstore.Config {
 		SecretAccessKey: SecretAccessKey}
 }
 
+// HTTP is a client for the fake's requests with connections of its own.
+// Those of http.DefaultTransport are shared by every test of the binary,
+// and each httptest.Server closes the idle ones as it closes, which can
+// fail another test's request as it is answered: "CloseIdleConnections
+// called" (#248).
+func (f *Fake) HTTP() *http.Client { return f.srv.Client() }
+
 // Put stores an object directly.
 func (f *Fake) Put(key string, body []byte) {
 	f.mu.Lock()

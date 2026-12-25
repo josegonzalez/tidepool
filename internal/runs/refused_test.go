@@ -46,14 +46,19 @@ func TestRefusedSessions(t *testing.T) {
 			c.refuse(gateway.CodeHopFailed, hopMsg)
 		}
 		c := e.next()
-		if sent, _ := c.sess.sent(); !starts(c) || sent == "" {
-			t.Fatalf("the session that gets through runs %q, sent %q", c.req.Command, sent)
+		if !starts(c) {
+			t.Fatalf("the session that gets through runs %q", c.req.Command)
 		}
 		c.started()
 		j = e.await(j.ID, func(j Job) bool { return j.attached == attachStarted })
 		c.end(result(j, jobrun.StateExited, 0), 0)
 		if j = e.done(j.ID); j.State != StatePassed {
 			t.Errorf("the job ended as %+v", j)
+		}
+		// The runner writes the token after it opens the session, so what
+		// was sent is known once the session has ended.
+		if sent, closed := c.sess.sent(); sent != j.token+"\n" || !closed {
+			t.Errorf("the session that gets through was sent %q, closed %v", sent, closed)
 		}
 		if n := strings.Count(e.Logs.String(), "waiting for its agent"); n != 1 {
 			t.Errorf("the wait for the agent was logged %d times", n)

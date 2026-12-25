@@ -18,7 +18,7 @@ func TestPutCopyDelete(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestPutCopyDeleteErrors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestPutCopyDeleteErrors(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cfg := f.Config()
 	cfg.Endpoint = srv.URL
-	c, _ = objstore.New(cfg, nil, nil)
+	c, _ = objstore.New(cfg, nil, srv.Client())
 	if err := c.Copy(ctx, "k", "j"); err == nil {
 		t.Error("Copy took an error body")
 	}
@@ -97,7 +97,7 @@ func TestPutReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}

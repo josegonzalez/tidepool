@@ -71,6 +71,7 @@ func newArchiveEnv(t *testing.T) *archiveEnv {
 			r := e.config().Retention.Recordings
 			return Retention{ArchiveAfter: r.ArchiveAfter.Std(), Local: r.Local.Std(), Archive: r.Archive.Std()}
 		},
+		HTTP: e.s3.HTTP(),
 		// Plenty of room, whatever the machine running the tests has.
 		FreeSpace: func(string) (int64, error) { return 1 << 40, nil },
 		Clock:     e.clock, Logger: log})

@@ -32,13 +32,22 @@ type cloud struct {
 // store could, which no error may repeat.
 const echoed = "denied: token header.claims.signature vault-token aws-secret gcp-access azure-access value s3cret-value"
 
+// storeClient is NewHTTPClient's client on connections of srv's own: any
+// test's httptest.Server closes the idle ones of http.DefaultTransport as
+// it closes, which can fail a request being answered (#248).
+func storeClient(srv *httptest.Server) *http.Client {
+	c := NewHTTPClient(5 * time.Second)
+	c.Transport = srv.Client().Transport
+	return c
+}
+
 func newCloud(t *testing.T) (*cloud, *Fetcher) {
 	t.Helper()
 	c := &cloud{fail: map[string]int{}, answer: map[string]string{}}
 	c.srv = httptest.NewServer(http.HandlerFunc(c.serve))
 	t.Cleanup(c.srv.Close)
 	u := c.srv.URL
-	return c, &Fetcher{HTTP: NewHTTPClient(5 * time.Second), Now: func() time.Time { return time.Unix(1700000000, 0) },
+	return c, &Fetcher{HTTP: storeClient(c.srv), Now: func() time.Time { return time.Unix(1700000000, 0) },
 		AWSSTS: u + "/sts/%s/", AWSSecrets: u + "/secretsmanager/%s/", GCPSTS: u + "/gsts", GCPIAM: u + "/giam", GCPSecrets: u + "/gsm",
 		AzureLogin: u + "/login"}
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -155,7 +154,7 @@ func TestS3(t *testing.T) {
 	oc := f.Config()
 	cfg.Storage.ObjectStorage = config.ObjectStorage{Endpoint: oc.Endpoint, Bucket: oc.Bucket, Region: oc.Region,
 		Prefix: "/tidepool/", AccessKeyID: config.Secret(oc.AccessKeyID), SecretAccessKey: config.Secret(oc.SecretAccessKey)}
-	b, err := archive.For(archive.Options{Config: func() *config.Config { return cfg }})
+	b, err := archive.For(archive.Options{Config: func() *config.Config { return cfg }, HTTP: f.HTTP()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +172,7 @@ func TestS3(t *testing.T) {
 	// old prefix is still found.
 	cfg2 := *cfg
 	cfg2.Storage.ObjectStorage.Prefix = ""
-	b2, _ := archive.For(archive.Options{Config: func() *config.Config { return &cfg2 }, HTTP: http.DefaultClient})
+	b2, _ := archive.For(archive.Options{Config: func() *config.Config { return &cfg2 }, HTTP: f.HTTP()})
 	if ref2, err := b2.Put(ctx, "recordings/k.cast", p, size, sum); err != nil || ref2 != "s3:recordings/k.cast" {
 		t.Fatalf("Put without a prefix = %q, %v", ref2, err)
 	}

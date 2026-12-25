@@ -147,7 +147,7 @@ func newCredCloud(t *testing.T) (*credCloud, *Fetcher) {
 	c.srv = httptest.NewServer(http.HandlerFunc(c.serve))
 	t.Cleanup(c.srv.Close)
 	u := c.srv.URL
-	return c, &Fetcher{HTTP: NewHTTPClient(5 * time.Second), Now: func() time.Time { return time.Unix(1700000000, 0).UTC() },
+	return c, &Fetcher{HTTP: storeClient(c.srv), Now: func() time.Time { return time.Unix(1700000000, 0).UTC() },
 		AWSSTS: u + "/sts/%s/", AWSSecrets: u + "/secretsmanager/%s/", GCPIAM: u + "/giam", GCPSecrets: u + "/gsm",
 		GCPOAuth: u + "/goauth", AzureLogin: u + "/login"}
 }

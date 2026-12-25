@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,6 +205,9 @@ type Options struct {
 	// Queue runs the archive's jobs (retention.go). Optional: without
 	// it nothing is archived, deleted or rehydrated.
 	Queue *jobs.Queue
+	// HTTP makes the S3 archive backend's requests; http.DefaultClient
+	// when nil.
+	HTTP *http.Client
 	// FreeSpace returns the space available on the filesystem holding
 	// a path, for the disk reserve; statfs when nil.
 	FreeSpace func(path string) (int64, error)

@@ -128,7 +128,7 @@ func (s *Service) backend() (archive.Backend, error) {
 	if s.o.Config == nil {
 		return nil, archive.ErrNoBackend
 	}
-	return archive.For(archive.Options{Config: s.o.Config, Clock: s.clk})
+	return archive.For(archive.Options{Config: s.o.Config, HTTP: s.o.HTTP, Clock: s.clk})
 }
 
 // backendOf returns the backend of an archived recording's ref, with
