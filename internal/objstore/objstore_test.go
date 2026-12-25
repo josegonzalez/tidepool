@@ -68,7 +68,7 @@ func TestNew(t *testing.T) {
 func TestPresignErrors(t *testing.T) {
 	t.Parallel()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestPresignErrors(t *testing.T) {
 	}
 }
 
-func do(t *testing.T, method, u string, body []byte) (int, []byte) {
+func do(t *testing.T, f *objstoretest.Fake, method, u string, body []byte) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(method, u, bytes.NewReader(body))
 	if err != nil {
@@ -94,7 +94,7 @@ func do(t *testing.T, method, u string, body []byte) (int, []byte) {
 	if body == nil {
 		req.Body = nil
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := f.HTTP().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,28 +110,28 @@ func TestFakeRoundTrip(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	clk := func() time.Time { return now }
 	f := objstoretest.New(t, clk)
-	c, err := objstore.New(f.Config(), clk, nil)
+	c, err := objstore.New(f.Config(), clk, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, put, _ := c.Presign(objstore.OpPut, "p/u/a", "", 5, time.Minute)
-	if code, _ := do(t, http.MethodPut, put, []byte("hello")); code != 200 {
+	if code, _ := do(t, f, http.MethodPut, put, []byte("hello")); code != 200 {
 		t.Fatalf("PUT = %d", code)
 	}
 	// The signed length is the only length the URL takes.
-	if code, _ := do(t, http.MethodPut, put, []byte("hello!")); code != 403 {
+	if code, _ := do(t, f, http.MethodPut, put, []byte("hello!")); code != 403 {
 		t.Errorf("a longer PUT = %d", code)
 	}
 	_, get, _ := c.Presign(objstore.OpGet, "p/u/a", "", -1, time.Minute)
-	if code, b := do(t, http.MethodGet, get, nil); code != 200 || string(b) != "hello" {
+	if code, b := do(t, f, http.MethodGet, get, nil); code != 200 || string(b) != "hello" {
 		t.Errorf("GET = %d %q", code, b)
 	}
 	// A URL for one key doesn't reach another.
-	if code, _ := do(t, http.MethodGet, strings.Replace(get, "/p/u/a?", "/p/v/a?", 1), nil); code != 403 {
+	if code, _ := do(t, f, http.MethodGet, strings.Replace(get, "/p/u/a?", "/p/v/a?", 1), nil); code != 403 {
 		t.Errorf("another key = %d", code)
 	}
 	// Nor another method.
-	if code, _ := do(t, http.MethodDelete, get, nil); code != 403 {
+	if code, _ := do(t, f, http.MethodDelete, get, nil); code != 403 {
 		t.Errorf("another method = %d", code)
 	}
 	f.Put("p/u/b", []byte("xy"))
@@ -148,7 +148,7 @@ func TestFakeRoundTrip(t *testing.T) {
 		t.Errorf("Exists none = %v %v", ok, err)
 	}
 	_, del, _ := c.Presign(objstore.OpDelete, "p/u/a", "", -1, time.Minute)
-	if code, _ := do(t, http.MethodDelete, del, nil); code != 204 {
+	if code, _ := do(t, f, http.MethodDelete, del, nil); code != 204 {
 		t.Errorf("DELETE = %d", code)
 	}
 	if _, ok := f.Get("p/u/a"); ok {
@@ -156,7 +156,7 @@ func TestFakeRoundTrip(t *testing.T) {
 	}
 	// An expired URL is refused.
 	now = now.Add(2 * time.Minute)
-	if code, _ := do(t, http.MethodGet, get, nil); code != 403 {
+	if code, _ := do(t, f, http.MethodGet, get, nil); code != 403 {
 		t.Errorf("expired GET = %d", code)
 	}
 	if f.Count(http.MethodGet) == 0 {
@@ -167,7 +167,7 @@ func TestFakeRoundTrip(t *testing.T) {
 func TestOpenAndPresignPut(t *testing.T) {
 	t.Parallel()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestClientErrors(t *testing.T) {
 	t.Parallel()
 	f := objstoretest.New(t, nil)
 	f.Fail = func(*http.Request) int { return http.StatusInternalServerError }
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}

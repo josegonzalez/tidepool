@@ -80,6 +80,10 @@ type env struct {
 	dialErr error
 	traffic int
 	app     http.Handler
+	// serving counts the site's requests whose handlers haven't returned,
+	// and served tells of each that has.
+	serving int
+	served  *sync.Cond
 	// hub, when set, is where servers' ports are dialed: through their
 	// agents' tunnels, in place of the app's address.
 	hub *tunnel.Hub
@@ -92,6 +96,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{Env: vmstest.New(t, nil), t: t, sessions: &fakeSessions{dead: map[string]bool{}, admin: map[string]bool{vmstest.Ada: true}}}
+	e.served = sync.NewCond(&e.mu)
 	e.Config.Users.Preview.Domain = domain
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
@@ -137,7 +142,19 @@ func newEnv(t *testing.T) *env {
 	srv := server.New(server.Options{Config: cfg, Logger: slog.New(slog.DiscardHandler), Clock: e.Clock, Registry: prometheus.NewRegistry(),
 		Middleware: []func(http.Handler) http.Handler{refuse},
 		Hosts:      []server.Host{{Label: "preview", Match: e.svc.Claims, Handler: e.svc.Handler()}}})
-	e.site = httptest.NewServer(srv.Handler())
+	site := srv.Handler()
+	e.site = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		e.serving++
+		e.mu.Unlock()
+		defer func() {
+			e.mu.Lock()
+			e.serving--
+			e.mu.Unlock()
+			e.served.Broadcast()
+		}()
+		site.ServeHTTP(w, r)
+	}))
 	t.Cleanup(e.site.Close)
 	return e
 }
@@ -182,7 +199,11 @@ func (e *env) do(method, host, path string, headers ...string) (*http.Response, 
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Add(headers[i], headers[i+1])
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// The site's own connections: any test's httptest.Server closes the
+	// idle ones of http.DefaultTransport as it closes, which can fail a
+	// request being answered (#248).
+	client := *e.site.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
@@ -559,7 +580,12 @@ func TestPublicPreview(t *testing.T) {
 	if e.last().Header.Get("Authorization") != "Bearer app-token" || e.last().Method != http.MethodPost {
 		t.Errorf("the app's request = %s %v", e.last().Method, e.last().Header)
 	}
+	// A client can have its response before the proxy counts the end of the
+	// request's traffic, which it does as the handler returns.
 	e.mu.Lock()
+	for e.serving > 0 {
+		e.served.Wait()
+	}
 	dialed, traffic := slices.Clone(e.dialed), e.traffic
 	e.mu.Unlock()
 	if len(dialed) == 0 || dialed[0] != v.ID+":3000" || traffic != 4 {
@@ -990,7 +1016,7 @@ func TestAppHeadersAndTrailers(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Host, req.Trailer = host(p), http.Header{"X-Sum": {"abc"}}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.site.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

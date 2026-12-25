@@ -10,7 +10,7 @@ import (
 func TestFakeCopy(t *testing.T) {
 	t.Parallel()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}

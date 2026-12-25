@@ -98,7 +98,7 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 			return recording.TargetInfo{}, nil
 		},
 		DataDir: func() string { return h.dir }, Config: func() *config.Config { return cfg }, Queue: h.q, Clock: clk,
-		FreeSpace: func(string) (int64, error) { return 1 << 40, nil }})
+		HTTP: h.s3.HTTP(), FreeSpace: func(string) (int64, error) { return 1 << 40, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

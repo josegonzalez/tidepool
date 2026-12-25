@@ -123,7 +123,7 @@ func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...fu
 			return recording.TargetInfo{}, nil
 		},
 		DataDir: func() string { return s.dataDir }, Config: func() *config.Config { return s.Config }, Queue: s.Queue,
-		FreeSpace: s.freeSpace, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
+		HTTP: s.ObjectStorageHTTP, FreeSpace: s.freeSpace, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

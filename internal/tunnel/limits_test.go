@@ -76,9 +76,9 @@ func TestMessageBudgetCarriesAcrossTunnels(t *testing.T) {
 	c2 := e.dial(t, "vm1", 10)
 	waitDone(t, first.Done(), "the first tunnel")
 	second := e.waitTunnel(t, "vm1")
-	if err := c2.Send("note", json.RawMessage(`2`)); err != nil {
-		t.Fatal(err)
-	}
+	// The control server closes the tunnel as it reads this message, which
+	// may be before Send returns: Send then says the stream is closed.
+	_ = c2.Send("note", json.RawMessage(`2`))
 	waitDone(t, second.Done(), "the second tunnel")
 	eventually(t, func() bool {
 		return strings.Contains(e.logs.String(), "the agent sent control messages faster than it may")

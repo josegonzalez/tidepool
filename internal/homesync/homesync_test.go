@@ -26,11 +26,7 @@ type store struct {
 	fake   *objstoretest.Fake
 	client *objstore.Client
 	// http makes the store's presigned requests on connections of its
-	// own. http.DefaultTransport is shared by every test of the binary,
-	// and each fake's httptest.Server closes that transport's idle
-	// connections as its test ends, which fails a request of another
-	// test whose connection has just been handed back: "CloseIdleConnections
-	// called" (#248).
+	// own (objstoretest.Fake.HTTP).
 	http *http.Client
 	// before, when set, runs before each batch is presigned.
 	before func(ops []homesync.Op) error
@@ -40,13 +36,11 @@ type store struct {
 func newStore(t *testing.T) *store {
 	t.Helper()
 	f := objstoretest.New(t, nil)
-	c, err := objstore.New(f.Config(), nil, nil)
+	c, err := objstore.New(f.Config(), nil, f.HTTP())
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := &http.Transport{}
-	t.Cleanup(tr.CloseIdleConnections)
-	return &store{fake: f, client: c, http: &http.Client{Transport: tr}}
+	return &store{fake: f, client: c, http: f.HTTP()}
 }
 
 // engine is an Engine that runs job with b, over the store's connections.
