@@ -54,9 +54,11 @@ const (
 
 // Sees reports whether the principal may see the session: its user, the
 // owner of its server, or an admin acting as one, through a token that
-// isn't limited to other servers.
+// isn't limited to other servers. A token limited to servers sees no
+// registered host's session.
 func Sees(p *auth.Principal, s recording.Session) bool {
-	if p == nil || (s.TargetKind == pki.KindVM && !p.AllowsServer(s.TargetID)) {
+	if p == nil || (s.TargetKind == pki.KindVM && !p.AllowsServer(s.TargetID)) ||
+		(s.TargetKind != pki.KindVM && p.ServerLimited()) {
 		return false
 	}
 	return p.ActsAsAdmin() || s.UserID == p.User.ID || (s.OwnerID != "" && s.OwnerID == p.User.ID)

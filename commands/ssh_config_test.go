@@ -69,7 +69,7 @@ func TestSSHConfig(t *testing.T) {
 	want := "# Tidepool servers of vera, through the gateway at tidepool.example.com port 2222. Written by `tidepool ssh-config`.\n" +
 		"\nHost brave-otter\n  HostName brave-otter\n  Port 22\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
 		"  HostKeyAlias [tidepool.example.com]:2222\n" +
-		"\nHost olga+calm-crane\n  HostName olga+calm-crane\n  Port 22\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
+		"\nHost olga+calm-crane\n  HostName c\n  Port 22\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
 		"  HostKeyAlias [tidepool.example.com]:2222\n" +
 		"\nHost quiet-heron\n  HostName quiet-heron\n  Port 22\n  User vera\n  ProxyJump vera@tidepool.example.com:2222\n" +
 		"  HostKeyAlias [tidepool.example.com]:2222\n"

@@ -76,10 +76,18 @@ func TestConnect(t *testing.T) {
 	if got := read(moshArgs); got != "--ssh=ssh -p 2222\n--\n"+forwardID+"@tidepool.example.com\ntmux\nnew\n-A\n-s\na b\n" {
 		t.Errorf("mosh args %q", got)
 	}
-	// <owner>+<name> goes to the gateway as it is, without the API,
-	// and so does a name that is none of the caller's servers.
-	w.meErr, w.listErr = true, true
-	for _, name := range []string{"omar+calm-heron", "jose@example.com+calm-heron", "a+b+calm-heron", "omar+" + forwardOtherID} {
+	// <owner>+<name> of a server shared with the caller is named by its
+	// id, as a registered host may have the name. Anything else of that
+	// form goes to the gateway as it is, and so does a name that is none
+	// of the caller's servers.
+	w.vms = append(w.vms, gen.VM{Id: forwardOtherID, Name: "calm-heron", Owner: "olga", OwnerId: "u3", State: gen.VMStateStopped,
+		Access: &[]gen.ServerAction{gen.ServerActionConnect}})
+	ok(t, sshCLI("olga+calm-heron")...)
+	if got := read(sshArgs); got != "-p\n2222\n"+forwardOtherID+"@tidepool.example.com\n" {
+		t.Errorf("ssh to a shared server: args %q", got)
+	}
+	w.meErr = true
+	for _, name := range []string{"omar+calm-heron", "jose@example.com+calm-heron", "a+b+calm-heron", "root+db-1", "omar+" + forwardOtherID} {
 		ok(t, sshCLI(name)...)
 		if got := read(sshArgs); got != "-p\n2222\n"+name+"@tidepool.example.com\n" {
 			t.Errorf("ssh %s: args %q", name, got)
@@ -118,6 +126,7 @@ func TestConnect(t *testing.T) {
 		{"an owner shaped like an option", nil, []string{"--", "-x+brave-otter"}, "isn't a server's name or id"},
 		{"an owner with a space", nil, []string{"o mar+brave-otter"}, "isn't a server's name or id"},
 		{"no owner", nil, []string{"+brave-otter"}, "isn't a server's name or id"},
+		{"the shared servers can't be read", func(w *forwardWorld) { w.sharedErr = true }, []string{"olga+calm-heron"}, "broken"},
 		{"no name after the owner", nil, []string{"omar+"}, "isn't a server's name or id"},
 		{"a bad name after the owner", nil, []string{"omar+Brave"}, "isn't a server's name or id"},
 		{"a live session", nil, []string{"join+" + forwardOtherID}, "tidepool sessions join " + forwardOtherID},

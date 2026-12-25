@@ -67,6 +67,9 @@ type ConnectOptions struct {
 	// Sharing, when set, reads the servers shared with a user
 	// (§7.17.1, auth.Service); without it a user reaches only their own.
 	Sharing Sharing
+	// Hosts, when set, finds the registered hosts a user has logins on
+	// (§7.35, hosts.Service).
+	Hosts Hosts
 	// WaitTimeout bounds waiting for a server to be running,
 	// DefaultWaitTimeout when zero, and MaxListed how many servers the
 	// menu lists, DefaultMaxListed when zero. How long the menu waits
@@ -111,8 +114,8 @@ func Connector(o ConnectOptions) Resolver {
 
 // Jumper finds the user's server a ProxyJump names (§7.11.2): a host
 // that is the name or id of one of the user's own servers that aren't
-// terminated, routed as the SSH address of it is. Any other host names
-// none, so a jump never creates a server.
+// terminated, or of a registered host, routed as the SSH address of it
+// is. Any other host names none, so a jump never creates a server.
 func Jumper(o ConnectOptions) JumpResolver {
 	return newConnector(o).jump
 }
@@ -128,19 +131,24 @@ func (c *connector) jump(ctx context.Context, u auth.User, host string) (Route, 
 		}
 	}
 	if !a.id && !vms.ValidName(a.ref) {
-		return Route{}, false, nil
+		return c.registeredHost(ctx, u, host)
 	}
-	v, found, err := c.find(ctx, u, a)
-	if err != nil || !found {
+	v, r, err := c.named(ctx, u, a, host)
+	switch {
+	case r != nil:
+		return *r, true, err
+	case err != nil:
 		// A name several shared servers have names none here: a jump
 		// has nowhere to say so.
 		if errors.As(err, new(*Refusal)) {
 			err = nil
 		}
 		return Route{}, false, err
+	case v.ID == "":
+		return Route{}, false, nil
 	}
-	r, err := c.route(ctx, u, v)
-	return r, true, err
+	route, err := c.route(ctx, u, v)
+	return route, true, err
 }
 
 // newConnector is a connector with o's defaults filled in.
@@ -241,17 +249,31 @@ func (c *connector) resolve(ctx context.Context, u auth.User, requested string) 
 func (c *connector) resolveAddress(ctx context.Context, u auth.User, requested string, host bool) (Route, error) {
 	a, err := parseAddress(requested, u.Username, vms.Login(u.Username, u.UID))
 	if err != nil {
+		// A host's name may hold what a server's can't.
+		if r, ok, herr := c.registeredHost(ctx, u, requested); !host && (ok || herr != nil) {
+			return r, herr
+		}
 		return Route{}, err
 	}
 	if a.ref == "" {
 		return Route{Connect: c.menu(u)}, nil
 	}
-	v, found, err := c.find(ctx, u, a)
+	v, r, err := c.named(ctx, u, a, requested)
 	switch {
+	case r != nil && host:
+		return Route{}, noServerNamed(a.ref)
+	case r != nil && a.self && !strings.Contains(requested, "+"):
+		// An address that only names the user, as ssh sends by itself,
+		// opens the menu rather than a host.
+		return Route{Connect: c.menu(u)}, nil
+	case r != nil:
+		return *r, err
 	case err != nil:
 		return Route{}, err
-	case found:
+	case v.ID != "":
 		return c.route(ctx, u, v)
+	}
+	switch {
 	case a.owner != "":
 		return Route{}, noSharedServer(requested, u.Username)
 	case a.self:
@@ -327,12 +349,68 @@ func (c *connector) shared(ctx context.Context, u auth.User) (map[string]auth.Se
 	return c.o.Sharing.SharedServers(ctx, u.ID)
 }
 
+// named returns what the address, requested as it was typed, names for
+// the user (§7.11.2): a server, or the route to a registered host, which
+// may come with the *Refusal of it, or neither. The user's own servers
+// come first, and so does a server's id, then the registered hosts they
+// can see, and then the servers shared with them: another user picks the
+// name of a server they share, so it must not take a host's place.
+func (c *connector) named(ctx context.Context, u auth.User, a address, requested string) (vms.VM, *Route, error) {
+	v, found, err := c.findOwn(ctx, u, a)
+	if found || err != nil {
+		return v, nil, err
+	}
+	r, isHost, err := c.registeredHost(ctx, u, requested)
+	if err != nil && !isHost {
+		return vms.VM{}, nil, err
+	}
+	v, found, serr := c.findShared(ctx, u, a)
+	if !isHost {
+		if !found {
+			return vms.VM{}, nil, serr
+		}
+		return v, nil, nil
+	}
+	if !found {
+		return vms.VM{}, &r, err
+	}
+	hint := fmt.Sprintf("A server %s shared with you has the same name; its id reaches it: %s", shown(v.OwnerName), v.ID)
+	r.Target.SharedHint = hint
+	if next := r.Connect; next != nil {
+		r.Connect = func(ctx context.Context, term *Term) (Target, error) {
+			t, err := next(ctx, term)
+			t.SharedHint = hint
+			return t, err
+		}
+	}
+	if ref, ok := errors.AsType[*Refusal](err); ok {
+		err = &Refusal{Code: ref.Code, Message: withHint(hint, ref.Message)}
+	}
+	return vms.VM{}, &r, err
+}
+
+// withHint is msg with the hint, if any, as a sentence after it.
+func withHint(hint, msg string) string {
+	if hint == "" {
+		return msg
+	}
+	return msg + ". " + hint
+}
+
 // find returns the server, not terminated, the address names for the
-// user (§7.11.2): by id, their own or one shared with them; by name,
-// their own first, then the one shared with them of that name, which
-// <owner>+<name> names when several are. A name several shared servers
-// have is a *Refusal that lists them.
+// user, leaving out registered hosts: their own first, then the one
+// shared with them (findOwn, findShared).
 func (c *connector) find(ctx context.Context, u auth.User, a address) (vms.VM, bool, error) {
+	v, found, err := c.findOwn(ctx, u, a)
+	if found || err != nil {
+		return v, found, err
+	}
+	return c.findShared(ctx, u, a)
+}
+
+// findOwn returns the user's own server the address names, or, by its
+// id, one shared with them.
+func (c *connector) findOwn(ctx context.Context, u auth.User, a address) (vms.VM, bool, error) {
 	if a.id {
 		v, err := c.o.Fleet.Get(ctx, a.ref)
 		switch {
@@ -350,11 +428,19 @@ func (c *connector) find(ctx context.Context, u auth.User, a address) (vms.VM, b
 		acc, err := c.o.Sharing.ServerAccess(ctx, u.ID, v.ID)
 		return v, acc.Shared, err
 	}
-	if a.owner == "" {
-		list, err := c.o.Fleet.List(ctx, vms.Filter{OwnerID: u.ID, Name: a.ref, Limit: 1})
-		if err != nil || len(list) > 0 {
-			return firstVM(list), len(list) > 0, err
-		}
+	if a.owner != "" {
+		return vms.VM{}, false, nil
+	}
+	list, err := c.o.Fleet.List(ctx, vms.Filter{OwnerID: u.ID, Name: a.ref, Limit: 1})
+	return firstVM(list), len(list) > 0, err
+}
+
+// findShared returns the server shared with the user that has the
+// address's name, which <owner>+<name> names when several do. A name
+// several of them have is a *Refusal that lists them.
+func (c *connector) findShared(ctx context.Context, u auth.User, a address) (vms.VM, bool, error) {
+	if a.id {
+		return vms.VM{}, false, nil
 	}
 	shared, err := c.shared(ctx, u)
 	if err != nil || len(shared) == 0 {

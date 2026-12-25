@@ -39,6 +39,9 @@ type Target struct {
 	// gateway.connect: "" for a server that was running, or one of
 	// ActionStart, ActionCreate, ActionWait and ActionMenu.
 	Action string
+	// SharedHint, for a registered host, tells how to reach the server
+	// shared with the user that has the host's name, when there is one.
+	SharedHint string
 }
 
 // Connect actions.
@@ -60,6 +63,9 @@ type Route struct {
 	// to hop to or a *Refusal. Its context ends when the connection
 	// closes.
 	Connect func(ctx context.Context, t *Term) (Target, error)
+	// logins are the user's logins on a registered host the address named
+	// without one, for a ProxyJump whose SSH user name is one of them.
+	logins []string
 }
 
 // Resolver finds the route the SSH user name of a connection asks for,
@@ -140,6 +146,13 @@ func hostKeyRefusal(t Target, err error) error {
 		return nil
 	case !errors.As(err, &m):
 		return err
+	case m.Pending && t.registered():
+		return &Refusal{Code: CodeHostKeyUnknown, Message: fmt.Sprintf("host %q presented an SSH host key Tidepool hasn't pinned (%s), "+
+			"so the gateway didn't connect. Ask an admin to check the key, which the audit log shows", t.Name, m.Fingerprint)}
+	case t.registered():
+		return &Refusal{Code: CodeHostKeyChanged, Message: fmt.Sprintf("host %q presented an SSH host key that doesn't match "+
+			"the keys Tidepool pinned for it (%s), so the gateway didn't connect, in case it isn't the host. Ask an admin to "+
+			"check the key, which the audit log shows", t.Name, m.Fingerprint)}
 	case m.Pending:
 		return &Refusal{Code: CodeHostKeyUnknown, Message: fmt.Sprintf("server %q presented an SSH host key Tidepool hasn't pinned (%s), "+
 			"so the gateway didn't connect: its agent hasn't reported its keys yet. Try again in a minute, or ask an admin to "+
@@ -181,7 +194,7 @@ func TunnelDialer(hub *tunnel.Hub, port int) Dialer {
 		c, err := tunnel.DialAgent(ctx, hub, t.Agent, port)
 		if errors.Is(err, tunnel.ErrNoTunnel) {
 			return nil, &Refusal{Code: CodeAgentOffline,
-				Message: fmt.Sprintf("server %q is not connected to Tidepool right now; try again in a moment", t.Name)}
+				Message: fmt.Sprintf("%s %q is not connected to Tidepool right now; try again in a moment", t.kind(), t.Name)}
 		}
 		return c, err
 	}

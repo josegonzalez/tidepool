@@ -62,6 +62,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
@@ -243,6 +244,11 @@ type Options struct {
 	// account there, and returns a *Refusal when they may not connect
 	// or it can't be made.
 	Guest func(ctx context.Context, u auth.User, t Target) error
+	// Hosts, when set, says what a user may do on a registered host
+	// (§7.35.3, hosts.Service), and DialHost connects to one's sshd
+	// (HostDialer); without both the gateway reaches none.
+	Hosts    Hosts
+	DialHost func(ctx context.Context, h hosts.Host) (net.Conn, error)
 	// LiveChanged, when set, is told the server whose live sessions or
 	// join requests changed (§7.17.2), for its page to show them
 	// (vms.Service.SessionsChanged). It may be called with the gateway's
@@ -622,6 +628,12 @@ func (s *Server) AccessChanged(userIDs []string) {
 				s.log.Info("gateway: closing a connection: the server is no longer shared with the user to connect to",
 					slog.String("user_id", id), slog.String("server", vm), slog.String("client_ip", c.ip))
 				c.closeBy(byGateway)
+				continue
+			}
+			// One to a registered host ends when they lost its login.
+			s.checkHost(ctx, c, id)
+			if c.cut.Load() {
+				// It closes once its sessions were told why.
 				continue
 			}
 			// A connection being routed reads the permissions again.

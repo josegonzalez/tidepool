@@ -392,6 +392,9 @@ func (l Labels) Matches(host map[string]string) bool {
 	return true
 }
 
+// ValidLogin reports whether s can be a login on a registered host.
+func ValidLogin(s string) bool { return loginRE.MatchString(s) }
+
 // HostLogin reports whether login is granted on a host with the labels,
 // and whether with sudo.
 func (p Permissions) HostLogin(host map[string]string, login string) (ok, sudo bool) {

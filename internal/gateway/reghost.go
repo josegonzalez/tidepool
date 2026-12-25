@@ -1,0 +1,635 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
+)
+
+// Registered hosts (PRD §7.11.2, §7.35.3): `ssh deploy+db-1@gateway`
+// reaches the host db-1 as its account deploy, which a permission set
+// grants the user on hosts with its labels, and `ssh db-1@gateway` as the
+// only login the user has there, or the one they choose. The same rules
+// decide it when the connection is routed, right before its hop, and
+// whenever they may have changed while it is open (hosts.Service.Access);
+// what can't be read is refused.
+
+// Hosts says what users may do on registered hosts (hosts.Service).
+type Hosts interface {
+	Access(ctx context.Context, userID, id string) (hosts.Access, error)
+	FindAccess(ctx context.Context, userID, ref string) (hosts.Access, error)
+	Reachable(ctx context.Context, userID string, limit int) ([]hosts.Access, error)
+}
+
+// Refusal codes of registered hosts.
+const (
+	// CodeHostProfile is a host whose profile has problems.
+	CodeHostProfile = "host_profile_problems"
+	// CodeNoStandingAccess is a host whose profile needs a just-in-time
+	// grant for each session.
+	CodeNoStandingAccess = "no_standing_access"
+	// CodeHostLogin is a host whose sshd didn't accept the login the user
+	// may use there.
+	CodeHostLogin = "host_login_refused"
+	// CodeHostAddress is a host whose address leads only to addresses the
+	// gateway doesn't connect to.
+	CodeHostAddress = "host_address_refused"
+)
+
+// registered reports whether the target is a registered host.
+func (t Target) registered() bool { return t.Agent.Kind == pki.KindHost }
+
+// kind is what messages call the target.
+func (t Target) kind() string {
+	if t.registered() {
+		return "host"
+	}
+	return "server"
+}
+
+// address is the SSH user name that reaches the same target again, by its
+// id: as the same login on a registered host, and past the devcontainer
+// of a server when the target is.
+func (t Target) address() string {
+	switch {
+	case t.registered():
+		return t.Login + "+" + t.Agent.ID
+	case t.Host:
+		return t.Agent.ID + HostSuffix
+	}
+	return t.Agent.ID
+}
+
+func hostTarget(a hosts.Access, login, action string) Target {
+	return Target{Agent: pki.Identity{Kind: pki.KindHost, ID: a.Host.ID}, Name: a.Host.Name, Login: login, Action: action}
+}
+
+// hostDenied is why nobody gets in to the host with standing access, or
+// nil.
+func hostDenied(a hosts.Access) error {
+	name := a.Host.Name
+	switch a.Denied {
+	case "":
+		return nil
+	case hosts.DeniedProfile:
+		return &Refusal{Code: CodeHostProfile, Message: fmt.Sprintf(
+			"the profile of host %q has problems, so it allows no connections; ask an admin to fix it", name)}
+	case hosts.DeniedStanding:
+		return &Refusal{Code: CodeNoStandingAccess, Message: fmt.Sprintf(
+			"host %q allows no standing access: each session there needs a grant for a limited time", name)}
+	}
+	return &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf("host %q allows no logins to existing accounts", name)}
+}
+
+// mayLogin refuses a login the user doesn't have on the host.
+func mayLogin(a hosts.Access, login string) error {
+	if err := hostDenied(a); err != nil {
+		return err
+	}
+	if a.Allows(login) {
+		return nil
+	}
+	msg := fmt.Sprintf("you don't have the login %s on host %q; ", shown(login), a.Host.Name)
+	if len(a.Logins) == 0 {
+		msg += "ask an admin for it"
+	} else {
+		msg += "yours there: " + strings.Join(a.Logins, ", ")
+	}
+	return &Refusal{Code: CodeNotAllowed, Message: msg}
+}
+
+// refusedLogin reports whether err is x/crypto/ssh's, which has no type,
+// for a server that accepted none of the client's keys.
+func refusedLogin(err error) bool { return strings.Contains(err.Error(), "unable to authenticate") }
+
+// hostLoginRefusal refuses a login the host's sshd didn't accept.
+func hostLoginRefusal(t Target) *Refusal {
+	return &Refusal{Code: CodeHostLogin, Message: withHint(t.SharedHint, fmt.Sprintf("host %q didn't accept the login %s; ask an admin to check that the "+
+		"account exists there and may log in, and that TrustedUserCAKeys in the host's sshd names Tidepool's SSH CA", t.Name, shown(t.Login)))}
+}
+
+// registeredHost is the route to the registered host an address names, as
+// <host> or <login>+<host> with the host's name or id, and false when it
+// names none the user can see. A plain address is routed to the only
+// login the user has there, or asks which.
+func (c *connector) registeredHost(ctx context.Context, u auth.User, requested string) (Route, bool, error) {
+	if c.o.Hosts == nil {
+		return Route{}, false, nil
+	}
+	login, ref := "", requested
+	if i := strings.LastIndex(requested, "+"); i >= 0 {
+		login, ref = requested[:i], requested[i+1:]
+		if login == "" {
+			return Route{}, false, nil
+		}
+	}
+	if !hosts.ValidName(ref) {
+		return Route{}, false, nil
+	}
+	a, err := c.o.Hosts.FindAccess(ctx, u.ID, ref)
+	if errors.Is(err, hosts.ErrNotFound) {
+		return Route{}, false, nil
+	}
+	if err != nil {
+		return Route{}, false, err
+	}
+	if login != "" {
+		return Route{Target: hostTarget(a, login, "")}, true, mayLogin(a, login)
+	}
+	r, err := plainHost(a)
+	return r, true, err
+}
+
+// plainHost is the route to a host named without a login.
+func plainHost(a hosts.Access) (Route, error) {
+	name := a.Host.Name
+	r := Route{Target: hostTarget(a, "", ""), logins: a.Logins}
+	if err := hostDenied(a); err != nil {
+		return r, err
+	}
+	switch len(a.Logins) {
+	case 0:
+		msg := fmt.Sprintf("you have no login on host %q; ask an admin for one", name)
+		if a.AnyLogin {
+			msg = fmt.Sprintf("name the login to use on host %q, as <login>+%s", name, name)
+		}
+		return r, &Refusal{Code: CodeNotAllowed, Message: msg}
+	case 1:
+		r.Target.Login = a.Logins[0]
+		return r, nil
+	}
+	r.Connect = func(ctx context.Context, term *Term) (Target, error) {
+		if !term.PTY {
+			return Target{}, &Refusal{Code: CodeNeedsTerminal, Message: fmt.Sprintf(
+				"you have several logins on host %q (%s); connect as <login>+%s, or from a terminal to be asked", name,
+				strings.Join(a.Logins, ", "), name)}
+		}
+		i, err := term.Choose(ctx, fmt.Sprintf("Your logins on host %s:", name), a.Logins)
+		if err != nil {
+			return Target{}, answerRefusal(term, err)
+		}
+		// The hop reads the user's access again, since they took a while
+		// to answer.
+		return hostTarget(a, a.Logins[i], ActionMenu), nil
+	}
+	return r, nil
+}
+
+// menuHosts are the registered hosts the menu lists: those the user has a
+// login on.
+func (c *connector) menuHosts(ctx context.Context, u auth.User) ([]hosts.Access, bool, error) {
+	if c.o.Hosts == nil {
+		return nil, false, nil
+	}
+	list, err := c.o.Hosts.Reachable(ctx, u.ID, c.o.MaxListed+1)
+	return list[:min(len(list), c.o.MaxListed)], len(list) > c.o.MaxListed, err
+}
+
+// drawHosts writes the menu's registered hosts, numbered from first.
+func drawHosts(term *Term, list []hosts.Access, more bool, first int) {
+	if len(list) == 0 {
+		return
+	}
+	term.Line("")
+	term.Line("Registered hosts you have a login on")
+	width := len("NAME")
+	for _, a := range list {
+		width = max(width, len(a.Host.Name))
+	}
+	term.Line("  %3s  %-*s  %s", "#", width, "NAME", "LOGINS")
+	for i, a := range list {
+		term.Line("  %3d  %-*s  %s", first+i, width, a.Host.Name, strings.Join(a.Logins, ", "))
+	}
+	if more {
+		term.Line("  and more, not listed; connect to one with ssh <login>+<host>@<gateway>")
+	}
+}
+
+// menuHost connects to a registered host picked in the menu.
+func (c *connector) menuHost(ctx context.Context, term *Term, r Route) (Target, error) {
+	if r.Connect != nil {
+		return r.Connect(ctx, term)
+	}
+	r.Target.Action = ActionMenu
+	return r.Target, nil
+}
+
+// HostDialer connects to registered hosts: to one with an agent through
+// its tunnel, at port, and to an agentless one at its address (dial,
+// hosts.Dialer.DialHost).
+func HostDialer(hub *tunnel.Hub, port int, dial func(context.Context, hosts.Host) (net.Conn, error)) func(context.Context, hosts.Host) (net.Conn, error) {
+	return func(ctx context.Context, h hosts.Host) (net.Conn, error) {
+		if h.Mode == hosts.ModeAgent {
+			return TunnelDialer(hub, port)(ctx, Target{Agent: pki.Identity{Kind: pki.KindHost, ID: h.ID}, Name: h.Name})
+		}
+		c, err := dial(ctx, h)
+		if errors.Is(err, hosts.ErrAddressRefused) {
+			return nil, errors.Join(&Refusal{Code: CodeHostAddress, Message: fmt.Sprintf(
+				"the address of host %q leads to one Tidepool doesn't connect to; ask an admin to check it", h.Name)}, err)
+		}
+		return c, err
+	}
+}
+
+// hostConn is what a connection to a registered host was let in with:
+// what a change to the host or the user's access is compared with.
+type hostConn struct {
+	target Target
+	// seen is set once the access was read, before the hop.
+	seen bool
+	host hosts.Host
+	// policies are the recording policies the open sessions started
+	// under, by their slots.
+	policies map[*SessionSlot]string
+}
+
+// leastRecorded is the recording policy of the open session that records
+// the least, and false when none is open.
+func (h hostConn) leastRecorded() (string, bool) {
+	least, any := "", false
+	for _, p := range h.policies {
+		if !any || recordingRank(p) < recordingRank(least) {
+			least, any = p, true
+		}
+	}
+	return least, any
+}
+
+// setRegistered notes the registered host the connection is about to hop
+// to, and hostOf returns it.
+func (c *conn) setRegistered(h hostConn) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h.policies = map[*SessionSlot]string{}
+	c.reg = &h
+}
+
+func (c *conn) hostOf() (hostConn, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg == nil {
+		return hostConn{}, false
+	}
+	h := *c.reg
+	h.policies = maps.Clone(h.policies)
+	return h, true
+}
+
+// recordedAs notes the recording policy a session of the connection
+// started under, until its slot closes (unrecorded), and reports whether
+// the host or the user's access changed since gen.
+func (c *conn) recordedAs(slot *SessionSlot, policy string, gen uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reg.policies[slot] = policy
+	return c.regGen != gen
+}
+
+func (c *conn) sessionEnded(slot *SessionSlot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg != nil {
+		delete(c.reg.policies, slot)
+	}
+}
+
+// seeHost notes what the connection's hop goes by, unless the host or the
+// user's access changed since gen.
+func (c *conn) seeHost(gen uint64, a hosts.Access) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.regGen != gen {
+		return false
+	}
+	c.reg.seen, c.reg.host = true, a.Host
+	return true
+}
+
+func (c *conn) hostGen() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.regGen
+}
+
+func (c *conn) hostChanged() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.regGen++
+}
+
+// maxHostReads is how often openHost reads a user's access while it keeps
+// changing, before it refuses.
+const maxHostReads = 3
+
+// openHost connects to the registered host t for the hop, once the user's
+// access, read now, allows its login. The connection is noted first, so
+// a change from here on closes it (checkHost).
+func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (net.Conn, error) {
+	c.setRegistered(hostConn{target: t})
+	if s.o.Hosts == nil || s.o.DialHost == nil {
+		return nil, &Refusal{Code: CodeNoServer, Message: "this gateway reaches no registered hosts"}
+	}
+	for range maxHostReads {
+		gen := c.hostGen()
+		a, err := s.o.Hosts.Access(ctx, u.ID, t.Agent.ID)
+		if errors.Is(err, hosts.ErrNotFound) {
+			return nil, &Refusal{Code: CodeNoServer, Message: fmt.Sprintf("there is no host %q that you can reach", t.Name)}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := mayLogin(a, t.Login); err != nil {
+			return nil, err
+		}
+		if c.seeHost(gen, a) {
+			nc, err := s.o.DialHost(ctx, a.Host)
+			if errors.Is(err, hosts.ErrAddressRefused) {
+				s.log.Warn("gateway: not connecting to a host", slog.String("host", a.Host.ID), slog.String("name", a.Host.Name),
+					slog.String("error", err.Error()))
+			}
+			return nc, err
+		}
+	}
+	return nil, &Refusal{Code: CodeHopFailed, Message: fmt.Sprintf("access to host %q changed just now; try again", t.Name)}
+}
+
+// PolicyTap is a SessionTap that knows the recording policy of the
+// session it watches, once the session started.
+type PolicyTap interface {
+	Policy() string
+}
+
+// Request passes the request on, and notes the recording policy a session
+// on a registered host starts under: checkHost closes the connection once
+// the host's profile records more than any of its sessions does.
+func (ct connTap) Request(fromUser bool, typ string, payload []byte) error {
+	c := ct.ss.c
+	pt, ok := ct.SessionTap.(PolicyTap)
+	if !ok || !fromUser || !startRequests[typ] || !ct.ss.target.registered() {
+		return ct.SessionTap.Request(fromUser, typ, payload)
+	}
+	gen := c.hostGen()
+	if err := ct.SessionTap.Request(fromUser, typ, payload); err != nil {
+		return err
+	}
+	if c.recordedAs(ct.slot, pt.Policy(), gen) {
+		// The profile may have changed after the session read it, when
+		// the check didn't know of the session yet.
+		ct.ss.srv.checkHost(ct.ss.ctx, c, ct.ss.user.ID)
+	}
+	return nil
+}
+
+// recordingRank orders the recording policies by how much they record. One
+// this release doesn't know records everything.
+func recordingRank(policy string) int {
+	if i := slices.Index([]string{"off", "output"}, policy); i >= 0 {
+		return i
+	}
+	return 2
+}
+
+// checkHost closes the connection when it goes to a registered host and
+// may not go on: the user lost its login or can't see the host, the
+// host's profile allows it no more or records more than one of its open
+// sessions does, the host has another address, or it can't be read. Its
+// sessions are told why first.
+func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
+	h, ok := c.hostOf()
+	if !ok || c.closedBy.Load() != 0 {
+		return
+	}
+	// One about to hop reads its access again.
+	c.hostChanged()
+	// why is for the log and says for the user.
+	why, says := "", ""
+	name := h.target.Name
+	a, err := s.o.Hosts.Access(ctx, userID, h.target.Agent.ID)
+	h, _ = c.hostOf()
+	least, open := h.leastRecorded()
+	switch {
+	case errors.Is(err, hosts.ErrNotFound):
+		why = "the host is gone or the user no longer sees it"
+		says = fmt.Sprintf("you can no longer reach host %q", name)
+	case err != nil:
+		why = "the user's access to the host can't be read"
+		says = fmt.Sprintf("your access to host %q couldn't be checked", name)
+		s.log.Error("gateway: reading a user's access to a host", slog.String("host", h.target.Agent.ID),
+			slog.String("error", err.Error()))
+	case !a.Allows(h.target.Login):
+		why = "the user no longer has the login on the host"
+		says = fmt.Sprintf("you no longer have the login %s on host %q", shown(h.target.Login), name)
+	case !h.seen:
+	case a.Host.Mode != h.host.Mode || a.Host.Address != h.host.Address || a.Host.Port != h.host.Port:
+		why = "the host's address changed"
+		says = fmt.Sprintf("the address of host %q changed", name)
+	case open && recordingRank(a.Settings.Recording) > recordingRank(least):
+		why = "the host's profile records more now"
+		says = fmt.Sprintf("more of the sessions on host %q is recorded now", name)
+	}
+	if why == "" || !c.cut.CompareAndSwap(false, true) {
+		return
+	}
+	s.log.Info("gateway: closing a connection: "+why, slog.String("user_id", userID), slog.String("host", h.target.Agent.ID),
+		slog.String("login", h.target.Login), slog.String("client_ip", c.ip))
+	c.setClosedBy(byGateway)
+	// The sessions wait for the message, and the host is cut off before it
+	// is written: a client that doesn't read it gets no more time there.
+	sessions := c.holdHostSessions()
+	c.cutHost()
+	if told := tellHost(sessions, says+", so this connection closed"); told != nil {
+		// Not waited for here, so one client that reads slowly delays no
+		// other connection's close.
+		go func() {
+			defer c.close()
+			timer := s.clock.NewTimer(closeNoticeWait)
+			defer timer.Stop()
+			select {
+			case <-told:
+			case <-timer.C():
+				return
+			}
+			// Closing with input unread resets the connection, and what
+			// the client hasn't read yet is lost with it: it reads to the
+			// end first, and then closes its side.
+			hc, ok := c.raw.(interface{ CloseWrite() error })
+			if !ok || hc.CloseWrite() != nil {
+				return
+			}
+			gone := make(chan struct{})
+			c.onClose(func() { close(gone) })
+			select {
+			case <-gone:
+			case <-timer.C():
+			}
+		}()
+		return
+	}
+	c.close()
+}
+
+// closeNoticeWait is how long checkHost waits for a connection's sessions
+// to be told why it closes, and for its client to read that.
+const closeNoticeWait = time.Second
+
+// addHostSession makes t one of the connection's sessions tellHost
+// writes to, until the function it returns is called.
+func (c *conn) addHostSession(t *tapped) func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hostSessions == nil {
+		c.hostSessions = map[*tapped]struct{}{}
+	}
+	c.hostSessions[t] = struct{}{}
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.hostSessions, t)
+	}
+}
+
+// holdHostSessions returns the connection's sessions to tell why it
+// closes, all but a subsystem's, as sftp's, and keeps the user's side of
+// each open until it was told (tellHost).
+func (c *conn) holdHostSessions() []*tapped {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []*tapped
+	for t := range c.hostSessions {
+		if !t.quiet.Load() {
+			told := make(chan struct{})
+			t.told.Store(&told)
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// setHop notes the client of the connection's hop, for cutHost.
+func (c *conn) setHop(client *ssh.Client) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hop = client
+}
+
+// cutHost closes the connection's hop, and with it every session and
+// forward there. The user's side stays open, to tell them why.
+func (c *conn) cutHost() {
+	c.mu.Lock()
+	hop := c.hop
+	c.mu.Unlock()
+	if hop != nil {
+		_ = hop.Close()
+	}
+}
+
+// tellHost writes msg on the stderr of the sessions holdHostSessions
+// returned, and returns a channel closed once all of them were told, or
+// nil when there are none.
+func tellHost(sessions []*tapped, msg string) <-chan struct{} {
+	if len(sessions) == 0 {
+		return nil
+	}
+	var wg sync.WaitGroup
+	for _, t := range sessions {
+		wg.Go(func() {
+			t.noticeWait(msg)
+			close(*t.told.Load())
+		})
+	}
+	told := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(told)
+	}()
+	return told
+}
+
+// HostChanged checks the connections to the registered host with the id,
+// or to every one for "", again, and closes those that may not go on
+// (checkHost), for hosts.Service.OnAccess.
+func (s *Server) HostChanged(hostID string) {
+	type open struct {
+		c      *conn
+		userID string
+	}
+	var all []open
+	s.mu.Lock()
+	for id, cs := range s.byUser {
+		for c := range cs {
+			if h, ok := c.hostOf(); ok && (hostID == "" || h.target.Agent.ID == hostID) {
+				all = append(all, open{c, id})
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, o := range all {
+		s.checkHost(context.Background(), o.c, o.userID)
+	}
+}
+
+// hostSweepEvery is how often RunHostSweep checks the connections to
+// registered hosts.
+const hostSweepEvery = time.Minute
+
+// RunHostSweep checks every connection to a registered host again each
+// minute until ctx ends: a backstop for access that ends without a
+// change being told, as an admin of the auth proxy's whose sign-in is too
+// old to count.
+func (s *Server) RunHostSweep(ctx context.Context) {
+	t := s.clock.NewTicker(hostSweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C():
+			s.HostChanged("")
+		}
+	}
+}
+
+// HostSettings reads the settings in effect of a host's profile
+// (hosts.Service.Settings).
+type HostSettings interface {
+	Settings(ctx context.Context, id string) (config.HostProfileSettings, error)
+}
+
+// PolicyByKind is Options.Policy for servers, which servers decides, and
+// registered hosts: the longest a session lasts and how long it may be
+// idle come from the host's profile, and how many a user may have open and
+// when they are warned, which profiles don't set, from the defaults block.
+func PolicyByKind(servers func(context.Context, Target) (SessionPolicy, error), hs HostSettings,
+	cfg func() *config.Config) func(context.Context, Target) (SessionPolicy, error) {
+	return func(ctx context.Context, t Target) (SessionPolicy, error) {
+		if !t.registered() {
+			return servers(ctx, t)
+		}
+		p, err := hs.Settings(ctx, t.Agent.ID)
+		if err != nil {
+			return SessionPolicy{}, err
+		}
+		d := cfg().Defaults
+		out := SessionPolicy{MaxPerUser: d.Sessions.MaxPerUser, MaxDuration: p.Sessions.MaxDuration.Std(),
+			IdleDisconnect: p.Sessions.IdleDisconnect.Std()}
+		for _, w := range d.Warnings {
+			out.Warnings = append(out.Warnings, w.Std())
+		}
+		return out, nil
+	}
+}

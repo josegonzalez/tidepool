@@ -134,6 +134,9 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 			}
 			if s := r.Header.Get("X-Test-Servers"); s != "" {
 				p.Method, p.Scope, p.Servers = auth.MethodToken, auth.ScopeRead, strings.Split(s, ",")
+				if scope := r.Header.Get("X-Test-Limited-Scope"); scope != "" {
+					p.Scope = scope
+				}
 			}
 			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 		})
@@ -370,6 +373,30 @@ func TestSees(t *testing.T) {
 	p := &auth.Principal{User: auth.User{ID: bob}}
 	if recordingapi.Sees(p, recording.Session{UserID: cat}) {
 		t.Error("bob sees cat's session on a server that's gone")
+	}
+}
+
+// A token limited to servers reaches no registered host's session, its
+// user's and an admin's included.
+func TestServerTokensSeeNoHostSessions(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.indexed("s1", bob, "h1", "hello")
+	h.exec(`UPDATE sessions SET target_kind = 'host' WHERE id = 's1'`)
+	for _, target := range []string{"/api/sessions/s1", "/api/sessions/s1/matches?q=hello", "/api/recordings/r-s1.cast"} {
+		for _, user := range []string{ada, bob} {
+			if resp := h.do(user, target); resp.StatusCode != http.StatusOK {
+				t.Errorf("%s as %s = %d: %s", target, user, resp.StatusCode, resp.Body)
+			}
+			for _, scope := range []string{auth.ScopeRead, auth.ScopeAdmin} {
+				if resp := h.do(user, target, "X-Test-Servers", "vm-b", "X-Test-Limited-Scope", scope); resp.StatusCode != http.StatusNotFound {
+					t.Errorf("%s as %s with a server's %s token = %d", target, user, scope, resp.StatusCode)
+				}
+			}
+		}
+	}
+	if got, _ := h.ids(ada, "/api/sessions", "X-Test-Servers", "vm-b", "X-Test-Limited-Scope", auth.ScopeAdmin); got != "" {
+		t.Errorf("listed %q", got)
 	}
 }
 

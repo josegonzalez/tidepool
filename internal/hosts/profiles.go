@@ -113,15 +113,16 @@ type Options struct {
 	// Tokens makes and revokes host join tokens. Required for join
 	// tokens and deregistration.
 	Tokens Tokens
-	// Creator returns who made a host join token, as they are now, and
-	// false for a user who is gone or disabled. Required for enrollment:
-	// without it no token enrolls a host.
+	// Creator returns a user as they are now, with their permissions, and
+	// false for one who is gone or disabled: the maker of a host join
+	// token, and whoever connects to a host (Access). Required for both:
+	// without it no token enrolls a host and nobody reaches one.
 	Creator CreatorFunc
 	// Feed, when set, shows admins what hosts' agents can't do.
 	Feed *activity.Feed
 }
 
-// CreatorFunc looks up the maker of a host join token. It must not write
+// CreatorFunc looks up a user for Options.Creator. It must not write
 // to the store, as it is called inside a transaction.
 type CreatorFunc func(ctx context.Context, userID string) (Caller, bool, error)
 
@@ -138,6 +139,8 @@ type Service struct {
 	feed    *activity.Feed
 	// reports bound each host's trust reports (TrustReported).
 	reports *agentlimit.Limits
+	// onAccess are the OnAccess functions.
+	onAccess []func(hostID string)
 }
 
 // New returns a Service.
@@ -174,6 +177,15 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // ValidName reports whether s can name a host profile or a host: 1-64
 // letters, digits and . _ -, starting with a letter or digit.
 func ValidName(s string) bool { return nameRE.MatchString(s) }
+
+// idRE is what a host's or server's id looks like, in any case, as names
+// match.
+var idRE = regexp.MustCompile(`^[A-Za-z2-7]{26}$`)
+
+// ValidHostName reports whether s can name a host: ValidName, and not
+// shaped like an id, which reaches the server or host that has it
+// (§7.11.2) and must reach nothing else once that is gone.
+func ValidHostName(s string) bool { return ValidName(s) && !idRE.MatchString(s) }
 
 func checkName(name string) error {
 	if !ValidName(name) {
@@ -432,6 +444,9 @@ func (s *Service) UpdateProfile(ctx context.Context, by, id string, c ProfileCha
 	}
 	if renamed {
 		s.changed(ctx)
+	}
+	if out.NewVersion {
+		s.accessChanged("")
 	}
 	return out, nil
 }

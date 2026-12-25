@@ -68,8 +68,10 @@ type tap struct {
 	// start (§7.11.4).
 	sniff  *sniffer
 	policy string
-	held   []heldOutput
-	timer  clock.Timer
+	// targetPolicy is the policy of the session's target when it started.
+	targetPolicy string
+	held         []heldOutput
+	timer        clock.Timer
 
 	// files reads an scp or sftp session's files from its stdout and
 	// input (§7.11.4); lost is set once it can't follow the stream.
@@ -208,6 +210,14 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 		return t.start(kind, m.Command)
 	}
 	return nil
+}
+
+// Policy is the recording policy of the session's target when the session
+// started, for gateway.PolicyTap.
+func (t *tap) Policy() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.targetPolicy
 }
 
 // check turns a recording's write error into the refusal that ends the
@@ -370,6 +380,7 @@ func (t *tap) start(kind, command string) error {
 		OwnerID: ti.OwnerID, UserID: t.info.User.ID, Username: t.info.User.Username, Login: target.Login, Kind: kind,
 		Path: s.sink.path(), Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
 	policy := ti.Policy
+	t.targetPolicy = policy
 	transfer := fileTransfer(kind, command, t.pty)
 	t.sess.Transfer = transfer
 	switch {
