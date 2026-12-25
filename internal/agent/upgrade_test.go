@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
@@ -449,6 +451,63 @@ func TestTryUpgradeFailures(t *testing.T) {
 		if got := u.read(t); got != bin("1.0.0") {
 			t.Errorf("%s: binary = %q", name, got)
 		}
+	}
+}
+
+// TestUpgradeBusyBinary has the new binary be "text file busy", as it is
+// while a process started during the download still holds it open: the
+// agent runs the same file again until it isn't, and gives up in the end.
+func TestUpgradeBusyBinary(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	e.serveBinaries(t, "2.0.0", nil, map[string]string{"amd64": bin("2.0.0")})
+	for name, tc := range map[string]struct {
+		busy, runs int
+		want       string
+	}{
+		"for a moment": {2, 3, "starting the new binary: exec failed"},
+		"for good":     {busyTries, busyTries, "the new binary doesn't run: fork/exec"},
+	} {
+		u := e.newUpgrading(t, "1.0.0", t.TempDir())
+		id := u.joinFor(t, e)
+		clk := clock.NewFake(e.clock.Now())
+		u.clock = clk
+		var paths []string
+		u.up.runVersion = func(ctx context.Context, path string) (string, error) {
+			paths = append(paths, path)
+			if len(paths) <= tc.busy {
+				return "", &os.PathError{Op: "fork/exec", Path: path, Err: syscall.ETXTBSY}
+			}
+			return fakeVersion(ctx, path)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := u.tryUpgrade(t.Context(), id, "2.0.0", func() {})
+			done <- err
+		}()
+		for range tc.runs - 1 {
+			if err := clk.BlockUntil(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(busyWait)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("busy %s: tryUpgrade = %v, want %q", name, err, tc.want)
+		}
+		if len(paths) != tc.runs || len(slices.Compact(paths)) != 1 {
+			t.Errorf("busy %s: ran %v, want the same file %d times", name, paths, tc.runs)
+		}
+	}
+	// The agent stops while it waits.
+	u := e.newUpgrading(t, "1.0.0", t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	u.up.runVersion = func(context.Context, string) (string, error) {
+		cancel()
+		return "", syscall.ETXTBSY
+	}
+	if _, err := u.newVersion(ctx, u.exe); !errors.Is(err, syscall.ETXTBSY) {
+		t.Errorf("newVersion as the agent stops = %v", err)
 	}
 }
 

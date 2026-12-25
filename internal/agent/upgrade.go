@@ -56,6 +56,10 @@ const (
 	downloadTimeout = 10 * time.Minute
 	// versionTimeout bounds the new binary's `version`.
 	versionTimeout = 10 * time.Second
+	// busyTries and busyWait bound running a new binary that is "text
+	// file busy".
+	busyTries = 20
+	busyWait  = 50 * time.Millisecond
 	// upgradeFile keeps the upgrade's state in the state directory.
 	upgradeFile = "upgrade.json"
 	// tempPrefix starts the temporary files of downloads.
@@ -441,7 +445,7 @@ func (a *Agent) tryUpgrade(ctx context.Context, id Identity, target string, clos
 	}
 	defer func() { _ = os.Remove(tmp) }()
 	vctx, vcancel := context.WithTimeout(ctx, versionTimeout)
-	out, err := u.runVersion(vctx, tmp)
+	out, err := a.newVersion(vctx, tmp)
 	vcancel()
 	if err != nil {
 		return sum, fmt.Errorf("the new binary doesn't run: %w", err)
@@ -484,6 +488,25 @@ func (a *Agent) tryUpgrade(ctx context.Context, id Identity, target string, clos
 	eerr := u.exec(u.exe, u.args, os.Environ())
 	// The exec failed: the old binary goes back.
 	return sum, fmt.Errorf("starting the new binary: %w", errors.Join(eerr, putBack()))
+}
+
+// newVersion runs the new binary's `version`. Linux doesn't run a file
+// that is open for writing: a process the agent started while the
+// download was being written holds a copy of the open file until its own
+// exec, so the binary may be busy a moment longer, which says nothing
+// about the binary.
+func (a *Agent) newVersion(ctx context.Context, path string) (string, error) {
+	for try := 1; ; try++ {
+		out, err := a.up.runVersion(ctx, path)
+		if !errors.Is(err, syscall.ETXTBSY) || try == busyTries {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", err
+		case <-a.clock.After(busyWait):
+		}
+	}
 }
 
 // readErrs records whether a read failed, to tell a download that broke
