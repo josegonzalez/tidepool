@@ -219,6 +219,8 @@ function startTerminal() {
     say("Connecting…");
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     const query = new URLSearchParams({ cols: String(term.cols), rows: String(term.rows) });
+    // A shell on the server itself rather than its devcontainer.
+    if (el.dataset.host === "true") query.set("host", "true");
     const sock = new WebSocket(`${scheme}//${location.host}${el.dataset.socket}?${query}`);
     ws = sock;
     sock.binaryType = "arraybuffer";

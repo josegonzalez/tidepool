@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,33 +193,48 @@ func TestOwnersWatchEndsWithThePermission(t *testing.T) {
 	}
 }
 
-// unreadableUsers are users that can't be read again (GetUser).
-type unreadableUsers struct{ Users }
+// rereadUsers are users read again (GetUser) with read, when it is set.
+type rereadUsers struct {
+	Users
+	read *atomic.Pointer[func(id string) (auth.User, error)]
+}
 
-func (unreadableUsers) GetUser(context.Context, string) (auth.User, error) {
-	return auth.User{}, errors.New("unreadable")
+func (u rereadUsers) GetUser(ctx context.Context, id string) (auth.User, error) {
+	if f := u.read.Load(); f != nil {
+		return (*f)(id)
+	}
+	return u.Users.(userGetter).GetUser(ctx, id)
 }
 
 // A user the gateway can't read again after their access changed loses
 // their watches.
 func TestWatchesEndWhenTheUserCantBeRead(t *testing.T) {
 	t.Parallel()
-	l := newLiveEnv(t, func(c *envConfig) { c.users = func(u Users) Users { return unreadableUsers{u} } })
+	var read atomic.Pointer[func(string) (auth.User, error)]
+	unreadable := func(string) (auth.User, error) { return auth.User{}, errors.New("unreadable") }
+	l := newLiveEnv(t, func(c *envConfig) { c.users = func(u Users) Users { return rereadUsers{u, &read} } })
 	boss := l.user("boss", auth.RoleAdmin)
 	w := l.webWatch(boss, false)
+	read.Store(&unreadable)
 	l.gw.AccessChanged([]string{boss.ID})
 	if why := ended(t, w); why != "your access changed" {
 		t.Errorf("unreadable: %q", why)
 	}
+	// They don't join again either.
+	r := &Refusal{}
+	if _, err := l.gw.Join(l.ctx, JoinRequest{User: boss, SessionID: l.id}); !errors.As(err, &r) || r.Code != CodeJoinNotAllowed {
+		t.Errorf("joining unreadable: %v", err)
+	}
 	// So does a waiting request of theirs.
+	read.Store(nil)
 	asked := make(chan error, 1)
 	go func() {
 		_, err := l.gw.Join(l.ctx, JoinRequest{User: boss, SessionID: l.id, Write: true})
 		asked <- err
 	}()
 	l.waitAsks(1)
+	read.Store(&unreadable)
 	l.gw.AccessChanged([]string{boss.ID})
-	r := &Refusal{}
 	if err := <-asked; !errors.As(err, &r) || r.Message != "your access changed" {
 		t.Errorf("a waiting request: %v", err)
 	}
@@ -232,6 +248,39 @@ func (l *liveEnv) demote(u auth.User) {
 	if _, err := l.auth.UpdateUser(l.ctx, &auth.Principal{User: boss, Role: auth.RoleAdmin, Method: auth.MethodSession},
 		u.ID, auth.UserChange{Role: &dev}); err != nil {
 		l.t.Fatal(err)
+	}
+}
+
+// An admin demoted between connecting and opening the session that joins
+// doesn't watch silently, nor does one demoted just as they join.
+func TestDemotedBeforeJoining(t *testing.T) {
+	t.Parallel()
+	var read atomic.Pointer[func(string) (auth.User, error)]
+	l := newLiveEnv(t, func(c *envConfig) { c.users = func(u Users) Users { return rereadUsers{u, &read} } })
+	c := l.mustDial(joinPrefix+l.id, l.adaKey)
+	l.demote(l.ada)
+	j := shell(t, c)
+	j.expect("tidepool: " + noLiveSessionMessage)
+	j.status()
+
+	// Each read finds what the one before it didn't: the second, once
+	// they watch, that they are an admin no more.
+	boss := l.user("boss", auth.RoleAdmin)
+	var reads atomic.Int32
+	f := func(string) (auth.User, error) {
+		u := boss
+		if reads.Add(1) > 1 {
+			u.Role = auth.RoleDeveloper
+		}
+		return u, nil
+	}
+	read.Store(&f)
+	w, err := l.gw.Join(l.ctx, JoinRequest{User: boss, SessionID: l.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := ended(t, w); why != "your access changed" {
+		t.Errorf("demoted as they joined: %q", why)
 	}
 }
 

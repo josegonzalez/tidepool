@@ -28,6 +28,9 @@ type WebRequest struct {
 	// Term, Cols and Rows are the terminal's type and size.
 	Term       string
 	Cols, Rows int
+	// Host asks for the server itself rather than its devcontainer
+	// (§7.20.3), as HostSuffix does.
+	Host bool
 }
 
 // WebSession is an open web terminal or mosh session. Read returns the
@@ -60,7 +63,11 @@ type WebSession struct {
 // counts as closing it. A user with MaxPerUser connections open, or a
 // gateway that is stopping, is refused with a *Refusal.
 func (s *Server) OpenWeb(ctx context.Context, r WebRequest) (*WebSession, error) {
-	return s.openMem(ctx, memRequest{via: viaWeb, user: r.User, ip: r.ClientIP, server: r.Server, term: r.Term,
+	server := r.Server
+	if r.Host {
+		server += HostSuffix
+	}
+	return s.openMem(ctx, memRequest{via: viaWeb, user: r.User, ip: r.ClientIP, server: server, term: r.Term,
 		cols: r.Cols, rows: r.Rows})
 }
 

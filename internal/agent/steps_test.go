@@ -22,7 +22,7 @@ const testCAKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsab
 func newSteps(t *testing.T) (steps, *agenttest.Machine) {
 	t.Helper()
 	m := agenttest.New(t)
-	return steps{sys: HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}, stateDir: filepath.Join(t.TempDir(), "state")}, m
+	return steps{records: &devcontainerRecords{}, sys: HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}, stateDir: filepath.Join(t.TempDir(), "state")}, m
 }
 
 func TestSSHDStepDropIn(t *testing.T) {

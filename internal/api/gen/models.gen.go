@@ -8154,6 +8154,14 @@ type OpenTerminalParams struct {
 
 	// Rows The terminal's rows, 1-500; 24 when left out.
 	Rows *int `form:"rows,omitempty" json:"rows,omitempty"`
+
+	// Host `true` opens a shell on the server itself rather than in its
+	// devcontainer (PRD §7.20.3), routed as `ssh <id>~host@gateway`:
+	// for admins and users whose permission sets have `host_shell`,
+	// and otherwise refused in the terminal. On a server shared with
+	// the caller it changes nothing, as their sessions there are on
+	// the server itself.
+	Host *bool `form:"host,omitempty" json:"host,omitempty"`
 }
 
 // AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.

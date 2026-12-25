@@ -32,6 +32,9 @@ type ownerFake struct {
 	// onProbe answers a probe instead of the machine when it returns
 	// an error.
 	onProbe func(line string) error
+	// config is what devcontainer read-configuration prints; it fails
+	// when empty.
+	config string
 }
 
 func (f *ownerFake) run(ctx context.Context, _ gen.AgentAccount, c OwnerCommand, out io.Writer) error {
@@ -115,6 +118,12 @@ func (f *ownerFake) probe(c OwnerCommand, out io.Writer) error {
 		}
 		_, _ = out.Write(b)
 		return nil
+	case `"$1" read-configuration --workspace-folder "$2" --container-id "$3" --include-merged-configuration 2>/dev/null`:
+		if f.config == "" {
+			return errors.New("exit status 1")
+		}
+		_, _ = io.WriteString(out, f.config)
+		return nil
 	default:
 		return errors.New("unexpected probe " + c.Args[1])
 	}
@@ -189,7 +198,7 @@ func TestOwnerAccount(t *testing.T) {
 		if _, err := o.repo(t.Context(), a, &gen.AgentRepoPlan{Dir: "/x"}); err == nil {
 			t.Errorf("a clone ran as %+v", a)
 		}
-		if _, err := o.devcontainer(t.Context(), a, &gen.AgentRepoPlan{Dir: "/x"}); err == nil {
+		if _, _, err := o.devcontainer(t.Context(), a, &gen.AgentRepoPlan{Dir: "/x"}); err == nil {
 			t.Errorf("a devcontainer ran as %+v", a)
 		}
 	}

@@ -473,6 +473,13 @@ func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 	if ls == nil {
 		return nil, &Refusal{Code: CodeNoLiveSession, Message: noLiveSessionMessage}
 	}
+	// The asker may have signed in a while ago, and an admin been
+	// demoted since: only one who is an admin now watches silently.
+	cur, ok := s.currentUser(ctx, r.User)
+	if !ok {
+		return nil, &Refusal{Code: CodeJoinNotAllowed, Message: leaveReasonAccess}
+	}
+	r.User = cur
 	if err := s.mayJoin(ctx, r.User, ls, r.Write); err != nil {
 		return nil, err
 	}
@@ -493,7 +500,14 @@ func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 		}
 		r.User = cur
 	}
-	return ls.join(ctx, r, silent)
+	w, err := ls.join(ctx, r, silent)
+	if err != nil {
+		return nil, err
+	}
+	// An access change from here on finds the watch; one that came
+	// between the check and the join is checked now.
+	s.accessChanged(ctx, r.User.ID)
+	return w, nil
 }
 
 // audit audits a join event of r on the session.

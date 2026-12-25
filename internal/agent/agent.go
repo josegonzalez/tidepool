@@ -251,7 +251,7 @@ func New(o Options) (*Agent, error) {
 	fetcher := a.newSecretFetcher(o.SecretsHTTP)
 	seeder := &homeSeeder{fetch: a.seedFetch, download: a.seedDownload, stateDir: o.StateDir, write: execWriter(o.Executable),
 		secrets: fetcher}
-	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
+	a.boot = &booter{steps: steps{sys: o.System, records: &devcontainerRecords{}, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
 		installs: &shellInstalls{}, clock: a.clock,
 		seeder: seeder, fetcher: fetcher, owner: &ownerSteps{sys: o.System, fetch: a.seedFetch, run: o.OwnerRun, stateDir: o.StateDir, now: a.clock.Now, log: a.log}},
 		out: a.out, sleep: a.sleep, log: a.log}

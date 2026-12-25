@@ -264,7 +264,7 @@ func closedWith(t *testing.T, c *websocket.Conn) websocket.StatusCode {
 func TestTerminalRelaysTheSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, vera)
-	c := h.dial("?cols=9999&rows=40")
+	c := h.dial("?cols=9999&rows=40&host=true")
 	write(t, c, websocket.MessageBinary, "ls\r")
 	write(t, c, websocket.MessageText, `{"type":"resize","cols":0,"rows":50}`)
 	h.sess.waitFor(t, "the input", func() bool { return h.sess.input() == "ls\r" })
@@ -285,7 +285,8 @@ func TestTerminalRelaysTheSession(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.reqs) != 1 || !reflect.DeepEqual(h.reqs[0], gateway.WebRequest{User: vera, ClientIP: "192.0.2.1", Server: serverID, Cols: MaxSize, Rows: 40}) {
+	if len(h.reqs) != 1 || !reflect.DeepEqual(h.reqs[0], gateway.WebRequest{User: vera, ClientIP: "192.0.2.1", Server: serverID, Cols: MaxSize, Rows: 40,
+		Host: true}) {
 		t.Errorf("opened %+v", h.reqs)
 	}
 }

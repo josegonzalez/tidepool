@@ -75,6 +75,25 @@ type WrapOptions struct {
 	// subsystem; /etc/ssh/sshd_config when empty.
 	SSHDConfig string
 	Clock      clock.Clock
+	// DevcontainerDir holds the accounts' devcontainer records
+	// (devcontainer.Dir when empty), DockerPaths where the docker CLI may
+	// be (devcontainer.DockerPaths when nil), Inspect runs docker and
+	// returns its stdout (devcontainer.RunDocker when nil), and
+	// DockerConfigDir is its configuration (devcontainer.DockerConfigDir
+	// when empty): a session enters the account's running devcontainer
+	// (container.go).
+	DevcontainerDir string
+	DockerPaths     []string
+	Inspect         func(ctx context.Context, docker string, args ...string) ([]byte, error)
+	DockerConfigDir string
+	// UserCAFile holds the SSH CA's keys, and PrincipalsDir each login's
+	// principals, which the login shell checks a host connection's
+	// certificate against; devcontainer.UserCAFile and
+	// devcontainer.PrincipalsDir when empty. Login is the account's
+	// login, its name in passwd when empty.
+	UserCAFile    string
+	PrincipalsDir string
+	Login         string
 	// ResumeWindow is how long the session waits for an agent that went
 	// away, and MaxBuffer how much it holds meanwhile;
 	// DefaultResumeWindow and DefaultMaxBuffer when zero.
@@ -401,9 +420,24 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	w.link = newLink(w, c, acc)
 	defer w.link.kill()
 	// The session's process gets the account's secret variables; the
-	// recorder, this process, never takes them.
-	cmd := &exec.Cmd{Path: argv[0], Args: argv[1:], Env: w.o.secretEnv(w.o.Environ),
-		SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	// recorder, this process, never takes them. A session in the
+	// devcontainer is planned only once the agent records it, so nothing
+	// the docker CLI runs is unrecorded, and gets them through the env
+	// file.
+	env := w.o.secretEnv(w.o.Environ)
+	var extra []*os.File
+	plan := w.enterDirect(ctx, h)
+	if plan != nil {
+		argv, env = append([]string{plan.Path}, plan.Argv...), plan.Env
+		envFile, err := envPipe(plan)
+		if err != nil {
+			w.close(gateway.EndTarget)
+			return w.fail("the session couldn't start: " + err.Error())
+		}
+		defer func() { _ = envFile.Close() }()
+		extra = []*os.File{envFile}
+	}
+	cmd := &exec.Cmd{Path: argv[0], Args: argv[1:], Env: env, ExtraFiles: extra, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
 	if !strings.Contains(argv[0], "/") {
 		if p, err := exec.LookPath(argv[0]); err == nil {
 			cmd.Path = p
@@ -503,6 +537,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	// because the client or the server went, which is the reason, so
 	// their exit isn't recorded.
 	stopped := func(reason string) int {
+		w.cleanup(ctx, plan)
 		status, _ := exitOf(w.stop(cmd, done), cmd)
 		w.close(reason)
 		return status
@@ -516,6 +551,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 			return status
 		case msg := <-ended:
 			// No part of the session runs on unrecorded.
+			w.cleanup(ctx, plan)
 			_ = w.stop(cmd, done)
 			return w.fail(msg)
 		case <-winches:

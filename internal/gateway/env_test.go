@@ -161,7 +161,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	}
 	e.servers = newFakeFleet(e.clock)
 	co := ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
-		Config: e.config, MaxListed: ec.maxListed, Sharing: e.auth, Clock: e.clock, Logger: log}
+		User: e.auth.GetUser, Config: e.config, MaxListed: ec.maxListed, Sharing: e.auth, Clock: e.clock, Logger: log}
 	e.guestAgent = &fakeGuestAgent{}
 	e.guests = NewGuestAccounts(GuestOptions{Store: e.auth, Agent: e.guestAgent.do, Logger: log})
 	jump := Jumper(co)

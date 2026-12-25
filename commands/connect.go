@@ -14,6 +14,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -29,6 +30,7 @@ import (
 type ConnectCommand struct {
 	apiCommand
 	mosh bool
+	host bool
 }
 
 // Name returns the command's name.
@@ -50,6 +52,8 @@ func (c *ConnectCommand) Examples() []command.Example {
 			Command: fmt.Sprintf("%s %s brave-otter -- -A git pull", c.AppName(), c.Name())},
 		{Description: "Connect with mosh, which survives roaming and sleep, and run tmux",
 			Command: fmt.Sprintf("%s %s --mosh brave-otter -- tmux new -A", c.AppName(), c.Name())},
+		{Description: "Open a shell on brave-otter itself rather than in its devcontainer",
+			Command: fmt.Sprintf("%s %s --host-shell brave-otter", c.AppName(), c.Name())},
 		{Description: "Connect to a server omar shared with you", Command: fmt.Sprintf("%s %s omar+calm-heron", c.AppName(), c.Name())},
 	}
 }
@@ -67,12 +71,14 @@ func (c *ConnectCommand) Arguments() []command.Argument {
 func (c *ConnectCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	f.BoolVar(&c.mosh, "mosh", false, "connect with mosh, which starts over ssh")
+	f.BoolVar(&c.host, "host-shell", false, "connect to the server itself rather than its devcontainer (needs the host_shell permission)")
 	return f
 }
 
 // AutocompleteFlags completes the command's flags.
 func (c *ConnectCommand) AutocompleteFlags() complete.Flags {
-	return command.MergeAutocompleteFlags(c.apiCommand.AutocompleteFlags(), complete.Flags{"--mosh": complete.PredictNothing})
+	return command.MergeAutocompleteFlags(c.apiCommand.AutocompleteFlags(), complete.Flags{"--mosh": complete.PredictNothing,
+		"--host-shell": complete.PredictNothing})
 }
 
 // gateway reads the gateway's address from the API and checks that it
@@ -203,6 +209,11 @@ func (c *ConnectCommand) Run(args []string) int {
 		user, err := c.gatewayUser(arguments["server"].StringValue())
 		if err != nil {
 			return err
+		}
+		if c.host {
+			// The gateway reaches the server itself for an address
+			// ending in ~host (§7.20.3).
+			user += gateway.HostSuffix
 		}
 		gw, err := c.gateway()
 		if err != nil {

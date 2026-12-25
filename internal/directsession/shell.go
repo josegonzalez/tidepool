@@ -152,6 +152,13 @@ func Shell(ctx context.Context, o ShellOptions) int {
 	if run == nil {
 		run = syscall.Exec
 	}
+	p, refused := w.enterLogin(ctx, o.Args, env)
+	if refused != "" {
+		return w.fail(refused)
+	}
+	if p != nil {
+		return w.supervise(ctx, p)
+	}
 	err := run(sh, argv, env)
 	return w.fail(fmt.Sprintf("the account's shell %s couldn't start: %v", sh, err))
 }

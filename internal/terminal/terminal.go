@@ -188,7 +188,10 @@ func serve(w http.ResponseWriter, r *http.Request, o Options) {
 	}
 	defer func() { _ = ws.CloseNow() }()
 	ws.SetReadLimit(o.MaxMessage)
-	sess, err := o.Open(ctx, gateway.WebRequest{User: p.User, ClientIP: o.ClientIP(r), Server: v.ID, Cols: cols, Rows: rows})
+	// host opens a shell on the server itself, not its devcontainer
+	// (§7.20.3); the gateway checks the caller may.
+	host := r.URL.Query().Get("host") == "true"
+	sess, err := o.Open(ctx, gateway.WebRequest{User: p.User, ClientIP: o.ClientIP(r), Server: v.ID, Cols: cols, Rows: rows, Host: host})
 	if err != nil {
 		refuse(ctx, ws, err, o.Logger)
 		return

@@ -9,7 +9,9 @@
      Ctrl and Alt applying to the next key. The page has its own
      Content-Security-Policy for xterm.js's inline styles (terminal.go).
      A server the caller sees and doesn't own says why it offers no
-     terminal. */}}
+     terminal. With ?host=true it is a shell on the server itself
+     rather than its devcontainer (§7.20.3), data-host asking the
+     WebSocket for it. */}}
 {{define "head" -}}
 {{- if .Page}}{{if not .Page.Forbidden}}
   <link rel="stylesheet" href="{{asset "vendor/xterm.css"}}">
@@ -31,13 +33,13 @@
 {{- else}}
 <div class="terminal-page" data-terminal-page>
   <div class="terminal-head">
-    <h1 class="terminal-title"><a href="{{.ServerHref}}">{{.Name}}</a> <span class="muted">terminal</span></h1>
+    <h1 class="terminal-title"><a href="{{.ServerHref}}">{{.Name}}</a> <span class="muted">{{if .Host}}host shell{{else}}terminal{{end}}</span></h1>
     <span class="grow"></span>
     <span class="muted small terminal-state" data-terminal-state>Connecting…</span>
     <button id="terminal-reconnect" class="btn btn-small" type="button" data-terminal-reconnect hidden>Reconnect</button>
   </div>
   <p class="visually-hidden" role="status" data-terminal-announce></p>
-  <div id="terminal" class="terminal-screen" data-socket="{{.SocketPath}}" role="region" aria-label="Terminal for {{.Name}}"></div>
+  <div id="terminal" class="terminal-screen" data-socket="{{.SocketPath}}"{{if .Host}} data-host="true"{{end}} role="region" aria-label="Terminal for {{.Name}}"></div>
   <noscript><p class="muted">The terminal needs JavaScript.</p></noscript>
   <div class="terminal-keys" role="toolbar" aria-label="Terminal keys" data-terminal-keys>
     <button type="button" class="terminal-key" data-key="esc" aria-label="Escape">Esc</button>

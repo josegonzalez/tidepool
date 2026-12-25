@@ -581,7 +581,8 @@ func (s *Server) ProxyUnlinked(userID string) {
 // AccessChanged closes the users' connections that forward ports or
 // their agent when they may no longer, for auth.Service.OnAccessChanged:
 // a role, group or permission set change took the permission away
-// (§7.11.4). Web terminal connections never forward, so they are
+// (§7.11.4), and those to a server itself when the user is no longer an
+// admin or has host_shell no more (§7.20.3). Web terminal connections never forward, so they are
 // never closed for it. The users' watches of live sessions, the page's
 // too, are checked again, and those they may no longer have end
 // (§7.17.2).
@@ -597,7 +598,19 @@ func (s *Server) AccessChanged(userIDs []string) {
 		// What the user may forward now, by the shared server a
 		// connection is routed to, "" for their own.
 		now := map[string]forwardPerms{}
+		var hostOnce sync.Once
+		var mayHost bool
+		host := func() bool {
+			hostOnce.Do(func() { mayHost = s.mayHostShell(ctx, id) })
+			return mayHost
+		}
 		for _, c := range s.userConns(id, "") {
+			if c.isHost() && !host() {
+				s.log.Info("gateway: closing a connection: the user may no longer connect to the server itself",
+					slog.String("user_id", id), slog.String("client_ip", c.ip))
+				c.closeBy(byGateway)
+				continue
+			}
 			// A connection to a server shared with the user ends when
 			// they may no longer connect to it (§7.17.1).
 			vm := c.guestOf()
@@ -624,6 +637,31 @@ func (s *Server) AccessChanged(userIDs []string) {
 			}
 		}
 	}
+}
+
+// mayHostShell reports whether the user, read again, may still reach
+// a server of theirs itself: an admin, or a user whose permission sets
+// have host_shell. A user or permissions that can't be read allow
+// nothing.
+func (s *Server) mayHostShell(ctx context.Context, userID string) bool {
+	g, ok := s.o.Users.(userGetter)
+	if !ok {
+		return false
+	}
+	u, err := g.GetUser(ctx, userID)
+	if err != nil {
+		s.log.Error("gateway: reading a user to see whether they may connect to the server itself; they may not",
+			slog.String("user_id", userID), slog.String("error", err.Error()))
+		return false
+	}
+	if u.Role == auth.RoleAdmin {
+		return true
+	}
+	if s.o.Permissions == nil {
+		return false
+	}
+	p, err := s.o.Permissions(ctx, userID)
+	return err == nil && p.HostShell
 }
 
 // mayConnect reports whether the server is shared with the user with

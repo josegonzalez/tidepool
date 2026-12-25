@@ -177,3 +177,38 @@ test.describe("another user's server", () => {
     expect((await ws.json()).error.code).toBe("cross_origin");
   });
 });
+
+test("a devcontainer server offers a host shell to who may open one", async ({ join, request }) => {
+  const { member } = await serverMember(join, request, {}, { devcontainers: true });
+  const vm = await createServer(member, { name: "boxed", repo: "https://example.com/acme/web.git" });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  await waitForState(member, vm.id, "running");
+  const { page } = member;
+  // Without host_shell the server page doesn't offer it, and the
+  // gateway refuses it.
+  await page.goto("/vms/" + vm.id);
+  await expect(page.getByRole("link", { name: "Open web terminal" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open host shell" })).toHaveCount(0);
+  await page.goto(`/vms/${vm.id}/terminal?host=true`);
+  await expect(page.locator("#terminal .xterm-rows")).toContainText("needs the host_shell permission");
+
+  const answer = await request.post("/api/admin/permission-sets", {
+    data: { name: "host shell " + vm.id, permissions: { host_shell: true } },
+  });
+  expect(answer.status()).toBe(201);
+  const set = await answer.json();
+  const me = await (await member.context.request.get("/api/me")).json();
+  await page.goto("about:blank");
+  expect((await request.put(`/api/users/${me.id}/permission-sets/${set.id}`)).ok()).toBe(true);
+
+  await page.goto("/vms/" + vm.id);
+  await expect(page.getByRole("link", { name: "Open host shell" })).toBeVisible();
+  await page.locator(".server-head").screenshot({ path: "test-results/screenshots/host-shell-server.png" });
+  await page.getByRole("link", { name: "Open host shell" }).click();
+  await expect(page).toHaveURL(`/vms/${vm.id}/terminal?host=true`);
+  await expect(page).toHaveTitle(/boxed host shell/);
+  await expect(page.locator("[data-terminal-state]")).toHaveText("Connected");
+  await expect(page.locator("#terminal .xterm-rows")).toContainText("Welcome to the test shell.");
+  await page.screenshot({ path: "test-results/screenshots/host-shell-terminal.png" });
+});

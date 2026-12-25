@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/devcontainer"
 )
 
 // Port and agent forwarding (PRD §7.11.4): allowed per permission set,
@@ -134,9 +135,10 @@ const maxForwardingReads = 3
 
 // routeForwarding notes what the connection's user may forward: nothing
 // through the web terminal or mosh, which can't forward, and otherwise what
-// forwarding reads. An access change (AccessChanged) while it reads
-// makes it read again, the user included, so a permission taken away
-// meanwhile isn't kept.
+// forwarding reads, for the user as they are now: they may have been
+// demoted since they signed in, as while their server started. An
+// access change (AccessChanged) while it reads makes it read again, so
+// a permission taken away meanwhile isn't kept.
 func (ss *session) routeForwarding(ctx context.Context) {
 	c := ss.c
 	if c.via != "" {
@@ -147,15 +149,9 @@ func (ss *session) routeForwarding(ctx context.Context) {
 	if ss.target.Guest {
 		guest = ss.target.Agent.ID
 	}
-	for i := range maxForwardingReads {
+	for range maxForwardingReads {
 		gen := c.accessGen()
-		var p forwardPerms
-		if i == 0 {
-			p = ss.srv.forwarding(ctx, ss.user, guest)
-		} else {
-			p = ss.srv.currentForwarding(ctx, ss.user, guest)
-		}
-		if c.setPermsIf(gen, ss.user, p) {
+		if c.setPermsIf(gen, ss.user, ss.srv.currentForwarding(ctx, ss.user, guest)) {
 			return
 		}
 	}
@@ -166,12 +162,16 @@ func (ss *session) routeForwarding(ctx context.Context) {
 // the forwarding its user may do. A guest on a shared server (§7.17.1)
 // never forwards their agent, an admin included: the server's owner,
 // as root there, could use it.
-func certExtensions(c *conn, guest bool) map[string]string {
+func certExtensions(c *conn, t Target) map[string]string {
 	ext := map[string]string{"permit-pty": ""}
 	if c.perms().port {
 		ext["permit-port-forwarding"] = ""
 	}
-	if c.perms().agent && !guest {
+	if t.Host {
+		// The server itself, not its devcontainer (§7.20.3).
+		ext[devcontainer.HostExtension] = ""
+	}
+	if c.perms().agent && !t.Guest {
 		ext["permit-agent-forwarding"] = ""
 	}
 	return ext

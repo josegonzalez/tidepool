@@ -4618,6 +4618,18 @@ paths:
           description: The terminal's rows, 1-500; 24 when left out.
           schema:
             type: integer
+        - name: host
+          in: query
+          required: false
+          description: |
+            `true` opens a shell on the server itself rather than in its
+            devcontainer (PRD §7.20.3), routed as `ssh <id>~host@gateway`:
+            for admins and users whose permission sets have `host_shell`,
+            and otherwise refused in the terminal. On a server shared with
+            the caller it changes nothing, as their sessions there are on
+            the server itself.
+          schema:
+            type: boolean
       responses:
         "101":
           description: The WebSocket opened.
