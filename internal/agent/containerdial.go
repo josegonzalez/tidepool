@@ -69,12 +69,12 @@ type containerStreams struct {
 type netnsDialer func(ctx context.Context, pid int, check func() error, dial func() (net.Conn, error)) (net.Conn, error)
 
 // newStreams serves an agent's dial and container streams with next, or
-// on its loopback when nil, whose dial streams, the gateway's, are noted
-// in gateway.
-func newStreams(next tunnel.StreamHandler, gateway *portSet, account func() *gen.AgentAccount) *containerStreams {
+// on its loopback when nil, whose dial streams, the gateway's, connect
+// with gateway.
+func newStreams(next tunnel.StreamHandler, gateway func(ctx context.Context, network, addr string) (net.Conn, error), account func() *gen.AgentAccount) *containerStreams {
 	c := &containerStreams{next: next, host: next, account: account}
 	if next == nil {
-		c.next, c.host = tunnel.LoopbackDialer{Dial: gateway.dialer(nil)}, tunnel.LoopbackDialer{}
+		c.next, c.host = tunnel.LoopbackDialer{Dial: gateway}, tunnel.LoopbackDialer{}
 	}
 	return c
 }

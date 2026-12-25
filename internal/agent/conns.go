@@ -4,110 +4,495 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 // Ending an account's direct connections (§7.12): a revocation ends the
-// recorders, and also every sshd connection process of the account that
-// didn't come through the agent's tunnel, so a connection that only
-// forwards ports (ssh -N), or forwarded channels a recorder left, end
-// too. The gateway's connections reach sshd from the agent's own
-// loopback connections, whose ports the agent keeps; the gateway ends
-// those itself.
+// recorders, and also every sshd connection of the account that didn't
+// come through the agent's tunnel, so a connection that only forwards
+// ports (ssh -N), forwarded channels a recorder left, or a login that is
+// just finishing, end too. The gateway's connections reach sshd from the
+// agent's own loopback connections, and the gateway ends those itself.
+//
+// sshd serves each connection with a process of root's, its monitor,
+// which holds the connection's socket, and every other process of the
+// connection descends from it. So the agent notes the monitor of each
+// connection it makes to sshd, and spares what descends from one. It
+// looks for the monitor, by the socket it holds, right after connecting
+// and passes sshd nothing the gateway sends until it has: once a user
+// logs in, Linux lets only a process with CAP_SYS_PTRACE see what the
+// monitor holds, which the agent hasn't in a default Docker container,
+// and before that sshd waits for the gateway's first bytes.
 
 // procDir is where the agent reads the system's processes.
 const procDir = "/proc"
 
-// sshdNames are the names of sshd's per-connection processes.
+// sshdPort is the port of the server's sshd, gateway.SSHPort, whose
+// connections through the agent are the gateway's.
+const sshdPort = 22
+
+// sshdNames are the names of the processes that serve sshd's
+// connections. From OpenSSH 9.8 on the listener is sshd and the rest
+// sshd-session.
 var sshdNames = map[string]bool{"sshd": true, "sshd-session": true}
 
-// portSet keeps the local ports of the agent's loopback connections.
-type portSet struct {
-	mu    sync.Mutex
-	ports map[int]int
+const (
+	// holdFor is the most the gateway's bytes wait, once sshd accepted a
+	// connection, for its monitor to be found, and searchFor the most the
+	// agent looks for it.
+	holdFor   = time.Second
+	searchFor = 10 * time.Second
+	// searchMin and searchMax are the first and the longest wait between
+	// two looks, each twice the one before.
+	searchMin = time.Millisecond
+	searchMax = 50 * time.Millisecond
+	// endFor is how long a revocation waits for the processes it ended to
+	// be gone, and endMin and endMax the first and the longest wait
+	// between two looks, each twice the one before.
+	endFor = 5 * time.Second
+	endMin = 5 * time.Millisecond
+	endMax = 100 * time.Millisecond
+	// maxSSHDDepth is more than the processes between a connection's
+	// monitor and any other of its processes.
+	maxSSHDDepth = 8
+)
+
+// procID names a process for good: a pid is used again, but not with the
+// same start time.
+type procID struct {
+	pid   int
+	start string
 }
 
-func newPortSet() *portSet { return &portSet{ports: map[int]int{}} }
+// gatewayConns keeps which of sshd's connections are the gateway's.
+type gatewayConns struct {
+	sys   System
+	clock clock.Clock
+	log   *slog.Logger
+	// connect makes the connections; a net.Dialer's when nil.
+	connect func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// has reports whether port is one of the agent's connections'.
-func (p *portSet) has(port int) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ports[port] > 0
+	mu sync.Mutex
+	// unknown are the open connections whose monitor isn't found.
+	unknown map[*gatewayConn]bool
+	// monitors are the monitors of the gateway's connections, kept until
+	// the process is gone, which is after the connection closed.
+	monitors map[procID]bool
 }
 
-// dialer wraps dial so each connection's local port is kept while it is
-// open.
-func (p *portSet) dialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		port := 0
-		if a, ok := c.LocalAddr().(*net.TCPAddr); ok {
-			port = a.Port
-		}
-		p.mu.Lock()
-		p.ports[port]++
-		p.mu.Unlock()
-		return &portConn{Conn: c, p: p, port: port}, nil
-	}
+func newGatewayConns(sys System, c clock.Clock, log *slog.Logger) *gatewayConns {
+	return &gatewayConns{sys: sys, clock: c, log: log, unknown: map[*gatewayConn]bool{}, monitors: map[procID]bool{}}
 }
 
-type portConn struct {
+// gatewayConn is a connection to sshd for the gateway.
+type gatewayConn struct {
 	net.Conn
-	p    *portSet
-	port int
-	once sync.Once
+	// local and remote are the connection's addresses, which no other
+	// connection has both of while it is open.
+	local, remote *net.TCPAddr
+	// ready is closed once what the gateway sends may reach sshd.
+	ready    chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+	released sync.Once
+	g        *gatewayConns
 }
 
-func (c *portConn) Close() error {
+// dial connects for a stream of the tunnel. A connection to sshd is the
+// gateway's, and its monitor is looked for.
+func (g *gatewayConns) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	connect := g.connect
+	if connect == nil {
+		connect = (&net.Dialer{}).DialContext
+	}
+	nc, err := connect(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	local, ok := nc.LocalAddr().(*net.TCPAddr)
+	remote, rok := nc.RemoteAddr().(*net.TCPAddr)
+	if !ok || !rok || remote.Port != sshdPort {
+		return nc, nil
+	}
+	c := &gatewayConn{Conn: nc, local: local, remote: remote, ready: make(chan struct{}), closed: make(chan struct{}), g: g}
+	g.mu.Lock()
+	g.unknown[c] = true
+	g.mu.Unlock()
+	go c.search()
+	return c, nil
+}
+
+func (c *gatewayConn) release() { c.released.Do(func() { close(c.ready) }) }
+
+// Write waits for the search to find the monitor or give up.
+func (c *gatewayConn) Write(b []byte) (int, error) {
+	<-c.ready
+	return c.Conn.Write(b)
+}
+
+func (c *gatewayConn) Close() error {
 	c.once.Do(func() {
-		c.p.mu.Lock()
-		if c.p.ports[c.port]--; c.p.ports[c.port] <= 0 {
-			delete(c.p.ports, c.port)
-		}
-		c.p.mu.Unlock()
+		close(c.closed)
+		c.g.mu.Lock()
+		delete(c.g.unknown, c)
+		c.g.mu.Unlock()
 	})
 	return c.Conn.Close()
 }
 
-// endConnections sends SIGTERM to uid's sshd connection processes but
-// the gateway's, and returns how many.
-func endConnections(sys System, uid int, gateway *portSet) int {
-	des, err := sys.ReadDir(procDir)
-	if err != nil {
-		return 0
+// search looks for the connection's monitor until it is found, the
+// connection closes or searchFor after sshd accepted it. Until sshd
+// does, as while it is busy, nothing would read the gateway's bytes, so
+// they wait at no cost.
+func (c *gatewayConn) search() {
+	defer c.release()
+	var since time.Time
+	for wait := searchMin; ; wait = min(2*wait, searchMax) {
+		err := c.g.find(c)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, errNotAccepted) {
+			now := c.g.clock.Now()
+			if since.IsZero() {
+				since = now
+			}
+			waited := now.Sub(since)
+			if waited >= holdFor {
+				c.release()
+			}
+			if waited >= searchFor || errors.Is(err, errNoSockets) {
+				c.g.log.Warn("agent: can't tell which sshd process serves one of the gateway's connections; taking away direct access would end it",
+					slog.String("error", err.Error()))
+				return
+			}
+		}
+		t := c.g.clock.NewTimer(wait)
+		select {
+		case <-c.closed:
+			t.Stop()
+			return
+		case <-t.C():
+		}
 	}
+}
+
+// Why a connection's monitor isn't found.
+var (
+	errNoSockets   = errors.New("the system's TCP sockets can't be read")
+	errNotAccepted = errors.New("sshd hasn't accepted the connection")
+	errNoMonitor   = errors.New("no sshd process that can be read holds the connection")
+)
+
+// find looks once for the monitor of c, and notes it.
+func (g *gatewayConns) find(c *gatewayConn) error {
+	inode, listening, err := acceptedSocket(g.sys, c.remote, c.local)
+	if err != nil {
+		return err
+	}
+	id, ok := monitorOf(g.sys, inode, listening)
+	if !ok {
+		return errNoMonitor
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-c.closed:
+		// Another connection may have had its addresses meanwhile.
+		return errNoMonitor
+	default:
+	}
+	for old := range g.monitors {
+		if p, ok := readSSHD(g.sys, old.pid); !ok || p.procID != old {
+			delete(g.monitors, old)
+		}
+	}
+	g.monitors[id] = true
+	delete(g.unknown, c)
+	return nil
+}
+
+// findUnknown looks again for the monitors the search didn't find, which
+// an agent with CAP_SYS_PTRACE sees at any time, and returns how many
+// connections are left without one. One whose bytes still wait isn't
+// logged in, so it has no process to take for a direct connection's.
+func (g *gatewayConns) findUnknown() int {
+	g.mu.Lock()
+	var cs []*gatewayConn
+	for c := range g.unknown {
+		select {
+		case <-c.ready:
+			cs = append(cs, c)
+		default:
+		}
+	}
+	g.mu.Unlock()
+	left := 0
+	for _, c := range cs {
+		if g.find(c) != nil {
+			left++
+		}
+	}
+	return left
+}
+
+// chain is p and the sshd processes it descends from, up to the first
+// parent that isn't one. Pid 1 isn't counted as a parent: it also gets
+// the processes whose parent is gone, and may be sshd in a container.
+func (g *gatewayConns) chain(p sshdProcess) []sshdProcess {
+	c := []sshdProcess{p}
+	for len(c) < maxSSHDDepth {
+		if p.ppid <= 1 {
+			break
+		}
+		up, ok := readSSHD(g.sys, p.ppid)
+		if !ok {
+			break
+		}
+		c, p = append(c, up), up
+	}
+	return c
+}
+
+// serves reports whether a process is of one of the gateway's
+// connections, by its chain: it is the monitor, or descends from it
+// through sshd's processes alone, as the user's own and the child it
+// forks for a command, until that runs the command.
+func (g *gatewayConns) serves(chain []sshdProcess) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.ContainsFunc(chain, func(p sshdProcess) bool { return g.monitors[p.procID] })
+}
+
+// endedConnections is what a revocation did: the processes it ended, how
+// many of them it couldn't tell from the gateway's, and how many are
+// still there.
+type endedConnections struct{ ended, unsure, left int }
+
+// revocation ends the account's direct connections: it sends SIGTERM to
+// the account's sshd processes but those of the gateway's connections,
+// and to the monitor of a connection that has none yet, since a login
+// sshd let in with a key it read before the key was taken away is on its
+// way to have one.
+//
+// The connections it ends are those there at its first listing. sshd
+// names the account in a monitor's title before it looks at the
+// account's keys, so a connection that isn't named by then reads the
+// keys as they are now, and is left alone.
+//
+// A process it can't tell from the gateway's is ended too, so a direct
+// connection never outlives its key.
+type revocation struct {
+	g     *gatewayConns
+	login string
+	uid   int
+	// monitors are the connections to end, by their monitors, and served
+	// those that had a process of the account's: such a monitor ends by
+	// itself once that does.
+	monitors, served map[procID]bool
+	// told are the processes that were sent the signal.
+	told map[procID]bool
+	r    endedConnections
+}
+
+// revoke lists the account's connections and ends the direct ones. The
+// caller calls finish for what sshd was still starting.
+func (g *gatewayConns) revoke(login string, uid int) *revocation {
+	v := &revocation{g: g, login: login, uid: uid, monitors: map[procID]bool{}, served: map[procID]bool{}, told: map[procID]bool{}}
+	v.look(true)
+	return v
+}
+
+// finish waits until every process that was sent the signal is gone, and
+// ends what they left. A monitor that gets the signal while it forks the
+// user's process still finishes the fork, and the child, which doesn't
+// get the signal, can show only after the next listing. Once the monitor
+// is gone the child has to show, under pid 1. It waits at most endFor.
+func (v *revocation) finish() endedConnections {
+	c := v.g.clock
+	until := c.Now().Add(endFor)
+	for wait := endMin; ; wait = min(2*wait, endMax) {
+		// Looked at before the listing, so the listing shows what the
+		// last of them left.
+		left := v.left()
+		if !v.look(false) && left == 0 {
+			return v.r
+		}
+		if !c.Now().Before(until) {
+			v.r.left = v.left()
+			return v.r
+		}
+		<-c.After(wait)
+	}
+}
+
+// left counts the processes that were sent the signal and still run.
+func (v *revocation) left() int {
 	n := 0
-	for _, de := range des {
-		pid, err := strconv.Atoi(de.Name())
-		if err != nil || pid <= 1 {
-			continue
-		}
-		dir := procDir + "/" + de.Name()
-		comm, err := sys.ReadFile(dir + "/comm")
-		if err != nil || !sshdNames[strings.TrimSpace(string(comm))] || procUID(sys, dir) != uid || viaGateway(sys, dir, gateway) {
-			continue
-		}
-		if sys.Signal(pid, syscall.SIGTERM) == nil {
+	for id := range v.told {
+		if p, ok := readSSHD(v.g.sys, id.pid); ok && p.procID == id {
 			n++
 		}
 	}
 	return n
 }
 
-// procUID is a process's real uid, -1 when it can't be read.
-func procUID(sys System, dir string) int {
-	b, err := sys.ReadFile(dir + "/status")
+// look lists the processes once and ends those to end, and reports
+// whether there were any. The first look says which connections those
+// are of.
+func (v *revocation) look(first bool) bool {
+	if v.uid <= 0 || v.login == "" {
+		return false
+	}
+	unknown := v.g.findUnknown()
+	type found struct {
+		sshdProcess
+		alone bool
+	}
+	var users, monitors []found
+	for _, p := range sshdProcesses(v.g.sys) {
+		user := p.uid == v.uid
+		if !user && (p.uid != 0 || !p.monitors(v.login)) {
+			continue
+		}
+		chain := v.g.chain(p)
+		if v.g.serves(chain) {
+			continue
+		}
+		// The process of root's next above the account's is its monitor.
+		if i := slices.IndexFunc(chain, func(p sshdProcess) bool { return p.uid == 0 }); i >= 0 {
+			if first {
+				v.monitors[chain[i].procID] = true
+			}
+			if user {
+				v.served[chain[i].procID] = true
+			}
+		}
+		// One with no sshd above it is what a monitor that is gone left.
+		// Where a connection's monitor is itself right under pid 1 it may
+		// be a new connection, which is ended rather than let one through.
+		alone := len(chain) == 1
+		if !first && !alone && !slices.ContainsFunc(chain, func(p sshdProcess) bool { return v.monitors[p.procID] }) {
+			continue
+		}
+		if user {
+			users = append(users, found{p, alone})
+		} else {
+			// One there from the start is taken for such a monitor.
+			monitors = append(monitors, found{p, alone && !first})
+		}
+	}
+	sent := false
+	for _, p := range append(users, monitors...) {
+		if v.told[p.procID] || (p.uid == 0 && v.served[p.procID]) || !v.tell(p.sshdProcess) {
+			continue
+		}
+		sent = true
+		v.told[p.procID] = true
+		v.r.ended++
+		if p.alone || unknown > 0 {
+			v.r.unsure++
+		}
+	}
+	return sent
+}
+
+// tell sends p the signal, unless it is gone or the gateway's by then.
+func (v *revocation) tell(p sshdProcess) bool {
+	sent := false
+	err := v.g.sys.SignalIf(p.pid, syscall.SIGTERM, func() bool {
+		// The pid is held now, so what is read is of the process the
+		// signal goes to.
+		now, ok := readSSHD(v.g.sys, p.pid)
+		sent = ok && now.procID == p.procID && !v.g.serves(v.g.chain(now))
+		return sent
+	})
+	return err == nil && sent
+}
+
+// sshdProcess is a process named as one of sshd's.
+type sshdProcess struct {
+	procID
+	name, title string
+	ppid, uid   int
+}
+
+// readSSHD reads the process pid, ok false when it is gone, dead or
+// isn't named as one of sshd's.
+func readSSHD(sys System, pid int) (p sshdProcess, ok bool) {
+	b, err := readProc(sys, strconv.Itoa(pid), "stat")
+	if err != nil {
+		return p, false
+	}
+	// "pid (comm) state ppid ... starttime ...", the 22nd field.
+	s := string(b)
+	open, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+	if open < 0 || end < open || !sshdNames[s[open+1:end]] {
+		return p, false
+	}
+	f := strings.Fields(s[end+1:])
+	if len(f) < 20 || f[0] == "Z" || f[0] == "X" {
+		return p, false
+	}
+	p = sshdProcess{procID: procID{pid: pid, start: f[19]}, name: s[open+1 : end]}
+	if p.ppid, err = strconv.Atoi(f[1]); err != nil {
+		return p, false
+	}
+	// The title before the uid: a child sshd forks for the user takes the
+	// user's uid first and changes the title it has from the monitor
+	// after, so what is read is the monitor's title, the user's uid, or
+	// both, but never neither.
+	if b, err := readProc(sys, strconv.Itoa(pid), "cmdline"); err == nil {
+		p.title = string(b)
+	}
+	p.uid = procUID(sys, pid)
+	return p, p.uid >= 0
+}
+
+// sshdProcesses are the system's processes named as sshd's.
+func sshdProcesses(sys System) []sshdProcess {
+	des, err := sys.ReadDir(procDir)
+	if err != nil {
+		return nil
+	}
+	var out []sshdProcess
+	for _, de := range des {
+		pid, err := strconv.Atoi(de.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		if p, ok := readSSHD(sys, pid); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// monitors reports whether a process of root's serves a connection that
+// logs in, or has logged in, as login, which sshd writes in its title
+// before it looks at the user's keys: "sshd: <login> [priv]", or
+// "[postauth]" in some builds. The title starts the command line, so one
+// cut at readProc's limit tells as much as a whole one.
+func (p sshdProcess) monitors(login string) bool {
+	return strings.HasPrefix(p.title, p.name+": "+login+" [")
+}
+
+// procUID is a process's real uid, -1 when it can't be read. It comes
+// before the groups, which can make the file longer than readProc reads.
+func procUID(sys System, pid int) int {
+	b, err := readProc(sys, strconv.Itoa(pid), "status")
 	if err != nil {
 		return -1
 	}
@@ -123,16 +508,51 @@ func procUID(sys System, dir string) int {
 	return -1
 }
 
-// viaGateway reports whether a process holds a TCP connection from one of
-// the agent's loopback connections: the gateway's.
-func viaGateway(sys System, dir string, gateway *portSet) bool {
-	fds, err := sys.ReadDir(dir + "/fd")
+// monitorOf is the monitor of the connection whose socket is inode: the
+// process of root's that holds it. The listener holds it too for a
+// moment, and is told by the listening sockets it holds besides; a child
+// the monitor forked holds it as well, so the topmost counts.
+func monitorOf(sys System, inode string, listening map[string]bool) (procID, bool) {
+	holds := func(p sshdProcess) bool {
+		if p.uid != 0 {
+			return false
+		}
+		held := false
+		for in := range socketsOf(sys, p.pid) {
+			if listening[in] {
+				return false
+			}
+			held = held || in == inode
+		}
+		return held
+	}
+	for _, p := range sshdProcesses(sys) {
+		if !holds(p) {
+			continue
+		}
+		for range maxSSHDDepth {
+			up, ok := readSSHD(sys, p.ppid)
+			if !ok || !holds(up) {
+				break
+			}
+			p = up
+		}
+		return p.procID, true
+	}
+	return procID{}, false
+}
+
+// socketsOf are the inodes of the sockets a process holds, those the
+// agent may read.
+func socketsOf(sys System, pid int) map[string]bool {
+	dir := procDir + "/" + strconv.Itoa(pid) + "/fd"
+	fds, err := sys.ReadDir(dir)
 	if err != nil {
-		return false
+		return nil
 	}
 	inodes := map[string]bool{}
 	for _, fd := range fds {
-		link, err := sys.Readlink(dir + "/fd/" + fd.Name())
+		link, err := sys.Readlink(dir + "/" + fd.Name())
 		if err != nil {
 			continue
 		}
@@ -140,42 +560,73 @@ func viaGateway(sys System, dir string, gateway *portSet) bool {
 			inodes[strings.TrimSuffix(inode, "]")] = true
 		}
 	}
-	for _, table := range []string{"/net/tcp", "/net/tcp6"} {
-		b, err := sys.ReadFile(dir + table)
+	return inodes
+}
+
+// The states of a socket in /proc/net/tcp.
+const (
+	tcpEstablished = "01"
+	tcpSynRecv     = "03"
+	tcpListen      = "0A"
+)
+
+// acceptedSocket is the inode of the socket accepted at the address
+// local for the connection from peer, and the inodes of every listening
+// socket. A socket no process has accepted has the inode 0. Both whole
+// addresses count: a connection from ::1 can have the port of one from
+// 127.0.0.1.
+func acceptedSocket(sys System, local, peer *net.TCPAddr) (inode string, listening map[string]bool, err error) {
+	listening = map[string]bool{}
+	read, waiting := false, false
+	for _, table := range []struct {
+		path string
+		ip   func(net.IP) net.IP
+	}{{"/net/tcp", net.IP.To4}, {"/net/tcp6", net.IP.To16}} {
+		b, err := sys.ReadFile(procDir + table.path)
 		if err != nil {
 			continue
 		}
+		read = true
+		at, from := procAddr(table.ip(local.IP), local.Port), procAddr(table.ip(peer.IP), peer.Port)
 		sc := bufio.NewScanner(bytes.NewReader(b))
 		for sc.Scan() {
-			f := strings.Fields(sc.Text())
 			// sl local_address rem_address st tx:rx tr:when retrnsmt uid
 			// timeout inode
-			if len(f) < 10 || !inodes[f[9]] {
+			f := strings.Fields(sc.Text())
+			if len(f) < 10 {
 				continue
 			}
-			if port, ok := loopbackPort(f[2]); ok && gateway.has(port) {
-				return true
+			switch {
+			case f[3] == tcpListen:
+				listening[f[9]] = true
+			case f[1] != at || f[2] != from:
+			case f[9] != "0":
+				inode = f[9]
+			case f[3] == tcpEstablished || f[3] == tcpSynRecv:
+				waiting = true
 			}
 		}
 	}
-	return false
+	switch {
+	case !read:
+		return "", nil, errNoSockets
+	case inode != "":
+		return inode, listening, nil
+	case waiting:
+		return "", nil, errNotAccepted
+	}
+	return "", nil, errNoMonitor
 }
 
-// loopbackPort is the port of a /proc/net/tcp address (hex IP:port) on
-// the loopback, IPv4 or IPv6, ok false otherwise.
-func loopbackPort(addr string) (int, bool) {
-	ip, port, ok := strings.Cut(addr, ":")
-	if !ok {
-		return 0, false
+// procAddr is an address as /proc/net/tcp writes it, for an IP of 4
+// bytes, or as /proc/net/tcp6 does, for one of 16, which an IPv4 address
+// is there when sshd listens on both: each 4 bytes as a number in the
+// machine's byte order, in hex, then the port.
+func procAddr(ip net.IP, port int) string {
+	var b strings.Builder
+	for ; len(ip) >= 4; ip = ip[4:] {
+		fmt.Fprintf(&b, "%08X", binary.NativeEndian.Uint32(ip))
 	}
-	p, err := strconv.ParseUint(port, 16, 16)
-	if err != nil {
-		return 0, false
-	}
-	switch strings.ToUpper(ip) {
-	// 127.0.0.1 in host order; ::1; ::ffff:127.0.0.1.
-	case "0100007F", "00000000000000000000000001000000", "0000000000000000FFFF00000100007F":
-		return int(p), true
-	}
-	return 0, false
+	fmt.Fprintf(&b, ":%04X", port)
+	return b.String()
 }
