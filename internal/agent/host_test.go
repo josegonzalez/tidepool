@@ -353,7 +353,7 @@ func TestHostForgetsServer(t *testing.T) {
 	sys := HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}
 	leave := func(dir string) *Agent {
 		t.Helper()
-		for f, b := range map[string]string{offlineFile: `{"action":"stop","grace_seconds":1}`, directStateName: `{"server_id":"v1","login":"ada"}`, sshdConfigured: ""} {
+		for f, b := range map[string]string{offlineFile: `{"action":"stop","grace_seconds":1}`, directStateName: `{"server_id":"v1","login":"ada"}`, sshdConfigured: "", sshdUntoldName: "", sshdToldName: "{}"} {
 			if err := os.WriteFile(filepath.Join(dir, f), []byte(b), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -363,7 +363,7 @@ func TestHostForgetsServer(t *testing.T) {
 		return a
 	}
 	left := func(dir string) (n int) {
-		for _, f := range []string{offlineFile, directStateName, sshdConfigured} {
+		for _, f := range []string{offlineFile, directStateName, sshdConfigured, sshdUntoldName, sshdToldName} {
 			if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
 				n++
 			}
@@ -394,7 +394,7 @@ func TestHostForgetsServer(t *testing.T) {
 	if err := saveIdentity(dir, identityAt(t, e.clock.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if err := leave(dir).Run(t.Context()); !errors.Is(err, ErrNotHost) || left(dir) != 3 {
+	if err := leave(dir).Run(t.Context()); !errors.Is(err, ErrNotHost) || left(dir) != 5 {
 		t.Errorf("a server's directory = %v, %d files left", err, left(dir))
 	}
 	// A file that can't go is ignored.

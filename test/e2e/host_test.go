@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -68,6 +69,10 @@ func (h *host) trusts(t *testing.T) string {
 	return h.sh(t, `sshd -T -C user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22 | tr A-Z a-z | sed -n 's/^trustedusercakeys //p'`)
 }
 
+// startSSHD starts the host's sshd once nothing else has its port, with
+// the pid file that follows.
+const startSSHD = `while ssh-keyscan 127.0.0.1 2> /dev/null | grep -q .; do sleep 0.1; done; /usr/sbin/sshd -o PidFile=`
+
 // stepHost enrolls a host, whose own sshd then takes the certificates of
 // the SSH CA, and checks against that sshd what the agent does with
 // settings it mustn't change, or that turn out not to work.
@@ -83,7 +88,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 		}
 		_ = exec.Command("docker", "container", "rm", "--force", "--volumes", h.name).Run()
 	})
-	h.sh(t, `useradd --create-home ada; ssh-keygen -A; /usr/sbin/sshd; cp /etc/ssh/sshd_config /tmp/sshd_config`)
+	h.sh(t, `useradd --create-home ada; ssh-keygen -A; cp /etc/ssh/sshd_config /tmp/sshd_config`)
 
 	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": "e2e-hosts", "spec": map[string]any{}}, http.StatusCreated, nil)
 	var tok gen.HostJoinToken
@@ -100,12 +105,23 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 		t.Fatalf("enrolling as nobody = %v\n%s", err, out)
 	}
 
-	h.agent(t, tok.Token, "sshd trusts the SSH CA")
+	// Without an sshd it can tell to read the setting, the agent puts it in
+	// place and doesn't call the host trusted.
+	h.bystanders(t)
+	others := h.others(t)
+	h.agent(t, tok.Token, "didn't see an sshd running")
+	h.trust(t, s, gen.HostCaTrustFailed, "didn't see an sshd running")
 	if got := h.trusts(t); got != agent.SSHCAFile {
 		t.Fatalf("sshd trusts %q, want %s", got, agent.SSHCAFile)
 	}
-	// The running sshd took the setting: it lets in a certificate of the
-	// SSH CA, and no key without one.
+	// The same command again, as after a restart, whose standard input is
+	// empty by then. The agent finds a running sshd without a pid file, one
+	// that started before the setting was there.
+	h.sh(t, "mv "+agent.SSHDDropIn+" /tmp/dropin; "+startSSHD+"none; mv /tmp/dropin "+agent.SSHDDropIn)
+	h.agent(t, "", "sshd trusts the SSH CA; reloaded sshd")
+	h.trust(t, s, gen.HostCaTrustOk, "")
+	// sshd took the setting: it lets in a certificate of the SSH CA, and no
+	// key without one.
 	h.certificate(t, s, "ada")
 	login := `ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i /tmp/login ada@127.0.0.1 id -un`
 	if got := h.sh(t, login); got != "ada" {
@@ -118,10 +134,6 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if len(hosts.Items) != 1 || hosts.Items[0].Name != "e2e-host" || hosts.Items[0].AgentLastSeenAt == nil {
 		t.Fatalf("hosts = %+v", hosts.Items)
 	}
-
-	// The same command again, as after a restart, whose standard input
-	// is empty by then.
-	h.agent(t, "", "the tunnel is open")
 
 	// The operator names another CA later: the agent reports it, and its
 	// own file still follows the SSH CA.
@@ -154,7 +166,10 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 		{"a symlink without the include", `echo 'Port 22' > /etc/ssh/real; ln -sf /etc/ssh/real /etc/ssh/sshd_config`, "is a symbolic link", "none", true},
 		{"a setting that sshd doesn't use", `printf 'TrustedUserCAKeys none\nInclude /etc/ssh/sshd_config.d/*.conf\n' > /etc/ssh/sshd_config`,
 			"sshd doesn't use the setting", "none", true},
-		{"no include", `echo 'Port 22' > /etc/ssh/sshd_config`, "sshd trusts the SSH CA", agent.SSHCAFile, false},
+		// This sshd and the next ones have a pid file of their own. Without
+		// PAM sshd lets nobody into ada's account, which has no password.
+		{"no include", `printf 'Port 22\nUsePAM yes\n' > /etc/ssh/sshd_config; kill $(pgrep -f '^sshd: /usr/sbin/sshd -o PidFile=none'); ` + startSSHD + `/run/own.pid`,
+			"sshd trusts the SSH CA (" + agent.SSHDConfig + "); reloaded sshd", agent.SSHCAFile, false},
 		{"a change cut short", `cat /tmp/sshd_config > /etc/ssh/sshd_config; printf 'Bogus yes\n' > ` + agent.SSHDDropIn + `
 			printf '{"path":"%s","existed":false,"old":null,"mode":420,"new":"%s"}' ` + agent.SSHDDropIn + ` "$(printf 'Bogus yes\n' | base64)" > /var/lib/tidepool-agent/sshd-edit.json`,
 			"sshd trusts the SSH CA", agent.SSHCAFile, false},
@@ -170,16 +185,67 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 			t.Errorf("%s: the settings changed from\n%s\nto\n%s", c.name, before, after)
 		}
 		h.sh(t, "test ! -e /var/lib/tidepool-agent/sshd-edit.json")
+		if c.trusts == agent.SSHCAFile {
+			if got := h.sh(t, login); got != "ada" {
+				t.Errorf("%s: logged in as %q, want ada", c.name, got)
+			}
+		}
 	}
 	// A running sshd whose host keys are gone couldn't start again, so it
 	// isn't reloaded, and the host gets neither keys nor settings.
 	h.sh(t, `cp /etc/ssh/sshd_config /tmp/ours; mkdir /tmp/keys; mv /etc/ssh/ssh_host_* /tmp/keys/; rm -f `+agent.SSHDDropIn+`
 		cat /tmp/sshd_config > /etc/ssh/sshd_config`)
 	h.agent(t, "", "couldn't start again with its settings and host keys")
-	h.sh(t, `kill -0 "$(cat /run/sshd.pid)"; for f in /etc/ssh/ssh_host_* `+agent.SSHDDropIn+` /var/lib/tidepool-agent/sshd-check-key; do test ! -e "$f"; done; mv /tmp/keys/* /etc/ssh/; cat /tmp/ours > /etc/ssh/sshd_config`)
+	h.sh(t, `kill -0 "$(cat /run/own.pid)"; for f in /etc/ssh/ssh_host_* `+agent.SSHDDropIn+` /var/lib/tidepool-agent/sshd-check-key; do test ! -e "$f"; done; mv /tmp/keys/* /etc/ssh/; cat /tmp/ours > /etc/ssh/sshd_config`)
 	if got := h.sh(t, login); got != "ada" {
 		t.Errorf("logged in as %q after the last change, want ada", got)
 	}
+	if got := h.others(t); got != others {
+		t.Errorf("the other processes were\n%s\nand are\n%s", others, got)
+	}
+}
+
+// trust waits until the API says want of the host's trust in the SSH CA,
+// with an error that holds why.
+func (h *host) trust(t *testing.T, s *suite, want gen.HostCaTrust, why string) {
+	t.Helper()
+	eventually(t, 10*time.Second, "the host's trust being "+string(want), func() (bool, string) {
+		_, b := s.api.raw(t, http.MethodGet, "/api/hosts", nil)
+		var hosts gen.HostList
+		if err := json.Unmarshal(b, &hosts); err != nil || len(hosts.Items) == 0 {
+			return false, string(b)
+		}
+		got, said := hosts.Items[0], ""
+		if got.CaTrustError != nil {
+			said = *got.CaTrustError
+		}
+		// Whether a Match block names another CA is only known while
+		// sshd follows the keys.
+		return got.CaTrust != nil && *got.CaTrust == want && strings.Contains(said, why) &&
+			(got.CaTrustMatchBlock != nil) == (want == gen.HostCaTrustOk), string(b)
+	})
+}
+
+// bystanders starts what looks like the host's sshd and isn't: processes
+// of a user's and of root's that call themselves sshd, and root's sshd
+// with other settings on another port.
+func (h *host) bystanders(t *testing.T) {
+	t.Helper()
+	h.sh(t, `for u in ada root; do
+			install -D -m 755 /usr/bin/sleep /tmp/$u/sshd
+			setsid setpriv --reuid $u --regid $u --clear-groups /tmp/$u/sshd infinity > /dev/null 2>&1 &
+			until pgrep -u $u -x sshd > /dev/null; do sleep 0.1; done
+		done
+		printf 'Port 2222\nPidFile /run/other.pid\n' > /tmp/other; /usr/sbin/sshd -f /tmp/other
+		until [ -s /run/other.pid ]; do sleep 0.1; done`)
+}
+
+// others are the bystanders that run, and the sockets of the last. A
+// SIGHUP ends the first two and gives the last new sockets.
+func (h *host) others(t *testing.T) string {
+	t.Helper()
+	return h.sh(t, `for u in ada root; do pgrep -u $u -x sshd -a | grep "/tmp/$u/sshd"; done
+		ls -l "/proc/$(cat /run/other.pid)/fd" | grep -o 'socket:.*'`)
 }
 
 // certificate leaves a key on the host at /tmp/login, with a certificate

@@ -6,8 +6,8 @@
 // lock or an expiry date, sshd -T says which CA keys the settings
 // trust, ssh-keygen -A
 // makes a host key, sshd -t -f checks its file exists, sshd -o
-// PidFile=FILE starts a fake sshd daemon (its pid in FILE and a
-// /proc/<pid>/stat naming it), and the rest succeed, unless a test makes
+// PidFile=FILE starts a fake sshd daemon (its pid in FILE and its
+// folder in /proc, as SSHD makes it), and the rest succeed, unless a test makes
 // one fail.
 package agenttest
 
@@ -37,6 +37,9 @@ type Machine struct {
 	output   map[string]string
 	// lastPID is the pid the last fake process got.
 	lastPID int
+	// listeners are the fake sshds that listen, by pid.
+	listeners map[int]socket
+	lastInode int
 	// installs maps a package manager to the commands it installs.
 	installs map[string][]string
 	// OnKill, when set before the machine is used, is called for each
@@ -209,7 +212,7 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 			if ca == "" {
 				ca = "none"
 			}
-			_, err := fmt.Fprintf(out, "port 22\ntrustedusercakeys %s\n", ca)
+			_, err := fmt.Fprintf(out, "port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\ntrustedusercakeys %s\n", ca)
 			return err
 		}
 		if i := slices.Index(args, "-o"); i >= 0 && strings.HasPrefix(a(i+1), "PidFile=") {
@@ -263,10 +266,73 @@ func (m *Machine) trustedCA(p string, done *bool) string {
 	return ""
 }
 
-// startSSHD fakes sshd starting as a daemon: a process named sshd, its
-// pid written to pidFile.
+// startSSHD fakes sshd starting as a daemon, its pid written to pidFile.
 func (m *Machine) startSSHD(pidFile string) {
-	m.Write(pidFile, fmt.Sprintf("%d\n", m.Process("sshd", "S")))
+	m.Write(pidFile, fmt.Sprintf("%d\n", m.SSHD(22)))
+}
+
+// socket is a listening socket: its inode and port.
+type socket struct{ inode, port int }
+
+// SSHD adds root's sshd to the machine's /proc, run with args and
+// listening on port, as Linux shows one, and returns its pid. A SIGHUP
+// has it listen on a new socket.
+func (m *Machine) SSHD(port int, args ...string) int {
+	pid := m.Process("sshd", "S")
+	dir := fmt.Sprintf("/proc/%d", pid)
+	m.Write(dir+"/stat", fmt.Sprintf("%d (sshd) S 1 %d %d 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 %d 1 1\n", pid, pid, pid, 5000+pid))
+	m.Write(dir+"/status", "Name:\tsshd\nUid:\t0\t0\t0\t0\nSigIgn:\t0000000000001000\nSigCgt:\t0000000000014005\n")
+	m.Write(dir+"/cmdline", "sshd: "+strings.Join(append([]string{"/usr/sbin/sshd"}, args...), " ")+" [listener] 0 of 10-100 startups\x00\x00")
+	m.Link("/usr/sbin/sshd", dir+"/exe")
+	self := os.Getpid()
+	m.Link(fmt.Sprint(self), "/proc/self")
+	for _, ns := range []string{"pid", "mnt", "net", "user"} {
+		for _, p := range []int{self, pid} {
+			m.Link(ns+":[4026531836]", fmt.Sprintf("/proc/%d/ns/%s", p, ns))
+		}
+	}
+	m.Link("/dev/null", dir+"/fd/0")
+	m.Listen(pid, port)
+	return pid
+}
+
+// Socket is the socket the fake sshd pid listens on, as /proc links to
+// it.
+func (m *Machine) Socket(pid int) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return fmt.Sprintf("socket:[%d]", m.listeners[pid].inode)
+}
+
+// Link makes a symbolic link to target on the machine, in place of what
+// was there.
+func (m *Machine) Link(target, p string) {
+	m.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(m.Path(p)), 0o755); err != nil { // #nosec G301 -- a test machine's folders.
+		m.t.Fatal(err)
+	}
+	_ = os.Remove(m.Path(p))
+	if err := os.Symlink(target, m.Path(p)); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// Listen gives the fake sshd pid a new listening socket on port.
+func (m *Machine) Listen(pid, port int) {
+	m.mu.Lock()
+	m.lastInode++
+	if m.listeners == nil {
+		m.listeners = map[int]socket{}
+	}
+	inode := 7000 + m.lastInode
+	m.listeners[pid] = socket{inode, port}
+	tcp := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	for _, l := range m.listeners {
+		tcp += fmt.Sprintf("   0: 00000000:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %d 1 0 100 0 0 10 0\n", l.port, l.inode)
+	}
+	m.mu.Unlock()
+	m.Link(fmt.Sprintf("socket:[%d]", inode), fmt.Sprintf("/proc/%d/fd/3", pid))
+	m.Write("/proc/net/tcp", tcp)
 }
 
 // Process adds a process named comm in state (S, Z, ...) to the
@@ -282,7 +348,12 @@ func (m *Machine) Process(comm, state string) int {
 
 // Exit ends the process pid: its /proc folder goes, and its pid file
 // stays, as a daemon that died leaves it.
-func (m *Machine) Exit(pid int) { m.RemoveAll(fmt.Sprintf("/proc/%d", pid)) }
+func (m *Machine) Exit(pid int) {
+	m.mu.Lock()
+	delete(m.listeners, pid)
+	m.mu.Unlock()
+	m.RemoveAll(fmt.Sprintf("/proc/%d", pid))
+}
 
 // Installs makes the package manager name, under /usr/bin, install the
 // commands, each a path such as /usr/sbin/sshd, when it runs.
@@ -402,9 +473,13 @@ func (m *Machine) Kill(pid int, sig syscall.Signal) error {
 	m.mu.Lock()
 	m.commands = append(m.commands, fmt.Sprintf("kill %s %d", sig, pid))
 	err := m.fail["kill"]
+	l, listens := m.listeners[pid]
 	m.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if listens && sig == syscall.SIGHUP {
+		m.Listen(pid, l.port)
 	}
 	if m.OnKill != nil {
 		m.OnKill(pid, sig)

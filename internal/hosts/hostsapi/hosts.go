@@ -89,8 +89,13 @@ func HostJSON(h hosts.Host, admin bool) gen.Host {
 		out.Address, out.Port = &h.Address, &h.Port
 	}
 	if h.Trust != "" {
-		trust, block := gen.HostCaTrust(h.Trust), h.TrustMatchCA != ""
-		out.CaTrust, out.CaTrustMatchBlock, out.CaTrustChangedAt = &trust, &block, optTime(h.TrustChangedAt)
+		trust := gen.HostCaTrust(h.Trust)
+		out.CaTrust, out.CaTrustChangedAt = &trust, optTime(h.TrustChangedAt)
+		// The agent doesn't say whether there is such a block when sshd
+		// doesn't follow the keys.
+		if block := h.TrustMatchCA != ""; h.Trust == hosts.TrustOK {
+			out.CaTrustMatchBlock = &block
+		}
 		if admin {
 			out.CaTrustError, out.CaTrustMatchFile = optional(h.TrustError), optional(h.TrustMatchCA)
 		}

@@ -206,17 +206,11 @@ func (s steps) bootID() string {
 	if err != nil {
 		return ""
 	}
-	// The command's name, in parentheses, may hold spaces: the fields
-	// after it start with the 3rd.
-	rest := string(st)
-	if i := strings.LastIndexByte(rest, ')'); i >= 0 {
-		rest = rest[i+1:]
-	}
-	fields := strings.Fields(rest)
-	if len(fields) < 20 {
+	start := startTime(st)
+	if start == "" {
 		return ""
 	}
-	return strings.TrimSpace(string(b)) + ":" + fields[19]
+	return strings.TrimSpace(string(b)) + ":" + start
 }
 
 // setHomePending records whether a network home a mount found new waits

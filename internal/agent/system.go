@@ -47,6 +47,8 @@ type System interface {
 	// KillIf kills the process pid if ok, called once the process is
 	// held, says so: a process that gets the pid after that isn't hit.
 	KillIf(pid int, ok func() bool) error
+	// SignalIf is KillIf with another signal than SIGKILL.
+	SignalIf(pid int, sig syscall.Signal, ok func() bool) error
 	// Symlink makes path a symbolic link to target, replacing what was
 	// there, whole.
 	Symlink(target, path string) error
@@ -202,6 +204,10 @@ func (h HostSystem) Signal(pid int, sig syscall.Signal) error {
 // KillIf holds the process with a pidfd, which os.FindProcess opens. On a
 // kernel without them the signal goes to the pid, right after ok.
 func (h HostSystem) KillIf(pid int, ok func() bool) error {
+	return h.SignalIf(pid, syscall.SIGKILL, ok)
+}
+
+func (h HostSystem) SignalIf(pid int, sig syscall.Signal, ok func() bool) error {
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return err
@@ -211,9 +217,9 @@ func (h HostSystem) KillIf(pid int, ok func() bool) error {
 		return nil
 	}
 	if h.Kill != nil {
-		return h.Kill(pid, syscall.SIGKILL)
+		return h.Kill(pid, sig)
 	}
-	return p.Signal(syscall.SIGKILL)
+	return p.Signal(sig)
 }
 
 // Symlink makes the link beside path and renames it into place, so a

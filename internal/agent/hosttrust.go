@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -36,6 +37,17 @@ const hostDirective = "TrustedUserCAKeys " + SSHCAFile + "\n"
 // sshd has reloaded or the old file is back.
 const sshdEditName = "sshd-edit.json"
 
+// sshdUnseenName is a file in the state directory that is there while the
+// settings trust the SSH CA, but the agent saw no sshd that it could tell
+// to read them.
+const sshdUnseenName = "sshd-unseen"
+
+// errUnseen is that sshd's settings trust the SSH CA, but an sshd that
+// runs may not have read them. A reload by hand doesn't end that, as the
+// agent can't see it, so it says how to run sshd.
+var errUnseen = errors.New("sshd's settings trust the SSH CA, but the agent didn't see an sshd running that it could be sure of and have read them; start sshd, or if it runs, run it as ssh.service or sshd.service, or else with " +
+	SSHDPIDFile + " as its pid file, without -f, with a PATH in its environment, in the host's own mount namespace and alone on its port")
+
 // sshdEdit is a change of one file: what it held, if it existed, and
 // what the agent puts there.
 type sshdEdit struct {
@@ -58,7 +70,9 @@ type sshdEdit struct {
 // and not reach the users of the other. sshd checks the new settings on a candidate before they are put
 // in place and the files themselves after, and must then use the
 // agent's file; when it doesn't, or can't be told to reload, the old
-// file is put back. A file that someone changes meanwhile is left alone
+// file is put back. When it sees no sshd to reload, the setting stays and
+// that is an error (errUnseen), until a later plan finds one and has it
+// reload. A file that someone changes meanwhile is left alone
 // (errEdited), and the next plan starts over. It says what it did, or "" when nothing changed.
 func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 	data, err := caKeysFile(caKeys)
@@ -108,6 +122,13 @@ func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 		return "", err
 	}
 	if used == SSHCAFile {
+		if s.unseen() {
+			did, err := s.reloadHost(ctx)
+			if err != nil {
+				return "", err
+			}
+			return "sshd trusts the SSH CA; " + did, nil
+		}
 		if changed {
 			// sshd reads the keys at each login.
 			return "the SSH CA's keys sshd trusts changed", nil
@@ -189,6 +210,9 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 	if err := s.beginEdit(e); err != nil {
 		return "", fmt.Errorf("noting the change of sshd's settings: %w", err)
 	}
+	if err := s.dropTold(); err != nil {
+		return "", errors.Join(err, s.endEdit())
+	}
 	err := s.sys.WriteFileIf(e.Path, e.New, e.Mode, func() error {
 		old, err := s.sys.ReadFile(e.Path)
 		if errors.Is(err, fs.ErrNotExist) && !e.Existed {
@@ -226,14 +250,43 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 	case used != SSHCAFile:
 		return fail(unused)
 	}
-	did, err := s.reloadSSHD(ctx)
-	if err != nil {
+	did, err := s.reloadHost(ctx)
+	if err != nil && !errors.Is(err, errUnseen) {
 		return fail(err)
 	}
-	if err := s.endEdit(); err != nil {
-		return "", err
+	if eerr := s.endEdit(); eerr != nil || err != nil {
+		return "", cmp.Or(eerr, err)
 	}
 	return "sshd trusts the SSH CA (" + e.Path + "); " + did, nil
+}
+
+// reloadHost has a registered host's sshd read its settings and says what
+// it did. When it sees no sshd to tell, that is errUnseen, and it stays
+// noted (unseen) until an sshd was told.
+func (s steps) reloadHost(ctx context.Context) (string, error) {
+	did, state, err := s.reloadSSHD(ctx)
+	if err != nil {
+		return "", err
+	}
+	if state == sshdTold {
+		if err := os.Remove(filepath.Join(s.stateDir, sshdUnseenName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		return did, nil
+	}
+	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := writeFile(s.stateDir, sshdUnseenName, nil); err != nil {
+		return "", err
+	}
+	return "", errUnseen
+}
+
+// unseen reports whether reloadHost saw no sshd the last time.
+func (s steps) unseen() bool {
+	_, err := os.Stat(filepath.Join(s.stateDir, sshdUnseenName))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // beginEdit notes e in the state directory before it is made.
@@ -259,6 +312,9 @@ func (s steps) endEdit() error {
 // undoEdit puts back what e's file held, unless someone changed the file
 // since (errEdited), whose version then stays.
 func (s steps) undoEdit(e sshdEdit) error {
+	if err := s.dropTold(); err != nil {
+		return err
+	}
 	ours := func() error {
 		if !s.holds(e.Path, e.New) {
 			return fmt.Errorf("%s %w", e.Path, errEdited)
@@ -300,7 +356,7 @@ func (s steps) finishEdit(ctx context.Context) error {
 	if err := s.runSSHD(ctx, out, sshd, "-t"); err != nil {
 		return &outputError{err: fmt.Errorf("sshd refuses its configuration, so it wasn't reloaded: %w", err), output: out.String()}
 	}
-	if _, err := s.reloadSSHD(ctx); err != nil {
+	if _, err := s.reloadHost(ctx); err != nil && !errors.Is(err, errUnseen) {
 		return err
 	}
 	return s.endEdit()
@@ -357,9 +413,8 @@ func (s steps) writeCheckKey() error {
 // criteria, such as LocalPort, need.
 const testConnection = "user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
 
-// sshdTrusts asks sshd which file of CA keys its settings name, "" for
-// none.
-func (s steps) sshdTrusts(ctx context.Context, sshd string) (string, error) {
+// showSSHD has sshd show its settings.
+func (s steps) showSSHD(ctx context.Context, sshd string) (string, error) {
 	var out bytes.Buffer
 	if s.runSSHD(ctx, &out, sshd, "-T") != nil {
 		out.Reset()
@@ -368,7 +423,17 @@ func (s steps) sshdTrusts(ctx context.Context, sshd string) (string, error) {
 				output: keepEnd(out.String(), maxStepOutput)}
 		}
 	}
-	for line := range strings.Lines(out.String()) {
+	return out.String(), nil
+}
+
+// sshdTrusts asks sshd which file of CA keys its settings name, "" for
+// none.
+func (s steps) sshdTrusts(ctx context.Context, sshd string) (string, error) {
+	conf, err := s.showSSHD(ctx, sshd)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(conf) {
 		// The case of the names differs between versions of OpenSSH.
 		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "TrustedUserCAKeys") {
 			if strings.EqualFold(v, "none") {

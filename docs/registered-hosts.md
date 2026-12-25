@@ -16,6 +16,13 @@ The agent refuses to run from a state directory copied from another machine, whi
 
 The agent sets `TrustedUserCAKeys` in the host's sshd, and nothing else. sshd takes a single file of CA keys, so on a host that already has one the agent changes nothing, and logs and reports which file it found. `tidepool hosts show <host>` says whether the host's sshd follows Tidepool's CA, and tells admins what keeps it from doing so. To let Tidepool in, add the keys in `/etc/ssh/tidepool_user_ca.pub` to that file. The agent doesn't follow a rotation of Tidepool's CA in a file of yours, so update the keys there when you rotate it.
 
+After it sets `TrustedUserCAKeys`, the agent has the running sshd reload. If it can't be sure which process that is, it reloads nothing, and `tidepool hosts show` says that it didn't see an sshd it could be sure of. The setting stays in place, and the agent looks again every 5 minutes. Reloading sshd by hand doesn't clear the message, because the agent can't see that you did. It clears once sshd runs in a way the agent recognizes, which is one of these:
+
+- as the systemd unit `ssh.service` or `sshd.service`, or through `ssh.socket` or `sshd.socket`;
+- on its own, with the settings in `/etc/ssh/sshd_config`, on a port they name. With a port given by `-p` instead, its pid must be in `/run/sshd.pid` or `/var/run/sshd.pid`, so don't set `PidFile none`. It must be the only sshd on its port, and started with a normal environment, such as one with a `PATH`: with an almost empty one its process title is cut short, and the agent can't read its options from it.
+
+A systemd unit of another name works only without a mount namespace of its own, which settings such as `PrivateTmp=yes` make, and without a socket unit. The agent doesn't recognize an sshd that runs with `-f` and another file.
+
 When only a `Match` block names a file of yours, the block's setting wins for the logins it matches, so Tidepool's certificates wouldn't work for them. The agent changes nothing then either. Add Tidepool's keys to your file, and set Tidepool's file for all other logins yourself, above the first `Match` block of `/etc/ssh/sshd_config`:
 
 ```text

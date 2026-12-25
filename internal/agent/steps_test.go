@@ -50,7 +50,7 @@ func TestSSHDStepDropIn(t *testing.T) {
 		t.Errorf("principals folder: %v", err)
 	}
 	want := []string{"sshd -t -f " + sshdCandidate, "sshd -t", "systemctl try-reload-or-restart ssh.service",
-		"systemctl try-reload-or-restart sshd.service"}
+		"systemctl is-active --quiet ssh.service", "systemctl try-reload-or-restart sshd.service", "systemctl is-active --quiet sshd.service"}
 	if got := m.Ran(); !slices.Equal(got, want) {
 		t.Errorf("ran %q", got)
 	}
@@ -61,7 +61,7 @@ func TestSSHDStepInConfig(t *testing.T) {
 	s, m := newSteps(t)
 	m.Write(SSHDConfig, "Port 22\nMatch User git\n  X11Forwarding no\n")
 	m.RemoveAll("/usr/bin/systemctl")
-	m.Write("/run/sshd.pid", strconv.Itoa(m.Process("sshd", "S"))+"\n")
+	m.Write("/run/sshd.pid", strconv.Itoa(m.SSHD(22))+"\n")
 	for range 2 {
 		out, err := s.sshd(t.Context(), []string{testCAKey})
 		if err != nil {
@@ -87,28 +87,29 @@ func TestSSHDStepReload(t *testing.T) {
 	// systemd that has no sshd unit, a bad pid file and a good one.
 	m.Fail("systemctl", errors.New("exit status 5"), "")
 	m.Write("/run/sshd.pid", "nope")
-	pid := m.Process("sshd", "S")
+	pid := m.SSHD(22)
 	m.Write("/var/run/sshd.pid", strconv.Itoa(pid))
-	if got, err := s.reloadSSHD(t.Context()); err != nil || got != "reloaded sshd" || !slices.Contains(m.Ran(), "kill hangup "+strconv.Itoa(pid)) {
+	if got, _, err := s.reloadSSHD(t.Context()); err != nil || got != "reloaded sshd" || !slices.Contains(m.Ran(), "kill hangup "+strconv.Itoa(pid)) {
 		t.Errorf("reload = %q %v, ran %q", got, err, m.Ran())
 	}
 	m.Fail("kill", errors.New("no such process"), "")
-	if got, err := s.reloadSSHD(t.Context()); err == nil {
+	if got, _, err := s.reloadSSHD(t.Context()); err == nil {
 		t.Errorf("reload of an sshd that takes no signal = %q", got)
 	}
 	m.Fail("kill", nil, "")
 	// One that couldn't start again isn't told to.
 	m.Handle("sshd", func(context.Context, io.Writer, []string) error { return errors.New("exit status 1") })
 	n := len(m.Ran())
-	if got, err := s.reloadSSHD(t.Context()); err == nil || slices.Contains(m.Ran()[n:], "kill hangup "+strconv.Itoa(pid)) {
+	if got, _, err := s.reloadSSHD(t.Context()); err == nil || slices.Contains(m.Ran()[n:], "kill hangup "+strconv.Itoa(pid)) {
 		t.Errorf("reload of an sshd that can't start = %q, %v, ran %q", got, err, m.Ran()[n:])
 	}
 	m.Handle("sshd", func(context.Context, io.Writer, []string) error { return agenttest.ErrDefault })
 	// A pid file whose pid is gone, a zombie or another program, as a
 	// restarted container's stale pid file names, isn't signalled.
+	m.Exit(pid)
 	for _, p := range []int{pid + 1000, m.Process("sshd", "Z"), m.Process("tidepool", "S")} {
 		m.Write("/var/run/sshd.pid", strconv.Itoa(p))
-		if got, _ := s.reloadSSHD(t.Context()); got != "sshd isn't running; it reads the settings when it starts" {
+		if got, state, _ := s.reloadSSHD(t.Context()); state != sshdStopped || got != "sshd wasn't seen running; it reads the settings when it starts" {
 			t.Errorf("pid %d: reload = %q", p, got)
 		}
 	}

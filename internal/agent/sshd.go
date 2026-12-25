@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,6 +34,9 @@ const (
 const (
 	sshdLogName    = "sshd.log"
 	sshdConfigured = "sshd-configured"
+	// sshdUntoldName is there while an sshd runs that the sshd step
+	// couldn't tell to read its settings, so the agent goes on trying.
+	sshdUntoldName = "sshd-untold"
 	// maxSSHDLog is how large sshd's log grows before the supervisor
 	// empties it; sshd appends, so it goes on writing at the new end.
 	maxSSHDLog = 1 << 20
@@ -210,11 +214,14 @@ type sshdSupervisor struct {
 	lastStart time.Time
 	// watch says the sshd step ran: sshd is to be kept running.
 	watch chan struct{}
+	// untold says that an sshd that runs may not have read its settings
+	// (sshdUntoldName).
+	untold chan struct{}
 }
 
 func newSSHDSupervisor(sys System, stateDir string, c clock.Clock, log *slog.Logger, b Backoff) *sshdSupervisor {
 	return &sshdSupervisor{steps: steps{sys: sys, stateDir: stateDir}, clock: c, log: log, backoff: b,
-		watch: make(chan struct{}, 1)}
+		watch: make(chan struct{}, 1), untold: make(chan struct{}, 1)}
 }
 
 // managed reports whether a service manager runs on the machine, which
@@ -250,28 +257,7 @@ func (w *sshdSupervisor) manager() (string, bool) {
 
 // pid is the pid of the sshd that runs, from its pid file, or 0.
 func (w *sshdSupervisor) pid() int {
-	return sshdPID(w.steps.sys)
-}
-
-// sshdPID is the pid of the sshd that runs on sys, or 0. A pid counts
-// only while /proc says it is a live process named sshd, since a
-// container's stopped sshd leaves its pid file behind and a restarted
-// container reuses its pids.
-func sshdPID(sys System) int {
-	for _, f := range sshdPIDFiles {
-		b, err := sys.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-		if err != nil || pid <= 1 {
-			continue
-		}
-		if comm, state, ok := procStat(sys, pid); ok && comm == "sshd" && state != "Z" && state != "X" {
-			return pid
-		}
-	}
-	return 0
+	return w.steps.namedSSHD()
 }
 
 // procStat reads a process's name and state from /proc/<pid>/stat,
@@ -319,6 +305,10 @@ func (w *sshdSupervisor) ensure(ctx context.Context) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.pid() != 0 {
+		return false, nil
+	}
+	// One the image started may have another pid file, or none.
+	if _, _, runs := w.steps.seeSSHD(ctx); runs {
 		return false, nil
 	}
 	sshd, err := w.steps.sys.LookPath("sshd")
@@ -372,6 +362,71 @@ func (w *sshdSupervisor) configured() bool {
 	return err == nil
 }
 
+// noteUntold keeps whether an sshd that runs may not have read its
+// settings, for retryReloads.
+func (w *sshdSupervisor) noteUntold(on bool) error {
+	if !on {
+		if err := os.Remove(filepath.Join(w.steps.stateDir, sshdUntoldName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(w.steps.stateDir, 0o700); err != nil {
+		return err
+	}
+	if err := writeFile(w.steps.stateDir, sshdUntoldName, nil); err != nil {
+		return err
+	}
+	select {
+	case w.untold <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// retryReloads tries again, every planEvery until ctx ends, to have sshd
+// read its settings when the sshd step couldn't tell it to, also when an
+// earlier agent's step couldn't. It never starts sshd, which is run's.
+func (w *sshdSupervisor) retryReloads(ctx context.Context) {
+	s := w.steps
+	s.sup, s.clock, s.noStart = w, w.clock, true
+	noted := func() bool {
+		_, err := os.Stat(filepath.Join(s.stateDir, sshdUntoldName))
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	for ctx.Err() == nil {
+		if !noted() {
+			select {
+			case <-ctx.Done():
+			case <-w.untold:
+			}
+			continue
+		}
+		t := w.clock.NewTimer(planEvery)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C():
+		}
+		if !noted() {
+			// The sshd step told it meanwhile.
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, stepTimeout)
+		did, state, err := s.reloadSSHD(rctx)
+		cancel()
+		if err == nil && state != sshdUntold {
+			if err = w.noteUntold(false); err == nil {
+				w.log.Info("agent: " + did)
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			w.log.Warn("agent: having sshd read its settings failed; trying again", slog.String("error", err.Error()))
+		}
+	}
+}
+
 // run keeps sshd running until ctx ends, on a machine without a service
 // manager. It starts watching at once when an earlier sshd step
 // succeeded, so sshd runs while the control server can't be reached
@@ -380,8 +435,12 @@ func (w *sshdSupervisor) configured() bool {
 // mean sshd stopped.
 func (w *sshdSupervisor) run(ctx context.Context) {
 	if w.managed() {
+		w.retryReloads(ctx)
 		return
 	}
+	var retries sync.WaitGroup
+	retries.Go(func() { w.retryReloads(ctx) })
+	defer retries.Wait()
 	if !w.configured() {
 		select {
 		case <-ctx.Done():
