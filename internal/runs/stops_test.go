@@ -34,19 +34,12 @@ func (e *env) until(text string) {
 // artifacts.
 func TestStopLeavesJobs(t *testing.T) {
 	t.Parallel()
-	many := func(err error) []error {
-		out := make([]error, 64)
-		for i := range out {
-			out[i] = err
-		}
-		return out
-	}
 	for name, c := range map[string]struct {
 		opens []error
 		log   string
 	}{
-		"waiting for the agent": {many(&gateway.Refusal{Code: gateway.CodeAgentOffline, Message: "not connected"}), "waiting for its agent"},
-		"between tries":         {many(errors.New("no route"))[:MaxAttachFailures-1], "trying again"},
+		"waiting for the agent": {many(&gateway.Refusal{Code: gateway.CodeAgentOffline, Message: "not connected"}, 64), "waiting for its agent"},
+		"between tries":         {many(errors.New("no route"), MaxAttachFailures-1), "trying again"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

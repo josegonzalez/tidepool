@@ -121,6 +121,15 @@ const (
 	// may go on, should the server's runner not end it, before the job
 	// is timed out here.
 	BackstopGrace = time.Minute
+	// ReconnectWait is the longest an agent waits between attempts to
+	// connect (agent.DefaultBackoff): a control server that starts may
+	// have to wait that long for one.
+	ReconnectWait = time.Minute
+	// LastLook is how long a control server that started has to fetch
+	// the result of a command whose time was up meanwhile, before it
+	// times the job out: the command may have ended in time. Every agent
+	// that is up is back by then, with time left to open a session.
+	LastLook = ReconnectWait + 30*time.Second
 	// PollInterval is how often a runner looks at its job's server while
 	// it waits for it.
 	PollInterval = 2 * time.Second
