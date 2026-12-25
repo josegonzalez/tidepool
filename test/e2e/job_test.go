@@ -48,11 +48,9 @@ func stepJob(t *testing.T, s *suite, placed func()) {
 	})
 	if j.State != gen.RunJobStateFailed || j.ExitCode == nil || *j.ExitCode != 3 || j.Artifacts.State != "collected" ||
 		j.Sessions == nil || len(*j.Sessions) == 0 {
-		errText := ""
-		if j.Error != nil {
-			errText = *j.Error
-		}
-		t.Fatalf("the job ended %s (%s), exit %v, artifacts %+v, sessions %v", j.State, errText, j.ExitCode, j.Artifacts, j.Sessions)
+		// As JSON, since the exit status and the errors are pointers.
+		got, _ := json.Marshal(j)
+		t.Fatalf("the job ended as %s", got)
 	}
 
 	// The output is the command's two streams, in the stream's events.

@@ -5,6 +5,9 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  # The tests check the script's defaults, whatever the caller set.
+  unset COVERAGE_THRESHOLD COVERAGE_PROFILE
+
   module="$BATS_TEST_TMPDIR/module"
   mkdir -p "$module/scripts" "$module/covered" "$module/cmd/tidepool" "$module/gen"
   cp "$BATS_TEST_DIRNAME/../../scripts/coverage.sh" "$module/scripts/coverage.sh"

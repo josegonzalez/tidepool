@@ -262,7 +262,10 @@ func TestJobPageStates(t *testing.T) {
 	s.page("bob", "/jobs/"+second, http.StatusOK, "None collected")
 	exec(`UPDATE run_jobs SET artifacts_state = 'expired', keep_until = NULL, output_bytes = 0, vm_id = 'gone' WHERE id = ?`, second)
 	s.page("bob", "/jobs/"+second, http.StatusOK, `data-empty="output"`, "Artifacts deleted", "a deleted server")
+	// A job that waits for its server ends once it sees the cancel; one
+	// whose command runs stays as it is until its session ends.
 	live := s.Start(runs.StartRequest{})
+	s.Run(live)
 	exec(`UPDATE run_jobs SET cancel_requested = 1 WHERE id = ?`, live.ID)
 	lacks(t, s.page("bob", "/jobs/"+live.ID, http.StatusOK, "data-canceling"), `id="job-cancel"`)
 

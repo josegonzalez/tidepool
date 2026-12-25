@@ -65,13 +65,16 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: CI,
   retries: CI ? 1 : 0,
-  workers: CI ? 2 : undefined,
+  // One per core of CI's runners: a test spends much of its time waiting.
+  workers: CI ? 4 : undefined,
   reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
   timeout: 30_000,
   expect: { timeout: 5_000 },
   use: {
     baseURL: `http://127.0.0.1:${port}`,
-    trace: "retain-on-failure",
+    // Recording a trace of every test took a quarter of the suite's time on
+    // CI, so there only a failed test's retry records one.
+    trace: CI ? "on-first-retry" : "retain-on-failure",
     locale: "en-US",
     timezoneId: "UTC",
   },
