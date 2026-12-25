@@ -1,5 +1,11 @@
 {{/* Admin: a page whose data couldn't be read, such as a user, group
      or permission set that doesn't exist, with its error. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

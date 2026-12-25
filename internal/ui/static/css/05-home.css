@@ -76,6 +76,7 @@
   gap: var(--space-1);
   text-align: center;
 }
+.card > .empty-state { padding: var(--space-5) var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
 
 @media (max-width: 640px) {
   .section-head { align-items: baseline; gap: var(--space-2); }

@@ -1,5 +1,12 @@
 {{/* Admin: one user (PRD §7.26.2 to §7.26.4): their account, role and
      state, groups, permission sets, API tokens and SSH keys. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}{{$u := .}}
 <div class="admin-layout">

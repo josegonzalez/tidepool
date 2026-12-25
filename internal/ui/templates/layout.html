@@ -18,10 +18,11 @@
   <link rel="icon" href="{{asset "img/favicon.svg"}}" type="image/svg+xml">
   <link rel="stylesheet" href="{{asset "css/app.css"}}">
   <script src="{{asset "vendor/htmx.min.js"}}" defer></script>
-  {{block "head" .}}{{end -}}
-  {{/* app.js must run before Alpine, which starts as soon as its script
-       runs, so the alpine:init listeners are attached first. */ -}}
+  {{/* Scripts run in this order: app.js, then the page's own, which use
+       its helpers, then Alpine, which starts as soon as its script runs,
+       so every alpine:init listener is attached first. */ -}}
   <script src="{{asset "js/app.js"}}" defer></script>
+  {{block "head" .}}{{end -}}
   <script src="{{asset "vendor/alpine-csp.min.js"}}" defer></script>
 </head>
 <body x-data="shell" @keydown.escape.window="closeAll">

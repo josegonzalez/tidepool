@@ -199,7 +199,7 @@ func (f editorField) Checked(option string) bool {
 
 // privilegedOption is the provider option line the editor warns about:
 // the Docker provider's privileged runtime is root on its host (PRD
-// §7.3.5). js/03-templates.js reads the lines the same way as they are
+// §7.3.5). pages/templates.js reads the lines the same way as they are
 // typed.
 const privilegedOption = "runtime=privileged"
 
@@ -221,7 +221,7 @@ type editorRow struct {
 // DockerRoot reports whether the form turns devcontainers on and owner
 // sudo off, which the editor warns about: building devcontainers puts
 // the owner in the docker group, and the docker group makes them root
-// on the server whatever sudo says (PRD §7.20.3). js/03-templates.js
+// on the server whatever sudo says (PRD §7.20.3). pages/templates.js
 // reads the two boxes the same way as they are ticked.
 func (e *templateEditor) DockerRoot() bool {
 	on := map[string]bool{}

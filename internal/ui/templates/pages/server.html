@@ -10,12 +10,12 @@
      features; Open web terminal shows on the caller's own servers that
      aren't terminating or terminated (terminal.go).
      The page follows the server's stream (GET /api/vms/{id}/stream,
-     05-servers.js): a progress line is appended to the log, and a
+     static/pages/server.js): a progress line is appended to the log, and a
      state change or a reset reloads the panel; the actions swap it
      with the answer. Its
      controls have ids so htmx keeps their focus, and after a reload the
      status region outside it says the state and the log's last line
-     (05-servers.js). A refused action's message stays through live
+     (static/pages/server.js). A refused action's message stays through live
      reloads until the next action, and after an action whose button
      the new state leaves out, focus moves to the heading. On phones
      the side column moves under the header and the actions become a
@@ -32,6 +32,14 @@
      owner, admins and users granted share; a user it is shared with
      sees its owner, what they may do there and a button to leave, and
      only the actions their grants hold. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/servers.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/sessions.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/server.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 {{- $vm := .VM}}

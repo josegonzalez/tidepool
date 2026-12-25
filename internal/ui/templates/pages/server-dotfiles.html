@@ -1,6 +1,11 @@
 {{/* Why a run of the owner's dotfiles couldn't be started on a server
      (PRD §7.20.1). A run that starts goes back to the server's page,
      whose progress log shows it. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/servers.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{- with .Page}}
 <div class="server-home">

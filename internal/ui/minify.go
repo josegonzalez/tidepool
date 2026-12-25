@@ -8,13 +8,14 @@ import (
 	"github.com/tdewolff/minify/v2/js"
 )
 
-// minifier minifies the first-party bundles. The JS minifier shortens only
-// names local to a function or block, never top-level declarations, so
-// one file can call another's helpers.
+// minifier minifies the bundles and the pages' own stylesheets and
+// scripts. The JS minifier shortens only names local to a function or
+// block, never top-level declarations, so one file can call another's
+// helpers.
 var minifier = func() *tdminify.M {
 	m := tdminify.New()
-	m.Add("text/css", &css.Minifier{})
-	m.Add("text/javascript", &js.Minifier{})
+	m.Add(cssMediaType, &css.Minifier{})
+	m.Add(jsMediaType, &js.Minifier{})
 	return m
 }()
 

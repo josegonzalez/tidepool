@@ -1,6 +1,13 @@
 {{/* Admin: the audit log (PRD §7.27): search with the query language and
      a range, newest first, export as CSV, and purge matching entries
      after a dry run. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

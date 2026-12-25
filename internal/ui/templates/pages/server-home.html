@@ -1,6 +1,11 @@
 {{/* Re-applying home files to a server (PRD §7.9.2.1): the preview of
      what would be written and overwritten, with a confirm button, or
      what a confirmed apply wrote. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/servers.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{- with .Page}}
 <div class="server-home">

@@ -1,4 +1,9 @@
 {{/* The account's Profile tab (PRD §7.26.2): display name, email, login shell (§7.9.2) and home excludes (§7.9.5). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/account.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 {{template "account-head" .}}

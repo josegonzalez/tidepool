@@ -1,6 +1,12 @@
 {{/* Admin: the warm pools (PRD §7.5, §14.6): each template's pool with
      its target, ready and booting servers, the oldest ready server's age
      and its cost this month, the pool budget, and the pool servers. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

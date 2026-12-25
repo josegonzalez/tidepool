@@ -1,7 +1,8 @@
-// The account pages (templates/pages/account*.html), and the panel
-// handling the admin pages share with them: each page's cards sit in an
-// element marked data-panel (#account-panel or #admin-panel), which htmx
-// swaps after a form.
+// The forms htmx sends from the account, admin, servers and job pages
+// (data-swap-errors): each page's cards sit in an element marked
+// data-panel (#account-panel or #admin-panel), which htmx swaps after a
+// form. Also the shown-once values and the token form those pages have.
+// Pages link this before their own script.
 
 document.addEventListener("alpine:init", () => {
   // A new API token's value and its Copy button.

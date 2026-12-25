@@ -1,6 +1,11 @@
 {{/* Approving tidepool login (PRD §7.26.3, #270): type a device code, or
      open the CLI's link, then see who asks and choose what its token may
      do. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/auth.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <section class="card auth-card" aria-labelledby="auth-heading">

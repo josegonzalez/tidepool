@@ -1,6 +1,12 @@
 {{/* The account's Dotfiles tab (PRD §7.20.1): the user's dotfiles
      repository, the command that installs it and their setup script,
      which run as them in every new home of theirs. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/account.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 {{template "account-head" .}}

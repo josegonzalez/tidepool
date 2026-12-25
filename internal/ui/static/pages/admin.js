@@ -1,7 +1,7 @@
 // The admin pages (templates/pages/admin-*.html).
 
 document.addEventListener("alpine:init", () => {
-  // The admin sidebar. On phones (09-admin.css) its links collapse
+  // The admin sidebar. On phones (admin.css) its links collapse
   // behind a menu button above the page, which opens and closes them;
   // on wider screens the button is hidden and the links always show.
   Alpine.data("adminNav", () => ({

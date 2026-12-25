@@ -1,5 +1,12 @@
 {{/* Admin: invite someone by link, link a built-in account to the auth
      proxy, and the pending invites (PRD §7.26.2). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

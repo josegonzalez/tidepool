@@ -1,8 +1,16 @@
 {{/* The template editor (PRD §7.2, §7.28): every field shows the value
      in effect; one the version doesn't set inherits from the defaults
-     block and is marked ↺. js/03-templates.js counts the unpublished
+     block and is marked ↺. pages/templates.js counts the unpublished
      changes, resets fields to inherit, warns before leaving with
      unpublished changes and opens the publish dialog. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/templates.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/templates.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{- with .Page}}
 <div class="admin-layout">

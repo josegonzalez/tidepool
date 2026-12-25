@@ -171,17 +171,17 @@ func TestJoinSources(t *testing.T) {
 	}
 }
 
-func TestRewriteURLsPrefersTheLongestPath(t *testing.T) {
+func TestURLRewriterPrefersTheLongestPath(t *testing.T) {
 	t.Parallel()
 	a := &assets{byPath: map[string]*asset{}, byHashed: map[string]*asset{}}
 	a.add("a.js", []byte("1"))
 	a.add("a.js.map", []byte("2"))
 	short, _ := a.url("a.js")
 	long, _ := a.url("a.js.map")
-	got := string(a.rewriteURLs([]byte(`url("/static/a.js.map") url("/static/a.js") url("/static/b.js")`)))
+	got := a.urlRewriter().Replace(`url("/static/a.js.map") url("/static/a.js") url("/static/b.js")`)
 	want := `url("` + long + `") url("` + short + `") url("/static/b.js")`
 	if got != want {
-		t.Errorf("rewriteURLs = %s, want %s", got, want)
+		t.Errorf("urlRewriter = %s, want %s", got, want)
 	}
 }
 
@@ -356,6 +356,7 @@ func TestHomePageBudget(t *testing.T) {
 		if rec.Header().Get("Content-Encoding") != "gzip" {
 			t.Errorf("%s is not served gzipped", m[1])
 		}
+		t.Logf("%6d %s", rec.Body.Len(), m[1])
 		total += rec.Body.Len()
 	}
 	if total > budget {

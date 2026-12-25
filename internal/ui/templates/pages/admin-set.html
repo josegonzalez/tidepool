@@ -2,6 +2,13 @@
      document read only for a set the configuration file declares or
      hides, and who it is assigned to. Templates are checkboxes by name
      that send ids (templateOptions). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}{{$s := .}}
 <div class="admin-layout">

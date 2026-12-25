@@ -37,6 +37,30 @@
 }
 .drawer-theme .segmented button { min-height: var(--touch-target); min-width: var(--touch-target); }
 
+/* The sign-out button in the account menu and the slide-in menu, styled
+ * like their links. */
+.menu-form { display: contents; }
+.menu-item {
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--text-body);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+}
+.menu-item:hover { background: var(--bg-panel); }
+.drawer-panel .menu-item {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 var(--space-5);
+  font-size: var(--text-md);
+  border-radius: 0;
+}
+.drawer-panel .menu-item:hover { background: var(--bg-row-hover); }
+
 /* Slide in from the right, unless the user asked for less motion. */
 .drawer-enter { transition: opacity 0.18s ease; }
 .drawer-enter .drawer-panel { transition: transform 0.18s ease; }

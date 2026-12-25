@@ -7,6 +7,12 @@
      one that isn't attached can be deleted, after a confirmation. The
      snapshots card lists the caller's snapshots, each restored into a
      new volume or deleted. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/servers.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div id="volumes-panel" class="account-panel" data-panel>

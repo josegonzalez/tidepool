@@ -1,5 +1,11 @@
 {{/* The account's SSH keys tab (PRD §7.26.2): add a key, and list the
      keys with their fingerprints. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/account.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 {{template "account-head" .}}

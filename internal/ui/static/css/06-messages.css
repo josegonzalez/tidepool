@@ -1,0 +1,21 @@
+/* What a form or an action left on the page: an error, or a notice with
+ * its warning variant. */
+.form-error {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-danger);
+  border-radius: var(--radius-control);
+  color: var(--text-danger);
+  font-size: var(--text-sm);
+}
+.notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  color: var(--text-ok);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.notice-warn { color: var(--text-warn); border-color: var(--status-warn); background: var(--warn-bg); }

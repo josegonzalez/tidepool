@@ -2,6 +2,13 @@
      only for a provider the configuration file declares or hides, and
      its health. Environment values are secret: the page shows whether
      each is set and takes a new one, never the old. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}{{$p := .}}
 <div class="admin-layout">
