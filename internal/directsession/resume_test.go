@@ -18,6 +18,46 @@ import (
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
+// waitTime bounds a test's wait for what should happen at once, so a miss
+// fails the test rather than hangs the package.
+const waitTime = 30 * time.Second
+
+// recv receives from ch, failing the test when nothing comes in waitTime.
+func recv[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(waitTime):
+		t.Fatalf("nothing came for %s in %v", what, waitTime)
+	}
+	var zero T
+	return zero
+}
+
+// until yields until ok, failing the test when it isn't in waitTime.
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitTime)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s didn't happen in %v", what, waitTime)
+		}
+		runtime.Gosched()
+	}
+}
+
+// blockUntil waits for n waiters on clk, failing the test when they
+// don't come in waitTime.
+func blockUntil(t *testing.T, clk *clock.Fake, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), waitTime)
+	defer cancel()
+	if err := clk.BlockUntil(ctx, n); err != nil {
+		t.Fatalf("%d waiters on the clock: %v (it has %d)", n, err, clk.Waiters())
+	}
+}
+
 // resumableTap is a fakeTap an agent can resume.
 type resumableTap struct {
 	*fakeTap
@@ -103,14 +143,22 @@ func serve(t *testing.T, path string, taps Tapper, clk clock.Clock) (*Server, fu
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { srv.Serve(ctx); close(done) }()
-	stop := func() { cancel(); <-done }
+	stop := func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(waitTime):
+			t.Errorf("the server at %s didn't stop in %v", path, waitTime)
+		}
+	}
 	t.Cleanup(stop)
 	return srv, stop
 }
 
-// readUntil reads r until it has seen want.
+// readUntil reads r until it has seen want, within waitTime.
 func readUntil(t *testing.T, r *os.File, want string) {
 	t.Helper()
+	_ = r.SetReadDeadline(time.Now().Add(waitTime))
 	var got strings.Builder
 	buf := make([]byte, 256)
 	for !strings.Contains(got.String(), want) {
@@ -138,45 +186,163 @@ func TestWrapResumesAfterTheAgentRestarts(t *testing.T) {
 	done := make(chan int)
 	go func() { done <- Wrap(context.Background(), o); _ = outW.Close() }()
 	readUntil(t, outR, "ready")
-	tap := <-first.taps
-	for {
-		if _, out, _, _ := tap.saw(); out != "" {
-			break
-		}
-		runtime.Gosched()
-	}
+	tap := recv(t, first.taps, "the session's tap")
+	until(t, "the session's output", func() bool { _, out, _, _ := tap.saw(); return out != "" })
 	// The agent stops: the session is left open for the next one, which
 	// holds its first frames.
 	stop()
-	n := <-tap.suspended
+	n := recv(t, tap.suspended, "the suspended session")
 	if n == 0 {
 		t.Fatal("suspended with no frames")
 	}
 	// The wrapper finds no agent, and tries the socket again every
 	// resumeRetry, within its window.
-	if err := clk.BlockUntil(t.Context(), 2); err != nil {
-		t.Fatal(err)
-	}
+	blockUntil(t, clk, 2)
 	second := newResumer()
 	second.frames = n
 	serve(t, path, second, clk)
 	clk.Advance(resumeRetry)
-	if login := <-second.logins; login != "ada" {
+	if login := recv(t, second.logins, "the resume"); login != "ada" {
 		t.Errorf("login = %q", login)
 	}
-	resumed := <-second.taps
+	resumed := recv(t, second.taps, "the resumed tap")
 	_, _ = inW.WriteString("x\n")
 	readUntil(t, outR, "got x")
-	if code := <-done; code != 0 {
+	if code := recv(t, done, "the wrapper's end"); code != 0 {
 		t.Fatalf("code = %d", code)
 	}
-	if r := <-resumed.closed; r != gateway.EndTarget {
+	if r := recv(t, resumed.closed, "the session's end"); r != gateway.EndTarget {
 		t.Errorf("reason = %q", r)
 	}
 	reqs, out, in, _ := resumed.saw()
 	if in != "x\n" || !strings.Contains(out, "got x") || strings.Contains(out, "ready") || reqs[0] != "exit-status" {
 		t.Errorf("resumed tap saw %v %q %q", reqs, out, in)
 	}
+	// The agent closing the session it was told ended isn't the agent
+	// going away: the wrapper doesn't ask to resume it.
+	if n := len(second.logins); n != 0 {
+		t.Errorf("%d resumes of a session that ended", n)
+	}
+}
+
+// TestWrapEndsWhileTheAgentIsAway ends a session while no agent runs:
+// its end waits for the next agent, which resumes the session first and
+// then records how it ended.
+func TestWrapEndsWhileTheAgentIsAway(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(socketDir(t), "s.sock")
+	clk := clock.NewFake(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	first := newResumer()
+	_, stop := serve(t, path, first, clk)
+	s := newSession(t, path, map[string]string{"SSH_ORIGINAL_COMMAND": "echo ready; read x"})
+	s.o.Clock = clk
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- Wrap(ctx, s.o)
+		_ = s.o.Stdout.Close()
+		_ = s.o.Stderr.Close()
+	}()
+	tap := recv(t, first.taps, "the session's tap")
+	until(t, "the session's output", func() bool { _, out, _, _ := tap.saw(); return out != "" })
+	stop()
+	n := recv(t, tap.suspended, "the suspended session")
+	blockUntil(t, clk, 2)
+	// Something on the server ends the session: its processes stop, and
+	// the wrapper holds the session's end for the agent.
+	cancel()
+	select {
+	case code := <-done:
+		t.Fatalf("the wrapper ended with %d while no agent had its end", code)
+	default:
+	}
+	second := newResumer()
+	second.frames = n
+	serve(t, path, second, clk)
+	clk.Advance(resumeRetry)
+	recv(t, second.logins, "the resume")
+	resumed := recv(t, second.taps, "the resumed tap")
+	if r := recv(t, resumed.closed, "the session's end"); r != gateway.EndTarget {
+		t.Errorf("reason = %q", r)
+	}
+	recv(t, done, "the wrapper's end")
+	if n := len(second.logins); n != 0 {
+		t.Errorf("%d resumes of a session that ended", n)
+	}
+	_ = s.stdin.Close()
+}
+
+// TestLinkFinish ends a link with its last frame: the agent closing the
+// connection afterwards ends the reader, which asks for no resume.
+func TestLinkFinish(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(socketDir(t), "s.sock")
+	rs := newResumer()
+	serve(t, path, rs, nil)
+	a, b := net.Pipe()
+	defer func() { _ = a.Close() }()
+	w := &wrapper{o: WrapOptions{Socket: path, ResumeWindow: time.Second, MaxBuffer: 1 << 10},
+		clk: clock.NewFake(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))}
+	l := newLink(w, a, Accepted{ID: "s-1", Token: "tok"})
+	// The agent reads the session's Close and closes the connection.
+	got := make(chan byte, 1)
+	go func() {
+		typ, _, _ := ReadFrame(b)
+		got <- typ
+		_ = b.Close()
+	}()
+	if err := l.finish(FrameClose, []byte(`{"reason":"target_closed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if typ := recv(t, got, "the Close"); typ != FrameClose {
+		t.Fatalf("frame = %q", typ)
+	}
+	ended := make(chan string, 1)
+	watched := make(chan struct{})
+	go func() { l.watch(ended); close(watched) }()
+	recv(t, watched, "the reader's end")
+	if len(ended) != 0 || len(rs.logins) != 0 {
+		t.Errorf("ended %d, resumes %d", len(ended), len(rs.logins))
+	}
+	if err := l.send(FrameOutput, nil); !errors.Is(err, errLinkDown) {
+		t.Errorf("send after the last frame = %v", err)
+	}
+}
+
+// TestLinkFinishWhileTheAgentIsAway ends a link whose agent just went
+// away: the Close that couldn't be written is held, the next agent
+// resumes the session once and gets it, and the link ends with it.
+func TestLinkFinishWhileTheAgentIsAway(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(socketDir(t), "s.sock")
+	rs := newResumer()
+	serve(t, path, rs, nil)
+	a, b := net.Pipe()
+	_ = b.Close()
+	defer func() { _ = a.Close() }()
+	w := &wrapper{o: WrapOptions{Socket: path, ResumeWindow: time.Second, MaxBuffer: 1 << 10},
+		clk: clock.NewFake(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))}
+	l := newLink(w, a, Accepted{ID: "s-1", Token: "tok"})
+	if err := l.finish(FrameClose, []byte(`{"reason":"client_closed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if l.closed() {
+		t.Fatal("the link ended with a Close no agent got")
+	}
+	ended := make(chan string, 1)
+	watched := make(chan struct{})
+	go func() { l.watch(ended); close(watched) }()
+	recv(t, rs.logins, "the resume")
+	tap := recv(t, rs.taps, "the resumed tap")
+	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndClient {
+		t.Errorf("reason = %q", r)
+	}
+	recv(t, watched, "the reader's end")
+	if len(ended) != 0 || len(rs.logins) != 0 || !l.closed() {
+		t.Errorf("ended %d, resumes %d, closed %v", len(ended), len(rs.logins), l.closed())
+	}
+	l.kill()
 }
 
 func TestWrapGivesUpOnAnAgentThatDoesntComeBack(t *testing.T) {
@@ -189,23 +355,16 @@ func TestWrapGivesUpOnAnAgentThatDoesntComeBack(t *testing.T) {
 	s.o.Clock, s.o.ResumeWindow = clk, 2*time.Second
 	done := make(chan int)
 	go func() { done <- s.run() }()
-	tap := <-rs.taps
-	for {
-		if _, out, _, _ := tap.saw(); out != "" {
-			break
-		}
-		runtime.Gosched()
-	}
+	tap := recv(t, rs.taps, "the session's tap")
+	until(t, "the session's output", func() bool { _, out, _, _ := tap.saw(); return out != "" })
 	stop()
-	<-tap.suspended
+	recv(t, tap.suspended, "the suspended session")
 	// No agent comes back within the window.
 	for range 4 {
-		if err := clk.BlockUntil(t.Context(), 2); err != nil {
-			t.Fatal(err)
-		}
+		blockUntil(t, clk, 2)
 		clk.Advance(resumeRetry)
 	}
-	if code := <-done; code != 1 || !strings.Contains(s.stderr.String(), "stopped") {
+	if code := recv(t, done, "the wrapper's end"); code != 1 || !strings.Contains(s.stderr.String(), "stopped") {
 		t.Errorf("code = %d %q", code, s.stderr.String())
 	}
 	_ = s.stdin.Close()
@@ -217,29 +376,24 @@ func TestWrapResumeRefused(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
 	rs := newResumer()
 	_, stop := serve(t, path, rs, clk)
-	s := newSession(t, path, map[string]string{"SSH_ORIGINAL_COMMAND": "read x"})
+	s := newSession(t, path, map[string]string{"SSH_ORIGINAL_COMMAND": "echo ready; read x"})
 	s.o.Clock = clk
 	done := make(chan int)
 	go func() { done <- s.run() }()
-	tap := <-rs.taps
-	for {
-		if reqs, _, _, _ := tap.saw(); len(reqs) > 0 {
-			break
-		}
-		runtime.Gosched()
-	}
+	tap := recv(t, rs.taps, "the session's tap")
+	// The agent stops once it relays the session: one it stops before
+	// it accepted it has nothing to suspend.
+	until(t, "the session's output", func() bool { _, out, _, _ := tap.saw(); return out != "" })
 	stop()
-	<-tap.suspended
+	recv(t, tap.suspended, "the suspended session")
 	// The next agent doesn't know the session: the wrapper ends it at
 	// once.
-	if err := clk.BlockUntil(t.Context(), 2); err != nil {
-		t.Fatal(err)
-	}
+	blockUntil(t, clk, 2)
 	next := newResumer()
 	next.err = errors.New("gone")
 	serve(t, path, next, clk)
 	clk.Advance(resumeRetry)
-	if code := <-done; code != 1 || !strings.Contains(s.stderr.String(), "stopped") {
+	if code := recv(t, done, "the wrapper's end"); code != 1 || !strings.Contains(s.stderr.String(), "stopped") {
 		t.Errorf("code = %d %q", code, s.stderr.String())
 	}
 	_ = s.stdin.Close()
@@ -260,7 +414,7 @@ func TestServerAcksAndResumes(t *testing.T) {
 	if err := json.Unmarshal(expect(t, c, FrameAccept), &acc); err != nil || acc.ID != "s-1" || acc.Token != "tok" {
 		t.Fatalf("accepted %+v, %v", acc, err)
 	}
-	tap := <-rs.taps
+	tap := recv(t, rs.taps, "the session's tap")
 	chunk := make([]byte, 32<<10)
 	for range ackEvery / len(chunk) {
 		_ = WriteFrame(c, FrameOutput, chunk)
@@ -280,7 +434,7 @@ func TestServerAcksAndResumes(t *testing.T) {
 		_ = WriteFrame(c, FrameOutput, chunk)
 	}
 	expect(t, c, FrameEnd)
-	if r := <-tap.closed; r != gateway.EndGateway {
+	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndGateway {
 		t.Errorf("reason = %q", r)
 	}
 
@@ -291,17 +445,17 @@ func TestServerAcksAndResumes(t *testing.T) {
 		_ = WriteFrame(c, FrameResume, b)
 		expect(t, c, FrameRefuse)
 	}
-	<-rs.logins
+	recv(t, rs.logins, "the resume")
 	rs.frames = 7
 	c = dialT(t, path)
 	_ = WriteJSON(c, FrameResume, Resume{ID: "s-1", Token: "tok"})
 	if err := json.Unmarshal(expect(t, c, FrameAccept), &acc); err != nil || acc.Frames != 7 {
 		t.Errorf("resumed %+v, %v", acc, err)
 	}
-	<-rs.logins
-	tap = <-rs.taps
+	recv(t, rs.logins, "the resume")
+	tap = recv(t, rs.taps, "the resumed tap")
 	_ = WriteJSON(c, FrameClose, Close{Reason: gateway.EndClient})
-	if r := <-tap.closed; r != gateway.EndClient {
+	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndClient {
 		t.Errorf("reason = %q", r)
 	}
 	// A server whose taps can't resume refuses.
@@ -337,9 +491,9 @@ func TestServerStopsWhatItCantSuspend(t *testing.T) {
 			c := dialT(t, path)
 			_ = WriteJSON(c, FrameHello, Hello{Request: RequestShell})
 			expect(t, c, FrameAccept)
-			tap := <-rs.taps
+			tap := recv(t, rs.taps, "the session's tap")
 			stop()
-			if r := <-tap.closed; r != endIncomplete {
+			if r := recv(t, tap.closed, "the session's end"); r != endIncomplete {
 				t.Errorf("reason = %q", r)
 			}
 		})
