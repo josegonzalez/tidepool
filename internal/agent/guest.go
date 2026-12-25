@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
@@ -839,7 +840,7 @@ const (
 	killPause  = 100 * time.Millisecond
 )
 
-// The uids the agent's kill helper may take as its real and saved uid
+// The uids the agent's kill helper may take as its real uid
 // (KillAccount): one that no account has, no process holds and no
 // subordinate range covers.
 const (
@@ -847,7 +848,7 @@ const (
 	spareLast  = 64999
 )
 
-// spareUID picks the kill helper's real and saved uid.
+// spareUID picks the kill helper's real uid.
 func (s steps) spareUID() (int, error) {
 	users, err := s.readIDs(passwdFile)
 	if err != nil {
@@ -875,31 +876,40 @@ func (s steps) spareUID() (int, error) {
 	return 0, fmt.Errorf("no uid from %d to %d is free for the kill helper", spareFirst, spareLast)
 }
 
-// killAll kills every process of uid at once: the agent's binary, as
-// guest-kill, takes uid as its effective uid and as, a uid nothing
-// else has, as its real and saved uid, and signals all it may
-// (KillAccount). It has toolTimeout.
-func (s steps) killAll(ctx context.Context, uid, gid, as int) error {
+// killBatch is how many uids one run of the kill helper gets at most. It
+// bounds the command's arguments, and how long a run keeps the server's
+// lock from other guests' requests (guests).
+const killBatch = 128
+
+// killAll kills every process of the uids: the agent's binary, as
+// guest-kill, takes each in turn as its effective uid with as, a uid
+// nothing else has, as its real uid, and signals all it may
+// (KillAccount). It has toolTimeout for all of them.
+func (s steps) killAll(ctx context.Context, uids []int, gid, as int) error {
 	self := s.self
 	if self == "" {
 		self = DefaultExecutable
 	}
+	list := make([]string, len(uids))
+	for i, uid := range uids {
+		list[i] = strconv.Itoa(uid)
+	}
 	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
 	defer cancel()
-	return s.run(ctx, self, GuestKillCommand, "--uid", strconv.Itoa(uid), "--gid", strconv.Itoa(gid), "--as", strconv.Itoa(as))
+	return s.run(ctx, self, GuestKillCommand, "--uid", strings.Join(list, ","), "--gid", strconv.Itoa(gid), "--as", strconv.Itoa(as))
 }
 
-// killOne is killAll with a spare uid, under the lock that has one
+// killOnce is killAll with a spare uid, under the lock that has one
 // helper run at a time (guests). The spare uid is picked under it, by the
 // accounts and processes there are then, however long it waited: systemd
 // may give a service with DynamicUser one of these uids at any time.
-func (s steps) killOne(ctx context.Context, uid, gid int) error {
+func (s steps) killOnce(ctx context.Context, uids []int, gid int) error {
 	defer s.lockFiles()()
 	as, err := s.spareUID()
 	if err != nil {
 		return err
 	}
-	return s.killAll(ctx, uid, gid, as)
+	return s.killAll(ctx, uids, gid, as)
 }
 
 // endProcesses ends what an ended account runs, in rounds: its
@@ -907,7 +917,8 @@ func (s steps) killOne(ctx context.Context, uid, gid int) error {
 // (removeScheduled), and its processes are killed again, since one may
 // have scheduled something as the first was removed. The kill runs in
 // every round, whatever /proc shows, for the account's uid, and for
-// each subordinate uid taken from it that a process holds. What /proc
+// each subordinate uid taken from it that a process holds, up to
+// killBatch of them in one run of the helper. What /proc
 // then shows that this can't reach is killed by pid (killUnreached). A
 // round that then finds no process and nothing scheduled is the last.
 // /proc is otherwise read only to see whether any is left, and how many
@@ -947,8 +958,12 @@ func (s steps) endProcesses(ctx context.Context, login string, mark guestMark, g
 			}
 		}
 		kerr = nil
-		for _, uid := range uids {
-			if err := s.killOne(ctx, uid, gid); err != nil {
+		// In a new order each time: a process that slows the helper down
+		// at its uid until the run is ended doesn't keep the same uids
+		// after it from being reached.
+		rand.Shuffle(len(uids), func(i, j int) { uids[i], uids[j] = uids[j], uids[i] })
+		for batch := range slices.Chunk(uids, killBatch) {
+			if err := s.killOnce(ctx, batch, gid); err != nil {
 				kerr = err
 			}
 		}

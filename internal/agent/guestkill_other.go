@@ -5,8 +5,9 @@ package agent
 import "syscall"
 
 // hostKiller is the system's own: the real and effective ids root sets
-// set the saved ones too.
-var hostKiller = accountKiller{guest: hostGuest, setgroups: syscall.Setgroups, setresgid: setre(syscall.Setregid), setresuid: setre(syscall.Setreuid),
+// set the saved ones too, so a run takes one uid and fails at a second.
+// The agent runs on Linux.
+var hostKiller = accountKiller{guests: hostGuests, setgroups: syscall.Setgroups, setresgid: setre(syscall.Setregid), setresuid: setre(syscall.Setreuid),
 	getuid: syscall.Getuid, geteuid: syscall.Geteuid, kill: syscall.Kill}
 
 // setre sets the real and effective ids with fn.
