@@ -1,7 +1,10 @@
 package commands
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,8 +16,10 @@ import (
 )
 
 // The secret stores commands (PRD §7.19.1) and the user's secret refs
-// (§7.19.2). A store holds no credential and no command takes a
-// secret's value: servers fetch them from the stores themselves.
+// (§7.19.2). No command takes a secret's value: servers fetch them from
+// the stores themselves. A store's stored credential (§7.19.4) is read
+// from a file, so it stays out of the shell's history and the process
+// list, and is never printed.
 
 // storeArgument is a secret store named by its name or id.
 var storeArgument = command.Argument{Name: "store", Description: "the secret store's name or id", Type: command.ArgumentString}
@@ -44,7 +49,9 @@ func (c *apiCommand) resolveStore(arg string) (gen.SecretStore, error) {
 type storeFlags struct {
 	audience, address, role, region, mount, namespace, tenant string
 	userRefs                                                  bool
-	flags                                                     *flag.FlagSet
+	// credentialFile holds a stored credential as JSON, or - for stdin.
+	credentialFile string
+	flags          *flag.FlagSet
 }
 
 func (s *storeFlags) add(f *flag.FlagSet) {
@@ -56,6 +63,8 @@ func (s *storeFlags) add(f *flag.FlagSet) {
 	f.StringVar(&s.namespace, "namespace", "", "a vault store's namespace")
 	f.StringVar(&s.tenant, "tenant", "", "an azure store's tenant id or domain")
 	f.BoolVar(&s.userRefs, "user-refs", false, "let users point their own secret refs at the store")
+	f.StringVar(&s.credentialFile, "credential-file", "",
+		"a JSON file holding the store's stored credential (role_id and secret_id, access_key_id and secret_access_key, key, or client_secret), or - for stdin")
 	s.flags = f
 }
 
@@ -108,9 +117,13 @@ func (c *SecretStoresListCommand) Run(args []string) int {
 			if s.UserRefs {
 				users = "yes"
 			}
-			rows = append(rows, []string{s.Id, s.Name, string(s.Type), storeSource(s), users, printable(s.Audience)})
+			login := "identity token"
+			if s.CredentialSet {
+				login = "stored credential"
+			}
+			rows = append(rows, []string{s.Id, s.Name, string(s.Type), storeSource(s), users, login, printable(s.Audience)})
 		}
-		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "User refs", "Audience"}, rows)
+		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "User refs", "Login", "Audience"}, rows)
 	})
 }
 
@@ -160,6 +173,16 @@ func (c *SecretStoresShowCommand) Run(args []string) int {
 			}
 		}
 		lines = append(lines, fmt.Sprintf("User refs:  %t", s.UserRefs))
+		if s.CredentialSet {
+			set := "Credential: stored"
+			if s.CredentialSetAt != nil {
+				set += ", set " + s.CredentialSetAt.UTC().Format("2006-01-02 15:04 UTC")
+			}
+			if s.CredentialSetBy != nil {
+				set += " by " + *s.CredentialSetBy
+			}
+			lines = append(lines, set)
+		}
 		c.Ui.Output(printable(strings.Join(lines, "\n")))
 		return nil
 	})
@@ -189,7 +212,38 @@ func (c *SecretStoresCreateCommand) Examples() []command.Example {
 			Command: fmt.Sprintf("%s %s vault --type vault --address https://vault.example.com --role tidepool --audience vault", app, c.Name())},
 		{Description: "Add AWS Secrets Manager, read through an IAM role",
 			Command: fmt.Sprintf("%s %s aws --type aws --region us-east-1 --role arn:aws:iam::123456789012:role/tidepool --audience sts.amazonaws.com", app, c.Name())},
+		{Description: "Add a Vault server that can't trust Tidepool's issuer, with an AppRole Tidepool logs in with",
+			Command: fmt.Sprintf("%s %s legacy --type vault --address https://vault.example.com --credential-file approle.json", app, c.Name())},
 	}
+}
+
+// maxCredentialFile bounds a stored credential's file.
+const maxCredentialFile = 128 << 10
+
+// readStoreCredential reads a stored credential's JSON from a file, or
+// stdin for -.
+func readStoreCredential(path string) (*gen.SecretStoreCredential, error) {
+	r, err := command.OpenInput(path)
+	if err != nil {
+		return nil, command.NewUserError("can't read the credential: "+err.Error(), "")
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(io.LimitReader(r, maxCredentialFile+1))
+	if err != nil {
+		return nil, command.NewUserError("can't read the credential: "+err.Error(), "")
+	}
+	if len(b) > maxCredentialFile {
+		return nil, command.NewUserError(fmt.Sprintf("the credential file is over %d KiB", maxCredentialFile>>10), "")
+	}
+	var cred gen.SecretStoreCredential
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cred); err != nil {
+		// The decoder's error can quote the file, which holds a secret.
+		return nil, command.NewUserError("the credential file isn't a JSON object of a credential's fields",
+			`Give {"role_id", "secret_id"} for vault, {"access_key_id", "secret_access_key"} for aws, {"key"} for gcp or {"client_secret"} for azure.`)
+	}
+	return &cred, nil
 }
 
 // Arguments returns the command's positional arguments.
@@ -208,15 +262,23 @@ func (c *SecretStoresCreateCommand) FlagSet() *flag.FlagSet {
 // Run runs the command.
 func (c *SecretStoresCreateCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		if c.typ == "" || c.audience == "" {
-			return command.NewUsageError("pass --type and --audience")
+		if c.typ == "" || (c.audience == "" && c.credentialFile == "") {
+			return command.NewUsageError("pass --type, and --audience or --credential-file")
 		}
 		f := c.flags
-		body := gen.SecretStoreCreate{Name: arguments["name"].StringValue(), Type: gen.SecretStoreType(c.typ), Audience: c.audience,
-			Address: optional(f, "address", c.address), Role: optional(f, "role", c.role), Region: optional(f, "region", c.region),
+		body := gen.SecretStoreCreate{Name: arguments["name"].StringValue(), Type: gen.SecretStoreType(c.typ),
+			Audience: optional(f, "audience", c.audience),
+			Address:  optional(f, "address", c.address), Role: optional(f, "role", c.role), Region: optional(f, "region", c.region),
 			Mount: optional(f, "mount", c.mount), Namespace: optional(f, "namespace", c.namespace), Tenant: optional(f, "tenant", c.tenant)}
 		if f.Changed("user-refs") {
 			body.UserRefs = &c.userRefs
+		}
+		if c.credentialFile != "" {
+			cred, err := readStoreCredential(c.credentialFile)
+			if err != nil {
+				return err
+			}
+			body.Credential = cred
 		}
 		var s gen.SecretStore
 		if err := c.call(http.MethodPost, "/api/admin/secret-stores", body, &s); err != nil {
@@ -234,6 +296,7 @@ func (c *SecretStoresCreateCommand) Run(args []string) int {
 type SecretStoresEditCommand struct {
 	apiCommand
 	storeFlags
+	removeCredential bool
 }
 
 // Name returns the command's name.
@@ -251,6 +314,8 @@ func (c *SecretStoresEditCommand) Examples() []command.Example {
 	return []command.Example{
 		{Description: "Let users point their own secret refs at a store", Command: fmt.Sprintf("%s %s vault --user-refs", app, c.Name())},
 		{Description: "Change a store's role", Command: fmt.Sprintf("%s %s vault --role tidepool-servers", app, c.Name())},
+		{Description: "Replace a store's stored credential from stdin",
+			Command: fmt.Sprintf("%s %s legacy --credential-file - < approle.json", app, c.Name())},
 	}
 }
 
@@ -263,6 +328,7 @@ func (c *SecretStoresEditCommand) Arguments() []command.Argument {
 func (c *SecretStoresEditCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	c.add(f)
+	f.BoolVar(&c.removeCredential, "federate", false, "remove the store's stored credential, so its servers present identity tokens again")
 	return f
 }
 
@@ -276,8 +342,22 @@ func (c *SecretStoresEditCommand) Run(args []string) int {
 		if f.Changed("user-refs") {
 			body.UserRefs = &c.userRefs
 		}
-		if body == (gen.SecretStoreUpdate{}) {
-			return command.NewUsageError("pass a setting to change, such as --role or --user-refs")
+		if c.credentialFile != "" && c.removeCredential {
+			return command.NewUsageError("pass --credential-file or --federate, not both")
+		}
+		if c.credentialFile != "" {
+			cred, err := readStoreCredential(c.credentialFile)
+			if err != nil {
+				return err
+			}
+			body.Credential = cred
+		}
+		if c.removeCredential {
+			body.RemoveCredential = &c.removeCredential
+		}
+		if body.Credential == nil && body.RemoveCredential == nil && body.Audience == nil && body.Address == nil && body.Role == nil &&
+			body.Region == nil && body.Mount == nil && body.Namespace == nil && body.Tenant == nil && body.UserRefs == nil {
+			return command.NewUsageError("pass a setting to change, such as --role, --user-refs or --credential-file")
 		}
 		s, err := c.resolveStore(arguments["store"].StringValue())
 		if err != nil {

@@ -36,12 +36,47 @@ type storesView struct {
 	Types    []string
 	// New is the create form's values after an error.
 	New secrets.Store
+	// Creds are each type's credential fields for the create form.
+	Creds []newCredGroup
 }
 
 // storeRow is a store in the list.
 type storeRow struct {
 	ID, Name, Type, Audience string
 	UserRefs, Config, Hidden bool
+	// Stored marks a store Tidepool holds a credential for (§7.19.4).
+	Stored bool
+}
+
+// credField is a field of a store type's stored credential, as its form
+// shows it: never with a value.
+type credField struct {
+	Name, Label, Help string
+	// Multiline is a text area, for a GCP service account's JSON key.
+	Multiline bool
+}
+
+// credFields are the form fields of a store type's credential.
+func credFields(typ string) []credField {
+	all := map[string]credField{
+		"role_id":           {Name: "role_id", Label: "Role id", Help: "The AppRole's role id."},
+		"secret_id":         {Name: "secret_id", Label: "Secret id", Help: "The AppRole's secret id. Its tokens must last an hour or less (token_ttl and token_max_ttl)."},
+		"access_key_id":     {Name: "access_key_id", Label: "Access key id", Help: "An IAM user's access key id."},
+		"secret_access_key": {Name: "secret_access_key", Label: "Secret access key", Help: "The access key's secret."},
+		"key":               {Name: "key", Label: "Service account key", Help: "The service account's JSON key, as Google gives it.", Multiline: true},
+		"client_secret":     {Name: "client_secret", Label: "Client secret", Help: "The application's client secret, for its client id (the role) and the tenant."},
+	}
+	var out []credField
+	for _, n := range secrets.CredentialFields(typ) {
+		out = append(out, all[n])
+	}
+	return out
+}
+
+// newCredGroup is a type's credential fields on the create form.
+type newCredGroup struct {
+	Type   string
+	Fields []credField
 }
 
 // storeView is a store's page: its editor, or its settings read only
@@ -56,6 +91,11 @@ type storeView struct {
 	Updated  dateText
 	// Problems are what an admin should fix about the store.
 	Problems []string
+	// CredentialSet is when the store's stored credential was set, and
+	// CredentialBy by whom; CredFields are its form's fields.
+	CredentialSet dateText
+	CredentialBy  string
+	CredFields    []credField
 }
 
 // Vault, AWS, GCP and Azure say which fields a store's form shows.
@@ -72,9 +112,12 @@ func (u *UI) showStores(w http.ResponseWriter, r *http.Request, notice string, e
 	}
 	v := &storesView{adminFrame: u.newFrame(adminStoresPage, "Secret stores"), Types: secrets.Types,
 		New: secrets.Store{Type: secrets.TypeVault}}
+	for _, t := range secrets.Types {
+		v.Creds = append(v.Creds, newCredGroup{Type: t, Fields: credFields(t)})
+	}
 	for _, s := range list {
 		v.Stores = append(v.Stores, storeRow{ID: s.ID, Name: s.Name, Type: s.Type, Audience: s.Audience, UserRefs: s.UserRefs,
-			Config: s.Source == secretstores.SourceConfig, Hidden: s.HiddenByConfig})
+			Config: s.Source == secretstores.SourceConfig, Hidden: s.HiddenByConfig, Stored: s.StoredCredential})
 	}
 	problems, lerr := u.secrets.Problems(r.Context())
 	if lerr != nil {
@@ -112,24 +155,94 @@ func storeForm(f url.Values) secrets.Store {
 }
 
 func (u *UI) createStore(w http.ResponseWriter, r *http.Request) {
-	if fp := parseForm(w, r, maxFormBody); fp != nil {
+	if fp := parseForm(w, r, maxStoreFormBody); fp != nil {
 		u.showStores(w, r, "", fp, nil)
 		return
 	}
 	in := storeForm(r.PostForm)
-	s, err := u.secrets.CreateStore(r.Context(), in)
+	var cred *secrets.Credential
+	if r.PostForm.Get("login") == "stored" {
+		c := credentialForm(r.PostForm, in.Type)
+		cred = &c
+	}
+	s, err := u.secrets.CreateStore(r.Context(), in, cred)
 	if err != nil {
+		// What was typed stays, but the credential, which is never
+		// shown, must be typed again.
+		in.StoredCredential = cred != nil
 		u.showStores(w, r, "", err, &in)
 		return
 	}
 	seeOther(w, adminStoresPage+"/"+url.PathEscape(s.ID)+"?saved=created")
 }
 
+// maxStoreFormBody caps the forms that can hold a stored credential,
+// whose GCP key can be 16 KiB before it is URL-encoded.
+const maxStoreFormBody = 64 << 10
+
+// credentialForm reads a stored credential's fields from a form, the
+// type's only, each posted as cred_ and its name.
+func credentialForm(f url.Values, typ string) secrets.Credential {
+	get := func(k string) string { return strings.TrimSpace(f.Get("cred_" + k)) }
+	var c secrets.Credential
+	for _, name := range secrets.CredentialFields(typ) {
+		switch name {
+		case "role_id":
+			c.RoleID = get(name)
+		case "secret_id":
+			c.SecretID = get(name)
+		case "access_key_id":
+			c.AccessKeyID = get(name)
+		case "secret_access_key":
+			c.SecretAccessKey = get(name)
+		case "key":
+			c.Key = get(name)
+		case "client_secret":
+			c.ClientSecret = get(name)
+		}
+	}
+	return c
+}
+
+// setCredential sets or replaces a store's stored credential.
+func (u *UI) setCredential(w http.ResponseWriter, r *http.Request) {
+	if fp := parseForm(w, r, maxStoreFormBody); fp != nil {
+		u.showStore(w, r, "", fp, nil)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	s, err := u.secrets.Get(r.Context(), id)
+	if err != nil {
+		u.showStore(w, r, "", err, nil)
+		return
+	}
+	c := credentialForm(r.PostForm, s.Type)
+	if _, err := u.secrets.UpdateStore(r.Context(), id, secretstores.Change{Credential: &c}); err != nil {
+		u.showStore(w, r, "", err, nil)
+		return
+	}
+	seeOther(w, adminStoresPage+"/"+url.PathEscape(id)+"?saved=credential")
+}
+
+// removeCredential removes a store's stored credential, so its servers
+// present identity tokens again.
+func (u *UI) removeCredential(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := u.secrets.UpdateStore(r.Context(), id, secretstores.Change{RemoveCredential: true}); err != nil {
+		u.showStore(w, r, "", err, nil)
+		return
+	}
+	seeOther(w, adminStoresPage+"/"+url.PathEscape(id)+"?saved=uncredential")
+}
+
 // storeNotices are the notices of the changes that redirect to a
 // store's page.
-var storeNotices = map[string]string{
+var storeNotices = map[string]string{ //nolint:gosec // G101: notices about credentials, not credentials
 	"created": "The secret store is made. Secret refs can name it now.",
 	"saved":   "The secret store is saved. Servers use it from their next start.",
+	"credential": "The stored credential is set. Servers' agents get sessions from it from their next start; " +
+		"sessions already handed out last until they expire.",
+	"uncredential": "The stored credential is removed. Servers present identity tokens to the store again from their next start.",
 }
 
 // showStore renders a store's page; form, when set after an error, puts
@@ -146,6 +259,10 @@ func (u *UI) showStore(w http.ResponseWriter, r *http.Request, notice string, er
 	if !s.UpdatedAt.IsZero() {
 		v.Updated = dateOf(s.UpdatedAt)
 	}
+	if !s.CredentialSetAt.IsZero() {
+		v.CredentialSet = dateOf(s.CredentialSetAt)
+	}
+	v.CredentialBy, v.CredFields = s.CredentialSetBy, credFields(s.Type)
 	if !s.HiddenByConfig {
 		// A list that can't be read leaves the page without them.
 		problems, _ := u.secrets.Problems(r.Context())
@@ -242,6 +359,10 @@ func secretError(err error) (int, string) {
 		return http.StatusConflict, "That name is taken. Names are unique without regard to case."
 	case errors.Is(err, secretstores.ErrConfigManaged):
 		return http.StatusConflict, "This secret store is managed in the configuration file; change it there. A store the file hides can only be deleted."
+	case errors.Is(err, secretstores.ErrAudienceRequired):
+		return http.StatusConflict, "This store has no audience, so it couldn't log in without its stored credential. Save an audience first, or replace the credential instead."
+	case errors.Is(err, secretstores.ErrCredentialRequired):
+		return http.StatusConflict, "This store has a stored credential, which goes to its address, namespace and mount, so they change only with a new credential: use tidepool secret-stores edit with --credential-file, or remove the credential first."
 	case errors.Is(err, secretstores.ErrTooMany):
 		return http.StatusConflict, "You have " + strconv.Itoa(secrets.MaxRefs) + " secret refs, the most allowed. Delete one first."
 	case errors.Is(err, secretstores.ErrNotFound):
@@ -398,4 +519,6 @@ func (u *UI) mountStores(r chi.Router) {
 	r.Get(adminStoresPage+"/{id}", u.storePage)
 	r.Post(adminStoresPage+"/{id}", u.saveStore)
 	r.Post(adminStoresPage+"/{id}/delete", u.deleteStore)
+	r.Post(adminStoresPage+"/{id}/credential", u.setCredential)
+	r.Post(adminStoresPage+"/{id}/credential/delete", u.removeCredential)
 }

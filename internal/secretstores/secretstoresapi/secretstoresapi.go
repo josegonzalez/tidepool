@@ -26,6 +26,11 @@ import (
 // MaxBody caps the request bodies.
 const MaxBody = 16 << 10
 
+// MaxStoreBody caps a store's create and change, whose credential can
+// hold a 16 KiB GCP key that JSON escaping can make several times
+// larger.
+const MaxStoreBody = 128 << 10
+
 // Options configures the routes.
 type Options struct {
 	// Service keeps the stores and refs. Required.
@@ -94,6 +99,12 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		server.WriteError(w, http.StatusConflict, "name_taken", "That name is taken.")
 	case errors.Is(err, secretstores.ErrConfigManaged):
 		server.WriteError(w, http.StatusConflict, "config_managed", "This secret store is managed in the configuration file; change it there.")
+	case errors.Is(err, secretstores.ErrAudienceRequired):
+		server.WriteError(w, http.StatusConflict, "audience_required",
+			"This store has no audience, so it couldn't log in without its stored credential; set an audience first, or replace the credential instead.")
+	case errors.Is(err, secretstores.ErrCredentialRequired):
+		server.WriteError(w, http.StatusConflict, "credential_required",
+			"This store has a stored credential, which goes to its address, namespace and mount; set a new credential in the same change to change them.")
 	case errors.Is(err, secretstores.ErrTooMany):
 		server.WriteError(w, http.StatusConflict, "too_many_refs",
 			"You may have at most "+strconv.Itoa(secrets.MaxRefs)+" secret refs.")
@@ -110,6 +121,23 @@ func optionalTime(t time.Time) *time.Time {
 	return &t
 }
 
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// credentialInput is a request's stored credential, nil when it has
+// none.
+func credentialInput(c *gen.SecretStoreCredential) *secrets.Credential {
+	if c == nil {
+		return nil
+	}
+	return &secrets.Credential{RoleID: deref(c.RoleId), SecretID: deref(c.SecretId), AccessKeyID: deref(c.AccessKeyId),
+		SecretAccessKey: deref(c.SecretAccessKey), Key: deref(c.Key), ClientSecret: deref(c.ClientSecret)}
+}
+
 func deref[T any](v *T) T {
 	var zero T
 	if v == nil {
@@ -123,6 +151,7 @@ func StoreJSON(in secretstores.Info) gen.SecretStore {
 	return gen.SecretStore{Id: in.ID, Name: in.Name, Type: gen.SecretStoreType(in.Type), Source: gen.SecretStoreSource(in.Source),
 		HiddenByConfig: in.HiddenByConfig, Audience: in.Audience, Address: in.Address, Role: in.Role, Region: in.Region,
 		Mount: in.Mount, Namespace: in.Namespace, Tenant: in.Tenant, UserRefs: in.UserRefs,
+		CredentialSet: in.StoredCredential, CredentialSetAt: optionalTime(in.CredentialSetAt), CredentialSetBy: optionalString(in.CredentialSetBy),
 		CreatedAt: optionalTime(in.CreatedAt), UpdatedAt: optionalTime(in.UpdatedAt)}
 }
 
@@ -150,12 +179,12 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	var b gen.SecretStoreCreate
-	if !server.DecodeJSON(w, r, MaxBody, &b) {
+	if !server.DecodeJSON(w, r, MaxStoreBody, &b) {
 		return
 	}
-	in, err := a.svc.CreateStore(r.Context(), secrets.Store{Name: b.Name, Type: string(b.Type), Audience: b.Audience,
+	in, err := a.svc.CreateStore(r.Context(), secrets.Store{Name: b.Name, Type: string(b.Type), Audience: deref(b.Audience),
 		Address: deref(b.Address), Role: deref(b.Role), Region: deref(b.Region), Mount: deref(b.Mount),
-		Namespace: deref(b.Namespace), Tenant: deref(b.Tenant), UserRefs: deref(b.UserRefs)})
+		Namespace: deref(b.Namespace), Tenant: deref(b.Tenant), UserRefs: deref(b.UserRefs)}, credentialInput(b.Credential))
 	if err != nil {
 		a.writeErr(w, r, err)
 		return
@@ -165,11 +194,12 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) update(w http.ResponseWriter, r *http.Request) {
 	var b gen.SecretStoreUpdate
-	if !server.DecodeJSON(w, r, MaxBody, &b) {
+	if !server.DecodeJSON(w, r, MaxStoreBody, &b) {
 		return
 	}
 	in, err := a.svc.UpdateStore(r.Context(), chi.URLParam(r, "id"), secretstores.Change{Audience: b.Audience, Address: b.Address,
-		Role: b.Role, Region: b.Region, Mount: b.Mount, Namespace: b.Namespace, Tenant: b.Tenant, UserRefs: b.UserRefs})
+		Role: b.Role, Region: b.Region, Mount: b.Mount, Namespace: b.Namespace, Tenant: b.Tenant, UserRefs: b.UserRefs,
+		Credential: credentialInput(b.Credential), RemoveCredential: deref(b.RemoveCredential)})
 	if err != nil {
 		a.writeErr(w, r, err)
 		return

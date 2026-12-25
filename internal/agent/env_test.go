@@ -282,6 +282,16 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 				}
 				server.WriteJSON(w, http.StatusOK, gen.AgentIdentityToken{Token: "token-for-" + in.Store})
 			})
+			r.Post("/agent/store-session", func(w http.ResponseWriter, r *http.Request) {
+				var in gen.AgentIdentityTokenRequest
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Store != "stored" {
+					server.WriteError(w, http.StatusNotFound, "unknown_store", "none")
+					return
+				}
+				tok := "session-for-" + in.Store
+				server.WriteJSON(w, http.StatusOK, gen.AgentStoreSession{Kind: gen.AgentStoreSessionKindVaultToken, Token: &tok,
+					ExpiresAt: time.Unix(1700000600, 0).UTC()})
+			})
 			r.Get("/agent/binary", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()
 				h := e.binary

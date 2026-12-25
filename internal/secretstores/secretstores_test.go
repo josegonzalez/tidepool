@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,8 @@ type env struct {
 	clock *clock.Fake
 	// templates are the templates said to name each store.
 	templates map[string][]string
+	// httpc, when set, is the client stores are logged in to with.
+	httpc *http.Client
 }
 
 func newEnv(t *testing.T) *env {
@@ -78,20 +81,20 @@ func TestStores(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	if _, err := e.svc.CreateStore(ctx, secrets.Store{Name: "x", Type: "keychain", Audience: "a"}); !isInput(err, "type") {
+	if _, err := e.svc.CreateStore(ctx, secrets.Store{Name: "x", Type: "keychain", Audience: "a"}, nil); !isInput(err, "type") {
 		t.Errorf("a bad type: %v", err)
 	}
 	if _, err := e.svc.CreateStore(ctx, secrets.Store{Name: "DECLARED", Type: secrets.TypeVault, Audience: "a",
-		Address: "https://v", Role: "r"}); !errors.Is(err, ErrNameTaken) {
+		Address: "https://v", Role: "r"}, nil); !errors.Is(err, ErrNameTaken) {
 		t.Errorf("a declared store's name: %v", err)
 	}
-	made, err := e.svc.CreateStore(ctx, vault)
+	made, err := e.svc.CreateStore(ctx, vault, nil)
 	if err != nil || made.Source != SourceDatabase || made.ReadOnly() {
 		t.Fatalf("CreateStore = %+v, %v", made, err)
 	}
 	other := vault
 	other.Name = "VAULT"
-	if _, err := e.svc.CreateStore(ctx, other); !errors.Is(err, ErrNameTaken) {
+	if _, err := e.svc.CreateStore(ctx, other, nil); !errors.Is(err, ErrNameTaken) {
 		t.Errorf("a taken name: %v", err)
 	}
 	list, err := e.svc.List(ctx)
@@ -317,7 +320,7 @@ func TestStoreFailures(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	made, err := e.svc.CreateStore(ctx, vault)
+	made, err := e.svc.CreateStore(ctx, vault, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +391,7 @@ func TestStoreFailures(t *testing.T) {
 		"List":        func() error { _, err := e.svc.List(ctx); return err },
 		"Get":         func() error { _, err := e.svc.Get(ctx, made.ID); return err },
 		"Effective":   func() error { _, _, err := e.svc.Effective(ctx, "vault"); return err },
-		"CreateStore": func() error { v := vault; v.Name = "v2"; _, err := e.svc.CreateStore(ctx, v); return err },
+		"CreateStore": func() error { v := vault; v.Name = "v2"; _, err := e.svc.CreateStore(ctx, v, nil); return err },
 		"UpdateStore": func() error { _, err := e.svc.UpdateStore(ctx, made.ID, Change{Role: new("x")}); return err },
 		"DeleteStore": func() error { return e.svc.DeleteStore(ctx, made.ID) },
 		"Refs":        func() error { _, err := e.svc.Refs(ctx, "U1"); return err },
@@ -424,7 +427,7 @@ func TestProblems(t *testing.T) {
 	// name, and an http address.
 	plain := vault
 	plain.Address = "http://vault.example.com"
-	if _, err := e.svc.CreateStore(ctx, plain); err != nil {
+	if _, err := e.svc.CreateStore(ctx, plain, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A user's ref and templates name stores that are gone: declared

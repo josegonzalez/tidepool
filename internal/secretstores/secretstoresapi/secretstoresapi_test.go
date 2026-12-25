@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -43,7 +44,7 @@ func newHarness(t *testing.T) *harness {
 	cfgFn := func() *config.Config { return cfg }
 	clk := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	rec := audit.New(audit.Options{Store: h.st, Clock: clk, Logger: slog.New(slog.DiscardHandler)})
-	svc := secretstores.New(secretstores.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: clk,
+	svc := secretstores.New(secretstores.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: clk, Key: make([]byte, providers.EnvKeySize),
 		Templates: func(context.Context) (map[string][]string, error) { return h.templates, nil }})
 	// ada is an admin at a browser, dev a developer at one, and bot a
 	// developer's API token.

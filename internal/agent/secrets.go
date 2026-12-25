@@ -22,7 +22,10 @@ import (
 // Secrets (§7.19): the agent fetches its server's secrets straight from
 // their stores, so the control server never holds one. For each store
 // it asks the control server for an identity token (§7.19.3), presents
-// it to the store and reads the secrets the plan's refs name. A value
+// it to the store and reads the secrets the plan's refs name; for a
+// store with a stored credential it asks instead for the session the
+// control server's login with it gave (§7.19.4), never the credential,
+// and reads the secrets with that. A value
 // goes to the owner's sessions as an environment variable, through a
 // file only root may change that Tidepool's login shell reads, or into
 // a file in the owner's home, written as the owner. Tokens, store
@@ -38,6 +41,9 @@ type secretFetcher struct {
 	// token gets an identity token for the named store from the control
 	// server.
 	token func(ctx context.Context, store string) (string, error)
+	// session gets the session of the control server's login to a
+	// store with a stored credential (§7.19.4), in place of a token.
+	session func(ctx context.Context, store string) (secrets.StoreSession, error)
 	// client logs in to stores.
 	client *secrets.Fetcher
 	// userTimeout bounds the fetch of one of the owner's own refs;
@@ -57,6 +63,28 @@ func (a *Agent) identityToken(ctx context.Context, store string) (string, error)
 		return "", err
 	}
 	return out.Token, nil
+}
+
+// storeSession asks the control server for a session of a store with a
+// stored credential, which the control server logs in to on the agent's
+// behalf, so the agent never holds the credential (§7.19.4).
+func (a *Agent) storeSession(ctx context.Context, store string) (secrets.StoreSession, error) {
+	id := a.seedID.Load()
+	if id == nil {
+		return secrets.StoreSession{}, errors.New("the agent has no identity yet")
+	}
+	var out gen.AgentStoreSession
+	if err := a.post(ctx, "/agent/store-session", &id.Cert, gen.AgentIdentityTokenRequest{Store: store}, &out); err != nil {
+		return secrets.StoreSession{}, err
+	}
+	str := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return secrets.StoreSession{Kind: string(out.Kind), Token: str(out.Token), AccessKeyID: str(out.AccessKeyId),
+		SecretAccessKey: str(out.SecretAccessKey), SessionToken: str(out.SessionToken), ExpiresAt: out.ExpiresAt}, nil
 }
 
 // storeSessions are the stores of one step, each logged in to once, the
@@ -85,9 +113,22 @@ func (f *secretFetcher) sessions(stores []gen.AgentSecretStore) *storeSessions {
 	for _, st := range stores {
 		ss.stores[strings.ToLower(st.Name)] = secrets.Store{Name: st.Name, Type: st.Type, Audience: st.Audience,
 			Address: str(st.Address), Role: str(st.Role), Region: str(st.Region), Mount: str(st.Mount),
-			Namespace: str(st.Namespace), Tenant: str(st.Tenant)}
+			Namespace: str(st.Namespace), Tenant: str(st.Tenant), StoredCredential: st.Credential != nil && *st.Credential}
 	}
 	return ss
+}
+
+// open gets a session of a store with a stored credential from the
+// control server.
+func (f *secretFetcher) open(ctx context.Context, st secrets.Store) (secrets.Session, error) {
+	if f.session == nil {
+		return nil, errors.New("the agent can't get store sessions")
+	}
+	s, err := f.session(ctx, st.Name)
+	if err != nil {
+		return nil, fmt.Errorf("getting a session from the control server: %w", err)
+	}
+	return f.client.Open(st, s)
 }
 
 // errUnavailable is a ref whose store the plan doesn't give it.
@@ -109,11 +150,16 @@ func (ss *storeSessions) get(ctx context.Context, src gen.AgentSecretSource) ([]
 	}
 	sess := ss.open[key]
 	if sess == nil {
-		token, err := ss.f.token(ctx, st.Name)
-		if err == nil {
-			sess, err = ss.f.client.Login(ctx, st, token)
+		var err error
+		if st.StoredCredential {
+			sess, err = ss.f.open(ctx, st)
 		} else {
-			err = fmt.Errorf("getting an identity token: %w", err)
+			var token string
+			if token, err = ss.f.token(ctx, st.Name); err == nil {
+				sess, err = ss.f.client.Login(ctx, st, token)
+			} else {
+				err = fmt.Errorf("getting an identity token: %w", err)
+			}
 		}
 		if err != nil {
 			// A store that refuses the login refuses it for every ref;
@@ -446,5 +492,5 @@ func (a *Agent) newSecretFetcher(client *http.Client) *secretFetcher {
 	if client == nil {
 		client = secrets.NewHTTPClient(storeTimeout)
 	}
-	return &secretFetcher{token: a.identityToken, client: &secrets.Fetcher{HTTP: client, Now: a.clock.Now}}
+	return &secretFetcher{token: a.identityToken, session: a.storeSession, client: &secrets.Fetcher{HTTP: client, Now: a.clock.Now}}
 }

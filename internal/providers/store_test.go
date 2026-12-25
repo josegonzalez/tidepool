@@ -188,6 +188,17 @@ func TestEnvSealed(t *testing.T) {
 	if _, err := h.st.DB().ExecContext(ctx, `DELETE FROM home_credentials`); err != nil {
 		t.Fatal(err)
 	}
+	// So is a secret store's stored credential.
+	if _, err := h.st.DB().ExecContext(ctx, `INSERT INTO secret_stores (id, name, type, config, credential, created_at, updated_at)
+		VALUES ('s1', 'legacy', 'vault', '{}', 'v1:x', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if sealed, err := providers.HasSealedEnv(ctx, h.st); err != nil || !sealed {
+		t.Errorf("sealed with a stored credential = %v, %v", sealed, err)
+	}
+	if _, err := h.st.DB().ExecContext(ctx, `DELETE FROM secret_stores`); err != nil {
+		t.Fatal(err)
+	}
 	p := h.create("aws", "aws.sh", map[string]*string{"KEY": ptr("s3cret-value")})
 	if sealed, err := providers.HasSealedEnv(ctx, h.st); err != nil || !sealed {
 		t.Errorf("sealed = %v, %v", sealed, err)

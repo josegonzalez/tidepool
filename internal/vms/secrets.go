@@ -135,32 +135,44 @@ func (ss serverSecrets) plan() *SecretsPlan {
 
 // SecretStoreAudience returns the audience of the named secret store
 // for the server's identity tokens (§7.19.3), and false when there is
-// no such store or the server doesn't use it: no ref of its template
-// version or of its owner names it. The two read the same, so an agent
-// can't learn which stores exist.
+// no such store, the server doesn't use it (no ref of its template
+// version or of its owner names it) or it has a stored credential,
+// whose servers get sessions instead (§7.19.4). They read the same, so
+// an agent can't learn which stores exist.
 func (s *Service) SecretStoreAudience(ctx context.Context, id, name string) (string, bool, error) {
+	st, ok, err := s.SecretStoreFor(ctx, id, name)
+	if !ok || err != nil || st.StoredCredential {
+		return "", false, err
+	}
+	return st.Audience, true, nil
+}
+
+// SecretStoreFor returns the named secret store when the server uses
+// it, and false when there is no such store or the server doesn't use
+// it, as SecretStoreAudience reads them.
+func (s *Service) SecretStoreFor(ctx context.Context, id, name string) (secrets.Store, bool, error) {
 	var ownerID, tplID string
 	var tplVersion int
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT coalesce(owner_id, ''), template_id, template_version FROM vms
 		WHERE id = ? AND state NOT IN (?, ?)`, id, StateTerminating, StateTerminated).Scan(&ownerID, &tplID, &tplVersion)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && ownerID == "") {
-		return "", false, nil
+		return secrets.Store{}, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("vms: reading %s: %w", id, err)
+		return secrets.Store{}, false, fmt.Errorf("vms: reading %s: %w", id, err)
 	}
 	ver, err := s.tpls.Version(ctx, tplID, tplVersion)
 	if err != nil {
-		return "", false, fmt.Errorf("vms: reading the template of %s: %w", id, err)
+		return secrets.Store{}, false, fmt.Errorf("vms: reading the template of %s: %w", id, err)
 	}
 	ss, err := s.serverSecrets(ctx, ownerID, ver.Settings, secrets.Vars{})
 	if err != nil {
-		return "", false, err
+		return secrets.Store{}, false, err
 	}
 	for _, r := range append(ss.template, ss.user...) {
 		if st, ok := ss.stores[strings.ToLower(r.Store)]; ok && r.Available && strings.EqualFold(r.Store, name) {
-			return st.Audience, true, nil
+			return st, true, nil
 		}
 	}
-	return "", false, nil
+	return secrets.Store{}, false, nil
 }

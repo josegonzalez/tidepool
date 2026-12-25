@@ -2,6 +2,8 @@ package commands
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -84,4 +86,57 @@ func testSecretsCLI(t *testing.T, vera *apiSession, veraFile string) {
 	if out := ok(t, "secret-stores", "delete", "azure"); !strings.Contains(out, "Deleted secret store azure") {
 		t.Errorf("secret-stores delete = %q", out)
 	}
+	testStoreCredentialCLI(t)
+}
+
+// testStoreCredentialCLI sets, replaces and removes a store's stored
+// credential, read from a file and never printed.
+func testStoreCredentialCLI(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := write("approle.json", `{"role_id":"role","secret_id":"s3cret-id"}`)
+	bad := write("bad.json", `{"secret_id":"s3cret-id","extra":1}`)
+	big := write("big.json", strings.Repeat(" ", 129<<10))
+	missing := filepath.Join(dir, "missing.json")
+	for _, args := range [][]string{
+		{"--credential-file", missing},
+		{"--credential-file", big},
+	} {
+		fail(t, append([]string{"secret-stores", "create", "legacy", "--type", "vault", "--address", "https://vault.example.com"}, args...)...)
+	}
+	if out := fail(t, "secret-stores", "create", "legacy", "--type", "vault", "--address", "https://vault.example.com",
+		"--credential-file", bad); strings.Contains(out, "s3cret-id") || !strings.Contains(out, "isn't a JSON object") {
+		t.Errorf("a bad credential file = %q", out)
+	}
+	out := ok(t, "secret-stores", "create", "legacy", "--type", "vault", "--address", "https://vault.example.com", "--credential-file", good)
+	if !strings.Contains(out, "Created secret store legacy") {
+		t.Errorf("create with a credential = %q", out)
+	}
+	if out := ok(t, "secret-stores", "list"); !strings.Contains(out, "stored credential") || strings.Contains(out, "s3cret-id") {
+		t.Errorf("list = %q", out)
+	}
+	if out := ok(t, "secret-stores", "show", "legacy"); !strings.Contains(out, "Credential: stored, set ") || strings.Contains(out, "s3cret-id") {
+		t.Errorf("show = %q", out)
+	}
+	if out := ok(t, "secret-stores", "show", "legacy", "--json"); strings.Contains(out, "s3cret-id") || !strings.Contains(out, `"credential_set": true`) {
+		t.Errorf("show --json = %q", out)
+	}
+	fail(t, "secret-stores", "edit", "legacy", "--credential-file", good, "--federate")
+	fail(t, "secret-stores", "edit", "legacy", "--credential-file", missing)
+	ok(t, "secret-stores", "edit", "legacy", "--credential-file", good)
+	if out := fail(t, "secret-stores", "edit", "legacy", "--federate"); !strings.Contains(out, "audience") {
+		t.Errorf("removing without an audience = %q", out)
+	}
+	ok(t, "secret-stores", "edit", "legacy", "--federate", "--audience", "legacy", "--role", "tidepool")
+	if out := ok(t, "secret-stores", "show", "legacy"); strings.Contains(out, "Credential:") {
+		t.Errorf("show after removing = %q", out)
+	}
+	ok(t, "secret-stores", "delete", "legacy")
 }

@@ -74,6 +74,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/recording/search"
 	"github.com/josegonzalez/tidepool/internal/runs"
 	"github.com/josegonzalez/tidepool/internal/runs/runsapi"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/secretstores/secretstoresapi"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -437,9 +438,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Users' home files and archives seed their new homes (§7.9.2.1).
 	homeSvc := homefiles.New(homefiles.Options{Store: st, Recorder: rec, Clock: c.clock})
 	// Secret stores and users' secret refs (§7.19): where secrets are,
-	// never their values, which only the agents fetch.
+	// never their values, which only the agents fetch. A store's stored
+	// credential (§7.19.4) is sealed with the environment key.
 	secretSvc := secretstores.New(secretstores.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
-		Templates: tplSvc.SecretStoreUsers})
+		Templates: tplSvc.SecretStoreUsers, Key: envKey})
 	for _, w := range secretStoreWarnings(ctx, secretSvc) {
 		logger.Warn("secretstores: " + w)
 	}
@@ -456,6 +458,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	oidcOpts.Lookup = oidcLookup(vmSvc)
 	oidcOpts.Stores = oidcStores(vmSvc)
+	oidcOpts.Sessions, oidcOpts.Recorder = oidcSessions(vmSvc, secretSvc), rec
 	quotaSvc.OnStop(func(ctx context.Context, id string) error {
 		_, _, err := vmSvc.StopFor(ctx, id, "quota")
 		return err
@@ -1171,6 +1174,29 @@ func oidcStores(svc *vms.Service) oidcapi.StoreAudience {
 			return "", oidcapi.ErrUnknownStore
 		}
 		return aud, nil
+	}
+}
+
+// oidcSessions logs in to a secret store with its stored credential for
+// a server's agent (§7.19.4): ErrUnknownStore for a store that doesn't
+// exist, that the server doesn't use, or that holds no credential, all
+// alike. An aws store's role gets the user and template as session
+// tags.
+func oidcSessions(svc *vms.Service, stores *secretstores.Service) oidcapi.StoreSession {
+	return func(ctx context.Context, srv oidcapi.Server, name string) (secrets.StoreSession, error) {
+		st, ok, err := svc.SecretStoreFor(ctx, srv.ID, name)
+		if err != nil {
+			return secrets.StoreSession{}, err
+		}
+		if !ok || !st.StoredCredential {
+			return secrets.StoreSession{}, oidcapi.ErrUnknownStore
+		}
+		sess, err := stores.Session(ctx, st.Name, secrets.SessionTags{User: srv.User, Template: srv.Template, Server: srv.ID})
+		if errors.Is(err, secretstores.ErrNoCredential) {
+			// Removed since the server's refs were read.
+			return secrets.StoreSession{}, oidcapi.ErrUnknownStore
+		}
+		return sess, err
 	}
 }
 

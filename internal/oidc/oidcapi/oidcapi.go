@@ -26,6 +26,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/oidc"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
@@ -85,21 +86,30 @@ type Options struct {
 	// arrive (#68), nil knows none, so every request is answered 404
 	// unknown_store.
 	Stores StoreAudience
-	Logger *slog.Logger
-	Clock  clock.Clock
+	// Sessions logs in to stores with stored credentials for servers'
+	// agents (§7.19.4). Nil knows none, so every request is answered 404
+	// unknown_store.
+	Sessions StoreSession
+	// Recorder writes each session's audit entry before it is handed
+	// out; none is written when nil.
+	Recorder *audit.Recorder
+	Logger   *slog.Logger
+	Clock    clock.Clock
 }
 
 type api struct {
-	iss    *oidc.Issuer
-	lookup Lookup
-	stores StoreAudience
-	log    *slog.Logger
-	clock  clock.Clock
-	limit  *limiter
+	iss      *oidc.Issuer
+	lookup   Lookup
+	stores   StoreAudience
+	sessions StoreSession
+	rec      *audit.Recorder
+	log      *slog.Logger
+	clock    clock.Clock
+	limit    *limiter
 }
 
 func newAPI(o Options) *api {
-	a := &api{iss: o.Issuer, lookup: o.Lookup, stores: o.Stores, log: o.Logger, clock: o.Clock}
+	a := &api{iss: o.Issuer, lookup: o.Lookup, stores: o.Stores, sessions: o.Sessions, rec: o.Recorder, log: o.Logger, clock: o.Clock}
 	if a.log == nil {
 		a.log = slog.Default()
 	}
@@ -111,6 +121,11 @@ func newAPI(o Options) *api {
 	}
 	if a.stores == nil {
 		a.stores = func(context.Context, Server, string) (string, error) { return "", ErrUnknownStore }
+	}
+	if a.sessions == nil {
+		a.sessions = func(context.Context, Server, string) (secrets.StoreSession, error) {
+			return secrets.StoreSession{}, ErrUnknownStore
+		}
 	}
 	a.limit = &limiter{m: map[string]*window{}}
 	return a
@@ -127,11 +142,12 @@ func Mount(o Options) func(chi.Router) {
 }
 
 // MountAgent returns the function that adds POST /agent/identity-token
-// to the agent listener's router.
+// and POST /agent/store-session to the agent listener's router.
 func MountAgent(o Options) func(chi.Router) {
 	a := newAPI(o)
 	return func(r chi.Router) {
 		r.Post("/agent/identity-token", a.identityToken)
+		r.Post("/agent/store-session", a.storeSession)
 	}
 }
 
