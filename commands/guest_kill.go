@@ -10,17 +10,17 @@ import (
 	"github.com/josegonzalez/tidepool/internal/agent"
 )
 
-// GuestKillCommand kills every process of an ended guest account at
-// once (PRD §7.17.1): it takes the account's uid as its effective uid,
-// and a uid nothing else has as its real and saved uid, so the
-// account's processes can't signal it, and signals every process it
-// may. The agent runs it as root. It is hidden: only the agent runs it.
+// GuestKillCommand kills every process of an ended guest account (PRD
+// §7.17.1): it takes each of the account's uids in turn as its effective
+// uid, with a uid nothing else has as its real uid, so the account's
+// processes can't signal it, and signals every process it may. The agent runs it as root. It is hidden: only the agent runs it.
 type GuestKillCommand struct {
 	command.Meta
 
-	uid, gid, as int
+	uids    []int
+	gid, as int
 	// kill is agent.KillAccount but in tests.
-	kill func(uid, gid, as int) error
+	kill func(uids []int, gid, as int) error
 }
 
 // Name returns the command's name.
@@ -54,9 +54,9 @@ func (c *GuestKillCommand) AutocompleteArgs() complete.Predictor { return comple
 // FlagSet returns the command's flags.
 func (c *GuestKillCommand) FlagSet() *flag.FlagSet {
 	f := c.Meta.FlagSet(c.Name(), command.FlagSetClient)
-	f.IntVar(&c.uid, "uid", 0, "the account's uid, which the process takes as its effective uid")
+	f.IntSliceVar(&c.uids, "uid", nil, "the account's uids, separated by commas, which the process takes in turn as its effective uid")
 	f.IntVar(&c.gid, "gid", 0, "the account's gid")
-	f.IntVar(&c.as, "as", 0, "a uid nothing else has, which the process takes as its real and saved uid")
+	f.IntVar(&c.as, "as", 0, "a uid nothing else has, which the process takes as its real uid")
 	return f
 }
 
@@ -73,6 +73,6 @@ func (c *GuestKillCommand) Run(args []string) int {
 		if kill == nil {
 			kill = agent.KillAccount
 		}
-		return kill(c.uid, c.gid, c.as)
+		return kill(c.uids, c.gid, c.as)
 	})
 }

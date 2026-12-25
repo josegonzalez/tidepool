@@ -116,6 +116,21 @@ jobs:
         env:
           COVERAGE_THRESHOLD: "95.0"
         run: mise run coverage
+      # What the kill helper reaches, and what can reach it, is the
+      # kernel's to say, and only root can start processes of other uids.
+      # The build flags are the coverage run's, so only the link is new.
+      # A test that is renamed or skipped fails the step.
+      - name: Guest kill helper's tests as root
+        run: |
+          go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -covermode=atomic -c -o "$RUNNER_TEMP/agent.test" ./internal/agent
+          tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling)
+          status=0
+          sudo "$RUNNER_TEMP/agent.test" -test.run "^($(IFS='|'; echo "${tests[*]}"))\$" -test.v -test.timeout 1m > "$RUNNER_TEMP/agent.out" || status=$?
+          cat "$RUNNER_TEMP/agent.out"
+          for t in "${tests[@]}"; do
+            grep -q "^--- PASS: $t " "$RUNNER_TEMP/agent.out" || { echo "$t didn't pass" >&2; status=1; }
+          done
+          exit "$status"
 
       # Builds use the unpacked module sources; leaving the zips out of the
       # saved Go cache makes it smaller.
