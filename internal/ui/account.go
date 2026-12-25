@@ -155,7 +155,7 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) {
 	}
 	target := form.Next
 	if user.MustChangePassword {
-		target = auth.PasswordPage
+		target = auth.PasswordPageTo(form.Next)
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
@@ -169,7 +169,7 @@ func (u *UI) logout(w http.ResponseWriter, r *http.Request) {
 
 func passwordForm(r *http.Request) formData {
 	p := auth.FromContext(r.Context())
-	return formData{Forced: p.MustChangePassword(), Proxy: p.Method != auth.MethodSession}
+	return formData{Forced: p.MustChangePassword(), Proxy: p.Method != auth.MethodSession, Next: auth.SafeNext(r.URL.Query().Get("next"))}
 }
 
 // renderPassword writes the password page: on its own while the password
@@ -198,13 +198,14 @@ func (u *UI) changePassword(w http.ResponseWriter, r *http.Request) {
 		u.renderPassword(w, r, fp.status, form, "")
 		return
 	}
-	next := r.PostForm.Get("new_password")
-	if next != r.PostForm.Get("confirm_password") {
+	form.Next = auth.SafeNext(r.PostForm.Get("next"))
+	password := r.PostForm.Get("new_password")
+	if password != r.PostForm.Get("confirm_password") {
 		form.Error = "The two new passwords don't match."
 		u.renderPassword(w, r, http.StatusBadRequest, form, "")
 		return
 	}
-	if err := u.auth.ChangePassword(w, r, r.PostForm.Get("current_password"), next); err != nil {
+	if err := u.auth.ChangePassword(w, r, r.PostForm.Get("current_password"), password); err != nil {
 		status, msg := formError(err)
 		if status == 0 {
 			u.logger.Error("ui: a form failed", slog.String("page", "password"), slog.String("error", err.Error()),
@@ -216,7 +217,7 @@ func (u *UI) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if form.Forced {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		seeOther(w, form.Next)
 		return
 	}
 	u.renderPassword(w, r, http.StatusOK, form, "Your password is changed. Your other sessions have ended.")

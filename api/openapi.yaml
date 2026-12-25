@@ -1804,6 +1804,152 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/cli-login:
+    post:
+      operationId: startCLILogin
+      tags: [Auth]
+      summary: Ask for an API token for the CLI
+      description: |
+        Registers the request `tidepool login` makes (PRD §7.26.3), which
+        gives nothing until a signed-in user approves it in a browser. A
+        loopback request (`device` false) is approved at `/cli/{id}`, and
+        the browser then returns to `http://127.0.0.1:<port>/callback`
+        with `code` and `state`, or `error` and `state`. A device request
+        answers a `user_code` the user types at `/cli`, and can't ask for
+        the `admin` scope. Requests last 10 minutes and are kept in
+        memory: at most 10 for each client address, IPv6 by its /64, and
+        40 for an IPv6 /56 (`429` beyond), and 1000 in all, beyond which
+        the oldest unapproved one of the address with the most is
+        dropped. The limit for each address is skipped for a request with
+        an `X-Forwarded-For` header that doesn't come from a trusted
+        proxy, and for all when `auth.proxy.trusted_proxies` is set to an
+        empty list, since clients may then share a proxy's address.
+        The body is JSON.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CLILoginStart"
+      responses:
+        "201":
+          description: The request, waiting for approval.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CLILogin"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/cli-login/{id}/token:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: collectCLILogin
+      tags: [Auth]
+      summary: Collect the token of an approved CLI request
+      description: |
+        Makes and answers the API token of an approved request, once.
+        `code_verifier` is the value `code_challenge` was made from, and a
+        loopback request also needs the `code` its browser came back with;
+        a wrong one ends the request. Answers `202` until the user has
+        decided, `403 access_denied` when they denied it, and `404
+        cli_login_invalid` for a request that is unknown, used or expired,
+        or whose approving sign-in has ended. The body is JSON.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CLILoginCollect"
+      responses:
+        "200":
+          description: The token, with its value shown this once.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CLILoginToken"
+        "202":
+          description: The user hasn't decided yet; ask again after the interval.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CLILoginPending"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/cli-login/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: cancelCLILogin
+      tags: [Auth]
+      summary: Withdraw a CLI request
+      description: |
+        Ends the request of a `tidepool login` that was interrupted, so it
+        stops counting against its client. `code_verifier` is the value
+        `code_challenge` was made from; with a wrong one, or for a request
+        that is unknown, collected or expired, the answer is `404
+        cli_login_invalid` and nothing changes. The body is JSON.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CLILoginCancel"
+      responses:
+        "204":
+          description: The request is withdrawn.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/invites/accept:
     post:
       operationId: acceptInvite
@@ -12585,6 +12731,90 @@ components:
           minimum: 1
           maximum: 365
           description: How many days the token lasts. Send this or `expires_at`.
+    CLILoginStart:
+      type: object
+      required: [device, client, scope, code_challenge]
+      additionalProperties: false
+      properties:
+        device:
+          type: boolean
+          description: Whether the user types a code, rather than the browser returning to `port`.
+        client:
+          type: string
+          description: The name of the CLI's machine, shown to the user as unverified.
+        scope:
+          $ref: "#/components/schemas/TokenScope"
+        code_challenge:
+          type: string
+          description: The base64url SHA-256 of the `code_verifier` that collects the token (PKCE S256).
+        port:
+          type: integer
+          description: The port on 127.0.0.1 the CLI listens on, 1024 to 65535, for a loopback request.
+        state:
+          type: string
+          description: 43 random base64url characters the browser brings back, for a loopback request.
+    CLILogin:
+      type: object
+      required: [id, expires_in, interval]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        user_code:
+          type: string
+          description: The code to type at `/cli`, for a device request.
+          example: WDJB-MJHT
+        check_code:
+          type: string
+          description: |
+            For a loopback request, a code the CLI shows and `/cli/{id}`
+            shows too, so the user can tell the page is their CLI's.
+          example: WDJB
+        expires_in:
+          type: integer
+          description: How many seconds the request lasts.
+        interval:
+          type: integer
+          description: How many seconds to wait between asking for the token.
+    CLILoginCollect:
+      type: object
+      required: [code_verifier]
+      additionalProperties: false
+      properties:
+        code_verifier:
+          type: string
+        code:
+          type: string
+          description: The code the browser returned with, for a loopback request.
+    CLILoginCancel:
+      type: object
+      required: [code_verifier]
+      additionalProperties: false
+      properties:
+        code_verifier:
+          type: string
+    CLILoginPending:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [pending]
+          x-enum-varnames: [CLILoginPendingStatusPending]
+    CLILoginToken:
+      type: object
+      required: [token, value, username]
+      additionalProperties: false
+      properties:
+        token:
+          $ref: "#/components/schemas/Token"
+        value:
+          type: string
+          description: The token's value, shown only in this response.
+        username:
+          type: string
+          description: The user who approved the request, whom the token acts as.
     TokenCreated:
       type: object
       required: [token, value]

@@ -218,10 +218,21 @@ func (s *Service) unauthorized(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) mustChange(w http.ResponseWriter, r *http.Request) {
 	if pageRequest(r) {
-		http.Redirect(w, r, PasswordPage, http.StatusSeeOther)
+		// A path on this server: returnTo checked it with SafeNext.
+		w.Header().Set("Location", PasswordPageTo(returnTo(r)))
+		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
 	server.WriteError(w, http.StatusForbidden, "password_change_required", "Choose a new password first; the current one is temporary.")
+}
+
+// PasswordPageTo is PasswordPage, going on to next, which SafeNext has
+// checked, once the password is changed.
+func PasswordPageTo(next string) string {
+	if next == "/" {
+		return PasswordPage
+	}
+	return PasswordPage + "?next=" + url.QueryEscape(next)
 }
 
 // SafeNext returns next when it is a path on this server, and "/"

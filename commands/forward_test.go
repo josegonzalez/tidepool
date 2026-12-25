@@ -28,7 +28,24 @@ func TestMain(m *testing.M) {
 	if ready := os.Getenv(fakeSSHReady); ready != "" && filepath.Base(os.Args[0]) == "ssh" {
 		fakeForward(ready)
 	}
-	os.Exit(m.Run())
+	os.Exit(runTests(m))
+}
+
+// runTests runs the tests with a configuration folder of their own, so
+// no command reads the tokens the developer saved with tidepool login.
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "tidepool-commands-")
+	if err != nil {
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	for name, value := range map[string]string{"XDG_CONFIG_HOME": filepath.Join(dir, "config"), "XDG_CACHE_HOME": filepath.Join(dir, "cache"),
+		"XDG_RUNTIME_DIR": ""} {
+		if err := os.Setenv(name, value); err != nil {
+			return 1
+		}
+	}
+	return m.Run()
 }
 
 // fakeForward listens where ssh's -L argument says, as ssh -N -L does,

@@ -10,7 +10,8 @@ import (
 
 func TestCommandsValidate(t *testing.T) {
 	t.Parallel()
-	commandtest.ValidateCommands(t, "tidepool", Commands)
+	commandtest.ValidateCommands(t, "tidepool", Commands,
+		commandtest.SkipCheck(commandtest.CheckSimilarNames, "login", "logout"))
 }
 
 func TestCommandsFactories(t *testing.T) {

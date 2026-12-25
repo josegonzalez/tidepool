@@ -551,6 +551,16 @@ var DefaultRules = map[string]Rule{
 	"POST /agent/sync/lease":   {Agent: true},
 	"POST /agent/sync/presign": {Agent: true},
 	"POST /agent/sync/report":  {Agent: true},
+
+	// tidepool login (§7.26.3, #270): the CLI has no sign-in yet, and
+	// what it asks for takes a person at a browser to approve.
+	"POST /api/cli-login":             rulePublic,
+	"POST /api/cli-login/{id}/token":  rulePublic,
+	"POST /api/cli-login/{id}/cancel": rulePublic,
+	"GET " + CLILoginPage:             ruleBrowser,
+	"POST " + CLILoginPage:            ruleBrowser,
+	"GET " + CLILoginPage + "/{id}":   ruleBrowser,
+	"POST " + CLILoginPage + "/{id}":  ruleBrowser,
 }
 
 // RuleFor returns the rule of a route, keyed "METHOD /pattern", and

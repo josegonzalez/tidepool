@@ -392,11 +392,16 @@ templates:
 	if out := fail(t, "groups", "list", "--token-file", filepath.Join(t.TempDir(), "missing")); !strings.Contains(out, "can't read the API token") {
 		t.Errorf("missing token file = %q", out)
 	}
+	// Without a server, the token isn't sent to the saved one.
+	if out := fail(t, "groups", "list", "--server", ""); !strings.Contains(out, "--server is empty") {
+		t.Errorf("an empty flag = %q", out)
+	}
 	bogus := filepath.Join(t.TempDir(), "bogus")
 	if err := os.WriteFile(bogus, []byte("tp_"+strings.Repeat("0", 48)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out := fail(t, "tokens", "list", "--token-file", bogus); !strings.Contains(out, "expired or been revoked") {
+	if out := fail(t, "tokens", "list", "--token-file", bogus); !strings.Contains(out, "expired or been revoked") ||
+		!strings.Contains(out, "`tidepool login --server "+base+"`") {
 		t.Errorf("unknown token = %q", out)
 	}
 	if out := fail(t, "groups", "list", "--server", "http://127.0.0.1:1"); !strings.Contains(out, "can't reach the server") {
@@ -423,7 +428,9 @@ func TestAPICommandText(t *testing.T) {
 	t.Parallel()
 	for name, factory := range Commands(t.Context(), *command.NewMeta(t.Context(), "tidepool", "dev")) {
 		if name == "server" || name == "agent" || name == "mosh-attach" || name == "session-record" || name == "home-sync" ||
-			name == "home-write" || name == "guest-kill" || name == "job-run" || name == "version" {
+			name == "home-write" || name == "guest-kill" || name == "job-run" || name == "version" ||
+			// They make and revoke the saved token, so they take none.
+			name == "login" || name == "logout" {
 			continue
 		}
 		c, _ := factory()
@@ -497,7 +504,7 @@ func TestAPIErrorHints(t *testing.T) {
 	t.Parallel()
 	for code, want := range map[string]string{"session_required": "web UI", "config_managed": "configuration file", "other": ""} {
 		body, _ := json.Marshal(gen.Error{Error: gen.ErrorBody{Code: code, Message: "m"}})
-		err := apiError(http.StatusForbidden, body)
+		err := apiError("https://x.example.com", http.StatusForbidden, body)
 		ue, ok := errors.AsType[*command.UserError](err)
 		if !ok || !strings.Contains(ue.Hint, want) || (want == "") != (ue.Hint == "") {
 			t.Errorf("%s: %+v", code, err)

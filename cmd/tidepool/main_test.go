@@ -9,5 +9,6 @@ import (
 
 func TestCommands(t *testing.T) {
 	t.Parallel()
-	commandtest.ValidateCommands(t, AppName, commands.Commands)
+	commandtest.ValidateCommands(t, AppName, commands.Commands,
+		commandtest.SkipCheck(commandtest.CheckSimilarNames, "login", "logout"))
 }

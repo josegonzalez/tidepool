@@ -247,7 +247,7 @@ func TestMustChangePassword(t *testing.T) {
 	e.addUser("vera", RoleDeveloper, true)
 	b := e.browser()
 	b.signIn("vera", testPassword)
-	if w := b.do(http.MethodGet, "/page", ""); w.Code != http.StatusSeeOther || w.Header().Get("Location") != PasswordPage {
+	if w := b.do(http.MethodGet, "/page", ""); w.Code != http.StatusSeeOther || w.Header().Get("Location") != PasswordPage+"?next=%2Fpage" {
 		t.Errorf("page: %d %s", w.Code, w.Header().Get("Location"))
 	}
 	if w := b.do(http.MethodPost, "/api/thing", ""); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "password_change_required") {

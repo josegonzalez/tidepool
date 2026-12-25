@@ -280,6 +280,7 @@ type Service struct {
 	secret        []byte
 	warn          warnTimer
 	streams       streams
+	cliLogins     cliLogins
 	templates     func(ctx context.Context) ([]TemplateRef, error)
 	profiles      func(ctx context.Context) ([]TemplateRef, error)
 	matches       declaredMatches
@@ -331,6 +332,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		capacity = limiterMapCap
 	}
 	s.limiter = newLimiter(capacity)
+	s.cliLogins = cliLogins{m: map[string]*cliLoginEntry{}, guesses: newClientLimiter(capacity)}
 	s.rules = make(map[string]Rule, len(DefaultRules)+len(o.Rules)+len(o.Public))
 	for k, v := range DefaultRules {
 		s.rules[k] = v
