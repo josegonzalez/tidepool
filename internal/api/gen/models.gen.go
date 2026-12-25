@@ -430,6 +430,7 @@ const (
 	HomeSeed     BootstrapStep = "home_seed"
 	Mounts       BootstrapStep = "mounts"
 	NetworkMount BootstrapStep = "network_mount"
+	Secrets      BootstrapStep = "secrets"
 	SetupScript  BootstrapStep = "setup_script"
 	Sshd         BootstrapStep = "sshd"
 	SyncRestore  BootstrapStep = "sync_restore"
@@ -445,6 +446,8 @@ func (e BootstrapStep) Valid() bool {
 	case Mounts:
 		return true
 	case NetworkMount:
+		return true
+	case Secrets:
 		return true
 	case SetupScript:
 		return true
@@ -1195,6 +1198,48 @@ func (e SearchMatchSource) Valid() bool {
 	case SearchMatchCommands:
 		return true
 	case SearchMatchOutput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SecretStoreSource.
+const (
+	SecretStoreSourceConfig   SecretStoreSource = "config"
+	SecretStoreSourceDatabase SecretStoreSource = "database"
+)
+
+// Valid indicates whether the value is a known member of the SecretStoreSource enum.
+func (e SecretStoreSource) Valid() bool {
+	switch e {
+	case SecretStoreSourceConfig:
+		return true
+	case SecretStoreSourceDatabase:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SecretStoreType.
+const (
+	SecretStoreTypeAWS   SecretStoreType = "aws"
+	SecretStoreTypeAzure SecretStoreType = "azure"
+	SecretStoreTypeGCP   SecretStoreType = "gcp"
+	SecretStoreTypeVault SecretStoreType = "vault"
+)
+
+// Valid indicates whether the value is a known member of the SecretStoreType enum.
+func (e SecretStoreType) Valid() bool {
+	switch e {
+	case SecretStoreTypeAWS:
+		return true
+	case SecretStoreTypeAzure:
+		return true
+	case SecretStoreTypeGCP:
+		return true
+	case SecretStoreTypeVault:
 		return true
 	default:
 		return false
@@ -2865,6 +2910,9 @@ type AgentBootstrap struct {
 	// Run The bootstrap run, which the agent's reports name; set when `bootstrap` is.
 	Run *string `json:"run,omitempty"`
 
+	// Secrets What the `secrets` step fetches (PRD §7.19) - the stores the server's refs use and the refs, the template version's and then the owner's, never a value. For each store the agent gets an identity token (`POST /agent/identity-token`), logs in and reads the secrets; it writes the variables to a file only root can change, which Tidepool's login shell adds to the owner's sessions, and the files into the owner's home as the owner.
+	Secrets *AgentSecrets `json:"secrets,omitempty"`
+
 	// SetupScript The template's setup script, run as root once per server.
 	SetupScript string `json:"setup_script"`
 
@@ -2893,7 +2941,7 @@ type AgentBootstrapMessage struct {
 	Ok    bool    `json:"ok"`
 	Run   string  `json:"run"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -2964,14 +3012,24 @@ type AgentHomeSeed struct {
 		SizeBytes int64  `json:"size_bytes"`
 	} `json:"archives"`
 
-	// Files The template version's home files, then the owner's, with their variables rendered.
-	Files []struct {
-		Content string `json:"content"`
+	// Files The template version's home files, then the owner's, with their variables rendered. A file with a `secret` holds that secret's value, which the agent fetches as it writes (PRD §7.19).
+	Files []AgentHomeSeedFile `json:"files"`
 
-		// Mode Octal, at most 0777.
-		Mode string `json:"mode"`
-		Path string `json:"path"`
-	} `json:"files"`
+	// Stores The secret stores the files' secrets use.
+	Stores *[]AgentSecretStore `json:"stores,omitempty"`
+}
+
+// AgentHomeSeedFile defines model for AgentHomeSeedFile.
+type AgentHomeSeedFile struct {
+	// Content The file's text; empty when `secret` is set.
+	Content string `json:"content"`
+
+	// Mode Octal, at most 0777.
+	Mode string `json:"mode"`
+	Path string `json:"path"`
+
+	// Secret Where the agent fetches one secret from.
+	Secret *AgentSecretSource `json:"secret,omitempty"`
 }
 
 // AgentHomeSeedPlan How the `home_seed` step seeds the owner's home (PRD §7.9.2.1).
@@ -3079,6 +3137,71 @@ type AgentRenewRequest struct {
 	Csr string `json:"csr"`
 }
 
+// AgentSecretRef A secret the `secrets` step fetches, and where its value goes - one of `env` and `file`.
+type AgentSecretRef struct {
+	Env *string `json:"env,omitempty"`
+
+	// File A path relative to the owner's home.
+	File *string `json:"file,omitempty"`
+
+	// Mode The file's mode in octal.
+	Mode *string `json:"mode,omitempty"`
+
+	// Source Where the agent fetches one secret from.
+	Source AgentSecretSource `json:"source"`
+}
+
+// AgentSecretSource Where the agent fetches one secret from.
+type AgentSecretSource struct {
+	// Available False when the ref's store doesn't exist or isn't one the ref may use, so the agent doesn't try it.
+	Available bool    `json:"available"`
+	Key       *string `json:"key,omitempty"`
+
+	// Name The ref's name.
+	Name string `json:"name"`
+
+	// Path The secret's path in the store, with its variables filled in.
+	Path  string `json:"path"`
+	Store string `json:"store"`
+
+	// User The owner's own ref rather than the template's. One that can't be fetched is skipped and listed; a template's fails the step.
+	User bool `json:"user"`
+}
+
+// AgentSecretStore A secret store as the agent logs in to it (PRD §7.19.2).
+type AgentSecretStore struct {
+	// Address A Vault server's URL, or an Azure key vault's; empty for the other types.
+	Address *string `json:"address,omitempty"`
+
+	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+	Audience string `json:"audience"`
+
+	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	Mount *string `json:"mount,omitempty"`
+	Name  string  `json:"name"`
+
+	// Namespace A Vault namespace.
+	Namespace *string `json:"namespace,omitempty"`
+
+	// Region The AWS region.
+	Region *string `json:"region,omitempty"`
+
+	// Role What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+	Role *string `json:"role,omitempty"`
+
+	// Tenant The Azure tenant's id or domain.
+	Tenant *string `json:"tenant,omitempty"`
+
+	// Type vault, aws, gcp or azure; an agent that doesn't know a type fails its refs.
+	Type string `json:"type"`
+}
+
+// AgentSecrets What the `secrets` step fetches (PRD §7.19) - the stores the server's refs use and the refs, the template version's and then the owner's, never a value. For each store the agent gets an identity token (`POST /agent/identity-token`), logs in and reads the secrets; it writes the variables to a file only root can change, which Tidepool's login shell adds to the owner's sessions, and the files into the owner's home as the owner.
+type AgentSecrets struct {
+	Refs   []AgentSecretRef   `json:"refs"`
+	Stores []AgentSecretStore `json:"stores"`
+}
+
 // AgentSession defines model for AgentSession.
 type AgentSession struct {
 	// Id The session's id on the control server.
@@ -3141,7 +3264,7 @@ type AgentStepMessage struct {
 	Run    string                `json:"run"`
 	Status BootstrapStatus       `json:"status"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
 	Step BootstrapStep `json:"step"`
 }
 
@@ -3381,7 +3504,7 @@ type AuditTarget struct {
 // BootstrapStatus defines model for BootstrapStatus.
 type BootstrapStatus string
 
-// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
+// BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
 type BootstrapStep string
 
 // CheckStatus defines model for CheckStatus.
@@ -3570,8 +3693,11 @@ type HomeFile struct {
 	Id        string    `json:"id"`
 
 	// Mode Octal, such as 0644.
-	Mode      string    `json:"mode"`
-	Path      string    `json:"path"`
+	Mode string `json:"mode"`
+	Path string `json:"path"`
+
+	// Secret The name of one of the user's secret refs, whose value the file holds instead of `content`.
+	Secret    *string   `json:"secret,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -3581,7 +3707,7 @@ type HomeFileCreate struct {
 	Mode    *string `json:"mode,omitempty"`
 	Path    string  `json:"path"`
 
-	// Secret Refused until secrets arrive (PRD §7.19).
+	// Secret The name of one of the caller's secret refs, whose value the file holds instead of `content` (PRD §7.19).
 	Secret *string `json:"secret,omitempty"`
 }
 
@@ -3601,7 +3727,7 @@ type HomeFileSpec struct {
 	// Path A clean path relative to the home, without `..`.
 	Path string `json:"path"`
 
-	// Secret A secret ref, refused until secrets arrive (PRD §7.19).
+	// Secret The name of one of the template's `secret_refs`, whose value the file holds instead of `content` (PRD §7.19); the agent fetches it as it writes.
 	Secret *string `json:"secret,omitempty"`
 }
 
@@ -3610,6 +3736,9 @@ type HomeFileUpdate struct {
 	Content *string `json:"content,omitempty"`
 	Mode    *string `json:"mode,omitempty"`
 	Path    *string `json:"path,omitempty"`
+
+	// Secret The name of one of the caller's secret refs; setting it empties `content`, and setting `content` empties it.
+	Secret *string `json:"secret,omitempty"`
 }
 
 // HomeRestore A sync home's restore from a snapshot (PRD §7.29).
@@ -4816,6 +4945,188 @@ type SearchPart struct {
 	Text string `json:"text"`
 }
 
+// SecretRef One of a user's secret refs (PRD §7.19.2).
+type SecretRef struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// Env The environment variable the value is set as in the owner's sessions.
+	Env string `json:"env"`
+
+	// File The file the value is written to, a clean path relative to the home.
+	File string `json:"file"`
+	Id   string `json:"id"`
+
+	// Key The field of the secret to take, when it is a JSON object or a Vault key-value secret; empty for the whole value.
+	Key string `json:"key"`
+
+	// Mode The file's mode in octal, at most 0777; 0600 when left out.
+	Mode string `json:"mode"`
+
+	// Name 1-64 lowercase letters, digits, `_` and `-`, starting with a letter; unique among its owner's refs.
+	Name string `json:"name"`
+
+	// Path The secret's path in the store, at most 1024 bytes. It may use `{{user.username}}`, `{{server.name}}` and `{{template.name}}`.
+	Path string `json:"path"`
+
+	// Store The secret store's name.
+	Store     string    `json:"store"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// SecretRefInput defines model for SecretRefInput.
+type SecretRefInput struct {
+	// Env The environment variable the value is set as in the owner's sessions.
+	Env *string `json:"env,omitempty"`
+
+	// File The file the value is written to, a clean path relative to the home.
+	File *string `json:"file,omitempty"`
+
+	// Key The field of the secret to take, when it is a JSON object or a Vault key-value secret; empty for the whole value.
+	Key *string `json:"key,omitempty"`
+
+	// Mode The file's mode in octal, at most 0777; 0600 when left out.
+	Mode *string `json:"mode,omitempty"`
+
+	// Name 1-64 lowercase letters, digits, `_` and `-`, starting with a letter; unique among its owner's refs.
+	Name *string `json:"name,omitempty"`
+
+	// Path The secret's path in the store, at most 1024 bytes. It may use `{{user.username}}`, `{{server.name}}` and `{{template.name}}`.
+	Path string `json:"path"`
+
+	// Store The secret store's name.
+	Store string `json:"store"`
+}
+
+// SecretRefList defines model for SecretRefList.
+type SecretRefList struct {
+	Items []SecretRef `json:"items"`
+}
+
+// SecretRefSpec A secret ref (PRD §7.19.2) - where a secret is and where its value goes on a server, never the value.
+type SecretRefSpec struct {
+	// Env The environment variable the value is set as in the owner's sessions.
+	Env *string `json:"env,omitempty"`
+
+	// File The file the value is written to, a clean path relative to the home.
+	File *string `json:"file,omitempty"`
+
+	// Key The field of the secret to take, when it is a JSON object or a Vault key-value secret; empty for the whole value.
+	Key *string `json:"key,omitempty"`
+
+	// Mode The file's mode in octal, at most 0777; 0600 when left out.
+	Mode *string `json:"mode,omitempty"`
+
+	// Name 1-64 lowercase letters, digits, `_` and `-`, starting with a letter; unique among its owner's refs.
+	Name string `json:"name"`
+
+	// Path The secret's path in the store, at most 1024 bytes. It may use `{{user.username}}`, `{{server.name}}` and `{{template.name}}`.
+	Path string `json:"path"`
+
+	// Store The secret store's name.
+	Store string `json:"store"`
+}
+
+// SecretStore A secret store (PRD §7.19.2). It holds no credential.
+type SecretStore struct {
+	// Address A Vault server's URL, or an Azure key vault's; empty for the other types.
+	Address string `json:"address"`
+
+	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+	Audience  string     `json:"audience"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// HiddenByConfig A database store the configuration file declares another of the same name over; it can only be deleted.
+	HiddenByConfig bool   `json:"hidden_by_config"`
+	Id             string `json:"id"`
+
+	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	Mount string `json:"mount"`
+	Name  string `json:"name"`
+
+	// Namespace A Vault namespace.
+	Namespace string `json:"namespace"`
+
+	// Region The AWS region.
+	Region string `json:"region"`
+
+	// Role What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+	Role   string            `json:"role"`
+	Source SecretStoreSource `json:"source"`
+
+	// Tenant The Azure tenant's id or domain.
+	Tenant    string          `json:"tenant"`
+	Type      SecretStoreType `json:"type"`
+	UpdatedAt *time.Time      `json:"updated_at,omitempty"`
+
+	// UserRefs Whether users may point their own secret refs at the store; only templates may otherwise.
+	UserRefs bool `json:"user_refs"`
+}
+
+// SecretStoreSource defines model for SecretStore.Source.
+type SecretStoreSource string
+
+// SecretStoreCreate defines model for SecretStoreCreate.
+type SecretStoreCreate struct {
+	// Address A Vault server's URL, or an Azure key vault's; empty for the other types.
+	Address *string `json:"address,omitempty"`
+
+	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+	Audience string `json:"audience"`
+
+	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	Mount *string `json:"mount,omitempty"`
+
+	// Name 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
+	Name string `json:"name"`
+
+	// Namespace A Vault namespace.
+	Namespace *string `json:"namespace,omitempty"`
+
+	// Region The AWS region.
+	Region *string `json:"region,omitempty"`
+
+	// Role What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+	Role *string `json:"role,omitempty"`
+
+	// Tenant The Azure tenant's id or domain.
+	Tenant   *string         `json:"tenant,omitempty"`
+	Type     SecretStoreType `json:"type"`
+	UserRefs *bool           `json:"user_refs,omitempty"`
+}
+
+// SecretStoreList defines model for SecretStoreList.
+type SecretStoreList struct {
+	Items []SecretStore `json:"items"`
+}
+
+// SecretStoreType defines model for SecretStoreType.
+type SecretStoreType string
+
+// SecretStoreUpdate defines model for SecretStoreUpdate.
+type SecretStoreUpdate struct {
+	// Address A Vault server's URL, or an Azure key vault's; empty for the other types.
+	Address *string `json:"address,omitempty"`
+
+	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+	Audience *string `json:"audience,omitempty"`
+
+	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	Mount *string `json:"mount,omitempty"`
+
+	// Namespace A Vault namespace.
+	Namespace *string `json:"namespace,omitempty"`
+
+	// Region The AWS region.
+	Region *string `json:"region,omitempty"`
+
+	// Role What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+	Role *string `json:"role,omitempty"`
+
+	// Tenant The Azure tenant's id or domain.
+	Tenant   *string `json:"tenant,omitempty"`
+	UserRefs *bool   `json:"user_refs,omitempty"`
+}
+
 // Session A shell, command or subsystem a user ran on a server (PRD §7.15, §10.1).
 type Session struct {
 	// BytesIn Bytes the user sent.
@@ -5296,7 +5607,10 @@ type TemplateSettings struct {
 		// InitialBackoff A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		InitialBackoff *Duration `json:"initial_backoff,omitempty"`
 	} `json:"retries"`
-	Sessions struct {
+
+	// SecretRefs The template's secret refs (PRD §7.19.2), which every server made from it gets; each store must exist.
+	SecretRefs *[]SecretRefSpec `json:"secret_refs,omitempty"`
+	Sessions   struct {
 		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
 
@@ -5523,7 +5837,10 @@ type TemplateSpec struct {
 		// InitialBackoff A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		InitialBackoff *Duration `json:"initial_backoff,omitempty"`
 	} `json:"retries,omitempty"`
-	Sessions *struct {
+
+	// SecretRefs The template's secret refs (PRD §7.19.2), which every server made from it gets; each store must exist.
+	SecretRefs *[]SecretRefSpec `json:"secret_refs,omitempty"`
+	Sessions   *struct {
 		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
 
@@ -5931,6 +6248,14 @@ type UserPage struct {
 	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
+// UserSecretStoreList defines model for UserSecretStoreList.
+type UserSecretStoreList struct {
+	Items []struct {
+		Name string          `json:"name"`
+		Type SecretStoreType `json:"type"`
+	} `json:"items"`
+}
+
 // UserUpdate defines model for UserUpdate.
 type UserUpdate struct {
 	// DisplayName An empty string clears it.
@@ -6092,7 +6417,7 @@ type VMEvent struct {
 	Kind   string           `json:"kind"`
 	Status *BootstrapStatus `json:"status,omitempty"`
 
-	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `home_seed` seeds a new home (PRD §7.9.2.1).
+	// Step A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1).
 	Step *BootstrapStep `json:"step,omitempty"`
 }
 
@@ -6725,6 +7050,12 @@ type UpdateProviderJSONRequestBody = ProviderUpdate
 // SetQuotaJSONRequestBody defines body for SetQuota for application/json ContentType.
 type SetQuotaJSONRequestBody = QuotaSettingInput
 
+// CreateSecretStoreJSONRequestBody defines body for CreateSecretStore for application/json ContentType.
+type CreateSecretStoreJSONRequestBody = SecretStoreCreate
+
+// UpdateSecretStoreJSONRequestBody defines body for UpdateSecretStore for application/json ContentType.
+type UpdateSecretStoreJSONRequestBody = SecretStoreUpdate
+
 // CreateTemplateJSONRequestBody defines body for CreateTemplate for application/json ContentType.
 type CreateTemplateJSONRequestBody = TemplateCreate
 
@@ -6757,6 +7088,12 @@ type AddMyKeyJSONRequestBody = SSHKeyCreate
 
 // ChangeMyPasswordJSONRequestBody defines body for ChangeMyPassword for application/json ContentType.
 type ChangeMyPasswordJSONRequestBody = PasswordChange
+
+// CreateMySecretRefJSONRequestBody defines body for CreateMySecretRef for application/json ContentType.
+type CreateMySecretRefJSONRequestBody = SecretRefInput
+
+// ReplaceMySecretRefJSONRequestBody defines body for ReplaceMySecretRef for application/json ContentType.
+type ReplaceMySecretRefJSONRequestBody = SecretRefInput
 
 // CreateMyTokenJSONRequestBody defines body for CreateMyToken for application/json ContentType.
 type CreateMyTokenJSONRequestBody = TokenCreate

@@ -66,6 +66,7 @@ var adminSections = []link{
 	{Label: "Permission sets", Href: adminSetsPage},
 	{Label: "Templates", Href: templatesPage},
 	{Label: "Providers", Href: adminProvidersPage},
+	{Label: "Secret stores", Href: adminStoresPage},
 	{Label: "Warm pools", Href: adminPoolsPage},
 	{Label: "Fleet", Href: adminFleetPage},
 	{Label: "Needs attention", Href: adminNeedsPage},
@@ -80,7 +81,7 @@ func (u *UI) newFrame(section, heading string) adminFrame {
 	for _, l := range adminSections {
 		if (l.Href == adminAuditPage && u.audit == nil) || (l.Href == templatesPage && u.templates == nil) ||
 			(l.Href == adminProvidersPage && u.providers == nil) || (l.Href == adminNeedsPage && u.reconcile == nil) ||
-			(l.Href == adminKeysPage && u.keys == nil) ||
+			(l.Href == adminKeysPage && u.keys == nil) || (l.Href == adminStoresPage && u.secrets == nil) ||
 			(l.Href == adminFleetPage && (u.quotas == nil || u.vms == nil)) || (l.Href == adminPoolsPage && u.vms == nil) {
 			continue
 		}
@@ -147,6 +148,9 @@ func (u *UI) mountAdmin(r chi.Router) {
 		r.Post(adminProvidersPage+"/{id}/delete", u.deleteProvider)
 	}
 
+	if u.secrets != nil {
+		u.mountStores(r)
+	}
 	if u.reconcile != nil {
 		u.mountNeeds(r)
 	}
@@ -191,6 +195,9 @@ var (
 // message, or 0 for one the page can't explain.
 func adminError(err error) (int, string) {
 	if status, msg := providerError(err); status != 0 {
+		return status, msg
+	}
+	if status, msg := secretError(err); status != 0 {
 		return status, msg
 	}
 	if status, msg := needsError(err); status != 0 {

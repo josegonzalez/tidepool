@@ -299,6 +299,9 @@ type Options struct {
 	// Homes holds users' home files and archives, which seed their new
 	// homes (§7.9.2.1). Nil seeds homes with the template's files alone.
 	Homes *homefiles.Service
+	// Secrets holds the secret stores and users' secret refs (§7.19).
+	// Nil gives servers no secrets.
+	Secrets SecretSource
 	// HomeApply asks a server's agent to apply its owner's home seed,
 	// through its tunnel (§7.9.2.1). Nil answers ErrNoHomeApply.
 	HomeApply HomeApplier
@@ -347,6 +350,7 @@ type Service struct {
 	// last home message (networkhome.go).
 	homeOpen  sync.Map
 	homes     *homefiles.Service
+	secrets   SecretSource
 	homeApply HomeApplier
 	applies   applyLimiter
 	beats     heartbeats
@@ -376,7 +380,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
 		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, syncPush: o.SyncPush,
 		objHTTP: o.ObjectStorageHTTP, unmount: o.Unmount, homeCreds: o.HomeCredentials,
-		homes: o.Homes, homeApply: o.HomeApply, clock: o.Clock, log: o.Logger}
+		homes: o.Homes, secrets: o.Secrets, homeApply: o.HomeApply, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

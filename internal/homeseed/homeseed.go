@@ -60,9 +60,10 @@ const (
 )
 
 // File is a home file (§7.9.2.1): a path relative to the home, its
-// mode in octal (DefaultMode when empty), and its content, text that
-// may use the variables Render fills, or, with §7.19's secret refs, the
-// name of the secret ref whose value the agent fetches as it writes.
+// mode in octal (DefaultMode when empty), and its content: text that
+// may use the variables Render fills, or the name of a secret ref of
+// the file's owner (§7.19.2), whose value the agent fetches as it
+// writes, so the control server never holds it.
 type File struct {
 	Path    string `yaml:"path" json:"path"`
 	Mode    string `yaml:"mode" json:"mode"`
@@ -70,9 +71,8 @@ type File struct {
 	Secret  string `yaml:"secret" json:"secret"`
 }
 
-// ErrSecretRefs refuses a home file whose content is a secret ref: they
-// come with secrets (§7.19).
-var ErrSecretRefs = errors.New("secret refs aren't supported until secrets arrive (§7.19); use text content")
+// secretRE is a secret ref's name, as internal/secrets checks it.
+var secretRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // CheckPath reports why p isn't a home file's path, or nil: it must be
 // clean and relative, without "..", control characters or parts over
@@ -133,9 +133,10 @@ type Problem struct {
 }
 
 // CheckFiles lists what's wrong with a list of home files: each path and
-// mode, text that isn't UTF-8 or is over MaxFileBytes, a secret ref
-// (ErrSecretRefs), a path listed twice, and more than MaxFiles files or
-// MaxFilesBytes of text in all.
+// mode, text that isn't UTF-8 or is over MaxFileBytes, a secret that
+// isn't a ref's name or comes with text, a path listed twice, and more
+// than MaxFiles files or MaxFilesBytes of text in all. Whether a secret
+// names a ref its owner has is the caller's to check.
 func CheckFiles(files []File) []Problem {
 	var out []Problem
 	if len(files) > MaxFiles {
@@ -169,8 +170,11 @@ func CheckFile(f File) []Problem {
 	if _, err := ParseMode(f.Mode); err != nil {
 		out = append(out, Problem{Field: "mode", Msg: err.Error()})
 	}
-	if f.Secret != "" {
-		out = append(out, Problem{Field: "secret", Msg: ErrSecretRefs.Error()})
+	switch {
+	case f.Secret != "" && !secretRE.MatchString(f.Secret):
+		out = append(out, Problem{Field: "secret", Msg: "must be a secret ref's name"})
+	case f.Secret != "" && f.Content != "":
+		out = append(out, Problem{Field: "secret", Msg: "can't be set with content; a file holds text or a secret's value"})
 	}
 	if !utf8.ValidString(f.Content) || len(f.Content) > MaxFileBytes {
 		out = append(out, Problem{Field: "content", Msg: fmt.Sprintf("must be UTF-8 text of at most %d KiB", MaxFileBytes>>10)})

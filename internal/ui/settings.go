@@ -166,6 +166,9 @@ func (u *UI) accountTabs(p *auth.Principal, active string) []link {
 	if u.homes != nil {
 		tabs = append(tabs, link{Label: "Home files", Href: homeFilesPath})
 	}
+	if u.secrets != nil {
+		tabs = append(tabs, link{Label: "Secrets", Href: secretsPath})
+	}
 	if p.Method != auth.MethodProxy {
 		tabs = append(tabs, link{Label: "Password", Href: auth.PasswordPage})
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -28,18 +29,19 @@ import (
 const adminPassword = "correct horse battery"
 
 type site struct {
-	t     *testing.T
-	cfg   *config.Config
-	svc   *auth.Service
-	clock *clock.Fake
-	h     http.Handler
-	st    *store.Store
-	rec   *audit.Recorder
-	tpl   *templates.Service
-	prov  *providers.Service
-	creds *homecreds.Service
-	homes *homefiles.Service
-	u     *UI
+	t      *testing.T
+	cfg    *config.Config
+	svc    *auth.Service
+	clock  *clock.Fake
+	h      http.Handler
+	st     *store.Store
+	rec    *audit.Recorder
+	tpl    *templates.Service
+	prov   *providers.Service
+	creds  *homecreds.Service
+	homes  *homefiles.Service
+	stores *secretstores.Service
+	u      *UI
 }
 
 func newSite(t *testing.T) *site {
@@ -86,9 +88,11 @@ func newSiteOn(t *testing.T, st *store.Store, fake *clock.Fake, keys func(*store
 	s.svc, s.clock, s.st, s.rec, s.tpl, s.prov = svc, fake, st, rec, tpl, prov
 	s.creds = homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: make([]byte, providers.EnvKeySize), Clock: fake, Logger: logger})
 	s.homes = homefiles.New(homefiles.Options{Store: st, Recorder: rec, Clock: fake})
+	s.stores = secretstores.New(secretstores.Options{Store: st, Recorder: rec, Clock: fake,
+		Config: func() *config.Config { return s.cfg }, Templates: tpl.SecretStoreUsers})
 	o := Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Providers: prov, Clock: fake,
 		Config: func() *config.Config { return s.cfg }, HomeCredentials: s.creds,
-		Homes: s.homes}
+		Homes: s.homes, Secrets: s.stores}
 	if keys != nil {
 		o.Keys = keys(st, fake)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 )
 
 // Templates (PRD §7.2, §7.28). A template version stores only the fields
@@ -57,8 +58,11 @@ type TemplateSettings struct {
 	DataSeed    DataSeed    `yaml:"data_seed"`
 	// HomeFiles are the template's home files, which seed new homes in
 	// files mode (§7.9.2.1), before the user's own.
-	HomeFiles     []homeseed.File `yaml:"home_files"`
-	Devcontainers bool            `yaml:"devcontainers"`
+	HomeFiles []homeseed.File `yaml:"home_files"`
+	// SecretRefs are the template's secret refs (§7.19.2): where the
+	// secrets its servers get are, never their values.
+	SecretRefs    []secrets.Ref `yaml:"secret_refs"`
+	Devcontainers bool          `yaml:"devcontainers"`
 	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
 	// unless the template turns it off.
 	Sudo    bool            `yaml:"sudo"`
@@ -336,6 +340,7 @@ func (c *Config) TemplateBase() TemplateSettings {
 		HomeNetwork:        HomeNetwork{Unreachable: "fail", Credentials: []string{}},
 		HomeSeed:           HomeSeed{Mode: "files"},
 		HomeFiles:          []homeseed.File{},
+		SecretRefs:         []secrets.Ref{},
 		Sudo:               true,
 		Connect:            TemplateConnect{OnStopped: c.Connect.OnStopped},
 		RecordingRetention: c.Retention.Recordings.RetentionTimes(),
@@ -570,6 +575,7 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 		}
 		ch.add(key, "%s", pr.Msg)
 	}
+	validateSecretRefs(ch, p, s)
 	ch.oneOf(p+"connect.on_stopped", s.Connect.OnStopped, "create", "prompt", "refuse")
 	s.RecordingRetention.validate(ch, p+"recording_retention.")
 	if s.Pool.Region != "" && !slices.Contains(s.Regions, s.Pool.Region) {
@@ -628,6 +634,31 @@ func (s TemplateSpec) WithHomeFiles(files []homeseed.File) TemplateSpec {
 			list[i] = e
 		}
 		m["home_files"] = list
+	}
+	// The map came from a spec and holds plain values.
+	out, _ := SpecFromMap(m)
+	return out
+}
+
+// WithSecretRefs returns the spec with its secret_refs replaced by
+// refs, or left out (inherited, which is none) when refs is empty.
+// Empty fields of a ref are left out.
+func (s TemplateSpec) WithSecretRefs(refs []secrets.Ref) TemplateSpec {
+	m := s.Map()
+	delete(m, "secret_refs")
+	if len(refs) > 0 {
+		list := make([]any, len(refs))
+		for i, r := range refs {
+			e := map[string]any{"name": r.Name}
+			for k, v := range map[string]string{"store": r.Store, "path": r.Path, "key": r.Key, "env": r.Env, "file": r.File,
+				"mode": r.Mode} {
+				if v != "" {
+					e[k] = v
+				}
+			}
+			list[i] = e
+		}
+		m["secret_refs"] = list
 	}
 	// The map came from a spec and holds plain values.
 	out, _ := SpecFromMap(m)

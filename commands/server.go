@@ -70,6 +70,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/recording/archive"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 	"github.com/josegonzalez/tidepool/internal/recording/search"
+	"github.com/josegonzalez/tidepool/internal/secretstores"
+	"github.com/josegonzalez/tidepool/internal/secretstores/secretstoresapi"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -423,15 +425,23 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Templates: tplSvc.List})
 	// Users' home files and archives seed their new homes (§7.9.2.1).
 	homeSvc := homefiles.New(homefiles.Options{Store: st, Recorder: rec, Clock: c.clock})
+	// Secret stores and users' secret refs (§7.19): where secrets are,
+	// never their values, which only the agents fetch.
+	secretSvc := secretstores.New(secretstores.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
+		Templates: tplSvc.SecretStoreUsers})
+	for _, w := range secretStoreWarnings(ctx, secretSvc) {
+		logger.Warn("secretstores: " + w)
+	}
 	vmSvc, err = vms.New(ctx, vms.Options{Store: st, Recorder: rec, Feed: feed, Queue: queue, Providers: provSvc,
 		Templates: tplSvc, Enroll: enrollSvc, Quotas: quotaSvc, Config: mgr.Current, SSHCAKey: keyring.SSHCAPublicKey,
 		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels),
-		HomeCredentials: homeCreds.Values, Homes: homeSvc,
+		HomeCredentials: homeCreds.Values, Homes: homeSvc, Secrets: secretSvc,
 		HomeApply: agentHomeApplier(tunnels), Clock: c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
 	oidcOpts.Lookup = oidcLookup(vmSvc)
+	oidcOpts.Stores = oidcStores(vmSvc)
 	quotaSvc.OnStop(func(ctx context.Context, id string) error {
 		_, _, err := vmSvc.StopFor(ctx, id, "quota")
 		return err
@@ -563,7 +573,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
-		Homes: homeSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
+		Homes: homeSvc, Secrets: secretSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
 	if err != nil {
 		return err
 	}
@@ -620,6 +630,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			vmsapi.MountVolumes(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountPools(vmSvc)(r)
 			homefilesapi.Mount(homefilesapi.Options{Service: homeSvc, Logger: logger})(r)
+			secretstoresapi.Mount(secretstoresapi.Options{Service: secretSvc, Logger: logger})(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions, Index: searchIndex, Permissions: authSvc.Permissions})(r)
 			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
@@ -702,7 +713,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		warnHTTPIssuer(logger, old.Server.PublicURL, next.Server.PublicURL)
 		authSvc.ConfigReloaded(runCtx, old, next)
 		provSvc.ConfigReloaded(old, next)
-		return afterReload(runCtx, tplSvc, authSvc)
+		return append(afterReload(runCtx, tplSvc, authSvc), secretStoreWarnings(runCtx, secretSvc)...)
 	}}, logger)
 
 	// The job queue (§9) runs beside the HTTP server. When runCtx ends it
@@ -974,6 +985,24 @@ func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Serv
 	return append(warnings, refs...)
 }
 
+// secretStoreWarnings are the secret stores' problems (§7.19.2), such as
+// a store that templates or users' refs name and the configuration no
+// longer declares, for the log at startup and a reload's result.
+func secretStoreWarnings(ctx context.Context, svc *secretstores.Service) []string {
+	problems, err := svc.Problems(ctx)
+	if err != nil {
+		return []string{"checking the secret stores failed: " + err.Error()}
+	}
+	out := make([]string, len(problems))
+	for i, p := range problems {
+		out[i] = p.Msg
+		if !p.Missing {
+			out[i] = "the secret store " + p.Store + ": " + p.Msg
+		}
+	}
+	return out
+}
+
 // declaredTemplateWarnings names each template the configuration
 // declares that can't be used, with its problems, such as a provider the
 // file doesn't declare.
@@ -1013,6 +1042,23 @@ func providerFactory(scripts, modules providers.Factory) providers.Factory {
 	}
 }
 
+// oidcStores is the OIDC issuer's lookup of a secret store's audience
+// for a server (§7.19.3): ErrUnknownStore for a store that doesn't
+// exist and for one no secret ref of the server's template version or
+// of its owner names, so an agent can't learn which stores exist.
+func oidcStores(svc *vms.Service) oidcapi.StoreAudience {
+	return func(ctx context.Context, srv oidcapi.Server, name string) (string, error) {
+		aud, ok, err := svc.SecretStoreAudience(ctx, srv.ID, name)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", oidcapi.ErrUnknownStore
+		}
+		return aud, nil
+	}
+}
+
 // oidcLookup is the OIDC issuer's lookup of a server: its owner's
 // username and its template's name, or ErrUnknownServer for one that
 // doesn't exist, is terminating or terminated, or whose owner is
@@ -1047,7 +1093,7 @@ func providerHealthEntry(name string, h providers.Health, err error) activity.En
 
 // offboardCleanups are what offboarding deletes at the date besides the
 // servers' data: the user's home credentials (§7.9.6.1) and their home
-// files and archives (§7.9.2.1).
+// files and archives (§7.9.2.1), and their secret refs (§7.19.2).
 func offboardCleanups() []offboard.Cleanup {
 	return []offboard.Cleanup{{Name: "home_creds", Run: func(ctx context.Context, tx *sql.Tx, userID string) (any, error) {
 		names, err := homecreds.DeleteUserTx(ctx, tx, userID)
@@ -1061,6 +1107,12 @@ func offboardCleanups() []offboard.Cleanup {
 			return nil, err
 		}
 		return map[string]int{"files": n.Files, "archives": n.Archives}, nil
+	}}, {Name: "refs", Run: func(ctx context.Context, tx *sql.Tx, userID string) (any, error) {
+		names, err := secretstores.DeleteUserTx(ctx, tx, userID)
+		if len(names) == 0 {
+			return nil, err
+		}
+		return names, err
 	}}}
 }
 

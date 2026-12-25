@@ -145,6 +145,7 @@ func (c *Config) Validate() error {
 	c.Providers.validate(ch)
 	validateAllowedEnv(ch, c.ProvidersAllowedEnv)
 	c.DiscoverySources.validate(ch)
+	c.SecretStores.validate(ch)
 	if len(ch.problems) > 0 {
 		return &ValidationError{Problems: ch.problems}
 	}

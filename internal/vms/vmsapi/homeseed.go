@@ -119,13 +119,15 @@ func mountHomeSeed(r chi.Router, svc *vms.Service, log *slog.Logger) {
 // HomeSeedJSON is a home seed as the agent reads it.
 func HomeSeedJSON(seed vms.HomeSeed) gen.AgentHomeSeed {
 	out := gen.AgentHomeSeed{}
-	out.Files = make([]struct {
-		Content string `json:"content"`
-		Mode    string `json:"mode"`
-		Path    string `json:"path"`
-	}, len(seed.Files))
+	out.Files = make([]gen.AgentHomeSeedFile, len(seed.Files))
 	for i, f := range seed.Files {
-		out.Files[i].Path, out.Files[i].Mode, out.Files[i].Content = f.Path, f.Mode, f.Content
+		out.Files[i] = gen.AgentHomeSeedFile{Path: f.Path, Mode: f.Mode, Content: f.Content}
+		if src, ok := seed.Sources[i]; ok {
+			out.Files[i].Secret = new(SecretSourceJSON(src))
+		}
+	}
+	if len(seed.Stores) > 0 {
+		out.Stores = new(SecretStoresJSON(seed.Stores))
 	}
 	out.Archives = make([]struct {
 		Id        string `json:"id"`

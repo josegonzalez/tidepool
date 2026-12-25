@@ -79,6 +79,8 @@ type steps struct {
 	accountReady func()
 	// seeder applies the owner's home seed (§7.9.2.1).
 	seeder *homeSeeder
+	// fetcher fetches the server's secrets from their stores (§7.19).
+	fetcher *secretFetcher
 	// installs remembers the login shells whose install failed for good
 	// (§7.9.2); each install is tried on every run when nil.
 	installs *shellInstalls

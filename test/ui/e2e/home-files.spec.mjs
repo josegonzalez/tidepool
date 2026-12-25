@@ -98,7 +98,7 @@ test("a template's home files are published as a version", async ({ page }) => {
 
   await expect(page.locator(".tf-homefiles")).toContainText("Home files (0)");
   await page.locator(".tf-homefiles").getByRole("link", { name: "Edit" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Home files: ${name}`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Home files and secrets: ${name}`);
   const add = page.getByRole("region", { name: "New home file" });
   await add.getByLabel("Path").fill(".bashrc");
   await add.getByLabel("Content").fill("export EDITOR=vim\n");

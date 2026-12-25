@@ -205,6 +205,7 @@ func TestDefaults(t *testing.T) {
 		"providers":                                "[]",
 		"providers_allowed_env":                    "[]",
 		"discovery_sources":                        "[]",
+		"secret_stores":                            "[]",
 	}
 	got := effectiveFlat(c)
 	for k, w := range want {

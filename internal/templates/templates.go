@@ -38,6 +38,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/store"
 )
 
@@ -246,37 +247,105 @@ func (s *Service) Resolve(ctx context.Context, spec config.TemplateSpec) (config
 	return settings, problems, nil
 }
 
-// view returns the configuration in effect with the providers stored in
-// the database (internal/providers) added to the declared ones, so a
-// template may name either (§7.3). The table is read directly, through
-// q, so a write reads it in its own transaction.
+// view returns the configuration in effect with the providers
+// (internal/providers) and the secret stores (internal/secretstores)
+// stored in the database added to the declared ones, so a template may
+// name either (§7.3, §7.19.2). The tables are read directly, through q,
+// so a write reads them in its own transaction.
 func (s *Service) view(ctx context.Context, q querier) (*config.Config, error) {
 	c := s.cfg()
-	rows, err := q.QueryContext(ctx, `SELECT name FROM providers`)
+	provs, err := names(ctx, q, `SELECT name FROM providers`)
 	if err != nil {
 		return nil, fmt.Errorf("templates: reading the providers: %w", err)
 	}
+	stores, err := names(ctx, q, `SELECT name FROM secret_stores`)
+	if err != nil {
+		return nil, fmt.Errorf("templates: reading the secret stores: %w", err)
+	}
+	if len(provs)+len(stores) == 0 {
+		return c, nil
+	}
+	v := *c
+	v.Providers = slices.Clone(c.Providers)
+	for _, n := range provs {
+		v.Providers = append(v.Providers, config.Provider{Name: n})
+	}
+	v.SecretStores = slices.Clone(c.SecretStores)
+	for _, n := range stores {
+		v.SecretStores = append(v.SecretStores, secrets.Store{Name: n})
+	}
+	return &v, nil
+}
+
+// names reads a query's one column of names.
+func names(ctx context.Context, q querier, query string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = rows.Close() }()
-	var names []string
+	var out []string
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
 			return nil, err
 		}
-		names = append(names, n)
+		out = append(out, n)
 	}
-	if err := rows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+// SecretStoreUsers returns who names each secret store, by the store's
+// name in lower case: the templates listed, by name, and every other
+// version a server that isn't terminated was made from, as "name v3",
+// since such a server still fetches that version's secrets. It is for
+// refusing to delete a store and for telling which are missing.
+func (s *Service) SecretStoreUsers(ctx context.Context) (map[string][]string, error) {
+	q := s.st.ReadDB()
+	c, err := s.view(ctx, q)
+	if err != nil {
 		return nil, err
 	}
-	if len(names) == 0 {
-		return c, nil
+	list, err := s.list(ctx, c)
+	if err != nil {
+		return nil, err
 	}
-	v := *c
-	v.Providers = slices.Clone(c.Providers)
-	for _, n := range names {
-		v.Providers = append(v.Providers, config.Provider{Name: n})
+	out := map[string][]string{}
+	current := map[string]int{}
+	for _, t := range list {
+		if t.HiddenByConfig {
+			continue
+		}
+		current[t.ID] = t.Version
+		for name := range secrets.StoreNames(t.Settings.SecretRefs) {
+			out[name] = append(out[name], t.Name)
+		}
 	}
-	return &v, nil
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.id, t.name, v.version, v.spec FROM vms m
+		JOIN template_versions v ON v.template_id = m.template_id AND v.version = m.template_version
+		JOIN templates t ON t.id = v.template_id WHERE m.state != 'terminated' ORDER BY t.name, v.version`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, name, spec string
+		var version int
+		if err := rows.Scan(&id, &name, &version, &spec); err != nil {
+			return nil, err
+		}
+		if current[id] == version {
+			continue
+		}
+		settings, _ := resolve(c, config.TemplateSpec(spec))
+		for store := range secrets.StoreNames(settings.SecretRefs) {
+			out[store] = append(out[store], fmt.Sprintf("%s v%d", name, version))
+		}
+	}
+	for _, names := range out {
+		sort.Strings(names)
+	}
+	return out, rows.Err()
 }
 
 // UsingProvider returns the names of the templates listed whose provider
@@ -308,6 +377,16 @@ func resolve(c *config.Config, spec config.TemplateSpec) (config.TemplateSetting
 	// problem instead of stopping startup.
 	if _, ok := c.Providers.Find(settings.Provider); !ok {
 		return settings, []string{fmt.Sprintf("provider: no provider is named %q", settings.Provider)}
+	}
+	// So must each secret ref's store (§7.19.2).
+	var problems []string
+	for i, r := range settings.SecretRefs {
+		if _, ok := c.SecretStores.Find(r.Store); !ok {
+			problems = append(problems, fmt.Sprintf("secret_refs[%d].store: no secret store is named %q", i, r.Store))
+		}
+	}
+	if len(problems) > 0 {
+		return settings, problems
 	}
 	return settings, nil
 }

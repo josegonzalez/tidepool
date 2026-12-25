@@ -92,8 +92,12 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 
 // FileJSON is a home file as the API shows it.
 func FileJSON(f homefiles.File) gen.HomeFile {
-	return gen.HomeFile{Id: f.ID, Path: f.Path, Mode: homeseed.FormatMode(f.Mode), Content: f.Content,
+	out := gen.HomeFile{Id: f.ID, Path: f.Path, Mode: homeseed.FormatMode(f.Mode), Content: f.Content,
 		CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
+	if f.Secret != "" {
+		out.Secret = &f.Secret
+	}
+	return out
 }
 
 // ArchiveJSON is an archive as the API shows it.
@@ -151,7 +155,7 @@ func (a *api) updateFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := a.svc.UpdateFile(r.Context(), userID(r), chi.URLParam(r, "id"),
-		homefiles.Change{Path: body.Path, Mode: body.Mode, Content: body.Content})
+		homefiles.Change{Path: body.Path, Mode: body.Mode, Content: body.Content, Secret: body.Secret})
 	if err != nil {
 		a.writeErr(w, r, err)
 		return

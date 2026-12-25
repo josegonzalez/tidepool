@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -165,6 +166,39 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		out.HomeSeed = &gen.AgentHomeSeedPlan{OnlyIfNew: &onlyIfNew}
 	}
 	out.NetworkHome = NetworkHomeJSON(p.NetworkHome)
+	out.Secrets = SecretsJSON(p.Secrets)
+	return out
+}
+
+// SecretStoresJSON are secret stores as the agent logs in to them.
+func SecretStoresJSON(stores []secrets.Store) []gen.AgentSecretStore {
+	out := make([]gen.AgentSecretStore, len(stores))
+	for i, st := range stores {
+		out[i] = gen.AgentSecretStore{Name: st.Name, Type: st.Type, Audience: st.Audience, Address: optional(st.Address),
+			Role: optional(st.Role), Region: optional(st.Region), Mount: optional(st.Mount), Namespace: optional(st.Namespace),
+			Tenant: optional(st.Tenant)}
+	}
+	return out
+}
+
+// SecretSourceJSON is where the agent fetches one secret from.
+func SecretSourceJSON(f vms.SecretFetch) gen.AgentSecretSource {
+	return gen.AgentSecretSource{Name: f.Name, Store: f.Store, Path: f.Path, Key: optional(f.Key), User: f.User, Available: f.Available}
+}
+
+// SecretsJSON is what the secrets step fetches, as the agent reads it:
+// where each secret is, never a value. Nil for none.
+func SecretsJSON(p *vms.SecretsPlan) *gen.AgentSecrets {
+	if p == nil {
+		return nil
+	}
+	out := &gen.AgentSecrets{Stores: SecretStoresJSON(p.Stores), Refs: make([]gen.AgentSecretRef, len(p.Refs))}
+	for i, r := range p.Refs {
+		out.Refs[i] = gen.AgentSecretRef{Source: SecretSourceJSON(r), Env: optional(r.Env), File: optional(r.File)}
+		if r.File != "" {
+			out.Refs[i].Mode = new(r.FileMode())
+		}
+	}
 	return out
 }
 

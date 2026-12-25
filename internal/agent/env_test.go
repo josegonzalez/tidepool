@@ -19,6 +19,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/agentbin"
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -260,6 +261,14 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 				}
 				w.Header().Set("Content-Type", "application/octet-stream")
 				_, _ = w.Write(data)
+			})
+			r.Post("/agent/identity-token", func(w http.ResponseWriter, r *http.Request) {
+				var in gen.AgentIdentityTokenRequest
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Store == "unknown" {
+					server.WriteError(w, http.StatusNotFound, "unknown_store", "none")
+					return
+				}
+				server.WriteJSON(w, http.StatusOK, gen.AgentIdentityToken{Token: "token-for-" + in.Store})
 			})
 			r.Get("/agent/binary", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()

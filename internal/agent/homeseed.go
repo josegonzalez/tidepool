@@ -69,6 +69,9 @@ type homeSeeder struct {
 	download func(ctx context.Context, path string, w io.Writer, limit int64) error
 	stateDir string
 	write    homeWriter
+	// secrets fetches the values of the files that hold a secret
+	// (§7.19).
+	secrets *secretFetcher
 }
 
 // apply writes the account's home seed, or, for a dry run, says what it
@@ -87,6 +90,9 @@ func (h *homeSeeder) apply(ctx context.Context, a gen.AgentAccount, dryRun bool,
 type preparedSeed struct {
 	seed  gen.AgentHomeSeed
 	files []*os.File
+	// unfetched are the owner's files, by index, whose secret couldn't
+	// be fetched, with why: they are skipped and listed.
+	unfetched map[int]string
 }
 
 // close removes the downloaded archives.
@@ -113,6 +119,9 @@ func (h *homeSeeder) prepare(ctx context.Context, a gen.AgentAccount) (*prepared
 	if err := h.fetch(ctx, "/agent/home-seed", &p.seed, maxHomeSeed); err != nil {
 		return nil, fmt.Errorf("reading the home seed: %w", err)
 	}
+	if err := h.fetchSecrets(ctx, p); err != nil {
+		return nil, err
+	}
 	p.files = make([]*os.File, 0, len(p.seed.Archives))
 	for _, x := range p.seed.Archives {
 		f, err := h.fetchArchive(ctx, x.Id, x.SizeBytes, x.Sha256)
@@ -135,6 +144,41 @@ func (h *homeSeeder) prepare(ctx context.Context, a gen.AgentAccount) (*prepared
 	return p, nil
 }
 
+// fetchSecrets fills in the files that hold a secret's value, fetched
+// from its store. A template's file whose secret can't be fetched is an
+// error, so the step is tried again rather than the home left without
+// it; the owner's own is skipped and listed.
+func (h *homeSeeder) fetchSecrets(ctx context.Context, p *preparedSeed) error {
+	var stores []gen.AgentSecretStore
+	if p.seed.Stores != nil {
+		stores = *p.seed.Stores
+	}
+	var ss *storeSessions
+	for i, f := range p.seed.Files {
+		if f.Secret == nil {
+			continue
+		}
+		if ss == nil {
+			ss = h.secrets.sessions(stores)
+		}
+		value, err := ss.value(ctx, *f.Secret)
+		switch {
+		case err == nil:
+			p.seed.Files[i].Content = string(value)
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !f.Secret.User:
+			return fmt.Errorf("fetching the secret %s for %s: %w", secretName(*f.Secret), f.Path, err)
+		default:
+			if p.unfetched == nil {
+				p.unfetched = map[int]string{}
+			}
+			p.unfetched[i] = "the secret " + secretName(*f.Secret) + " couldn't be fetched: " + err.Error()
+		}
+	}
+	return nil
+}
+
 // writeSeed streams the prepared seed to the writer. What fails in the
 // stream for the archives' content, rather than for reading the agent's
 // own files or the writer ending, is a contentError.
@@ -149,7 +193,7 @@ func (h *homeSeeder) writeSeed(ctx context.Context, a gen.AgentAccount, p *prepa
 	out := &trackedWriter{w: pw}
 	streamed := make(chan error, 1)
 	go func() {
-		err := h.stream(out, p.seed, readers, &mine)
+		err := h.stream(out, p, readers, &mine)
 		_ = pw.CloseWithError(err)
 		streamed <- err
 	}()
@@ -199,10 +243,15 @@ func (t *trackedWriter) Write(b []byte) (int, error) {
 
 // stream writes the seed to w: the files in order, then each archive's
 // entries, noting in skipped what it leaves out.
-func (h *homeSeeder) stream(w io.Writer, seed gen.AgentHomeSeed, files []*trackedReader, skipped *homeseed.Result) error {
+func (h *homeSeeder) stream(w io.Writer, p *preparedSeed, files []*trackedReader, skipped *homeseed.Result) error {
+	seed := p.seed
 	meta := seed.Archives
 	st := homeseed.NewStream(w)
-	for _, f := range seed.Files {
+	for i, f := range seed.Files {
+		if why, ok := p.unfetched[i]; ok {
+			skipped.Skip(f.Path, why)
+			continue
+		}
 		mode, err := homeseed.ParseMode(f.Mode)
 		if err == nil {
 			err = homeseed.CheckPath(f.Path)
