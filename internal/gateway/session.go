@@ -467,17 +467,23 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// exit status that followed it, and before the channel closes.
 	go func() {
 		forward(downReqs, up, toServer, nil, t.request(true), t.answered, &t.turn, true)
+		t.userGone.Store(true)
 		_ = up.Close()
 	}()
 	// The exit status follows the output that came before it. A request
 	// from the server that waits for the user's answer, such as a
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
-	forward(upReqs, down, toUser, data.Wait, t.request(false), func(req *ssh.Request, _ bool) {
+	forward(upReqs, down, toUser, func() {
+		data.Wait()
+		// Noted before the user hears of it and closes their side.
+		t.targetEnded()
+	}, t.request(false), func(req *ssh.Request, _ bool) {
 		if isExit(req.Type) {
 			exit()
 		}
 	}, &t.turn, false)
+	t.targetEnded()
 	// The server's side closed: no status follows.
 	exit()
 	<-held
@@ -486,12 +492,7 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// none starts after.
 	t.ended.Do(func() {})
 	t.turn.Lock()
-	// The user's close is answered as it arrives, before anything it
-	// causes reaches the server, so the user's channel being closed
-	// already means the user closed it first.
-	if err := down.Close(); errors.Is(err, io.EOF) {
-		t.userClosed.Store(true)
-	}
+	_ = down.Close()
 	t.turn.Unlock()
 }
 

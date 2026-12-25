@@ -46,9 +46,9 @@ func (s sharedSession) status() int {
 
 // commandEnv is an env whose server runs its commands with run, and the
 // user's connection to it.
-func commandEnv(t *testing.T, run func(e *env, ch ssh.Channel) uint32) (*env, *ssh.Client, auth.User) {
+func commandEnv(t *testing.T, run func(e *env, ch ssh.Channel) uint32, mods ...func(*envConfig)) (*env, *ssh.Client, auth.User) {
 	t.Helper()
-	e := newEnv(t)
+	e := newEnv(t, mods...)
 	vera := e.user("vera", auth.RoleDeveloper)
 	e.server(vera, "brave-otter", vms.StateRunning)
 	e.sshd.mu.Lock()
@@ -142,5 +142,50 @@ func TestOutputEndsWithoutAStatus(t *testing.T) {
 	out, err := io.ReadAll(s)
 	if status := s.status(); err != nil || string(out) != "out\n" || status != -1 {
 		t.Errorf("the output %q, %v and status %d", out, err, status)
+	}
+}
+
+// A session whose command ended was ended by the server, also when the
+// user closes their channel or connection before the server closes its
+// own; one the user closes while its command runs was ended by them.
+func TestTheSideThatClosedFirst(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		exits bool
+		close func(s sharedSession, c *ssh.Client)
+		want  string
+	}{
+		"the channel, after the command":    {true, func(s sharedSession, _ *ssh.Client) { _ = s.Close() }, EndTarget},
+		"the connection, after the command": {true, func(_ sharedSession, c *ssh.Client) { _ = c.Close() }, EndTarget},
+		"the channel, while it runs":        {false, func(s sharedSession, _ *ssh.Client) { _ = s.Close() }, EndClient},
+		"the connection, while it runs":     {false, func(_ sharedSession, c *ssh.Client) { _ = c.Close() }, EndClient},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tap := newFakeTap()
+			_, cl, _ := commandEnv(t, func(_ *env, ch ssh.Channel) uint32 {
+				_, _ = io.WriteString(ch, "out\n")
+				if c.exits {
+					_ = ch.CloseWrite()
+					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{5}))
+				}
+				// The channel stays open until the user's side is gone.
+				_, _ = io.Copy(io.Discard, ch)
+				return 5
+			}, func(c *envConfig) { c.tap = tap })
+			s := shared(t, cl)
+			if _, err := io.ReadFull(s, make([]byte, 4)); err != nil {
+				t.Fatal(err)
+			}
+			if c.exits {
+				if req := <-s.reqs; req == nil || req.Type != "exit-status" {
+					t.Fatalf("the client got %+v", req)
+				}
+			}
+			c.close(s, cl)
+			if r := tap.waitClosed(t); r != c.want {
+				t.Errorf("closed %q, want %q", r, c.want)
+			}
+		})
 	}
 }
