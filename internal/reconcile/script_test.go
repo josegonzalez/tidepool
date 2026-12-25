@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -17,11 +18,11 @@ func TestScriptProvider(t *testing.T) {
 	dir := t.TempDir()
 	list := filepath.Join(dir, "instances.json")
 	path := filepath.Join(dir, "provider.sh")
-	check(t, os.WriteFile(path, []byte(`#!/bin/sh
+	exectest.Write(t, path, `#!/bin/sh
 [ "$1" = list ] || exit 64
 cat >/dev/null
 printf '{"result": {"instances": %s}}' "$(cat '`+list+`')"
-`), 0o700))
+`)
 	runs := filepath.Join(dir, "runs")
 	check(t, os.Mkdir(runs, 0o700))
 	r := script.New(config.Provider{Name: "fake", Type: config.ProviderTypeScript, Script: config.ProviderScript{Path: path, Timeout: config.DefaultProviderTimeout}},

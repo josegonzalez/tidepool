@@ -20,6 +20,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
@@ -756,11 +757,8 @@ func TestScriptArchive(t *testing.T) {
 	// The archive goes through the backend the configuration names.
 	store := t.TempDir()
 	script := filepath.Join(t.TempDir(), "archive.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nset -eu\ncase \"$1\" in\nput) mkdir -p \""+store+
-		"/$(dirname \"$2\")\"; cp \"$3\" \""+store+"/$2\";;\nget) cp \""+store+"/$2\" \"$3\";;\ndelete) rm -f \""+store+"/$2\";;\nesac\n"),
-		0o700); err != nil { //nolint:gosec // G306: the script must run
-		t.Fatal(err)
-	}
+	exectest.Write(t, script, "#!/bin/sh\nset -eu\ncase \"$1\" in\nput) mkdir -p \""+store+
+		"/$(dirname \"$2\")\"; cp \"$3\" \""+store+"/$2\";;\nget) cp \""+store+"/$2\" \"$3\";;\ndelete) rm -f \""+store+"/$2\";;\nesac\n")
 	e.setConfig(func(c *config.Config) {
 		c.Archive = config.Archive{Backend: archive.BackendScript, Script: config.ArchiveScript{Path: script}}
 	})

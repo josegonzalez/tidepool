@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
@@ -231,9 +232,7 @@ func writerScript(t *testing.T, out string, code int) (string, string) {
 		"\nif { true <&3; } 2>/dev/null; then cat <&3 >> " + log + "; fi\nprintf '%s' '" + out + "'\necho oops >&2\nexit " +
 		string(rune('0'+code)) + "\n"
 	p := filepath.Join(dir, "tidepool")
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, p, script)
 	return p, log
 }
 

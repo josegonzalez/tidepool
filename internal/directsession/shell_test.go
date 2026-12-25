@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -112,7 +113,7 @@ func TestWrapMoshRemoteIP(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "mosh-server")
-	_ = os.WriteFile(fake, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755)
+	exectest.Write(t, fake, "#!/bin/sh\necho \"$@\"\n")
 	s := newSession(t, "", map[string]string{"SSH_ORIGINAL_COMMAND": `sh -c '[ -n "$SSH_CONNECTION" ] && printf "\nMOSH SSH_CONNECTION %s\n" "$SSH_CONNECTION"' ; mosh-server 'new' '-c' '8'`,
 		"SSH_CONNECTION": "203.0.113.5 50000 10.0.0.1 22"})
 	s.o.MoshServers, s.o.Self = []string{"relative/mosh-server", fake}, "/usr/local/bin/tidepool"
