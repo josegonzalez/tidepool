@@ -1080,7 +1080,7 @@ type uidProcess struct {
 // readUIDs reads the uids of the process pid.
 func readUIDs(sys System, pid int) (uidProcess, error) {
 	p := uidProcess{pid: pid}
-	b, err := sys.ReadFile(procDir + "/" + strconv.Itoa(pid) + "/status")
+	b, err := readProc(sys, strconv.Itoa(pid), "status")
 	if err != nil {
 		return p, err
 	}

@@ -22,6 +22,9 @@ import (
 // commands. Paths are the machine's, absolute.
 type System interface {
 	ReadFile(path string) ([]byte, error)
+	// ReadFileMax reads at most the first limit bytes of the file at
+	// path, and never holds more.
+	ReadFileMax(path string, limit int64) ([]byte, error)
 	// WriteFile replaces the file at path with data and mode, whole: a
 	// reader sees the old file or the new one.
 	WriteFile(path string, data []byte, mode fs.FileMode) error
@@ -81,6 +84,15 @@ type HostSystem struct {
 func (h HostSystem) path(p string) string { return filepath.Join(h.Root, filepath.Clean("/"+p)) }
 
 func (h HostSystem) ReadFile(p string) ([]byte, error) { return os.ReadFile(h.path(p)) }
+
+func (h HostSystem) ReadFileMax(p string, limit int64) ([]byte, error) {
+	f, err := os.Open(h.path(p))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
 
 func (h HostSystem) Remove(p string) error {
 	err := os.Remove(h.path(p))
