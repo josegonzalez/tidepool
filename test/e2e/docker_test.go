@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,9 @@ type suite struct {
 	// installation is the Tidepool installation's id, from the
 	// container's labels, so the cleanup finds the volumes it made.
 	installation string
+	// others counts the steps in apart whose server hasn't been given
+	// its volumes yet.
+	others sync.WaitGroup
 }
 
 // step is one stage of the suite. Steps run in order against one server,
@@ -41,7 +45,8 @@ type step struct {
 	run  func(t *testing.T, s *suite)
 }
 
-// steps is the suite. Later milestones add theirs in place.
+// steps is the suite's steps on its own server, one after another. Later
+// milestones add theirs in place.
 var steps = []step{
 	{"create", stepCreate},
 	{"connect", stepConnect},
@@ -51,14 +56,32 @@ var steps = []step{
 	{"stop", stepStop},
 	{"start", stepStart},
 	{"reconnect", stepConnect},
-	{"job", stepJob},
-	{"stop on idle", stepIdle},
 	{"recreate", stepRecreate},
 	{"terminate", stepTerminate},
 }
 
+// apartStep is a step that makes a server of its own and leaves the
+// suite's alone. It calls placed once its server has its volumes.
+type apartStep struct {
+	name string
+	run  func(t *testing.T, s *suite, placed func())
+}
+
+// apart is the steps that run beside steps once the suite's server is
+// created, since most of their time is waiting: for a server to start,
+// for an idle timeout, for a job. The owner's home volume is on one
+// server at a time, so their servers start while the suite's holds it
+// and get a home of their own, as they would after it in order, and
+// stepRecreate lets go of it only after each called placed.
+var apart = []apartStep{
+	{"job", stepJob},
+	{"stop on idle", stepIdle},
+}
+
 // TestDocker runs the steps against the real server, the Docker example
-// provider and the local Docker.
+// provider and the local Docker: the suite's server is created, and then
+// goes through the rest of steps in order while the steps in apart run
+// beside it on servers of their own.
 func TestDocker(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("the docker CLI isn't installed")
@@ -77,11 +100,33 @@ func TestDocker(t *testing.T) {
 	s.ssh = sshClient{port: srv.sshPort, key: key, knownHosts: dir + "/known_hosts"}
 	t.Cleanup(func() { s.cleanup(t) })
 
-	for _, st := range steps {
-		if !t.Run(st.name, func(t *testing.T) { st.run(t, s) }) {
-			t.FailNow()
-		}
+	create, rest := steps[0], steps[1:]
+	if !t.Run(create.name, func(t *testing.T) { create.run(t, s) }) {
+		t.FailNow()
 	}
+	s.others.Add(len(apart))
+	// The group returns once its parallel subtests have ended, so the
+	// cleanups above run after every step.
+	t.Run("then", func(t *testing.T) {
+		t.Run("server", func(t *testing.T) {
+			t.Parallel()
+			for _, st := range rest {
+				if !t.Run(st.name, func(t *testing.T) { st.run(t, s) }) {
+					t.FailNow()
+				}
+			}
+		})
+		for _, st := range apart {
+			t.Run(st.name, func(t *testing.T) {
+				t.Parallel()
+				// A step that fails before its server is placed
+				// doesn't hold the suite's server back.
+				placed := sync.OnceFunc(s.others.Done)
+				defer placed()
+				st.run(t, s, placed)
+			})
+		}
+	})
 }
 
 // container is the Docker container of the suite's server: the name in
@@ -376,6 +421,8 @@ func stepRecreate(t *testing.T, s *suite) {
 		t.Fatalf("the server's volumes = %+v", before)
 	}
 	old := s.container(t)
+	// A server created while this one is gone would take the home volume.
+	s.others.Wait()
 	stepTerminate(t, s)
 	var created gen.VMAction
 	s.api.do(t, http.MethodPost, "/api/vms", map[string]string{"name": "e2e", "template": templateName}, http.StatusAccepted, &created)
@@ -427,7 +474,7 @@ func stepTerminate(t *testing.T, s *suite) {
 // stepIdle creates a second server from the idle template, holds a
 // session open longer than its idle timeout, and then waits for the
 // server to stop on its own once no session is open (§7.7).
-func stepIdle(t *testing.T, s *suite) {
+func stepIdle(t *testing.T, s *suite, placed func()) {
 	idle := &suite{srv: s.srv, api: s.api, ssh: s.ssh}
 	t.Cleanup(func() { idle.cleanup(t) })
 	var created gen.VMAction
@@ -435,6 +482,7 @@ func stepIdle(t *testing.T, s *suite) {
 		http.StatusAccepted, &created)
 	idle.vm = created.Vm
 	idle.waitState(t, gen.VMStateRunning, 3*time.Minute)
+	placed()
 	// An open gateway session keeps the server active past its idle
 	// timeout.
 	hold := idleTimeout + 5*time.Second
