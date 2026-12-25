@@ -22,6 +22,8 @@ import (
 // on.
 type suite struct {
 	srv *server
+	// bin is the tidepool binary, for the CLI.
+	bin string
 	api *client
 	ssh sshClient
 	vm  gen.VM
@@ -56,7 +58,7 @@ var steps = []step{
 	{"sshd restart", stepSSHDRestart},
 	{"stop", stepStop},
 	{"start", stepStart},
-	{"reconnect", stepConnect},
+	{"reconnect", stepConnectCLI},
 	{"recreate", stepRecreate},
 	{"terminate", stepTerminate},
 }
@@ -95,7 +97,7 @@ func TestDocker(t *testing.T) {
 	buildImage(t, agentBin, arch)
 	srv := startServer(t, serverBin, agentBin, arch)
 	dir := t.TempDir()
-	s := &suite{srv: srv, api: signIn(t, srv.base), dir: dir}
+	s := &suite{srv: srv, api: signIn(t, srv.base), dir: dir, bin: serverBin}
 	key, pub := sshKey(t, dir)
 	s.api.do(t, http.MethodPost, "/api/me/keys", map[string]string{"public_key": pub}, http.StatusCreated, nil)
 	s.ssh = sshClient{port: srv.sshPort, key: key, knownHosts: dir + "/known_hosts"}

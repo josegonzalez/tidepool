@@ -127,3 +127,4 @@ Done when users can be invited, sign in, manage keys and tokens, and every write
 - **M12.5 OrbStack examples** (local, remote Mac, Docker).
 - **M12.6 user documentation and local quick start** (§15).
 - **M12.7 external KMS for keys** (§8.7.3, §7.25.1, §15.7): `keys.kms` for AWS KMS, GCP KMS, Azure Key Vault and Vault Transit, wrapped key files, and `tidepool keys wrap` and `unwrap`. Done when a server started with `keys.kms` runs from files that hold only wrapped keys, refuses plain ones, and a restore works with the KMS and the wrapped files alone.
+- **M12.8 tidepool connect and the CLI audit** (§7.23, §7.11.2, §7.13.2): `tidepool connect <server>` and `tidepool connect --mosh <server>` through the gateway, and an audit of §7.23 against the CLI. Done when both reach a server by name, id or `<owner>+<name>` with the user's own ssh and mosh.

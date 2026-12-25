@@ -127,3 +127,4 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M12.5 OrbStack examples
 - [ ] M12.6 user documentation and local quick start
 - [ ] M12.7 external KMS for keys
+- [x] M12.8 tidepool connect and the CLI audit

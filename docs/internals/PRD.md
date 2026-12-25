@@ -1071,13 +1071,13 @@ The CLI is the same binary (`tidepool`), authenticating with an API token (§7.2
 
 | Group              | Commands                                                                                           |
 | ------------------ | -------------------------------------------------------------------------------------------------- |
-| Servers            | `login`, `create`, `list`, `info`, `ssh`, `mosh`, `stop`, `start`, `terminate`, `pause`, `resume`, `extend` |
+| Servers            | `login`, `create`, `list`, `info`, `connect`, `stop`, `start`, `terminate`, `pause`, `resume`, `extend` |
 | Sharing, previews  | `sharing add`, `sharing remove`, `sharing list`, `preview add`, `preview list`, `preview rm`, `forward` |
-| Jobs, recordings   | `run`, `logs`, `recordings list`, `recordings play`, `recordings download`, `sessions join`         |
+| Jobs, recordings   | `run`, `jobs logs`, `recordings list`, `recordings play`, `recordings download`, `sessions join`    |
 | Config helpers     | `ssh-config`, `keys add`, `keys list`, `keys rm`, `tokens`, `completion`, `dotfiles run`, `home apply` |
 | Registered hosts   | `hosts list`, `hosts show`, `hosts enroll-token`, `hosts labels`, `hosts deregister`, `access request`, `access list`, `access approve`, `access deny`, `access cancel`, `breakglass` |
 
-`tidepool ssh` and `tidepool mosh` wrap the system `ssh` and `mosh` through the gateway, so the user's own client, config and keys are used.
+`tidepool connect <server>` runs the system `ssh` through the gateway, and `tidepool connect --mosh <server>` the system `mosh`, whose `--ssh` is `ssh -p <port>` of the gateway (§7.13.2), so the user's own client, config and keys are used. The gateway's address comes from `GET /api/gateway` (§13.2). A server of the caller's, named by its name or its id, is given to the gateway by its id; `<owner>+<name>` (§7.11.2) and a name that is none of the caller's servers go to the gateway as they are, so it resolves them among shared servers and `connect.on_missing` applies (§7.1.3). A server named by an id that isn't one the caller can see, or one that is terminating or terminated, is refused before ssh runs. What follows `--` goes to ssh after the destination, where OpenSSH reads options and then the remote command, and with `--mosh` is the remote command. The command exits with the client's exit status, and an interrupt ends the client and exits with 130. It is one command with a flag, not `tidepool ssh` and `tidepool mosh`, since the CLI's command check refuses two sibling names as close as `ssh` and `mosh`.
 
 ### 7.24 Web UI
 
