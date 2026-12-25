@@ -27,7 +27,7 @@ const jobCommand = `echo to-stdout; echo to-stderr >&2; echo 'tidepool-job-resul
 // the job fails with its command's exit status whatever the command
 // printed, keeps its output and its artifacts, and its server is
 // terminated.
-func stepJob(t *testing.T, s *suite) {
+func stepJob(t *testing.T, s *suite, placed func()) {
 	var j gen.RunJob
 	s.api.do(t, http.MethodPost, "/api/jobs", map[string]any{"template": templateName, "command": jobCommand, "artifact_path": "out"},
 		http.StatusAccepted, &j)
@@ -36,6 +36,10 @@ func stepJob(t *testing.T, s *suite) {
 	t.Cleanup(func() { job.cleanup(t) })
 	eventually(t, 4*time.Minute, "the job to end", func() (bool, string) {
 		s.api.do(t, http.MethodGet, "/api/jobs/"+j.Id, nil, http.StatusOK, &j)
+		if j.State != gen.RunJobStateStarting {
+			// Its server started, or never will.
+			placed()
+		}
 		switch j.State {
 		case gen.RunJobStateStarting, gen.RunJobStateRunning, gen.RunJobStateCollecting:
 			return false, "the job is " + string(j.State)
