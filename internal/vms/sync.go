@@ -1211,7 +1211,10 @@ func (s *Service) terminatePush(ctx context.Context, v VM, deferErr func(string)
 // terminate, stopped, with attention as its message, audited as
 // vm.terminate_stopped. A stopped or failed server keeps its lease,
 // unpushed, and a failed one's cleanup is queued again. The agent of one
-// that is bootstrapping again is told, as its plan names a new run.
+// that is bootstrapping again is told, as its plan names a new run. The
+// server of a job that ended comes back as an ordinary one, whatever the
+// owner's quotas say, so that nothing is lost: they can't create another
+// while it takes them past one.
 func (s *Service) putBack(ctx context.Context, v VM, to State, attention string) error {
 	back := false
 	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
@@ -1221,6 +1224,21 @@ func (s *Service) putBack(ctx context.Context, v VM, to State, attention string)
 		}
 		if cur, err = s.setStateTx(ctx, tx, cur, to, ""); err != nil {
 			return err
+		}
+		over, err := jobOverTx(ctx, tx, cur)
+		if err != nil {
+			return err
+		}
+		attention := attention
+		if over {
+			if err := s.ordinaryTx(ctx, tx, v.ID, "put back after its job ended; it is an ordinary server from here"); err != nil {
+				return err
+			}
+			cur.Job = false
+			attention += "; its job ended, so it is an ordinary server of yours now, which counts toward your server quotas"
+			if to == StateStopped || to == StateFailed {
+				attention += " once you start it"
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_attention = ?, sync_error = ?, sync_return_state = NULL,
 			sync_system = 0 WHERE id = ?`, attention, attention, v.ID); err != nil {

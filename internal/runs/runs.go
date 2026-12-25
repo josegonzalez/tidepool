@@ -273,7 +273,7 @@ func (j Job) Label() string { return "job " + j.ID[:4] }
 type Servers interface {
 	CreateJob(ctx context.Context, c vms.Creator, req vms.CreateRequest, hook vms.JobHook) (vms.VM, jobs.Job, error)
 	Get(ctx context.Context, id string) (vms.VM, error)
-	TerminateFor(ctx context.Context, id, reason string) (vms.VM, jobs.Job, error)
+	TerminateJob(ctx context.Context, id, reason string) (vms.VM, jobs.Job, error)
 	KeepJobTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, id string) (refused string, err error)
 }
 

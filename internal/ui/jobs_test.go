@@ -255,7 +255,7 @@ func TestJobPageStates(t *testing.T) {
 		"<dt>Signal</dt><dd>terminated</dd>")
 	// Failed without keeping its server, as a server quota refused.
 	exec(`UPDATE run_jobs SET state = 'failed', keep_refused = 'you have 3 of your 3 concurrent servers' WHERE id = ?`, second)
-	s.page("bob", "/jobs/"+second, http.StatusOK, "data-keep-refused", "kept and was terminated: you have 3 of your 3 concurrent servers.")
+	s.page("bob", "/jobs/"+second, http.StatusOK, "data-keep-refused", "server wasn't kept: you have 3 of your 3 concurrent servers.")
 	exec(`UPDATE run_jobs SET artifacts_state = 'collected', artifacts_files = 0 WHERE id = ?`, second)
 	s.page("bob", "/jobs/"+second, http.StatusOK, "held no files")
 	exec(`UPDATE run_jobs SET artifacts_state = 'none', state = 'canceled' WHERE id = ?`, second)

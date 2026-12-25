@@ -797,7 +797,7 @@ func StopLine(executable string, j Job) string {
 // terminate terminates a job's server; one that is going or gone
 // already is fine. A failure is logged, and reap tries again.
 func (s *Service) terminate(ctx context.Context, vmID, state string) {
-	_, _, err := s.o.Servers.TerminateFor(ctx, vmID, "job_"+state)
+	_, _, err := s.o.Servers.TerminateJob(ctx, vmID, "job_"+state)
 	if err != nil && !errors.Is(err, vms.ErrState) && !errors.Is(err, vms.ErrNotFound) {
 		s.log.Error("runs: terminating a job's server", "vm", vmID, "error", err.Error())
 	}
