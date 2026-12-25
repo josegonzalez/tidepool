@@ -1,0 +1,41 @@
+{{/* The live view (PRD §7.17.2, §14.4): a live session in xterm.js,
+     loaded only here, over the WebSocket that data-socket names
+     (static/terminal/live.js, outside the main bundles and their
+     budget). It is read-only for a watcher; a read-write joiner types
+     into it. The status line says what the join waits for, then who is
+     watched, and how the watch ended; a status region announces those.
+     The terminal keeps the session's own size. The page has the
+     terminal's Content-Security-Policy (live.go). */}}
+{{define "head" -}}
+{{- if .Page}}{{if .Page.SocketPath}}
+  <link rel="stylesheet" href="{{asset "vendor/xterm.css"}}">
+  <script src="{{asset "vendor/xterm.js"}}" defer></script>
+  <link rel="stylesheet" href="{{asset "terminal/terminal.css"}}">
+  <script src="{{asset "terminal/live.js"}}" defer></script>
+{{- end}}{{end}}
+{{- end}}
+{{define "content" -}}
+{{with .Page -}}
+<div class="terminal-page live-page" data-live-page>
+  <div class="terminal-head">
+    <h1 class="terminal-title"><a href="{{.Session.Href}}">{{.Session.User}} on {{.Session.Target}}</a> <span class="muted">{{if .Write}}read-write{{else}}view-only{{end}}</span></h1>
+    <span class="grow"></span>
+    {{- if .SocketPath}}
+    <span class="muted small terminal-state" data-terminal-state>Connecting…</span>
+    {{- end}}
+  </div>
+  {{- if .Gone}}
+  <section class="card">
+    <div class="empty-state" data-empty="live">
+      <p class="empty-title">Nothing to watch</p>
+      <p class="muted">{{.Gone}} <a href="{{.Session.Href}}">Back to the session</a>.</p>
+    </div>
+  </section>
+  {{- else}}
+  <p class="visually-hidden" role="status" data-terminal-announce></p>
+  <div id="live-terminal" class="terminal-screen" data-socket="{{.SocketPath}}" data-write="{{.Write}}" role="region" aria-label="Live session of {{.Session.User}} on {{.Session.Target}}"></div>
+  <noscript><p class="muted">The live view needs JavaScript.</p></noscript>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

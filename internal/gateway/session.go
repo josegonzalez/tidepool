@@ -91,6 +91,11 @@ func (ss *session) run(ctx context.Context) {
 	// A start or create on connect is the user's, from their address.
 	ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: ss.user.ID, Name: ss.user.Username})
 	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: ss.c.ip, Pattern: ss.c.pattern()})
+	if id, write, ok := parseJoin(ss.sconn.User()); ok && ss.jumpTo == "" && ss.c.via == "" {
+		// A join makes no hop (join.go).
+		ss.join(ctx, id, write)
+		return
+	}
 	r, err := ss.resolve(ctx)
 	t := r.Target
 	// ProxyJump sends the user name (ssh-config) or the local one, whose
@@ -370,16 +375,22 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap) {
 		_ = up.Close()
 		return
 	}
-	bridge(up, upReqs, down, downReqs, tap, false)
+	bridge(up, upReqs, down, downReqs, tap, false, nil)
 }
 
 // bridge relays an open session between the server's channel (up) and
 // the user's (down), with tap seeing all of it; started is set when the
-// session's shell, command or subsystem already started.
-func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, started bool) {
+// session's shell, command or subsystem already started, and live when
+// that was a shell or a command with a terminal, which goes live.
+func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, started bool,
+	live *liveStart) {
 	t := &tapped{tap: tap, down: down, up: up, started: started}
 	defer t.close()
 	t.bind()
+	if live != nil {
+		t.pty, t.cols, t.rows = true, live.cols, live.rows
+		t.goLive(live.cols, live.rows)
+	}
 	var data sync.WaitGroup
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down, tap.Output}, up) })
 	stderr := tap.Output
@@ -391,11 +402,18 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// streams have ended; the channel's EOF can't race a write.
 	go func() {
 		data.Wait()
+		t.eofMu.Lock()
+		t.eof = true
 		_ = down.CloseWrite()
+		t.eofMu.Unlock()
 	}()
 	go func() {
 		_, _ = io.Copy(up, tapReader{t, down})
+		// A read-write joiner's input can't race the end of the input.
+		t.upMu.Lock()
+		t.upEOF = true
 		_ = up.CloseWrite()
+		t.upMu.Unlock()
 	}()
 	// A request from the user holds turn from when it arrives until it
 	// is answered, so an answer the server gave is relayed before the

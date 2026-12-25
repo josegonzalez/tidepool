@@ -84,7 +84,10 @@ type sessionView struct {
 	Ended    dateText
 	Duration string
 	Live     bool
-	End      string
+	// WatchHref and JoinHref are a live session's live page, view-only
+	// and read-write, when the viewer may use them (live.go).
+	WatchHref, JoinHref string
+	End                 string
 	// Recording is the policy as the page says it ("output+input"), or
 	// "not recorded".
 	Recording  string
@@ -231,7 +234,9 @@ func (u *UI) recentSessions(r *http.Request, serverID string) ([]sessionView, er
 	now := u.clock.Now()
 	out := make([]sessionView, 0, len(list))
 	for _, s := range list {
-		out = append(out, viewSession(s, now))
+		v := viewSession(s, now)
+		u.liveLinks(r, &v)
+		out = append(out, v)
 	}
 	return out, nil
 }
@@ -254,6 +259,7 @@ func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.Archive = u.archiveOf(r, s)
+	u.liveLinks(r, &v)
 	// rsync's files aren't listed (§7.11.4).
 	if s.ListsFiles() && !s.Live() {
 		files, err := u.sessions.Files(r.Context(), s.ID)

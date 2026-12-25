@@ -92,6 +92,15 @@
 .session-search-count { font-size: var(--text-sm); }
 .session-search-snippet { margin: 0; font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* Live view (PRD §7.17.2): the join requests waiting on the viewer's
+ * sessions, on a server's page, and the row actions' Watch and Join. */
+.sessions-table .row-actions { white-space: nowrap; }
+.join-requests { border-color: var(--status-warn); }
+.join-list { list-style: none; margin: 0; padding: 0 var(--space-4); }
+.join-request { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) 0; }
+.join-request form { margin: 0; }
+.join-requests > .muted { margin: 0; padding: 0 var(--space-4) var(--space-3); }
+
 @media (max-width: 640px) {
   .session-title h1 { font-size: 20px; }
   .session-actions .btn { min-height: var(--touch-target); }

@@ -67,6 +67,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"ssh-config": func() (cli.Command, error) {
 			return &SSHConfigCommand{apiCommand: api()}, nil
 		},
+		"sessions join": func() (cli.Command, error) {
+			return &SessionsJoinCommand{apiCommand: api()}, nil
+		},
 		"host-keys list": func() (cli.Command, error) {
 			return &HostKeysListCommand{apiCommand: api()}, nil
 		},

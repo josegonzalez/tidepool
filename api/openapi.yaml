@@ -3296,7 +3296,9 @@ paths:
         its state changes, a `progress` event with each line added to its
         progress log, once it is stored, and a `warning` event each time
         its pending warning changes (PRD §7.22): a warning was sent, or the
-        deadline one warned of moved. Read the server and its log first,
+        deadline one warned of moved, and a `sessions` event, whose data is
+        `{}`, each time its live sessions or the join requests waiting on
+        them change (PRD §7.17.2), for reading them again. Read the server and its log first,
         then follow the stream; a line's `id` tells a line already read
         from a new one.
 
@@ -3330,8 +3332,8 @@ paths:
         "200":
           description: |
             The event stream. Events are `state` (data: VM), `progress`
-            (data: VMEvent), `warning` (data: VMWarningEvent) and `reset`
-            (data: `{}`); comments are heartbeats.
+            (data: VMEvent), `warning` (data: VMWarningEvent), `sessions`
+            (data: `{}`) and `reset` (data: `{}`); comments are heartbeats.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
@@ -5834,6 +5836,72 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+
+  /api/sessions/{id}/live:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: watchSession
+      tags: [Sessions]
+      summary: Watch or join a live session
+      description: |
+        Upgrades to a WebSocket that watches a live session view-only, or
+        with `mode=write` asks to join it read-write (PRD §7.17.2,
+        §13.6), as `ssh join+<id>@gateway` does. The session's user,
+        admins, and anyone who sees the session and holds `join_read`
+        (view-only) or `join_write` (read-write) may ask; a session that
+        isn't live, or that the caller can't see, is refused as
+        `no live session has that id`. Every join waits for the session
+        user's answer, given in their terminal or on the server's page,
+        for at most 60 seconds, except the session user's own from another
+        terminal and an admin's view-only watch, which is silent: the
+        session's user isn't told, it isn't in the recording, and it is
+        audited as `session.watch` and `session.watch_end`. A session has
+        at most 8 watchers, and besides them at most 4 silent watches; at
+        most 4 requests waiting, one a requester. A requester whose request
+        was declined, timed out or was withdrawn waits 30 seconds before
+        asking the session again, and asks it at most 4 times in 10
+        minutes. A watch ends when the caller's access that let it in
+        does (disabled, unlinked, or a role, group or permission set
+        change that takes it away).
+
+        Only a browser signed in with a web session (or the auth proxy)
+        may open one; an API token gets `403 session_required`. The
+        request must come from the UI's own origin, as the web terminal's
+        must; otherwise `403 cross_origin`.
+
+        The server sends text messages: `{"type":"status","message":...}`
+        while the join waits, `{"type":"joined","write":B,"silent":B,"user":...,"server":...}`
+        once it is in, `{"type":"size","cols":N,"rows":N}` with the
+        session's terminal size (1-500 each), first and on each change, and
+        `{"type":"end","reason":...}` when the watch ends or is refused,
+        after which it closes the WebSocket normally; and binary messages
+        with the session's output, starting with its latest 64 KiB. A
+        read-write joiner's binary messages are its input, limited as the
+        web terminal's is; a view-only watcher's are dropped. A text
+        message from the browser closes it with 1003. A watcher that falls
+        more than 1 MiB behind is cut off. The browser leaving withdraws a
+        waiting request.
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          description: "`write` to ask to join read-write; view-only otherwise."
+          schema:
+            type: string
+            enum: [view, write]
+      responses:
+        "101":
+          description: The WebSocket opened.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/recordings/{id}.cast:
     parameters:

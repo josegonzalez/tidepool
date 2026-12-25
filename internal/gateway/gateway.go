@@ -229,6 +229,11 @@ type Options struct {
 	// session to the target that starts a shell or a command, "" for
 	// none, as a temporary home's warning (ServerNotice, §7.9.6).
 	Notice func(ctx context.Context, t Target) string
+	// LiveChanged, when set, is told the server whose live sessions or
+	// join requests changed (§7.17.2), for its page to show them
+	// (vms.Service.SessionsChanged). It may be called with the gateway's
+	// locks held, so it must neither block nor call the gateway.
+	LiveChanged func(vmID string)
 	// Limiter counts failed keys and stalled connections per address and
 	// network; a new one when nil.
 	Limiter *auth.GatewayLimiter
@@ -263,7 +268,9 @@ type Server struct {
 	userSessions map[string]int
 	refusals     map[string]refusalWindow
 	// notices are the sessions each server's notices go to.
-	notices  notices
+	notices notices
+	// lives are the live sessions, for watching and joining (live.go).
+	lives    lives
 	wg       sync.WaitGroup
 	listener net.Listener
 }
@@ -539,22 +546,25 @@ func (s *Server) forget(c *conn) {
 	}
 }
 
-// UserDisabled closes the user's connections, for
-// auth.Service.OnUserDisabled.
+// UserDisabled closes the user's connections and ends their watches of
+// live sessions, the page's too, for auth.Service.OnUserDisabled.
 func (s *Server) UserDisabled(userID string) {
+	s.stopWatchers(userID, "", leaveReasonDisabled)
 	s.closeUser(userID, "", "the user was disabled")
 }
 
-// KeyDeleted closes the user's connections the key opened, for
-// auth.Service.OnKeyDeleted.
+// KeyDeleted closes the user's connections the key opened, and their
+// watches through the gateway it opened, for auth.Service.OnKeyDeleted.
 func (s *Server) KeyDeleted(userID, keyID string) {
+	s.stopWatchers(userID, keyID, leaveReasonKey)
 	s.closeUser(userID, keyID, "the key was deleted")
 }
 
-// ProxyUnlinked closes the user's connections, for
-// auth.Service.OnProxyUnlinked: whoever held the proxy identity may have
-// opened them.
+// ProxyUnlinked closes the user's connections and ends their watches,
+// the page's too, for auth.Service.OnProxyUnlinked: whoever held the
+// proxy identity may have opened them.
 func (s *Server) ProxyUnlinked(userID string) {
+	s.stopWatchers(userID, "", leaveReasonUnlinked)
 	s.closeUser(userID, "", "the account was unlinked from its proxy identity")
 }
 
@@ -562,7 +572,9 @@ func (s *Server) ProxyUnlinked(userID string) {
 // their agent when they may no longer, for auth.Service.OnAccessChanged:
 // a role, group or permission set change took the permission away
 // (§7.11.4). Web terminal connections never forward, so they are
-// never closed for it.
+// never closed for it. The users' watches of live sessions, the page's
+// too, are checked again, and those they may no longer have end
+// (§7.17.2).
 func (s *Server) AccessChanged(userIDs []string) {
 	ctx := context.Background()
 	seen := map[string]bool{}
@@ -571,6 +583,7 @@ func (s *Server) AccessChanged(userIDs []string) {
 			continue
 		}
 		seen[id] = true
+		s.accessChanged(ctx, id)
 		var now *forwardPerms
 		for _, c := range s.userConns(id, "") {
 			// A connection being routed reads the permissions again.

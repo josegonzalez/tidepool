@@ -277,6 +277,7 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 		tap.Close(EndTarget)
 		return false
 	}
+	granted := false
 	for _, r := range f.setup {
 		if !seen(r.Type, r.Payload) {
 			return
@@ -289,6 +290,7 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 		}
 		if r.Type == "pty-req" && err == nil && ok {
 			ptyGranted(tap)
+			granted = true
 		}
 	}
 	if f.winch != nil {
@@ -311,7 +313,7 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	if f.in != nil {
 		down = inputChannel{Channel: f.ch, in: f.in}
 	}
-	bridge(up, upReqs, down, f.reqs, tap, true)
+	bridge(up, upReqs, down, f.reqs, tap, true, f.liveStart(granted))
 }
 
 // inputChannel is a session channel whose input was read for the menu:
@@ -399,4 +401,26 @@ func (ss *session) claimChannel(nc ssh.NewChannel) bool {
 func (ss *session) releaseChannel() {
 	ss.c.channels.Add(-1)
 	ss.srv.closeChannel(ss.c)
+}
+
+// liveStart is the session as it goes live (live.go): a shell or a
+// command with a terminal the server granted, at the size the user
+// last asked for; nil for any other.
+func (f *first) liveStart(granted bool) *liveStart {
+	if !granted || f.start.Type == "subsystem" {
+		return nil
+	}
+	ls := &liveStart{}
+	for _, r := range f.setup {
+		var p ptyReq
+		if r.Type == "pty-req" && ssh.Unmarshal(r.Payload, &p) == nil {
+			ls.cols, ls.rows = int(p.Columns), int(p.Rows)
+		}
+	}
+	var w winchReq
+	if f.winch != nil && ssh.Unmarshal(f.winch, &w) == nil {
+		ls.cols, ls.rows = int(w.Columns), int(w.Rows)
+	}
+	ls.cols, ls.rows = termSize(ls.cols), termSize(ls.rows)
+	return ls
 }

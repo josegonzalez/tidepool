@@ -510,7 +510,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		Allow: gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions,
-		Notice: gateway.ServerNotice(vmSvc), Clock: c.clock, Logger: logger})
+		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Clock: c.clock, Logger: logger})
 	authSvc.OnUserDisabled(gw.UserDisabled)
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
@@ -554,7 +554,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
-		Homes: homeSvc, Offboard: offboarder, Terminal: true})
+		Homes: homeSvc, Offboard: offboarder, Terminal: true, Live: gw})
 	if err != nil {
 		return err
 	}
@@ -637,6 +637,14 @@ func (c *ServerCommand) run(ctx context.Context) error {
 						return nil, err
 					}
 					return s, nil
+				},
+				// Live view and joins (§7.17.2) take the gateway's too.
+				Join: func(ctx context.Context, r gateway.JoinRequest) (terminal.Watcher, error) {
+					w, err := gw.Join(ctx, r)
+					if err != nil {
+						return nil, err
+					}
+					return w, nil
 				}})(r)
 			webUI.MountStreams(r)
 			agentbin.Mount(agentBinOpts)(r)

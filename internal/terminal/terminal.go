@@ -60,6 +60,9 @@ type Options struct {
 	Servers func(ctx context.Context, id string) (vms.VM, error)
 	// Open opens a session (gateway.Server.OpenWeb). Required.
 	Open func(ctx context.Context, r gateway.WebRequest) (Session, error)
+	// Join, when set, watches or joins a live session
+	// (gateway.Server.Join), for the live view's route (live.go).
+	Join func(ctx context.Context, r gateway.JoinRequest) (Watcher, error)
 	// ClientIP is the request's client address. Required.
 	ClientIP func(r *http.Request) string
 	// MaxMessage is the most bytes in one message from the browser;
@@ -140,6 +143,9 @@ func Mount(o Options) func(chi.Router) {
 	}
 	return func(r chi.Router) {
 		r.Get(Route, func(w http.ResponseWriter, r *http.Request) { serve(w, r, o) })
+		if o.Join != nil {
+			r.Get(LiveRoute, func(w http.ResponseWriter, r *http.Request) { serveLive(w, r, o) })
+		}
 	}
 }
 

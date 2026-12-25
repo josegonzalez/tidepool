@@ -10,8 +10,10 @@
      recording and jumps the player to them (static/player/player.js); opened from
      a match on the sessions page, it starts there with the search
      filled in. The archive card (partials/sessions.html) says where the
-     recording is and fetches an archived one back (PRD §7.16). Export
-     bundle, Legal hold and live view join with their features. */}}
+     recording is and fetches an archived one back (PRD §7.16). A live
+     session offers Watch and Join, as the viewer may, in place of the
+     timeline (PRD §14.4, live.go). Export bundle and Legal hold join
+     with their features. */}}
 {{define "head" -}}
 {{- if .Page}}{{if .Page.CastURL}}
   <link rel="stylesheet" href="{{asset "vendor/asciinema-player.css"}}">
@@ -36,6 +38,9 @@
     </p>
     {{- with .Command}}
     <p class="session-command mono"><span class="visually-hidden">Command: </span>{{.}}</p>
+    {{- end}}
+    {{- if or .WatchHref .JoinHref}}
+    <div class="session-actions" data-live-actions>{{template "live-actions" .}}</div>
     {{- end}}
     {{- if .CastURL}}
     <div class="session-actions">

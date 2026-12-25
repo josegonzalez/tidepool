@@ -2680,6 +2680,24 @@ func (e RehydrateRecordingParamsRetry) Valid() bool {
 	}
 }
 
+// Defines values for WatchSessionParamsMode.
+const (
+	View  WatchSessionParamsMode = "view"
+	Write WatchSessionParamsMode = "write"
+)
+
+// Valid indicates whether the value is a known member of the WatchSessionParamsMode enum.
+func (e WatchSessionParamsMode) Valid() bool {
+	switch e {
+	case View:
+		return true
+	case Write:
+		return true
+	default:
+		return false
+	}
+}
+
 // Access defines model for Access.
 type Access struct {
 	Groups []struct {
@@ -6371,6 +6389,15 @@ type ListSessionsParams struct {
 	// Limit The most items to return.
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// WatchSessionParams defines parameters for WatchSession.
+type WatchSessionParams struct {
+	// Mode `write` to ask to join read-write; view-only otherwise.
+	Mode *WatchSessionParamsMode `form:"mode,omitempty" json:"mode,omitempty"`
+}
+
+// WatchSessionParamsMode defines parameters for WatchSession.
+type WatchSessionParamsMode string
 
 // ListSessionMatchesParams defines parameters for ListSessionMatches.
 type ListSessionMatchesParams struct {

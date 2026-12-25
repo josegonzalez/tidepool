@@ -421,6 +421,9 @@ type serverDetailView struct {
 	// served; ShowSessions says they are.
 	Sessions     []sessionView
 	ShowSessions bool
+	// Joins are the join requests waiting on the viewer's sessions to
+	// the server, nil when live view isn't served (live.go).
+	Joins *joinsView
 	// Storage is the storage card, nil when the server has no volumes.
 	Storage *storageView
 	// Sync is the sync home card, nil when the server's home isn't a
@@ -568,6 +571,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		return
 	}
 	d.ShowSessions = u.sessions != nil
+	d.Joins = u.joins(r, v.ID)
 	if d.Storage, err = u.storage(r.Context(), v); err != nil {
 		u.serversFailed(w, r, err)
 		return

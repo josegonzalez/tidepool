@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"io"
 	"sync"
 
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -83,7 +82,7 @@ func (t *tapped) startNotice() <-chan struct{} {
 	go func() {
 		defer close(done)
 		if msg := ct.ss.srv.o.Notice(ctx, ct.ss.target); msg != "" {
-			_, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n")
+			t.noticeWait(msg)
 		}
 	}()
 	return done
@@ -108,12 +107,12 @@ func ServerNotice(servers HomeNoticer) func(ctx context.Context, t Target) strin
 
 // Notify writes msg, as `tidepool: <msg>`, on the stderr of each session
 // the gateway carries to the server vmID, and returns how many it wrote
-// to. Each write runs in a goroutine of its own, so a session whose
-// client reads slowly holds up no other.
+// to. Each goes out in order with the session's other notices, so a
+// session whose client reads slowly holds up no other (tapped.notice).
 func (s *Server) Notify(vmID, msg string) int {
 	ts := s.notices.of(vmID)
 	for _, t := range ts {
-		go func() { _, _ = io.WriteString(t.down.Stderr(), "tidepool: "+msg+"\r\n") }()
+		t.notice(msg)
 	}
 	return len(ts)
 }
