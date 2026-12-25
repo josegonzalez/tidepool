@@ -23,6 +23,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      # GitHub's runners have CPUs of different speeds, so a job's time is
+      # best compared with one on the same model.
+      - name: Show the runner's CPU
+        run: grep -m 1 'model name' /proc/cpuinfo
       # A checkout takes seconds, but a fetch whose connection to GitHub
       # hangs waits 5 minutes before the action retries it. Give up on it
       # after a minute and check out once more.
@@ -59,6 +63,14 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-ci-test-
+      # Go sets the time of a build cache file it uses when that time is
+      # more than an hour old. Dating the restored files two hours back
+      # shows, at the end of a run on main, which ones the run used, so
+      # only those are saved. Without it the cache kept everything that
+      # any run of the last hours had made, four times what one run
+      # needs, and took up to 45 seconds to restore.
+      - name: Date the restored build cache back
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -exec touch -d '2 hours ago' {} +; fi
       - name: Restore golangci-lint results
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -110,14 +122,9 @@ jobs:
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
-      # Go sets the time of a build cache file it uses when that time is
-      # more than an hour old, so a file older than three hours wasn't used
-      # by this run. Dropping those keeps the saved cache to what one run
-      # needs instead of everything the last five days built, which made
-      # it slow to restore.
       - name: Drop build cache files this run didn't use
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +180 -delete; fi
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +90 -delete; fi
       - name: Save Go modules and build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -147,6 +154,8 @@ jobs:
   docker-provider:
     runs-on: ubuntu-latest
     steps:
+      - name: Show the runner's CPU
+        run: grep -m 1 'model name' /proc/cpuinfo
       # A checkout takes seconds, but a fetch whose connection to GitHub
       # hangs waits 5 minutes before the action retries it. Give up on it
       # after a minute and check out once more.
@@ -206,6 +215,9 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-ci-docker-provider-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-ci-docker-provider-
+      # As in the test job: shows which build cache files the run used.
+      - name: Date the restored build cache back
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -exec touch -d '2 hours ago' {} +; fi
       # tail returns when the install's process is gone.
       - name: Wait for OpenSSH and mosh
         timeout-minutes: 5
@@ -235,11 +247,9 @@ jobs:
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
-      # As in the test job: a build cache file older than three hours
-      # wasn't used by this run.
       - name: Drop build cache files this run didn't use
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +180 -delete; fi
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +90 -delete; fi
       - name: Save Go modules and build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -252,6 +262,8 @@ jobs:
   ui:
     runs-on: ubuntu-latest
     steps:
+      - name: Show the runner's CPU
+        run: grep -m 1 'model name' /proc/cpuinfo
       # A checkout takes seconds, but a fetch whose connection to GitHub
       # hangs waits 5 minutes before the action retries it. Give up on it
       # after a minute and check out once more.
@@ -284,6 +296,9 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-ci-ui-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-ci-ui-
+      # As in the test job: shows which build cache files the run used.
+      - name: Date the restored build cache back
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -exec touch -d '2 hours ago' {} +; fi
       # The npm tarballs scripts/uideps.sh verifies, the browser tests' npm
       # cache and Playwright's Chromium are keyed by the lockfiles that pin
       # them, so a cache only ever holds the pinned versions.
@@ -326,11 +341,9 @@ jobs:
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
-      # As in the test job: a build cache file older than three hours
-      # wasn't used by this run.
       - name: Drop build cache files this run didn't use
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +180 -delete; fi
+        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +90 -delete; fi
       - name: Save Go modules and build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

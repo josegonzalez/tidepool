@@ -67,8 +67,11 @@ docker run --rm \
 description = "Run unit tests and fail below 95% total coverage"
 run = "./scripts/coverage.sh"
 
+# GOGC=400 lets the linters use more memory and collect garbage less
+# often, which took a fifth less CPU time when measured on CI.
 [tasks."lint:go"]
 description = "Run golangci-lint"
+env = { GOGC = "400" }
 run = "golangci-lint run ./..."
 
 [tasks."lint:shell"]
@@ -100,11 +103,14 @@ depends = ["lint:go", "lint:shell", "lint:tofu"]
 
 [tasks."test:bats"]
 description = "Run the shell script tests"
-# Each test works in its own BATS_TEST_TMPDIR, so they run side by side
-# when GNU parallel, which bats needs for that, is installed.
+# Each file's tests work in their own BATS_TEST_TMPDIR, so the files run
+# side by side when GNU parallel, which bats needs for that, is
+# installed. The tests of one file run in turn: most take a fraction of a
+# second, less than starting each through parallel does, so running them
+# side by side too takes twice as long on CI's four cores.
 run = '''
 if command -v parallel >/dev/null; then
-  bats --jobs "$(getconf _NPROCESSORS_ONLN)" test/bats
+  bats --jobs "$(getconf _NPROCESSORS_ONLN)" --no-parallelize-within-files test/bats
 else
   bats test/bats
 fi
