@@ -3,6 +3,8 @@ package homesync_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -516,5 +518,40 @@ func TestWorker(t *testing.T) {
 	}
 	if _, err := homesync.Drive(context.Background(), homesync.Job{}, io.Discard, strings.NewReader("{\n"), s); err == nil {
 		t.Error("a garbage worker gave a result")
+	}
+}
+
+// TestNoSeedLeftovers: a file that a write of the secrets that was killed
+// left is neither pushed nor, when an older agent pushed it, restored.
+func TestNoSeedLeftovers(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	left, src := ".config/.tidepool-seed-"+rand.Text(), t.TempDir()
+	write(t, src, "a.txt", "alpha", 0o644)
+	write(t, src, left, "half a secret", 0o600)
+	write(t, src, ".tidepool-seed-notes", "mine", 0o644)
+	res, err := run(t, s, homesync.OpPush, src, nil, 0)
+	if err != nil || res.Files != 2 {
+		t.Fatalf("push = %+v, %v", res, err)
+	}
+	b, _ := s.fake.Get(prefix + homesync.ManifestKey)
+	man, err := homesync.ReadManifest(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range man.Entries {
+		if en.Path == "a.txt" {
+			en.Path = left
+			man.Entries = append(man.Entries, en)
+			break
+		}
+	}
+	if b, err = json.Marshal(man); err != nil {
+		t.Fatal(err)
+	}
+	s.fake.Put(prefix+homesync.ManifestKey, b)
+	dst := t.TempDir()
+	if res, err := run(t, s, homesync.OpRestore, dst, nil, 0); err != nil || res.Files != 2 || exists(dst, left) || read(t, dst, "a.txt") != "alpha" {
+		t.Errorf("restore = %+v, %v", res, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 
@@ -93,6 +95,52 @@ func TestHomeApplyLists(t *testing.T) {
 	c := &HomeApplyCommand{apiCommand: apiCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev")}}
 	if _, ok := c.AutocompleteFlags()["--yes"]; !ok {
 		t.Error("--yes isn't completed")
+	}
+}
+
+// TestHomeWriteAskedToEnd: a home-write that is asked to end while its
+// seed still comes leaves no half written file, and says what it wrote.
+func TestHomeWriteAskedToEnd(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	var seed bytes.Buffer
+	st := homeseed.NewStream(&seed)
+	if err := errors.Join(st.File(".profile", 0o644, []byte("x")), st.File(".npmrc", 0o600, bytes.Repeat([]byte("s"), 1024))); err != nil {
+		t.Fatal(err)
+	}
+	in, feed := io.Pipe()
+	defer func() { _ = feed.Close() }()
+	ctx, ask := context.WithCancel(t.Context())
+	defer ask()
+	var out bytes.Buffer
+	c := &HomeWriteCommand{Meta: *command.NewMeta(ctx, "tidepool", "dev"), stdin: in, stdout: &out}
+	code := make(chan int, 1)
+	go func() { code <- c.Run([]string{"--into", home}) }()
+	// All but the end of the second file's content.
+	if _, err := feed.Write(seed.Bytes()[:3*512+100]); err != nil {
+		t.Fatal(err)
+	}
+	entries := func() []os.DirEntry { l, _ := os.ReadDir(home); return l }
+	for end := time.Now().Add(30 * time.Second); len(entries()) < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the write didn't get to the second file")
+		}
+	}
+	ask()
+	select {
+	case got := <-code:
+		if got == 0 {
+			t.Error("the write that was ended succeeded")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write goes on")
+	}
+	var res homeseed.Result
+	if json.Unmarshal(out.Bytes(), &res) != nil || !slices.Equal(res.Written, []string{".profile"}) {
+		t.Errorf("it said %q", out.String())
+	}
+	if left := entries(); len(left) != 1 || left[0].Name() != ".profile" {
+		t.Errorf("the home holds %v", left)
 	}
 }
 

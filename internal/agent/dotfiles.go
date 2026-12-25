@@ -89,11 +89,16 @@ const readScript = `script=$(cat) && eval "$script"`
 // Stdin, and nothing without one: its input is /dev/null.
 type OwnerRunner func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error
 
-// execOwner runs commands with the account's uid, gid and groups, their
+// execOwner runs commands as execOwnerWait does, with the agent's own
+// wait.
+func execOwner(dir string) OwnerRunner { return execOwnerWait(dir, askedWait) }
+
+// execOwnerWait runs commands with the account's uid, gid and groups, their
 // output in a file in dir, as runCommand's, so a daemon a script leaves
-// running doesn't hold the command up. An agent that isn't root runs
-// only an account of its own uid.
-func execOwner(dir string) OwnerRunner {
+// running doesn't hold the command up. A command whose ctx ends is asked
+// to end, and killed when it hasn't after wait (askFirst). An agent that
+// isn't root runs only an account of its own uid.
+func execOwnerWait(dir string, wait time.Duration) OwnerRunner {
 	return func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error {
 		if dir != "" {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -116,6 +121,7 @@ func execOwner(dir string) OwnerRunner {
 		}
 		cmd.WaitDelay = commandWait
 		setProcessGroup(cmd)
+		askFirst(cmd, wait)
 		switch euid := os.Geteuid(); {
 		case euid == 0:
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: c.Groups} // #nosec G115 -- checked above 0.
@@ -1017,8 +1023,9 @@ func (r *ownerRun) remoteEnv(ctx context.Context, docker string, rec *devcontain
 // says whether one is. The run isn't the stream's: it goes on when the
 // stream or its tunnel ends, on a limit of its own, and reports what it
 // does in dotfiles messages (dotfilesRun). An upgrade waits for it, and
-// none starts while an upgrade waits or may replace the process, or once
-// a stop's final push began (finalPush).
+// none starts while an upgrade waits or may replace the process. A stop
+// ends it before the final push, and none starts once that began
+// (startWriting).
 func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
 	if h.Probe {
@@ -1050,23 +1057,18 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 	if life == nil || (*life).Err() != nil {
 		return tunnel.DotfilesAnswer{Error: "the agent is stopping"}
 	}
-	a.stop.mu.Lock()
-	defer a.stop.mu.Unlock()
-	if a.stop.stopping() {
-		return tunnel.DotfilesAnswer{Error: stoppingError}
-	}
-	release, ok := a.boot.hold()
-	if !ok {
-		return tunnel.DotfilesAnswer{Error: upgradingError}
+	ctx, ended, err := a.startWriting(*life)
+	if err != nil {
+		return tunnel.DotfilesAnswer{Error: err.Error()}
 	}
 	// One at a time, the bootstrap's step among them.
 	if !o.mu.TryLock() {
-		release()
+		ended()
 		return tunnel.DotfilesAnswer{Busy: true}
 	}
 	a.dots.Go(func() {
-		defer release()
-		end, last := a.dotfilesRun(*life, *acct, h.Run)
+		defer ended()
+		end, last := a.dotfilesRun(ctx, *acct, h.Run)
 		// The run is over for the control server once it has the end, so
 		// another may start before anything can send it, which takes
 		// dotMu.
@@ -1097,11 +1099,17 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 			return gen.AgentDotfilesMessage{Run: run, Status: status, Detail: &d}
 		})
 	}
-	res, err := o.runDotfiles(ctx, acct, func(what string) {
-		a.out.sendRaw(tunnel.MessageDotfiles, message(gen.BootstrapStatusStarted, what, ""))
-	})
+	var res ownerResult
+	err := a.homeThere(ctx)
+	if err == nil {
+		res, err = o.runDotfiles(ctx, acct, func(what string) {
+			a.out.sendRaw(tunnel.MessageDotfiles, message(gen.BootstrapStatusStarted, what, ""))
+		})
+	}
 	status, end := gen.BootstrapStatusFailed, []byte(nil)
 	switch {
+	case err != nil && errors.Is(context.Cause(ctx), errStopping):
+		end = message(status, "the dotfiles run was ended: "+errStopping.Error(), "")
 	case err != nil:
 		end = message(status, "the dotfiles didn't run: "+strings.ReplaceAll(err.Error(), "\n", " "), "")
 	case !res.ok():

@@ -57,7 +57,7 @@ func TestUpgradeWaitsForTheBootstrap(t *testing.T) {
 	release := u.hold()
 	// The run is under way when the tunnel opens, as one an earlier
 	// tunnel started.
-	u.boot.plan(t.Context(), testPlan("r1", gen.SetupScript))
+	u.boot.plan(t.Context(), testPlan("r1", gen.SetupScript), u.boot.epoch())
 	run(t, u.Agent)
 	eventually(t, "the hold", func() bool {
 		return strings.Contains(u.logs.String(), "holding the upgrade until the bootstrap ends") && u.boot.busy()
@@ -269,7 +269,7 @@ func TestRollbackWaitsForTheBootstrap(t *testing.T) {
 	saveState(t, dir, upgradeState{Pending: &pendingUpgrade{From: "1.0.0", To: "2.0.0"}})
 	u.resumeUpgrade()
 	release := u.hold()
-	u.boot.plan(t.Context(), testPlan("r1", gen.SetupScript))
+	u.boot.plan(t.Context(), testPlan("r1", gen.SetupScript), u.boot.epoch())
 	rolled := make(chan bool, 1)
 	go func() { rolled <- u.trialFault(t.Context(), &tunnel.StatusError{Status: 400}) }()
 	select {
@@ -287,7 +287,7 @@ func TestRollbackWaitsForTheBootstrap(t *testing.T) {
 	saveState(t, u2.dir, upgradeState{Pending: &pendingUpgrade{From: "1.0.0", To: "2.0.0"}})
 	u2.resumeUpgrade()
 	u2.hold()
-	u2.boot.plan(t.Context(), testPlan("r1", gen.SetupScript))
+	u2.boot.plan(t.Context(), testPlan("r1", gen.SetupScript), u2.boot.epoch())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if u2.trialFault(ctx, &tunnel.StatusError{Status: 400}) {
@@ -343,7 +343,7 @@ func TestClaimWaitsForAStoppingRun(t *testing.T) {
 	b2.booter.mu.Lock()
 	b2.claimed = true
 	b2.cancel, b2.done = func() {}, closedChan()
-	b2.planLocked(t.Context(), testPlan("r2", gen.Sshd))
+	b2.planLocked(t.Context(), testPlan("r2", gen.Sshd), b2.pauses)
 	deferred := b2.deferred != nil
 	b2.booter.mu.Unlock()
 	if !deferred {

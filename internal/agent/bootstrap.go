@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -115,6 +116,14 @@ type booter struct {
 	// dotfiles they asked for (hold). held is closed when the last ends.
 	holds int
 	held  chan struct{}
+	// paused counts the stops that keep a run from starting (pause), and
+	// pauses all there ever were: a plan read before one began may name
+	// the run it ended. replan, when set, has the plan read again, which
+	// again asks for once nothing is paused: a run was ended, or a plan
+	// passed over.
+	paused, pauses int
+	again          bool
+	replan         func()
 	// waiting counts the upgrades and rollbacks that wait for the holds
 	// and the run under way to end (await).
 	waiting int
@@ -140,27 +149,28 @@ type booter struct {
 
 // deferredPlan is a plan that came while an upgrade held the booter.
 type deferredPlan struct {
-	ctx context.Context
-	p   gen.AgentBootstrap
+	ctx  context.Context
+	p    gen.AgentBootstrap
+	seen int
 }
 
 // plan takes the server's plan, read after a tunnel opened: it starts a
 // run it names that isn't the one under way, sends again the end of the
 // run it names that already ended, and stops one the server no longer
-// wants.
-func (b *booter) plan(ctx context.Context, p gen.AgentBootstrap) {
+// wants. seen is what epoch said before the plan was read.
+func (b *booter) plan(ctx context.Context, p gen.AgentBootstrap, seen int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.claimed {
 		b.log.Info("agent: an upgrade is under way; the bootstrap waits for it")
-		b.deferred = &deferredPlan{ctx: ctx, p: p}
+		b.deferred = &deferredPlan{ctx: ctx, p: p, seen: seen}
 		return
 	}
-	b.planLocked(ctx, p)
+	b.planLocked(ctx, p, seen)
 }
 
 // planLocked is plan, with b.mu held.
-func (b *booter) planLocked(ctx context.Context, p gen.AgentBootstrap) {
+func (b *booter) planLocked(ctx context.Context, p gen.AgentBootstrap, seen int) {
 	run := ""
 	if p.Bootstrap && p.Run != nil {
 		run = *p.Run
@@ -171,10 +181,17 @@ func (b *booter) planLocked(ctx context.Context, p gen.AgentBootstrap) {
 		}
 		return
 	}
+	if run != "" && b.passOver(seen) {
+		return
+	}
 	b.stopLocked()
-	// An upgrade may have claimed the booter while the run ended.
+	// An upgrade may have claimed the booter while the run ended, or a
+	// stop begun.
 	if b.claimed {
-		b.deferred = &deferredPlan{ctx: ctx, p: p}
+		b.deferred = &deferredPlan{ctx: ctx, p: p, seen: seen}
+		return
+	}
+	if run != "" && b.passOver(seen) {
 		return
 	}
 	b.run, b.result = run, nil
@@ -199,7 +216,67 @@ func (b *booter) planLocked(ctx context.Context, p gen.AgentBootstrap) {
 	}()
 }
 
-// stopLocked ends the run under way and waits for it.
+// epoch counts the stops there were (pause), for a plan about to be read.
+func (b *booter) epoch() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pauses
+}
+
+// passOver reports whether the run of a plan read at seen may not start,
+// with b.mu held: a stop is under way, or began since and may have ended
+// that very run. The plan is read again once it may.
+func (b *booter) passOver(seen int) bool {
+	if b.paused == 0 && seen == b.pauses {
+		return false
+	}
+	b.again = true
+	b.readAgain()
+	return true
+}
+
+// readAgain has the plan read again when one is due and nothing is
+// paused, with b.mu held.
+func (b *booter) readAgain() {
+	if b.again && b.paused == 0 {
+		b.again = false
+		if b.replan != nil {
+			b.replan()
+		}
+	}
+}
+
+// pause ends the run under way for a stop, and keeps any from starting
+// until resume. The channel it returns closes once the run ended; it is
+// nil when there is none. The control server ended that run as the server
+// began to stop, so it is forgotten: should the server go on, its plan
+// names a new one, which does all of the steps.
+func (b *booter) pause() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused++
+	b.pauses++
+	if b.cancel == nil || b.result != nil {
+		return b.done
+	}
+	// cancel stays set, so the next run waits for this one's end.
+	b.cancel()
+	b.run, b.again = "", true
+	return b.done
+}
+
+// resume ends a pause, and has the plan read again when the pause ended a
+// run or passed over a plan.
+func (b *booter) resume() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused--
+	b.readAgain()
+}
+
+// stopLocked ends the run under way and waits for it, for writersWait at
+// most: one that doesn't end by then does nothing more, and the next goes
+// on without it.
 func (b *booter) stopLocked() {
 	if b.cancel == nil {
 		return
@@ -210,7 +287,17 @@ func (b *booter) stopLocked() {
 	// done stays set while the run ends, so the booter is busy and an
 	// upgrade can't claim it in the meantime.
 	b.mu.Unlock()
-	<-done
+	clk := b.steps.clock
+	if clk == nil {
+		clk = clock.New()
+	}
+	late := clk.NewTimer(writersWait)
+	defer late.Stop()
+	select {
+	case <-done:
+	case <-late.C():
+		b.log.Warn("agent: the bootstrap run doesn't end; going on without it", slog.String("waited", writersWait.String()))
+	}
 	b.mu.Lock()
 	if b.done == done {
 		b.done = nil
@@ -260,7 +347,7 @@ func (b *booter) release() {
 	b.claimed = false
 	if d := b.deferred; d != nil {
 		b.deferred = nil
-		b.planLocked(d.ctx, d.p)
+		b.planLocked(d.ctx, d.p, d.seen)
 	}
 }
 
@@ -370,7 +457,11 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 			b.pruneSecrets(ctx, p)
 			pruned = true
 		}
-		if err := b.step(ctx, run, step, p); err != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = b.step(ctx, run, step, p)
+		}
+		if err != nil {
 			// The run's own error leaves masked too, as its steps' do.
 			msg := maskSecrets(err.Error(), b.steps.owner.secretValues(p.Account))
 			return fit(tunnel.MaxBootstrapBody, keepStart(msg, maxReportedError), "", func(e string) any {
@@ -710,6 +801,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 	wait := Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand}
 	for ctx.Err() == nil {
 		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		seen := a.boot.epoch()
 		p, err := a.readPlan(rctx, id)
 		cancel()
 		if errors.Is(err, errNoPlan) {
@@ -723,7 +815,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.homes.set(p, serverID(id))
 			a.direct.apply(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
-			a.boot.plan(runCtx, p)
+			a.boot.plan(runCtx, p, seen)
 			// The end of a dotfiles run or a secrets refresh the last
 			// tunnel didn't take.
 			a.sendDotfilesEnd()
@@ -786,6 +878,7 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 		}
 		retry = nil
 		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		seen := a.boot.epoch()
 		p, err := a.readPlan(rctx, id)
 		cancel()
 		if err != nil {
@@ -804,7 +897,7 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 		a.direct.apply(p, serverID(id))
 		a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 		if p.Bootstrap {
-			a.boot.plan(runCtx, p)
+			a.boot.plan(runCtx, p, seen)
 		}
 	}
 }

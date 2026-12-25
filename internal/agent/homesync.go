@@ -126,7 +126,14 @@ type syncer struct {
 	// loop is the periodic push's, while one runs.
 	loop context.CancelFunc
 	// push serializes restores and pushes.
-	push sync.Mutex
+	push ctxLock
+	// partial, with push held, is whether the last restore didn't
+	// finish, as one a stop ended: the home may hold only some of its
+	// files, so it isn't pushed over the stored ones.
+	partial bool
+	// left, with push held, closes once a worker ends that was given up
+	// on (work), nil when there is none.
+	left <-chan struct{}
 	// noteNew is told whether a sync_restore step found the owner's home
 	// new, and whether the server is the home's writer, for the
 	// home_seed and dotfiles steps after it (§7.9.2.1, §7.20.1).
@@ -249,7 +256,7 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 // server.
 func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
 	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: s.vmID, Final: final}
-	res, err := s.runner.Run(ctx, job, uid, gid, s.broker(req))
+	res, err := s.work(ctx, job, uid, gid, s.broker(req))
 	rep := gen.AgentSyncReport{Kind: gen.AgentSyncReportKind(op), Ok: err == nil}
 	if err != nil {
 		msg := keepStart(err.Error(), 2048)
@@ -274,6 +281,37 @@ func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.Agent
 	return res, err
 }
 
+// work runs the worker, with push held, and returns ctx's error when it
+// hasn't ended soon after ctx did, as a killed one that another process
+// of the owner's traces, which the agent can't collect: nothing waits for
+// it past its limit but the next worker (unlockPush).
+func (s *syncer) work(ctx context.Context, job homesync.Job, uid, gid int, broker homesync.Broker) (homesync.Result, error) {
+	var res homesync.Result
+	var err error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		res, err = s.runner.Run(ctx, job, uid, gid, broker)
+	}()
+	if waitDone(ctx, ended); !endsWithin(ended, killedWait) {
+		s.left = ended
+		return homesync.Result{}, fmt.Errorf("the sync worker doesn't end: %w", ctx.Err())
+	}
+	return res, err
+}
+
+// unlockPush lets the next restore or push run, once a worker that was
+// given up on ended.
+func (s *syncer) unlockPush() {
+	left := s.left
+	s.left = nil
+	if left == nil {
+		s.push.unlock()
+		return
+	}
+	go func() { <-left; s.push.unlock() }()
+}
+
 // restore is the sync_restore step: it takes the lease when it is free,
 // pushes a holder's unpushed changes, and otherwise restores the home.
 func (s *syncer) restore(ctx context.Context) (string, error) {
@@ -284,8 +322,10 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 	if uid <= 0 || gid <= 0 {
 		return "", errors.New("the account has no uid and gid to sync the home as")
 	}
-	s.push.Lock()
-	defer s.push.Unlock()
+	if err := s.push.lock(ctx); err != nil {
+		return "", errSyncUnderWay(err)
+	}
+	defer s.unlockPush()
 	l, err := s.lease(ctx, req, true)
 	if err != nil {
 		return "", fmt.Errorf("taking the sync home's write lease: %w", err)
@@ -294,6 +334,7 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		// The home holds changes object storage doesn't: never restored
 		// over. A push that fails is reported, and the server comes up
 		// keeping them and the lease, and pushes again on its interval.
+		s.partial = false
 		s.note(false, true)
 		res, err := s.run(ctx, homesync.OpPush, false, plan, uid, gid, req)
 		if err != nil {
@@ -302,10 +343,12 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		}
 		return fmt.Sprintf("pushed the changes this server kept (%d files, %d bytes); it holds the write lease", res.Files, res.Bytes), nil
 	}
+	s.partial = true
 	res, err := s.run(ctx, homesync.OpRestore, false, plan, uid, gid, req)
 	if err != nil {
 		return "", err
 	}
+	s.partial = false
 	// Only the writer's home is new: a reader, as a snapshot_copy one
 	// that restores a snapshot, never pushes, so a seed it wrote would
 	// never reach the home (§7.9.2.1).
@@ -328,26 +371,43 @@ func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 	if plan == nil || req == nil {
 		return false, errNoSyncPlan
 	}
-	s.push.Lock()
-	defer s.push.Unlock()
+	if err := s.push.lock(ctx); err != nil {
+		return false, errSyncUnderWay(err)
+	}
+	defer s.unlockPush()
 	l, err := s.lease(ctx, req, false)
 	if err != nil {
 		return false, err
 	}
-	if l.Role != gen.AgentSyncLeaseRoleWriter || !l.Ready {
+	if l.Role != gen.AgentSyncLeaseRoleWriter || !l.Ready || s.partial {
 		return false, nil
 	}
 	_, err = s.run(ctx, homesync.OpPush, final, plan, uid, gid, req)
 	return err == nil, err
 }
 
+// errSyncUnderWay is a wait for the restore or push under way that ended
+// with err.
+func errSyncUnderWay(err error) error {
+	return fmt.Errorf("waiting for the sync under way to end: %w", err)
+}
+
+// finalPushLimit bounds a final push, with the wait for what writes into
+// the home and for a push before it, as the control server's own limit on
+// it does (vms.finalPushTimeout): what the push refuses may start again
+// then.
+const finalPushLimit = 10 * time.Minute
+
 // serve answers a sync stream, which the control server opens before it
 // stops or terminates the server: it makes the final push now and writes
-// the outcome.
+// the outcome, at its limit also when the worker or what writes into the
+// home doesn't end.
 func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	if err := st.Accept(); err != nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, finalPushLimit)
+	defer cancel()
 	pushed := func(error) {}
 	if s.quiesce != nil {
 		pushed = s.quiesce(ctx)
@@ -359,6 +419,26 @@ func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	}
 	_ = st.Finish(err)
 }
+
+// ctxLock is a mutex whose wait ends with a context.
+type ctxLock struct {
+	once sync.Once
+	c    chan struct{}
+}
+
+// lock takes the lock, or returns ctx's error when that ends first.
+func (l *ctxLock) lock(ctx context.Context) error {
+	l.once.Do(func() { l.c = make(chan struct{}, 1) })
+	select {
+	case l.c <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// unlock lets the next take it.
+func (l *ctxLock) unlock() { <-l.c }
 
 // syncRequesterFor makes requests with cert, waiting and trying again
 // when the control server answers 429.

@@ -406,7 +406,7 @@ func (s steps) networkUnmount(ctx context.Context, a gen.AgentAccount, nh *gen.A
 type homeState struct {
 	// op is held by each run of a network home's script, so a mount and
 	// an unmount never run at once.
-	op       sync.Mutex
+	op       ctxLock
 	mu       sync.Mutex
 	account  gen.AgentAccount
 	nh       *gen.AgentNetworkHome
@@ -491,11 +491,19 @@ const localHomeNotice = "your network home couldn't be mounted, so this server h
 const unmountedHomeNotice = "your network home isn't mounted: the server restarted, and the agent couldn't mount it again; " +
 	"don't save files in your home until it is, as they land on the server's own disk; a stop and start tries again"
 
+// errMountUnderWay is a wait for the mount or unmount under way that
+// ended with err.
+func errMountUnderWay(err error) error {
+	return fmt.Errorf("waiting for the network home's mount under way to end: %w", err)
+}
+
 // networkMount is an attempt of the network_mount step.
 func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string, error) {
 	h := b.home()
-	h.op.Lock()
-	defer h.op.Unlock()
+	if err := h.op.lock(ctx); err != nil {
+		return "", errMountUnderWay(err)
+	}
+	defer h.op.unlock()
 	_, _, id := h.get()
 	out, isNew, err := b.steps.networkMount(ctx, p.Account, p.NetworkHome, id)
 	if err == nil {
@@ -531,8 +539,10 @@ func (b *booter) unmountFailed(ctx context.Context, home string, before bool) {
 // mounted, and reports whether the network home was mounted after all.
 func (b *booter) localHome(ctx context.Context, p gen.AgentBootstrap) (string, bool, error) {
 	h := b.home()
-	h.op.Lock()
-	defer h.op.Unlock()
+	if err := h.op.lock(ctx); err != nil {
+		return "", false, errMountUnderWay(err)
+	}
+	defer h.op.unlock()
 	out, isNew, mounted, err := b.steps.localHome(ctx, p.Account, p.NetworkHome)
 	if err == nil {
 		b.lastNew = isNew
@@ -587,8 +597,10 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 		return
 	}
 	h := b.home()
-	h.op.Lock()
-	defer h.op.Unlock()
+	if h.op.lock(ctx) != nil {
+		return
+	}
+	defer h.op.unlock()
 	if b.steps.sameBoot(b.log) || h.currentMode() == string(gen.AgentNetworkHomeModeLocal) {
 		return
 	}
@@ -648,15 +660,19 @@ func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 		// The limit starts before the wait for a mount under way, as the
 		// control server's does.
 		uctx, cancel := context.WithTimeout(ctx, unmountTimeout)
-		// A refresh of the secrets writes into the home, and holds it
-		// mounted: it ends first.
-		a.stopSecretsRefresh(uctx)
-		a.homes.op.Lock()
+		// What writes into the home, and holds it mounted, ends first,
+		// and nothing of it starts meanwhile.
+		unmounted := a.beginFinalPush(uctx)
 		var out string
-		_, _, id := a.homes.get()
-		out, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)
+		if err = a.homes.op.lock(uctx); err == nil {
+			_, _, id := a.homes.get()
+			out, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)
+			a.homes.op.unlock()
+		} else {
+			err = errMountUnderWay(err)
+		}
 		cancel()
-		a.homes.op.Unlock()
+		unmounted(err)
 		r = tunnel.UnmountResult{OK: err == nil, Output: keepEnd(out, maxStepOutput)}
 	}
 	if err != nil {
@@ -667,6 +683,39 @@ func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 		a.log.Info("agent: unmounted the network home")
 	}
 	_ = tunnel.WriteUnmountResult(s, r)
+}
+
+// homeThere is nil when the server's home is there to be written: when
+// it is a network home, one that is mounted, or a temporary one in its
+// place.
+func (a *Agent) homeThere(ctx context.Context) error {
+	_, nh, _ := a.homes.get()
+	return a.homeMounted(ctx, nh)
+}
+
+// homeMounted is homeThere for the network home nh, nil for another kind.
+// It waits for a mount under way. An unmount ends what writes into the
+// home before it begins (beginFinalPush), so a writer that asks this
+// first needn't hold the mount.
+func (a *Agent) homeMounted(ctx context.Context, nh *gen.AgentNetworkHome) error {
+	if nh == nil {
+		return nil
+	}
+	if err := a.homes.op.lock(ctx); err != nil {
+		return errMountUnderWay(err)
+	}
+	defer a.homes.op.unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.homes.currentMode() == string(gen.AgentNetworkHomeModeLocal) {
+		return nil
+	}
+	ok, err := a.boot.steps.mounted(nh.Home)
+	if err == nil && !ok {
+		err = errors.New("the network home isn't mounted")
+	}
+	return err
 }
 
 // unmountRequest reads an unmount stream's request.

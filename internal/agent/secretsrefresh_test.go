@@ -234,7 +234,12 @@ func TestStopEndsTheSecretsRefresh(t *testing.T) {
 		t.Errorf("unmount = %q, %v", out, err)
 	}
 	end(2, "the server is stopping")
-	// One that comes after finds no home.
+	// One that comes just after was asked for before the stop, and one
+	// that comes later finds no home.
+	if ans, err := tn.Secrets(t.Context(), 9); err == nil || ans.Started || !strings.Contains(err.Error(), stoppingError) {
+		t.Errorf("a refresh just after the unmount = %+v, %v", ans, err)
+	}
+	e.clock.Advance(finalPushHold)
 	start(3)
 	end(3, "the network home isn't mounted")
 	m.RemoveAll(mountInfo)
@@ -246,9 +251,14 @@ func TestStopEndsTheSecretsRefresh(t *testing.T) {
 	// A wait for a refresh that doesn't end is the stop's own limit.
 	stopped, cancel := context.WithCancel(t.Context())
 	cancel()
-	a.secRun.Store(&secretsRun{cancel: func(error) {}, done: make(chan struct{})})
-	a.stopSecretsRefresh(stopped)
-	a.secRun.Store(nil)
+	eventually(t, "a writer that doesn't end", func() bool {
+		_, ended, err := a.startWriting(t.Context())
+		if err == nil {
+			t.Cleanup(ended)
+		}
+		return err == nil
+	})
+	a.beginFinalPush(stopped)(errors.New("not unmounted"))
 }
 
 // onEnd is a tunnel that calls next with the type of each message that is

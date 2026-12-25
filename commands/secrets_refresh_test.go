@@ -116,7 +116,8 @@ func TestSecretsRefreshText(t *testing.T) {
 }
 
 // TestSecretsRefreshWait: following a refresh ends when --wait-timeout
-// runs out, and when the server stops meanwhile. The command follows
+// runs out, and, with the reason, when the server stops meanwhile. The
+// command follows
 // one the server's agent never reports the end of; its clock is fake.
 // It sets the environment, so it isn't parallel.
 func TestSecretsRefreshWait(t *testing.T) {
@@ -175,7 +176,7 @@ func TestSecretsRefreshWait(t *testing.T) {
 	if _, _, err := s.Service.Stop(s.Ctx, v.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-done; got.code == 0 || !strings.Contains(got.out, "so the secrets refresh ended with it") {
+	if got := <-done; got.code == 0 || !strings.Contains(got.out, "the secrets weren't refreshed: the server is stopping") {
 		t.Errorf("a server that stops = %d %q", got.code, got.out)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/objstore"
 )
 
@@ -289,7 +290,7 @@ func (e *Engine) restore(ctx context.Context) (Result, error) {
 	remote := map[string]bool{}
 	for _, en := range m.Entries {
 		remote[en.Path] = true
-		if e.match.Excluded(en.Path, en.Type == TypeDir) {
+		if e.match.Excluded(en.Path, en.Type == TypeDir) || seedTemp(en.Path, en.Type == TypeDir) {
 			continue
 		}
 		switch en.Type {
@@ -510,7 +511,7 @@ func (e *Engine) scan(old map[string]Entry, warn func(string)) ([]Entry, error) 
 			return nil
 		}
 		r := rel(e.Job.Root, p)
-		if e.match.Excluded(r, d.IsDir()) || strings.HasPrefix(path.Base(r), ".tidepool-sync-") {
+		if e.match.Excluded(r, d.IsDir()) || strings.HasPrefix(path.Base(r), ".tidepool-sync-") || seedTemp(r, d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -547,6 +548,12 @@ func (e *Engine) scan(old map[string]Entry, warn func(string)) ([]Entry, error) 
 	})
 	return out, err
 }
+
+// seedTemp reports whether p is a file a write of the home seed or of the
+// secrets that was killed left (homeseed.IsTemp): it may hold a part of a
+// secret, so it is never stored, and one an older agent stored never
+// restored.
+func seedTemp(p string, dir bool) bool { return !dir && homeseed.IsTemp(path.Base(p)) }
 
 // rel is p relative to root, slash-separated.
 func rel(root, p string) string {

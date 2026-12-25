@@ -100,6 +100,11 @@ func newBooter(t *testing.T) *testBooter {
 	return tb
 }
 
+// plan gives the booter a plan read just now.
+func (tb *testBooter) plan(ctx context.Context, p gen.AgentBootstrap) {
+	tb.booter.plan(ctx, p, tb.epoch())
+}
+
 func testPlan(run string, steps ...gen.BootstrapStep) gen.AgentBootstrap {
 	return gen.AgentBootstrap{Bootstrap: true, Run: &run, Steps: steps, Account: ada(true), SshCaKey: testCAKey,
 		SetupScript: "echo hi", Attempts: 3, BackoffSeconds: 10}

@@ -474,6 +474,35 @@ func (s *Service) transitionChecked(ctx context.Context, id string, from []State
 	return v, err
 }
 
+// endedRunsTx writes the end of the dotfiles run and the secrets refresh
+// the server has under way to its progress log, before the change to
+// state to that ends them: the agent's own report of it comes after, and
+// is dropped as of a run the server no longer has. One whose end never
+// came is over by now, so nothing is written of it.
+func (s *Service) endedRunsTx(ctx context.Context, tx *sql.Tx, id string, to State) error {
+	now := s.clock.Now().UTC()
+	var dotfiles, secrets sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT dotfiles_run_at, secrets_refresh_at FROM vms WHERE id = ?`, id).
+		Scan(&dotfiles, &secrets); err != nil {
+		return err
+	}
+	why := "the server is " + string(to)
+	if to == StateFailed {
+		why = "the server failed"
+	}
+	if dotfiles.Valid && now.Sub(dotfiles.Time) < dotfilesRunStale {
+		if err := s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepDotfiles, Status: StatusFailed,
+			Detail: "the dotfiles run was ended: " + why}); err != nil {
+			return err
+		}
+	}
+	if !secrets.Valid || now.Sub(secrets.Time) >= secretsRefreshStale {
+		return nil
+	}
+	return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: StatusFailed,
+		Detail: "the secrets weren't refreshed: " + why})
+}
+
 // setStateTx writes the server's new state, and its error for failed.
 func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, errMsg string) (VM, error) {
 	now := s.clock.Now().UTC()
@@ -510,6 +539,9 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 		q += `, terminated_at = ?`
 		args = append(args, now)
 		v.TerminatedAt = now
+	}
+	if err := s.endedRunsTx(ctx, tx, v.ID, to); err != nil {
+		return VM{}, err
 	}
 	if _, err := tx.ExecContext(ctx, q+` WHERE id = ?`, append(args, v.ID)...); err != nil {
 		return VM{}, err

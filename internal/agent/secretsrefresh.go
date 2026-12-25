@@ -21,8 +21,9 @@ const secretsRefreshTimeout = 2 * time.Minute
 // when the stream or its tunnel ends, on a limit of its own, and
 // reports its end in a secrets message (secretsRefresh). An upgrade
 // waits for it, and none starts while an upgrade waits or may replace the
-// process, or once a stop's final push began (finalPush). The bootstrap's secrets step and a refresh run one at a
-// time.
+// process. A stop ends it before the final push, and none starts once
+// that began (startWriting). The bootstrap's secrets step and a refresh
+// run one at a time.
 func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
 	if h.Probe {
@@ -50,28 +51,16 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 	if life == nil || (*life).Err() != nil {
 		return tunnel.DotfilesAnswer{Error: "the agent is stopping"}
 	}
-	a.stop.mu.Lock()
-	defer a.stop.mu.Unlock()
-	if a.stop.stopping() {
-		return tunnel.DotfilesAnswer{Error: stoppingError}
-	}
-	release, ok := a.boot.hold()
-	if !ok {
-		return tunnel.DotfilesAnswer{Error: upgradingError}
+	ctx, ended, err := a.startWriting(*life)
+	if err != nil {
+		return tunnel.DotfilesAnswer{Error: err.Error()}
 	}
 	if !o.secMu.TryLock() {
-		release()
+		ended()
 		return tunnel.DotfilesAnswer{Busy: true}
 	}
-	ctx, cancel := context.WithCancelCause(*life)
-	run := &secretsRun{cancel: cancel, done: make(chan struct{})}
-	a.secRun.Store(run)
 	a.dots.Go(func() {
-		defer release()
-		defer cancel(nil)
-		defer close(run.done)
-		// The next refresh may have started by then.
-		defer a.secRun.CompareAndSwap(run, nil)
+		defer ended()
 		end, last := a.secretsRefresh(ctx, h.Run)
 		// The refresh is over for the control server once it has the end,
 		// so another may start before anything can send it, which takes
@@ -83,31 +72,6 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 		a.sendSecretsEnd()
 	})
 	return tunnel.DotfilesAnswer{Started: true}
-}
-
-// secretsRun is a refresh under way: what stops it, and done, closed
-// once it ended.
-type secretsRun struct {
-	cancel context.CancelCauseFunc
-	done   chan struct{}
-}
-
-// errStopping ends a refresh as the server is about to stop.
-var errStopping = errors.New("the server is stopping")
-
-// stopSecretsRefresh ends the refresh under way, and waits for it to
-// end, or for ctx: a home about to be unmounted, or pushed for the last
-// time, is written no more.
-func (a *Agent) stopSecretsRefresh(ctx context.Context) {
-	run := a.secRun.Load()
-	if run == nil {
-		return
-	}
-	run.cancel(errStopping)
-	select {
-	case <-run.done:
-	case <-ctx.Done():
-	}
 }
 
 // secretsRefresh reads the plan again, so refs changed or removed since
@@ -140,9 +104,9 @@ func (a *Agent) secretsRefresh(ctx context.Context, run int64) ([]byte, tunnel.D
 	return end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
 }
 
-// refreshSecrets reads the plan and runs its secrets step. A network
-// home's mount is held while it runs, so nothing is written where the
-// home isn't mounted, as after an unmount for a stop.
+// refreshSecrets reads the plan and runs its secrets step. Nothing is
+// written where a network home isn't mounted, as after an unmount for a
+// stop, and an unmount ends the refresh before it begins.
 func (a *Agent) refreshSecrets(ctx context.Context) (string, error) {
 	id := a.seedID.Load()
 	p, err := a.readPlan(ctx, *id)
@@ -156,19 +120,8 @@ func (a *Agent) refreshSecrets(ctx context.Context) (string, error) {
 		return "", errors.New("the server has no owner's account yet")
 	}
 	a.account.Store(&p.Account)
-	if nh := p.NetworkHome; nh != nil {
-		a.homes.op.Lock()
-		defer a.homes.op.Unlock()
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		if a.homes.currentMode() != string(gen.AgentNetworkHomeModeLocal) {
-			if ok, err := a.boot.steps.mounted(nh.Home); err != nil {
-				return "", err
-			} else if !ok {
-				return "", errors.New("the network home isn't mounted")
-			}
-		}
+	if err := a.homeMounted(ctx, p.NetworkHome); err != nil {
+		return "", err
 	}
 	return a.boot.steps.fetchSecrets(ctx, p, true)
 }
