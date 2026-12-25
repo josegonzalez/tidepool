@@ -128,6 +128,10 @@ type Caller struct {
 	UserID string
 	Admin  bool
 	Perms  permissions.Permissions
+	// Login, UID and GID are the user's own account (§7.9.2), as an
+	// agent makes it on a host; only Options.Creator sets them.
+	Login    string
+	UID, GID int
 }
 
 // sees reports whether the caller can see the host (§7.26.4).

@@ -849,7 +849,7 @@ func (r refreshStreams) starter(typ string) func(ctx context.Context, h tunnel.H
 
 // ServeStream implements tunnel.StreamHandler.
 func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
-	if r.host != nil && r.host() && h.Type != tunnel.TypeRefresh {
+	if r.host != nil && r.host() && h.Type != tunnel.TypeRefresh && (h.Type != tunnel.TypeGuest || r.guest == nil) {
 		r.next.ServeStream(ctx, h, s)
 		return
 	}

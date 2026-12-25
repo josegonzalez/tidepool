@@ -786,7 +786,10 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	// certificate is offered: a machine that isn't the server never sees
 	// it.
 	hostKey := func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		return hostKeyRefusal(t, s.o.HostKeys.Check(ctx, t.Agent, key))
+		if err := hostKeyRefusal(t, s.o.HostKeys.Check(ctx, t.Agent, key)); err != nil {
+			return err
+		}
+		return s.ownAccount(ctx, c, u, t)
 	}
 	cc, chans, reqs, err := ssh.NewClientConn(nc, net.JoinHostPort(t.Name, strconv.Itoa(SSHPort)), &ssh.ClientConfig{
 		User:              t.Login,

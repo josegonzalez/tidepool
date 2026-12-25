@@ -43,6 +43,10 @@ type hostEnv struct {
 	lookup []string
 	// started, when set, runs once a session read its recording policy.
 	started func()
+	// agent stands in for the host's agent once it is enrolled, and
+	// accounts makes the users' own accounts with it.
+	agent    fakeGuestAgent
+	accounts *GuestAccounts
 }
 
 // hostTap is the recorder as far as the gateway asks it for the policy
@@ -99,10 +103,12 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 						return hosts.Caller{}, false, err
 					}
 					p, err := e.auth.Permissions(ctx, id)
-					return hosts.Caller{UserID: id, Admin: e.auth.StillAdmin(u), Perms: p}, err == nil, err
+					return hosts.Caller{UserID: id, Admin: e.auth.StillAdmin(u), Perms: p, Login: vms.Login(u.Username, u.UID), UID: u.UID, GID: u.GID}, err == nil, err
 				}})
 			h.svc.SetTokens(enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, Clock: e.clock, Hosts: h.svc}))
 			co.Hosts, o.Hosts = h.svc, h.svc
+			h.accounts = NewGuestAccounts(GuestOptions{Store: HostGuests{h.svc}, Agent: h.agent.do, Clock: e.clock, FullEvery: 2})
+			o.HostAccount = h.accounts.EnsureHost
 			d := hosts.Dialer{
 				Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
 					var out []netip.Addr
@@ -123,6 +129,9 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 	})
 	h.env = accessEnv(t, mods...)
 	h.svc.OnAccess(h.gw.HostChanged)
+	h.svc.OnAccess(h.accounts.Check)
+	h.auth.OnAccessChanged(h.accounts.AccessChanged)
+	t.Cleanup(h.accounts.Wait)
 	h.sshd.plain = true
 	h.caller = hosts.Caller{UserID: h.admin.ID, Admin: true}
 	var err error
@@ -145,6 +154,18 @@ func (h *hostEnv) register(name string, labels map[string]string) hosts.Register
 		h.t.Fatal(err)
 	}
 	return r
+}
+
+// enroll makes the host one with an agent, whose tunnel leads to the same
+// sshd.
+func (h *hostEnv) enroll() {
+	h.t.Helper()
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET mode = 'agent', address = NULL`); err != nil {
+		h.t.Fatal(err)
+	}
+	h.gw.o.DialHost = func(ctx context.Context, _ hosts.Host) (net.Conn, error) {
+		return TunnelDialer(h.hub, h.sshd.port)(ctx, Target{Agent: pki.Identity{Kind: pki.KindVM, ID: vmID}})
+	}
 }
 
 // allow replaces what ivy's permission set holds.
@@ -903,7 +924,7 @@ func TestRegisteredHostRefused(t *testing.T) {
 		t.Errorf("no standing access: %q", msg)
 	}
 	h.publish(`{"login_mode": "created"}`)
-	if msg := h.refused("deploy+db-1", h.key); !strings.Contains(msg, `host "db-1" allows no logins to existing accounts`) {
+	if msg := h.refused("deploy+db-1", h.key); !strings.Contains(msg, `host "db-1" allows only accounts Tidepool makes, and has no agent to make them`) {
 		t.Errorf("no mapped logins: %q", msg)
 	}
 	h.cfgMu.Lock()

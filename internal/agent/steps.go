@@ -100,6 +100,12 @@ type steps struct {
 	// killWait replaces the wait between two rounds of ending an
 	// account's processes, for tests.
 	killWait func(ctx context.Context) error
+	// host is set on a registered host, whose accounts, homes and sudoers
+	// are its operator's but for the ones the agent made (§7.35.3).
+	host bool
+	// unfinished is set on a registered host while the account is being
+	// made: only then does the account step give it its password field.
+	unfinished bool
 	// guestFiles is the server's lock on the account files (guests);
 	// none is taken when nil.
 	guestFiles sync.Locker
@@ -634,15 +640,22 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 			}
 		}
 	}
-	if err := s.unlock(ctx, a.Login); err != nil {
+	if !s.host || s.unfinished {
+		if err := s.unlock(ctx, a.Login); err != nil {
+			return "", err
+		}
+	}
+	if err := s.noAgeing(a.Login); err != nil {
 		return "", err
 	}
-	if err := s.shell().ensure(ctx, a.Login); err != nil {
-		return "", fmt.Errorf("setting the account's login shell: %w", err)
-	}
-	shell, err := s.chooseShell(ctx, a)
-	if err != nil {
-		return "", fmt.Errorf("naming the account's own shell: %w", err)
+	shell := "its own login shell"
+	if !s.host {
+		if err := s.shell().ensure(ctx, a.Login); err != nil {
+			return "", fmt.Errorf("setting the account's login shell: %w", err)
+		}
+		if shell, err = s.chooseShell(ctx, a); err != nil {
+			return "", fmt.Errorf("naming the account's own shell: %w", err)
+		}
 	}
 	if err := s.sys.MkdirAll(PrincipalsDir, 0o755); err != nil {
 		return "", err
@@ -650,9 +663,12 @@ func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) 
 	if _, err := s.writeIfChanged(PrincipalsDir+"/"+a.Login, []byte(a.Principal+"\n"), 0o644); err != nil {
 		return "", err
 	}
-	sudo, err := s.sudoers(ctx, a.Login, a.Sudo)
-	if err != nil {
-		return "", err
+	sudo := "no sudo"
+	if !s.host {
+		// A registered host's is given after this (hostGuest).
+		if sudo, err = s.sudoers(ctx, a.Login, a.Sudo); err != nil {
+			return "", err
+		}
 	}
 	if s.accountReady != nil {
 		s.accountReady()
@@ -745,15 +761,25 @@ func (s steps) addGroup(ctx context.Context, a gen.AgentAccount) error {
 	return errors.New("neither groupadd nor addgroup is installed")
 }
 
-// addUser makes the account with useradd, or busybox's adduser: its
-// home in /home, Tidepool's login shell, which runs bash when the image
-// has it and sh otherwise, and no password.
-func (s steps) addUser(ctx context.Context, a gen.AgentAccount) error {
-	sh := s.shell()
-	if err := sh.prepare(ctx, sh.named()); err != nil {
-		return err
+// accountShell is the login shell of an account the agent makes:
+// Tidepool's, which runs bash when the image has it and sh otherwise, and
+// on a registered host that shell itself.
+func (s steps) accountShell() string {
+	if s.host {
+		return s.shell().defaultShell()
 	}
-	shell := directsession.ShellPath
+	return directsession.ShellPath
+}
+
+// addUser makes the account with useradd, or busybox's adduser: its
+// home in /home, its login shell (accountShell) and no password.
+func (s steps) addUser(ctx context.Context, a gen.AgentAccount) error {
+	if sh := s.shell(); !s.host {
+		if err := sh.prepare(ctx, sh.named()); err != nil {
+			return err
+		}
+	}
+	shell := s.accountShell()
 	home := homeOf(a.Login)
 	if err := s.sys.MkdirAll("/home", 0o755); err != nil {
 		return err
@@ -802,6 +828,38 @@ func (s steps) unlock(ctx context.Context, login string) error {
 		return s.sys.WriteFile(shadowFile, []byte(strings.Join(lines, "\n")), s.modeOf(shadowFile, 0o640))
 	}
 	return nil
+}
+
+// noAgeing keeps the password of an account that has none from expiring,
+// as PASS_MAX_DAYS in /etc/login.defs would have it, after which sshd
+// refuses the account its certificates. One its user gave a password is
+// left as it is.
+func (s steps) noAgeing(login string) error {
+	f, err := s.shadowEntry(login)
+	if err != nil || f == nil || !ages(f) {
+		return err
+	}
+	unlock, err := s.sys.LockPasswd()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.editAccount(shadowFile, 0o640, login, 9, func(f []string) {
+		if !ages(f) {
+			return
+		}
+		if f[2] == "0" {
+			f[2] = ""
+		}
+		f[3], f[4], f[6] = "0", "99999", ""
+	})
+}
+
+// ages reports whether the account of the shadow line has no password and
+// one that is to be changed at some time all the same.
+func ages(f []string) bool {
+	none := f[1] == "*" || slices.Contains(noPassword, f[1])
+	return none && (f[2] == "0" || (f[4] != "" && f[4] != "99999") || f[6] != "")
 }
 
 // sudoers gives login passwordless sudo, or takes it away, in the

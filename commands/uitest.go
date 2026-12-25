@@ -315,4 +315,6 @@ func sftpSteps(tap gateway.SessionTap) []func() error {
 // uiTestGuest stands in for the agents that make the accounts of the
 // users servers are shared with (§7.17.1): the browser tests' servers
 // have no agent, and their shell takes any login.
-func uiTestGuest(context.Context, string, tunnel.GuestRequest) (int, error) { return 0, nil }
+func uiTestGuest(_ context.Context, _ string, req tunnel.GuestRequest) (tunnel.GuestResult, error) {
+	return tunnel.GuestResult{OK: true, Made: true, Sudo: req.Sudo}, nil
+}

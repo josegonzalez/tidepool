@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	_ "modernc.org/sqlite" // the database driver
 
 	"github.com/josegonzalez/tidepool/internal/agent"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -92,7 +94,8 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	})
 	h.sh(t, `useradd --create-home ada; ssh-keygen -A; cp /etc/ssh/sshd_config /tmp/sshd_config`)
 
-	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": "e2e-hosts", "spec": map[string]any{}}, http.StatusCreated, nil)
+	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": "e2e-hosts",
+		"spec": map[string]any{"login_mode": "both", "sudo": true}}, http.StatusCreated, nil)
 	var tok gen.HostJoinToken
 	s.api.do(t, http.MethodPost, "/api/host-join-tokens", map[string]string{"profile": "e2e-hosts"}, http.StatusCreated, &tok)
 	h.url = tok.AgentUrl
@@ -132,6 +135,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	h.sh(t, "mv /tmp/login-cert.pub /tmp/kept; ! "+login+" 2> /dev/null; mv /tmp/kept /tmp/login-cert.pub")
 
 	h.mapped(t, s)
+	h.own(t, s)
 
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
@@ -290,6 +294,61 @@ func (h *host) mapped(t *testing.T, s *suite) {
 		}
 		return false, string(b)
 	})
+}
+
+// own connects through the gateway to the user's own account on the host,
+// which the agent makes with sudo, and then takes sudo and the account away.
+func (h *host) own(t *testing.T, s *suite) {
+	t.Helper()
+	// An admin's plain address names their own account.
+	_, stderr, _ := s.ssh.run("e2e-host", "true")
+	_, login, ok := strings.Cut(strings.TrimSpace(stderr), "your own account there is ")
+	if !ok {
+		t.Fatalf("ssh e2e-host: %s", stderr)
+	}
+	target := login + "+e2e-host"
+	// The host's key isn't pinned, so no account is made there.
+	if out, stderr, err := s.ssh.run(target, "true"); err == nil || !strings.Contains(stderr, "hasn't pinned") {
+		t.Fatalf("ssh %s without a pinned key: %q, %v\n%s", target, out, err, stderr)
+	}
+	h.sh(t, "! id "+login+" 2> /dev/null")
+	// Nothing pins the key of a host with an agent yet.
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(s.srv.dataDir, "tidepool.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`UPDATE host_keys SET state = 'pinned' WHERE target_kind = 'host' AND state = 'pending'`); err != nil {
+		t.Fatal(err)
+	}
+
+	out, stderr, err := s.ssh.run(target, `id -un; sudo -n id -u; (sleep 604 > /dev/null 2> /dev/null &)`)
+	if err != nil || strings.Join(strings.Fields(out), " ") != login+" 0" {
+		t.Fatalf("ssh %s: %q, %v\n%s", target, out, err, stderr)
+	}
+	// A process with the argument 604, on an image without pgrep.
+	const sleeps = `grep -qsz '^604$' /proc/[0-9]*/cmdline`
+	h.sh(t, "visudo -c && test -s "+agent.SudoersFile+" && "+sleeps)
+
+	// The profile gives no sudo any more, and then no accounts.
+	publish := func(spec map[string]any) {
+		t.Helper()
+		s.api.do(t, http.MethodPost, "/api/admin/host-profiles/e2e-hosts/versions", map[string]any{"spec": spec}, http.StatusCreated, nil)
+	}
+	gone := func(what, script string) {
+		t.Helper()
+		eventually(t, 30*time.Second, what, func() (bool, string) {
+			out, err := exec.Command("docker", "exec", h.name, "sh", "-ec", script).CombinedOutput()
+			return err == nil, string(out)
+		})
+	}
+	publish(map[string]any{"login_mode": "both"})
+	gone("the end of sudo", "test ! -e "+agent.SudoersFile+" && visudo -c")
+	if out, stderr, err := s.ssh.run(target, "sudo -n true 2> /dev/null || id -un"); err != nil || strings.TrimSpace(out) != login {
+		t.Fatalf("ssh %s without sudo: %q, %v\n%s", target, out, err, stderr)
+	}
+	publish(map[string]any{})
+	gone("the end of the account", "getent passwd "+login+" | grep nologin && ! "+sleeps+" && test -d /home/"+login)
 }
 
 // certificate leaves a key on the host at /tmp/login, with a certificate

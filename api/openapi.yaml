@@ -6210,7 +6210,8 @@ paths:
         `tidepool://host/<id>`), as a server's agent does. The host is
         registered with the token's profile and labels, and with the
         labels `os`, `arch` and `hostname` from its facts; a fact that
-        can't be a label's value is left out. The token's own name, when
+        can't be a label's value is left out. The accounts its agent made
+        before stay reserved for their users on this host. The token's own name, when
         an admin gave it one, replaces `name`. A token for an enrolled
         host enrolls that host again: it keeps its name, profile and
         labels, its facts are updated, and its earlier certificates are
@@ -9915,6 +9916,23 @@ components:
         host_id:
           type: string
           description: The host whose identity the agent holds, if it holds one. Only a token for that host is then taken.
+        accounts:
+          type: array
+          maxItems: 2000
+          description: The accounts an agent made on this machine for Tidepool users, as when it was registered before (§7.35.3). Their logins are kept for those users on this host; the list gives no one anything.
+          items:
+            $ref: "#/components/schemas/AgentMadeAccount"
+    AgentMadeAccount:
+      type: object
+      required: [login, uid]
+      additionalProperties: false
+      properties:
+        login:
+          type: string
+          description: The account's name, 1-32 characters.
+        uid:
+          type: integer
+          minimum: 1000
     AgentRenewRequest:
       type: object
       required: [csr]
@@ -13020,7 +13038,10 @@ components:
               $ref: "#/components/schemas/RecordingAccess"
         host_logins:
           type: array
-          description: Logins on registered hosts matching labels, with or without sudo.
+          description: |
+            Logins on registered hosts matching labels: accounts the host
+            has, by name, and with `@self` the user's own, which the host's
+            agent makes. `sudo` is for the user's own account only.
           items:
             type: object
             required: [logins]

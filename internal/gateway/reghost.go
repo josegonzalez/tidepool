@@ -23,7 +23,8 @@ import (
 
 // Registered hosts (PRD §7.11.2, §7.35.3): `ssh deploy+db-1@gateway`
 // reaches the host db-1 as its account deploy, which a permission set
-// grants the user on hosts with its labels, and `ssh db-1@gateway` as the
+// grants the user on hosts with its labels, or as the user's own account
+// there, which its agent makes, and `ssh db-1@gateway` as the
 // only login the user has there, or the one they choose. The same rules
 // decide it when the connection is routed, right before its hop, and
 // whenever they may have changed while it is open (hosts.Service.Access);
@@ -93,7 +94,8 @@ func hostDenied(a hosts.Access) error {
 		return &Refusal{Code: CodeNoStandingAccess, Message: fmt.Sprintf(
 			"host %q allows no standing access: each session there needs a grant for a limited time", name)}
 	}
-	return &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf("host %q allows no logins to existing accounts", name)}
+	return &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf(
+		"host %q allows only accounts Tidepool makes, and has no agent to make them; ask an admin to change its profile", name)}
 }
 
 // mayLogin refuses a login the user doesn't have on the host.
@@ -104,13 +106,24 @@ func mayLogin(a hosts.Access, login string) error {
 	if a.Allows(login) {
 		return nil
 	}
-	msg := fmt.Sprintf("you don't have the login %s on host %q; ", shown(login), a.Host.Name)
-	if len(a.Logins) == 0 {
-		msg += "ask an admin for it"
-	} else {
-		msg += "yours there: " + strings.Join(a.Logins, ", ")
+	msg := fmt.Sprintf("you don't have the login %s on host %q", shown(login), a.Host.Name)
+	if len(a.Logins) > 0 {
+		msg += "; yours there: " + strings.Join(a.Logins, ", ")
+	}
+	own := ownHint(a)
+	if msg += own; own == "" && len(a.Logins) == 0 {
+		msg += "; ask an admin for it"
 	}
 	return &Refusal{Code: CodeNotAllowed, Message: msg}
+}
+
+// ownHint names the user's own account on the host when their logins
+// don't, as an admin's, "" otherwise.
+func ownHint(a hosts.Access) string {
+	if a.Own == "" || slices.Contains(a.Logins, a.Own) {
+		return ""
+	}
+	return "; your own account there is " + a.Own
 }
 
 // refusedLogin reports whether err is x/crypto/ssh's, which has no type,
@@ -149,6 +162,11 @@ func (c *connector) registeredHost(ctx context.Context, u auth.User, requested s
 		return Route{}, false, err
 	}
 	if login != "" {
+		// Their Tidepool name is their own account too, when it can't be
+		// a login itself.
+		if a.Own != "" && !a.Allows(login) && strings.EqualFold(login, u.Username) {
+			login = a.Own
+		}
 		return Route{Target: hostTarget(a, login, "")}, true, mayLogin(a, login)
 	}
 	r, err := plainHost(a)
@@ -165,8 +183,8 @@ func plainHost(a hosts.Access) (Route, error) {
 	switch len(a.Logins) {
 	case 0:
 		msg := fmt.Sprintf("you have no login on host %q; ask an admin for one", name)
-		if a.AnyLogin {
-			msg = fmt.Sprintf("name the login to use on host %q, as <login>+%s", name, name)
+		if a.AnyLogin || a.Own != "" {
+			msg = fmt.Sprintf("name the login to use on host %q, as <login>+%s", name, name) + ownHint(a)
 		}
 		return r, &Refusal{Code: CodeNotAllowed, Message: msg}
 	case 1:
@@ -253,6 +271,11 @@ type hostConn struct {
 	// seen is set once the access was read, before the hop.
 	seen bool
 	host hosts.Host
+	// own is set for the user's own account, and sudo when it has it.
+	own, sudo bool
+	// notice, when set, is written into each session that starts a shell
+	// or a command.
+	notice string
 	// policies are the recording policies the open sessions started
 	// under, by their slots.
 	policies map[*SessionSlot]string
@@ -317,6 +340,8 @@ func (c *conn) seeHost(gen uint64, a hosts.Access) bool {
 		return false
 	}
 	c.reg.seen, c.reg.host = true, a.Host
+	c.reg.own = a.IsOwn(c.reg.target.Login)
+	c.reg.sudo = c.reg.own && a.Sudo
 	return true
 }
 
@@ -368,6 +393,37 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 	return nil, &Refusal{Code: CodeHopFailed, Message: fmt.Sprintf("access to host %q changed just now; try again", t.Name)}
 }
 
+// ownAccount has the host's agent make the user's own account, or bring
+// its sudo in line, when the hop is to that one (Options.HostAccount). It
+// runs once the host showed a pinned key and before it is offered the
+// certificate, so none is made on a host the hop wouldn't go to. The
+// access is read again as the account is made, and a change after that
+// closes the connection (checkHost).
+func (s *Server) ownAccount(ctx context.Context, c *conn, u auth.User, t Target) error {
+	if h, ok := c.hostOf(); !ok || !h.own {
+		return nil
+	}
+	if s.o.HostAccount == nil {
+		return &Refusal{Code: CodeNotAllowed, Message: "this gateway makes no accounts on registered hosts"}
+	}
+	sudo, err := s.o.HostAccount(ctx, u, t)
+	if err == nil {
+		c.setSudo(sudo)
+	}
+	return err
+}
+
+// setSudo notes whether the user's own account, now made, has sudo, and
+// tells the user when it should have.
+func (c *conn) setSudo(sudo bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg.sudo && !sudo {
+		c.reg.notice = fmt.Sprintf("your account on host %q should have sudo, but sudo isn't installed there", c.reg.target.Name)
+	}
+	c.reg.sudo = c.reg.sudo && sudo
+}
+
 // PolicyTap is a SessionTap that knows the recording policy of the
 // session it watches, once the session started.
 type PolicyTap interface {
@@ -405,8 +461,8 @@ func recordingRank(policy string) int {
 }
 
 // checkHost closes the connection when it goes to a registered host and
-// may not go on: the user lost its login or can't see the host, the
-// host's profile allows it no more or records more than one of its open
+// may not go on: the user lost its login, or sudo with it, or can't
+// see the host, the host's profile allows it no more or records more than one of its open
 // sessions does, the host has another address, or it can't be read. Its
 // sessions are told why first.
 func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
@@ -435,6 +491,12 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 		why = "the user no longer has the login on the host"
 		says = fmt.Sprintf("you no longer have the login %s on host %q", shown(h.target.Login), name)
 	case !h.seen:
+	case h.own != a.IsOwn(h.target.Login):
+		why = "the login is no longer the account it was"
+		says = fmt.Sprintf("the login %s on host %q is no longer the account it was", shown(h.target.Login), name)
+	case h.sudo && !a.Sudo:
+		why = "the user no longer has sudo on the host"
+		says = fmt.Sprintf("you no longer have sudo on host %q", name)
 	case a.Host.Mode != h.host.Mode || a.Host.Address != h.host.Address || a.Host.Port != h.host.Port:
 		why = "the host's address changed"
 		says = fmt.Sprintf("the address of host %q changed", name)

@@ -12,16 +12,24 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
 // TestServerAgentJoin joins an agent through the real agent listener:
@@ -126,5 +134,38 @@ func TestServerAgentJoin(t *testing.T) {
 	resp.JSON(t, &e)
 	if resp.StatusCode != http.StatusNotFound || e.Error.Code != "unknown_server" {
 		t.Errorf("identity-token = %d %s", resp.StatusCode, resp.Body)
+	}
+}
+
+// openedStore records whose accounts are looked at.
+type openedStore struct {
+	gateway.GuestStore
+	looked chan string
+}
+
+func (s openedStore) Guests(_ context.Context, id, _ string, _ bool) ([]auth.Guest, error) {
+	s.looked <- id
+	return nil, nil
+}
+
+// A tunnel's opening is told to the accounts of its kind, a registered
+// host's too.
+func TestAgentOpenedChecksAccounts(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	servers, registered := openedStore{looked: make(chan string, 2)}, openedStore{looked: make(chan string, 2)}
+	guests := gateway.NewGuestAccounts(gateway.GuestOptions{Store: servers})
+	hostAccounts := gateway.NewGuestAccounts(gateway.GuestOptions{Store: registered})
+	var next []string
+	opened := agentOpened(hosts.New(hosts.Options{Store: st, Clock: clock.New()}),
+		func(_ context.Context, a pki.Identity, _ tunnel.Hello) { next = append(next, a.ID) }, guests, hostAccounts, slog.New(slog.DiscardHandler))
+	opened(t.Context(), pki.Identity{Kind: pki.KindVM, ID: "vm1"}, tunnel.Hello{})
+	opened(t.Context(), pki.Identity{Kind: pki.KindHost, ID: "h1"}, tunnel.Hello{})
+	guests.Wait()
+	hostAccounts.Wait()
+	close(servers.looked)
+	close(registered.looked)
+	if vm, h := <-servers.looked, <-registered.looked; vm != "vm1" || h != "h1" || len(servers.looked)+len(registered.looked) != 0 || !slices.Equal(next, []string{"vm1"}) {
+		t.Errorf("looked at %q and %q, next %q", vm, h, next)
 	}
 }

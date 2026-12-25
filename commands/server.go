@@ -131,7 +131,7 @@ type uiTestHooks struct {
 	dial func(keys *hostkeys.Service, next gateway.Dialer) gateway.Dialer
 	// guest, when set, stands in for the agents that make and end the
 	// accounts of the users servers are shared with.
-	guest func(ctx context.Context, vmID string, req tunnel.GuestRequest) (int, error)
+	guest func(ctx context.Context, vmID string, req tunnel.GuestRequest) (tunnel.GuestResult, error)
 }
 
 // ServerCommand runs the control server.
@@ -538,12 +538,18 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// shared with logs in to an account of their own, which its agent
 	// makes before their hop and ends once they may no longer connect.
 	authSvc.SetSharingFilter(vmSvc.SharingAllowedIDs)
-	guestAgent := gateway.TunnelGuests(tunnels)
+	guestAgent := gateway.TunnelGuests(tunnels, pki.KindVM)
 	if uiTest != nil && uiTest.guest != nil {
 		guestAgent = uiTest.guest
 	}
-	guests := gateway.NewGuestAccounts(gateway.GuestOptions{Store: authSvc, Agent: guestAgent, Clock: c.clock, Logger: logger})
+	guests := gateway.NewGuestAccounts(gateway.GuestOptions{Store: gateway.ServerGuests{Service: authSvc}, Agent: guestAgent, Clock: c.clock, Logger: logger})
 	defer guests.Wait()
+	// The users' own accounts on registered hosts (§7.35.3) work the same
+	// way. An access that lapses by itself, as an auth proxy's admin
+	// role, is noticed within the hour, or as it closes a connection.
+	hostAccounts := gateway.NewGuestAccounts(gateway.GuestOptions{Store: gateway.HostGuests{Service: hostSvc},
+		Agent: gateway.TunnelGuests(tunnels, pki.KindHost), FullEvery: 60, Clock: c.clock, Logger: logger})
+	defer hostAccounts.Wait()
 	dial := gateway.TunnelDialer(tunnels, c.sshPort)
 	if uiTest != nil && uiTest.dial != nil {
 		dial = uiTest.dial(hostKeys, dial)
@@ -565,7 +571,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Allow:         gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.PolicyByKind(gateway.ServerPolicy(vmSvc, tplSvc), hostSvc, mgr.Current), Activity: vmSvc, Permissions: authSvc.Permissions,
 		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Sharing: authSvc, Guest: guests.Ensure,
-		Hosts: hostSvc, DialHost: dialHost,
+		Hosts: hostSvc, DialHost: dialHost, HostAccount: hostAccounts.EnsureHost,
 		Clock: c.clock, Logger: logger})
 	// Non-interactive jobs (§7.31): each runs its command on its own
 	// server through the gateway, as the user who started it. The jobs a
@@ -595,6 +601,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnProxyUnlinked(hostTokenRevoker(context.WithoutCancel(ctx), enrollSvc, "proxy unlinked", logger))
 	authSvc.OnAccessChanged(gw.AccessChanged)
 	hostSvc.OnAccess(gw.HostChanged)
+	hostSvc.OnAccess(hostAccounts.Check)
+	authSvc.OnAccessChanged(hostAccounts.AccessChanged)
+	authSvc.OnUserDisabled(func(id string) { hostAccounts.AccessChanged([]string{id}) })
 	authSvc.OnAccessChanged(guests.AccessChanged)
 	authSvc.OnUserDisabled(func(id string) { guests.AccessChanged([]string{id}) })
 	// A server's agent writes its owner's keys for direct access (§7.12),
@@ -782,7 +791,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
 				Messages: hostsapi.AgentMessages(hostSvc, agentMessages(vmsapi.AgentMessages(vmSvc), hostkeysapi.AgentMessages(hostKeys))),
-				Opened:   hostsapi.AgentOpened(hostSvc, logger, agentOpened(vmsapi.AgentOpened(vmSvc, logger), guests))})(r)
+				Opened:   agentOpened(hostSvc, vmsapi.AgentOpened(vmSvc, logger), guests, hostAccounts, logger)})(r)
 			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
 		},
 	})
@@ -861,7 +870,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// The guest accounts are checked against their users' access as the
 	// server starts, and the ones not yet ended tried again (§7.17.1).
 	guestsDone := make(chan struct{})
-	go func() { guests.Run(runCtx); close(guestsDone) }()
+	go func() {
+		hostsDone := make(chan struct{})
+		go func() { hostAccounts.Run(runCtx); close(hostsDone) }()
+		guests.Run(runCtx)
+		<-hostsDone
+		close(guestsDone)
+	}()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); stopJobs(); hub.Close(); tunnels.Close() }()
@@ -938,23 +953,25 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	return err
 }
 
-// agentRefresher returns the function that tells a server's agent to
-// read its plan again through its tunnel, as a claimed pool server's
-// must (§7.5). An agent without a tunnel reads it when its tunnel opens.
-// agentHomeApplier asks a server's agent to apply its owner's home seed
-// through its tunnel (§7.9.2.1).
-// agentOpened tells the servers, and then the guest accounts, about a
-// tunnel an agent opened: the accounts revoked while a server's agent
-// was away are ended (§7.17.1).
-func agentOpened(next func(ctx context.Context, agent pki.Identity, h tunnel.Hello), guests *gateway.GuestAccounts) func(context.Context, pki.Identity, tunnel.Hello) {
+// agentOpened tells the servers (next) or the registered hosts, and then
+// their guest accounts, about a tunnel an agent opened: the accounts
+// revoked while a server's agent was away are ended (§7.17.1), and so for
+// a host's (§7.35.3).
+func agentOpened(hostSvc *hosts.Service, next func(ctx context.Context, agent pki.Identity, h tunnel.Hello), guests, hostAccounts *gateway.GuestAccounts,
+	logger *slog.Logger) func(context.Context, pki.Identity, tunnel.Hello) {
+	note := hostsapi.AgentOpened(hostSvc, logger, next)
 	return func(ctx context.Context, agent pki.Identity, h tunnel.Hello) {
-		next(ctx, agent, h)
+		note(ctx, agent, h)
 		if agent.Kind == pki.KindVM {
 			guests.TunnelOpened(agent.ID)
+		} else {
+			hostAccounts.TunnelOpened(agent.ID)
 		}
 	}
 }
 
+// agentHomeApplier asks a server's agent to apply its owner's home seed
+// through its tunnel (§7.9.2.1).
 func agentHomeApplier(tunnels *tunnel.Hub) vms.HomeApplier {
 	return func(ctx context.Context, vmID string, prev *homeseed.Preview) (homeseed.Result, error) {
 		return tunnel.HomeApplyAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, prev)
@@ -1007,6 +1024,9 @@ func dotfilesState(ans tunnel.DotfilesAnswer, err error) (vms.AgentAnswer, error
 	return vms.AgentAnswer{State: vms.DotfilesIdle, Ended: ans.Ended, Status: ans.Status}, nil
 }
 
+// agentRefresher returns the function that tells a server's agent to
+// read its plan again through its tunnel, as a claimed pool server's
+// must (§7.5). An agent without a tunnel reads it when its tunnel opens.
 func agentRefresher(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) error {
 	return func(ctx context.Context, vmID string) error {
 		t, ok := tunnels.Get(pki.Identity{Kind: pki.KindVM, ID: vmID})
@@ -1498,7 +1518,7 @@ func tokenCreator(ctx context.Context, a *auth.Service, id string) (hosts.Caller
 		return hosts.Caller{}, false, err
 	}
 	perms, err := a.Permissions(ctx, id)
-	return hosts.Caller{UserID: id, Admin: a.StillAdmin(u), Perms: perms}, err == nil, err
+	return hosts.Caller{UserID: id, Admin: a.StillAdmin(u), Perms: perms, Login: vms.Login(u.Username, u.UID), UID: u.UID, GID: u.GID}, err == nil, err
 }
 
 // agentMessages is every control message type the packages handle.

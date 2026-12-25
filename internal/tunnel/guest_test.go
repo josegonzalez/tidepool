@@ -70,18 +70,18 @@ func TestGuestAgent(t *testing.T) {
 			c := e.dial(t, "vm1", 10)
 			go c.Serve(t.Context(), tc.h)
 			tun := e.waitTunnel(t, "vm1")
-			killed, err := GuestAgent(t.Context(), e.hub, tun.Agent, guestRequest)
+			r, err := GuestAgent(t.Context(), e.hub, tun.Agent, guestRequest)
 			if got := <-tc.h.got; got != guestRequest {
 				t.Errorf("the agent read %+v", got)
 			}
 			if tc.wantErr == "" {
-				if err != nil || killed != tc.killed {
-					t.Errorf("Guest = %d, %v", killed, err)
+				if err != nil || r.Killed != tc.killed {
+					t.Errorf("Guest = %+v, %v", r, err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("Guest = %d, %v", killed, err)
+				t.Errorf("Guest = %+v, %v", r, err)
 			}
 			if tc.name == "failed" && !errors.Is(err, ErrGuestFailed) {
 				t.Errorf("err = %v, want ErrGuestFailed", err)

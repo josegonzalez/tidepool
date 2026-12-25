@@ -87,8 +87,14 @@ type Recordings struct {
 	Export string `json:"export,omitempty" yaml:"export"`
 }
 
-// HostLogin grants logins on registered hosts matching labels, with or
-// without sudo (§7.35.5).
+// Self, among an entry's logins, is the user's own account on the host,
+// which its agent makes (§7.35.3). It can't be a login's name.
+const Self = "@self"
+
+// HostLogin grants logins on registered hosts matching labels (§7.35.5):
+// accounts the host has, by name, and with Self the user's own. Sudo is
+// for the user's own account only: what an account the host has may do is
+// the host's to say.
 type HostLogin struct {
 	Labels Labels   `json:"labels,omitempty" yaml:"labels"`
 	Logins []string `json:"logins" yaml:"logins"`
@@ -240,8 +246,8 @@ func (p Permissions) Validate() error {
 			return bad(f+".logins", "must name 1 to %d logins", MaxEntries)
 		}
 		for j, l := range h.Logins {
-			if !loginRE.MatchString(l) {
-				return bad(fmt.Sprintf("%s.logins[%d]", f, j), "must be a login name such as deploy: up to 32 lowercase letters, digits, _ and -")
+			if l != Self && !loginRE.MatchString(l) {
+				return bad(fmt.Sprintf("%s.logins[%d]", f, j), "must be a login name such as deploy, up to 32 lowercase letters, digits, _ and -, or %s for the user's own account", Self)
 			}
 		}
 	}
@@ -392,19 +398,27 @@ func (l Labels) Matches(host map[string]string) bool {
 	return true
 }
 
-// ValidLogin reports whether s can be a login on a registered host.
+// ValidLogin reports whether s can be a login on a registered host, which
+// Self can't.
 func ValidLogin(s string) bool { return loginRE.MatchString(s) }
 
-// HostLogin reports whether login is granted on a host with the labels,
-// and whether with sudo.
-func (p Permissions) HostLogin(host map[string]string, login string) (ok, sudo bool) {
+// LoginsOn are the logins granted on a host with the labels, sorted:
+// accounts the host has. self is set when the user's own account there is
+// granted, and sudo when it is with sudo.
+func (p Permissions) LoginsOn(host map[string]string) (logins []string, self, sudo bool) {
 	for _, h := range p.HostLogins {
-		if h.Labels.Matches(host) && slices.Contains(h.Logins, login) {
-			ok = true
-			sudo = sudo || h.Sudo
+		if !h.Labels.Matches(host) {
+			continue
+		}
+		for _, l := range h.Logins {
+			if l == Self {
+				self, sudo = true, sudo || h.Sudo
+				continue
+			}
+			logins = append(logins, l)
 		}
 	}
-	return ok, sudo
+	return sortedSet(logins), self, sudo
 }
 
 // CanApprove reports whether access requests for a host with the labels

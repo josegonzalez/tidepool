@@ -45,6 +45,9 @@ type System interface {
 	// Run runs the command, without a shell, writing what it prints to
 	// out, until it exits or ctx ends.
 	Run(ctx context.Context, out io.Writer, name string, args ...string) error
+	// RunTTY is Run with a terminal of the command's own, which has none
+	// of its output.
+	RunTTY(ctx context.Context, out io.Writer, name string, args ...string) error
 	// Signal sends sig to the process pid.
 	Signal(pid int, sig syscall.Signal) error
 	// KillIf kills the process pid if ok, called once the process is
@@ -76,6 +79,8 @@ type HostSystem struct {
 	OutputDir string
 	// Command runs a command for Run; exec's when nil.
 	Command func(ctx context.Context, out io.Writer, name string, args ...string) error
+	// CommandTTY is Command for RunTTY; Command when nil.
+	CommandTTY func(ctx context.Context, out io.Writer, name string, args ...string) error
 	// Kill sends a signal for Signal; syscall.Kill when nil.
 	Kill func(pid int, sig syscall.Signal) error
 }
@@ -202,7 +207,23 @@ func (h HostSystem) Run(ctx context.Context, out io.Writer, name string, args ..
 	if h.Command != nil {
 		return h.Command(ctx, out, name, args...)
 	}
-	return runCommand(ctx, out, h.OutputDir, name, args...)
+	return runCommand(ctx, out, h.OutputDir, nil, name, args...)
+}
+
+// RunTTY implements System.
+func (h HostSystem) RunTTY(ctx context.Context, out io.Writer, name string, args ...string) error {
+	if h.CommandTTY != nil {
+		return h.CommandTTY(ctx, out, name, args...)
+	}
+	if h.Command != nil {
+		return h.Command(ctx, out, name, args...)
+	}
+	ptm, tty, err := openTTY()
+	if err != nil {
+		return fmt.Errorf("opening a terminal: %w", err)
+	}
+	defer func() { _, _ = ptm.Close(), tty.Close() }()
+	return runCommand(ctx, out, h.OutputDir, tty, name, args...)
 }
 
 // Signal sends sig to pid with Kill.
@@ -428,8 +449,9 @@ const outputKeep = 64 << 10
 // running, as a daemon a setup script starts, neither holds the command
 // up nor dies writing to a closed pipe; the end of the file is copied to
 // out once the command exits, and the file removed (the child keeps
-// writing to it unlinked).
-func runCommand(ctx context.Context, out io.Writer, dir, name string, args ...string) error {
+// writing to it unlinked). tty, when it isn't nil, is the command's
+// terminal, which it reads from.
+func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, name string, args ...string) error {
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
@@ -449,6 +471,11 @@ func runCommand(ctx context.Context, out io.Writer, dir, name string, args ...st
 	cmd.Stdout, cmd.Stderr = f, f
 	cmd.WaitDelay = commandWait
 	setProcessGroup(cmd)
+	if tty != nil {
+		// A session's first process leads its group too.
+		cmd.Stdin = tty
+		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty = false, true, true
+	}
 	err = cmd.Run()
 	copyTail(out, f.Name())
 	return err

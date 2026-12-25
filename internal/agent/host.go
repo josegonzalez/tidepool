@@ -48,6 +48,10 @@ var (
 	ErrNotRoot = errors.New("agent: enrolling a host needs root, which changes sshd's settings; the join token wasn't used")
 	// ErrStateDir means the identity couldn't be kept.
 	ErrStateDir = errors.New("agent: the state directory can't be written, so the host's identity would be lost; the join token wasn't used")
+	// ErrAccounts means the files that name the accounts an agent made on
+	// the host can't be read, so the control server couldn't keep them for
+	// their users.
+	ErrAccounts = errors.New("agent: reading which accounts Tidepool made on this host; the join token wasn't used")
 	// ErrToken means the join token can't be read.
 	ErrToken = errors.New("agent: reading the join token")
 )
@@ -85,7 +89,7 @@ func (a *Agent) final(err error) bool {
 	if a.enroll == nil {
 		return false
 	}
-	for _, e := range []error{ErrNotHost, ErrNotRoot, ErrStateDir, ErrToken} {
+	for _, e := range []error{ErrNotHost, ErrNotRoot, ErrStateDir, ErrAccounts, ErrToken} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -128,10 +132,17 @@ func (a *Agent) enrollHost(ctx context.Context, token string) (Identity, error) 
 		return Identity{}, fmt.Errorf("%w: %w", ErrStateDir, err)
 	}
 	k, csr := newKey()
+	accounts, err := a.boot.steps.madeAccounts()
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: %w", ErrAccounts, err)
+	}
 	req := gen.AgentEnrollRequest{Token: token, Csr: csr, Name: o.Name, Os: o.OS, Arch: o.Arch, Hostname: o.Hostname}
 	if a.cur != nil {
 		host := hostID(*a.cur)
 		req.HostId = &host
+	}
+	if len(accounts) > 0 {
+		req.Accounts = &accounts
 	}
 	var c gen.AgentCertificate
 	if err := a.post(ctx, "/agent/enroll", nil, req, &c); err != nil {
@@ -289,9 +300,14 @@ func (a *Agent) forHost() bool {
 // open, in place of tunnelWork: it sends heartbeats, and reads the
 // host's plan and applies the keys it names, at once, each time the
 // control server opens a refresh stream (§8.7.4) and every planEvery,
-// until ctx ends. It takes none of a server's bootstrap steps.
+// until ctx ends. It takes none of a server's bootstrap steps. The users'
+// own accounts are made and ended as the control server asks (guest.go).
 func (a *Agent) hostWork(ctx context.Context, id Identity) {
 	a.trustSaid = ""
+	// The accounts ended before are swept again (§7.35.3).
+	swept := make(chan struct{})
+	go func() { a.sweepGuests(ctx); close(swept) }()
+	defer func() { <-swept }()
 	plans := make(chan gen.AgentHeartbeatPlan, 1)
 	beating := make(chan struct{})
 	go func() { a.heartbeats(ctx, gen.AgentHeartbeatPlan{}, plans); close(beating) }()

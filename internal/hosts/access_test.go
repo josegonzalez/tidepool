@@ -102,7 +102,6 @@ func TestAccessByProfile(t *testing.T) {
 	for spec, want := range map[string]Denied{
 		`{}`:                              "",
 		`{"login_mode": "both"}`:          "",
-		`{"login_mode": "created"}`:       DeniedMapped,
 		`{"standing_access": false}`:      DeniedStanding,
 		`{"jit_max_duration": "2h"}`:      "",
 		`{"recording": "off"}`:            "",
@@ -118,9 +117,21 @@ func TestAccessByProfile(t *testing.T) {
 		}
 	}
 
-	// A profile with problems allows nothing, and has no settings.
+	// Only accounts an agent makes, on a host without one.
 	e := newEnv(t)
-	p := e.profile("web", `{}`)
+	p := e.profile("web", `{"login_mode": "created"}`)
+	e.agentHost("h1", "db-1", p.ID, map[string]string{"env": "prod"})
+	if _, err := e.st.DB().Exec(`UPDATE hosts SET mode = 'agentless'`); err != nil {
+		t.Fatal(err)
+	}
+	e.madeBy(Caller{UserID: "u1", Admin: true, Login: "ada", UID: 10000, GID: 10000}, true, nil)
+	if a, err := e.svc.Access(t.Context(), "u1", "h1"); err != nil || a.Denied != DeniedAgent || a.Allows("ada") || a.Allows("root") {
+		t.Errorf("created logins without an agent: %+v, %v", a, err)
+	}
+
+	// A profile with problems allows nothing, and has no settings.
+	e = newEnv(t)
+	p = e.profile("web", `{}`)
 	e.agentHost("h1", "db-1", p.ID, map[string]string{"env": "prod"})
 	e.madeBy(Caller{UserID: "u1", Admin: true, Perms: grants("env", "prod", "deploy")}, true, nil)
 	c := *e.cfg.Load()

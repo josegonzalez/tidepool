@@ -563,6 +563,12 @@ type Guest struct {
 	UID    int
 	// GID is the user's gid, the account's group there.
 	GID int
+	// Sudo is set for an account that has sudo, which only one on a
+	// registered host may (§7.35.3).
+	Sudo bool
+	// Asked is set while it isn't known whether a registered host's agent,
+	// asked for the account, made it (hosts.Account).
+	Asked bool
 	// RevokedAt is when the user lost connect there, zero while they
 	// have it.
 	RevokedAt time.Time

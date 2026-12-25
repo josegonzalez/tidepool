@@ -65,14 +65,15 @@ func (t *tapped) bindNotices(ct connTap) {
 
 // startNotice writes the line Options.Notice gives the session's server,
 // if any, on the stderr of a session that starts a shell or a command,
-// as a network home's temporary stand-in's warning (§7.9.6). It runs in
+// as a network home's temporary stand-in's warning (§7.9.6), or what a
+// registered host's connection has to say. It runs in
 // a goroutine of its own, as Notify's writes do, so neither the lookup
 // nor a client that reads slowly holds up the session's requests; it
 // returns a channel closed once it is done.
 func (t *tapped) startNotice() <-chan struct{} {
 	done := make(chan struct{})
 	ct, ok := t.tap.(connTap)
-	if !ok || ct.ss.srv.o.Notice == nil {
+	if !ok || ct.ss.srv.o.Notice == nil && !ct.ss.target.registered() {
 		close(done)
 		return done
 	}
@@ -82,7 +83,13 @@ func (t *tapped) startNotice() <-chan struct{} {
 	}
 	go func() {
 		defer close(done)
-		if msg := ct.ss.srv.o.Notice(ctx, ct.ss.target); msg != "" {
+		var msg string
+		if h, ok := ct.ss.c.hostOf(); ok {
+			msg = h.notice
+		} else {
+			msg = ct.ss.srv.o.Notice(ctx, ct.ss.target)
+		}
+		if msg != "" {
 			t.noticeWait(msg)
 		}
 	}()

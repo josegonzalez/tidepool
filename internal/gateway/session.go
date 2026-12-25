@@ -160,6 +160,10 @@ func (ss *session) run(ctx context.Context) {
 		// A server shared with the user (§7.17.1), named with its owner.
 		details["shared"], details["owner"] = true, t.Owner
 	}
+	if h, ok := ss.c.hostOf(); ok && h.own {
+		// The user's own account, which the host's agent made (§7.35.3).
+		details["own_account"], details["sudo"] = true, h.sudo
+	}
 	if t.Host {
 		// The server itself, not its devcontainer (§7.20.3).
 		details["host"] = true

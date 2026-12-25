@@ -32,6 +32,10 @@ import (
 const (
 	// maxBody bounds a request body: a token and a certificate request.
 	maxBody = 16 << 10
+	// maxEnrollBody bounds a host's, which also names the accounts made on
+	// it, at most maxAccounts.
+	maxEnrollBody = 256 << 10
+	maxAccounts   = 2000
 	// RenewBurst and RenewEvery bound an agent's renewals, by the
 	// identity its certificate names: 3 at once, then one more each
 	// hour (§7.4.4). The agent renews every 12 hours, and a few retries
@@ -144,15 +148,24 @@ func (a *api) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body gen.AgentEnrollRequest
-	if !server.DecodeJSON(w, r, maxBody, &body) {
+	if !server.DecodeJSON(w, r, maxEnrollBody, &body) {
 		return
+	}
+	made := deref(body.Accounts)
+	if len(made) > maxAccounts {
+		server.WriteError(w, http.StatusBadRequest, "bad_request", "accounts: at most "+strconv.Itoa(maxAccounts))
+		return
+	}
+	accounts := make([]enroll.MadeAccount, len(made))
+	for i, a := range made {
+		accounts[i] = enroll.MadeAccount{Login: a.Login, UID: a.Uid}
 	}
 	csr, ok := parseCSR(w, body.Csr)
 	if !ok {
 		return
 	}
 	e, err := a.svc.Enroll(r.Context(), body.Token, csr, enroll.HostFacts{Name: body.Name, OS: body.Os, Arch: body.Arch, Hostname: body.Hostname,
-		HostID: deref(body.HostId)})
+		HostID: deref(body.HostId), Accounts: accounts})
 	a.joined(w, r, key, e, err, "This join token is for a server; servers join with `tidepool agent`.")
 }
 
@@ -225,11 +238,11 @@ func (a *api) renew(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func deref(s *string) string {
-	if s == nil {
-		return ""
+func deref[T any](p *T) (v T) {
+	if p != nil {
+		v = *p
 	}
-	return *s
+	return v
 }
 
 func parseCSR(w http.ResponseWriter, s string) (*x509.CertificateRequest, bool) {

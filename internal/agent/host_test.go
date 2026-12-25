@@ -33,6 +33,9 @@ const otherCAKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpkuoNTWwQJUiTq/BwNR0kt
 type hostsByName struct{}
 
 func (hostsByName) EnrollHostTx(_ context.Context, _ *sql.Tx, _ enroll.Token, f enroll.HostFacts) (enroll.EnrolledHost, error) {
+	if f.Name == "known" && !slices.Equal(f.Accounts, []enroll.MadeAccount{{Login: "ivy", UID: 10001}}) {
+		return enroll.EnrolledHost{}, enroll.ErrHostName
+	}
 	if f.Name == "taken" {
 		return enroll.EnrolledHost{}, enroll.ErrHostNameTaken
 	}
@@ -160,12 +163,13 @@ func TestHostEnrollRefused(t *testing.T) {
 }
 
 // TestHostRefusesServerStreams: a registered host's agent hands every
-// stream made for a server to the dialer, which refuses it.
+// stream made for a server to the dialer, which refuses it. It answers
+// guest streams, which make its users' accounts.
 func TestHostRefusesServerStreams(t *testing.T) {
 	t.Parallel()
 	var next []string
 	no := func(context.Context, *tunnel.Stream) { t.Error("served a server's stream") }
-	r := refreshStreams{refresh: make(chan struct{}, 1), host: func() bool { return true }, sync: no, unmount: no, guest: no,
+	r := refreshStreams{refresh: make(chan struct{}, 1), host: func() bool { return true }, sync: no, unmount: no,
 		notice: func(string) { t.Error("served a notice") },
 		homeApply: func(context.Context, *homeseed.Preview) (homeseed.Result, error) {
 			t.Error("applied a home")
@@ -182,6 +186,12 @@ func TestHostRefusesServerStreams(t *testing.T) {
 	}
 	if !slices.Equal(next, types) {
 		t.Errorf("handed on %q", next)
+	}
+	served := 0
+	r.guest = func(context.Context, *tunnel.Stream) { served++ }
+	r.ServeStream(t.Context(), tunnel.Header{Type: tunnel.TypeGuest}, nil)
+	if served != 1 || len(next) != len(types) {
+		t.Errorf("served %d guest streams, handed on %q", served, next)
 	}
 }
 
@@ -331,9 +341,26 @@ func TestHostPreflight(t *testing.T) {
 	}); !errors.Is(err, ErrStateDir) {
 		t.Errorf("a state directory that can't be written = %v", err)
 	}
+	// Nor does it enroll without knowing which accounts were made on it.
+	m.Write(GuestsDir+"/ivy/x", "")
+	if err := with(func(*Agent) {}); !errors.Is(err, ErrAccounts) {
+		t.Errorf("accounts that can't be read = %v", err)
+	}
+	m.RemoveAll(GuestsDir)
 	// The token still works.
 	run(t, e.sameToken(t, t.TempDir(), sys))
 	eventually(t, "the host's tunnel", func() bool { _, ok := e.hub.Get(pki.Identity{Kind: pki.KindHost, ID: "web1"}); return ok })
+}
+
+// A machine that was a host before names the accounts made on it.
+func TestHostEnrollNamesAccounts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.setHostPlan(testCAKey)
+	m := agenttest.New(t)
+	m.Write(GuestsDir+"/ivy", "10001\nmade\nchecked\n")
+	run(t, e.newHostAgent(t, t.TempDir(), "known", HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}))
+	eventually(t, "the tunnel", func() bool { _, ok := e.hub.Get(pki.Identity{Kind: pki.KindHost, ID: "known"}); return ok })
 }
 
 // sameToken is an agent of the host web1 with the token set already.

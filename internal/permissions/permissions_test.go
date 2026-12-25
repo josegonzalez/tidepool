@@ -29,6 +29,8 @@ func TestValidate(t *testing.T) {
 		{Permissions{Recordings: Recordings{Search: "mine"}}, "recordings.search"},
 		{Permissions{HostLogins: []HostLogin{{Logins: nil}}}, "host_logins[0].logins"},
 		{Permissions{HostLogins: []HostLogin{{Logins: []string{"Root"}}}}, "host_logins[0].logins[0]"},
+		{Permissions{HostLogins: []HostLogin{{Logins: []string{Self, "@all"}}}}, "host_logins[0].logins[1]"},
+		{Permissions{HostLogins: []HostLogin{{Logins: []string{"@SELF"}}}}, "host_logins[0].logins[0]"},
 		{Permissions{HostLogins: []HostLogin{{Labels: Labels{"Env": "x"}, Logins: []string{"deploy"}}}}, "host_logins[0].labels"},
 		{Permissions{HostLogins: []HostLogin{{Labels: Labels{"env": "a b"}, Logins: []string{"deploy"}}}}, "host_logins[0].labels.env"},
 		{Permissions{HostLogins: []HostLogin{{Labels: manyLabels, Logins: []string{"deploy"}}}}, "host_logins[0].labels"},
@@ -90,17 +92,25 @@ func TestUnionAndChecks(t *testing.T) {
 	if !u.CanServer(ServerStop) || u.CanServer(ServerTerminate) {
 		t.Error("CanServer")
 	}
-	if ok, sudo := u.HostLogin(map[string]string{"env": "prod"}, "deploy"); !ok || !sudo {
-		t.Error("prod deploy")
+	own := Union(u, Permissions{HostLogins: []HostLogin{{Labels: Labels{"env": Any}, Logins: []string{Self, "ops"}},
+		{Labels: Labels{"env": "prod", "tier": "db"}, Logins: []string{Self}, Sudo: true}}})
+	for _, tc := range []struct {
+		p    Permissions
+		host map[string]string
+		want string
+	}{
+		{u, map[string]string{"env": "prod"}, "[deploy] false false"},
+		{u, map[string]string{"env": "dev", "x": "y"}, "[app deploy] false false"},
+		{u, map[string]string{}, "[] false false"},
+		{own, map[string]string{"env": "prod"}, "[deploy ops] true false"},
+		{own, map[string]string{"env": "prod", "tier": "db"}, "[deploy ops] true true"},
+	} {
+		if logins, self, sudo := tc.p.LoginsOn(tc.host); fmt.Sprint(logins, self, sudo) != tc.want {
+			t.Errorf("LoginsOn(%v) = %v %v %v, want %s", tc.host, logins, self, sudo, tc.want)
+		}
 	}
-	if ok, sudo := u.HostLogin(map[string]string{"env": "dev", "x": "y"}, "app"); !ok || sudo {
-		t.Error("dev app")
-	}
-	if ok, _ := u.HostLogin(map[string]string{"env": "dev"}, "root"); ok {
-		t.Error("root granted")
-	}
-	if ok, _ := u.HostLogin(map[string]string{}, "deploy"); ok {
-		t.Error("a host without labels matched")
+	if ValidLogin(Self) || !ValidLogin("deploy") {
+		t.Error("ValidLogin")
 	}
 	if !u.CanApprove(map[string]string{"env": "x"}) || u.CanApprove(map[string]string{}) {
 		t.Error("CanApprove")

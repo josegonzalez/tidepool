@@ -1277,8 +1277,8 @@ func TestAgentTakesGuests(t *testing.T) {
 		t.Fatal("the tunnel's opening didn't kill the ended account's process")
 	}
 	tn, _ := e.hub.Get(vm1)
-	if n, err := tn.Guest(t.Context(), gus); err != nil || n != 0 {
-		t.Fatalf("guest = %d, %v", n, err)
+	if n, err := tn.Guest(t.Context(), gus); err != nil || n.Killed != 0 {
+		t.Fatalf("guest = %+v, %v", n, err)
 	}
 	if got := m.Read(PrincipalsDir + "/gus"); got != "tidepool:vm1:gus\n" {
 		t.Errorf("principals = %q", got)
@@ -1286,8 +1286,8 @@ func TestAgentTakesGuests(t *testing.T) {
 	pid := guestProcess(m, "bash", 10001)
 	end := gus
 	end.Remove = true
-	if n, err := tn.Guest(t.Context(), end); err != nil || n != 1 {
-		t.Errorf("end = %d, %v (pid %d)", n, err, pid)
+	if n, err := tn.Guest(t.Context(), end); err != nil || n.Killed != 1 {
+		t.Errorf("end = %+v, %v (pid %d)", n, err, pid)
 	}
 	// While it stays ended, what it left to start later is killed when a
 	// tunnel opens. Accounts that aren't ended guests are left alone.
