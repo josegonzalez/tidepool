@@ -112,7 +112,7 @@ func TestHostKeysAPI(t *testing.T) {
 	h.send("bob", http.MethodGet, "/api/vms/"+v.ID+"/host-keys", http.StatusNotFound)
 	var list gen.HostKeyList
 	h.send("ada", http.MethodGet, "/api/vms/"+v.ID+"/host-keys", http.StatusOK).JSON(t, &list)
-	if len(list.Items) != 3 || list.Items[0].State != gen.HostKeyStatePinned || list.Items[0].Source != gen.Agent ||
+	if len(list.Items) != 3 || list.Items[0].State != gen.HostKeyStatePinned || list.Items[0].Source != gen.HostKeySourceAgent ||
 		list.Items[0].DecidedBy == nil || *list.Items[0].DecidedBy != "agent" || list.Items[1].State != gen.HostKeyStateChanged {
 		t.Fatalf("list = %+v", list.Items)
 	}

@@ -176,6 +176,30 @@ var setNotices = map[string]string{
 	"unassigned": "The permission set is no longer assigned.",
 }
 
+// profileNames is a set's document with the host profile ids its
+// enroll_hosts entries hold shown as the profiles' names, which the
+// editor saves back as ids.
+func profileNames(ps auth.PermissionSet) permissions.Permissions {
+	names := map[string]string{}
+	for _, r := range ps.HostProfiles {
+		if r.ID != "" && r.Name != "" {
+			names[r.ID] = r.Name
+		}
+	}
+	p := ps.Permissions
+	p.EnrollHosts = make([]permissions.EnrollHosts, len(ps.Permissions.EnrollHosts))
+	for i, e := range ps.Permissions.EnrollHosts {
+		p.EnrollHosts[i] = permissions.EnrollHosts{Labels: e.Labels, Profiles: make([]string, len(e.Profiles))}
+		for j, ref := range e.Profiles {
+			p.EnrollHosts[i].Profiles[j] = ref
+			if n, ok := names[ref]; ok {
+				p.EnrollHosts[i].Profiles[j] = n
+			}
+		}
+	}
+	return p
+}
+
 // fill puts a document into the editor's fields.
 func (v *setView) fill(p permissions.Permissions) {
 	v.Grantable = strings.Join(p.Grantable, ", ")
@@ -242,7 +266,7 @@ func (u *UI) loadSet(r *http.Request, id string) (*setView, error) {
 	if !ps.UpdatedAt.IsZero() {
 		v.Updated = dateOf(ps.UpdatedAt)
 	}
-	v.fill(ps.Permissions)
+	v.fill(profileNames(ps))
 	all, err := u.templateRefs(ctx)
 	if err != nil {
 		return nil, err

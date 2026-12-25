@@ -74,6 +74,8 @@ tags:
     description: Sessions and their recordings (PRD §7.15, §13.4).
   - name: OIDC
     description: The OIDC issuer's discovery document and keys, for secret stores (PRD §7.19.3).
+  - name: Hosts
+    description: Registered hosts, their labels and host join tokens (PRD §7.35).
   - name: Agent
     description: |
       The agents' endpoints (PRD §13.12). They are served on their own
@@ -5000,9 +5002,13 @@ paths:
       tags: [Admin]
       summary: Rename a host profile
       description: |
-        Renames a host profile. Permission sets name profiles by id, so a
-        rename doesn't change whom an `enroll_hosts` entry covers. Audited
-        as `host_profile.rename`. Admins only. The body is JSON.
+        Renames a host profile. A permission set stored in the database
+        names profiles by id, so a rename doesn't change whom its
+        `enroll_hosts` entries cover. A set declared in the configuration
+        file names them by name: it stops covering a profile renamed away
+        from the name and starts covering one renamed to it, which is
+        audited as `permission_set.host_profile_match`. Audited as
+        `host_profile.rename`. Admins only. The body is JSON.
       requestBody:
         required: true
         content:
@@ -5168,6 +5174,363 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/hosts:
+    get:
+      operationId: listHosts
+      tags: [Hosts]
+      summary: List hosts
+      description: |
+        The live registered hosts the caller can see (PRD §7.35), ordered by
+        name: every host for an admin, and for others the hosts one of their
+        `host_logins`, `approve_access` or `enroll_hosts` entries matches
+        (§7.26.4). An admin's `read` or `vm_control` token sees what the
+        admin's own permission sets reach, and an API token limited to certain
+        servers sees no hosts and changes none (§7.26.3).
+      responses:
+        "200":
+          description: The hosts.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: registerHost
+      tags: [Hosts]
+      summary: Register an agentless host
+      description: |
+        Registers an agentless host (§7.35.1): its name, address, SSH port
+        (default 22), profile (id or name) and labels, and optionally its SSH
+        host key or a `known_hosts` line for it, which is pinned (§7.11.7). The
+        address can't be an unspecified, loopback, link-local or multicast one,
+        and the key can't be marked `@revoked` or `@cert-authority`, have
+        `authorized_keys` options, be an RSA key under 2048 bits or be on a
+        `known_hosts` line for another address or port. A name another live
+        host has, in any case, answers `409 name_taken`.
+        Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostRegister"
+      responses:
+        "201":
+          description: The host.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostRegistered"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/hosts/{id}:
+    get:
+      operationId: getHost
+      tags: [Hosts]
+      summary: Show a host
+      description: |
+        A host the caller can see. Only admins see a deregistered host.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The host id.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The host.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Host"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/hosts/{id}/labels:
+    patch:
+      operationId: setHostLabels
+      tags: [Hosts]
+      summary: Edit a host's labels
+      description: |
+        Sets and removes a live host's labels (§7.35.8). Admins edit any
+        host's labels; an enroller edits the labels of a host within one of
+        their `enroll_hosts` entries, keeping it within that entry and changing
+        only keys it names (`403` otherwise). Labels the agent reports (`os`,
+        `arch`, `hostname`) or discovery sets can't be changed, and don't count
+        toward the 64 labels a host can have. A deregistered host answers `409 deregistered`. The body is JSON.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The host id.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostLabelsChange"
+      responses:
+        "200":
+          description: The host.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Host"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/hosts/{id}/deregister:
+    post:
+      operationId: deregisterHost
+      tags: [Hosts]
+      summary: Deregister a host
+      description: |
+        Deregisters a live host (§7.35.11): admins any host, an enroller one
+        within their scope. Its usable join tokens and its agent's certificates
+        are revoked, and its name can be used again. A host already
+        deregistered answers `409 deregistered`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The host id.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The deregistered host, with what was revoked.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDeregistered"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/hosts/{id}:
+    patch:
+      operationId: updateHost
+      tags: [Hosts]
+      summary: Change a host
+      description: |
+        Changes a live host's profile (id or name), or an agentless host's
+        address and port; an agent host's address answers `409 agent_host`.
+        Audited as `host.update`. Admins only. The body is JSON.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The host id.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostUpdate"
+      responses:
+        "200":
+          description: The host.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Host"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/host-join-tokens:
+    post:
+      operationId: createHostJoinToken
+      tags: [Hosts]
+      summary: Create a host join token
+      description: |
+        Creates a host join token (§7.35.1), valid once for 15 minutes, for
+        the profile (id or name) and labels, and with `host_id`, to enroll an
+        agent-enrolled host again. Admins create any; an enroller one whose
+        profile an `enroll_hosts` entry lists (or `*`), whose labels hold every
+        key the entry names with its value (or any value for `*`) and no other
+        key, and for `host_id`, a host within their scope (`403` otherwise, for
+        a profile that doesn't exist too). A user can have 100 tokens that can
+        still be used (`409 too_many_tokens`). The token's value is in this
+        answer only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostJoinTokenCreate"
+      responses:
+        "201":
+          description: The token, with its value.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostJoinToken"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/host-join-tokens:
+    get:
+      operationId: listHostJoinTokens
+      tags: [Hosts]
+      summary: List host join tokens
+      description: |
+        The host join tokens that can still be used, whoever made them, newest
+        first and without their values. Admins only.
+      responses:
+        "200":
+          description: The tokens.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostJoinTokenList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/host-join-tokens/{id}:
+    delete:
+      operationId: revokeHostJoinToken
+      tags: [Hosts]
+      summary: Revoke a host join token
+      description: |
+        Revokes a host join token that hasn't been used: admins any, others one
+        they made. A token already used, revoked or expired changes nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The token id.
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Revoked.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/host-profiles:
+    get:
+      operationId: listEnrollableHostProfiles
+      tags: [Hosts]
+      summary: List the host profiles the caller can enroll with
+      description: |
+        The host profiles the caller may create join tokens for, ordered by
+        name, with their descriptions: every profile for an admin, none for a
+        user without `enroll_hosts`.
+      responses:
+        "200":
+          description: The profiles.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfileSummaryList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/needs-attention:
     get:
       operationId: listNeedsAttention
@@ -11285,8 +11648,8 @@ components:
           description: The key's SHA256 fingerprint in OpenSSH's form.
         source:
           type: string
-          enum: [agent, first_use]
-          description: The server's agent reported it, or the server presented it to the gateway.
+          enum: [agent, first_use, pasted]
+          description: The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it when registering an agentless host.
         state:
           type: string
           enum: [pinned, pending, changed, retired]
@@ -12234,7 +12597,11 @@ components:
           description: The token's value, `tp_` and 48 hex characters, shown only in this response.
     Labels:
       type: object
-      description: Host labels to match; `*` matches any value of the key, and no labels match every host.
+      description: |
+        Host labels to match; `*` matches any value of the key, and no labels
+        match every host. `os`, `arch` and `hostname` are what the machine says
+        about itself: a compromised or malicious host can report anything, so
+        don't grant access on them alone.
       additionalProperties:
         type: string
     Permissions:
@@ -12305,7 +12672,14 @@ components:
                 $ref: "#/components/schemas/Labels"
         enroll_hosts:
           type: array
-          description: Enrolling hosts with these profiles, carrying labels within these.
+          description: |
+            Enrolling hosts with these profiles, carrying labels within
+            these. A set stored in the database holds profile ids, so a
+            rename doesn't change it; requests may give names or ids, which
+            are resolved to ids when the set is written (`400` for one no
+            profile has). A set declared in the configuration file holds
+            names, resolved each time, so it follows whichever profile has
+            the name. The set's `host_profiles` shows both.
           items:
             type: object
             required: [profiles]
@@ -12359,6 +12733,11 @@ components:
         templates:
           type: array
           description: The templates `permissions.templates` names, each with its id and current name.
+          items:
+            $ref: "#/components/schemas/TemplateRef"
+        host_profiles:
+          type: array
+          description: The host profiles `permissions.enroll_hosts` names, each with its id and current name, as `templates` does templates.
           items:
             $ref: "#/components/schemas/TemplateRef"
         created_at:
@@ -12604,6 +12983,11 @@ components:
         templates:
           type: array
           description: The templates the effective permissions allow, by id with their names.
+          items:
+            $ref: "#/components/schemas/TemplateRef"
+        host_profiles:
+          type: array
+          description: The host profiles the effective permissions' `enroll_hosts` entries name, by id with their names.
           items:
             $ref: "#/components/schemas/TemplateRef"
     TemplateRef:
@@ -13664,3 +14048,244 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HostProfileVersion"
+    HostLabel:
+      type: object
+      additionalProperties: false
+      required: [key, value, source]
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+        source:
+          type: string
+          enum: [enrollment, ui, agent, discovery]
+          description: Where the label comes from (PRD §7.35.8); agent and discovery labels are read-only.
+    Host:
+      type: object
+      additionalProperties: false
+      required: [id, name, profile_id, profile_name, mode, state, enrolled_at, updated_at, labels]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        profile_id:
+          type: string
+        profile_name:
+          type: string
+          description: Empty for a deregistered host whose profile was deleted since.
+        mode:
+          type: string
+          enum: [agent, agentless]
+        address:
+          type: string
+          description: An agentless host's address.
+        port:
+          type: integer
+          description: An agentless host's SSH port.
+        state:
+          type: string
+          enum: [active, deregistered]
+        agent_last_seen_at:
+          type: string
+          format: date-time
+        agent_version:
+          type: string
+        enrolled_by:
+          type: string
+        enrolled_by_name:
+          type: string
+        enrolled_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        deregistered_at:
+          type: string
+          format: date-time
+        labels:
+          type: array
+          description: Ordered by key.
+          items:
+            $ref: "#/components/schemas/HostLabel"
+    HostList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Host"
+    HostLabels:
+      type: object
+      description: Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
+      additionalProperties:
+        type: string
+    HostRegister:
+      type: object
+      additionalProperties: false
+      required: [name, address, profile]
+      properties:
+        name:
+          type: string
+          description: 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+        address:
+          type: string
+          description: An IP address or host name, not an unspecified, loopback, link-local or multicast address in any spelling.
+        port:
+          type: integer
+          description: The SSH port; 22 when absent.
+        profile:
+          type: string
+          description: The profile's id or name.
+        labels:
+          $ref: "#/components/schemas/HostLabels"
+        host_key:
+          type: string
+          description: The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
+    HostRegistered:
+      type: object
+      additionalProperties: false
+      required: [host]
+      properties:
+        host:
+          $ref: "#/components/schemas/Host"
+        host_key_fingerprint:
+          type: string
+          description: The pinned host key's SHA256 fingerprint, when one was given.
+    HostLabelsChange:
+      type: object
+      additionalProperties: false
+      properties:
+        set:
+          $ref: "#/components/schemas/HostLabels"
+        remove:
+          type: array
+          items:
+            type: string
+    HostUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        profile:
+          type: string
+          description: The profile's id or name.
+        address:
+          type: string
+        port:
+          type: integer
+    HostDeregistered:
+      type: object
+      additionalProperties: false
+      required: [host, join_tokens_revoked, agent_certs_revoked]
+      properties:
+        host:
+          $ref: "#/components/schemas/Host"
+        join_tokens_revoked:
+          type: integer
+        agent_certs_revoked:
+          type: integer
+    HostJoinTokenCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        profile:
+          type: string
+          description: The profile's id or name. Required without `host_id`; with it, absent or the host's.
+        labels:
+          $ref: "#/components/schemas/HostLabels"
+        host_id:
+          type: string
+          description: An agent-enrolled host the token enrolls again, which keeps its profile and labels, so `labels` must be absent.
+        name:
+          type: string
+          description: The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`.
+    HostJoinToken:
+      type: object
+      additionalProperties: false
+      required: [id, token, profile_id, profile_name, labels, expires_at]
+      properties:
+        id:
+          type: string
+        token:
+          type: string
+          description: The token's value, shown only now.
+        profile_id:
+          type: string
+        profile_name:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        host_id:
+          type: string
+        name:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    HostJoinTokenInfo:
+      type: object
+      additionalProperties: false
+      required: [id, profile_id, profile_name, labels, created_by, created_at, expires_at]
+      properties:
+        id:
+          type: string
+        profile_id:
+          type: string
+        profile_name:
+          type: string
+          description: Empty when the profile is gone.
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        host_id:
+          type: string
+          description: The host the token enrolls again.
+        name:
+          type: string
+          description: The name the token gives the host.
+        created_by:
+          type: string
+        created_by_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    HostJoinTokenList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostJoinTokenInfo"
+    HostProfileSummary:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+    HostProfileSummaryList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostProfileSummary"

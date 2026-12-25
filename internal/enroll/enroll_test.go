@@ -240,7 +240,7 @@ func TestCreateTokenChecks(t *testing.T) {
 		{Kind: pki.KindVM, TargetID: "vm1", ProfileID: "p"},
 		{Kind: pki.KindVM, TargetID: "vm1", Labels: map[string]string{}},
 		{Kind: pki.KindHost},
-		{Kind: pki.KindHost, ProfileID: "p", TargetID: "vm1"},
+		{Kind: pki.KindHost, ProfileID: "p", TargetID: "a/b"},
 	} {
 		if _, _, err := e.svc.CreateToken(e.ctx, n); err == nil {
 			t.Errorf("CreateToken(%+v) succeeded", n)
@@ -261,6 +261,40 @@ func TestCreateTokenChecks(t *testing.T) {
 	}
 	if _, err := e.svc.GetToken(t.Context(), "missing"); !errors.Is(err, enroll.ErrNotFound) {
 		t.Errorf("GetToken(missing) = %v", err)
+	}
+}
+
+// TestHostTokenCap checks that a user has at most MaxHostTokensPerUser
+// host tokens that can still be used; expired, revoked and vm ones don't
+// count.
+func TestHostTokenCap(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	n := enroll.NewToken{Kind: pki.KindHost, ProfileID: "web"}
+	e.vmToken(t, "vm1")
+	for range enroll.MaxHostTokensPerUser {
+		if _, _, err := e.svc.CreateToken(e.ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := e.svc.CreateToken(e.ctx, n); !errors.Is(err, enroll.ErrTooManyTokens) {
+		t.Errorf("one too many = %v", err)
+	}
+	e.vmToken(t, "vm2")
+	other := audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindUser, ID: "u2"})
+	if _, _, err := e.svc.CreateToken(other, n); err != nil {
+		t.Errorf("another user's token = %v", err)
+	}
+	ts, err := e.svc.UsableHostTokens(e.ctx)
+	if err != nil || len(ts) != enroll.MaxHostTokensPerUser+1 {
+		t.Errorf("UsableHostTokens = %d, %v", len(ts), err)
+	}
+	e.clock.Advance(time.Hour)
+	if ts, err := e.svc.UsableHostTokens(e.ctx); err != nil || len(ts) != 0 {
+		t.Errorf("UsableHostTokens after they expired = %d, %v", len(ts), err)
+	}
+	if _, _, err := e.svc.CreateToken(e.ctx, n); err != nil {
+		t.Errorf("a token once the others expired = %v", err)
 	}
 }
 
@@ -501,6 +535,9 @@ func TestStoreErrors(t *testing.T) {
 	ctx := e.ctx
 	if _, _, err := e.svc.CreateToken(ctx, enroll.NewToken{Kind: pki.KindVM, TargetID: "x"}); err == nil {
 		t.Error("CreateToken succeeded")
+	}
+	if _, err := e.svc.UsableHostTokens(ctx); err == nil {
+		t.Error("UsableHostTokens succeeded")
 	}
 	if _, err := e.svc.GetToken(ctx, tok.ID); err == nil || errors.Is(err, enroll.ErrNotFound) {
 		t.Errorf("GetToken = %v", err)

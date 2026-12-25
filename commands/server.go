@@ -263,8 +263,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		// the users its servers are shared with have open is checked
 		// again.
 		SharingChanged: func(ctx context.Context, id string) { authSvc.SharingChanged(ctx, id) }})
-	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger})
-	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
+	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
+		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) }})
+	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, HostProfiles: hostProfileRefs(hostSvc),
 		Logger: logger, HashParams: c.hashParams, Templates: templateRefs(tplSvc)}
 	if uiTest != nil {
 		authOpts.Rules = uiTest.rules
@@ -369,6 +370,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	tunnels := tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: c.clock, Logger: logger})
 	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger,
 		Revoked: tunnels.Revoked})
+	hostSvc.SetTokens(enrollSvc)
 	// The OIDC issuer (§7.19.3) is server.public_url, read per request.
 	// Servers' owners and templates come from the servers (Lookup,
 	// below), and secret stores' audiences with #68; until that is wired
@@ -687,7 +689,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			pkiapi.Mount(pkiapi.Options{PKI: keyring, Logger: logger})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions, Logger: logger})(r)
-			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Logger: logger})(r)
+			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Permissions: authSvc.Permissions, Logger: logger})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions, Previews: previewsapi.ListJSON(previewSvc),
@@ -1124,7 +1126,7 @@ func afterReload(ctx context.Context, tpl *templates.Service, authSvc *auth.Serv
 	warnings = append(warnings, declaredTemplateWarnings(ctx, tpl)...)
 	refs, err := authSvc.CheckTemplateRefs(ctx)
 	if err != nil {
-		return append(warnings, "checking the permission sets' templates failed: "+err.Error())
+		return append(warnings, "checking the permission sets' templates and host profiles failed: "+err.Error())
 	}
 	return append(warnings, refs...)
 }
@@ -1171,6 +1173,19 @@ func templateRefs(tpl *templates.Service) func(ctx context.Context) ([]auth.Temp
 		out := make([]auth.TemplateRef, len(refs))
 		for i, r := range refs {
 			out[i] = auth.TemplateRef{ID: r.ID, Name: r.Name, Hidden: r.Hidden}
+		}
+		return out, err
+	}
+}
+
+// hostProfileRefs lists the host profiles for the profile names
+// permission sets give.
+func hostProfileRefs(h *hosts.Service) func(ctx context.Context) ([]auth.TemplateRef, error) {
+	return func(ctx context.Context) ([]auth.TemplateRef, error) {
+		refs, err := h.ProfileRefs(ctx)
+		out := make([]auth.TemplateRef, len(refs))
+		for i, r := range refs {
+			out[i] = auth.TemplateRef{ID: r.ID, Name: r.Name}
 		}
 		return out, err
 	}

@@ -35,9 +35,10 @@ var (
 	// ErrVersionConflict means the profile's current version isn't the
 	// one the change was made from: someone else published since.
 	ErrVersionConflict = errors.New("hosts: the profile changed since it was read")
-	// ErrProfileInUse means a live host, or a join token that can still
-	// be used, names the profile, which then can't be deleted.
-	ErrProfileInUse = errors.New("hosts: a host or a join token uses the profile")
+	// ErrProfileInUse means a live host, a join token that can still be
+	// used or a permission set names the profile, which then can't be
+	// deleted.
+	ErrProfileInUse = errors.New("hosts: a host, a join token or a permission set uses the profile")
 
 	errUnchanged = errors.New("hosts: unchanged")
 )
@@ -69,7 +70,8 @@ type Profile struct {
 	// applied.
 	Settings config.HostProfileSettings
 	// Problems lists what makes Settings invalid against the
-	// host_defaults in effect.
+	// host_defaults in effect. Settings then decide nothing: what they
+	// would allow is refused, never taken from host_defaults (§7.35.2).
 	Problems []string
 	// PublishedBy is the user who published the current version, and
 	// PublishedByName their username.
@@ -103,28 +105,43 @@ type Options struct {
 	Config func() *config.Config
 	Clock  clock.Clock
 	Logger *slog.Logger
+	// Changed, when set, is called after a profile is created, renamed
+	// or deleted, as the declared permission sets name profiles by name.
+	Changed func(ctx context.Context)
+	// Tokens makes and revokes host join tokens. Required for join
+	// tokens and deregistration.
+	Tokens Tokens
 }
 
 // Service manages host profiles and hosts.
 type Service struct {
-	st    *store.Store
-	rec   *audit.Recorder
-	cfg   func() *config.Config
-	clock clock.Clock
-	log   *slog.Logger
+	st      *store.Store
+	rec     *audit.Recorder
+	cfg     func() *config.Config
+	clock   clock.Clock
+	log     *slog.Logger
+	tokens  Tokens
+	changed func(ctx context.Context)
 }
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger}
+	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, changed: o.Changed}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	if s.changed == nil {
+		s.changed = func(context.Context) {}
+	}
 	return s
 }
+
+// SetTokens sets Options.Tokens, for a server that makes the join token
+// service after this one. Call it before serving.
+func (s *Service) SetTokens(t Tokens) { s.tokens = t }
 
 func newID() string { return strings.ToLower(rand.Text()) }
 
@@ -283,6 +300,7 @@ func (s *Service) CreateProfile(ctx context.Context, by, name string, spec confi
 	if err != nil {
 		return Profile{}, err
 	}
+	s.changed(ctx)
 	return p, nil
 }
 
@@ -326,6 +344,7 @@ func (s *Service) UpdateProfile(ctx context.Context, by, id string, c ProfileCha
 		}
 	}
 	var out Published
+	renamed := false
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		cfg := s.cfg()
 		p, err := getProfile(ctx, cfg, tx, id)
@@ -347,6 +366,7 @@ func (s *Service) UpdateProfile(ctx context.Context, by, id string, c ProfileCha
 				return err
 			}
 			name = *c.Name
+			renamed = true
 			if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host_profile.rename", Target: profileTarget(id, name),
 				Before: map[string]any{"name": p.Name}, After: map[string]any{"name": name}}); err != nil {
 				return err
@@ -386,6 +406,9 @@ func (s *Service) UpdateProfile(ctx context.Context, by, id string, c ProfileCha
 	if err != nil {
 		return Published{}, err
 	}
+	if renamed {
+		s.changed(ctx)
+	}
 	return out, nil
 }
 
@@ -393,7 +416,7 @@ func (s *Service) UpdateProfile(ctx context.Context, by, id string, c ProfileCha
 // host_profile.delete. A profile a live host or a usable join token
 // names answers ErrProfileInUse; deregistered hosts keep only its id.
 func (s *Service) DeleteProfile(ctx context.Context, id string) error {
-	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		p, err := getProfile(ctx, s.cfg(), tx, id)
 		if err != nil {
 			return err
@@ -403,7 +426,14 @@ func (s *Service) DeleteProfile(ctx context.Context, id string) error {
 			AND revoked_at IS NULL AND expires_at > ?`, id, s.clock.Now().UTC()).Scan(&tokens); err != nil {
 			return err
 		}
-		if p.Hosts > 0 || tokens > 0 {
+		// A permission set stored in the database names the profile by
+		// id in an enroll_hosts entry.
+		var sets int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM permission_sets ps, json_each(ps.permissions, '$.enroll_hosts') e,
+			json_each(e.value, '$.profiles') p WHERE p.value = ?`, id).Scan(&sets); err != nil {
+			return err
+		}
+		if p.Hosts > 0 || tokens > 0 || sets > 0 {
 			return ErrProfileInUse
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM host_profile_versions WHERE profile_id = ?`, id); err != nil {
@@ -415,6 +445,10 @@ func (s *Service) DeleteProfile(ctx context.Context, id string) error {
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host_profile.delete", Target: profileTarget(id, p.Name),
 			Before: map[string]any{"name": p.Name, "version": p.Version, "spec": specAudit(p.Spec)}})
 	})
+	if err == nil {
+		s.changed(ctx)
+	}
+	return err
 }
 
 const versionQuery = `SELECT v.profile_id, v.version, v.spec, v.published_by, COALESCE(u.username, ''), v.published_at

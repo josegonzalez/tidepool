@@ -109,6 +109,30 @@ func TestUnionAndChecks(t *testing.T) {
 		u.CanEnroll("cache", nil) || u.CanEnroll("db", map[string]string{"zone": "a"}) {
 		t.Error("CanEnroll")
 	}
+	if u.CanEnroll("web", map[string]string{"team": "core"}) || u.CanEnroll("web", map[string]string{"env": "x", "team": "core", "zone": "a"}) {
+		t.Error("CanEnroll: a missing or extra key")
+	}
+	host := map[string]string{"env": "x", "team": "core", "os": "linux"}
+	if !u.EnrollCovers("db", host) || u.EnrollCovers("cache", host) || u.EnrollCovers("db", map[string]string{"env": "x"}) {
+		t.Error("EnrollCovers")
+	}
+	moved := map[string]string{"env": "y", "team": "core", "os": "linux"}
+	if !u.EnrollEdits("db", host, moved) || u.EnrollEdits("cache", host, moved) ||
+		u.EnrollEdits("db", host, map[string]string{"env": "x", "team": "core", "os": "bsd"}) ||
+		u.EnrollEdits("db", host, map[string]string{"env": "x", "team": "core", "os": "linux", "zone": "a"}) ||
+		u.EnrollEdits("db", host, map[string]string{"env": "x", "team": "other", "os": "linux"}) {
+		t.Error("EnrollEdits")
+	}
+	// Adding or removing a key with an empty value is a change of its own.
+	marked := map[string]string{"env": "x", "team": "core", "os": "linux", "locked": ""}
+	if u.EnrollEdits("db", host, marked) || u.EnrollEdits("db", marked, host) || !u.EnrollEdits("db", marked, marked) {
+		t.Error("EnrollEdits: a key with an empty value")
+	}
+	if !u.SeesHost("cache", map[string]string{"env": "prod"}) || !u.SeesHost("db", host) || !(Permissions{
+		ApproveAccess: []ApproveAccess{{Labels: Labels{"env": "a"}}}}).SeesHost("x", map[string]string{"env": "a"}) ||
+		(Permissions{}).SeesHost("db", host) {
+		t.Error("SeesHost")
+	}
 	for _, f := range Flags {
 		if !u.Has(f) || (Permissions{}).Has(f) {
 			t.Errorf("Has(%s)", f)

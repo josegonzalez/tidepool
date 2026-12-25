@@ -31,10 +31,21 @@ type TemplateRef struct {
 	Hidden bool
 }
 
-// templateIndex finds templates by id and by name.
+// templateIndex finds templates by id and by name, and in prof, host
+// profiles.
 type templateIndex struct {
 	byID   map[string]string
 	byName map[string]string
+	// prof is nil in an index of nothing; read it with profiles.
+	prof *templateIndex
+}
+
+// profiles is the host profiles' index, empty when idx has none.
+func (idx templateIndex) profiles() templateIndex {
+	if idx.prof == nil {
+		return templateIndex{}
+	}
+	return *idx.prof
 }
 
 func (s *Service) templateIndex(ctx context.Context) (templateIndex, error) {
@@ -42,6 +53,16 @@ func (s *Service) templateIndex(ctx context.Context) (templateIndex, error) {
 	if err != nil {
 		return templateIndex{}, err
 	}
+	profiles, err := s.profiles(ctx)
+	if err != nil {
+		return templateIndex{}, err
+	}
+	idx, prof := newIndex(refs), newIndex(profiles)
+	idx.prof = &prof
+	return idx, nil
+}
+
+func newIndex(refs []TemplateRef) templateIndex {
 	idx := templateIndex{byID: map[string]string{}, byName: map[string]string{}}
 	for _, r := range refs {
 		idx.byID[r.ID] = r.Name
@@ -49,7 +70,7 @@ func (s *Service) templateIndex(ctx context.Context) (templateIndex, error) {
 			idx.byName[strings.ToLower(r.Name)] = r.ID
 		}
 	}
-	return idx, nil
+	return idx
 }
 
 // id returns the id of the template ref names, by id or by name.
@@ -62,14 +83,25 @@ func (idx templateIndex) id(ref string) (string, bool) {
 }
 
 // resolveForWrite turns the template names and ids of a document being
-// written to the database into ids, refusing one no template has.
+// written to the database into ids, refusing one no template has. Call it
+// inside the transaction that writes the set: no other write commits
+// while that one is open, so nothing named is deleted before the set
+// names it.
 func (s *Service) resolveForWrite(ctx context.Context, p *permissions.Permissions) error {
-	if p == nil || len(p.Templates) == 0 {
+	if p == nil || (len(p.Templates) == 0 && len(p.EnrollHosts) == 0) {
 		return nil
 	}
 	idx, err := s.templateIndex(ctx)
 	if err != nil {
 		return err
+	}
+	cp := *p
+	if cp.EnrollHosts, err = resolveProfiles(idx.profiles(), p.EnrollHosts); err != nil {
+		return err
+	}
+	*p = cp
+	if len(p.Templates) == 0 {
+		return nil
 	}
 	out := make([]string, len(p.Templates))
 	for i, ref := range p.Templates {
@@ -83,7 +115,7 @@ func (s *Service) resolveForWrite(ctx context.Context, p *permissions.Permission
 		}
 		out[i] = id
 	}
-	cp := *p
+	cp = *p
 	cp.Templates = out
 	*p = cp
 	return nil
@@ -92,6 +124,7 @@ func (s *Service) resolveForWrite(ctx context.Context, p *permissions.Permission
 // resolveDeclared returns a declared set's document with its template
 // names turned into ids, leaving out names no template has.
 func resolveDeclared(idx templateIndex, p permissions.Permissions) permissions.Permissions {
+	p.EnrollHosts = declaredProfiles(idx.profiles(), p.EnrollHosts)
 	if len(p.Templates) == 0 {
 		return p
 	}
@@ -132,71 +165,100 @@ func effectiveRefs(idx templateIndex, p permissions.Permissions) []TemplateRef {
 	return refs(idx, PermissionSet{Source: SourceDatabase, Permissions: p})
 }
 
-// declaredMatches remembers which template each name a declared set
-// gives resolved to when last checked, keyed by set and name.
+// declaredMatches remembers which template or host profile each name a
+// declared set gives resolved to when last checked, keyed by kind, set
+// and name.
 type declaredMatches struct {
 	mu     sync.Mutex
 	seeded bool
 	ids    map[string]string
 }
 
-// CheckTemplateRefs checks the template names the declared permission
-// sets give, after the templates or the configuration change. It returns
-// a warning for each name no template has, which matches nothing. A name
-// that starts matching a template, or matches another one than before
-// (a template created or renamed to it, or a declared template gone so
-// the database template it hid takes the name), now grants that template:
-// it is logged and recorded in the audit log as
-// permission_set.template_match by system. The first check, at startup,
-// only notes what matches.
+// declaredRef is a name a declared set gives.
+type declaredRef struct{ set, name string }
+
+// declaredRefs are the names of one kind of object the declared sets
+// give, and how a match is reported.
+type declaredRefs struct {
+	// noun is the kind in messages, and key what the audit entry's
+	// action and details call it.
+	noun, key string
+	idx       templateIndex
+	refs      []declaredRef
+}
+
+func (s *Service) declaredRefs(idx templateIndex) []declaredRefs {
+	tpl := declaredRefs{noun: "template", key: "template", idx: idx}
+	prof := declaredRefs{noun: "host profile", key: "host_profile", idx: idx.profiles()}
+	for _, c := range s.cfg().PermissionSets {
+		for _, ref := range c.Permissions.Templates {
+			if ref != permissions.Any {
+				tpl.refs = append(tpl.refs, declaredRef{c.Name, ref})
+			}
+		}
+		seen := map[string]bool{permissions.Any: true}
+		for _, e := range c.Permissions.EnrollHosts {
+			for _, ref := range e.Profiles {
+				if k := strings.ToLower(ref); !seen[k] {
+					seen[k] = true
+					prof.refs = append(prof.refs, declaredRef{c.Name, ref})
+				}
+			}
+		}
+	}
+	return []declaredRefs{tpl, prof}
+}
+
+// CheckTemplateRefs checks the template and host profile names the
+// declared permission sets give, after the templates, the profiles or
+// the configuration change. It returns a warning for each name no
+// template or profile has, which matches nothing. A name that starts
+// matching one, or matches another one than before (one created or
+// renamed to it, or a declared template gone so the database template it
+// hid takes the name), now grants that one: it is logged and recorded in
+// the audit log as permission_set.template_match or
+// permission_set.host_profile_match by system. The first check, at
+// startup, only notes what matches.
 func (s *Service) CheckTemplateRefs(ctx context.Context) ([]string, error) {
 	idx, err := s.templateIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	type match struct{ set, name, id string }
-	var matched []match
-	for _, c := range s.cfg().PermissionSets {
-		for _, ref := range c.Permissions.Templates {
-			if ref == permissions.Any {
-				continue
-			}
-			id, ok := idx.id(ref)
-			if !ok {
-				out = append(out, fmt.Sprintf("permission set %q names template %q, which doesn't exist; it matches nothing", c.Name, ref))
-				continue
-			}
-			matched = append(matched, match{c.Name, ref, id})
-		}
-	}
 	m := &s.matches
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cur := make(map[string]string, len(matched))
-	for _, mt := range matched {
-		key := strings.ToLower(mt.set) + "\x00" + strings.ToLower(mt.name)
-		cur[key] = mt.id
-		if !m.seeded || m.ids[key] == mt.id {
-			continue
+	var out []string
+	cur := map[string]string{}
+	for _, d := range s.declaredRefs(idx) {
+		for _, ref := range d.refs {
+			id, ok := d.idx.id(ref.name)
+			if !ok {
+				out = append(out, fmt.Sprintf("permission set %q names %s %q, which doesn't exist; it matches nothing", ref.set, d.noun, ref.name))
+				continue
+			}
+			key := d.key + "\x00" + strings.ToLower(ref.set) + "\x00" + strings.ToLower(ref.name)
+			cur[key] = id
+			if !m.seeded || m.ids[key] == id {
+				continue
+			}
+			s.logger.Info("auth: a declared permission set's "+d.noun+" name now matches a "+d.noun,
+				slog.String("permission_set", ref.set), slog.String(d.key, ref.name), slog.String(d.key+"_id", id))
+			// Record queues the entry and retries its write.
+			_ = s.rec.Record(ctx, audit.Entry{Actor: &audit.System, Action: "permission_set." + d.key + "_match",
+				Target:  audit.Target{Type: "permission_set", ID: configSetID(ref.set), Name: ref.set},
+				Details: map[string]any{d.key: ref.name, d.key + "_id": id, "previous_" + d.key + "_id": m.ids[key]}})
 		}
-		s.logger.Info("auth: a declared permission set's template name now matches a template",
-			slog.String("permission_set", mt.set), slog.String("template", mt.name), slog.String("template_id", mt.id))
-		// Record queues the entry and retries its write.
-		_ = s.rec.Record(ctx, audit.Entry{Actor: &audit.System, Action: "permission_set.template_match",
-			Target:  audit.Target{Type: "permission_set", ID: configSetID(mt.set), Name: mt.set},
-			Details: map[string]any{"template": mt.name, "template_id": mt.id, "previous_template_id": m.ids[key]}})
 	}
 	m.ids, m.seeded = cur, true
 	return out, nil
 }
 
-// LogTemplateWarnings runs CheckTemplateRefs, for after the templates
-// change, logs its warnings and returns them.
+// LogTemplateWarnings runs CheckTemplateRefs, for after the templates or
+// the host profiles change, logs its warnings and returns them.
 func (s *Service) LogTemplateWarnings(ctx context.Context) []string {
 	warnings, err := s.CheckTemplateRefs(ctx)
 	if err != nil {
-		s.logger.Error("auth: checking the declared permission sets' templates", slog.String("error", err.Error()))
+		s.logger.Error("auth: checking the declared permission sets' templates and host profiles", slog.String("error", err.Error()))
 		return nil
 	}
 	for _, w := range warnings {

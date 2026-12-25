@@ -1,6 +1,8 @@
 package hostsapi
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,8 +20,12 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
@@ -37,11 +43,14 @@ type harness struct {
 	v   *apitest.Validator
 	// logs is what the routes log.
 	logs *logtest.Buffer
+	// perms are the developers' permissions by name, set before the
+	// requests; "broken" fails the lookup.
+	perms map[string]permissions.Permissions
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, st: storetest.New(t), v: apitest.New(t), logs: &logtest.Buffer{}}
+	h := &harness{t: t, st: storetest.New(t), v: apitest.New(t), logs: &logtest.Buffer{}, perms: map[string]permissions.Permissions{}}
 	if _, err := h.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('U1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, start); err != nil {
 		t.Fatal(err)
@@ -54,7 +63,18 @@ func newHarness(t *testing.T) *harness {
 	fake := clock.NewFake(start)
 	cfgFn := func() *config.Config { return cfg }
 	rec := audit.New(audit.Options{Store: h.st, Clock: fake, Logger: logger})
-	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger})
+	keys, err := pki.Load(t.Context(), pki.Options{Source: pkitest.Keys(t), Store: h.st, Clock: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger,
+		Tokens: enroll.New(enroll.Options{Store: h.st, Recorder: rec, PKI: keys, Clock: fake})})
+	perms := func(_ context.Context, id string) (permissions.Permissions, error) {
+		if id == "broken" {
+			return permissions.Permissions{}, errors.New("broken")
+		}
+		return h.perms[id], nil
+	}
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			name := r.Header.Get("X-Test-User")
@@ -62,13 +82,13 @@ func newHarness(t *testing.T) *harness {
 			if name == "ada" {
 				p.User.ID, p.Role = "U1", auth.RoleAdmin
 			}
-			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+			next.ServeHTTP(w, r.WithContext(audit.WithActor(auth.WithPrincipal(r.Context(), p), p.Actor())))
 		})
 	}
 	srv := server.New(server.Options{Config: cfgFn, Logger: logger, Clock: fake, Registry: prometheus.NewRegistry(),
 		Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
-			Mount(Options{Service: h.svc, Logger: slog.New(slog.NewTextHandler(h.logs, nil))})(r)
+			Mount(Options{Service: h.svc, Permissions: perms, Logger: slog.New(slog.NewTextHandler(h.logs, nil))})(r)
 		}})
 	h.h = srv.Handler()
 	return h

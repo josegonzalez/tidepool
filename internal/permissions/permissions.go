@@ -411,20 +411,61 @@ func (p Permissions) CanApprove(host map[string]string) bool {
 }
 
 // CanEnroll reports whether a host may be enrolled with the profile and
-// labels: some entry allows the profile and holds every label.
+// labels: some entry allows the profile, the labels hold every key the
+// entry names with its value (or any value for Any), and they hold no
+// key the entry doesn't name.
 func (p Permissions) CanEnroll(profile string, labels map[string]string) bool {
 	return slices.ContainsFunc(p.EnrollHosts, func(e EnrollHosts) bool {
-		if !allows(e.Profiles, profile) {
+		if !allows(e.Profiles, profile) || !e.Labels.Matches(labels) {
 			return false
 		}
-		for k, v := range labels {
-			ev, ok := e.Labels[k]
-			if !ok || (ev != Any && ev != v) {
+		for k := range labels {
+			if _, ok := e.Labels[k]; !ok {
 				return false
 			}
 		}
 		return true
 	})
+}
+
+// EnrollCovers reports whether a host with the profile and labels is
+// within an enroll_hosts entry: the entry allows the profile and the
+// host's labels match the entry's. The host may have other labels, such
+// as the ones its agent reports.
+func (p Permissions) EnrollCovers(profile string, labels map[string]string) bool {
+	return slices.ContainsFunc(p.EnrollHosts, func(e EnrollHosts) bool {
+		return allows(e.Profiles, profile) && e.Labels.Matches(labels)
+	})
+}
+
+// EnrollEdits reports whether an enroller may change a host's labels
+// from before to after: one entry covers the host before and after, and
+// names every key that is added, removed or given another value. A key
+// with an empty value isn't a missing one.
+func (p Permissions) EnrollEdits(profile string, before, after map[string]string) bool {
+	return slices.ContainsFunc(p.EnrollHosts, func(e EnrollHosts) bool {
+		if !allows(e.Profiles, profile) || !e.Labels.Matches(before) || !e.Labels.Matches(after) {
+			return false
+		}
+		for _, m := range []map[string]string{before, after} {
+			for k, v := range m {
+				bv, had := before[k]
+				av, has := after[k]
+				if _, named := e.Labels[k]; !named && (had != has || bv != v || av != v) {
+					return false
+				}
+			}
+		}
+		return true
+	})
+}
+
+// SeesHost reports whether a host with the profile and labels is one the
+// user can see: some host_logins, approve_access or enroll_hosts entry
+// matches it.
+func (p Permissions) SeesHost(profile string, labels map[string]string) bool {
+	return slices.ContainsFunc(p.HostLogins, func(h HostLogin) bool { return h.Labels.Matches(labels) }) ||
+		p.CanApprove(labels) || p.EnrollCovers(profile, labels)
 }
 
 // Has reports whether a flag (Flags) is set: a boolean permission, or

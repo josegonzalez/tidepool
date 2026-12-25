@@ -307,6 +307,8 @@ templates:
 	veraFile, _ := veraSession.token("/api/me/tokens", "read")
 	testTemplatesCLI(t, veraFile, vera.Id)
 	testHostProfilesCLI(t, veraFile)
+	veraControl, _ := veraSession.token("/api/me/tokens", "vm_control")
+	testHostsCLI(t, veraControl)
 	testProvidersCLI(t, filepath.Join(st.dir, "data"), veraFile)
 	testKeysCLI(t, st.cmd.clock.(*clock.Fake), veraFile)
 	testHomeCredentialsCLI(t, veraFile)

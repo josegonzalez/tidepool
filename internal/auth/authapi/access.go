@@ -163,7 +163,7 @@ func permSetJSON(ps auth.PermissionSet) gen.PermissionSet {
 	if ps.HiddenByConfig {
 		out.HiddenByConfig = &ps.HiddenByConfig
 	}
-	out.Templates = templateRefsJSON(ps.Templates)
+	out.Templates, out.HostProfiles = templateRefsJSON(ps.Templates), templateRefsJSON(ps.HostProfiles)
 	return out
 }
 
@@ -180,7 +180,8 @@ func templateRefsJSON(refs []auth.TemplateRef) *[]gen.TemplateRef {
 }
 
 func accessJSON(acc auth.Access) gen.Access {
-	out := gen.Access{Permissions: permissionsJSON(acc.Permissions), Templates: templateRefsJSON(acc.Templates)}
+	out := gen.Access{Permissions: permissionsJSON(acc.Permissions), Templates: templateRefsJSON(acc.Templates),
+		HostProfiles: templateRefsJSON(acc.HostProfiles)}
 	out.Groups = make([]struct {
 		Id     string           `json:"id"`
 		Name   string           `json:"name"`

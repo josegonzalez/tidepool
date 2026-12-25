@@ -1,11 +1,13 @@
 // Package hostsapi serves registered hosts (PRD §7.35, §13.13): the
-// admins' host profile endpoints under /api/admin/host-profiles.
+// admins' host profile endpoints under /api/admin/host-profiles, and
+// the hosts, their labels and host join tokens.
 // Request bodies are JSON (415 otherwise) and capped in size; every
 // write is recorded in the audit log by the service.
 package hostsapi
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -18,6 +20,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
@@ -30,19 +33,28 @@ type Options struct {
 	Service *hosts.Service
 	// Logger gets the errors behind 500 answers; slog.Default() when nil.
 	Logger *slog.Logger
+	// Permissions returns a user's effective permissions, with host
+	// profile ids, for what a non-admin sees and may do. Without it
+	// non-admins have none.
+	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
 }
 
 type api struct {
-	svc *hosts.Service
-	log *slog.Logger
+	svc   *hosts.Service
+	log   *slog.Logger
+	perms func(ctx context.Context, userID string) (permissions.Permissions, error)
 }
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, log: cmp.Or(o.Logger, slog.Default())}
+	a := &api{svc: o.Service, log: cmp.Or(o.Logger, slog.Default()), perms: o.Permissions}
+	if a.perms == nil {
+		a.perms = noPerms
+	}
 	return func(r chi.Router) {
+		a.mountHosts(r)
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAdmin)
 			r.Get("/api/admin/host-profiles", a.listProfiles)
@@ -71,6 +83,9 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 			Details: &map[string]any{"field": ie.Field(), "problems": ie.Problems}}})
 		return
 	}
+	if writeHostErr(w, err) {
+		return
+	}
 	if se, ok := errors.AsType[*specError](err); ok {
 		server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
 			Message: "The spec " + se.Error() + ".", Details: &map[string]any{"field": "spec"}}})
@@ -84,7 +99,7 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	}{
 		{hosts.ErrNotFound, http.StatusNotFound, "not_found", "No such object."},
 		{hosts.ErrNameTaken, http.StatusConflict, "name_taken", "Another one has that name."},
-		{hosts.ErrProfileInUse, http.StatusConflict, "profile_in_use", "A host or a join token uses this profile; move its hosts to another profile first."},
+		{hosts.ErrProfileInUse, http.StatusConflict, "profile_in_use", "A host, a join token or a permission set uses this profile; move its hosts to another profile, and take it out of the permission sets, first."},
 		{hosts.ErrVersionConflict, http.StatusConflict, "version_conflict", "Someone published a new version since this one was read; reload it and apply the changes again."},
 	} {
 		if errors.Is(err, e.err) {

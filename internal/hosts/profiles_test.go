@@ -11,6 +11,9 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
@@ -24,6 +27,7 @@ type env struct {
 	clock *clock.Fake
 	rec   *audit.Recorder
 	svc   *Service
+	tok   *enroll.Service
 }
 
 func newEnv(t *testing.T) *env {
@@ -35,7 +39,12 @@ func newEnv(t *testing.T) *env {
 	}
 	e.cfg.Store(c)
 	e.rec = audit.New(audit.Options{Store: e.st, Clock: e.clock})
-	e.svc = New(Options{Store: e.st, Recorder: e.rec, Config: e.cfg.Load, Clock: e.clock})
+	keys, err := pki.Load(t.Context(), pki.Options{Source: pkitest.Keys(t), Store: e.st, Clock: e.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tok = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: keys, Clock: e.clock})
+	e.svc = New(Options{Store: e.st, Recorder: e.rec, Config: e.cfg.Load, Clock: e.clock, Tokens: e.tok})
 	if _, err := e.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('u1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, start); err != nil {
 		t.Fatal(err)
@@ -186,8 +195,8 @@ func TestProfileLifecycle(t *testing.T) {
 	}
 }
 
-// TestProfileInUse checks that a profile a live host or a usable join
-// token names can't be deleted.
+// TestProfileInUse checks that a profile a live host, a usable join
+// token or a permission set names can't be deleted.
 func TestProfileInUse(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -211,6 +220,22 @@ func TestProfileInUse(t *testing.T) {
 	}
 	if err := e.svc.DeleteProfile(ctx, p.ID); !errors.Is(err, ErrProfileInUse) {
 		t.Errorf("with a host: %v", err)
+	}
+	// A permission set naming the profile keeps it too.
+	q := e.profile("db", `{}`)
+	if _, err := e.st.DB().Exec(`INSERT INTO permission_sets (id, name, permissions, created_at, updated_at)
+		VALUES ('ps1', 'enrollers', json_object('enroll_hosts', json_array(json_object('profiles', json_array('*', ?)))), ?, ?)`,
+		q.ID, start, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteProfile(ctx, q.ID); !errors.Is(err, ErrProfileInUse) {
+		t.Errorf("with a permission set: %v", err)
+	}
+	if _, err := e.st.DB().Exec(`DELETE FROM permission_sets`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteProfile(ctx, q.ID); err != nil {
+		t.Errorf("once the set is gone: %v", err)
 	}
 }
 
@@ -285,4 +310,41 @@ func TestProfileFailures(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
+}
+
+// TestProfileChanged checks that the names' followers hear of a profile
+// created, renamed or deleted, and of nothing else.
+func TestProfileChanged(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	calls := 0
+	e.svc.changed = func(context.Context) { calls++ }
+	want := func(what string, n int) {
+		t.Helper()
+		if calls != n {
+			t.Errorf("after %s: %d calls, want %d", what, calls, n)
+		}
+	}
+	p := e.profile("web", `{}`)
+	want("creating", 1)
+	_, _ = e.svc.CreateProfile(ctx, "u1", "web", config.EmptyHostProfileSpec)
+	want("a refused create", 1)
+	next, name := hspec(t, `{"sudo":true}`), "web2"
+	if _, err := e.svc.UpdateProfile(ctx, "u1", p.ID, ProfileChange{Spec: &next}); err != nil {
+		t.Fatal(err)
+	}
+	want("publishing", 1)
+	for range 2 {
+		if _, err := e.svc.UpdateProfile(ctx, "u1", p.ID, ProfileChange{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("renaming, then to the same name", 2)
+	if err := e.svc.DeleteProfile(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	want("deleting", 3)
+	_ = e.svc.DeleteProfile(ctx, p.ID)
+	want("a refused delete", 3)
 }

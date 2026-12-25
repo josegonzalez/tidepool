@@ -111,6 +111,13 @@ func (p *Principal) AllowsServer(id string) bool {
 	return p != nil && (p.Method != MethodToken || len(p.Servers) == 0 || slices.Contains(p.Servers, id))
 }
 
+// ServerLimited reports whether the principal came with an API token
+// limited to certain servers, which reaches nothing else, registered
+// hosts included.
+func (p *Principal) ServerLimited() bool {
+	return p != nil && p.Method == MethodToken && len(p.Servers) > 0
+}
+
 // ScopeAllows reports whether the principal may use a route that needs
 // the token scope: always for a browser sign-in, and for an API token
 // when its scope is at least scope.
@@ -250,6 +257,9 @@ type Options struct {
 	// Templates lists the templates, for the template names permission
 	// sets give (§7.26.4). Without it there are no templates.
 	Templates func(ctx context.Context) ([]TemplateRef, error)
+	// HostProfiles lists the host profiles, for the profile names
+	// enroll_hosts entries give (§7.26.4). Without it there are none.
+	HostProfiles func(ctx context.Context) ([]TemplateRef, error)
 }
 
 // Service is sign-in.
@@ -271,6 +281,7 @@ type Service struct {
 	warn          warnTimer
 	streams       streams
 	templates     func(ctx context.Context) ([]TemplateRef, error)
+	profiles      func(ctx context.Context) ([]TemplateRef, error)
 	matches       declaredMatches
 	// The gateway's hooks (OnUserDisabled, OnKeyDeleted,
 	// OnProxyUnlinked and OnAccessChanged), and OnKeyAdded.
@@ -294,9 +305,12 @@ func New(ctx context.Context, o Options) (*Service, error) {
 		return nil, errors.New("auth: Store, Recorder and Config are required")
 	}
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, logger: o.Logger,
-		cop: http.NewCrossOriginProtection(), templates: o.Templates}
+		cop: http.NewCrossOriginProtection(), templates: o.Templates, profiles: o.HostProfiles}
 	if s.templates == nil {
 		s.templates = func(context.Context) ([]TemplateRef, error) { return nil, nil }
+	}
+	if s.profiles == nil {
+		s.profiles = func(context.Context) ([]TemplateRef, error) { return nil, nil }
 	}
 	// API tokens come first: a request that sends one acts as its token
 	// even with a session cookie.

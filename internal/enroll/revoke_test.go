@@ -1,6 +1,7 @@
 package enroll_test
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,42 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
+
+// TestRevokeHostTx checks a deregistered host's re-enroll tokens are
+// revoked with its certificates, inside the caller's transaction.
+func TestRevokeHostTx(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, tok, err := e.svc.CreateToken(e.ctx, enroll.NewToken{Kind: pki.KindHost, ProfileID: "web", TargetID: "h1"})
+	if err != nil || tok.TargetID != "h1" {
+		t.Fatalf("CreateToken = %+v, %v", tok, err)
+	}
+	var tokens, certs int
+	var notify func()
+	err = e.st.Tx(e.ctx, func(tx *sql.Tx) error {
+		tokens, certs, notify, err = e.svc.RevokeHostTx(e.ctx, tx, "h1")
+		return err
+	})
+	if err != nil || tokens != 1 || certs != 0 {
+		t.Fatalf("RevokeHostTx = %d %d, %v", tokens, certs, err)
+	}
+	notify()
+	if got, _ := e.svc.GetToken(t.Context(), tok.ID); got.RevokedAt.IsZero() {
+		t.Error("the token isn't revoked")
+	}
+	_, _, _ = e.svc.CreateToken(e.ctx, enroll.NewToken{Kind: pki.KindHost, ProfileID: "web", TargetID: "h1"})
+	e.failOn(t, "UPDATE", "join_tokens")
+	err = e.st.Tx(e.ctx, func(tx *sql.Tx) error {
+		_, _, _, err := e.svc.RevokeHostTx(e.ctx, tx, "h1")
+		return err
+	})
+	if !injected(err) {
+		t.Errorf("RevokeHostTx with a failing update = %v", err)
+	}
+}
 
 // TestRevokeServerIsOneTransaction checks a failure revoking the
 // certificates leaves the tokens unrevoked too.
