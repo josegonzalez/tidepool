@@ -148,9 +148,11 @@ type tapped struct {
 	tap      SessionTap
 	down, up ssh.Channel
 	ended    sync.Once
-	// userClosed is set when the user closed their channel before the
-	// gateway did; byTap when the watch ended the session.
-	userClosed, byTap atomic.Bool
+	// userGone is set once the user's channel is closed, before that
+	// reaches the server; targetFirst when the server's side ended while
+	// the user's was open (targetEnded); byTap when the watch ended the
+	// session.
+	userGone, targetFirst, byTap atomic.Bool
 	// turn orders the requests and answers relayed on the user's
 	// channel (bridge).
 	turn sync.Mutex
@@ -426,9 +428,22 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 	}
 }
 
+// targetEnded notes that the server's side ended, its command or its
+// channel, unless the user's side or the connection was closed before,
+// which ends the server's too.
+func (t *tapped) targetEnded() {
+	if ct, ok := t.tap.(connTap); ok && ct.ss.c.closedBy.Load() != 0 {
+		return
+	}
+	if !t.userGone.Load() {
+		t.targetFirst.Store(true)
+	}
+}
+
 // close tells the watch the session ended, naming the side that closed
-// first: the connection's, when it was closed, since closing it ends
-// both sides of the channel in either order; otherwise the channel's.
+// first: the server's, when it ended while the rest was open; the
+// connection's, when it was closed, since closing it ends both sides of
+// the channel in either order; otherwise the user's.
 func (t *tapped) close() {
 	if t.unbind != nil {
 		t.unbind()
@@ -436,10 +451,10 @@ func (t *tapped) close() {
 	// Watchers leave before the session's end is recorded.
 	t.endLive()
 	reason := EndTarget
-	if t.userClosed.Load() && !t.byTap.Load() {
+	if t.userGone.Load() && !t.byTap.Load() && !t.targetFirst.Load() {
 		reason = EndClient
 	}
-	if ct, ok := t.tap.(connTap); ok {
+	if ct, ok := t.tap.(connTap); ok && !t.targetFirst.Load() {
 		switch ct.ss.c.closedBy.Load() {
 		case byGateway:
 			reason = EndGateway
