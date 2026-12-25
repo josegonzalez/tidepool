@@ -98,7 +98,7 @@ test.describe("without JavaScript", () => {
 test("developers get no admin pages", async ({ join }) => {
   const { page, allowStatus } = await join();
   allowStatus(403);
-  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveText(["Activity", "Servers", "Sessions", "Hosts", "Access"]);
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveText(["Activity", "Servers", "Jobs", "Sessions", "Hosts", "Access"]);
   const answer = await page.goto("/admin/users");
   expect(answer.status()).toBe(403);
 });

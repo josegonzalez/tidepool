@@ -45,6 +45,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/search"
+	"github.com/josegonzalez/tidepool/internal/runs"
 	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -135,6 +136,10 @@ type Options struct {
 	// Offboard lists the disabled users whose data is deleted soon, or
 	// held, on the needs attention page (§7.26.2).
 	Offboard *offboard.Service
+	// Jobs are the non-interactive jobs the jobs pages list, start and
+	// cancel (§7.31). Without them, or without VMs, the pages aren't
+	// mounted.
+	Jobs *runs.Service
 	// Terminal, when set, serves the web terminal (§7.14): its page, and
 	// the Open web terminal button on the user's own servers' pages. The
 	// WebSocket it opens is internal/terminal's. Needs VMs.
@@ -172,6 +177,7 @@ type UI struct {
 	homes     *homefiles.Service
 	secrets   *secretstores.Service
 	offboard  *offboard.Service
+	jobs      *runs.Service
 	terminal  bool
 	live      Live
 	previews  *previews.Service
@@ -197,7 +203,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
-		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, offboard: o.Offboard, live: o.Live, previews: o.Previews}
+		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, offboard: o.Offboard, live: o.Live, previews: o.Previews, jobs: o.Jobs}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -217,7 +223,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 		u.vms = nil
 	}
 	if u.vms == nil {
-		u.sessions, u.terminal = nil, false
+		u.sessions, u.terminal, u.jobs = nil, false, nil
 	}
 	if u.sessions == nil {
 		u.live = nil
@@ -344,6 +350,13 @@ func (u *UI) Mount(r chi.Router) {
 				r.Post("/previews/{id}", u.changePreview)
 				r.Post("/previews/{id}/remove", u.removePreview)
 			}
+		}
+		if u.jobs != nil {
+			r.Get(jobsPage, u.jobsList)
+			r.Get(jobsPage+"/new", u.newJobPage)
+			r.Post(jobsPage, u.startJob)
+			r.Get(jobsPage+"/{id}", u.jobPage)
+			r.Post(jobsPage+"/{id}/cancel", u.cancelJob)
 		}
 		if u.sessions != nil {
 			r.Get(sessionsPage, u.sessionsList)

@@ -3,7 +3,7 @@
 // security headers.
 import { test, expect } from "../fixtures.mjs";
 
-const navLabels = ["Activity", "Servers", "Sessions", "Hosts", "Access", "Admin"];
+const navLabels = ["Activity", "Servers", "Jobs", "Sessions", "Hosts", "Access", "Admin"];
 const phone = { width: 390, height: 844 };
 
 // expectTouchTarget checks a control is at least 44px by 44px (WCAG 2.5.5,

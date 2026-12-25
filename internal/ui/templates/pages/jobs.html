@@ -1,0 +1,64 @@
+{{/* The jobs list (PRD §7.31, jobs.go): the caller's non-interactive
+     jobs, or for an admin everyone's, newest first, filtered by state,
+     in the servers list's table style, each row a card on phones. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "jobs/jobs.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div id="jobs-panel" class="account-panel" data-panel>
+  <div class="section-head">
+    <h1>Jobs</h1>
+    <span class="grow"></span>
+    <form class="activity-filters" action="/jobs" method="get" hx-get="/jobs" hx-trigger="change" hx-target="#jobs-panel" hx-select="#jobs-panel" hx-swap="outerHTML" hx-push-url="true">
+      {{- if .Admin}}
+      <select id="jobs-who" name="who" aria-label="Whose jobs">
+        {{- range .WhoOpts}}
+        <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+      {{- end}}
+      <select id="jobs-state" name="state" aria-label="State">
+        {{- range .StateOpts}}
+        <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+      <noscript><button class="btn" type="submit">Filter</button></noscript>
+    </form>
+    <a class="btn btn-primary" href="/jobs/new">Run a job</a>
+  </div>
+  <section class="card" aria-label="Jobs">
+    {{- if .Jobs}}
+    {{- $all := .All}}
+    <table class="rows-table jobs-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Job</th><th scope="col" role="columnheader">Command</th>{{if .All}}<th scope="col" role="columnheader">Owner</th>{{end}}<th scope="col" role="columnheader">Template</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Started</th><th scope="col" role="columnheader">Took</th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Jobs}}
+        <tr role="row" data-job="{{.ID}}">
+          <td role="cell" data-label="Job"><a href="{{.Href}}"><code>{{.Short}}</code></a></td>
+          <td role="cell" data-label="Command" class="job-command"><code>{{.Command}}</code></td>
+          {{- if $all}}
+          <td role="cell" data-label="Owner">{{.Owner}}</td>
+          {{- end}}
+          <td role="cell" data-label="Template">{{.Template}}</td>
+          <td role="cell" data-label="State">{{template "job-state" .}}</td>
+          <td role="cell" data-label="Started"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
+          <td role="cell" data-label="Took">{{or .Took "-"}}</td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- with .MoreURL}}
+    <p class="rows-more"><a id="jobs-more" class="btn" href="{{.}}">Older jobs</a></p>
+    {{- end}}
+    {{- else}}
+    <div class="empty-state" data-empty="jobs">
+      <p class="empty-title">No jobs</p>
+      <p class="muted">{{if or .All .Filtered}}No job matches the filter.{{else}}A job runs one command on a new server, keeps its output and terminates the server. <a href="/jobs/new">Run one</a>, or use <code>tidepool run</code>.{{end}}</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

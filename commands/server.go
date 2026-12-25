@@ -595,7 +595,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	jobRoutes := runsapi.New(runsapi.Options{Service: runSvc, Permissions: authSvc.Permissions, ClientIP: clientIP, Clock: c.clock})
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
+		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Jobs: runSvc, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
 		Homes: homeSvc, Secrets: secretSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
 	if err != nil {
 		return err

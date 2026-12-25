@@ -73,6 +73,7 @@ type pageData struct {
 var navLinks = []link{
 	{Label: "Activity", Href: "/"},
 	{Label: "Servers", Href: "/vms"},
+	{Label: "Jobs", Href: jobsPage},
 	{Label: "Sessions", Href: "/sessions"},
 	{Label: "Hosts", Href: "/hosts"},
 	{Label: "Access", Href: "/access"},
