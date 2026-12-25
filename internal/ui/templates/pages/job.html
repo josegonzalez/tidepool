@@ -1,0 +1,151 @@
+{{/* A job's page (PRD §7.31, jobs.go), in the server page's layout: the
+     header with the state and Cancel while the job hasn't ended, then
+     the output and the artifacts in the main column and the details in
+     the side column. While the job hasn't ended the page follows its
+     output stream (GET /api/jobs/{id}/output, jobs/jobs.js): output is
+     appended as it arrives, and a change of state reloads the page. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "jobs/jobs.css"}}">
+  <script src="{{asset "jobs/jobs.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+{{- $job := .Job}}
+<div id="job-panel" class="server-panel" data-panel data-state="{{$job.State}}">
+  <section class="server-head" aria-labelledby="job-heading">
+    <div class="server-title">
+      <h1 id="job-heading" tabindex="-1">Job <code>{{$job.Short}}</code></h1>
+      {{template "job-state" $job}}
+      {{- if .Canceling}} <span class="chip chip-warn" data-canceling>canceling</span>{{end}}
+      <span class="muted server-meta">{{$job.Template}} · {{$job.Owner}}</span>
+    </div>
+    {{- if and .Live (not .Canceling)}}
+    <div class="server-actions">
+      <form method="post" action="{{$job.Href}}/cancel" hx-post="{{$job.Href}}/cancel" hx-target="#job-panel" hx-select="#job-panel" hx-swap="outerHTML" data-swap-errors
+            hx-confirm="Cancel this job? Its command is stopped and its server terminated.">
+        <button id="job-cancel" class="btn btn-danger" type="submit">Cancel job</button>
+      </form>
+    </div>
+    {{- end}}
+  </section>
+  {{- with .Refused}}
+  <p id="job-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
+  {{- end}}
+  {{- range .Warnings}}
+  <p class="notice notice-warn" role="status" data-quota-warning>Quota warning: {{.}}.</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="server-failure" data-job-error>Errored: {{.}}</p>
+  {{- end}}
+  {{- if .ServerKept}}
+  <p class="notice" role="status" data-server-kept>The command failed, so the job kept its server: <a href="{{.ServerHref}}">{{.Server}}</a> is now an ordinary server of yours, with its timers and cost.</p>
+  {{- end}}
+  {{- with .KeepRefused}}
+  <p class="notice notice-warn" role="status" data-keep-refused>The command failed, but the job's server wasn't kept and was terminated: {{.}}.</p>
+  {{- end}}
+  <div class="server-columns">
+    <div class="server-main">
+      <section class="card" aria-labelledby="job-output-heading">
+        <div class="card-head"><h2 id="job-output-heading">Output</h2><span class="grow"></span><span class="muted small" data-output-size>{{if .OutputExpired}}deleted{{else}}{{.OutputSize}}{{if .OutputTruncated}}, truncated{{end}}{{end}}</span></div>
+        {{- if .OutputExpired}}
+        <div class="empty-state" data-empty="output">
+          <p class="empty-title">Output deleted</p>
+          <p class="muted">The job's output and artifacts were deleted at their retention.</p>
+        </div>
+        {{- else}}
+        {{- if .OutputCut}}
+        <p class="muted small job-output-note">Showing the end of the output. <code>tidepool jobs logs {{$job.ID}}</code> prints all of it.</p>
+        {{- end}}
+        <pre id="job-output" class="job-output" tabindex="0" aria-labelledby="job-output-heading"{{with .StreamURL}} data-job-stream="{{.}}"{{end}}>{{.Output}}</pre>
+        {{- if .OutputTruncated}}
+        <p class="muted small job-output-note">The command wrote more output than a job keeps (16 MiB); the rest was dropped.</p>
+        {{- end}}
+        {{- end}}
+      </section>
+      {{- if .ArtifactPath}}
+      <section class="card" aria-labelledby="job-artifacts-heading" data-artifacts="{{.ArtifactsState}}">
+        <div class="card-head"><h2 id="job-artifacts-heading">Artifacts</h2><span class="grow"></span>
+          {{- with .ArtifactsHref}}<a class="btn btn-small" href="{{.}}" download>Download .tar.gz</a>{{end}}
+        </div>
+        {{- if .Files}}
+        <table class="rows-table" role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">File</th><th scope="col" role="columnheader">Size</th></tr></thead>
+          <tbody role="rowgroup">
+            {{- range .Files}}
+            <tr role="row"><td role="cell" data-label="File"><span class="mono job-file">{{.Path}}</span></td><td role="cell" data-label="Size">{{.Size}}</td></tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- if .MoreFiles}}<p class="muted small job-output-note">And {{.MoreFiles}} more files in the download.</p>{{end}}
+        {{- else}}
+        <div class="empty-state" data-empty="artifacts">
+          {{- if eq .ArtifactsState "collected"}}
+          <p class="empty-title">No files</p>
+          <p class="muted"><span class="mono">{{.ArtifactPath}}</span> held no files.</p>
+          {{- else if eq .ArtifactsState "too_large"}}
+          <p class="empty-title">Too large to collect</p>
+          <p class="muted">{{.ArtifactsError}}.</p>
+          {{- else if eq .ArtifactsState "failed"}}
+          <p class="empty-title">Not collected</p>
+          <p class="muted">{{.ArtifactsError}}</p>
+          {{- else if eq .ArtifactsState "expired"}}
+          <p class="empty-title">Artifacts deleted</p>
+          <p class="muted">They were deleted at their retention.</p>
+          {{- else}}
+          <p class="empty-title">{{if .Live}}Not collected yet{{else}}None collected{{end}}</p>
+          <p class="muted">{{if .Live}}The files under <span class="mono">{{.ArtifactPath}}</span> are collected when the command ends.{{else}}The job ended before its artifacts were read.{{end}}</p>
+          {{- end}}
+        </div>
+        {{- end}}
+      </section>
+      {{- end}}
+    </div>
+    <aside class="server-side" aria-label="Details">
+      <section class="card side-card">
+        <h2>Details</h2>
+        <dl class="details">
+          <dt>Command</dt><dd class="wrap"><code>{{$job.Command}}</code></dd>
+          <dt>Server</dt><dd>{{if .ServerHref}}<a href="{{.ServerHref}}">{{.Server}}</a>{{else}}{{.Server}}{{end}}</dd>
+          {{- with .Exit}}
+          <dt>Exit status</dt><dd data-exit>{{.}}</dd>
+          {{- end}}
+          {{- with .Signal}}
+          <dt>Signal</dt><dd>{{.}}</dd>
+          {{- end}}
+          <dt>Created</dt><dd><time datetime="{{$job.Created.ISO}}" data-local="seconds">{{$job.Created.Text}}</time></dd>
+          {{- with .Started}}{{if .ISO}}
+          <dt>Started</dt><dd><time datetime="{{.ISO}}" data-local="seconds">{{.Text}}</time></dd>
+          {{- end}}{{end}}
+          {{- with .Ended}}{{if .ISO}}
+          <dt>Ended</dt><dd><time datetime="{{.ISO}}" data-local="seconds">{{.Text}}</time></dd>
+          {{- end}}{{end}}
+          {{- with $job.Took}}
+          <dt>Took</dt><dd>{{.}}</dd>
+          {{- end}}
+          <dt>Max runtime</dt><dd>{{.MaxRuntime}}</dd>
+          <dt>On failure</dt><dd>{{if .KeepOnFailure}}keep the server{{else}}terminate the server{{end}}</dd>
+          {{- with .ArtifactPath}}
+          <dt>Artifacts</dt><dd class="wrap"><span class="mono">{{.}}</span>{{with $.Page.ArtifactsText}} ({{.}}){{end}}</dd>
+          {{- end}}
+          {{- with .KeepUntil}}{{if .ISO}}
+          <dt>Kept until</dt><dd><time datetime="{{.ISO}}">{{.Text}}</time></dd>
+          {{- end}}{{end}}
+        </dl>
+      </section>
+      {{- if .Sessions}}
+      <section class="card side-card" data-job-sessions>
+        <h2>Recordings</h2>
+        <p class="muted small">The sessions that ran and followed the command, recorded under the template's policy.</p>
+        <ul class="job-sessions">
+          {{- range .Sessions}}
+          <li><a href="{{.Href}}">{{.Label}}</a></li>
+          {{- end}}
+        </ul>
+      </section>
+      {{- end}}
+    </aside>
+  </div>
+</div>
+{{- end}}
+{{- end}}

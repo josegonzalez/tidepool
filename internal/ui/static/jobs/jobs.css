@@ -1,0 +1,34 @@
+/* The jobs pages (PRD §7.31): a job's state takes the server states'
+ * colours, and its output is a scrolling monospace panel like the
+ * progress log. */
+.job-state-starting, .job-state-collecting { color: var(--text-info); }
+.job-state-starting::before, .job-state-collecting::before { background: var(--state-transitional); }
+.job-state-running, .job-state-passed { color: var(--text-ok); }
+.job-state-running::before, .job-state-passed::before { background: var(--state-running); }
+.job-state-failed, .job-state-timed_out, .job-state-errored { color: var(--text-danger); }
+.job-state-failed::before, .job-state-timed_out::before, .job-state-errored::before { background: var(--state-failed); }
+.job-state-canceled { color: var(--text-muted); }
+.job-state-canceled::before { background: var(--state-stopped); }
+
+.job-command code { display: inline-block; max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.job-output {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  max-height: 32rem;
+  min-height: 6rem;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.job-output-note { margin: 0; padding: var(--space-2) var(--space-4); }
+.job-file { overflow-wrap: anywhere; }
+.job-sessions { margin: 0; padding-left: var(--space-4); font-size: var(--text-sm); }
+p.rows-more { margin: 0; padding: var(--space-3); text-align: center; }
+
+@media (max-width: 640px) {
+  .job-command code { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .job-output { padding: 10px 14px; max-height: 24rem; }
+}

@@ -1388,7 +1388,7 @@ Admins can place recordings under legal hold, which exempts them from every rete
 
 A job creates a server, runs one command on it as the user who started it, keeps the command's output, and terminates the server when the command ends.
 
-- **Start.** `tidepool run --template ci -- make test`, or `POST /api/jobs` (§13.9). The command is one line of at most 4,096 bytes, without line breaks, run by the account's shell on the job's server, which is named `job-` and the first 8 characters of the job's id. `tidepool run` follows the output and ends with the command's exit status, or 124 for a job that timed out, 130 for one that was canceled and 125 for one that couldn't run to its end; `--detach` returns once the job is started. `tidepool jobs list`, `show`, `cancel`, `download` and `logs` work with jobs afterwards; `tidepool jobs logs <job>` prints the output a job has, and with `--follow` follows it until the job ends.
+- **Start.** `tidepool run --template ci -- make test`, `POST /api/jobs` (§13.9), or "Run a job" on the Jobs page (§14.14). The command is one line of at most 4,096 bytes, without line breaks, run by the account's shell on the job's server, which is named `job-` and the first 8 characters of the job's id. `tidepool run` follows the output and ends with the command's exit status, or 124 for a job that timed out, 130 for one that was canceled and 125 for one that couldn't run to its end; `--detach` returns once the job is started. `tidepool jobs list`, `show`, `cancel`, `download` and `logs` work with jobs afterwards; `tidepool jobs logs <job>` prints the output a job has, and with `--follow` follows it until the job ends.
 - **States.** A job is `starting` while its server is made, `running` while its command runs and `collecting` while its artifacts are read, and ends `passed` (exit status 0), `failed` (any other exit status), `timed_out`, `canceled` or `errored`. An `errored` job couldn't run to its end, and says why: its server failed or was lost, the server's agent stopped answering, or the server couldn't be reached. Starting, canceling and each end are audited (`job.create`, `job.cancel`, `job.end`), and the feed (§7.24) shows the start and the end.
 - **How it runs.** The control server opens a session on the job's server as the user, by the gateway's path (§7.11): it is routed, limited and audited like any other connection (`gateway.connect` with `"via": "job"`), without a terminal. The session starts a runner on the server (`tidepool job-run`, part of the agent's binary) that runs the command apart from the session, and spools its output and its result in a folder under `/tmp` that only the user can use: the runner makes it with mode 0700, and refuses one that is a symbolic link, belongs to someone else or has another mode. Another account on the server that makes the folder first can so make the user's jobs end `errored`, and nothing more; the folder is not under `$XDG_RUNTIME_DIR`, which is removed when the user's last session ends, as it does when the control server restarts. The command and the artifacts folder reach the runner encoded, so the account's shell, whichever it is, reads nothing in them before the runner hands the command to it. The control server follows the output through the session. A session that ends early, or a control server that restarts, changes nothing for the command: the control server opens another session, which continues from the output it already has. A session the gateway refuses ran nothing on the server and is no end of the job, though the gateway ends it as it ends an SSH client's, with a message and exit status 1: the gateway tells whoever opened the session that it refused it, and the job opens another. A server whose agent isn't connected, as while it reconnects after the control server restarted, is waited for until the server is flagged as missing its agent; ten sessions in a row that are refused for another reason or fail otherwise, without output in between, end the job `errored`. The session that reads the artifacts is opened again the same way before the artifacts are given up. A session refused because the job's owner hasn't signed in through the auth proxy recently (§7.26.3) isn't tried again, since only the owner can change that: the job ends `errored` at once, or keeps its result without its artifacts, and says so. The command is started once: only the job's first session that isn't refused may start it, and every later one only follows it. A server that no longer has the command, as after a reboot that cleared `/tmp`, ends the job `errored`, and the command is never run a second time. The server's runner says when it has the command, so a job whose command was sent but never known to have started, as when the control server stopped in between, says that its server couldn't be told to start it rather than that it was lost. A command that ended but whose result couldn't be written on the server, as on a full disk, ends the job `errored` and says so. A server whose agent is too old to have the runner ends the job `errored`, and says so.
 - **Result.** The runner signs the command's result with a token the control server made for the job and hands over on the input of the session that starts the command, and the control server trusts only a result signed with it. Nothing the command prints changes the job's state or exit code, and a result file the command wrote itself ends the job `errored`. The command runs as the same user as the runner, so this guards against output that looks like a result, not against a user who attacks their own job.
@@ -2236,7 +2236,7 @@ A host's response includes its host key state (`pinned`, `pending` or `changed`)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ ◉ tidepool  Activity  Servers  Sessions  Hosts  Access  Admin  [+ New server] ◐ jose ▾ │
+│ ◉ tidepool  Activity  Servers  Jobs  Sessions  Hosts  Access  Admin  [+ New server] ◐ jose ▾ │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -2521,6 +2521,26 @@ The page lists the sources, the configuration file's first and read-only, with e
 ```
 
 The servers the caller sees, newest first, 50 at a time with "Load more", in the table style of the fleet page. The state filter leaves terminated servers out unless asked for them. Admins acting as admins get a Mine and All filter, starting on Mine, and the Owner column under All. On phones each row becomes a card of its own.
+
+### 14.14 Jobs (`GET /jobs`)
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Jobs                                  [Mine ▾] [Any state ▾] [Run a job] │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Job       Command       Template  State        Started          Took     │
+│ 4f1cq2m3  make test     ci        ● running    Dec 18, 14:02    3m 10s   │
+│ 9k2dn7xa  make release  ci        ● passed     Dec 18, 11:40    12m 4s   │
+│ b71ha0qe  make lint     ci        ● failed     Dec 17, 16:21    48s      │
+│                              [Older jobs]                                │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+The caller's jobs (§7.31), newest first, 50 at a time, in the servers list's table style, with a filter by state. Admins acting as admins get a Mine and All filter, starting on Mine, and the Owner column under All. On phones each row becomes a card of its own.
+
+"Run a job" opens a form (`GET /jobs/new`): a template the caller may use, the region when the template has more than one (the first is chosen), the command, an optional folder of artifacts, and whether a failed job keeps its server. A start that is refused shows why on the form, with what was typed.
+
+A job's page (`GET /jobs/{id}`) follows the server page's layout: the state and a Cancel button while the job hasn't ended, the output in the main column, with the artifacts and their files and a download when the job collects any, and the details in the side column (command, server, exit status, times, max runtime and what happens on failure) above links to the sessions that ran it. A failed job that kept its server links to it, and one whose server a quota refused to keep says why. While the job hasn't ended the page follows its output stream: output is appended as it arrives, and the page shows each new state. The page shows the end of a long output, and says how to read all of it.
 
 ## 15. Deployment
 

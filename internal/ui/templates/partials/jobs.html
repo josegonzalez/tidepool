@@ -1,0 +1,4 @@
+{{/* A job's state (PRD §7.31): a coloured dot and the state's words. */}}
+{{define "job-state" -}}
+<span class="state job-state-{{.State}}" data-job-state="{{.State}}">{{.StateLabel}}</span>
+{{- end}}

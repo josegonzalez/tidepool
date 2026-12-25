@@ -309,6 +309,12 @@ var DefaultRules = map[string]Rule{
 	"POST /previews/{id}":               ruleBrowser,
 	"POST /previews/{id}/remove":        ruleBrowser,
 	"GET /ui/vms/stream":                ruleRead,
+	// The jobs pages (§7.31), as the servers pages.
+	"GET /jobs":              ruleRead,
+	"GET /jobs/new":          ruleRead,
+	"POST /jobs":             ruleBrowser,
+	"GET /jobs/{id}":         ruleRead,
+	"POST /jobs/{id}/cancel": ruleBrowser,
 
 	// Sessions and recordings (PRD §7.15, §13.4): reading takes any
 	// token; the handlers check whose sessions they are with the
