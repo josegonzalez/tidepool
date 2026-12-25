@@ -82,7 +82,7 @@ func (t *Term) State(state string, width int) string {
 
 // keys is the channel the user's keystrokes arrive on while nothing
 // reads a line, nil without a PTY so it never delivers.
-func (t *Term) keys() <-chan []byte {
+func (t *Term) keys() <-chan chunk {
 	if t.in == nil {
 		return nil
 	}
@@ -122,11 +122,11 @@ func (t *Term) ReadLine(ctx context.Context, prompt string) (string, error) {
 	for {
 		if len(in.rest) == 0 {
 			select {
-			case b, ok := <-in.data:
+			case c, ok := <-in.data:
 				if !ok {
 					return "", errInputClosed
 				}
-				in.rest = b
+				in.rest, in.restSeq = c.b, c.seq
 			case <-timer.C():
 				t.write("\r\n")
 				return "", errIdle
@@ -248,25 +248,43 @@ func number(s string) (int, bool) {
 // answers and what it didn't read still reaches the server once the
 // session is proxied (Read).
 type input struct {
-	data chan []byte
+	data chan chunk
 	done chan struct{}
 	stop sync.Once
-	// rest is what was received and not read yet; only the reader
-	// touches it.
-	rest []byte
+	// rest is what was received and not read yet, and restSeq its
+	// chunk's place; only the reader touches them.
+	rest    []byte
+	restSeq uint64
+
+	// mu guards seq, how many chunks were read from the client.
+	mu  sync.Mutex
+	seq uint64
+}
+
+// chunk is input as it was read from the client: the bytes, and seq, its
+// place among the chunks read, counted from 1 as it was read, so a
+// reader can tell what was read before a moment it marked (mark) however
+// late it gets to it.
+type chunk struct {
+	b   []byte
+	seq uint64
 }
 
 // startInput reads r until it ends or stop is called.
 func startInput(r io.Reader) *input {
-	in := &input{data: make(chan []byte), done: make(chan struct{})}
+	in := &input{data: make(chan chunk), done: make(chan struct{})}
 	go func() {
 		defer close(in.data)
 		for {
 			buf := make([]byte, 1024)
 			n, err := r.Read(buf)
 			if n > 0 {
+				in.mu.Lock()
+				in.seq++
+				c := chunk{b: buf[:n], seq: in.seq}
+				in.mu.Unlock()
 				select {
-				case in.data <- buf[:n]:
+				case in.data <- c:
 				case <-in.done:
 					return
 				}
@@ -282,16 +300,32 @@ func startInput(r io.Reader) *input {
 // Read returns what the user typed that wasn't read yet, then what they
 // type next, and io.EOF when the client's input ends.
 func (in *input) Read(p []byte) (int, error) {
+	n, _, err := in.read(p)
+	return n, err
+}
+
+// read is Read, and also returns the place of the chunk the bytes came
+// in.
+func (in *input) read(p []byte) (int, uint64, error) {
 	if len(in.rest) == 0 {
-		b, ok := <-in.data
+		c, ok := <-in.data
 		if !ok {
-			return 0, io.EOF
+			return 0, 0, io.EOF
 		}
-		in.rest = b
+		in.rest, in.restSeq = c.b, c.seq
 	}
 	n := copy(p, in.rest)
 	in.rest = in.rest[n:]
-	return n, nil
+	return n, in.restSeq, nil
+}
+
+// mark returns the place of the last chunk read from the client so far:
+// chunks at or before it were read before now, and those after it are
+// read after.
+func (in *input) mark() uint64 {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.seq
 }
 
 // close stops reading once the session ends.

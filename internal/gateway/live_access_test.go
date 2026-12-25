@@ -443,21 +443,20 @@ func TestJoinCooldownsAndRate(t *testing.T) {
 	withdraw()
 }
 
-// A waiting SSH joiner's keys never reach the session: Ctrl-] then q
-// withdraws the request, and anything else is dropped.
+// An SSH joiner's keys reach the session once they are told they
+// joined, and Ctrl-] then q withdraws a waiting request. What the
+// gateway does with keys typed while waiting is
+// TestWaitingJoinerKeysDropped's: from here nothing says when the
+// gateway read them.
 func TestWaitingJoinerKeys(t *testing.T) {
 	t.Parallel()
 	l := newLiveEnv(t)
 	j := l.joinSSH(l.adaKey, l.id, true)
 	l.waitAsks(1)
-	j.send("typed-while-waiting\r")
 	l.owner.send("\x1dy")
 	j.expect("tidepool: watching vera's session on brave-otter (read-write)")
 	j.send("after\r")
 	l.owner.expect("after")
-	if strings.Contains(l.owner.out.String(), "typed-while-waiting") {
-		t.Errorf("keys typed while waiting reached the session: %q", l.owner.out.String())
-	}
 	j.send("\x1dq")
 	j.status()
 
@@ -473,12 +472,58 @@ func TestWaitingJoinerKeys(t *testing.T) {
 	l.waitAuditsHave("session.join_decline failure canceled boss")
 }
 
+// Keys the gateway read from a joiner before the join never reach the
+// session, however late the relay gets to them: neither those it had
+// taken and not looked at, nor those still on their way to it.
+func TestWaitingJoinerKeysDropped(t *testing.T) {
+	t.Parallel()
+	l := newLiveEnv(t)
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	in := &joinInput{in: startInput(pr), withdraw: func() {}}
+	defer in.in.close()
+	write := func(s string) {
+		t.Helper()
+		if _, err := io.WriteString(pw, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each chunk is taken from the input by hand, so it was read, and
+	// has its place, before the join: the first is left as the relay's
+	// unread rest, and the second goes to the relay after the join, as
+	// one that waited to be handed over does.
+	write("typed-while-waiting\r")
+	first := <-in.in.data
+	in.in.rest, in.in.restSeq = first.b, first.seq
+	write("typed-just-before\r")
+	second := <-in.in.data
+	w := l.webWatch(l.vera, true)
+	in.joined(w)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		in.relay()
+	}()
+	in.in.data <- second
+	write("after\r")
+	l.owner.expect("after")
+	if out := l.owner.out.String(); strings.Contains(out, "typed-") {
+		t.Errorf("keys typed while waiting reached the session: %q", out)
+	}
+	// The joiner's input ending leaves.
+	_ = pw.Close()
+	<-done
+	if why := ended(t, w); why != "" {
+		t.Errorf("reason %q", why)
+	}
+}
+
 // A joiner who leaves as their request is accepted leaves at once.
 func TestJoinInputLeftBeforeJoined(t *testing.T) {
 	t.Parallel()
 	l := newLiveEnv(t)
 	w := l.webWatch(l.vera, false)
-	in := &joinInput{withdraw: func() {}}
+	in := &joinInput{in: startInput(strings.NewReader("")), withdraw: func() {}}
 	in.leave()
 	in.joined(w)
 	if why := ended(t, w); why != "" {
