@@ -313,10 +313,17 @@ func (s steps) checkSSHD(ctx context.Context, sshd string, conf []byte, mode fs.
 	if err != nil {
 		return &outputError{err: err, output: out.String()}
 	}
+	return s.checkCandidate(ctx, sshd, conf, mode, s.sys.Run)
+}
+
+// checkCandidate is checkSSHD's check, with run to run sshd.
+func (s steps) checkCandidate(ctx context.Context, sshd string, conf []byte, mode fs.FileMode,
+	run func(ctx context.Context, out io.Writer, name string, args ...string) error) error {
 	if err := s.sys.WriteFile(sshdCandidate, conf, mode); err != nil {
 		return err
 	}
-	err = s.sys.Run(ctx, out, sshd, "-t", "-f", sshdCandidate)
+	out := newTail(maxStepOutput)
+	err := run(ctx, out, sshd, "-t", "-f", sshdCandidate)
 	if rerr := s.sys.Remove(sshdCandidate); err == nil && rerr != nil {
 		return rerr
 	}
@@ -331,20 +338,23 @@ func (s steps) checkSSHD(ctx context.Context, sshd string, conf []byte, mode fs.
 // as on an image whose first boot makes them later: sshd -t fails
 // without them.
 func (s steps) hostKeys(ctx context.Context, out io.Writer) error {
-	entries, err := s.sys.ReadDir(filepath.Dir(SSHDConfig))
-	if err != nil {
+	if has, err := s.hasHostKeys(); has || err != nil {
 		return err
-	}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "ssh_host_") && strings.HasSuffix(e.Name(), "_key") {
-			return nil
-		}
 	}
 	keygen, err := s.sys.LookPath("ssh-keygen")
 	if err != nil {
 		return nil
 	}
 	return s.sys.Run(ctx, out, keygen, "-A")
+}
+
+// hasHostKeys reports whether /etc/ssh has a host key under the name sshd
+// looks for by default.
+func (s steps) hasHostKeys() (bool, error) {
+	entries, err := s.sys.ReadDir(filepath.Dir(SSHDConfig))
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return strings.HasPrefix(e.Name(), "ssh_host_") && strings.HasSuffix(e.Name(), "_key")
+	}), err
 }
 
 // modeOf is the file's mode, or def when it can't be read.
@@ -390,8 +400,21 @@ func (s steps) writeIfChanged(path string, data []byte, mode fs.FileMode) (bool,
 // systemd, or with a SIGHUP to the sshd its pid file names. Where no
 // service manager runs, an sshd that isn't running is started, and kept
 // running from then on (§7.3.5). It says what it did.
+//
+// A reload makes sshd start over, and one that can't start ends, so a
+// running sshd whose plain sshd -t fails, as when its host keys are gone,
+// is left as it runs and that is an error.
 func (s steps) reloadSSHD(ctx context.Context) (string, error) {
-	if systemctl, err := s.sys.LookPath("systemctl"); err == nil {
+	starts, err := true, error(nil)
+	out := newTail(maxStepOutput)
+	if sshd, lerr := s.sys.LookPath("sshd"); lerr == nil {
+		err = s.sys.Run(ctx, out, sshd, "-t")
+		starts = err == nil
+	}
+	if !starts && s.sshdRuns(ctx) {
+		return "", &outputError{err: fmt.Errorf("sshd runs but couldn't start again with its settings and host keys, so it wasn't reloaded: %w", err), output: out.String()}
+	}
+	if systemctl, err := s.sys.LookPath("systemctl"); err == nil && starts {
 		reloaded := false
 		for _, unit := range []string{"ssh.service", "sshd.service"} {
 			if s.sys.Run(ctx, io.Discard, systemctl, "try-reload-or-restart", unit) == nil {
@@ -424,6 +447,18 @@ func (s steps) reloadSSHD(ctx context.Context) (string, error) {
 		return "sshd runs", nil
 	}
 	return "started sshd", nil
+}
+
+// sshdRuns reports whether sshd runs, by its pid file or its systemd
+// unit.
+func (s steps) sshdRuns(ctx context.Context) bool {
+	if sshdPID(s.sys) != 0 {
+		return true
+	}
+	systemctl, err := s.sys.LookPath("systemctl")
+	return err == nil && slices.ContainsFunc([]string{"ssh.service", "sshd.service"}, func(unit string) bool {
+		return s.sys.Run(ctx, io.Discard, systemctl, "is-active", "--quiet", unit) == nil
+	})
 }
 
 // setupScript runs the template's setup script as root (§7.20.2), once

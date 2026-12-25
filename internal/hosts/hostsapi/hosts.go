@@ -77,14 +77,23 @@ func optTime(t time.Time) *time.Time {
 	return &t
 }
 
-// HostJSON is a host in the API's form.
-func HostJSON(h hosts.Host) gen.Host {
+// HostJSON is a host in the API's form. Only an admin gets what keeps its
+// sshd from the SSH CA's keys, and the file a Match block names, which
+// quote the host's settings.
+func HostJSON(h hosts.Host, admin bool) gen.Host {
 	out := gen.Host{Id: h.ID, Name: h.Name, ProfileId: h.ProfileID, ProfileName: h.ProfileName, Mode: gen.HostMode(h.Mode),
 		State: gen.HostState(h.State), AgentLastSeenAt: optTime(h.AgentLastSeenAt), AgentVersion: optional(h.AgentVersion),
 		EnrolledBy: optional(h.EnrolledBy), EnrolledByName: optional(h.EnrolledByName), EnrolledAt: h.EnrolledAt,
 		UpdatedAt: h.UpdatedAt, DeregisteredAt: optTime(h.DeregisteredAt), Labels: make([]gen.HostLabel, len(h.Labels))}
 	if h.Mode == hosts.ModeAgentless {
 		out.Address, out.Port = &h.Address, &h.Port
+	}
+	if h.Trust != "" {
+		trust, block := gen.HostCaTrust(h.Trust), h.TrustMatchCA != ""
+		out.CaTrust, out.CaTrustMatchBlock, out.CaTrustChangedAt = &trust, &block, optTime(h.TrustChangedAt)
+		if admin {
+			out.CaTrustError, out.CaTrustMatchFile = optional(h.TrustError), optional(h.TrustMatchCA)
+		}
 	}
 	for i, l := range h.Labels {
 		out.Labels[i] = gen.HostLabel{Key: l.Key, Value: l.Value, Source: gen.HostLabelSource(l.Source)}
@@ -100,7 +109,7 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		out := gen.HostList{Items: make([]gen.Host, len(hs))}
 		for i, h := range hs {
-			out.Items[i] = HostJSON(h)
+			out.Items[i] = HostJSON(h, c.Admin)
 		}
 		server.WriteJSON(w, http.StatusOK, out)
 		return nil
@@ -111,7 +120,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	a.withCaller(w, r, func(c hosts.Caller) error {
 		h, err := a.svc.Host(r.Context(), c, chi.URLParam(r, "id"))
 		if err == nil {
-			server.WriteJSON(w, http.StatusOK, HostJSON(h))
+			server.WriteJSON(w, http.StatusOK, HostJSON(h, c.Admin))
 		}
 		return err
 	})
@@ -141,7 +150,7 @@ func (a *api) register(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		server.WriteJSON(w, http.StatusCreated, gen.HostRegistered{Host: HostJSON(reg.Host), HostKeyFingerprint: optional(reg.Fingerprint)})
+		server.WriteJSON(w, http.StatusCreated, gen.HostRegistered{Host: HostJSON(reg.Host, c.Admin), HostKeyFingerprint: optional(reg.Fingerprint)})
 		return nil
 	})
 }
@@ -158,7 +167,7 @@ func (a *api) setLabels(w http.ResponseWriter, r *http.Request) {
 		}
 		h, err := a.svc.SetLabels(r.Context(), c, chi.URLParam(r, "id"), ch)
 		if err == nil {
-			server.WriteJSON(w, http.StatusOK, HostJSON(h))
+			server.WriteJSON(w, http.StatusOK, HostJSON(h, c.Admin))
 		}
 		return err
 	})
@@ -173,7 +182,7 @@ func (a *api) updateHost(w http.ResponseWriter, r *http.Request) {
 		h, err := a.svc.Update(r.Context(), c, chi.URLParam(r, "id"),
 			hosts.HostChange{Profile: body.Profile, Address: body.Address, Port: body.Port})
 		if err == nil {
-			server.WriteJSON(w, http.StatusOK, HostJSON(h))
+			server.WriteJSON(w, http.StatusOK, HostJSON(h, c.Admin))
 		}
 		return err
 	})
@@ -185,7 +194,7 @@ func (a *api) deregister(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		server.WriteJSON(w, http.StatusOK, gen.HostDeregistered{Host: HostJSON(d.Host), JoinTokensRevoked: d.Tokens, AgentCertsRevoked: d.Certs})
+		server.WriteJSON(w, http.StatusOK, gen.HostDeregistered{Host: HostJSON(d.Host, c.Admin), JoinTokensRevoked: d.Tokens, AgentCertsRevoked: d.Certs})
 		return nil
 	})
 }
@@ -211,7 +220,8 @@ func (a *api) createToken(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		server.WriteJSON(w, http.StatusCreated, gen.HostJoinToken{Id: t.ID, Token: t.Value, ProfileId: t.ProfileID,
-			ProfileName: t.ProfileName, Labels: t.Labels, HostId: optional(t.TargetID), Name: optional(t.HostName), ExpiresAt: t.ExpiresAt})
+			ProfileName: t.ProfileName, Labels: t.Labels, HostId: optional(t.TargetID), Name: optional(t.HostName), ExpiresAt: t.ExpiresAt,
+			AgentUrl: a.agentURL(), Ca: string(a.caPEM())})
 		return nil
 	})
 }

@@ -3,12 +3,13 @@
 //
 // A join token is valid once, for TokenTTL. A vm token is bound to the
 // server it was made for; a host token carries the host profile and the
-// initial labels the host enrolls with (the host side, POST
-// /agent/enroll, comes with the registered hosts of M11.1). Only the
-// token's SHA-256 is stored.
+// initial labels the host enrolls with, or names the enrolled host it
+// enrolls again. Only the token's SHA-256 is stored.
 //
 // Join exchanges a vm token and a certificate request for a certificate
 // from the TLS CA naming the server, valid for pki.AgentCertLifetime.
+// Enroll does the same for a host token, adding the host through
+// Options.Hosts in the same transaction.
 // The agent renews at half that with Renew, which only the agent's
 // newest certificate may do and which revokes the certificate it
 // replaces; enrollapi limits how often an agent renews. Every
@@ -33,8 +34,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -51,6 +54,11 @@ const (
 	// MaxHostTokensPerUser bounds the host join tokens a user has made
 	// that can still be used.
 	MaxHostTokensPerUser = 100
+	// MaxNameRefusals is how many times a host join token is refused
+	// because another host has the name before it is revoked, so a token
+	// can't be used to try out hosts' names. The count is kept in memory,
+	// as a token lives for TokenTTL.
+	MaxNameRefusals = 10
 	// tokenHexLen is the length of a token's random part in hex.
 	tokenHexLen = 64
 	// MinRenewInterval is the least time between two certificates of an
@@ -103,7 +111,41 @@ var (
 	ErrTooManyTokens = errors.New("enroll: too many host join tokens")
 	// ErrNotFound means there is no join token with the id.
 	ErrNotFound = errors.New("enroll: no such join token")
+	// ErrHostName means the name a host enrolls with isn't one.
+	ErrHostName = errors.New("enroll: the host's name is not valid")
+	// ErrHostNameTaken means a live host has the name a host enrolls
+	// with.
+	ErrHostNameTaken = errors.New("enroll: another host has that name")
+	// ErrTokenNameTaken means a live host has the name the join token
+	// gives its host, which no other name replaces.
+	ErrTokenNameTaken = errors.New("enroll: another host has the name in the join token")
+	// ErrEnrolled means the agent holds another host's identity than the
+	// one the join token enrolls.
+	ErrEnrolled = errors.New("enroll: the agent is another host's")
 )
+
+// HostFacts are what a host's agent says of the host as it enrolls.
+type HostFacts struct {
+	// Name is the host's name, unless the join token gives one.
+	Name string
+	// OS, Arch and Hostname become the agent's labels (§7.35.8).
+	OS, Arch, Hostname string
+	// HostID is the host whose identity the agent already holds, if any:
+	// only a token for that host is taken.
+	HostID string
+}
+
+// EnrolledHost is the host an agent enrolled.
+type EnrolledHost struct{ ID, Name string }
+
+// HostEnroller adds hosts: *hosts.Service.
+type HostEnroller interface {
+	// EnrollHostTx adds, inside tx, the host t enrolls, or finds the one
+	// it enrolls again, once it has checked that t's creator may still
+	// enroll it. It refuses with ErrTokenInvalid, ErrHostName,
+	// ErrHostNameTaken or ErrTokenNameTaken.
+	EnrollHostTx(ctx context.Context, tx *sql.Tx, t Token, f HostFacts) (EnrolledHost, error)
+}
 
 // Options configures a Service.
 type Options struct {
@@ -117,6 +159,8 @@ type Options struct {
 	// them, such as tunnels, can be closed: a revoked certificate's
 	// requests already fail, but a tunnel is one long request.
 	Revoked func(serials []string)
+	// Hosts adds the hosts Enroll enrolls. Required for Enroll.
+	Hosts HostEnroller
 }
 
 // Service issues join tokens and agent certificates.
@@ -128,13 +172,19 @@ type Service struct {
 	log   *slog.Logger
 	// revoked is Options.Revoked.
 	revoked func(serials []string)
+	// hosts is Options.Hosts.
+	hosts HostEnroller
+	// refusals count the names taken that each host token was refused
+	// for (MaxNameRefusals).
+	refusalsMu sync.Mutex
+	refusals   map[string]refusals
 	// purged, when set, is called after each of Run's purges.
 	purged func()
 }
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger, revoked: o.Revoked}
+	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger, revoked: o.Revoked, hosts: o.Hosts}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -355,16 +405,60 @@ func (s *Service) RevokeToken(ctx context.Context, id string) error {
 		if !t.UsedAt.IsZero() || !t.RevokedAt.IsZero() || !s.clock.Now().Before(t.ExpiresAt) {
 			return nil
 		}
-		return s.revokeTokenTx(ctx, tx, t)
+		return s.revokeTokenTx(ctx, tx, t, "")
 	})
 }
 
-// revokeTokenTx revokes a usable token and audits it.
-func (s *Service) revokeTokenTx(ctx context.Context, tx *sql.Tx, t Token) error {
+// refusals is how often a token was refused, and until when it matters.
+type refusals struct {
+	n     int
+	until time.Time
+}
+
+// nameRefused counts a refusal of t because another host has the name,
+// and revokes it at MaxNameRefusals.
+func (s *Service) nameRefused(ctx context.Context, t Token) {
+	now := s.clock.Now()
+	s.refusalsMu.Lock()
+	maps.DeleteFunc(s.refusals, func(_ string, r refusals) bool { return !now.Before(r.until) })
+	r := refusals{n: s.refusals[t.ID].n + 1, until: t.ExpiresAt}
+	if s.refusals == nil {
+		s.refusals = map[string]refusals{}
+	}
+	s.refusals[t.ID] = r
+	s.refusalsMu.Unlock()
+	if r.n < MaxNameRefusals {
+		return
+	}
+	if err := s.st.Tx(ctx, func(tx *sql.Tx) error { return s.revokeTokenTx(ctx, tx, t, "too many names refused") }); err != nil {
+		s.log.Error("enroll: revoking a join token refused too often", slog.String("token", t.ID), slog.String("error", err.Error()))
+	}
+}
+
+// RevokeHostTokensBy revokes the host join tokens the user made that can
+// still be used, as when the user is disabled, with the reason in the
+// audit entries, and returns how many.
+func (s *Service) RevokeHostTokensBy(ctx context.Context, userID, reason string) (int, error) {
+	var n int
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		n, err = s.revokeTokensTx(ctx, tx, pki.KindHost, nil, userID, reason)
+		return err
+	})
+	return n, err
+}
+
+// revokeTokenTx revokes a usable token and audits it, with the reason
+// when there is one.
+func (s *Service) revokeTokenTx(ctx context.Context, tx *sql.Tx, t Token, reason string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE join_tokens SET revoked_at = ? WHERE id = ?`, s.clock.Now().UTC(), t.ID); err != nil {
 		return err
 	}
-	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.revoke", Target: tokenTarget(t), Details: tokenDetails(t)})
+	d := tokenDetails(t)
+	if reason != "" {
+		d["reason"] = reason
+	}
+	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.revoke", Target: tokenTarget(t), Details: d})
 }
 
 // RevokeTokensFor revokes the unused join tokens of a server, each
@@ -373,17 +467,18 @@ func (s *Service) RevokeTokensFor(ctx context.Context, kind, targetID string) (i
 	var n int
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		n, err = s.revokeTokensTx(ctx, tx, kind, targetID)
+		n, err = s.revokeTokensTx(ctx, tx, kind, targetID, nil, "")
 		return err
 	})
 	return n, err
 }
 
-// revokeTokensTx revokes a target's tokens that are still usable inside
+// revokeTokensTx revokes the tokens of the kind for the target or by the
+// creator, nil for either to match none, that are still usable inside
 // tx, so one used meanwhile is neither revoked nor counted.
-func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind, targetID string) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE kind = ? AND target_id = ?
-		AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY id`, kind, targetID, s.clock.Now().UTC())
+func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind string, target, creator any, reason string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE kind = ? AND (target_id = ? OR created_by = ?)
+		AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY id`, kind, target, creator, s.clock.Now().UTC())
 	if err != nil {
 		return 0, err
 	}
@@ -397,7 +492,7 @@ func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind, targetID
 		return 0, err
 	}
 	for _, t := range tokens {
-		if err := s.revokeTokenTx(ctx, tx, t); err != nil {
+		if err := s.revokeTokenTx(ctx, tx, t, reason); err != nil {
 			return 0, err
 		}
 	}
@@ -411,7 +506,7 @@ func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs in
 	var serials []string
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindVM, id); err != nil {
+		if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindVM, id, nil, ""); err != nil {
 			return err
 		}
 		serials, err = s.revokeAgentTx(ctx, tx, pki.Identity{Kind: pki.KindVM, ID: id}, ReasonTerminated)
@@ -429,7 +524,7 @@ func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs in
 // deregistered, and returns how many of each. Call the returned func
 // once tx commits.
 func (s *Service) RevokeHostTx(ctx context.Context, tx *sql.Tx, id string) (tokens, certs int, notify func(), err error) {
-	if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindHost, id); err != nil {
+	if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindHost, id, nil, ""); err != nil {
 		return 0, 0, nil, err
 	}
 	serials, err := s.revokeAgentTx(ctx, tx, pki.Identity{Kind: pki.KindHost, ID: id}, ReasonDeregistered)
@@ -515,9 +610,10 @@ func queryStrings(ctx context.Context, q querier, query string, args ...any) ([]
 }
 
 // Enrollment is what an agent gets for its join token: its identity, its
-// certificate and the CA that issued it.
+// certificate and the CA that issued it, and a host's name.
 type Enrollment struct {
 	Identity pki.Identity
+	HostName string
 	Cert     pki.AgentCert
 	CAPEM    []byte
 }
@@ -531,13 +627,13 @@ type Enrollment struct {
 // refused from the read database, without a write transaction; a token
 // that passes is checked again inside the transaction.
 func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateRequest) (Enrollment, error) {
-	if _, err := s.usable(ctx, s.st.ReadDB(), value); err != nil {
+	if _, err := s.usable(ctx, s.st.ReadDB(), value, pki.KindVM); err != nil {
 		return Enrollment{}, err
 	}
 	var e Enrollment
 	var revoked []string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
-		t, err := s.usable(ctx, tx, value)
+		t, err := s.usable(ctx, tx, value, pki.KindVM)
 		if err != nil {
 			return err
 		}
@@ -561,24 +657,83 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 				return err
 			}
 		}
-		now := s.clock.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `UPDATE join_tokens SET used_at = ?, used_by = ? WHERE id = ?`, now, id.String(), t.ID); err != nil {
-			return err
-		}
-		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.use", Target: tokenTarget(t), Details: tokenDetails(t)}); err != nil {
-			return err
-		}
-		if revoked, err = s.revokeAgentTx(ctx, tx, id, ReasonRejoined); err != nil {
-			return err
-		}
-		cert, err := s.issueTx(ctx, tx, id, t.ID, csr, "agent_cert.issue", nil)
+		e, revoked, err = s.useTx(ctx, tx, t, id, csr)
+		return err
+	})
+	if err != nil {
+		return Enrollment{}, err
+	}
+	s.notifyRevoked(revoked)
+	return e, nil
+}
+
+// useTx uses up t for the agent id: it audits the use, revokes the
+// certificates the agent had (reason rejoined), whose serials it
+// returns, and issues it one.
+func (s *Service) useTx(ctx context.Context, tx *sql.Tx, t Token, id pki.Identity, csr *x509.CertificateRequest) (Enrollment, []string, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE join_tokens SET used_at = ?, used_by = ? WHERE id = ?`, s.clock.Now().UTC(), id.String(), t.ID); err != nil {
+		return Enrollment{}, nil, err
+	}
+	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "join_token.use", Target: tokenTarget(t), Details: tokenDetails(t)}); err != nil {
+		return Enrollment{}, nil, err
+	}
+	revoked, err := s.revokeAgentTx(ctx, tx, id, ReasonRejoined)
+	if err != nil {
+		return Enrollment{}, nil, err
+	}
+	var details map[string]any
+	if len(revoked) > 0 {
+		details = map[string]any{"replaces": revoked}
+	}
+	cert, err := s.issueTx(ctx, tx, id, t.ID, csr, "agent_cert.issue", details)
+	if err != nil {
+		return Enrollment{}, nil, err
+	}
+	return Enrollment{Identity: id, Cert: cert, CAPEM: s.pki.TLSCAPEM()}, revoked, nil
+}
+
+// Enroll exchanges a host's join token and the agent's certificate
+// request for the host's certificate (§7.35.1), adding the host, or, for
+// a token that names one, enrolling it again, which revokes the
+// certificates it had. A refusal of the host's name leaves the token
+// usable, so the agent can enroll with another name, up to
+// MaxNameRefusals times. An agent that holds a host's identity is refused
+// every token but one for that host (ErrEnrolled), which stays usable.
+// Refusals are audited and checked as Join's are.
+func (s *Service) Enroll(ctx context.Context, value string, csr *x509.CertificateRequest, f HostFacts) (Enrollment, error) {
+	t, err := s.usable(ctx, s.st.ReadDB(), value, pki.KindHost)
+	if err != nil {
+		return Enrollment{}, err
+	}
+	var e Enrollment
+	var revoked []string
+	why := ""
+	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		t, err := s.usable(ctx, tx, value, pki.KindHost)
 		if err != nil {
 			return err
 		}
-		e = Enrollment{Identity: id, Cert: cert, CAPEM: s.pki.TLSCAPEM()}
-		return nil
+		if f.HostID != "" && t.TargetID != f.HostID {
+			why = ErrEnrolled.Error()
+			return ErrEnrolled
+		}
+		host, err := s.hosts.EnrollHostTx(ctx, tx, t, f)
+		if err != nil {
+			why = err.Error()
+			return err
+		}
+		id := pki.Identity{Kind: pki.KindHost, ID: host.ID}
+		e, revoked, err = s.useTx(audit.WithActor(ctx, agentActor(id)), tx, t, id, csr)
+		e.HostName = host.Name
+		return err
 	})
 	if err != nil {
+		if why != "" {
+			s.recordFailure(ctx, "join_token.use", tokenTarget(t), why)
+		}
+		if errors.Is(err, ErrHostNameTaken) || errors.Is(err, ErrTokenNameTaken) {
+			s.nameRefused(ctx, t)
+		}
 		return Enrollment{}, err
 	}
 	s.notifyRevoked(revoked)
@@ -626,9 +781,9 @@ type rowQuerier interface {
 
 // usable returns the usable vm token with the value, or audits why the
 // token is refused, naming it when it was found.
-func (s *Service) usable(ctx context.Context, q rowQuerier, value string) (Token, error) {
+func (s *Service) usable(ctx context.Context, q rowQuerier, value, kind string) (Token, error) {
 	t, why, err := s.redeem(ctx, q, value)
-	if err == nil && t.Kind != pki.KindVM {
+	if err == nil && t.Kind != kind {
 		why, err = "kind "+t.Kind, ErrTokenKind
 	}
 	if why != "" {

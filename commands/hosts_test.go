@@ -88,7 +88,7 @@ func testHostsCLI(t *testing.T, veraFile string) {
 
 	out := ok(t, "hosts", "enroll-token", "--profile", "web-servers", "--label", "env=dev", "--token-file", veraFile)
 	id := regexp.MustCompile(`ID:\s+(\S+)`).FindStringSubmatch(out)
-	if !strings.Contains(out, "tidepool agent enroll --token tpj_") || id == nil {
+	if !strings.Contains(out, "  tidepool agent enroll --agent-url https://") || strings.Count(out, "tpj_") != 1 || !strings.Contains(out, "BEGIN CERTIFICATE") || id == nil {
 		t.Fatalf("hosts enroll-token = %q", out)
 	}
 	ok(t, "hosts", "enroll-token", "--profile", "storage", "--json")

@@ -204,7 +204,8 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 	}
 	ro.Clock, ro.Logger = e.clock, logger
 	e.hub = tunnel.NewTunnelHub(ro)
-	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: e.pki, Clock: e.clock, Logger: logger, Revoked: e.hub.Revoked})
+	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: e.pki, Clock: e.clock, Logger: logger, Revoked: e.hub.Revoked,
+		Hosts: hostsByName{}})
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },
 		Clock: e.clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
@@ -227,7 +228,7 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 			tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger,
 				Messages: map[string]tunnel.MessageType{tunnel.MessageStep: e.record(tunnel.MessageStep),
 					tunnel.MessageBootstrap: e.record(tunnel.MessageBootstrap), tunnel.MessageHeartbeat: e.record(tunnel.MessageHeartbeat),
-					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys), tunnel.MessageDotfiles: e.record(tunnel.MessageDotfiles),
+					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys), tunnel.MessageDotfiles: e.record(tunnel.MessageDotfiles), tunnel.MessageHostTrust: e.record(tunnel.MessageHostTrust),
 					tunnel.MessageSecrets: e.record(tunnel.MessageSecrets)}})(r)
 			r.Get("/agent/bootstrap", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()

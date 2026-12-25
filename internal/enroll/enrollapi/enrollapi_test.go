@@ -66,7 +66,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: rec, PKI: e.pki, Clock: e.clock, Logger: logger})
+	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: rec, PKI: e.pki, Clock: e.clock, Logger: logger, Hosts: names{}})
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: rec, Config: func() *config.Config { return cfg },
 		Clock: e.clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})

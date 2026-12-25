@@ -28,6 +28,8 @@ type env struct {
 	rec   *audit.Recorder
 	svc   *Service
 	tok   *enroll.Service
+	// creator is who made every join token; an admin at first.
+	creator CreatorFunc
 }
 
 func newEnv(t *testing.T) *env {
@@ -43,13 +45,20 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.tok = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: keys, Clock: e.clock})
-	e.svc = New(Options{Store: e.st, Recorder: e.rec, Config: e.cfg.Load, Clock: e.clock, Tokens: e.tok})
+	e.svc = New(Options{Store: e.st, Recorder: e.rec, Config: e.cfg.Load, Clock: e.clock,
+		Creator: func(ctx context.Context, id string) (Caller, bool, error) { return e.creator(ctx, id) }})
+	e.madeBy(Caller{UserID: "u1", Admin: true}, true, nil)
+	e.tok = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: keys, Clock: e.clock, Hosts: e.svc})
+	e.svc.SetTokens(e.tok)
 	if _, err := e.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('u1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, start); err != nil {
 		t.Fatal(err)
 	}
 	return e
+}
+
+func (e *env) madeBy(by Caller, ok bool, err error) {
+	e.creator = func(context.Context, string) (Caller, bool, error) { return by, ok, err }
 }
 
 func hspec(t *testing.T, s string) config.HostProfileSpec {

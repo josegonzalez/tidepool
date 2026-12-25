@@ -88,7 +88,8 @@ func newHarness(t *testing.T) *harness {
 	srv := server.New(server.Options{Config: cfgFn, Logger: logger, Clock: fake, Registry: prometheus.NewRegistry(),
 		Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
-			Mount(Options{Service: h.svc, Permissions: perms, Logger: slog.New(slog.NewTextHandler(h.logs, nil))})(r)
+			Mount(Options{Service: h.svc, Permissions: perms, Logger: slog.New(slog.NewTextHandler(h.logs, nil)),
+				AgentURL: func() string { return "https://tidepool.test:8443" }, CAPEM: keys.TLSCAPEM})(r)
 		}})
 	h.h = srv.Handler()
 	return h

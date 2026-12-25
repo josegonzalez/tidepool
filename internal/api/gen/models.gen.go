@@ -544,6 +544,24 @@ func (e HomeArchiveFormat) Valid() bool {
 	}
 }
 
+// Defines values for HostCaTrust.
+const (
+	HostCaTrustFailed HostCaTrust = "failed"
+	HostCaTrustOk     HostCaTrust = "ok"
+)
+
+// Valid indicates whether the value is a known member of the HostCaTrust enum.
+func (e HostCaTrust) Valid() bool {
+	switch e {
+	case HostCaTrustFailed:
+		return true
+	case HostCaTrustOk:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostMode.
 const (
 	HostModeAgent     HostMode = "agent"
@@ -3338,6 +3356,28 @@ type AgentDotfilesPlan struct {
 	OnlyIfNew *bool `json:"only_if_new,omitempty"`
 }
 
+// AgentEnrollRequest defines model for AgentEnrollRequest.
+type AgentEnrollRequest struct {
+	// Arch The architecture, as Go names it, such as `amd64`.
+	Arch string `json:"arch"`
+
+	// Csr A PEM `CERTIFICATE REQUEST` for the agent's key. Only its key is used.
+	Csr string `json:"csr"`
+
+	// HostId The host whose identity the agent holds, if it holds one. Only a token for that host is then taken.
+	HostId   *string `json:"host_id,omitempty"`
+	Hostname string  `json:"hostname"`
+
+	// Name The host's name in Tidepool, its hostname unless `--name` gives another.
+	Name string `json:"name"`
+
+	// Os The operating system, as Go names it, such as `linux`.
+	Os string `json:"os"`
+
+	// Token The host join token, `tpj_` and 64 hex digits.
+	Token string `json:"token"`
+}
+
 // AgentHeartbeatMessage The control stream's `heartbeat` message (PRD §7.6.3), every 30 seconds. At most 4 KiB.
 type AgentHeartbeatMessage struct {
 	// CpuPercent The CPU's use over the template's window.
@@ -3421,11 +3461,36 @@ type AgentHostKeysMessage struct {
 	Keys []string `json:"keys"`
 }
 
+// AgentHostPlan What a registered host's agent applies. It never holds a server's bootstrap steps.
+type AgentHostPlan struct {
+	// CaBundle The TLS CA's certificates the agent trusts, PEM.
+	CaBundle  string             `json:"ca_bundle"`
+	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
+
+	// SshCaKeys The SSH CA's public keys the host's sshd trusts, in authorized_keys form.
+	SshCaKeys []string `json:"ssh_ca_keys"`
+}
+
+// AgentHostTrustMessage The control stream's `host_trust` message (PRD §7.35.1): what
+// keeps a registered host's sshd from following the SSH CA's keys,
+// sent once on each tunnel and when that changes. It is kept with
+// the host, audited and shown in the admins' feed. At most 8 KiB.
+type AgentHostTrustMessage struct {
+	// Error What failed, or empty once sshd follows the keys again.
+	Error string `json:"error"`
+
+	// MatchCa The other file of CA keys that a Match block of a following sshd names for the logins it matches, or empty.
+	MatchCa string `json:"match_ca"`
+}
+
 // AgentIdentity defines model for AgentIdentity.
 type AgentIdentity struct {
 	// Id The server's or host's id.
 	Id   string            `json:"id"`
 	Kind AgentIdentityKind `json:"kind"`
+
+	// Name A host's name, in the answer to `/agent/enroll`.
+	Name *string `json:"name,omitempty"`
 }
 
 // AgentIdentityKind defines model for AgentIdentity.Kind.
@@ -4272,11 +4337,26 @@ type Host struct {
 	Address         *string    `json:"address,omitempty"`
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
 	AgentVersion    *string    `json:"agent_version,omitempty"`
-	DeregisteredAt  *time.Time `json:"deregistered_at,omitempty"`
-	EnrolledAt      time.Time  `json:"enrolled_at"`
-	EnrolledBy      *string    `json:"enrolled_by,omitempty"`
-	EnrolledByName  *string    `json:"enrolled_by_name,omitempty"`
-	Id              string     `json:"id"`
+
+	// CaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
+	CaTrust *HostCaTrust `json:"ca_trust,omitempty"`
+
+	// CaTrustChangedAt When any of these last changed.
+	CaTrustChangedAt *time.Time `json:"ca_trust_changed_at,omitempty"`
+
+	// CaTrustError What keeps sshd from the keys. Admins only.
+	CaTrustError *string `json:"ca_trust_error,omitempty"`
+
+	// CaTrustMatchBlock Whether a Match block of its sshd names another file of CA keys, which Tidepool doesn't keep, for the logins it matches. A retired key can still count for those. Absent before the agent's first report.
+	CaTrustMatchBlock *bool `json:"ca_trust_match_block,omitempty"`
+
+	// CaTrustMatchFile The file that Match block names. Admins only.
+	CaTrustMatchFile *string    `json:"ca_trust_match_file,omitempty"`
+	DeregisteredAt   *time.Time `json:"deregistered_at,omitempty"`
+	EnrolledAt       time.Time  `json:"enrolled_at"`
+	EnrolledBy       *string    `json:"enrolled_by,omitempty"`
+	EnrolledByName   *string    `json:"enrolled_by_name,omitempty"`
+	Id               string     `json:"id"`
 
 	// Labels Ordered by key.
 	Labels []HostLabel `json:"labels"`
@@ -4293,6 +4373,9 @@ type Host struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// HostCaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
+type HostCaTrust string
+
 // HostMode defines model for Host.Mode.
 type HostMode string
 
@@ -4308,6 +4391,11 @@ type HostDeregistered struct {
 
 // HostJoinToken defines model for HostJoinToken.
 type HostJoinToken struct {
+	// AgentUrl The URL the host's agent enrolls at (`--agent-url`).
+	AgentUrl string `json:"agent_url"`
+
+	// Ca The TLS CA's certificates the agent trusts, PEM (`--ca-file`).
+	Ca          string            `json:"ca"`
 	ExpiresAt   time.Time         `json:"expires_at"`
 	HostId      *string           `json:"host_id,omitempty"`
 	Id          string            `json:"id"`
@@ -8163,6 +8251,9 @@ type OpenTerminalParams struct {
 	// the server itself.
 	Host *bool `form:"host,omitempty" json:"host,omitempty"`
 }
+
+// AgentEnrollJSONRequestBody defines body for AgentEnroll for application/json ContentType.
+type AgentEnrollJSONRequestBody = AgentEnrollRequest
 
 // AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.
 type AgentIdentityTokenJSONRequestBody = AgentIdentityTokenRequest

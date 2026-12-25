@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/agentlimit"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
@@ -111,7 +113,17 @@ type Options struct {
 	// Tokens makes and revokes host join tokens. Required for join
 	// tokens and deregistration.
 	Tokens Tokens
+	// Creator returns who made a host join token, as they are now, and
+	// false for a user who is gone or disabled. Required for enrollment:
+	// without it no token enrolls a host.
+	Creator CreatorFunc
+	// Feed, when set, shows admins what hosts' agents can't do.
+	Feed *activity.Feed
 }
+
+// CreatorFunc looks up the maker of a host join token. It must not write
+// to the store, as it is called inside a transaction.
+type CreatorFunc func(ctx context.Context, userID string) (Caller, bool, error)
 
 // Service manages host profiles and hosts.
 type Service struct {
@@ -122,11 +134,16 @@ type Service struct {
 	log     *slog.Logger
 	tokens  Tokens
 	changed func(ctx context.Context)
+	creator CreatorFunc
+	feed    *activity.Feed
+	// reports bound each host's trust reports (TrustReported).
+	reports *agentlimit.Limits
 }
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, changed: o.Changed}
+	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, changed: o.Changed,
+		creator: o.Creator, feed: o.Feed, reports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents)}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -136,8 +153,15 @@ func New(o Options) *Service {
 	if s.changed == nil {
 		s.changed = func(context.Context) {}
 	}
+	if s.creator == nil {
+		s.creator = func(context.Context, string) (Caller, bool, error) { return Caller{}, false, nil }
+	}
 	return s
 }
+
+// SetFeed sets Options.Feed, for a server that makes the feed after this
+// service. Call it before serving.
+func (s *Service) SetFeed(f *activity.Feed) { s.feed = f }
 
 // SetTokens sets Options.Tokens, for a server that makes the join token
 // service after this one. Call it before serving.

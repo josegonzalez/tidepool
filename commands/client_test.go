@@ -427,7 +427,7 @@ templates:
 func TestAPICommandText(t *testing.T) {
 	t.Parallel()
 	for name, factory := range Commands(t.Context(), *command.NewMeta(t.Context(), "tidepool", "dev")) {
-		if name == "server" || name == "agent" || name == "mosh-attach" || name == "session-record" || name == "home-sync" ||
+		if name == "server" || name == "agent" || name == "agent enroll" || name == "mosh-attach" || name == "session-record" || name == "home-sync" ||
 			name == "home-write" || name == "guest-kill" || name == "job-run" || name == "version" ||
 			// They make and revoke the saved token, so they take none.
 			name == "login" || name == "logout" {

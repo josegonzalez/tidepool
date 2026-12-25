@@ -1,0 +1,502 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// A registered host's sshd and the SSH CA (PRD §7.35.1). The host is the
+// operator's, so the agent changes one setting of its sshd, only when no
+// other CA's users would lose their logins by it, checks that sshd then
+// uses it, and otherwise leaves things as they were, also when it is
+// killed halfway.
+
+// hostDirective is the one sshd setting a registered host gets: trust in
+// the SSH CA, for certificates whose principal is the login. The host's
+// other ways in are its operator's and its profile's enforcement's.
+const hostDirective = "TrustedUserCAKeys " + SSHCAFile + "\n"
+
+// sshdEditName keeps, in the state directory, the change of sshd's
+// settings the agent is making, from before the first file changes until
+// sshd has reloaded or the old file is back.
+const sshdEditName = "sshd-edit.json"
+
+// sshdEdit is a change of one file: what it held, if it existed, and
+// what the agent puts there.
+type sshdEdit struct {
+	Path    string      `json:"path"`
+	Existed bool        `json:"existed"`
+	Old     []byte      `json:"old"`
+	Mode    fs.FileMode `json:"mode"`
+	New     []byte      `json:"new"`
+}
+
+// hostTrust has a registered host's sshd trust the SSH CA: it writes the
+// CA's keys, and TrustedUserCAKeys in a drop-in, or at the top of
+// sshd_config when that includes none, and has sshd reload.
+//
+// The keys' file comes first: once it is there it follows the CA's keys
+// whatever else fails, and never goes back to older ones,
+// so a retired key stops counting. Then sshd says which CA file it uses
+// (sshd -T). Another file than the agent's, there or in a Match block,
+// is an error: the setting would replace the one and lock its users out,
+// and not reach the users of the other. sshd checks the new settings on a candidate before they are put
+// in place and the files themselves after, and must then use the
+// agent's file; when it doesn't, or can't be told to reload, the old
+// file is put back. A file that someone changes meanwhile is left alone
+// (errEdited), and the next plan starts over. It says what it did, or "" when nothing changed.
+func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
+	data, err := caKeysFile(caKeys)
+	if err != nil {
+		return "", err
+	}
+	changed := false
+	// The file is written whenever it is there: the setting may be in a
+	// file someone edited, which only sshd could tell.
+	if _, serr := s.sys.ReadFile(SSHCAFile); !errors.Is(serr, fs.ErrNotExist) || s.trustSet() {
+		if changed, err = s.writeIfChanged(SSHCAFile, data, 0o644); err != nil {
+			return "", fmt.Errorf("writing the SSH CA's keys: %w", err)
+		}
+	}
+	if err := s.finishEdit(ctx); err != nil {
+		return "", fmt.Errorf("finishing an interrupted change of sshd's settings: %w", err)
+	}
+	// What the files hold now, before the checks, is what the change is
+	// made from.
+	orig, own, err := s.readSSHDConfig()
+	if err != nil {
+		return "", err
+	}
+	conf := sshdEdit{Path: SSHDConfig, Existed: own}
+	if own {
+		conf.Old = orig
+	}
+	drop := sshdEdit{Path: SSHDDropIn}
+	drop.Old, err = s.sys.ReadFile(SSHDDropIn)
+	if drop.Existed = err == nil; err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if orig == nil {
+		return "", errors.New("the host has no sshd")
+	}
+	sshd, err := s.sys.LookPath("sshd")
+	if err != nil {
+		return "", fmt.Errorf("finding sshd to check its settings: %w", err)
+	}
+	// Nothing reads the file until the setting is there, and an operator
+	// who has a CA of their own can copy the keys from it.
+	if _, err := s.writeIfChanged(SSHCAFile, data, 0o644); err != nil {
+		return "", fmt.Errorf("writing the SSH CA's keys: %w", err)
+	}
+	used, err := s.sshdTrusts(ctx, sshd)
+	if err != nil {
+		return "", err
+	}
+	if used == SSHCAFile {
+		if changed {
+			// sshd reads the keys at each login.
+			return "the SSH CA's keys sshd trusts changed", nil
+		}
+		return "", nil
+	}
+	var found sshdConf
+	if err := s.scanSSHD(orig, &found, false, 0); err != nil {
+		return "", fmt.Errorf("reading sshd's settings: %w", err)
+	}
+	switch {
+	case used != "":
+		return "", fmt.Errorf("sshd already trusts the CA keys in %s, which Tidepool's setting would replace; add the keys in %s to that file, or remove that setting", used, SSHCAFile)
+	case found.matchCA != "":
+		return "", fmt.Errorf("a Match block has sshd trust the CA keys in %s, which Tidepool's setting wouldn't change for the logins it matches; add the keys in %s to that file and set TrustedUserCAKeys %s above the first Match block, or remove the block's setting",
+			found.matchCA, SSHCAFile, SSHCAFile)
+	case found.dropIn:
+		return s.setTrust(ctx, sshd, orig, drop)
+	}
+	return s.setTrust(ctx, sshd, orig, conf)
+}
+
+// matchCA is another file of CA keys than Tidepool's that a Match block
+// of sshd's settings names, "" for none: the agent doesn't keep its keys,
+// so a retired one can still count for the logins the block matches.
+func (s steps) matchCA() (string, error) {
+	conf, _, err := s.readSSHDConfig()
+	if err != nil {
+		return "", err
+	}
+	var found sshdConf
+	if err := s.scanSSHD(conf, &found, false, 0); err != nil {
+		return "", fmt.Errorf("reading sshd's settings: %w", err)
+	}
+	return found.matchCA, nil
+}
+
+// trustSet reports whether the agent's setting is in place, in the
+// drop-in or sshd_config.
+func (s steps) trustSet() bool {
+	if s.holds(SSHDDropIn, []byte(hostDirective)) {
+		return true
+	}
+	conf, err := s.sys.ReadFile(SSHDConfig)
+	return err == nil && bytes.Contains(conf, []byte(sshdBlockBegin+"\n"+hostDirective+sshdBlockEnd+"\n"))
+}
+
+// errEdited is that a file of sshd's settings isn't what the agent read
+// or wrote: someone changed it since, and their version stays.
+var errEdited = errors.New("changed while the agent was changing sshd's settings, so it was left as it is; starting over at the next plan")
+
+// setTrust puts the setting in place, given sshd_config's content, orig,
+// and the file to change as it was read then, e: the drop-in when
+// sshd_config includes it, and sshd_config, at its top, otherwise.
+func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdit) (string, error) {
+	block := []byte(sshdBlockBegin + "\n" + hostDirective + sshdBlockEnd + "\n")
+	checked := append(bytes.Clone(block), withoutBlock(orig)...)
+	mode := s.modeOf(SSHDConfig, 0o644)
+	e.New, e.Mode = []byte(hostDirective), s.modeOf(e.Path, 0o644)
+	if e.Path == SSHDConfig {
+		if to, err := s.sys.Readlink(SSHDConfig); err == nil {
+			return "", fmt.Errorf("%s is a symbolic link to %s and doesn't include %s/*.conf, so the agent doesn't change it; add that Include at its top, or the line %q",
+				SSHDConfig, to, filepath.Dir(SSHDDropIn), strings.TrimSpace(hostDirective))
+		}
+		e.New = checked
+	}
+	unused := fmt.Errorf("sshd doesn't use the setting in %s, as when a TrustedUserCAKeys before it says none; remove that one", e.Path)
+	if e.Existed && bytes.Equal(e.Old, e.New) {
+		return "", unused
+	}
+	if err := s.checkCandidate(ctx, sshd, checked, mode, s.runSSHD); err != nil {
+		return "", err
+	}
+	if e.Path == SSHDDropIn {
+		if err := s.sys.MkdirAll(filepath.Dir(SSHDDropIn), 0o755); err != nil {
+			return "", err
+		}
+	}
+	if err := s.beginEdit(e); err != nil {
+		return "", fmt.Errorf("noting the change of sshd's settings: %w", err)
+	}
+	err := s.sys.WriteFileIf(e.Path, e.New, e.Mode, func() error {
+		old, err := s.sys.ReadFile(e.Path)
+		if errors.Is(err, fs.ErrNotExist) && !e.Existed {
+			return nil
+		}
+		if err == nil && (!e.Existed || !bytes.Equal(old, e.Old)) || errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("%s %w", e.Path, errEdited)
+		}
+		return err
+	})
+	if err != nil {
+		// Nothing changed.
+		return "", errors.Join(err, s.endEdit())
+	}
+	// fail puts back the old file. The note of the change stays when
+	// that fails, so the next plan puts it back, or, for a file changed
+	// since, has sshd reload it.
+	fail := func(err error) (string, error) {
+		uerr := s.undoEdit(e)
+		if uerr == nil {
+			uerr = s.endEdit()
+		}
+		if uerr != nil {
+			return "", fmt.Errorf("%w; putting the old settings back failed, so it is tried again: %w", err, uerr)
+		}
+		return "", err
+	}
+	out := newTail(maxStepOutput)
+	if err := s.runSSHD(ctx, out, sshd, "-t"); err != nil {
+		return fail(&outputError{err: fmt.Errorf("sshd refuses the new configuration, so the old one was put back: %w", err), output: out.String()})
+	}
+	switch used, err := s.sshdTrusts(ctx, sshd); {
+	case err != nil:
+		return fail(err)
+	case used != SSHCAFile:
+		return fail(unused)
+	}
+	did, err := s.reloadSSHD(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if err := s.endEdit(); err != nil {
+		return "", err
+	}
+	return "sshd trusts the SSH CA (" + e.Path + "); " + did, nil
+}
+
+// beginEdit notes e in the state directory before it is made.
+func (s steps) beginEdit(e sshdEdit) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+		return err
+	}
+	return writeFile(s.stateDir, sshdEditName, b)
+}
+
+// endEdit removes the note of a change that is complete or undone.
+func (s steps) endEdit() error {
+	if err := os.Remove(filepath.Join(s.stateDir, sshdEditName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// undoEdit puts back what e's file held, unless someone changed the file
+// since (errEdited), whose version then stays.
+func (s steps) undoEdit(e sshdEdit) error {
+	ours := func() error {
+		if !s.holds(e.Path, e.New) {
+			return fmt.Errorf("%s %w", e.Path, errEdited)
+		}
+		return nil
+	}
+	if err := ours(); err != nil {
+		return err
+	}
+	if !e.Existed {
+		return s.sys.Remove(e.Path)
+	}
+	return s.sys.WriteFileIf(e.Path, e.Old, e.Mode, ours)
+}
+
+// finishEdit undoes a change that an agent killed halfway, or that
+// couldn't put the old file back, left behind, and has sshd reload, since
+// it may have read the new file. hostTrust then starts over.
+func (s steps) finishEdit(ctx context.Context) error {
+	b, err := os.ReadFile(filepath.Join(s.stateDir, sshdEditName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var e sshdEdit
+	if err := json.Unmarshal(b, &e); err != nil || (e.Path != SSHDDropIn && e.Path != SSHDConfig) {
+		return fmt.Errorf("%s isn't a change the agent noted; check %s and %s, then remove it", filepath.Join(s.stateDir, sshdEditName), SSHDConfig, SSHDDropIn)
+	}
+	if err := s.undoEdit(e); err != nil && !errors.Is(err, errEdited) {
+		return err
+	}
+	sshd, err := s.sys.LookPath("sshd")
+	if err != nil {
+		return err
+	}
+	out := newTail(maxStepOutput)
+	if err := s.runSSHD(ctx, out, sshd, "-t"); err != nil {
+		return &outputError{err: fmt.Errorf("sshd refuses its configuration, so it wasn't reloaded: %w", err), output: out.String()}
+	}
+	if _, err := s.reloadSSHD(ctx); err != nil {
+		return err
+	}
+	return s.endEdit()
+}
+
+// holds reports whether the file at path holds data.
+func (s steps) holds(path string, data []byte) bool {
+	old, err := s.sys.ReadFile(path)
+	return err == nil && bytes.Equal(old, data)
+}
+
+// checkKeyName is the host key, in the state directory, that sshd checks
+// its settings with on a host without one of its own.
+const checkKeyName = "sshd-check-key"
+
+// runSSHD runs sshd to check or show its settings, which it refuses
+// without a host key. A host whose keys aren't in /etc/ssh may name them
+// in its settings or not have made them yet, and the agent makes none on
+// it, so sshd gets a key for this run only. That says nothing of whether
+// sshd could start, which reloadSSHD checks.
+func (s steps) runSSHD(ctx context.Context, out io.Writer, sshd string, args ...string) error {
+	if err := s.privsepDir(); err != nil {
+		return err
+	}
+	if has, err := s.hasHostKeys(); err != nil {
+		return err
+	} else if !has {
+		path := filepath.Join(s.stateDir, checkKeyName)
+		if err := s.writeCheckKey(); err != nil {
+			return fmt.Errorf("making a key to check sshd's settings with: %w", err)
+		}
+		defer func() { _ = os.Remove(path) }()
+		args = append(args, "-h", path)
+	}
+	return s.sys.Run(ctx, out, sshd, args...)
+}
+
+func (s steps) writeCheckKey() error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	blk, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+		return err
+	}
+	return writeFile(s.stateDir, checkKeyName, pem.EncodeToMemory(blk))
+}
+
+// testConnection describes a connection for sshd -T, which some Match
+// criteria, such as LocalPort, need.
+const testConnection = "user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
+
+// sshdTrusts asks sshd which file of CA keys its settings name, "" for
+// none.
+func (s steps) sshdTrusts(ctx context.Context, sshd string) (string, error) {
+	var out bytes.Buffer
+	if s.runSSHD(ctx, &out, sshd, "-T") != nil {
+		out.Reset()
+		if err := s.runSSHD(ctx, &out, sshd, "-T", "-C", testConnection); err != nil {
+			return "", &outputError{err: fmt.Errorf("sshd can't show its settings, so the agent doesn't change them: %w", err),
+				output: keepEnd(out.String(), maxStepOutput)}
+		}
+	}
+	for line := range strings.Lines(out.String()) {
+		// The case of the names differs between versions of OpenSSH.
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "TrustedUserCAKeys") {
+			if strings.EqualFold(v, "none") {
+				v = ""
+			}
+			return v, nil
+		}
+	}
+	return "", errors.New("sshd doesn't say which CA keys it trusts, so the agent doesn't change its settings")
+}
+
+// maxInclude is how deep sshd follows Include.
+const maxInclude = 16
+
+// sshdConf is what the agent looks for in sshd's settings besides what
+// sshd -T says.
+type sshdConf struct {
+	// dropIn is set when the agent's drop-in is included, outside any
+	// Match block.
+	dropIn bool
+	// matchCA is another file of CA keys that a Match block names.
+	matchCA string
+}
+
+// scanSSHD reads conf, and the files it includes, into c. inMatch is set
+// inside a Match block.
+func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error {
+	if depth > maxInclude {
+		return errors.New("its Includes are too deep")
+	}
+	for line := range strings.Lines(string(conf)) {
+		words := sshdWords(line)
+		if len(words) < 2 {
+			continue
+		}
+		switch args := words[1:]; strings.ToLower(words[0]) {
+		case "match":
+			inMatch = len(args) != 1 || !strings.EqualFold(args[0], "all")
+		case "trustedusercakeys":
+			if inMatch && c.matchCA == "" && args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") {
+				c.matchCA = args[0]
+			}
+		case "include":
+			for _, pattern := range args {
+				if !filepath.IsAbs(pattern) {
+					pattern = filepath.Join(filepath.Dir(SSHDConfig), pattern)
+				}
+				if ok, _ := filepath.Match(filepath.Clean(pattern), SSHDDropIn); ok && !inMatch {
+					c.dropIn = true
+				}
+				files, err := s.glob(pattern)
+				if err != nil {
+					return err
+				}
+				for _, f := range files {
+					if f == SSHDDropIn {
+						continue
+					}
+					b, err := s.sys.ReadFile(f)
+					if errors.Is(err, fs.ErrNotExist) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					// A Match in an included file ends with the file.
+					if err := s.scanSSHD(b, c, inMatch, depth+1); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// sshdWords splits a line of sshd_config into its words as sshd does:
+// between spaces, or one = after the first, with quotes around a word
+// that has spaces, up to a comment.
+func sshdWords(line string) []string {
+	var words []string
+	for {
+		line = strings.TrimLeft(line, " \t\r\n\f")
+		if len(words) == 1 {
+			line = strings.TrimLeft(strings.TrimPrefix(line, "="), " \t\r\n\f")
+		}
+		if line == "" || line[0] == '#' {
+			return words
+		}
+		if q := line[0]; q == '"' || q == '\'' {
+			word, rest, _ := strings.Cut(line[1:], string(q))
+			words, line = append(words, word), rest
+			continue
+		}
+		stops := " \t\r\n\f"
+		if len(words) == 0 {
+			stops += "="
+		}
+		n := strings.IndexAny(line, stops)
+		if n < 0 {
+			n = len(line)
+		}
+		words, line = append(words, line[:n]), line[n:]
+	}
+}
+
+// glob is the machine's paths that match pattern, an absolute one, in
+// order. Without a wildcard it is the path itself, there or not.
+func (s steps) glob(pattern string) ([]string, error) {
+	paths := []string{"/"}
+	for seg := range strings.SplitSeq(strings.Trim(filepath.Clean(pattern), "/"), "/") {
+		var next []string
+		for _, dir := range paths {
+			if !strings.ContainsAny(seg, `*?[\`) {
+				next = append(next, filepath.Join(dir, seg))
+				continue
+			}
+			entries, err := s.sys.ReadDir(dir)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return nil, err
+			}
+			for _, e := range entries {
+				if ok, _ := filepath.Match(seg, e.Name()); ok && (e.Name()[0] != '.' || seg[0] == '.') {
+					next = append(next, filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+		paths = next
+	}
+	return paths, nil
+}

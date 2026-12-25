@@ -264,7 +264,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		// again.
 		SharingChanged: func(ctx context.Context, id string) { authSvc.SharingChanged(ctx, id) }})
 	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
-		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) }})
+		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) },
+		Creator: func(ctx context.Context, id string) (hosts.Caller, bool, error) {
+			return tokenCreator(ctx, authSvc, id)
+		}})
 	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, HostProfiles: hostProfileRefs(hostSvc),
 		Logger: logger, HashParams: c.hashParams, Templates: templateRefs(tplSvc)}
 	if uiTest != nil {
@@ -369,7 +372,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// with is revoked.
 	tunnels := tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: c.clock, Logger: logger})
 	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger,
-		Revoked: tunnels.Revoked})
+		Revoked: tunnels.Revoked, Hosts: hostSvc})
 	hostSvc.SetTokens(enrollSvc)
 	// The OIDC issuer (§7.19.3) is server.public_url, read per request.
 	// Servers' owners and templates come from the servers (Lookup,
@@ -420,6 +423,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	hub := events.New(events.Options{Clock: c.clock})
 	feed = activity.New(activity.Options{Store: st, Hub: hub, Clock: c.clock, Logger: logger,
 		Retention: func() time.Duration { return mgr.Current().Retention.Activity.Std() }})
+	hostSvc.SetFeed(feed)
 
 	// Servers (§7.1, §7.4) are created, started, stopped and terminated
 	// by jobs on the queue (§9), which runs beside the HTTP server once
@@ -579,8 +583,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Config: mgr.Current, Clock: c.clock, Logger: logger})
 	quotaSvc.OnStopJobs(runSvc.CancelUser)
 	authSvc.OnUserDisabled(gw.UserDisabled)
+	authSvc.OnUserDisabled(hostTokenRevoker(context.WithoutCancel(ctx), enrollSvc, "creator disabled", logger))
 	authSvc.OnKeyDeleted(gw.KeyDeleted)
 	authSvc.OnProxyUnlinked(gw.ProxyUnlinked)
+	// Whoever held the proxy identity may have made them.
+	authSvc.OnProxyUnlinked(hostTokenRevoker(context.WithoutCancel(ctx), enrollSvc, "proxy unlinked", logger))
 	authSvc.OnAccessChanged(gw.AccessChanged)
 	authSvc.OnAccessChanged(guests.AccessChanged)
 	authSvc.OnUserDisabled(func(id string) { guests.AccessChanged([]string{id}) })
@@ -689,7 +696,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			pkiapi.Mount(pkiapi.Options{PKI: keyring, Logger: logger})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions, Logger: logger})(r)
-			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Permissions: authSvc.Permissions, Logger: logger})(r)
+			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Permissions: authSvc.Permissions, Logger: logger,
+				AgentURL: func() string { return mgr.Current().Server.AgentEndpoint().String() }, CAPEM: keyring.TLSCAPEM})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions, Previews: previewsapi.ListJSON(previewSvc),
@@ -759,15 +767,16 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		MountAgent: func(r chi.Router) {
 			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
 			oidcapi.MountAgent(oidcOpts)(r)
-			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger, Trust: func() ([]string, []byte) {
-				return keyring.SSHCAPublicKeys(), keyring.TLSCAPEM()
-			}, Forwarding: forwardingOf(authSvc), DirectAllowed: directAllowed(authSvc)})(r)
+			trust := func() ([]string, []byte) { return keyring.SSHCAPublicKeys(), keyring.TLSCAPEM() }
+			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger, Trust: trust, Forwarding: forwardingOf(authSvc),
+				DirectAllowed: directAllowed(authSvc), Host: hostsapi.AgentPlan(hostSvc, trust, logger)})(r)
 			recordingapi.MountAgent(recordingapi.AgentOptions{Service: sessions, Clock: c.clock, Logger: logger})(r)
 			vmsapi.MountSync(vmsapi.SyncOptions{Service: vmSvc, Clock: c.clock, Logger: logger})(r)
 		},
 		MountAgentStreams: func(r chi.Router) {
 			tunnelapi.Mount(tunnelapi.Options{Service: enrollSvc, Hub: tunnels, Recorder: rec, Version: c.Version(), Logger: logger,
-				Messages: agentMessages(vmsapi.AgentMessages(vmSvc), hostkeysapi.AgentMessages(hostKeys)), Opened: agentOpened(vmsapi.AgentOpened(vmSvc, logger), guests)})(r)
+				Messages: hostsapi.AgentMessages(hostSvc, agentMessages(vmsapi.AgentMessages(vmSvc), hostkeysapi.AgentMessages(hostKeys))),
+				Opened:   hostsapi.AgentOpened(hostSvc, logger, agentOpened(vmsapi.AgentOpened(vmSvc, logger), guests))})(r)
 			agentbin.MountAgent(agentbin.HandlerOptions{Store: agentBins, Logger: logger, Key: agentKey})(r)
 		},
 	})
@@ -1458,6 +1467,30 @@ func warningNotifier(gw interface{ Notify(vmID, msg string) int }, tunnels *tunn
 			}
 		}()
 	}
+}
+
+// hostTokenRevoker revokes the unused host join tokens of a user for the
+// reason, as when the user was disabled.
+func hostTokenRevoker(ctx context.Context, tokens *enroll.Service, reason string, log *slog.Logger) func(userID string) {
+	return func(id string) {
+		if _, err := tokens.RevokeHostTokensBy(ctx, id, reason); err != nil {
+			log.Error("revoking a user's host join tokens", slog.String("user", id), slog.String("reason", reason), slog.String("error", err.Error()))
+		}
+	}
+}
+
+// tokenCreator is the maker of a host join token as they are now, for
+// hosts.Options.Creator: false for one who is gone or disabled.
+func tokenCreator(ctx context.Context, a *auth.Service, id string) (hosts.Caller, bool, error) {
+	u, err := a.GetUser(ctx, id)
+	if errors.Is(err, auth.ErrNotFound) || (err == nil && u.Disabled()) {
+		return hosts.Caller{}, false, nil
+	}
+	if err != nil {
+		return hosts.Caller{}, false, err
+	}
+	perms, err := a.Permissions(ctx, id)
+	return hosts.Caller{UserID: id, Admin: a.StillAdmin(u), Perms: perms}, err == nil, err
 }
 
 // agentMessages is every control message type the packages handle.

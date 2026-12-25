@@ -146,6 +146,13 @@ func (d *directSessions) written(login string) map[string]string {
 	return allowed
 }
 
+// forget drops the settings an earlier agent kept.
+func (d *directSessions) forget() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.cfg, d.allowed = directConfig{}, nil
+}
+
 func (d *directSessions) config() directConfig {
 	d.mu.Lock()
 	defer d.mu.Unlock()

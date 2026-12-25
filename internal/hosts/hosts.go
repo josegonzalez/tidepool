@@ -69,6 +69,12 @@ type Label struct {
 // discovery rather than from people, who then can't change it.
 func (l Label) reported() bool { return l.Source == LabelAgent || l.Source == LabelDiscovery }
 
+// The values of Host.Trust.
+const (
+	TrustOK     = "ok"
+	TrustFailed = "failed"
+)
+
 // Host is a registered host.
 type Host struct {
 	ID        string
@@ -93,6 +99,16 @@ type Host struct {
 	EnrolledAt     time.Time
 	UpdatedAt      time.Time
 	DeregisteredAt time.Time
+	// Trust is whether the host's sshd follows the SSH CA's keys
+	// (§7.35.1), as its agent last said: TrustOK, TrustFailed, or ""
+	// before its first report. TrustError is what keeps sshd from them,
+	// and TrustMatchCA the file of CA keys that a Match block of its sshd
+	// names instead of Tidepool's, "" for none, both for admins only.
+	// TrustChangedAt is when any of them last changed.
+	Trust          string
+	TrustError     string
+	TrustMatchCA   string
+	TrustChangedAt time.Time
 	// Labels are ordered by key.
 	Labels []Label
 }
@@ -157,18 +173,25 @@ func (s *Service) ProfileRefs(ctx context.Context) ([]Ref, error) {
 
 const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mode, coalesce(h.address, ''), h.port, h.state,
 	h.agent_last_seen_at, coalesce(h.agent_version, ''), h.enrolled_by, coalesce(u.username, ''), h.enrolled_at,
-	h.updated_at, h.deregistered_at
+	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.trust_changed_at
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
 	var h Host
-	var seen, gone sql.NullTime
+	var seen, gone, changed sql.NullTime
+	var trust sql.NullString
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
-		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone)
+		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
 	}
-	h.AgentLastSeenAt, h.DeregisteredAt = seen.Time, gone.Time
+	h.AgentLastSeenAt, h.DeregisteredAt, h.TrustChangedAt = seen.Time, gone.Time, changed.Time
+	if trust.Valid {
+		h.Trust, h.TrustError = TrustOK, trust.String
+		if h.TrustError != "" {
+			h.Trust = TrustFailed
+		}
+	}
 	return h, err
 }
 

@@ -37,19 +37,26 @@ type Options struct {
 	// profile ids, for what a non-admin sees and may do. Without it
 	// non-admins have none.
 	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
+	// AgentURL is the URL hosts' agents enroll at, and CAPEM the TLS
+	// CA's certificates they trust, which a new join token comes with.
+	// Required.
+	AgentURL func() string
+	CAPEM    func() []byte
 }
 
 type api struct {
-	svc   *hosts.Service
-	log   *slog.Logger
-	perms func(ctx context.Context, userID string) (permissions.Permissions, error)
+	svc      *hosts.Service
+	log      *slog.Logger
+	perms    func(ctx context.Context, userID string) (permissions.Permissions, error)
+	agentURL func() string
+	caPEM    func() []byte
 }
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, log: cmp.Or(o.Logger, slog.Default()), perms: o.Permissions}
+	a := &api{svc: o.Service, log: cmp.Or(o.Logger, slog.Default()), perms: o.Permissions, agentURL: o.AgentURL, caPEM: o.CAPEM}
 	if a.perms == nil {
 		a.perms = noPerms
 	}

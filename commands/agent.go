@@ -34,6 +34,10 @@ type AgentCommand struct {
 	tokenFile string
 	stateDir  string
 	userData  string
+	// token reads the join token instead of tokenFile, and enroll is
+	// what a registered host enrolls with: agent enroll sets them.
+	token  func() (string, error)
+	enroll *agent.EnrollOptions
 
 	// Seams for tests; zero values mean the real thing.
 	stdout  io.Writer
@@ -160,7 +164,7 @@ func (c *AgentCommand) run(ctx context.Context) error {
 	if err != nil {
 		logger.Warn("can't find the agent's binary; it won't upgrade itself", slog.String("error", err.Error()))
 	}
-	opts := agent.Options{URL: c.url, CAPEM: ca, CAFile: caFile, StateDir: c.stateDir, JoinToken: joinToken,
+	opts := agent.Options{URL: c.url, CAPEM: ca, CAFile: caFile, StateDir: c.stateDir, JoinToken: joinToken, Enroll: c.enroll,
 		Version: c.Version(), Backoff: c.backoff, Clock: c.clock, Logger: logger, Dial: c.dial,
 		Executable: exe, Exec: c.exec, RunVersion: c.runVersion, System: c.system}
 	if c.options != nil {
@@ -243,9 +247,12 @@ func checkUserDataFile(path string, info os.FileInfo, euid int) error {
 	return nil
 }
 
-// joinToken reads the join token file; a missing file or an empty one
-// means there is no token.
+// joinToken returns what token reads, or reads the join token file; a
+// missing file or an empty one means there is no token.
 func (c *AgentCommand) joinToken() (string, error) {
+	if c.token != nil {
+		return c.token()
+	}
 	if c.tokenFile == "" {
 		return "", nil
 	}

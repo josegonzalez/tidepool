@@ -68,6 +68,9 @@ type Options struct {
 	// token, as for a server whose certificate expired while it was
 	// stopped (§7.4.5), is picked up.
 	JoinToken func() (string, error)
+	// Enroll, when set, makes the agent a registered host's: JoinToken
+	// is then a host join token (§7.35.1, host.go).
+	Enroll *EnrollOptions
 	// Streams serves the streams the control server opens over the
 	// tunnel; tunnel.LoopbackDialer when nil.
 	Streams tunnel.StreamHandler
@@ -123,6 +126,7 @@ type Agent struct {
 	trust    *trust
 	dir      string
 	token    func() (string, error)
+	enroll   *EnrollOptions
 	streams  tunnel.StreamHandler
 	version  string
 	backoff  Backoff
@@ -166,8 +170,15 @@ type Agent struct {
 	// seedID is the identity the open tunnel came with, which reads the
 	// home seed, and account the owner's account of the last plan, whose
 	// home a home_apply stream writes (§7.9.2.1).
-	seedID  atomic.Pointer[Identity]
-	account atomic.Pointer[gen.AgentAccount]
+	seedID atomic.Pointer[Identity]
+	// host says the open tunnel's identity is a registered host's, which
+	// takes no server's streams (§7.35.1).
+	host atomic.Bool
+	// checked is set once checkEnrolled has, and trustSaid is the last
+	// report reportTrust sent on this tunnel.
+	checked   bool
+	trustSaid string
+	account   atomic.Pointer[gen.AgentAccount]
 	// life is Run's context, which a run of the owner's dotfiles the
 	// control server asked for runs on (§7.20.1), dots waits for those
 	// runs, and dotEnd is the end of one no tunnel took yet.
@@ -209,7 +220,7 @@ func New(o Options) (*Agent, error) {
 	if o.StateDir == "" {
 		return nil, errors.New("agent: a state directory is needed")
 	}
-	a := &Agent{url: strings.TrimSuffix(u.String(), "/"), dir: o.StateDir, token: o.JoinToken,
+	a := &Agent{url: strings.TrimSuffix(u.String(), "/"), dir: o.StateDir, token: o.JoinToken, enroll: o.Enroll,
 		streams: o.Streams, version: o.Version, backoff: o.Backoff, clock: o.Clock, log: o.Logger, dial: o.Dial}
 	if a.token == nil {
 		a.token = func() (string, error) { return "", nil }
@@ -222,7 +233,7 @@ func New(o Options) (*Agent, error) {
 	}
 	a.refresh = make(chan struct{}, 1)
 	a.homes = &homeState{}
-	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
+	a.streams = refreshStreams{refresh: a.refresh, host: a.host.Load, notice: func(msg string) { a.direct.notice(msg) },
 		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream,
 		guest: a.guestStream, homeApply: a.homeApply, dotfiles: a.startDotfiles, secrets: a.startSecrets, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
@@ -326,8 +337,12 @@ func (a *Agent) removeOutputs() {
 }
 
 // Run keeps the agent's identity and tunnel until ctx ends, and returns
-// nil then.
+// nil then. An agent that enrolls a host returns sooner with a refusal
+// that trying again can't mend, as of the host's name.
 func (a *Agent) Run(ctx context.Context) error {
+	if a.forHost() {
+		a.forgetServer()
+	}
 	// A dotfiles run the owner asked for ends with the agent.
 	a.life.Store(&ctx)
 	defer a.dots.Wait()
@@ -350,6 +365,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err == nil || ctx.Err() != nil {
 			continue
 		}
+		if a.final(err) {
+			return err
+		}
 		wait := a.backoff.Next()
 		var ae *APIError
 		if errors.As(err, &ae) && ae.RetryAfter > wait {
@@ -364,7 +382,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			slog.String("wait", wait.String()))
 		// The offline action is checked at each failed attempt, which
 		// come at least a minute apart only after a Retry-After.
-		if a.off.due() {
+		if !a.forHost() && a.off.due() {
 			a.off.poweroff(ctx)
 		}
 		a.sleep(ctx, wait)
@@ -402,6 +420,12 @@ func (a *Agent) identity(ctx context.Context) (Identity, error) {
 			return Identity{}, fmt.Errorf("agent: reading the identity: %w", err)
 		}
 	}
+	if a.enroll != nil && a.cur != nil && !isHost(*a.cur) {
+		return Identity{}, ErrNotHost
+	}
+	if err := a.checkEnrolled(ctx); err != nil {
+		return Identity{}, err
+	}
 	if a.cur != nil && !a.clock.Now().Before(a.cur.Leaf.NotAfter) {
 		// The listener checks a presented certificate in the handshake,
 		// so an expired one would fail it: join without it (§7.4.4).
@@ -418,7 +442,7 @@ func (a *Agent) identity(ctx context.Context) (Identity, error) {
 	}
 	token, err := a.token()
 	if err != nil {
-		return Identity{}, fmt.Errorf("agent: reading the join token: %w", err)
+		return Identity{}, fmt.Errorf("%w: %w", ErrToken, err)
 	}
 	if token == "" {
 		return Identity{}, ErrNoJoinToken
@@ -429,7 +453,11 @@ func (a *Agent) identity(ctx context.Context) (Identity, error) {
 	}
 	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	id, err := a.join(actx, token)
+	join := a.join
+	if a.enroll != nil {
+		join = a.enrollHost
+	}
+	id, err := join(actx, token)
 	var ae *APIError
 	if errors.As(err, &ae) && (ae.Code == "invalid_token" || ae.Code == "token_kind") {
 		a.refused = sum
@@ -523,6 +551,11 @@ func (a *Agent) renewIfDue(ctx context.Context, id Identity) (Identity, error) {
 // sharing an identity, is retried ever more slowly.
 func (a *Agent) session(ctx context.Context, id Identity) error {
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	host := isHost(id)
+	if host && !a.host.Swap(true) {
+		a.forgetServer()
+	}
+	a.host.Store(host)
 	hello := a.hello()
 	t, err := tunnel.Dial(dctx, tunnel.DialOptions{URL: a.url, TLS: tlsConfig(a.trust.pool(), a.clock.Now, &id.Cert),
 		DialContext: a.dial, Hello: hello, Logger: a.log})
@@ -540,15 +573,27 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 		}
 		return err
 	}
+	if !host {
+		// Before any stream is served, since some read it.
+		a.seedID.Store(&id)
+	}
 	served := make(chan struct{})
 	sctx, stop := context.WithCancel(ctx)
 	go func() { t.Serve(sctx, a.streams); close(served) }()
 	// The bootstrap and heartbeats use the tunnel while it is open.
 	a.out.use(t)
 	a.off.up()
-	a.keys.reset(t.ServerVersion() != "" && t.ServerVersion() == a.version)
+	// The control server takes no host keys from a registered host.
+	a.keys.reset(!host && t.ServerVersion() != "" && t.ServerVersion() == a.version)
 	worked := make(chan struct{})
-	go func() { a.tunnelWork(sctx, ctx, id); close(worked) }()
+	go func() {
+		defer close(worked)
+		if host {
+			a.hostWork(sctx, id)
+			return
+		}
+		a.tunnelWork(sctx, ctx, id)
+	}()
 	defer func() {
 		stop()
 		a.off.down()

@@ -516,8 +516,9 @@ var DefaultRules = map[string]Rule{
 
 	// The agent listener (§13.12, #36): joining takes a join token, and
 	// everything else the agent's certificate.
-	"POST /agent/join":  {JoinToken: true},
-	"POST /agent/renew": {Agent: true},
+	"POST /agent/join":   {JoinToken: true},
+	"POST /agent/enroll": {JoinToken: true},
+	"POST /agent/renew":  {Agent: true},
 
 	// The OIDC issuer (§7.19.3, #41): secret stores fetch the discovery
 	// document and the keys without credentials, and agents get their
