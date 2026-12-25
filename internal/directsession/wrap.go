@@ -380,6 +380,13 @@ func (w *wrapper) sendJSON(typ byte, v any) error {
 	return w.send(typ, b)
 }
 
+// close tells the agent why the session ended, which ends the link: the
+// wrapper sends nothing after it.
+func (w *wrapper) close(reason string) {
+	b, _ := json.Marshal(Close{Reason: reason})
+	_ = w.link.finish(FrameClose, b)
+}
+
 // errStopped is the end of a session whose processes outlived even
 // SIGKILL's wait.
 var errStopped = errors.New("directsession: the session's processes didn't end")
@@ -410,7 +417,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 		var pts *os.File
 		var err error
 		if ptm, pts, err = openPTY(); err != nil {
-			_ = w.sendJSON(FrameClose, Close{Reason: gateway.EndTarget})
+			w.close(gateway.EndTarget)
 			return w.fail("the session's terminal couldn't be made: " + err.Error())
 		}
 		defer func() { _ = ptm.Close() }()
@@ -421,7 +428,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 		cmd.SysProcAttr.Setctty = true
 		if err := cmd.Start(); err != nil {
 			_ = pts.Close()
-			_ = w.sendJSON(FrameClose, Close{Reason: gateway.EndTarget})
+			w.close(gateway.EndTarget)
 			return w.fail("the session couldn't start: " + err.Error())
 		}
 		_ = pts.Close()
@@ -442,7 +449,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 			return w.fail("the session couldn't start: " + err.Error())
 		}
 		if err := cmd.Start(); err != nil {
-			_ = w.sendJSON(FrameClose, Close{Reason: gateway.EndTarget})
+			w.close(gateway.EndTarget)
 			return w.fail("the session couldn't start: " + err.Error())
 		}
 		relays.Add(2)
@@ -497,7 +504,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	// their exit isn't recorded.
 	stopped := func(reason string) int {
 		status, _ := exitOf(w.stop(cmd, done), cmd)
-		_ = w.sendJSON(FrameClose, Close{Reason: reason})
+		w.close(reason)
 		return status
 	}
 	for {
@@ -505,7 +512,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 		case err := <-done:
 			status, x := exitOf(err, cmd)
 			_ = w.sendJSON(FrameExit, x)
-			_ = w.sendJSON(FrameClose, Close{Reason: gateway.EndTarget})
+			w.close(gateway.EndTarget)
 			return status
 		case msg := <-ended:
 			// No part of the session runs on unrecorded.

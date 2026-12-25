@@ -35,6 +35,9 @@ type heldFrame struct {
 	seq uint64
 	typ byte
 	b   []byte
+	// last is set for the session's Close when it couldn't be written:
+	// the link ends once a restarted agent got it.
+	last bool
 }
 
 // link is a wrapper's connection to the agent: a frame is sent once
@@ -69,7 +72,19 @@ func newLink(w *wrapper, c net.Conn, acc Accepted) *link {
 
 // send sends a frame, waiting while the agent is away or holds MaxBuffer
 // it hasn't saved, and fails once the link ended.
-func (l *link) send(typ byte, b []byte) error {
+func (l *link) send(typ byte, b []byte) error { return l.write(typ, b, false) }
+
+// finish sends the session's last frame, its Close, and ends the link
+// with it: the agent closes the connection once it read the frame,
+// which the reader must not take for the agent going away, or it would
+// ask the agent to resume a session that ended. A Close that couldn't
+// be written, as the agent just went away, is held like any frame, and
+// ends the link once a restarted agent got it.
+func (l *link) finish(typ byte, b []byte) error { return l.write(typ, b, true) }
+
+// write sends a frame as send does, and when it is the last, ends the
+// link once the agent has it.
+func (l *link) write(typ byte, b []byte, last bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for !l.dead && (!l.up || l.resumable && len(l.held) > 0 && l.heldBytes+len(b) > l.max) {
@@ -84,8 +99,15 @@ func (l *link) send(typ byte, b []byte) error {
 		l.heldBytes += len(b)
 	}
 	err := WriteFrame(l.conn, typ, b)
+	if last && err == nil {
+		// The connection stays open for the agent to read the frame;
+		// kill closes it.
+		l.dead = true
+		l.cond.Broadcast()
+	}
 	if err != nil && l.resumable {
 		// The reader sees the agent go and resumes; the frame is held.
+		l.held[len(l.held)-1].last = last
 		return nil
 	}
 	return err
@@ -214,12 +236,16 @@ func (l *link) replay(c net.Conn, n uint64) bool {
 		return false
 	}
 	l.dropTo(n)
+	last := false
 	for _, f := range l.held {
 		if WriteFrame(c, f.typ, f.b) != nil {
 			return false
 		}
+		last = last || f.last
 	}
 	l.conn, l.up = c, true
+	// The session's Close was among them: the link ended with it.
+	l.dead = l.dead || last
 	l.cond.Broadcast()
 	return true
 }
