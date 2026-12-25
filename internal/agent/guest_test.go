@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
@@ -64,7 +67,7 @@ const guestKill = "tidepool guest-kill --uid 10001 --gid 10001 --as 64900"
 func fakeKill(m *agenttest.Machine, after func(uid int)) {
 	m.Handle("tidepool", func(_ context.Context, _ io.Writer, args []string) error {
 		uid, _ := strconv.Atoi(args[2])
-		ps, _, _ := processesOf(HostSystem{Root: m.Root}, guestMark{uid: uid})
+		ps, _, _, _ := processesOf(HostSystem{Root: m.Root}, guestMark{uid: uid})
 		for _, p := range ps {
 			if p.uids[0] == uid || p.uids[2] == uid {
 				m.Exit(p.pid)
@@ -257,8 +260,11 @@ func TestGuestAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.RemoveAll("/proc")
-	if n, err := s.guest(t.Context(), end); err != nil || n != 0 {
+	if n, err := s.guest(t.Context(), end); err == nil || n != 0 {
 		t.Errorf("end with no /proc = %d, %v", n, err)
+	}
+	if err := os.Mkdir(m.Path("/proc"), 0o755); err != nil { // #nosec G301 -- a test's folder.
+		t.Fatal(err)
 	}
 
 	// Shared again: the account logs in again, with its shell, and cron
@@ -473,18 +479,28 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	m.Write(fmt.Sprintf("/proc/%d/status", holder), "Name:\tholder\nUid:\t0\t0\t64901\t0\n")
 	own, sub, numbered := guestProcess(m, "bash", 10001), guestProcess(m, "podman", 200005), guestProcess(m, "podman", 300001)
 	adas, beyond := guestProcess(m, "podman", 100001), guestProcess(m, "podman", 201000)
-	fakeKill(m, nil)
+	// While it is being ended they are noted, and reserved under a name
+	// no account has.
+	const noted, reserved = "10001\nsub 200000 1000\nsub 300000 10\n", "!tidepool,gus:200000:1000\n!tidepool,gus:300000:10\n"
+	const adasLines = "ada:100000:65536\nada:64902:1\n"
+	check := func(when, mark, uids, gids string) {
+		t.Helper()
+		if got := m.Read(GuestsDir + "/gus"); got != mark {
+			t.Errorf("marker %s = %q", when, got)
+		}
+		if uid, gid := m.Read("/etc/subuid"), m.Read("/etc/subgid"); uid != uids || gid != gids {
+			t.Errorf("subuid %s = %q, subgid = %q", when, uid, gid)
+		}
+	}
+	fakeKill(m, func(int) { check("at a kill", noted, adasLines+reserved, reserved) })
 	end := gus
 	end.Remove = true
 	if n, err := s.guest(t.Context(), end); err != nil || n != 3 {
 		t.Fatalf("end = %d, %v (pids %d, %d, %d)", n, err, own, sub, numbered)
 	}
-	if got := m.Read(GuestsDir + "/gus"); got != "10001\nsub 200000 1000\nsub 300000 10\n" {
-		t.Errorf("marker = %q", got)
-	}
-	if uid, gid := m.Read("/etc/subuid"), m.Read("/etc/subgid"); uid != "ada:100000:65536\nada:64902:1\n" || gid != "" {
-		t.Errorf("subuid = %q, subgid = %q", uid, gid)
-	}
+	// Ended clean, they are no longer.
+	check("after a clean end", "10001\n", adasLines, "")
+	fakeKill(m, nil)
 	for _, uid := range []string{"10001", "200005", "300001"} {
 		if n := count(m, "tidepool guest-kill --uid "+uid+" --gid 10001 --as 64903"); n == 0 {
 			t.Errorf("uid %s wasn't killed: %q", uid, m.Ran())
@@ -498,11 +514,6 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	if strings.Contains(strings.Join(m.Ran(), "\n"), "--uid 100001") || strings.Contains(strings.Join(m.Ran(), "\n"), "--uid 201000") {
 		t.Errorf("another account's subordinate uid was killed: %q", m.Ran())
 	}
-	// A process that takes one of them later is killed by the next end.
-	late := guestProcess(m, "late", 200999)
-	if n, err := s.guest(t.Context(), end); err != nil || n != 1 {
-		t.Errorf("end again = %d, %v (pid %d)", n, err, late)
-	}
 	// With no uid free for the helper nothing is killed, and the end
 	// fails.
 	m.Write("/etc/subuid", "ada:64000:2000\n")
@@ -513,17 +524,70 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	}
 	m.Exit(stays)
 	m.Write("/etc/subuid", "")
-	// Shared again, its file keeps the ranges, and a range it is given
-	// and loses again is noted once.
-	const kept = "10001\nsub 200000 1000\nsub 300000 10\n"
-	if _, err := s.guest(t.Context(), gus); err != nil || m.Read(GuestsDir+"/gus") != kept {
-		t.Errorf("sharing again = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
+	// An end that fails leaves them noted and reserved, and so do the
+	// next one, sharing again and the sweep, which change nothing.
+	m.Write("/etc/subuid", adasLines+"gus:200000:1000\n")
+	m.Write("/etc/subgid", "")
+	stays = guestProcessAs(m, 0, 200005, 0, 200005)
+	const one, oneReserved = "10001\nsub 200000 1000\n", "!tidepool,gus:200000:1000\n"
+	for _, req := range []tunnel.GuestRequest{end, end, gus} {
+		if _, err := s.guest(t.Context(), req); (err != nil) != req.Remove {
+			t.Errorf("remove %v = %v", req.Remove, err)
+		}
+		check("after a failed end", one, adasLines+oneReserved, oneReserved)
 	}
+	if n, err := s.sweepGuest(t.Context(), "gus"); err != nil || n != 0 {
+		t.Errorf("sweep = %d, %v", n, err)
+	}
+	check("after the sweep", one, adasLines+oneReserved, oneReserved)
+	// The sweep reserves what an agent from before noted alone, also for
+	// an account that isn't ended. Lines around it stay as they are, and
+	// a range it is given and loses again is noted once.
+	m.Write("/etc/subuid", "ada:100000:65536")
+	if _, err := s.sweepGuest(t.Context(), "gus"); err != nil {
+		t.Error(err)
+	}
+	check("after a sweep without a reservation", one, "ada:100000:65536\n"+oneReserved, oneReserved)
+	m.Write("/etc/subuid", oneReserved+"ada:100000:65536\ngus:200000:1000\n")
+	if _, err := s.guest(t.Context(), end); err == nil {
+		t.Error("ended with a process left")
+	}
+	check("after a range came back", one, oneReserved+"ada:100000:65536\n", oneReserved)
+	// A clean end is still made good by the next when it couldn't drop
+	// the reservation.
+	m.Exit(stays)
+	s.sys = &subIDLocks{System: s.sys, fail: 1}
+	if _, err := s.guest(t.Context(), end); !errors.Is(err, errLocked) {
+		t.Errorf("end that can't drop the reservation = %v", err)
+	}
+	check("before the reservation is dropped", "10001\n", oneReserved+"ada:100000:65536\n", oneReserved)
+	if _, err := s.guest(t.Context(), end); err != nil {
+		t.Error(err)
+	}
+	check("once it is dropped", "10001\n", "ada:100000:65536\n", "")
+	// While another process has the files' lock, an end notes the ranges,
+	// kills the processes under them too, and fails, and nothing is taken
+	// or shared.
 	m.Write("/etc/subuid", "gus:200000:1000\n")
-	old := guestProcess(m, "podman", 300002)
-	if n, err := s.guest(t.Context(), end); err != nil || n != 1 || m.Read(GuestsDir+"/gus") != kept {
-		t.Errorf("ending again = %d, %v (pid %d), marker %q", n, err, old, m.Read(GuestsDir+"/gus"))
+	locks := &subIDLocks{System: s.sys, fail: 9}
+	s.sys = locks
+	guestProcess(m, "bash", 10001)
+	unnoted := guestProcess(m, "podman", 200005)
+	// The kill helper refuses a uid the account's file doesn't name.
+	fakeKill(m, func(uid int) {
+		if ok, err := guestUID(m.Path(GuestsDir), uid); !ok || err != nil {
+			t.Errorf("uid %d was killed and not noted: %v", uid, err)
+		}
+	})
+	if n, err := s.guest(t.Context(), end); !errors.Is(err, errLocked) || n != 2 {
+		t.Errorf("end with the files locked = %d, %v (pid %d)", n, err, unnoted)
 	}
+	check("with the files locked", one, "gus:200000:1000\n", "")
+	if _, err := s.guest(t.Context(), gus); !errors.Is(err, errLocked) {
+		t.Errorf("sharing with the files locked = %v", err)
+	}
+	locks.fail = 0
+	m.Write("/etc/subuid", "")
 	// Another uid's ranges aren't the guest's.
 	m.Write(GuestsDir+"/gus", "10009\nsub 400000 10\n")
 	if _, err := s.guest(t.Context(), gus); err != nil || m.Read(GuestsDir+"/gus") != "10001\n" {
@@ -550,6 +614,111 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	if _, err := s.guest(t.Context(), end); err == nil || !strings.Contains(err.Error(), "has no group of its own") {
 		t.Errorf("end of an account without a gid = %v", err)
 	}
+}
+
+// errLocked is why subIDLocks fails.
+var errLocked = errors.New("held by another process")
+
+// subIDLocks is a system whose LockSubIDs fails the next fail times.
+type subIDLocks struct {
+	System
+	fail int
+}
+
+func (l *subIDLocks) LockSubIDs(ctx context.Context) (func(), error) {
+	if l.fail > 0 {
+		l.fail--
+		return nil, errLocked
+	}
+	return l.System.LockSubIDs(ctx)
+}
+
+// TestReserveSubIDs: only the account's own lines and its reservation
+// change; every other line stays byte for byte, and doing it again
+// changes nothing.
+func TestReserveSubIDs(t *testing.T) {
+	t.Parallel()
+	mark := guestMark{uid: 10001, sub: []idRange{{200000, 10}, {200000, 10}, {300000, 5}}}
+	const lines = "# note\r\n\nada:1:2:3\n!tidepool,ada:200000:10\ngusto:5:5\n100011:7:7\n"
+	const gone = "!tidepool,gus:9:9\n!tidepool,gus:x:1\n"
+	const kept = "!tidepool,gus:300000:5\n"
+	for _, c := range []struct {
+		name, in, want string
+		mark           guestMark
+		take           bool
+	}{
+		{"empty", "", "!tidepool,gus:200000:10\n" + kept, mark, true},
+		{"nothing to do", lines + "gus:1:1\n", lines + "gus:1:1\n", guestMark{uid: 10001}, false},
+		{"take", lines + "gus:1:1\n10001:2:2\ngus:x:y\n", lines, guestMark{uid: 10001}, true},
+		{"drop", gone + lines + kept, lines, guestMark{uid: 10001}, false},
+		{"swap", gone + kept + lines + kept + "gus:200000:10", kept + lines + "!tidepool,gus:200000:10\n", mark, true},
+		{"no last newline", "ada:1:1", "ada:1:1\n!tidepool,gus:200000:10\n" + kept, mark, false},
+	} {
+		got := string(reserveSubIDs([]byte(c.in), "gus", c.mark, c.take))
+		if got != c.want {
+			t.Errorf("%s = %q, want %q", c.name, got, c.want)
+		}
+		if again := string(reserveSubIDs([]byte(got), "gus", c.mark, c.take)); again != got {
+			t.Errorf("%s again = %q", c.name, again)
+		}
+	}
+	// The name is one the agent takes for no login, and useradd skips
+	// lines that start with + or -.
+	if name := reservedName("gus"); loginRE.MatchString(name) || strings.ContainsAny(name[:1], "+-") {
+		t.Errorf("reserved name %q", name)
+	}
+}
+
+// TestSubIDWriteFails: an end whose ranges can't be noted, or whose
+// files can't be written, fails with the account's lines there to take
+// again, and files that aren't there aren't made.
+func TestSubIDWriteFails(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	mark := guestMark{uid: 10001}
+	edit := func(sys System) (guestMark, error) {
+		s := s
+		s.sys = sys
+		return s.editSubIDs(t.Context(), "gus", mark, subIDsNote)
+	}
+	if got, err := edit(s.sys); err != nil || len(got.sub) != 0 {
+		t.Errorf("without the files = %+v, %v", got, err)
+	}
+	m.Write("/etc/subuid", "gus:200000:10\n")
+	m.Write(GuestsDir+"/gus", "10001\n")
+	for _, path := range []string{GuestsDir + "/gus", "/etc/subuid"} {
+		if _, err := edit(writeFails{System: s.sys, path: path}); !errors.Is(err, syscall.EROFS) || m.Read("/etc/subuid") != "gus:200000:10\n" {
+			t.Errorf("with %s read-only = %v, subuid %q", path, err, m.Read("/etc/subuid"))
+		}
+	}
+	if m.Read(GuestsDir+"/gus") != "10001\nsub 200000 10\n" {
+		t.Errorf("the range wasn't noted first: %q", m.Read(GuestsDir+"/gus"))
+	}
+	if _, err := edit(s.sys); err != nil || m.Read("/etc/subuid") != "!tidepool,gus:200000:10\n" {
+		t.Errorf("edit = %v, subuid %q", err, m.Read("/etc/subuid"))
+	}
+	if _, err := os.Stat(m.Path("/etc/subgid")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("made /etc/subgid: %v", err)
+	}
+	// A clean end whose file can't be written keeps both.
+	fakeKill(m, nil)
+	s.sys = writeFails{System: s.sys, path: GuestsDir + "/gus"}
+	if _, err := s.finishEnd(t.Context(), "gus", guestMark{uid: 10001, sub: []idRange{{200000, 10}}}, 10001); !errors.Is(err, syscall.EROFS) || m.Read("/etc/subuid") != "!tidepool,gus:200000:10\n" {
+		t.Errorf("end = %v, subuid %q", err, m.Read("/etc/subuid"))
+	}
+}
+
+// writeFails is a system that can't write the file at path.
+type writeFails struct {
+	System
+	path string
+}
+
+func (w writeFails) WriteFile(path string, data []byte, mode fs.FileMode) error {
+	if path == w.path {
+		return syscall.EROFS
+	}
+	return w.System.WriteFile(path, data, mode)
 }
 
 // TestGuestEndUnsure: a process that ends between its listing in /proc
@@ -970,11 +1139,17 @@ func TestAgentTakesGuests(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Write(GuestsDir+"/odd", "10003\n")
+	// A write a crash cut leaves a file that is no account's.
+	m.Write(GuestsDir+"/.gus.tmp-1", "10001\nsub 700000 10\n")
+	m.Write("/etc/subuid", "")
 	odd := guestProcess(m, "odd", 10003)
 	late, owner := guestProcess(m, "late", 10001), guestProcess(m, "bash", 10000)
 	a.sweepGuests(t.Context())
 	if _, err := os.Stat(m.Path(fmt.Sprintf("/proc/%d", late))); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the sweep left the ended account's process: %v", err)
+	}
+	if got := m.Read("/etc/subuid"); got != "" {
+		t.Errorf("the sweep reserved a leftover file's range: %q", got)
 	}
 	for _, pid := range []int{owner, odd} {
 		if _, err := os.Stat(m.Path(fmt.Sprintf("/proc/%d", pid))); err != nil {
@@ -991,6 +1166,348 @@ func TestAgentTakesGuests(t *testing.T) {
 	}
 	if !strings.Contains(e.agentLg.String(), "a guest account's request failed") {
 		t.Error("the failure wasn't logged")
+	}
+}
+
+// TestGuestTakeAgain: that the ranges useradd gives a new account are to
+// be taken is written before useradd runs, so a try that fails leaves it
+// to the next.
+func TestGuestTakeAgain(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	for _, file := range subIDFiles {
+		m.Write(file, "")
+	}
+	m.Fail("useradd", errors.New("no room"), "")
+	if _, err := s.guest(t.Context(), gus); err == nil || m.Read(GuestsDir+"/gus") != "10001\ntake\n" {
+		t.Errorf("without useradd = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
+	}
+	m.Fail("useradd", nil, "")
+	for _, file := range subIDFiles {
+		m.Write(file, "gus:100000:65536\n")
+	}
+	s.sys = &subIDLocks{System: s.sys, fail: 1}
+	if _, err := s.guest(t.Context(), gus); !errors.Is(err, errLocked) || m.Read(GuestsDir+"/gus") != "10001\ntake\n" {
+		t.Errorf("with the files locked = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
+	}
+	if !strings.Contains(m.Read(passwdFile), "gus:") {
+		t.Fatal("the account wasn't made")
+	}
+	if _, err := s.guest(t.Context(), gus); err != nil || m.Read(GuestsDir+"/gus") != "10001\n" || m.Read("/etc/subuid") != "" || m.Read("/etc/subgid") != "" {
+		t.Errorf("again = %v, marker %q, subuid %q", err, m.Read(GuestsDir+"/gus"), m.Read("/etc/subuid"))
+	}
+	// Ended before that, it has none to take later.
+	m.Write(GuestsDir+"/gus", "10001\ntake\n")
+	end := gus
+	end.Remove = true
+	if _, err := s.guest(t.Context(), end); err != nil || m.Read(GuestsDir+"/gus") != "10001\n" {
+		t.Errorf("end = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
+	}
+}
+
+// TestGuestSweepTakes: a sweep between a new account's first try, or an
+// end, that couldn't take the ranges useradd gave it and the next grant
+// takes them, or leaves them to be taken.
+func TestGuestSweepTakes(t *testing.T) {
+	t.Parallel()
+	const lines, pending = "gus:200000:1000\n", "10001\ntake\n"
+	end := gus
+	end.Remove = true
+	for name, c := range map[string]struct {
+		// before leaves the account with its lines and no principal.
+		before func(t *testing.T, s steps)
+		// locked has the sweep not get the files' lock.
+		locked bool
+	}{
+		"make stopped before the principal": {func(t *testing.T, s steps) {
+			s.sys = writeFails{System: s.sys, path: PrincipalsDir + "/gus"}
+			if _, err := s.guest(t.Context(), gus); !errors.Is(err, syscall.EROFS) {
+				t.Fatalf("make = %v", err)
+			}
+		}, false},
+		"end without the lock": {func(t *testing.T, s steps) {
+			s.sys = &subIDLocks{System: s.sys, fail: 9}
+			for _, req := range []tunnel.GuestRequest{gus, end} {
+				if _, err := s.guest(t.Context(), req); !errors.Is(err, errLocked) {
+					t.Fatalf("remove %v = %v", req.Remove, err)
+				}
+			}
+		}, false},
+		"sweep without the lock": {func(t *testing.T, s steps) {
+			s.sys = writeFails{System: s.sys, path: PrincipalsDir + "/gus"}
+			if _, err := s.guest(t.Context(), gus); !errors.Is(err, syscall.EROFS) {
+				t.Fatalf("make = %v", err)
+			}
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, m := newSteps(t)
+			fakeKill(m, nil)
+			for _, file := range subIDFiles {
+				m.Write(file, lines)
+			}
+			c.before(t, s)
+			if mark, _ := parseMark([]byte(m.Read(GuestsDir + "/gus"))); !mark.take || m.Read("/etc/subuid") != lines {
+				t.Fatalf("before the sweep marker = %q, subuid %q", m.Read(GuestsDir+"/gus"), m.Read("/etc/subuid"))
+			}
+			left := guestProcess(m, "podman", 200005)
+			swept := s
+			if c.locked {
+				swept.sys = &subIDLocks{System: s.sys, fail: 9}
+			}
+			n, err := swept.sweepGuest(t.Context(), "gus")
+			if n != 1 || errors.Is(err, errLocked) != c.locked || !c.locked && err != nil {
+				t.Errorf("sweep = %d, %v (pid %d)", n, err, left)
+			}
+			if mark, _ := parseMark([]byte(m.Read(GuestsDir + "/gus"))); mark.take != c.locked || (m.Read("/etc/subuid") == lines) != c.locked {
+				t.Errorf("after the sweep marker = %q, subuid %q", m.Read(GuestsDir+"/gus"), m.Read("/etc/subuid"))
+			}
+			if _, err := s.guest(t.Context(), gus); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range subIDFiles {
+				if got := m.Read(file); strings.Contains("\n"+got, "\ngus:") {
+					t.Errorf("shared, the guest has %q in %s", got, file)
+				}
+			}
+			if mark, _ := parseMark([]byte(m.Read(GuestsDir + "/gus"))); mark.take {
+				t.Errorf("shared, marker = %q", m.Read(GuestsDir+"/gus"))
+			}
+		})
+	}
+	// finishEnd alone removes no lines, so it leaves them to be taken.
+	s, m := newSteps(t)
+	fakeKill(m, nil)
+	m.Write(GuestsDir+"/gus", pending)
+	if _, err := s.finishEnd(t.Context(), "gus", guestMark{uid: 10001, take: true}, 10001); err != nil || m.Read(GuestsDir+"/gus") != pending {
+		t.Errorf("end = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
+	}
+}
+
+// TestGuestRemovedByHand: once the server's owner removed an account
+// whose end failed, only what runs under its noted ranges is killed, not
+// what runs under its old uid, and they are free once that is clean.
+func TestGuestRemovedByHand(t *testing.T) {
+	t.Parallel()
+	end := gus
+	end.Remove = true
+	for name, run := range map[string]func(s steps) (int, error){
+		"end":   func(s steps) (int, error) { return s.guest(t.Context(), end) },
+		"sweep": func(s steps) (int, error) { return s.sweepGuest(t.Context(), "gus") },
+	} {
+		s, m := newSteps(t)
+		fakeKill(m, nil)
+		s.killWait = func(context.Context) error { return nil }
+		const noted, reserved = "10001\nsub 200000 1000\n", "!tidepool,gus:200000:1000\n"
+		m.Write(GuestsDir+"/gus", noted)
+		m.Write("/etc/subuid", "")
+		m.Write(passwdFile, m.Read(passwdFile)+"new:x:10001:10001::/home/new:/bin/sh\n")
+		news, left := guestProcess(m, "bash", 10001), guestProcess(m, "podman", 200005)
+		stays := guestProcessAs(m, 0, 200006, 0, 200006)
+		if _, err := run(s); err == nil || m.Read(GuestsDir+"/gus") != noted || m.Read("/etc/subuid") != reserved {
+			t.Errorf("%s with a process left = %v, marker %q, subuid %q", name, err, m.Read(GuestsDir+"/gus"), m.Read("/etc/subuid"))
+		}
+		if _, err := os.Stat(m.Path(fmt.Sprintf("/proc/%d", left))); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s left the process under a noted uid: %v", name, err)
+		}
+		m.Exit(stays)
+		if _, err := run(s); err != nil || m.Read(GuestsDir+"/gus") != "10001\n" || m.Read("/etc/subuid") != "" {
+			t.Errorf("%s = %v, marker %q, subuid %q", name, err, m.Read(GuestsDir+"/gus"), m.Read("/etc/subuid"))
+		}
+		if _, err := os.Stat(m.Path(fmt.Sprintf("/proc/%d", news))); err != nil {
+			t.Errorf("%s killed the uid's new account's process: %v", name, err)
+		}
+		if ran := strings.Join(m.Ran(), "\n"); strings.Contains(ran, "--uid 10001") || strings.Contains(ran, "user@10001") {
+			t.Errorf("%s ran %q", name, ran)
+		}
+	}
+}
+
+// TestGuestEndWithoutProc: processes that can't be listed aren't none.
+func TestGuestEndWithoutProc(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	fakeKill(m, nil)
+	m.RemoveAll(procDir)
+	waits := 0
+	s.killWait = func(context.Context) error { waits++; return nil }
+	for _, mark := range []guestMark{{uid: 10001}, {uid: 10001, sub: []idRange{{200000, 10}}}} {
+		waits = 0
+		if _, err := s.finishEnd(t.Context(), "gus", mark, 10001); err == nil || !strings.Contains(err.Error(), "listing the processes") || waits != killPasses-1 {
+			t.Errorf("end of %+v = %v after %d waits", mark, err, waits)
+		}
+	}
+}
+
+// TestSpareUIDUnderLock: the kill helper's spare uid is picked by the
+// processes there are once the files' lock is free, not the ones there
+// were when the kill began to wait for it.
+func TestSpareUIDUnderLock(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	fakeKill(m, nil)
+	s.guestFiles = lockHook(func() {
+		if m.Read("/took") == "" {
+			m.Write("/took", "x")
+			guestProcess(m, "late", spareFirst)
+		}
+	})
+	if _, err := s.endProcesses(t.Context(), "gus", guestMark{uid: 10001}, 10001); err != nil {
+		t.Error(err)
+	}
+	if count(m, guestKill) != 0 || count(m, strings.Replace(guestKill, "64900", "64901", 1)) == 0 {
+		t.Errorf("ran %q", m.Ran())
+	}
+}
+
+// lockHook is a lock that calls itself once it is taken.
+type lockHook func()
+
+func (l lockHook) Lock() { l() }
+func (lockHook) Unlock() {}
+
+// lockedWrites is a system that checks, as a guest's files are written,
+// that the server's lock on them is held, and useradd's on subIDFiles.
+type lockedWrites struct {
+	System
+	t     *testing.T
+	files *sync.Mutex
+}
+
+func (l lockedWrites) WriteFile(path string, data []byte, mode fs.FileMode) error {
+	sub := slices.Contains(subIDFiles, path)
+	if sub || strings.HasPrefix(path, GuestsDir) {
+		if l.files.TryLock() {
+			l.files.Unlock()
+			l.t.Errorf("%s was written without the server's lock", path)
+		}
+	}
+	if sub {
+		for _, file := range subIDFiles {
+			if _, err := l.Stat(file + ".lock"); err != nil {
+				l.t.Errorf("%s was written without the lock on %s: %v", path, file, err)
+			}
+		}
+	}
+	return l.System.WriteFile(path, data, mode)
+}
+
+// TestGuestEndsApart: while an account's end is between two rounds,
+// another account is made and ended, and nothing makes or sweeps the same
+// one: sharing with it again takes effect once the end is over.
+func TestGuestEndsApart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s, m := newSteps(t)
+		a := &Agent{log: slog.New(slog.DiscardHandler), boot: &booter{}}
+		s.sys = lockedWrites{System: s.sys, t: t, files: &a.guests.files}
+		resume := make(chan struct{})
+		s.killWait = func(context.Context) error { <-resume; return nil }
+		a.boot.steps = s
+		// One helper runs at a time, with the files' lock, and none for
+		// an account that is shared.
+		fakeKill(m, func(uid int) {
+			if a.guests.files.TryLock() {
+				a.guests.files.Unlock()
+				t.Errorf("uid %d was killed without the files' lock", uid)
+			}
+			if uid == gus.UID && m.Read(PrincipalsDir+"/gus") != "" {
+				t.Error("the account was shared again in the middle of its end")
+			}
+		})
+		if _, err := a.guest(t.Context(), gus); err != nil {
+			t.Fatal(err)
+		}
+		m.Write("/etc/subuid", "gus:200000:10\n")
+		daemon := guestProcessAs(m, 0, 200003, 0, 200003)
+		// start runs f until everything waits, and returns whether it is
+		// done, and what waits for it.
+		start := func(f func()) (func() bool, func()) {
+			done := make(chan struct{})
+			go func() { defer close(done); f() }()
+			synctest.Wait()
+			return func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			}, func() { <-done }
+		}
+		end := gus
+		end.Remove = true
+		var endErr, againErr error
+		ended, waitEnd := start(func() { _, endErr = a.guest(t.Context(), end) })
+		if ended() {
+			t.Fatalf("the end is over with a process left: %v", endErr)
+		}
+		ran := len(m.Ran())
+		swept, waitSweep := start(func() { a.sweepGuests(t.Context()) })
+		again, waitAgain := start(func() { _, againErr = a.guest(t.Context(), gus) })
+		if swept() || again() || len(m.Ran()) != ran {
+			t.Errorf("in the middle of the end: swept %v, shared again %v, ran %q", swept(), again(), m.Ran()[ran:])
+		}
+		// A request that is over by then takes nothing.
+		over, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := a.guest(over, gus); !errors.Is(err, context.Canceled) {
+			t.Errorf("a request that ended = %v", err)
+		}
+		hal := tunnel.GuestRequest{Login: "hal", UID: 10002, GID: 10002, Principal: "tidepool:vm1:hal"}
+		if _, err := a.guest(t.Context(), hal); err != nil || m.Read(PrincipalsDir+"/hal") == "" {
+			t.Errorf("making another account meanwhile = %v", err)
+		}
+		hal.Remove = true
+		if _, err := a.guest(t.Context(), hal); err != nil || m.Read(PrincipalsDir+"/hal") != "" {
+			t.Errorf("ending another account meanwhile = %v", err)
+		}
+		if got := m.Read("/etc/subuid"); got != "!tidepool,gus:200000:10\n" || m.Read(PrincipalsDir+"/gus") != "" {
+			t.Errorf("in the middle of the end subuid = %q, principal %q", got, m.Read(PrincipalsDir+"/gus"))
+		}
+		m.Exit(daemon)
+		close(resume)
+		waitEnd()
+		waitSweep()
+		waitAgain()
+		if endErr != nil || againErr != nil || m.Read(PrincipalsDir+"/gus") != "tidepool:vm1:gus\n" {
+			t.Errorf("end = %v, sharing again = %v, principal %q", endErr, againErr, m.Read(PrincipalsDir+"/gus"))
+		}
+		if got := m.Read("/etc/subuid"); got != "" || m.Read(GuestsDir+"/gus") != "10001\n" {
+			t.Errorf("after the end subuid = %q, marker %q", got, m.Read(GuestsDir+"/gus"))
+		}
+	})
+}
+
+// TestSweepEnds: a sweep whose tunnel closed ends no further account.
+func TestSweepEnds(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	a := &Agent{log: slog.New(slog.DiscardHandler), boot: &booter{}}
+	a.boot.steps = s
+	passwd := m.Read(passwdFile)
+	for i, login := range []string{"abe", "bea"} {
+		passwd += fmt.Sprintf("%s:x:%d:%d::/home/%s:/usr/sbin/nologin\n", login, 10003+i, 10003+i, login)
+		m.Write(GuestsDir+"/"+login, fmt.Sprintf("%d\n", 10003+i))
+	}
+	m.Write(passwdFile, passwd)
+	ctx, cancel := context.WithCancel(t.Context())
+	fakeKill(m, func(int) { cancel() })
+	a.sweepGuests(ctx)
+	ran := strings.Join(m.Ran(), "\n")
+	if !strings.Contains(ran, "--uid 10003") || strings.Contains(ran, "--uid 10004") {
+		t.Errorf("ran %q", ran)
+	}
+	n := len(m.Ran())
+	for range 20 {
+		a.sweepGuests(ctx)
+		if _, err := a.guest(ctx, gus); !errors.Is(err, context.Canceled) {
+			t.Errorf("a request that was over = %v", err)
+		}
+	}
+	if len(m.Ran()) != n {
+		t.Errorf("a sweep that was over ran %q", m.Ran()[n:])
 	}
 }
 

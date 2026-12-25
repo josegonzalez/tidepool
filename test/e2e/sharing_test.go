@@ -135,6 +135,9 @@ func stepSharing(t *testing.T, s *suite) {
 		n := count()
 		return n != "" && n != "0" && n != "1", "pgrep -c says " + n
 	})
+	// A subordinate range root gives the guest is reserved only while
+	// their account is being ended.
+	dockerExec(t, name, "sh", "-c", "touch /etc/subgid; echo "+guestName+":700000:1000 >> /etc/subuid")
 	s.api.do(t, http.MethodDelete, "/api/vms/"+s.vm.Id+"/grants/user/"+guestName, nil, http.StatusNoContent, nil)
 	select {
 	case <-ended:
@@ -159,6 +162,10 @@ func stepSharing(t *testing.T, s *suite) {
 	if got := dockerExec(t, name, "sh", "-c", "cat /etc/subuid /etc/subgid 2>/dev/null | grep -c '^"+guestName+":' || true"); got != "0" {
 		t.Errorf("the guest account has %s subordinate id ranges", got)
 	}
+	eventually(t, time.Minute, "the guest's subordinate range being free again", func() (bool, string) {
+		got := dockerExec(t, name, "sh", "-c", "grep -H 700000 /etc/subuid /etc/subgid /etc/tidepool/guests/"+guestName+" || true")
+		return got == "", got
+	})
 	// The account's files stay for a later grant, and the owner, as
 	// root, reads them.
 	if got := dockerExec(t, name, "ls", "/home/"+guestName+"/mine"); got != "/home/"+guestName+"/mine" {
