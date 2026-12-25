@@ -99,15 +99,16 @@ func (p *probe) beat(hp gen.AgentHeartbeatPlan) gen.AgentHeartbeatMessage {
 	return m
 }
 
-// process is a process's name and command line.
+// process is a process's name and whether it is an SSH session's, by its
+// command line, which isn't kept: there can be many processes.
 type process struct {
-	comm    string
-	cmdline string
+	comm string
+	ssh  bool
 }
 
-// processes reads every process's name and command line.
+// processes reads every process's name and the start of its command line.
 func (p *probe) processes() []process {
-	entries, err := p.sys.ReadDir("/proc")
+	entries, err := p.sys.ReadDir(procDir)
 	if err != nil {
 		return nil
 	}
@@ -116,29 +117,31 @@ func (p *probe) processes() []process {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		comm, err := p.sys.ReadFile("/proc/" + e.Name() + "/comm")
+		comm, err := readProc(p.sys, e.Name(), "comm")
 		if err != nil {
 			continue
 		}
-		cmdline, _ := p.sys.ReadFile("/proc/" + e.Name() + "/cmdline")
-		out = append(out, process{comm: strings.TrimSpace(string(comm)),
-			cmdline: string(bytes.ReplaceAll(bytes.TrimRight(cmdline, "\x00"), []byte{0}, []byte{' '}))})
+		cmdline, _ := readProc(p.sys, e.Name(), "cmdline")
+		out = append(out, process{comm: strings.TrimSpace(string(comm)), ssh: sshSession(cmdline)})
 	}
 	return out
 }
 
+// sshSession reports whether a command line is of one of sshd's
+// per-session processes, named "sshd: user@..." (or sshd-session's).
+func sshSession(cmdline []byte) bool {
+	cmdline = bytes.ReplaceAll(cmdline, []byte{0}, []byte{' '})
+	name, rest, ok := strings.Cut(string(cmdline), ": ")
+	user, _, at := strings.Cut(rest, "@")
+	return ok && at && user != "" && (name == "sshd" || name == "sshd-session")
+}
+
 // sessions counts the open SSH and mosh sessions: sshd's per-session
-// processes, named "sshd: user@..." (or sshd-session's), and mosh
-// servers.
+// processes and mosh servers.
 func sessions(ps []process) int {
 	n := 0
 	for _, pr := range ps {
-		name, rest, ok := strings.Cut(pr.cmdline, ": ")
-		user, _, at := strings.Cut(rest, "@")
-		switch {
-		case ok && at && user != "" && (name == "sshd" || name == "sshd-session"):
-			n++
-		case pr.comm == "mosh-server":
+		if pr.ssh || pr.comm == "mosh-server" {
 			n++
 		}
 	}
