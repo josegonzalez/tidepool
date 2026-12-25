@@ -8,9 +8,11 @@
 package templatesapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -35,18 +37,21 @@ type Options struct {
 	// Permissions returns a user's effective permissions, for the
 	// templates a developer may use. Required.
 	Permissions func(ctx context.Context, userID string) (permissions.Permissions, error)
+	// Logger gets the errors behind 500 answers; slog.Default() when nil.
+	Logger *slog.Logger
 }
 
 type api struct {
 	svc   *templates.Service
 	perms func(ctx context.Context, userID string) (permissions.Permissions, error)
+	log   *slog.Logger
 }
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, perms: o.Permissions}
+	a := &api{svc: o.Service, perms: o.Permissions, log: cmp.Or(o.Logger, slog.Default())}
 	return func(r chi.Router) {
 		r.Get("/api/templates", a.listUsable)
 		r.Get("/api/templates/{id}", a.getUsable)
@@ -71,8 +76,9 @@ type specError struct{ err error }
 
 func (e *specError) Error() string { return e.err.Error() }
 
-// writeErr answers err with its status and code.
-func writeErr(w http.ResponseWriter, err error) {
+// writeErr answers err with its status and code, logging one that isn't
+// the caller's.
+func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	if ie, ok := errors.AsType[*templates.InvalidError](err); ok {
 		msg := "The template is not valid."
 		if len(ie.Problems) > 0 {
@@ -104,6 +110,8 @@ func writeErr(w http.ResponseWriter, err error) {
 			return
 		}
 	}
+	a.log.Error("templates: a request failed", slog.String("path", r.URL.Path), slog.String("error", err.Error()),
+		slog.String("request_id", server.RequestID(r.Context())))
 	server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 }
 
@@ -189,12 +197,12 @@ func (a *api) callerPerms(r *http.Request) (permissions.Permissions, error) {
 func (a *api) listUsable(w http.ResponseWriter, r *http.Request) {
 	perms, err := a.callerPerms(r)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	ts, err := a.svc.Usable(r.Context(), perms)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	out := gen.TemplateSummaryList{Items: make([]gen.TemplateSummary, len(ts))}
@@ -207,7 +215,7 @@ func (a *api) listUsable(w http.ResponseWriter, r *http.Request) {
 func (a *api) getUsable(w http.ResponseWriter, r *http.Request) {
 	perms, err := a.callerPerms(r)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -218,7 +226,7 @@ func (a *api) getUsable(w http.ResponseWriter, r *http.Request) {
 		err = templates.ErrNotFound
 	}
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, SummaryJSON(t))
@@ -227,7 +235,7 @@ func (a *api) getUsable(w http.ResponseWriter, r *http.Request) {
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	ts, err := a.svc.List(r.Context())
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, listJSON(ts))
@@ -236,7 +244,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 func (a *api) get(w http.ResponseWriter, r *http.Request) {
 	t, err := a.svc.Get(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, TemplateJSON(t))
@@ -260,12 +268,12 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	}
 	spec, err := parseSpec(body.Spec)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	t, err := a.svc.Create(r.Context(), auth.FromContext(r.Context()).User.ID, body.Name, spec)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusCreated, TemplateJSON(t))
@@ -280,7 +288,7 @@ func (a *api) rename(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := a.svc.Update(r.Context(), auth.FromContext(r.Context()).User.ID, chi.URLParam(r, "id"), templates.Change{Name: &body.Name})
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, TemplateJSON(out.Template))
@@ -288,7 +296,7 @@ func (a *api) rename(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) delete(w http.ResponseWriter, r *http.Request) {
 	if err := a.svc.Delete(r.Context(), chi.URLParam(r, "id")); err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -297,7 +305,7 @@ func (a *api) delete(w http.ResponseWriter, r *http.Request) {
 func (a *api) versions(w http.ResponseWriter, r *http.Request) {
 	vs, err := a.svc.Versions(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	out := gen.TemplateVersionList{Items: make([]gen.TemplateVersion, len(vs))}
@@ -318,13 +326,13 @@ func (a *api) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	spec, err := parseSpec(body.Spec)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	out, err := a.svc.Update(r.Context(), auth.FromContext(r.Context()).User.ID, chi.URLParam(r, "id"),
 		templates.Change{Spec: &spec, ApplyPolicy: body.ApplyPolicy, BaseVersion: body.BaseVersion})
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	status := http.StatusOK
@@ -338,12 +346,12 @@ func (a *api) publish(w http.ResponseWriter, r *http.Request) {
 func (a *api) version(w http.ResponseWriter, r *http.Request) {
 	n, err := strconv.Atoi(chi.URLParam(r, "version"))
 	if err != nil || n < 1 {
-		writeErr(w, templates.ErrNotFound)
+		a.writeErr(w, r, templates.ErrNotFound)
 		return
 	}
 	v, err := a.svc.Version(r.Context(), chi.URLParam(r, "id"), n)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, versionJSON(v))

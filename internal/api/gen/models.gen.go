@@ -571,6 +571,123 @@ func (e HostKeyState) Valid() bool {
 	}
 }
 
+// Defines values for HostProfileSpecApprovers.
+const (
+	Admins         HostProfileSpecApprovers = "admins"
+	LabelApprovers HostProfileSpecApprovers = "label_approvers"
+)
+
+// Valid indicates whether the value is a known member of the HostProfileSpecApprovers enum.
+func (e HostProfileSpecApprovers) Valid() bool {
+	switch e {
+	case Admins:
+		return true
+	case LabelApprovers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostProfileSpecEnforcement.
+const (
+	DirectAllowed HostProfileSpecEnforcement = "direct_allowed"
+	GatewayOnly   HostProfileSpecEnforcement = "gateway_only"
+)
+
+// Valid indicates whether the value is a known member of the HostProfileSpecEnforcement enum.
+func (e HostProfileSpecEnforcement) Valid() bool {
+	switch e {
+	case DirectAllowed:
+		return true
+	case GatewayOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostProfileSpecGrantExpiry.
+const (
+	Continue HostProfileSpecGrantExpiry = "continue"
+	End      HostProfileSpecGrantExpiry = "end"
+)
+
+// Valid indicates whether the value is a known member of the HostProfileSpecGrantExpiry enum.
+func (e HostProfileSpecGrantExpiry) Valid() bool {
+	switch e {
+	case Continue:
+		return true
+	case End:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostProfileSpecLoginMode.
+const (
+	Both    HostProfileSpecLoginMode = "both"
+	Created HostProfileSpecLoginMode = "created"
+	Mapped  HostProfileSpecLoginMode = "mapped"
+)
+
+// Valid indicates whether the value is a known member of the HostProfileSpecLoginMode enum.
+func (e HostProfileSpecLoginMode) Valid() bool {
+	switch e {
+	case Both:
+		return true
+	case Created:
+		return true
+	case Mapped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostProfileSpecPreviewsAccess.
+const (
+	HostProfileSpecPreviewsAccessOwnerChoice HostProfileSpecPreviewsAccess = "owner_choice"
+	HostProfileSpecPreviewsAccessPrivate     HostProfileSpecPreviewsAccess = "private"
+	HostProfileSpecPreviewsAccessPublic      HostProfileSpecPreviewsAccess = "public"
+)
+
+// Valid indicates whether the value is a known member of the HostProfileSpecPreviewsAccess enum.
+func (e HostProfileSpecPreviewsAccess) Valid() bool {
+	switch e {
+	case HostProfileSpecPreviewsAccessOwnerChoice:
+		return true
+	case HostProfileSpecPreviewsAccessPrivate:
+		return true
+	case HostProfileSpecPreviewsAccessPublic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostProfileSpecRecording.
+const (
+	HostProfileSpecRecordingOff         HostProfileSpecRecording = "off"
+	HostProfileSpecRecordingOutput      HostProfileSpecRecording = "output"
+	HostProfileSpecRecordingOutputInput HostProfileSpecRecording = "output_input"
+)
+
+// Valid indicates whether the value is a known member of the HostProfileSpecRecording enum.
+func (e HostProfileSpecRecording) Valid() bool {
+	switch e {
+	case HostProfileSpecRecordingOff:
+		return true
+	case HostProfileSpecRecordingOutput:
+		return true
+	case HostProfileSpecRecordingOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InviteKind.
 const (
 	InviteKindLink InviteKind = "link"
@@ -4031,6 +4148,181 @@ type HostKeyState string
 // HostKeyList defines model for HostKeyList.
 type HostKeyList struct {
 	Items []HostKey `json:"items"`
+}
+
+// HostProfile defines model for HostProfile.
+type HostProfile struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// Hosts How many live hosts use the profile.
+	Hosts int    `json:"hosts"`
+	Id    string `json:"id"`
+	Name  string `json:"name"`
+
+	// Overridden The dotted keys the current version sets; every other field inherits.
+	Overridden []string `json:"overridden"`
+
+	// Problems What makes the settings invalid against the configuration in effect, each starting with its key.
+	Problems        []string  `json:"problems"`
+	PublishedAt     time.Time `json:"published_at"`
+	PublishedBy     string    `json:"published_by"`
+	PublishedByName *string   `json:"published_by_name,omitempty"`
+
+	// Settings The host profile in effect, every field set: host_defaults with the version's spec applied.
+	Settings HostProfileSettings `json:"settings"`
+
+	// Spec The fields a host profile version sets (PRD §7.35.2), each
+	// optional. A field left out, or null, inherits from `host_defaults`
+	// (§7.25.1), or, for `sessions`, `previews` and `jobs.max_runtime`,
+	// from the defaults block, and for `recording_retention` from
+	// `retention.recordings`; a list replaces the default list.
+	Spec      HostProfileSpec `json:"spec"`
+	UpdatedAt time.Time       `json:"updated_at"`
+
+	// Version The current version, from 1.
+	Version int `json:"version"`
+}
+
+// HostProfileCreate defines model for HostProfileCreate.
+type HostProfileCreate struct {
+	// Name 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
+	Name string `json:"name"`
+
+	// Spec The fields a host profile version sets (PRD §7.35.2), each
+	// optional. A field left out, or null, inherits from `host_defaults`
+	// (§7.25.1), or, for `sessions`, `previews` and `jobs.max_runtime`,
+	// from the defaults block, and for `recording_retention` from
+	// `retention.recordings`; a list replaces the default list.
+	Spec HostProfileSpec `json:"spec"`
+}
+
+// HostProfileList defines model for HostProfileList.
+type HostProfileList struct {
+	Items []HostProfile `json:"items"`
+}
+
+// HostProfilePublish defines model for HostProfilePublish.
+type HostProfilePublish struct {
+	// BaseVersion The version the spec was made from; publishing answers `409 version_conflict` when the current version is another.
+	BaseVersion *int `json:"base_version,omitempty"`
+
+	// Spec The fields a host profile version sets (PRD §7.35.2), each
+	// optional. A field left out, or null, inherits from `host_defaults`
+	// (§7.25.1), or, for `sessions`, `previews` and `jobs.max_runtime`,
+	// from the defaults block, and for `recording_retention` from
+	// `retention.recordings`; a list replaces the default list.
+	Spec HostProfileSpec `json:"spec"`
+}
+
+// HostProfilePublished defines model for HostProfilePublished.
+type HostProfilePublished struct {
+	// Changed The dotted keys the new version changes, in value or in being set or inherited; empty when nothing was published.
+	Changed []string    `json:"changed"`
+	Profile HostProfile `json:"profile"`
+}
+
+// HostProfileRename defines model for HostProfileRename.
+type HostProfileRename struct {
+	Name string `json:"name"`
+}
+
+// HostProfileSettings The host profile in effect, every field set: host_defaults with the version's spec applied.
+type HostProfileSettings = HostProfileSpec
+
+// HostProfileSpec The fields a host profile version sets (PRD §7.35.2), each
+// optional. A field left out, or null, inherits from `host_defaults`
+// (§7.25.1), or, for `sessions`, `previews` and `jobs.max_runtime`,
+// from the defaults block, and for `recording_retention` from
+// `retention.recordings`; a list replaces the default list.
+type HostProfileSpec struct {
+	ApprovalsRequired *int                        `json:"approvals_required,omitempty"`
+	Approvers         *[]HostProfileSpecApprovers `json:"approvers,omitempty"`
+	Breakglass        *bool                       `json:"breakglass,omitempty"`
+	Description       *string                     `json:"description,omitempty"`
+	Enforcement       *HostProfileSpecEnforcement `json:"enforcement,omitempty"`
+	GrantExpiry       *HostProfileSpecGrantExpiry `json:"grant_expiry,omitempty"`
+
+	// JitMaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	JitMaxDuration *Duration `json:"jit_max_duration,omitempty"`
+	Jobs           *struct {
+		Allowed *bool `json:"allowed,omitempty"`
+
+		// MaxRuntime A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxRuntime *Duration `json:"max_runtime,omitempty"`
+	} `json:"jobs,omitempty"`
+	LoginMode *HostProfileSpecLoginMode `json:"login_mode,omitempty"`
+	Previews  *struct {
+		Access    *HostProfileSpecPreviewsAccess `json:"access,omitempty"`
+		RateLimit *struct {
+			Burst *int `json:"burst,omitempty"`
+			Rps   *int `json:"rps,omitempty"`
+		} `json:"rate_limit,omitempty"`
+	} `json:"previews,omitempty"`
+	Recording *HostProfileSpecRecording `json:"recording,omitempty"`
+
+	// RecordingRetention How long recordings are kept (PRD §7.16): archived `archive_after`
+	// their session ended, the local copy deleted `local` after it, and
+	// the archived copy `archive` after it. A value a template leaves
+	// out is the global one of `retention.recordings`; `local` and
+	// `archive` below `retention.recordings.floor` are refused with
+	// `400`, naming the key.
+	RecordingRetention *RecordingRetention `json:"recording_retention,omitempty"`
+	Sessions           *struct {
+		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
+
+		// MaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+		MaxDuration *Duration `json:"max_duration,omitempty"`
+	} `json:"sessions,omitempty"`
+
+	// StandingAccess Whether permission sets' standing grants apply; false requires a just-in-time grant for every session.
+	StandingAccess *bool `json:"standing_access,omitempty"`
+
+	// Sudo Whether sudo is possible for accounts the agent creates.
+	Sudo *bool `json:"sudo,omitempty"`
+}
+
+// HostProfileSpecApprovers defines model for HostProfileSpec.Approvers.
+type HostProfileSpecApprovers string
+
+// HostProfileSpecEnforcement defines model for HostProfileSpec.Enforcement.
+type HostProfileSpecEnforcement string
+
+// HostProfileSpecGrantExpiry defines model for HostProfileSpec.GrantExpiry.
+type HostProfileSpecGrantExpiry string
+
+// HostProfileSpecLoginMode defines model for HostProfileSpec.LoginMode.
+type HostProfileSpecLoginMode string
+
+// HostProfileSpecPreviewsAccess defines model for HostProfileSpec.Previews.Access.
+type HostProfileSpecPreviewsAccess string
+
+// HostProfileSpecRecording defines model for HostProfileSpec.Recording.
+type HostProfileSpecRecording string
+
+// HostProfileVersion defines model for HostProfileVersion.
+type HostProfileVersion struct {
+	Problems        []string  `json:"problems"`
+	ProfileId       string    `json:"profile_id"`
+	PublishedAt     time.Time `json:"published_at"`
+	PublishedBy     string    `json:"published_by"`
+	PublishedByName *string   `json:"published_by_name,omitempty"`
+
+	// Settings The host profile in effect, every field set: host_defaults with the version's spec applied.
+	Settings HostProfileSettings `json:"settings"`
+
+	// Spec The fields a host profile version sets (PRD §7.35.2), each
+	// optional. A field left out, or null, inherits from `host_defaults`
+	// (§7.25.1), or, for `sessions`, `previews` and `jobs.max_runtime`,
+	// from the defaults block, and for `recording_retention` from
+	// `retention.recordings`; a list replaces the default list.
+	Spec    HostProfileSpec `json:"spec"`
+	Version int             `json:"version"`
+}
+
+// HostProfileVersionList defines model for HostProfileVersionList.
+type HostProfileVersionList struct {
+	Items []HostProfileVersion `json:"items"`
 }
 
 // Invite defines model for Invite.
@@ -7549,6 +7841,15 @@ type CreateGroupJSONRequestBody = GroupCreate
 
 // UpdateGroupJSONRequestBody defines body for UpdateGroup for application/json ContentType.
 type UpdateGroupJSONRequestBody = GroupUpdate
+
+// CreateHostProfileJSONRequestBody defines body for CreateHostProfile for application/json ContentType.
+type CreateHostProfileJSONRequestBody = HostProfileCreate
+
+// RenameHostProfileJSONRequestBody defines body for RenameHostProfile for application/json ContentType.
+type RenameHostProfileJSONRequestBody = HostProfileRename
+
+// PublishHostProfileJSONRequestBody defines body for PublishHostProfile for application/json ContentType.
+type PublishHostProfileJSONRequestBody = HostProfilePublish
 
 // RotateKeyJSONRequestBody defines body for RotateKey for application/json ContentType.
 type RotateKeyJSONRequestBody = PKIKeyRotate

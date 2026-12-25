@@ -4904,6 +4904,270 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/host-profiles:
+    get:
+      operationId: listHostProfiles
+      tags: [Admin]
+      summary: List host profiles
+      description: |
+        Every host profile at its current version (PRD §7.35.2), ordered by
+        name, with how many live hosts use it. Admins only.
+      responses:
+        "200":
+          description: The profiles.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfileList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createHostProfile
+      tags: [Admin]
+      summary: Create a host profile
+      description: |
+        Creates a host profile whose version 1 sets the fields in `spec`;
+        every other field inherits from `host_defaults`. A spec that
+        doesn't validate answers `400` with every problem in
+        `details.problems`, and a name another profile has, in any case,
+        `409 name_taken`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostProfileCreate"
+      responses:
+        "201":
+          description: The profile.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/host-profiles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getHostProfile
+      tags: [Admin]
+      summary: Read a host profile
+      description: One host profile at its current version, by id or by name. Admins only.
+      responses:
+        "200":
+          description: The profile.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: renameHostProfile
+      tags: [Admin]
+      summary: Rename a host profile
+      description: |
+        Renames a host profile. Permission sets name profiles by id, so a
+        rename doesn't change whom an `enroll_hosts` entry covers. Audited
+        as `host_profile.rename`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostProfileRename"
+      responses:
+        "200":
+          description: The profile.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteHostProfile
+      tags: [Admin]
+      summary: Delete a host profile
+      description: |
+        Deletes a host profile and its versions. A profile a live host or a
+        join token that can still be used names answers `409
+        profile_in_use`. Audited as `host_profile.delete`. Admins only.
+      responses:
+        "204":
+          description: The profile was deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/host-profiles/{id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listHostProfileVersions
+      tags: [Admin]
+      summary: List a host profile's versions
+      description: Every version of the profile, newest first. Versions never change once published. Admins only.
+      responses:
+        "200":
+          description: The versions.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfileVersionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: publishHostProfile
+      tags: [Admin]
+      summary: Publish a new host profile version
+      description: |
+        Publishes `spec` as the profile's next version (PRD §7.35.2), which
+        applies to the profile's hosts at once, and answers `201` with the
+        fields it changes. A spec equal to the current one, once written
+        the one way a spec stores it, publishes nothing and answers `200`
+        with an empty list. With `base_version`, a profile whose current
+        version is another answers `409 version_conflict`. Audited as
+        `host_profile.publish`. Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostProfilePublish"
+      responses:
+        "200":
+          description: Nothing changed; no version was published.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfilePublished"
+        "201":
+          description: The profile at its new version and what changed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfilePublished"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/host-profiles/{id}/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+      - $ref: "#/components/parameters/VersionPath"
+    get:
+      operationId: getHostProfileVersion
+      tags: [Admin]
+      summary: Read one version of a host profile
+      description: One version, with its settings worked out against the `host_defaults` in effect. Admins only.
+      responses:
+        "200":
+          description: The version.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostProfileVersion"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/needs-attention:
     get:
       operationId: listNeedsAttention
@@ -13192,3 +13456,211 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TemplateVersion"
+    HostProfileSpec:
+      type: object
+      additionalProperties: false
+      description: |
+        The fields a host profile version sets (PRD §7.35.2), each
+        optional. A field left out, or null, inherits from `host_defaults`
+        (§7.25.1), or, for `sessions`, `previews` and `jobs.max_runtime`,
+        from the defaults block, and for `recording_retention` from
+        `retention.recordings`; a list replaces the default list.
+      properties:
+        description:
+          type: string
+          maxLength: 256
+        enforcement:
+          type: string
+          enum: [gateway_only, direct_allowed]
+        login_mode:
+          type: string
+          enum: [mapped, created, both]
+        sudo:
+          type: boolean
+          description: Whether sudo is possible for accounts the agent creates.
+        recording:
+          type: string
+          enum: ["off", output, output_input]
+        standing_access:
+          type: boolean
+          description: Whether permission sets' standing grants apply; false requires a just-in-time grant for every session.
+        jit_max_duration:
+          $ref: "#/components/schemas/Duration"
+        approvers:
+          type: array
+          items:
+            type: string
+            enum: [admins, label_approvers]
+        approvals_required:
+          type: integer
+          minimum: 1
+          maximum: 2
+        breakglass:
+          type: boolean
+        grant_expiry:
+          type: string
+          enum: [end, continue]
+        sessions:
+          type: object
+          additionalProperties: false
+          properties:
+            max_duration:
+              $ref: "#/components/schemas/Duration"
+            idle_disconnect:
+              $ref: "#/components/schemas/Duration"
+        previews:
+          type: object
+          additionalProperties: false
+          properties:
+            access:
+              type: string
+              enum: [owner_choice, private, public]
+            rate_limit:
+              type: object
+              additionalProperties: false
+              properties:
+                rps:
+                  type: integer
+                burst:
+                  type: integer
+        recording_retention:
+          $ref: "#/components/schemas/RecordingRetention"
+        jobs:
+          type: object
+          additionalProperties: false
+          properties:
+            allowed:
+              type: boolean
+            max_runtime:
+              $ref: "#/components/schemas/Duration"
+    HostProfileSettings:
+      description: "The host profile in effect, every field set: host_defaults with the version's spec applied."
+      allOf:
+        - $ref: "#/components/schemas/HostProfileSpec"
+    HostProfile:
+      type: object
+      required: [id, name, version, spec, settings, overridden, problems, hosts, published_by, published_at, created_at,
+        updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        version:
+          type: integer
+          description: The current version, from 1.
+        spec:
+          $ref: "#/components/schemas/HostProfileSpec"
+        settings:
+          $ref: "#/components/schemas/HostProfileSettings"
+        overridden:
+          type: array
+          description: The dotted keys the current version sets; every other field inherits.
+          items:
+            type: string
+        problems:
+          type: array
+          description: What makes the settings invalid against the configuration in effect, each starting with its key.
+          items:
+            type: string
+        hosts:
+          type: integer
+          description: How many live hosts use the profile.
+        published_by:
+          type: string
+        published_by_name:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    HostProfileList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostProfile"
+    HostProfileCreate:
+      type: object
+      required: [name, spec]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          description: 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
+        spec:
+          $ref: "#/components/schemas/HostProfileSpec"
+    HostProfileRename:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 64
+    HostProfilePublish:
+      type: object
+      required: [spec]
+      additionalProperties: false
+      properties:
+        spec:
+          $ref: "#/components/schemas/HostProfileSpec"
+        base_version:
+          type: integer
+          minimum: 1
+          description: The version the spec was made from; publishing answers `409 version_conflict` when the current version is another.
+    HostProfilePublished:
+      type: object
+      required: [profile, changed]
+      additionalProperties: false
+      properties:
+        profile:
+          $ref: "#/components/schemas/HostProfile"
+        changed:
+          type: array
+          description: The dotted keys the new version changes, in value or in being set or inherited; empty when nothing was published.
+          items:
+            type: string
+    HostProfileVersion:
+      type: object
+      required: [profile_id, version, spec, settings, problems, published_by, published_at]
+      additionalProperties: false
+      properties:
+        profile_id:
+          type: string
+        version:
+          type: integer
+        spec:
+          $ref: "#/components/schemas/HostProfileSpec"
+        settings:
+          $ref: "#/components/schemas/HostProfileSettings"
+        problems:
+          type: array
+          items:
+            type: string
+        published_by:
+          type: string
+        published_by_name:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+    HostProfileVersionList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostProfileVersion"

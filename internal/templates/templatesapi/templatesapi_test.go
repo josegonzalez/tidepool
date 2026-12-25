@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -40,6 +41,8 @@ type harness struct {
 	svc *templates.Service
 	h   http.Handler
 	v   *apitest.Validator
+	// logs is what the routes log.
+	logs *logtest.Buffer
 
 	mu       sync.Mutex
 	cfg      *config.Config
@@ -49,7 +52,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, st: storetest.New(t), cfg: testConfig(), v: apitest.New(t), perms: map[string]permissions.Permissions{}}
+	h := &harness{t: t, st: storetest.New(t), cfg: testConfig(), v: apitest.New(t), logs: &logtest.Buffer{}, perms: map[string]permissions.Permissions{}}
 	if _, err := h.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
 		VALUES ('U1', 'ada', 'admin', 'builtin', 0, 10000, 10000, ?)`, start); err != nil {
 		t.Fatal(err)
@@ -76,7 +79,9 @@ func newHarness(t *testing.T) *harness {
 	}
 	srv := server.New(server.Options{Config: cfgFn, Logger: logger, Clock: fake, Registry: prometheus.NewRegistry(),
 		Middleware: []func(http.Handler) http.Handler{signIn},
-		Mount:      func(r chi.Router) { Mount(Options{Service: h.svc, Permissions: perms})(r) }})
+		Mount: func(r chi.Router) {
+			Mount(Options{Service: h.svc, Permissions: perms, Logger: slog.New(slog.NewTextHandler(h.logs, nil))})(r)
+		}})
 	h.h = srv.Handler()
 	return h
 }
@@ -335,8 +340,13 @@ func TestStoreErrors(t *testing.T) {
 		{http.MethodPost, "/api/admin/templates/" + tpl.Id + "/versions", `{"spec":{"provider":"x"}}`},
 		{http.MethodGet, "/api/admin/templates/" + tpl.Id + "/versions/1", ""},
 	} {
+		logged := len(h.logs.String())
 		if got := code(t, h.expect("ada", req.method, req.target, req.body, http.StatusInternalServerError)); got != "internal_error" {
 			t.Errorf("%s %s = %s", req.method, req.target, got)
+		}
+		if got := h.logs.String()[logged:]; !strings.Contains(got, "templates: a request failed") || !strings.Contains(got, "closed") ||
+			!strings.Contains(got, "request_id=") {
+			t.Errorf("%s %s logged %q", req.method, req.target, got)
 		}
 	}
 }
@@ -344,7 +354,7 @@ func TestStoreErrors(t *testing.T) {
 func TestErrorCodes(t *testing.T) {
 	t.Parallel()
 	w := httptest.NewRecorder()
-	writeErr(w, &templates.InvalidError{})
+	(&api{}).writeErr(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody), &templates.InvalidError{})
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"problems":[]`) || !strings.Contains(w.Body.String(), "The template is not valid.") {
 		t.Errorf("invalid without problems = %d %s", w.Code, w.Body)
 	}

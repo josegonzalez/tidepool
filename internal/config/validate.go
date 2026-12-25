@@ -47,7 +47,12 @@ const (
 	MaxPasswordBytes  = 1024
 )
 
-type checker struct{ problems []string }
+type checker struct {
+	problems []string
+	// noun names what a spec's keys are fields of, in "is not a ..."
+	// problems: "template field" when empty.
+	noun string
+}
 
 func (c *checker) add(key, format string, args ...any) {
 	c.problems = append(c.problems, key+": "+fmt.Sprintf(format, args...))
@@ -478,19 +483,23 @@ func (q Quotas) validate(ch *checker) {
 	quotaAction(ch, "quotas.job_hours", q.JobHours.Action, q.JobHours.Limit.IsUnlimited())
 }
 
-func (h HostDefaults) validate(ch *checker) {
-	ch.oneOf("host_defaults.enforcement", h.Enforcement, "gateway_only", "direct_allowed")
-	ch.oneOf("host_defaults.login_mode", h.LoginMode, "mapped", "created", "both")
-	validRecording(ch, "host_defaults.recording", h.Recording)
-	ch.positive("host_defaults.jit_max_duration", h.JITMaxDuration)
+func (h HostDefaults) validate(ch *checker) { h.validateAt(ch, "host_defaults.") }
+
+// validateAt checks the host defaults' fields, each key starting with p,
+// as host_defaults or a host profile (§7.35.2) holds them.
+func (h HostDefaults) validateAt(ch *checker, p string) {
+	ch.oneOf(p+"enforcement", h.Enforcement, "gateway_only", "direct_allowed")
+	ch.oneOf(p+"login_mode", h.LoginMode, "mapped", "created", "both")
+	validRecording(ch, p+"recording", h.Recording)
+	ch.positive(p+"jit_max_duration", h.JITMaxDuration)
 	if len(h.Approvers) == 0 {
-		ch.add("host_defaults.approvers", "must list admins, label_approvers or both")
+		ch.add(p+"approvers", "must list admins, label_approvers or both")
 	}
-	ch.subset("host_defaults.approvers", h.Approvers, "admins", "label_approvers")
+	ch.subset(p+"approvers", h.Approvers, "admins", "label_approvers")
 	if h.ApprovalsRequired != 1 && h.ApprovalsRequired != 2 {
-		ch.add("host_defaults.approvals_required", "must be 1 or 2; got %d", h.ApprovalsRequired)
+		ch.add(p+"approvals_required", "must be 1 or 2; got %d", h.ApprovalsRequired)
 	}
-	ch.oneOf("host_defaults.grant_expiry", h.GrantExpiry, "end", "continue")
+	ch.oneOf(p+"grant_expiry", h.GrantExpiry, "end", "continue")
 }
 
 func (r Retention) validate(ch *checker) {

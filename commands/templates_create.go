@@ -68,7 +68,9 @@ func (c *TemplatesCreateCommand) Run(args []string) int {
 }
 
 // readSpec reads the fields a template version sets, in YAML or JSON,
-// from a file or stdin for `-`; no file sets nothing.
+// from a file or stdin for `-`; no path sets nothing. The file holds one
+// document, an object. One with nothing in it is refused, as publishing
+// it would clear every field: that takes an explicit {}.
 func readSpec(path string) (json.RawMessage, error) {
 	if path == "" {
 		return json.RawMessage("{}"), nil
@@ -78,9 +80,16 @@ func readSpec(path string) (json.RawMessage, error) {
 		return nil, command.NewUserError("can't read the spec: "+err.Error(), "")
 	}
 	defer func() { _ = r.Close() }()
-	m := map[string]any{}
-	if err := yaml.NewDecoder(r).Decode(&m); err != nil && !errors.Is(err, io.EOF) {
+	dec := yaml.NewDecoder(r)
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil && !errors.Is(err, io.EOF) {
 		return nil, command.NewUserError("the spec isn't a YAML or JSON object: "+err.Error(), "")
+	}
+	if m == nil {
+		return nil, command.NewUserError("the spec is empty", "write {} to set no fields, so that every one inherits")
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, command.NewUserError("the spec must be one YAML or JSON document", "")
 	}
 	data, err := json.Marshal(m)
 	if err != nil {

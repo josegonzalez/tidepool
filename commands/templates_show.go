@@ -166,7 +166,10 @@ func listOrNone(items []string) string {
 }
 
 // specKeys is the dotted keys a spec sets.
-func specKeys(spec gen.TemplateSpec) []string {
+func specKeys(spec gen.TemplateSpec) []string { return specKeysOf(spec) }
+
+// specKeysOf is the dotted keys a spec of any kind sets.
+func specKeysOf(spec any) []string {
 	var m map[string]any
 	data, _ := json.Marshal(spec)
 	_ = json.Unmarshal(data, &m)

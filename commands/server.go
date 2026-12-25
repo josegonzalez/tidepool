@@ -49,6 +49,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/hosts/hostsapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/metrics"
@@ -261,6 +263,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		// the users its servers are shared with have open is checked
 		// again.
 		SharingChanged: func(ctx context.Context, id string) { authSvc.SharingChanged(ctx, id) }})
+	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger})
 	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock,
 		Logger: logger, HashParams: c.hashParams, Templates: templateRefs(tplSvc)}
 	if uiTest != nil {
@@ -683,7 +686,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			webUI.Mount(r)
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			pkiapi.Mount(pkiapi.Options{PKI: keyring, Logger: logger})(r)
-			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
+			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions, Logger: logger})(r)
+			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Logger: logger})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
 			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions, Previews: previewsapi.ListJSON(previewSvc),

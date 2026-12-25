@@ -230,18 +230,9 @@ const EmptyTemplateSpec TemplateSpec = "{}"
 // ParseTemplateSpec reads a spec from JSON. It checks the shape (an
 // object) but not the keys or values; ResolveTemplate does.
 func ParseTemplateSpec(data []byte) (TemplateSpec, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return "", errors.New("must be a JSON object")
-	}
-	if dec.More() {
-		return "", errors.New("must be one JSON object")
-	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return "", errors.New("must be a JSON object")
+	m, err := parseObject(data)
+	if err != nil {
+		return "", err
 	}
 	return specFromMap(m)
 }
@@ -259,16 +250,41 @@ func SpecFromMap(m map[string]any) (TemplateSpec, error) {
 
 func specFromMap(m map[string]any) (TemplateSpec, error) {
 	pruned, _ := prune(m).(map[string]any)
-	if pruned == nil {
-		return EmptyTemplateSpec, nil
+	return TemplateSpec(canonicalJSON(reflect.TypeFor[TemplateSettings](), pruned)), nil
+}
+
+// parseObject reads one JSON object, its numbers as json.Number.
+func parseObject(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, errors.New("must be a JSON object")
 	}
-	canonicalSpec(reflect.TypeFor[TemplateSettings](), pruned, "")
+	if dec.More() {
+		return nil, errors.New("must be one JSON object")
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("must be a JSON object")
+	}
+	return m, nil
+}
+
+// canonicalJSON is the canonical text of a spec of the settings type t
+// holding the fields in m, already pruned: values in their canonical
+// form, keys sorted and no HTML escaping.
+func canonicalJSON(t reflect.Type, m map[string]any) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	canonicalSpec(t, m, "")
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	// The values came from a JSON decoder, so they encode.
-	_ = enc.Encode(pruned)
-	return TemplateSpec(strings.TrimSuffix(buf.String(), "\n")), nil
+	_ = enc.Encode(m)
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 // prune drops nulls and objects left empty, so they inherit.
@@ -418,7 +434,11 @@ func applySpec(v reflect.Value, m map[string]any, prefix string, ch *checker) {
 	for _, k := range keys {
 		f, ok := fields[k]
 		if !ok {
-			ch.add(prefix+k, "is not a template field")
+			noun := ch.noun
+			if noun == "" {
+				noun = "template field"
+			}
+			ch.add(prefix+k, "is not a %s", noun)
 			continue
 		}
 		setSpecValue(v.FieldByIndex(f.Index), m[k], prefix+k, ch)
