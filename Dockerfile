@@ -19,7 +19,7 @@ ARG DOCKER_SHA256_ARM64=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467
 
 # Downloads OpenTofu and checks it against its checksum on the build
 # machine's own platform, so a cross-platform build doesn't emulate this.
-FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS tofu
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS tofu
 ARG TARGETARCH
 ARG TOFU_VERSION=1.13.11
 ARG TOFU_SHA256_AMD64=a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44
@@ -38,7 +38,7 @@ RUN set -eu; \
 
 # The Docker CLI from Docker's static build for each architecture, checked
 # against its checksum; only the stage for the target platform is built.
-FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS docker-amd64
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS docker-amd64
 ARG DOCKER_VERSION
 ARG DOCKER_SHA256_AMD64
 ADD https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz /tmp/docker.tgz
@@ -48,7 +48,7 @@ RUN set -eu; \
     tar -xzf /tmp/docker.tgz -C /out --strip-components=1 docker/docker; \
     chmod 0755 /out/docker
 
-FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS docker-arm64
+FROM --platform=$BUILDPLATFORM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS docker-arm64
 ARG DOCKER_VERSION
 ARG DOCKER_SHA256_ARM64
 ADD https://download.docker.com/linux/static/stable/aarch64/docker-${DOCKER_VERSION}.tgz /tmp/docker.tgz
@@ -60,7 +60,7 @@ RUN set -eu; \
 
 FROM docker-${TARGETARCH} AS docker
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # mosh provides mosh-server, which the gateway runs for mosh sessions
 # (§7.13.2). tini is PID 1: mosh-server detaches from the process that
