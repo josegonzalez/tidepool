@@ -39,13 +39,17 @@ type api struct {
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
-// sign-in: only sign-in, sign-out and accepting an invite are public.
+// sign-in: only sign-in, sign-out, accepting an invite and `tidepool login`'s
+// requests are public.
 func Mount(o Options) func(chi.Router) {
 	a := &api{svc: o.Service, cfg: o.Config}
 	return func(r chi.Router) {
 		r.Post("/api/session", a.signIn)
 		r.Delete("/api/session", a.signOut)
 		r.Post("/api/invites/accept", a.acceptInvite)
+		r.Post("/api/cli-login", a.startCLILogin)
+		r.Post("/api/cli-login/{id}/token", a.collectCLILogin)
+		r.Post("/api/cli-login/{id}/cancel", a.cancelCLILogin)
 
 		r.Get("/api/me", a.me)
 		r.Get("/api/me/keys", a.listKeys)
@@ -109,6 +113,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		{auth.ErrNoPassword, http.StatusForbidden, "session_required", "Change a password from a password session; proxy users have none."},
 		{auth.ErrNotFound, http.StatusNotFound, "not_found", "No such object."},
 		{auth.ErrInviteInvalid, http.StatusNotFound, "invite_invalid", "The invite link is not valid: it is unknown, used, revoked or expired."},
+		{auth.ErrCLILoginInvalid, http.StatusNotFound, "cli_login_invalid", "The sign-in request is not valid: it is unknown, used or expired. Start it again from the CLI."},
+		{auth.ErrCLILoginDenied, http.StatusForbidden, "access_denied", "The sign-in was denied in the browser."},
 		{auth.ErrUsernameTaken, http.StatusConflict, "username_taken", "That username is taken."},
 		{auth.ErrKeyExists, http.StatusConflict, "key_exists", "That key is already registered."},
 		{auth.ErrTooManyKeys, http.StatusConflict, "too_many_keys", "Remove a key first; a user keeps at most 100."},

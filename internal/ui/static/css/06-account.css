@@ -30,6 +30,9 @@
 }
 .auth-card p { margin: 0; }
 
+.auth-form .choice { flex-direction: row; font-weight: 400; }
+.auth-form .choice input { min-height: 0; }
+
 .menu-form { display: contents; }
 .menu-item {
   font: inherit;

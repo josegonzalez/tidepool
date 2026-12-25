@@ -490,6 +490,21 @@ func (e BootstrapStep) Valid() bool {
 	}
 }
 
+// Defines values for CLILoginPendingStatus.
+const (
+	CLILoginPendingStatusPending CLILoginPendingStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the CLILoginPendingStatus enum.
+func (e CLILoginPendingStatus) Valid() bool {
+	switch e {
+	case CLILoginPendingStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CheckStatus.
 const (
 	CheckStatusFailing CheckStatus = "failing"
@@ -3905,6 +3920,82 @@ type BootstrapStatus string
 
 // BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo` clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer (PRD §7.20).
 type BootstrapStep string
+
+// CLILogin defines model for CLILogin.
+type CLILogin struct {
+	// CheckCode For a loopback request, a code the CLI shows and `/cli/{id}`
+	// shows too, so the user can tell the page is their CLI's.
+	//
+	//
+	// Example: WDJB
+	CheckCode *string `json:"check_code,omitempty"`
+
+	// ExpiresIn How many seconds the request lasts.
+	ExpiresIn int    `json:"expires_in"`
+	Id        string `json:"id"`
+
+	// Interval How many seconds to wait between asking for the token.
+	Interval int `json:"interval"`
+
+	// UserCode The code to type at `/cli`, for a device request.
+	//
+	// Example: WDJB-MJHT
+	UserCode *string `json:"user_code,omitempty"`
+}
+
+// CLILoginCancel defines model for CLILoginCancel.
+type CLILoginCancel struct {
+	CodeVerifier string `json:"code_verifier"`
+}
+
+// CLILoginCollect defines model for CLILoginCollect.
+type CLILoginCollect struct {
+	// Code The code the browser returned with, for a loopback request.
+	Code         *string `json:"code,omitempty"`
+	CodeVerifier string  `json:"code_verifier"`
+}
+
+// CLILoginPending defines model for CLILoginPending.
+type CLILoginPending struct {
+	Status CLILoginPendingStatus `json:"status"`
+}
+
+// CLILoginPendingStatus defines model for CLILoginPending.Status.
+type CLILoginPendingStatus string
+
+// CLILoginStart defines model for CLILoginStart.
+type CLILoginStart struct {
+	// Client The name of the CLI's machine, shown to the user as unverified.
+	Client string `json:"client"`
+
+	// CodeChallenge The base64url SHA-256 of the `code_verifier` that collects the token (PKCE S256).
+	CodeChallenge string `json:"code_challenge"`
+
+	// Device Whether the user types a code, rather than the browser returning to `port`.
+	Device bool `json:"device"`
+
+	// Port The port on 127.0.0.1 the CLI listens on, 1024 to 65535, for a loopback request.
+	Port *int `json:"port,omitempty"`
+
+	// Scope `read` (GET and HEAD only), `vm_control` (also server actions) or
+	// `admin` (everything the user may do except browser-only actions;
+	// admins only) (PRD §7.26.3).
+	Scope TokenScope `json:"scope"`
+
+	// State 43 random base64url characters the browser brings back, for a loopback request.
+	State *string `json:"state,omitempty"`
+}
+
+// CLILoginToken defines model for CLILoginToken.
+type CLILoginToken struct {
+	Token Token `json:"token"`
+
+	// Username The user who approved the request, whom the token acts as.
+	Username string `json:"username"`
+
+	// Value The token's value, shown only in this response.
+	Value string `json:"value"`
+}
 
 // CheckStatus defines model for CheckStatus.
 type CheckStatus string
@@ -8154,6 +8245,15 @@ type PutTemplateHomeFilesJSONRequestBody = TemplateHomeFilesUpdate
 
 // PublishTemplateJSONRequestBody defines body for PublishTemplate for application/json ContentType.
 type PublishTemplateJSONRequestBody = TemplatePublish
+
+// StartCLILoginJSONRequestBody defines body for StartCLILogin for application/json ContentType.
+type StartCLILoginJSONRequestBody = CLILoginStart
+
+// CancelCLILoginJSONRequestBody defines body for CancelCLILogin for application/json ContentType.
+type CancelCLILoginJSONRequestBody = CLILoginCancel
+
+// CollectCLILoginJSONRequestBody defines body for CollectCLILogin for application/json ContentType.
+type CollectCLILoginJSONRequestBody = CLILoginCollect
 
 // CreateHostJoinTokenJSONRequestBody defines body for CreateHostJoinToken for application/json ContentType.
 type CreateHostJoinTokenJSONRequestBody = HostJoinTokenCreate

@@ -4,6 +4,7 @@
 // change (CI keeps them when a run fails).
 import { test } from "../join.mjs";
 import { expect } from "../fixtures.mjs";
+import { startCLI } from "../clilogin.mjs";
 import { serverMember, createServer, waitForState, agentConnected, recordSession } from "../servers.mjs";
 
 const sizes = {
@@ -70,6 +71,21 @@ for (const theme of ["light", "dark"]) {
       await member.page.getByRole("button", { name: "Create token" }).click();
       await member.page.locator("#new-token-value").waitFor();
       await member.page.screenshot({ path: `test-results/screenshots/account-tokens-${theme}-${size}.png`, fullPage: true });
+    });
+  }
+}
+
+// Approving tidepool login: typing a code, and a link's request.
+for (const theme of ["light", "dark"]) {
+  for (const [size, viewport] of Object.entries(sizes)) {
+    test(`screenshot: cli login, ${theme}, ${size}`, async ({ page, context, baseURL, request }) => {
+      await context.addCookies([{ name: "tidepool_theme", value: theme, url: baseURL }]);
+      await page.setViewportSize(viewport);
+      const { id } = await startCLI(request, { port: 40000 });
+      for (const [name, path] of [["code", "/cli"], ["request", "/cli/" + id]]) {
+        await page.goto(path);
+        await page.screenshot({ path: `test-results/screenshots/cli-login-${name}-${theme}-${size}.png`, fullPage: true });
+      }
     });
   }
 }

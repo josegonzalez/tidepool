@@ -183,7 +183,7 @@ func TestSignInAndOutPages(t *testing.T) {
 	expectPage(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {"wrong password"}, "next": {"/vms"}}),
 		http.StatusUnauthorized, "That username and password don&#39;t match.", `value="admin"`)
 	// A temporary password leads to the password page first.
-	expectRedirect(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {adminPassword}, "next": {"/vms"}}), auth.PasswordPage)
+	expectRedirect(t, v.send(http.MethodPost, "/login", url.Values{"username": {"admin"}, "password": {adminPassword}, "next": {"/vms"}}), auth.PasswordPage+"?next=%2Fvms")
 	expectRedirect(t, v.send(http.MethodGet, "/", nil), auth.PasswordPage)
 	expectPage(t, v.send(http.MethodGet, auth.PasswordPage, nil), http.StatusOK, "Choose a new password", `name="new_password"`)
 	expectPage(t, v.send(http.MethodPost, auth.PasswordPage, url.Values{"new_password": {"one new password"}, "confirm_password": {"another"}}),

@@ -70,9 +70,11 @@ func (st *streams) size() int {
 // StreamCount returns how many streams are open.
 func (s *Service) StreamCount() int { return s.streams.size() }
 
-// endUserStreams closes every stream of the user, and tells the
+// endUserStreams closes every stream of the user, drops the CLI sign-ins
+// they approved that aren't collected yet, and tells the
 // OnAccessChanged functions: what the user may do may have changed.
 func (s *Service) endUserStreams(userID string) {
+	s.cliLogins.dropUser(userID)
 	s.streams.cancel(func(e streamEntry) bool { return e.userID == userID })
 	s.accessChanged([]string{userID})
 }

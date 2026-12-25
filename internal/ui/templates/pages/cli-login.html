@@ -1,0 +1,73 @@
+{{/* Approving tidepool login (PRD §7.26.3, #270): type a device code, or
+     open the CLI's link, then see who asks and choose what its token may
+     do. */}}
+{{define "content" -}}
+{{with .Page -}}
+<section class="card auth-card" aria-labelledby="auth-heading">
+  <h1 id="auth-heading">Sign in the Tidepool CLI</h1>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Done}}
+  <p role="status">{{.Done}}</p>
+  <p class="muted small">Your tokens are on your <a href="/account/tokens">Account page</a>, where you can revoke them.</p>
+  {{- else if .Dead}}
+  <p>Run the same command again in your terminal for a new link.</p>
+  {{- else if .Request}}
+  <p class="notice notice-warn">
+    {{- if .Device -}}
+    Only approve this if you just ran <code>tidepool login</code> yourself and typed the code from your own terminal. If someone sent you the code, deny it: approving gives them access to your account.
+    {{- else -}}
+    Only approve this if you just ran <code>tidepool login</code> on this computer and your terminal shows the check code <strong class="mono">{{.CheckCode}}</strong>. If someone sent you this link, deny it: approving gives them access to your account.
+    {{- end -}}
+  </p>
+  <dl class="facts">
+    <dt>Signed in as</dt><dd><strong class="mono">{{.Username}}</strong></dd>
+    <dt>Computer</dt><dd>{{if .Client}}<span class="mono">{{.Client}}</span> <span class="muted small">as it calls itself</span>{{else}}<span class="muted">not given</span>{{end}}</dd>
+    <dt>Address</dt><dd><span class="mono">{{.Address}}</span>{{if .MaybeProxy}}<span class="muted">, which may be a proxy's</span>{{end}}</dd>
+    <dt>Asked</dt><dd>{{.Asked}}</dd>
+  </dl>
+  {{- if .OtherAddress}}
+  <p class="notice notice-warn" data-other-address>That isn't the address of this browser, <span class="mono">{{.OtherAddress}}</span>{{if .OtherMaybeProxy}}, which may be a proxy's{{end}}. {{if .Device}}It is normal when the CLI runs on another computer.{{else}}Deny this if you don't know why.{{end}}</p>
+  {{- end}}
+  <form class="auth-form" method="post" action="{{.Action}}">
+    {{- if .Device}}
+    <input type="hidden" name="code" value="{{.Code}}">
+    {{- end}}
+    <label>Token name
+      <input type="text" name="name" value="{{.TokenName}}" maxlength="128" required>
+    </label>
+    <fieldset class="plain">
+      <legend>What it may do</legend>
+      {{- range .Scopes}}
+      <label class="choice"><input type="radio" name="scope" value="{{.Name}}" required{{if .Checked}} checked{{end}}><span><span class="mono">{{.Name}}</span> <span class="muted">{{.Text}}</span></span></label>
+      {{- end}}
+    </fieldset>
+    {{- if .NoAdmin}}
+    <p class="muted small">The CLI asked for the admin scope, which only admins can give.</p>
+    {{- end}}
+    <label>Expires in
+      <select name="expires_in_days">
+        {{- range .Days}}
+        <option value="{{.Days}}"{{if .Selected}} selected{{end}}>{{.Days}} day{{if ne .Days 1}}s{{end}}</option>
+        {{- end}}
+      </select>
+    </label>
+    <div class="warning-actions">
+      <button class="btn btn-primary" type="submit" name="answer" value="approve">Approve</button>
+      <button class="btn" type="submit" name="answer" value="deny" formnovalidate>Deny</button>
+    </div>
+  </form>
+  {{- else}}
+  <form class="auth-form" method="post" action="/cli">
+    <p>You are signed in as <strong class="mono">{{.Username}}</strong>. Type the code <code>tidepool login</code> shows in your terminal.</p>
+    <label>Code
+      <input class="mono" type="text" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" placeholder="XXXX-XXXX" required autofocus>
+    </label>
+    <p class="muted small">Never type a code someone sent you.</p>
+    <button class="btn btn-primary" type="submit">Continue</button>
+  </form>
+  {{- end}}
+</section>
+{{- end}}
+{{- end}}

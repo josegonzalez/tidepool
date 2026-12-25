@@ -19,6 +19,12 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"agent": func() (cli.Command, error) {
 			return &AgentCommand{Meta: meta}, nil
 		},
+		"login": func() (cli.Command, error) {
+			return &LoginCommand{apiCommand: api()}, nil
+		},
+		"logout": func() (cli.Command, error) {
+			return &LogoutCommand{apiCommand: api()}, nil
+		},
 		"mosh-attach": func() (cli.Command, error) {
 			return &MoshAttachCommand{Meta: meta}, nil
 		},

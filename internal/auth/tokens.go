@@ -195,6 +195,13 @@ func tokenView(t Token, owner User) map[string]any {
 // capped by the owner's role. It must come from a browser session (the
 // route is session-only).
 func (s *Service) CreateToken(ctx context.Context, by *Principal, ownerID string, in NewToken) (string, Token, error) {
+	return s.createToken(ctx, by, ownerID, in, nil, func(*sql.Tx, User) error { return nil })
+}
+
+// createToken is CreateToken with details for the audit entry, refusing
+// the token with allow's error, which is asked inside the transaction.
+func (s *Service) createToken(ctx context.Context, by *Principal, ownerID string, in NewToken, details map[string]any,
+	allow func(tx *sql.Tx, owner User) error) (string, Token, error) {
 	now := s.clock.Now().UTC()
 	var value string
 	var t Token
@@ -208,6 +215,9 @@ func (s *Service) CreateToken(ctx context.Context, by *Principal, ownerID string
 		}
 		if owner.MustChangePassword {
 			return ErrMustChangePassword
+		}
+		if err := allow(tx, owner); err != nil {
+			return err
 		}
 		if owner.ID != by.User.ID {
 			// Only a stored admin (not one through the proxy's admin
@@ -244,7 +254,8 @@ func (s *Service) CreateToken(ctx context.Context, by *Principal, ownerID string
 			hash, t.Prefix, t.Scope, encodeServers(t.Servers), t.CreatedBy, t.CreatedVia, t.CreatedAt, t.ExpiresAt); err != nil {
 			return err
 		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "token.create", Target: tokenTarget(t), After: tokenView(t, owner)})
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "token.create", Target: tokenTarget(t), After: tokenView(t, owner),
+			Details: details})
 	})
 	if err != nil {
 		return "", Token{}, err

@@ -29,13 +29,18 @@ const maxResponseBody = 16 << 20
 // --server or TIDEPOOL_SERVER, and the token from a file named by
 // --token-file or TIDEPOOL_TOKEN_FILE, since a token on the command line
 // or in the environment leaks into process listings and shell history.
+// Without them, the server is the one last signed in to with `tidepool
+// login`, and the token the one it saved for that server. The saved
+// server is used only with its saved token, never with one from a file.
 type apiCommand struct {
 	command.Meta
 
 	server    string
 	tokenFile string
-	// token is the token read from tokenFile, once.
+	// token is the token read from tokenFile or the saved ones, once.
 	token string
+	// anonymous sends no token.
+	anonymous bool
 
 	// httpClient replaces the command's HTTP client in tests.
 	httpClient *http.Client
@@ -52,9 +57,9 @@ func (c *apiCommand) flagSet(name string, list bool, extra ...command.FlagSetFla
 		bits |= command.FlagSetPlain
 	}
 	f := c.FlagSet(name, bits)
-	f.StringVar(&c.server, "server", "", "the control server's URL, such as https://tidepool.example.com")
+	f.StringVar(&c.server, "server", "", "the control server's URL, such as https://tidepool.example.com; the last one signed in to by default, needed with --token-file")
 	c.EnvFlag(f, "server")
-	f.StringVar(&c.tokenFile, "token-file", "", "file holding an API token, or - to read it from stdin")
+	f.StringVar(&c.tokenFile, "token-file", "", "file holding an API token, or - to read it from stdin; the one tidepool login saved by default")
 	c.EnvFlag(f, "token-file")
 	return f
 }
@@ -118,9 +123,11 @@ func (c *apiCommand) send(ctx context.Context, method, path string, in any, acce
 	if err != nil {
 		return nil, err
 	}
-	token, err := c.readToken()
-	if err != nil {
-		return nil, err
+	token := ""
+	if !c.anonymous {
+		if token, err = c.readToken(); err != nil {
+			return nil, err
+		}
 	}
 
 	var body io.Reader
@@ -135,7 +142,9 @@ func (c *apiCommand) send(ctx context.Context, method, path string, in any, acce
 	if err != nil {
 		return nil, command.Internal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("Accept", accept)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -171,13 +180,30 @@ func (c *apiCommand) send(ctx context.Context, method, path string, in any, acce
 	if err != nil {
 		return nil, unreadable(err)
 	}
-	return nil, apiError(resp.StatusCode, data)
+	return nil, apiError(base, resp.StatusCode, data)
 }
 
-// baseURL returns --server without a trailing slash.
+// baseURL returns --server, or the server last signed in to, without a
+// trailing slash.
 func (c *apiCommand) baseURL() (string, error) {
 	if c.server == "" {
-		return "", command.NewUserError("no server given", "Pass --server with the control server's URL, or set TIDEPOOL_SERVER.")
+		if err := c.refuseEmpty("server", "no server given"); err != nil {
+			return "", err
+		}
+		// The saved server goes with the saved token. A token of the
+		// user's own is for a server only they know.
+		if c.tokenFile != "" {
+			return "", command.NewUserError("no server given: a token from --token-file or TIDEPOOL_TOKEN_FILE isn't sent to the saved server",
+				"Name the token's server with --server or TIDEPOOL_SERVER, or leave the token out to use what `tidepool login` saved.")
+		}
+		creds, err := c.readCredentials()
+		if err != nil {
+			return "", err
+		}
+		c.server = creds.Default
+	}
+	if c.server == "" {
+		return "", command.NewUserError("no server given", "Sign in with `tidepool login --server <url>`, pass --server with the control server's URL, or set TIDEPOOL_SERVER.")
 	}
 	u, err := url.Parse(c.server)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -188,6 +214,28 @@ func (c *apiCommand) baseURL() (string, error) {
 			"Use an https:// URL; http:// is only for this machine (localhost, 127.0.0.1 or ::1).")
 	}
 	return strings.TrimRight(c.server, "/"), nil
+}
+
+// refuseEmpty returns an error when the flag, whose value is empty, was
+// given anyway, on the command line or in the environment: a script's
+// unset variable (`--server "$STAGING"`) must not mean the saved login.
+func (c *apiCommand) refuseEmpty(name, problem string) error {
+	switch source := c.ValueSource(name); source {
+	case "default":
+		return nil
+	case "flag":
+		return command.NewUserError(problem+": --"+name+" is empty", "Leave --"+name+" out to use what `tidepool login` saved.")
+	default:
+		source = strings.TrimPrefix(source, "env ")
+		return command.NewUserError(fmt.Sprintf("%s: the %s from %s is empty", problem, name, source),
+			fmt.Sprintf("Unset it in %s to use what `tidepool login` saved.", source))
+	}
+}
+
+// loginAgain is the command that signs in to server, for hints. It names
+// the server, since without it the command signs in to the default one.
+func loginAgain(server string) string {
+	return "`tidepool login --server " + serverKey(server) + "`"
 }
 
 // loopback reports whether host names this machine.
@@ -201,13 +249,32 @@ func loopback(host string) bool {
 
 // readToken reads the API token from --token-file once per command, so
 // a command that makes several requests reads stdin (`-`) only once. It
-// warns when other users can read the file.
+// warns when other users can read the file. Without --token-file it is
+// the token `tidepool login` saved for the server the command calls, and
+// never another server's.
 func (c *apiCommand) readToken() (string, error) {
 	if c.token != "" {
 		return c.token, nil
 	}
 	if c.tokenFile == "" {
-		return "", command.NewUserError("no API token given", "Pass --token-file with a file holding a token, or set TIDEPOOL_TOKEN_FILE.")
+		if err := c.refuseEmpty("token-file", "no API token given"); err != nil {
+			return "", err
+		}
+		base, err := c.baseURL()
+		if err != nil {
+			return "", err
+		}
+		creds, err := c.readCredentials()
+		if err != nil {
+			return "", err
+		}
+		saved, ok := creds.Servers[serverKey(base)]
+		if !ok {
+			return "", command.NewUserError("no API token for "+serverKey(base),
+				"Sign in with "+loginAgain(base)+", pass --token-file with a file holding a token, or set TIDEPOOL_TOKEN_FILE.")
+		}
+		c.token = saved.Token
+		return c.token, nil
 	}
 	if c.tokenFile != "-" {
 		if info, err := os.Stat(c.tokenFile); err == nil && info.Mode().Perm()&0o077 != 0 {
@@ -225,8 +292,8 @@ func (c *apiCommand) readToken() (string, error) {
 	return token, nil
 }
 
-// apiError turns an error response into a UserError.
-func apiError(status int, data []byte) error {
+// apiError turns an error response of server's into a UserError.
+func apiError(server string, status int, data []byte) error {
 	var e gen.Error
 	if err := json.Unmarshal(data, &e); err != nil || e.Error.Code == "" {
 		ue := command.NewUserError(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)), "Check --server names a Tidepool server.")
@@ -244,7 +311,7 @@ func apiError(status int, data []byte) error {
 	hint := ""
 	switch {
 	case status == http.StatusUnauthorized:
-		hint = "Check the token in --token-file; it may have expired or been revoked."
+		hint = "The token may have expired or been revoked. Sign in again with " + loginAgain(server) + ", or check the token in --token-file."
 	case e.Error.Code == "insufficient_scope":
 		hint = "Use a token with a wider scope."
 	case e.Error.Code == "session_required":
