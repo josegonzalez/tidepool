@@ -146,7 +146,9 @@ func TestRecordTxRollsBack(t *testing.T) {
 
 func TestRecordFailsOnAClosedStore(t *testing.T) {
 	t.Parallel()
-	st, err := store.Open(context.Background(), t.TempDir()+"/x.db")
+	path := t.TempDir() + "/x.db"
+	storetest.Seed(t, path)
+	st, err := store.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +374,9 @@ func TestRunPurgesOnTheClock(t *testing.T) {
 func TestRunLogsPurgeErrors(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	st, err := store.Open(context.Background(), t.TempDir()+"/x.db")
+	path := t.TempDir() + "/x.db"
+	storetest.Seed(t, path)
+	st, err := store.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +509,9 @@ func TestRunPurgesAtStartup(t *testing.T) {
 func TestRunDoesNotLogAPurgeCancelledAtShutdown(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
-	st, err := store.Open(context.Background(), t.TempDir()+"/x.db")
+	path := t.TempDir() + "/x.db"
+	storetest.Seed(t, path)
+	st, err := store.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

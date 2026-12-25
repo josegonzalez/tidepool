@@ -124,7 +124,9 @@ func newHarness(t *testing.T, st *store.Store, fake *clock.Fake, opts Options) *
 // openStore opens a database the test may close itself.
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "tidepool.db"))
+	path := filepath.Join(t.TempDir(), "tidepool.db")
+	storetest.Seed(t, path)
+	st, err := store.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

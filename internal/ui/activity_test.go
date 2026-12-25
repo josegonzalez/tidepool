@@ -195,7 +195,9 @@ func TestHomeWithoutAFeed(t *testing.T) {
 
 func TestHomeFeedError(t *testing.T) {
 	t.Parallel()
-	st, err := store.Open(context.Background(), t.TempDir()+"/x.db")
+	path := t.TempDir() + "/x.db"
+	storetest.Seed(t, path)
+	st, err := store.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

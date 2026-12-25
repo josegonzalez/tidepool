@@ -27,10 +27,12 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/keys"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkitest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/store/storetest"
 )
 
 // serverTest runs a ServerCommand against a temporary data directory,
@@ -62,8 +64,14 @@ func newServerTest(t *testing.T, yaml string) *serverTest {
 	st.writeConfig(yaml)
 	// The data directory's keys folder starts with the test binary's
 	// shared OIDC signing key, since making an RSA key on each server's
-	// first start is most of a server test's CPU time.
+	// first start is most of a server test's CPU time, and with an SSH
+	// CA key and a gateway host key of its own.
 	pkitest.Into(t, keys.DirIn(filepath.Join(dir, "data")))
+	// The database starts with every migration applied, as a copy of the
+	// one storetest migrates once: applying them on each server's first
+	// start was close to half of these tests' CPU time. internal/store
+	// tests the migrations themselves.
+	storetest.Seed(t, filepath.Join(dir, "data", databaseFile))
 	st.cmd = &ServerCommand{
 		Meta:       *command.NewMeta(t.Context(), "tidepool", "1.2.3"),
 		configPath: st.config,
@@ -108,6 +116,15 @@ func (st *serverTest) breakTable(table string) {
 		st.t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
+		st.t.Fatal(err)
+	}
+}
+
+// remove deletes a file newServerTest put in the data directory, for a
+// case that starts without it.
+func (st *serverTest) remove(elem ...string) {
+	st.t.Helper()
+	if err := os.Remove(filepath.Join(append([]string{st.dir, "data"}, elem...)...)); err != nil {
 		st.t.Fatal(err)
 	}
 }
@@ -413,6 +430,7 @@ func TestServerStartupErrors(t *testing.T) {
 			}
 		}, "creating the data directory"},
 		{"database path is a directory", func(st *serverTest) {
+			st.remove(databaseFile)
 			if err := os.MkdirAll(filepath.Join(st.dir, "data", "tidepool.db"), 0o700); err != nil {
 				st.t.Fatal(err)
 			}
@@ -507,9 +525,11 @@ func TestServerStartupErrors(t *testing.T) {
 			}
 		}, "gateway: "},
 		{"gateway host key missing while in use", func(st *serverTest) {
+			st.remove("keys", pki.GatewayHostKey)
 			st.exec(`INSERT INTO pki_keys (name, generation, file, fingerprint, state, created_at) VALUES ('gateway-host.key', 1, 'gateway-host.key', 'ab', 'active', '2026-12-17 12:00:00+00:00')`)
 		}, "gateway-host.key is missing"},
 		{"ssh ca missing while in use", func(st *serverTest) {
+			st.remove("keys", pki.SSHCAKey)
 			st.exec(`INSERT INTO pki_keys (name, generation, file, fingerprint, state, created_at) VALUES ('ssh-ca.key', 1, 'ssh-ca.key', 'ab', 'active', '2026-12-17 12:00:00+00:00')`)
 		}, "ssh-ca.key is missing"},
 		{"metrics listen fails", func(st *serverTest) {
