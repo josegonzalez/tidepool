@@ -4,3 +4,5 @@
 // recorded, stopped and started. Its tests have the e2e build tag; run
 // them with `mise run e2e`.
 package e2e
+
+// Baseline for the CI time measurement of #266.
