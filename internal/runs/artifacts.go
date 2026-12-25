@@ -8,13 +8,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
@@ -30,7 +30,47 @@ var (
 	// errTotal ends a read of artifacts that would take the user past
 	// what they may keep.
 	errTotal = errors.New("runs: the user's artifacts are past their total")
+	// errLate ends a read of artifacts that CollectTimeout cut short.
+	errLate = errors.New("reading the artifacts took longer than " + config.FormatDuration(CollectTimeout))
+	// errEarly ends a read of artifacts that says nothing more of why.
+	errEarly = errors.New("the read of the artifacts ended early")
 )
+
+// sessionError is a session that read a job's artifacts in vain and says
+// nothing about them: it couldn't be opened, was refused by the gateway,
+// or ended without an exit status. Another session may read them.
+type sessionError struct {
+	// msg is why the artifacts are missing when no other session reads
+	// them, safe to show and to log.
+	msg string
+	err error
+}
+
+func (e *sessionError) Error() string { return e.msg }
+func (e *sessionError) Unwrap() error { return e.err }
+
+// unreached is a session that couldn't be opened, or that the gateway
+// refused.
+func unreached(err error) *sessionError {
+	msg := err.Error()
+	if refused, ok := errors.AsType[*gateway.Refusal](err); ok {
+		msg = refused.Message
+	}
+	return &sessionError{msg: "the job's server couldn't be reached: " + serverText(msg), err: err}
+}
+
+// ending notes that the session it reads ended, whether or not what came
+// of it was read to its end.
+type ending struct {
+	r     io.Reader
+	ended bool
+}
+
+func (e *ending) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	e.ended = e.ended || err != nil
+	return n, err
+}
 
 // limited fails with errTooLarge once more than left bytes were read.
 type limited struct {
@@ -159,28 +199,29 @@ func (s *Service) recordArtifacts(ctx context.Context, id string, a Artifacts, f
 // collect reads the job's artifacts: the files under its artifact path
 // on the server, as a tar the user's own session writes, kept gzipped on
 // the disk and then in the archive backend when there is one. It is
-// bounded by CollectTimeout, by jobs.artifacts_max_size (the tar, before
-// it is compressed), by jobs.artifacts_max_total (the bundles kept for
-// the user, as they are kept) and by the disk's reserve, which is looked
-// at before the read and while it goes on. Whatever comes of it is
-// recorded with the job; it never fails the job, which keeps its own
-// result. A session the gateway refused read nothing and is recorded as
-// nothing: its refusal is returned, for the caller to try again or give
-// up (run).
-func (s *Service) collect(ctx context.Context, r *runner, j Job) *gateway.Refusal {
+// bounded by the deadline, which the job's other tries share, by
+// jobs.artifacts_max_size (the tar, before it is compressed), by
+// jobs.artifacts_max_total (the bundles kept for the user, as they are
+// kept) and by the disk's reserve, which is looked at before the read
+// and while it goes on. Whatever comes of it is recorded with the job;
+// it never fails the job, which keeps its own result. A session that failed is recorded as nothing and leaves nothing
+// behind: it is returned, for the caller to try again or give up (run).
+func (s *Service) collect(ctx context.Context, r *runner, j Job, deadline time.Time) *sessionError {
 	file := filepath.Join(s.dir(j.ID), artifactsName)
-	a, files, err := s.readArtifacts(ctx, r, j, file)
-	if ctx.Err() != nil {
-		// The service is stopping: the next one reads them again.
+	a, files, err := s.readArtifacts(ctx, r, j, file, deadline)
+	if ctx.Err() != nil && a.ref == "" {
+		// The service is stopping: the next one reads them again. A bundle
+		// that is in the archive already is recorded, so it isn't left
+		// there with nothing pointing at it.
 		_ = os.Remove(file)
 		return nil
 	}
-	if refused, ok := errors.AsType[*gateway.Refusal](err); ok {
-		_ = os.Remove(file)
-		return refused
-	}
+	ctx = context.WithoutCancel(ctx)
 	if err != nil {
 		_ = os.Remove(file)
+		if failed, ok := errors.AsType[*sessionError](err); ok {
+			return failed
+		}
 		a = Artifacts{State: ArtifactsFailed, Error: err.Error()}
 		switch {
 		case errors.Is(err, errTooLarge):
@@ -205,7 +246,7 @@ func (s *Service) collect(ctx context.Context, r *runner, j Job) *gateway.Refusa
 	if a.ref != "" {
 		b, derr := s.archive()
 		if derr == nil {
-			derr = b.Delete(context.WithoutCancel(ctx), a.ref)
+			derr = b.Delete(ctx, a.ref)
 		}
 		if derr != nil {
 			s.log.Warn("runs: deleting a job's archived artifacts that weren't recorded", "job", j.ID, "ref", a.ref,
@@ -223,7 +264,7 @@ func (s *Service) collect(ctx context.Context, r *runner, j Job) *gateway.Refusa
 
 // readArtifacts reads the job's artifacts into file and, when there is
 // an archive backend, moves them there.
-func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file string) (Artifacts, []File, error) {
+func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file string, deadline time.Time) (Artifacts, []File, error) {
 	low := func() bool { return s.o.DiskLow != nil && s.o.DiskLow(ctx) }
 	if low() {
 		return Artifacts{}, nil, errDiskLow
@@ -241,8 +282,8 @@ func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file stri
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var late atomic.Bool
-	t := s.clock.AfterFunc(CollectTimeout, func() {
+	var late, canceled atomic.Bool
+	t := s.clock.AfterFunc(max(deadline.Sub(s.clock.Now()), 0), func() {
 		late.Store(true)
 		cancel()
 	})
@@ -250,14 +291,21 @@ func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file stri
 	go func() {
 		select {
 		case <-r.cancel:
+			canceled.Store(true)
 			cancel()
 		case <-cctx.Done():
 		}
 	}()
 	stderr := &capBuffer{max: maxStderr}
 	sess, err := s.open(cctx, j, TarLine(s.o.Executable, j), true, stderr)
-	if err != nil {
-		return Artifacts{}, nil, fmt.Errorf("the job's server couldn't be reached: %w", err)
+	switch {
+	case err == nil:
+	case late.Load():
+		return Artifacts{}, nil, errLate
+	case canceled.Load():
+		return Artifacts{}, nil, errEarly
+	default:
+		return Artifacts{}, nil, unreached(err)
 	}
 	defer func() { _ = sess.Close() }()
 	_ = sess.CloseInput()
@@ -272,10 +320,11 @@ func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file stri
 	zw := gzip.NewWriter(out)
 	// The tar is read for its file names on its way into the bundle;
 	// nothing is unpacked.
-	src := io.TeeReader(&limited{r: sess, left: int64(s.o.Config().JobStorage.ArtifactsMaxSize)}, zw)
+	from := &ending{r: sess}
+	src := io.TeeReader(&limited{r: from, left: int64(s.o.Config().JobStorage.ArtifactsMaxSize)}, zw)
 	files, n, rerr := list(src)
 	if refused := sess.Refusal(); refused != nil {
-		return Artifacts{}, nil, refused
+		return Artifacts{}, nil, unreached(refused)
 	}
 	if rerr == nil {
 		rerr = zw.Close()
@@ -292,13 +341,19 @@ func (s *Service) readArtifacts(ctx context.Context, r *runner, j Job, file stri
 	case errors.Is(rerr, errDiskLow):
 		return Artifacts{}, nil, errDiskLow
 	case late.Load():
-		return Artifacts{}, nil, fmt.Errorf("reading the artifacts took longer than %s", config.FormatDuration(CollectTimeout))
+		return Artifacts{}, nil, errLate
 	case !exited || status != 0 || rerr != nil:
-		msg := strings.TrimSpace(strings.SplitN(stderr.String(), "\n", 2)[0])
-		if msg == "" {
-			msg = "the read of the artifacts ended early"
+		err := errEarly
+		if msg := serverText(strings.SplitN(stderr.String(), "\n", 2)[0]); msg != "" {
+			err = errors.New(msg)
 		}
-		return Artifacts{}, nil, errors.New(msg)
+		if from.ended && !exited && !canceled.Load() {
+			// The session was lost, not the artifacts. A read that stopped
+			// by itself, as when its bundle can't be written, finds the
+			// session without a status too, but not ended.
+			return Artifacts{}, nil, &sessionError{msg: err.Error(), err: err}
+		}
+		return Artifacts{}, nil, err
 	}
 	a := Artifacts{State: ArtifactsCollected, Bytes: out.n, Files: n}
 	b, err := s.archive()

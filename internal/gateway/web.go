@@ -158,6 +158,13 @@ func (s *Server) admitMem(ctx context.Context, raw net.Conn, r *memRequest) (*co
 			"key_fingerprint": r.fp})
 		return nil, &Refusal{Code: CodeTooMany, Message: s.tooManyMessage()}
 	}
+	if r.via == viaJob {
+		if err := s.jobUserValid(ctx, c, r); err != nil {
+			s.forget(c)
+			s.wg.Done()
+			return nil, err
+		}
+	}
 	if r.via == viaMosh {
 		if err := s.moshKeyValid(ctx, c, r); err != nil {
 			s.forget(c)
@@ -250,7 +257,7 @@ func startMem(client *ssh.Client, r memRequest) (*WebSession, error) {
 		switch {
 		case err == nil:
 			w.exited = true
-		case errors.As(err, &ee):
+		case errors.As(err, &ee) && ee.Signal() == "":
 			w.status, w.exited = ee.ExitStatus(), true
 		}
 		w.mu.Unlock()

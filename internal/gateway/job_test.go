@@ -2,9 +2,15 @@ package gateway
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/auth"
 )
 
 // syncBuffer is a buffer written from another goroutine.
@@ -77,4 +83,69 @@ func TestJobSession(t *testing.T) {
 	if len(tap.info) != 2 || tap.info[1].Job != JobArtifacts {
 		t.Errorf("info %+v", tap.info)
 	}
+}
+
+// A job's user is read again once the session counts as theirs, so one
+// disabled since the job read them gets none.
+func TestJobUserReadAgain(t *testing.T) {
+	t.Parallel()
+	var read atomic.Pointer[func(string) (auth.User, error)]
+	e, vera, _ := webEnv(t, func(c *envConfig) { c.users = func(u Users) Users { return rereadUsers{u, &read} } })
+	counted := 0
+	disabled := vera
+	disabled.DisabledAt = e.clock.Now()
+	for _, c := range []struct {
+		code string
+		user auth.User
+		err  error
+	}{
+		{CodeUserDisabled, disabled, nil},
+		{CodeUnavailable, auth.User{}, errors.New("unreadable")},
+	} {
+		f := func(id string) (auth.User, error) {
+			// Disabling them from now on finds the connection.
+			counted += len(e.gw.userConns(id, ""))
+			return c.user, c.err
+		}
+		read.Store(&f)
+		_, err := e.gw.OpenJob(e.ctx, JobRequest{User: vera, ClientIP: "127.0.0.1", Server: vmID, Command: "whoami", Stderr: &syncBuffer{}})
+		if r, ok := errors.AsType[*Refusal](err); !ok || r.Code != c.code {
+			t.Errorf("OpenJob() = %v, want a %s refusal", err, c.code)
+		}
+		if n := e.gw.Conns(); n != 0 {
+			t.Errorf("%s: %d connections stay open", c.code, n)
+		}
+	}
+	e.waitAudited("gateway.refuse failure user_disabled vera ", "gateway.refuse failure gateway_unavailable vera ")
+	if counted != 2 {
+		t.Errorf("the connection counted as the user's in %d of 2 reads", counted)
+	}
+}
+
+// A session a signal ended has no exit status: its command, which gave
+// none, didn't fail by itself.
+func TestJobSessionKilled(t *testing.T) {
+	t.Parallel()
+	e, vera, _ := webEnv(t)
+	e.sshd.mu.Lock()
+	e.sshd.exec = func(_ string, ch ssh.Channel) uint32 {
+		_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+			Signal     string
+			CoreDumped bool
+			Error      string
+			Lang       string
+		}{Signal: "TERM"}))
+		_ = ch.Close()
+		return 0
+	}
+	e.sshd.mu.Unlock()
+	w, err := e.gw.OpenJob(e.ctx, JobRequest{User: vera, Server: vmID, Command: "killed", Artifacts: true, Stderr: &syncBuffer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = readWeb(w).waitEnd(t)
+	if status, ok := w.Exit(); ok || w.Refusal() != nil {
+		t.Errorf("Exit() = %d, %v; refusal %v", status, ok, w.Refusal())
+	}
+	_ = w.Close()
 }

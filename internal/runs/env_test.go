@@ -43,6 +43,21 @@ type env struct {
 	diskLow []bool
 }
 
+// stuck is how long, in real time, the helpers that wait for a runner
+// go without anything happening before they fail the test. The clock is
+// fake, so a runner that works never needs a fraction of it.
+const stuck = 10 * time.Second
+
+// logged waits until the logs hold the text.
+func (e *env) logged(text string) {
+	e.t.Helper()
+	ctx, cancel := context.WithTimeout(e.t.Context(), stuck)
+	defer cancel()
+	if err := e.Logs.WaitFor(ctx, text); err != nil {
+		e.t.Fatalf("the logs never held %q: %s", text, e.Logs.String())
+	}
+}
+
 // call is a session a runner opened.
 type call struct {
 	req  gateway.JobRequest
@@ -198,8 +213,12 @@ func (e *env) open(ctx context.Context, r gateway.JobRequest) (Session, error) {
 	s := &session{r: pr, w: pw}
 	// A session ends with its context, as the gateway's do.
 	context.AfterFunc(ctx, func() { _ = pw.CloseWithError(ctx.Err()) })
-	e.calls <- &call{req: r, sess: s}
-	return s, nil
+	select {
+	case e.calls <- &call{req: r, sess: s}:
+		return s, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (e *env) failOpens(errs ...error) {
@@ -246,8 +265,8 @@ func (e *env) next() *call {
 			return c
 		case d := <-e.waits:
 			e.Clock.Advance(d)
-		case <-e.t.Context().Done():
-			e.t.Fatal("no session was opened")
+		case <-time.After(stuck):
+			e.t.Fatalf("no session was opened; logs: %s", e.Logs.String())
 		}
 	}
 }
@@ -267,7 +286,7 @@ func (e *env) await(id string, cond func(Job) bool) Job {
 		case <-w:
 		case d := <-e.waits:
 			e.Clock.Advance(d)
-		case <-e.t.Context().Done():
+		case <-time.After(stuck):
 			e.t.Fatalf("the job stayed %+v", j)
 		}
 	}
@@ -300,7 +319,7 @@ func (e *env) idle(id string) {
 		case <-w:
 		case d := <-e.waits:
 			e.Clock.Advance(d)
-		case <-e.t.Context().Done():
+		case <-time.After(stuck):
 			e.t.Fatal("the job's runner didn't end")
 		}
 	}

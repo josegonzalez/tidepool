@@ -25,8 +25,8 @@
 // lost it, as after a reboot, ends the job errored, and never runs it
 // again. The output is also kept here, in
 // <data_dir>/jobs/<id>/output.log, whatever the recording policy. A
-// job's artifacts are read as the user, through a second session, into a
-// tar.gz that goes to the archive backend when there is one.
+// job's artifacts are read as the user, through a second session, or
+// another one when that fails, into a tar.gz that goes to the archive backend when there is one.
 package runs
 
 import (
@@ -111,7 +111,8 @@ const (
 	MaxFiles     = 1000
 	MaxFilePath  = 4 << 10
 	MaxFilePaths = 256 << 10
-	// CollectTimeout bounds the read of a job's artifacts.
+	// CollectTimeout bounds the read of a job's artifacts, every try and
+	// the waits between them together: the server stays up meanwhile.
 	CollectTimeout = 5 * time.Minute
 	// StopTimeout bounds the ask to the server to stop a canceled job's
 	// command before its server is terminated anyway.
@@ -129,7 +130,9 @@ const (
 	// over 3 minutes in all. A session that brought output, or stayed up
 	// for AttachSettled, starts the count again, and a server whose agent
 	// isn't connected doesn't count: the job waits for it until the
-	// server is flagged as missing its agent, which ends the job.
+	// server is flagged as missing its agent, which ends the job. The
+	// sessions that read its artifacts are tried again within the same
+	// bounds, and within CollectTimeout.
 	MaxAttachFailures = 10
 	AttachBackoff     = 5 * time.Second
 	MaxAttachBackoff  = 30 * time.Second
