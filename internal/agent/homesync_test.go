@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -406,11 +407,28 @@ func TestSyncRetriesRateLimits(t *testing.T) {
 		return nil
 	})
 	done := make(chan error, 1)
+	// waiting returns once the request waits on clk for its next try. A
+	// request that ended instead, or one that isn't waiting within a
+	// minute, fails the test rather than leaving it to wait for a timer
+	// that never comes.
+	waiting := func(clk *clock.Fake) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		blocked := make(chan error, 1)
+		go func() { blocked <- clk.BlockUntil(ctx, 1) }()
+		select {
+		case err := <-blocked:
+			if err != nil {
+				t.Fatalf("the request isn't waiting to retry: %v", err)
+			}
+		case err := <-done:
+			t.Fatalf("the request ended before its retries did: %v", err)
+		}
+	}
 	go func() { done <- req(t.Context(), http.MethodPost, "/agent/sync/presign", nil, nil) }()
 	for _, wait := range []time.Duration{3 * time.Second, 3 * time.Second} {
-		if err := clk.BlockUntil(t.Context(), 1); err != nil {
-			t.Fatal(err)
-		}
+		waiting(clk)
 		clk.Advance(wait)
 	}
 	if err := <-done; err != nil || calls != 3 {
@@ -427,25 +445,31 @@ func TestSyncRetriesRateLimits(t *testing.T) {
 	go func() {
 		done <- retryLimited(cclk, func(context.Context, string, string, any, any) error { return limited })(ctx, "", "", nil, nil)
 	}()
-	if err := cclk.BlockUntil(t.Context(), 1); err != nil {
-		t.Fatal(err)
-	}
+	waiting(cclk)
 	cancel()
 	if err := <-done; !errors.Is(err, limited) {
 		t.Errorf("cancelled = %v", err)
 	}
 	lclk := clock.NewFake(time.Now())
+	var tries atomic.Int32
 	go func() {
-		done <- retryLimited(lclk, func(context.Context, string, string, any, any) error { return limited })(t.Context(), "", "", nil, nil)
+		done <- retryLimited(lclk, func(context.Context, string, string, any, any) error {
+			tries.Add(1)
+			return limited
+		})(t.Context(), "", "", nil, nil)
 	}()
+	// Each wait is advanced by exactly its length. Advancing by more lets
+	// the request's next wait, when it starts while the clock is still
+	// advancing, end in the same Advance, so the request runs out of
+	// tries before the test has seen each of its waits.
+	backoff := syncRetryMin
 	for range syncRetries - 1 {
-		if err := lclk.BlockUntil(t.Context(), 1); err != nil {
-			t.Fatal(err)
-		}
-		lclk.Advance(syncRetryMax)
+		waiting(lclk)
+		lclk.Advance(max(backoff, limited.RetryAfter))
+		backoff = min(backoff*2, syncRetryMax)
 	}
-	if err := <-done; !errors.Is(err, limited) {
-		t.Errorf("lasting = %v", err)
+	if err := <-done; !errors.Is(err, limited) || tries.Load() != syncRetries {
+		t.Errorf("lasting = %v after %d tries", err, tries.Load())
 	}
 }
 

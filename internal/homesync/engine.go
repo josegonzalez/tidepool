@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
@@ -751,24 +752,33 @@ func (e *Engine) upload(ctx context.Context, m *Manifest, have map[string]bool, 
 	return nil
 }
 
+// errShortUpload is an upload object storage took without its whole body.
+var errShortUpload = errors.New("object storage answered before the file was sent")
+
 // uploadOne sends one file as its blob, reporting false when what it
-// read wasn't the blob (the file changed since it was hashed).
+// read wasn't the blob (the file changed since it was hashed, or went).
+// Any other failure of the upload is an error, which fails the push.
 func (e *Engine) uploadOne(ctx context.Context, en Entry, s Signed) (bool, error) {
 	f, err := os.Open(e.abs(en.Path))
 	if err != nil {
 		return false, nil
 	}
 	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	body := &hashingReader{r: io.LimitReader(f, en.Size), h: h}
+	body := &hashingReader{r: io.LimitReader(f, en.Size), h: sha256.New()}
 	resp, err := e.do(ctx, s, body, en.Size)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	if body.n != en.Size || hex.EncodeToString(h.Sum(nil)) != en.Hash {
+	// The transport can still be reading the body after the request
+	// ends, when it failed or was answered early: stop it first.
+	n, sum, ended := body.stop()
+	if (ended || n == en.Size) && (n != en.Size || sum != en.Hash) {
 		// The file changed since it was hashed: short, so the request
 		// couldn't be sent whole, or refused by its signed checksum.
 		return false, nil
+	}
+	if err == nil && n != en.Size {
+		err = errShortUpload
 	}
 	if err != nil {
 		return false, fmt.Errorf("homesync: pushing %s: %w", en.Path, err)
@@ -776,18 +786,42 @@ func (e *Engine) uploadOne(ctx context.Context, en Entry, s Signed) (bool, error
 	return true, nil
 }
 
-// hashingReader hashes and counts what is read through it.
+// errReaderStopped is a read of a hashingReader after its stop.
+var errReaderStopped = errors.New("homesync: the upload has ended")
+
+// hashingReader hashes and counts what is read through it, until it is
+// stopped. Its reader may be another goroutine than the one stopping it.
 type hashingReader struct {
-	r io.Reader
-	h hash.Hash
-	n int64
+	mu      sync.Mutex
+	r       io.Reader
+	h       hash.Hash
+	n       int64
+	ended   bool
+	stopped bool
 }
 
 func (r *hashingReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return 0, errReaderStopped
+	}
 	n, err := r.r.Read(p)
 	r.h.Write(p[:n])
 	r.n += int64(n)
+	if err == io.EOF {
+		r.ended = true
+	}
 	return n, err
+}
+
+// stop ends the reading: later reads fail. It returns how much was
+// read, its hash, and whether the reader was read to its end.
+func (r *hashingReader) stop() (int64, string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	return r.n, hex.EncodeToString(r.h.Sum(nil)), r.ended
 }
 
 // dropBlobs deletes the blobs in have that neither m nor prev names, so

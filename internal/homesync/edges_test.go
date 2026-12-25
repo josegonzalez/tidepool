@@ -48,6 +48,7 @@ func TestPushFilesThatChange(t *testing.T) {
 	src := t.TempDir()
 	write(t, src, "gone", "will go", 0o644)
 	write(t, src, "shrinks", "a long file", 0o644)
+	write(t, src, "stays", "as it is", 0o644)
 	// The files change between hashing and sending.
 	s.before = func(ops []homesync.Op) error {
 		for _, op := range ops {
@@ -58,8 +59,9 @@ func TestPushFilesThatChange(t *testing.T) {
 		}
 		return nil
 	}
+	// Only the file that didn't change is pushed.
 	res, err := run(t, s, homesync.OpPush, src, nil, 0)
-	if err != nil || res.Files != 0 || len(res.Warnings) != 2 {
+	if err != nil || res.Files != 1 || res.Transferred != 1 || len(res.Warnings) != 2 {
 		t.Fatalf("push = %+v, %v", res, err)
 	}
 }
@@ -98,7 +100,7 @@ func TestPushBrokerFailures(t *testing.T) {
 		}
 		return out, err
 	})
-	e := &homesync.Engine{Job: homesync.Job{Op: homesync.OpPush, Root: src}, Broker: short}
+	e := s.engine(homesync.Job{Op: homesync.OpPush, Root: src}, short)
 	if _, err := e.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "wrong number") {
 		t.Errorf("short broker = %v", err)
 	}

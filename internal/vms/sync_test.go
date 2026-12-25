@@ -29,6 +29,11 @@ type syncEnv struct {
 	*env
 	store *objstoretest.Fake
 	tplID string
+	// http makes the agents' presigned requests on connections of its
+	// own: every fake's httptest.Server closes http.DefaultTransport's
+	// idle connections as its test ends, which can fail a request of
+	// another test on that transport (#248).
+	http *http.Client
 }
 
 func newSyncEnv(t *testing.T) *syncEnv {
@@ -37,7 +42,9 @@ func newSyncEnv(t *testing.T) *syncEnv {
 	f := objstoretest.New(t, e.clock.Now)
 	e.ObjectStorage(f.Config(), "tp")
 	tpl := e.template("synced", syncSpec)
-	return &syncEnv{env: e, store: f, tplID: tpl.ID}
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &syncEnv{env: e, store: f, tplID: tpl.ID, http: &http.Client{Transport: tr}}
 }
 
 // server makes a sync home server and takes it to bootstrapping, with
@@ -62,8 +69,14 @@ func (e *syncEnv) broker(id string) homesync.Broker {
 // reports it.
 func (e *syncEnv) syncOp(id, op, root string) (homesync.Result, error) {
 	e.t.Helper()
+	return e.syncOpWith(e.broker(id), id, op, root)
+}
+
+// syncOpWith is syncOp with the URLs b presigns.
+func (e *syncEnv) syncOpWith(b homesync.Broker, id, op, root string) (homesync.Result, error) {
+	e.t.Helper()
 	en := &homesync.Engine{Job: homesync.Job{Op: op, Root: root, Excludes: []string{"node_modules/"}, MaxBytes: 10 << 20, VMID: id},
-		Broker: e.broker(id), HTTP: http.DefaultClient, Now: e.clock.Now}
+		Broker: b, HTTP: e.http, Now: e.clock.Now}
 	res, err := en.Run(e.ctx)
 	rep := vms.SyncReport{Kind: op, OK: err == nil, Result: res, Warnings: res.Warnings}
 	if err != nil {
@@ -446,6 +459,53 @@ func TestSyncStopKeepsTheLeaseWhenThePushFails(t *testing.T) {
 	}
 	if l := e.lease(v.ID, false); l.Unpushed {
 		t.Errorf("lease after push = %+v", l)
+	}
+}
+
+// TestSyncStopKeepsTheLeaseWhenAnUploadFails stops a holder whose final
+// push can't upload a file: the push fails instead of leaving the file
+// out, so the server keeps the lease, unpushed (#250).
+func TestSyncStopKeepsTheLeaseWhenAnUploadFails(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	v := e.writer()
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, "notes.txt"), "unsaved work")
+	// Object storage can't be reached for the file's blob.
+	unreachable := homesync.BrokerFunc(func(ctx context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
+		out, err := e.svc.PresignSync(ctx, v.ID, ops)
+		for i, op := range ops {
+			if err == nil && op.Op == http.MethodPut && op.Key != homesync.ManifestKey {
+				out[i].URL = "http://127.0.0.1:1/blob"
+			}
+		}
+		return out, err
+	})
+	var pushed homesync.Result
+	e.SyncPush = func(context.Context, string) error {
+		res, err := e.syncOpWith(unreachable, v.ID, homesync.OpPush, home)
+		pushed = res
+		return err
+	}
+	_, job, err := e.svc.Stop(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE jobs SET max_attempts = 1 WHERE id = ?`, job.ID)
+	e.runOK(job)
+	e.wantState(v.ID, vms.StateStopped)
+	if len(pushed.Warnings) != 0 {
+		t.Errorf("the push left out %v", pushed.Warnings)
+	}
+	if e.holder(vmstest.Ada) != v.ID {
+		t.Fatalf("holder = %q", e.holder(vmstest.Ada))
+	}
+	v, _ = e.svc.Get(e.ctx, v.ID)
+	if st, _ := e.svc.SyncStatusOf(e.ctx, v); !st.Unpushed || !strings.Contains(st.Error, "keeps the write lease") {
+		t.Errorf("status = %+v", st)
+	}
+	if keys := e.store.Keys("tp/homes/"); len(keys) != 0 {
+		t.Errorf("the failed push stored %v", keys)
 	}
 }
 
