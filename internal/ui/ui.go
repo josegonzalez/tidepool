@@ -39,6 +39,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/offboard"
+	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
@@ -137,6 +138,9 @@ type Options struct {
 	// sessions' Watch and Join buttons, the live page, and the join
 	// requests on a server's page. Needs Sessions.
 	Live Live
+	// Previews, when set, are servers' HTTP previews (§7.18): the
+	// previews card on a server's page. Needs VMs.
+	Previews *previews.Service
 }
 
 // UI serves the web UI's pages and static files.
@@ -164,6 +168,7 @@ type UI struct {
 	offboard  *offboard.Service
 	terminal  bool
 	live      Live
+	previews  *previews.Service
 	assets    *assets
 	pages     *pages
 	// sent holds the token forms already sent (settings.go).
@@ -186,7 +191,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
-		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard, live: o.Live}
+		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard, live: o.Live, previews: o.Previews}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -325,6 +330,11 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/resume", u.resumeServer)
 			r.Post(serversPage+"/{id}/extend", u.extendServer)
 			r.Post(serversPage+"/{id}/home/apply", u.applyHome)
+			if u.previews != nil {
+				r.Post(serversPage+"/{id}/previews", u.addPreview)
+				r.Post("/previews/{id}", u.changePreview)
+				r.Post("/previews/{id}/remove", u.removePreview)
+			}
 		}
 		if u.sessions != nil {
 			r.Get(sessionsPage, u.sessionsList)

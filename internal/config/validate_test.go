@@ -68,6 +68,12 @@ func TestValidAlternatives(t *testing.T) {
 		{"quota with limit and action", func(c *Config) { c.Quotas.Cost = AmountQuota{Limit: 500, Action: "warn"} }},
 		{"two approvals", func(c *Config) { c.HostDefaults.ApprovalsRequired = 2 }},
 		{"idle disconnect", func(c *Config) { c.Defaults.Sessions.IdleDisconnect = Duration(time.Hour) }},
+		{"a preview domain beside the UI's host", func(c *Config) {
+			c.Server.PublicURL, c.Users.Preview.Domain = "https://tidepool.example.com", "preview.example.com"
+		}},
+		{"a preview domain under the UI's host", func(c *Config) {
+			c.Server.PublicURL, c.Users.Preview.Domain = "https://example.com", "preview.example.com"
+		}},
 	}
 	for _, tt := range tests {
 		c := validDefault()
@@ -123,6 +129,12 @@ func TestValidationErrors(t *testing.T) {
 		{func(c *Config) { c.Users.LoginShells = []string{"zsh", "zsh"} }, "users.login_shells[1]: lists zsh twice"},
 		{func(c *Config) { c.Users.Preview.Domain = "https://preview.example.com" }, "users.preview.domain"},
 		{func(c *Config) { c.Users.Preview.TLSCertFile = "/c" }, "users.preview.tls_cert_file: must be set together"},
+		{func(c *Config) {
+			c.Server.PublicURL, c.Users.Preview.Domain = "https://tidepool.example.com", "Tidepool.example.com"
+		}, "users.preview.domain: must not be server.public_url's host or a domain above it"},
+		{func(c *Config) {
+			c.Server.PublicURL, c.Users.Preview.Domain = "https://tidepool.example.com:8443", "example.com"
+		}, "users.preview.domain: must not be server.public_url's host or a domain above it"},
 		{func(c *Config) { c.Storage.DataDir = "data" }, `storage.data_dir: must be an absolute path; got "data"`},
 		{func(c *Config) { c.Storage.ObjectStorage.Endpoint = "minio:9000" }, "storage.object_storage.endpoint"},
 		{func(c *Config) { c.Storage.ObjectStorage.Endpoint = "https://k:s@minio:9000" }, "storage.object_storage.endpoint"},

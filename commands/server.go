@@ -56,6 +56,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/oidc/oidcapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/pki/pkiapi"
+	"github.com/josegonzalez/tidepool/internal/previews"
+	"github.com/josegonzalez/tidepool/internal/previews/previewsapi"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providersapi"
 	"github.com/josegonzalez/tidepool/internal/providers/script"
@@ -551,10 +553,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		viewer = uiTest.viewer(viewer)
 	}
 	clientIP := func(r *http.Request) string { return server.ClientIP(r, mgr.Current().Auth.Proxy) }
+	// HTTP previews (§7.18) are served on the preview domain, apart from
+	// the UI and the API, through the servers' tunnels. A private
+	// preview's host has a cookie of its own, made from the UI session.
+	previewSvc := previews.New(previews.Options{Store: st, Recorder: rec, Feed: feed, Servers: vmSvc.Get, Versions: tplSvc.Version,
+		Config: mgr.Current, Dial: previews.TunnelDialer(tunnels), Traffic: vmSvc.PreviewTraffic, Sessions: previewsapi.Sessions{Auth: authSvc},
+		Key: authSvc.PreviewKey, ClientIP: clientIP, Secure: authSvc.SecureCookies,
+		HTTPS: func(r *http.Request) bool { return server.RequestHTTPS(r, mgr.Current().Auth.Proxy) }, Clock: c.clock, Logger: logger})
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
-		Homes: homeSvc, Offboard: offboarder, Terminal: true, Live: gw})
+		Homes: homeSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
 	if err != nil {
 		return err
 	}
@@ -598,6 +607,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		// Write requests are recorded first, so the entry of one that
 		// sign-in refuses names it too.
 		Middleware: []func(http.Handler) http.Handler{auditapi.RecordWrites(rec, mgr.Current), authSvc.Middleware},
+		Hosts:      []server.Host{{Label: "preview", Match: previewSvc.Claims, Handler: previewSvc.Handler()}},
 		Mount: func(r chi.Router) {
 			webUI.Mount(r)
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
@@ -605,7 +615,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
-			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
+			vmsapi.Mount(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions, Previews: previewsapi.ListJSON(previewSvc)})(r)
+			previewsapi.Mount(previewsapi.Options{Service: previewSvc, Servers: vmSvc})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: vmSvc, Permissions: authSvc.Permissions})(r)
 			vmsapi.MountPools(vmSvc)(r)
 			homefilesapi.Mount(homefilesapi.Options{Service: homeSvc, Logger: logger})(r)
@@ -744,6 +755,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	go func() { sessions.RunRetention(runCtx); close(retentionDone) }()
 	diskDone := make(chan struct{})
 	go func() { sessions.RunDiskWatch(runCtx); close(diskDone) }()
+	// The requests open through previews are checked against who may
+	// still have them (§7.18.2).
+	previewsDone := make(chan struct{})
+	go func() { previewSvc.Run(runCtx); close(previewsDone) }()
 	// Streams end when the hub closes, so the HTTP server's shutdown
 	// doesn't wait for SSE clients to leave.
 	go func() { <-runCtx.Done(); hub.Close(); tunnels.Close() }()
@@ -807,6 +822,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-offboardDone
 	<-retentionDone
 	<-diskDone
+	<-previewsDone
 	return err
 }
 

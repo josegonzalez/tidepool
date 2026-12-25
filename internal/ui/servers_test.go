@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/previews"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
@@ -36,6 +37,7 @@ import (
 // token with that scope, and X-Test-Servers a vm_control token limited
 // to those servers. No header with X-Test-User "nobody" is no principal.
 type vmSite struct {
+	previews *previews.Service
 	*vmstest.Env
 	t *testing.T
 	h http.Handler
@@ -104,8 +106,10 @@ func newVMSiteOn(t *testing.T, p providers.Provider, opts ...func(*search.Option
 	if s.search, err = search.New(so); err != nil {
 		t.Fatal(err)
 	}
+	s.previews = previews.New(previews.Options{Store: s.Store, Recorder: s.Recorder, Feed: s.Feed, Servers: s.Service.Get,
+		Versions: s.Templates.Version, Config: func() *config.Config { return s.Config }, Clock: s.Clock})
 	u, err := New(Options{Logger: slog.New(slog.DiscardHandler), Feed: s.Feed, Viewer: viewer, Clock: s.Clock, Templates: s.Templates,
-		Providers: s.Providers, VMs: s.Service, Permissions: func(context.Context, string) (permissions.Permissions, error) {
+		Previews: s.previews, Providers: s.Providers, VMs: s.Service, Permissions: func(context.Context, string) (permissions.Permissions, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr

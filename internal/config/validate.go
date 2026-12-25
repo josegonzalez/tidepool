@@ -124,6 +124,7 @@ func (c *Config) Validate() error {
 	ch := &checker{}
 	c.Server.validate(ch)
 	c.Users.validate(ch)
+	c.validatePreviewDomain(ch)
 	c.Storage.validate(ch)
 	c.Archive.validate(ch)
 	ch.positive("backup.snapshot_interval", c.Backup.SnapshotInterval)
@@ -230,6 +231,19 @@ func validAgentURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
 		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == ""
+}
+
+// validatePreviewDomain checks that the preview domain doesn't take in
+// the UI's own host: every host under it is a preview's (§7.18.1).
+func (c *Config) validatePreviewDomain(ch *checker) {
+	domain := strings.ToLower(strings.TrimSuffix(c.Users.Preview.Domain, "."))
+	u, err := url.Parse(c.Server.PublicURL)
+	if domain == "" || err != nil || u.Hostname() == "" {
+		return
+	}
+	if host := strings.ToLower(u.Hostname()); host == domain || strings.HasSuffix(host, "."+domain) {
+		ch.add("users.preview.domain", "must not be server.public_url's host or a domain above it, since every host under it is a preview; got %q", domain)
+	}
 }
 
 func (u Users) validate(ch *checker) {

@@ -3,8 +3,11 @@
      actions the state allows, then the progress log in the main column
      and the details in the side column. The storage card lists the
      server's home and data volumes (volumes.go), and says when its home
-     is a fresh one while the home volume is on another server. Previews,
-     sharing and the other Connect buttons join with their features; Open web terminal shows on the caller's own servers that
+     is a fresh one while the home volume is on another server. The
+     previews card lists the server's previews (§7.18) with their links
+     and access, a form to add one and buttons to change and remove them
+     (previews.go). Sharing and the other Connect buttons join with their
+     features; Open web terminal shows on the caller's own servers that
      aren't terminating or terminated (terminal.go).
      The page follows the server's stream (GET /api/vms/{id}/stream,
      05-servers.js): a progress line is appended to the log, and a
@@ -106,6 +109,74 @@
           <p class="empty-title">No sessions yet</p>
           <p class="muted">Sessions through the gateway show here, with their recordings.</p>
         </div>
+        {{- end}}
+      </section>
+      {{- end}}
+      {{- with .Previews}}
+      <section class="card" aria-labelledby="previews-heading" data-previews>
+        <div class="card-head"><h2 id="previews-heading">Previews</h2></div>
+        {{- with .Error}}
+        <p id="vm-preview-error" class="form-error" role="alert" tabindex="-1">{{.}}</p>
+        {{- end}}
+        {{- if .Off}}
+        <p class="muted" data-previews-off>Previews are off: this installation has no preview domain.</p>
+        {{- else}}
+        {{- if .Items}}
+        <table class="rows-table previews-table" role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Port</th><th scope="col" role="columnheader">Address</th><th scope="col" role="columnheader">Access</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody role="rowgroup">
+            {{- range .Items}}
+            <tr role="row" data-preview="{{.ID}}">
+              <td role="cell" data-label="Port">{{.Port}}</td>
+              <td role="cell" data-label="Address"><a class="wrap" href="{{.URL}}" rel="noopener noreferrer" target="_blank">{{.URL}}</a></td>
+              <td role="cell" data-label="Access"><span class="chip{{if eq .Access "public"}} chip-warn{{end}}" data-access>{{.Access}}</span></td>
+              <td role="cell" class="row-actions"><div class="volume-actions">
+                {{- if .Other}}
+                <form method="post" action="/previews/{{.ID}}" hx-post="/previews/{{.ID}}" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+                  <input type="hidden" name="access" value="{{.Other}}">
+                  <button id="preview-access-{{.ID}}" class="btn btn-small" type="submit" aria-label="Make the preview of port {{.Port}} {{.Other}}">Make {{.Other}}</button>
+                </form>
+                {{- end}}
+                <form method="post" action="/previews/{{.ID}}/remove" hx-post="/previews/{{.ID}}/remove" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
+                      hx-confirm="Remove the preview of port {{.Port}}?">
+                  <button id="preview-remove-{{.ID}}" class="btn btn-small" type="submit" aria-label="Remove the preview of port {{.Port}}">Remove</button>
+                </form>
+              </div></td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else}}
+        <div class="empty-state" data-empty="previews">
+          <p class="empty-title">No previews yet</p>
+          <p class="muted">A preview gives a port on this server an address under {{.Domain}}.</p>
+        </div>
+        {{- end}}
+        {{- if .CanAdd}}
+        <form class="preview-form" method="post" action="{{$vm.Href}}/previews" hx-post="{{$vm.Href}}/previews" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors>
+          <div class="preview-form-row">
+            <div class="field">
+              <label for="preview-port">Port</label>
+              <input id="preview-port" type="number" name="port" min="1" max="65535" inputmode="numeric" required placeholder="3000"{{if .Error}} aria-describedby="vm-preview-error"{{end}}>
+            </div>
+            <div class="field">
+              <label for="preview-subdomain">Subdomain <span class="muted">(optional)</span></label>
+              <input id="preview-subdomain" type="text" name="subdomain" maxlength="63" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="preview-hint">
+            </div>
+            {{- if .Choose}}
+            <div class="field">
+              <label for="preview-access">Access</label>
+              <select id="preview-access" name="access">
+                <option value="private">private</option>
+                <option value="public">public</option>
+              </select>
+            </div>
+            {{- end}}
+            <button id="preview-add" class="btn" type="submit">Add preview</button>
+          </div>
+          <span id="preview-hint" class="muted small">Without a subdomain the address is the port, the server and the owner under {{.Domain}}. {{if .Choose}}Private previews open for signed-in users with access to this server; public ones for anyone with the link.{{else}}The template makes every preview {{.Forced}}.{{end}}</span>
+        </form>
+        {{- end}}
         {{- end}}
       </section>
       {{- end}}

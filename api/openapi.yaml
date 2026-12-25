@@ -64,6 +64,8 @@ tags:
     description: The templates a user may make servers from (PRD §7.2, §7.26.4).
   - name: Servers
     description: Servers and their lifecycle (PRD §7.1, §7.4, §13.2).
+  - name: Previews
+    description: HTTP previews of servers' ports (PRD §7.18).
   - name: Volumes
     description: Home and data volumes (PRD §7.9, §13.3).
   - name: Sessions
@@ -3081,6 +3083,154 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VMEventList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/vms/{id}/previews:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: listPreviews
+      tags: [Previews]
+      summary: List a server's previews
+      description: |
+        The server's HTTP previews (PRD §7.18), by port. A server the
+        caller can't see answers `404`.
+      responses:
+        "200":
+          description: The previews.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: addPreview
+      tags: [Previews]
+      summary: Add a preview
+      description: |
+        Adds a preview of a port on the server (PRD §7.18): a URL on the
+        preview domain that forwards HTTP requests and WebSocket upgrades
+        to the port on the server's loopback. The URL's subdomain is
+        `<port>-<server>-<owner>` unless `subdomain` gives another, which
+        must be unique in the installation (`409 subdomain_taken`) and
+        can't start with digits and a hyphen, as the defaults do. The
+        owner's username is written in lowercase with each run of
+        characters a DNS label can't hold as one hyphen; a default over
+        63 characters answers `400`, asking for a `subdomain`. `access`
+        is `private` (signed-in users who can reach the server) or
+        `public` (anyone with the link); left out, it is the access the
+        template forces, or `private`. An access other than the one the
+        template forces answers `409 access_forced`. A server has one
+        preview per port (`409 port_taken`) and at most 20
+        (`409 preview_limit`). An installation without a preview domain
+        answers `409 previews_disabled`, and a server that is
+        `terminating` or `terminated` `409 conflict`. Needs the
+        `vm_control` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewCreate"
+      responses:
+        "201":
+          description: The preview.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/previews/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    patch:
+      operationId: updatePreview
+      tags: [Previews]
+      summary: Change a preview
+      description: |
+        Changes the preview's `subdomain` (an empty one goes back to the
+        default) or `access`, with the rules of adding one. Connections
+        upgraded through the preview, such as WebSockets, are closed. A
+        preview of a server the caller can't see answers `404`. Needs the
+        `vm_control` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewUpdate"
+      responses:
+        "200":
+          description: The preview.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: removePreview
+      tags: [Previews]
+      summary: Remove a preview
+      description: |
+        Removes the preview; its URL answers `404` at once, and
+        connections upgraded through it are closed. Needs the
+        `vm_control` scope.
+      responses:
+        "204":
+          description: Removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -6697,6 +6847,11 @@ components:
           $ref: "#/components/schemas/VMTimers"
         pause:
           $ref: "#/components/schemas/VMPause"
+        previews:
+          type: array
+          description: The server's previews (PRD §7.18), on the detail only.
+          items:
+            $ref: "#/components/schemas/Preview"
         warning:
           $ref: "#/components/schemas/VMWarning"
         agent_missing:
@@ -6804,6 +6959,70 @@ components:
         expires_at:
           type: string
           format: date-time
+    Preview:
+      type: object
+      required: [id, vm_id, port, protocol, subdomain, custom, access, effective_access, url, created_at]
+      properties:
+        id:
+          type: string
+        vm_id:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        protocol:
+          type: string
+          enum: [http]
+        subdomain:
+          type: string
+          description: The label before the preview domain.
+        custom:
+          type: boolean
+          description: Whether the owner chose the subdomain; false for the default `<port>-<server>-<owner>`.
+        access:
+          $ref: "#/components/schemas/PreviewAccess"
+        effective_access:
+          allOf:
+            - $ref: "#/components/schemas/PreviewAccess"
+          description: The access in force, the template's when it forces one (PRD §7.18.2).
+        url:
+          type: string
+          description: The preview's address, with the scheme and port of `server.public_url`.
+        created_at:
+          type: string
+          format: date-time
+    PreviewAccess:
+      type: string
+      enum: [private, public]
+    PreviewList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Preview"
+    PreviewCreate:
+      type: object
+      additionalProperties: false
+      required: [port]
+      properties:
+        port:
+          type: integer
+        subdomain:
+          type: string
+        access:
+          type: string
+    PreviewUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        subdomain:
+          type: string
+          description: The owner's own subdomain, or an empty string for the default.
+        access:
+          type: string
     VMPauseRequest:
       type: object
       additionalProperties: false

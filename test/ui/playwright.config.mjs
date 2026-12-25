@@ -98,6 +98,11 @@ export default defineConfig({
       TIDEPOOL_SERVER_METRICS_LISTEN: "off",
       TIDEPOOL_SERVER_SSH_LISTEN: `127.0.0.1:${process.env.TIDEPOOL_UI_SSH_PORT}`,
       TIDEPOOL_SERVER_AGENT_LISTEN: `127.0.0.1:${process.env.TIDEPOOL_UI_AGENT_PORT}`,
+      // Previews (e2e/previews.spec.mjs): their links have the public
+      // URL's scheme and port, and browsers resolve every name under
+      // localhost to this machine.
+      TIDEPOOL_SERVER_PUBLIC_URL: `http://127.0.0.1:${port}`,
+      TIDEPOOL_USERS_PREVIEW_DOMAIN: "preview.localhost",
       // The admin signs in with this password first and must change it;
       // see e2e/auth.setup.mjs.
       TIDEPOOL_AUTH_BOOTSTRAP_ADMIN: `admin:${temporaryPassword}`,

@@ -221,8 +221,16 @@ var DefaultRules = map[string]Rule{
 	// Re-applying home files (§7.9.2.1, #59): the handler checks the
 	// caller owns the server.
 	"POST /api/vms/{id}/home/apply": {Scope: ScopeVMControl},
-	"GET /api/vms/{id}/events":      {},
-	"GET /api/vms/{id}/stream":      {},
+	// Previews (PRD §7.18, §13.5): the handlers check whose servers
+	// they are. Opening a private preview needs a browser's sign-in,
+	// which its host's cookie is made from.
+	"GET /api/vms/{id}/previews":  {},
+	"POST /api/vms/{id}/previews": {Scope: ScopeVMControl},
+	"PATCH /api/previews/{id}":    {Scope: ScopeVMControl},
+	"DELETE /api/previews/{id}":   {Scope: ScopeVMControl},
+	"GET /previews/authorize":     ruleBrowser,
+	"GET /api/vms/{id}/events":    {},
+	"GET /api/vms/{id}/stream":    {},
 
 	// Volumes (PRD §7.9, §13.3): reading takes any token, and changes
 	// vm_control; the handlers check whose volumes they are.
@@ -277,6 +285,9 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/resume":             ruleBrowser,
 	"POST /vms/{id}/extend":             ruleBrowser,
 	"POST /vms/{id}/home/apply":         ruleBrowser,
+	"POST /vms/{id}/previews":           ruleBrowser,
+	"POST /previews/{id}":               ruleBrowser,
+	"POST /previews/{id}/remove":        ruleBrowser,
 	"GET /ui/vms/stream":                ruleRead,
 
 	// Sessions and recordings (PRD §7.15, §13.4): reading takes any

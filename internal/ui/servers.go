@@ -435,6 +435,9 @@ type serverDetailView struct {
 	TimerError string
 	// HomeApply offers re-applying the owner's home files (§7.9.2.1).
 	HomeApply bool
+	// Previews is the previews card, nil when previews aren't served
+	// (previews.go).
+	Previews *previewsView
 }
 
 // detailError is why a timers card's form was refused, and which form:
@@ -591,7 +594,15 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		return
 	}
 	warningActions(&d.VM, d.Forms, "")
-	d.Forms.Field, d.TimerError = derr.Field, derr.Message
+	if d.Previews, err = u.previewsCard(r, v); err != nil {
+		u.serversFailed(w, r, err)
+		return
+	}
+	if derr.Field == previewField {
+		d.Previews.Error = derr.Message
+	} else {
+		d.Forms.Field, d.TimerError = derr.Field, derr.Message
+	}
 	d.Progress, d.ReadyIn = progress(evs, v.State)
 	d.Announce = v.Name + " is " + string(v.State) + "."
 	if n := len(d.Progress); n > 0 {

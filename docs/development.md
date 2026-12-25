@@ -216,6 +216,7 @@ The OpenTofu runner (`internal/providers/tofu`) copies a module into the call's 
 | `internal/audit/` | The audit log: recording, search, export, retention and purge, with its admin API in `auditapi/`. |
 | `internal/events/` | The in-process publish/subscribe hub and its Server-Sent Events streams. |
 | `internal/activity/` | The activity feed: recording, listing, filters and retention, with `GET /api/events` in `activityapi/`. |
+| `internal/previews/` | HTTP previews of a server's ports (PRD §7.18): the previews of a server, the proxy that serves the preview domain through the agents' tunnels, and the API in `previewsapi/`. |
 | `internal/recording/` | Sessions and their recordings (PRD §7.15): the gateway hook that records them as asciicast, startup recovery, and the API in `recordingapi/`. |
 | `internal/query/` | The search language's parser and its compiler to SQL. |
 | `internal/store/migrations/` | The database schema, as numbered SQL files (see [adding a migration](#adding-a-migration)). |

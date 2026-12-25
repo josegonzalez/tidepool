@@ -28,6 +28,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/previews"
+	"github.com/josegonzalez/tidepool/internal/previews/previewsapi"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas/quotasapi"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -74,7 +76,10 @@ func newServersAPIOn(t *testing.T, p providers.Provider) *serversAPI {
 	srv := server.New(server.Options{Config: func() *config.Config { return s.Config }, Logger: slog.New(slog.DiscardHandler), Clock: s.Clock,
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
-			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
+			pv := previews.New(previews.Options{Store: s.Store, Recorder: s.Recorder, Feed: s.Feed, Servers: s.Service.Get,
+				Versions: s.Templates.Version, Config: func() *config.Config { return s.Config }, Clock: s.Clock})
+			vmsapi.Mount(vmsapi.Options{Service: s.Service, Permissions: perms, Previews: previewsapi.ListJSON(pv)})(r)
+			previewsapi.Mount(previewsapi.Options{Service: pv, Servers: s.Service})(r)
 			vmsapi.MountVolumes(vmsapi.Options{Service: s.Service, Permissions: perms})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: s.keys, VMs: s.Service})(r)
 			quotasapi.Mount(quotasapi.Options{Service: s.Quotas})(r)

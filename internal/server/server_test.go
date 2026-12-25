@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -493,5 +494,52 @@ func TestClientIP(t *testing.T) {
 				t.Errorf("ClientIP = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHosts(t *testing.T) {
+	t.Parallel()
+	var ui int
+	h := newHarness(t, func(o *Options) {
+		o.Middleware = []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ui++; next.ServeHTTP(w, r) })
+		}}
+		o.Hosts = []Host{{Label: "preview", Match: func(r *http.Request) bool { return r.Host == "app.preview.example.com" },
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/boom" {
+					panic("boom")
+				}
+				_, _ = io.WriteString(w, r.Method+" "+RequestID(r.Context()))
+			})}}
+	})
+	// The site's handler gets the request as it came, with none of the
+	// router's middleware or routes: /healthz and HEAD are its own.
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, httptest.NewRequest(method, "http://app.preview.example.com/healthz", nil))
+		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), method+" ") || rec.Body.String() == method+" " {
+			t.Errorf("%s on the site = %d %q", method, rec.Code, rec.Body)
+		}
+	}
+	if ui != 0 {
+		t.Errorf("the router's middleware saw %d of the site's requests", ui)
+	}
+	rec := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://app.preview.example.com/boom", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("a panic on the site = %d", rec.Code)
+	}
+	h.api.Serve(t, h.srv.Handler(), get("/healthz"))
+	if ui != 1 {
+		t.Errorf("the router saw %d requests for its own host", ui)
+	}
+	// The site's requests are counted under its label, whatever their
+	// path.
+	body := string(h.api.Serve(t, h.srv.MetricsHandler(), get("/metrics")).Body)
+	if want := `tidepool_http_requests_total{code="200",method="GET",route="preview"} 1`; !strings.Contains(body, want) {
+		t.Errorf("metrics lack %s", want)
+	}
+	if strings.Contains(body, "/boom") {
+		t.Error("metrics name the site's path")
 	}
 }
