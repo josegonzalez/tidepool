@@ -178,8 +178,19 @@ func (s TemplateSpec) AuditMap() map[string]any {
 				if c, ok := fm["content"].(string); ok {
 					fm["content"] = ScriptDigest(c)
 				}
+				// The audit log drops keys that read as secrets, and a
+				// ref's name is none: it is listed as the file's ref.
+				if ref, ok := fm["secret"]; ok {
+					fm["ref"] = ref
+					delete(fm, "secret")
+				}
 			}
 		}
+	}
+	// Secret refs hold no values, so they are listed whole, as refs.
+	if refs, ok := m["secret_refs"]; ok {
+		m["refs"] = refs
+		delete(m, "secret_refs")
 	}
 	return m
 }

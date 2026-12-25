@@ -77,6 +77,10 @@ type Config struct {
 	// DiscoverySources are discovery sources declared in the file
 	// (§7.35.13), which win over a database source of the same name.
 	DiscoverySources DiscoverySources `yaml:"discovery_sources" secret:"false"`
+	// SecretStores are secret stores declared in the file (§7.19.2),
+	// which win over a database store of the same name. They hold no
+	// credential.
+	SecretStores SecretStores `yaml:"secret_stores" secret:"false"`
 	// The notifications block (email and webhooks, §7.32) comes with
 	// M12.1; until then the key is refused like any unknown key.
 }
@@ -709,6 +713,9 @@ func (c *Config) finish() {
 		c.DiscoverySources = DiscoverySources{}
 	}
 	c.DiscoverySources.finish()
+	if c.SecretStores == nil {
+		c.SecretStores = SecretStores{}
+	}
 	if c.Auth.Proxy.TrustedProxies == nil {
 		c.Auth.Proxy.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)
 		return

@@ -14,6 +14,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/homeseed"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 )
 
 // Home seeding (§7.9.2.1). A home is new until a run of its server
@@ -161,10 +162,14 @@ func (s *Service) homeSeededTx(ctx context.Context, tx *sql.Tx, id string) error
 
 // HomeSeed is what seeds a server owner's home: the template version's
 // home files and then the owner's, their text rendered, and the owner's
-// archives, oldest first.
+// archives, oldest first. A file with a Secret holds that secret's
+// value, which the agent fetches from Sources, by the file's index, in
+// one of Stores (§7.19); the control server never has it.
 type HomeSeed struct {
 	Files    []homeseed.File
 	Archives []homefiles.Archive
+	Sources  map[int]SecretFetch
+	Stores   []secrets.Store
 }
 
 // HomeSeed returns the seed of the server's owner's home (§7.9.2.1).
@@ -191,6 +196,12 @@ func (s *Service) HomeSeed(ctx context.Context, id string) (HomeSeed, error) {
 	vars.Name, vars.Email = name.String, email.String
 	vars.ServerName, vars.ServerRegion, vars.TemplateName, vars.URL = v.Name, v.Region, v.TemplateName, s.cfg().Server.PublicURL
 	files := append([]homeseed.File(nil), ver.Settings.HomeFiles...)
+	mine := len(files)
+	ss, err := s.serverSecrets(ctx, v.OwnerID, ver.Settings,
+		secrets.Vars{Username: vars.Username, ServerName: v.Name, ServerID: v.ID, TemplateName: v.TemplateName})
+	if err != nil {
+		return HomeSeed{}, fmt.Errorf("vms: reading the secret refs of %s: %w", id, err)
+	}
 	var out HomeSeed
 	if s.homes != nil {
 		own, err := s.homes.SeedFiles(ctx, v.OwnerID)
@@ -202,16 +213,36 @@ func (s *Service) HomeSeed(ctx context.Context, id string) (HomeSeed, error) {
 			return HomeSeed{}, err
 		}
 	}
-	for _, f := range files {
+	var sources []SecretFetch
+	for i, f := range files {
 		mode, err := homeseed.ParseMode(f.Mode)
-		if err != nil || f.Secret != "" {
+		if err != nil {
 			// Validation refuses these; one stored before a rule changed
 			// is left out.
+			continue
+		}
+		if f.Secret != "" {
+			// A template's file names a template ref, and the owner's
+			// one of their own. A ref that is gone can't be fetched.
+			refs, src := ss.template, SecretFetch{Ref: secrets.Ref{Name: f.Secret}}
+			if i >= mine {
+				refs, src.User = ss.user, true
+			}
+			if at := slices.IndexFunc(refs, func(r SecretFetch) bool { return r.Name == f.Secret }); at >= 0 {
+				src = refs[at]
+			}
+			if out.Sources == nil {
+				out.Sources = map[int]SecretFetch{}
+			}
+			out.Sources[len(out.Files)] = src
+			sources = append(sources, src)
+			out.Files = append(out.Files, homeseed.File{Path: f.Path, Mode: homeseed.FormatMode(mode), Secret: f.Secret})
 			continue
 		}
 		out.Files = append(out.Files, homeseed.File{Path: f.Path, Mode: homeseed.FormatMode(mode),
 			Content: homeseed.Render(f.Content, vars)})
 	}
+	out.Stores = ss.storesOf(sources)
 	return out, nil
 }
 

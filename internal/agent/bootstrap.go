@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -291,6 +292,11 @@ func (b *booter) stop() {
 func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap) []byte {
 	b.log.Info("agent: bootstrapping the server", slog.String("run", run), slog.Int("steps", len(p.Steps)))
 	b.homeNew.Store(nil)
+	if !slices.Contains(p.Steps, gen.Secrets) {
+		// A server without secret refs keeps no secret variables, as
+		// one whose refs were all removed since its last run.
+		b.steps.clearSecretEnv()
+	}
 	for _, step := range p.Steps {
 		if err := b.step(ctx, run, step, p); err != nil {
 			return fit(tunnel.MaxBootstrapBody, keepStart(err.Error(), maxReportedError), "", func(e string) any {
@@ -404,6 +410,8 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 		return func(ctx context.Context) (string, error) { return b.networkMount(ctx, p) }, stepTimeout
 	case gen.HomeSeed:
 		return func(ctx context.Context) (string, error) { return b.homeSeed(ctx, p) }, homeSeedTimeout
+	case gen.Secrets:
+		return func(ctx context.Context) (string, error) { return b.steps.secrets(ctx, p) }, stepTimeout
 	case gen.Mounts:
 		var vols []gen.AgentVolume
 		if p.Volumes != nil {

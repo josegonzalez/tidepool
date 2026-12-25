@@ -405,3 +405,52 @@ func TestDeleteUserTx(t *testing.T) {
 		}
 	}
 }
+
+func TestFileSecrets(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var ie *homefiles.InputError
+	// A file may hold the value of one of the user's own secret refs.
+	if _, err := e.st.DB().Exec(`INSERT INTO secret_refs (id, owner_kind, owner_id, name, store, remote_path, key, target_kind,
+		target, mode, created_at, updated_at) VALUES ('R1', 'user', 'u1', 'npm', 'vault', 'p', '', 'none', '', '', ?, ?)`, start, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateFile(e.ctx, "u2", homeseed.File{Path: ".npmrc", Secret: "npm"}); !errors.As(err, &ie) || ie.Field != "secret" {
+		t.Errorf("another user's secret ref = %v", err)
+	}
+	held, err := e.svc.CreateFile(e.ctx, "u1", homeseed.File{Path: ".npmrc", Mode: "0600", Secret: "npm"})
+	if err != nil || held.Secret != "npm" || held.Seed().Secret != "npm" {
+		t.Fatalf("a file that holds a secret = %+v, %v", held, err)
+	}
+	text, none, npm, missing := "registry=x", "", "npm", "nope"
+	if held, err = e.svc.UpdateFile(e.ctx, "u1", held.ID, homefiles.Change{Content: &text}); err != nil || held.Secret != "" ||
+		held.Content != text {
+		t.Errorf("content replacing a secret = %+v, %v", held, err)
+	}
+	if held, err = e.svc.UpdateFile(e.ctx, "u1", held.ID, homefiles.Change{Secret: &npm}); err != nil || held.Secret != "npm" ||
+		held.Content != "" {
+		t.Errorf("a secret replacing content = %+v, %v", held, err)
+	}
+	if _, err := e.svc.UpdateFile(e.ctx, "u1", held.ID, homefiles.Change{Secret: &missing}); !errors.As(err, &ie) || ie.Field != "secret" {
+		t.Errorf("a secret ref that isn't there = %v", err)
+	}
+	if held, err = e.svc.UpdateFile(e.ctx, "u1", held.ID, homefiles.Change{Secret: &none, Content: &text}); err != nil ||
+		held.Secret != "" || held.Content != text {
+		t.Errorf("both given = %+v, %v", held, err)
+	}
+	if err := e.svc.DeleteFile(e.ctx, "u1", held.ID); err != nil {
+		t.Fatal(err)
+	}
+	details, err := e.st.DB().Query(`SELECT details FROM audit_events WHERE action = 'home_file.create'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = details.Close() }()
+	for details.Next() {
+		var d string
+		_ = details.Scan(&d)
+		if !strings.Contains(d, `"ref":"npm"`) {
+			t.Errorf("the audit log doesn't name the file's ref: %s", d)
+		}
+	}
+}

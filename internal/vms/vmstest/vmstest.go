@@ -35,6 +35,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 	"github.com/josegonzalez/tidepool/internal/quotas"
+	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -84,6 +85,8 @@ type Env struct {
 
 	// Homes are the users' home files and archives (§7.9.2.1).
 	Homes *homefiles.Service
+	// Secrets are the secret stores and the users' secret refs (§7.19).
+	Secrets *secretstores.Service
 	// HomeApply answers the Service's home applies, which fail when it
 	// is nil, as for a server without a tunnel. Set it before the test
 	// applies.
@@ -167,6 +170,7 @@ func New(tb testing.TB, p providers.Provider) *Env {
 		Clock: e.Clock, Logger: logger})
 	e.Quotas = quotas.New(quotas.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Config: conf, Clock: e.Clock, Logger: logger})
 	e.Homes = homefiles.New(homefiles.Options{Store: e.Store, Recorder: e.Recorder, Clock: e.Clock})
+	e.Secrets = secretstores.New(secretstores.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock})
 	homeApply := func(ctx context.Context, id string, prev *homeseed.Preview) (homeseed.Result, error) {
 		if e.HomeApply == nil {
 			return homeseed.Result{}, errors.New("vmstest: no tunnel")
@@ -175,7 +179,7 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	}
 	e.Service, err = vms.New(tb.Context(), vms.Options{Store: e.Store, Recorder: e.Recorder, Feed: feed, Queue: e.Queue,
 		Providers: e.Providers, Templates: e.Templates, Enroll: e.Enroll, Quotas: e.Quotas, Config: conf, SSHCAKey: e.PKI.SSHCAPublicKey,
-		Homes: e.Homes, HomeApply: homeApply, Clock: e.Clock, Logger: logger, Unmount: e.unmounter, HomeCredentials: e.HomeCreds.Values, SyncPush: func(ctx context.Context, id string) error {
+		Homes: e.Homes, Secrets: e.Secrets, HomeApply: homeApply, Clock: e.Clock, Logger: logger, Unmount: e.unmounter, HomeCredentials: e.HomeCreds.Values, SyncPush: func(ctx context.Context, id string) error {
 			if e.SyncPush == nil {
 				return errNoAgent
 			}

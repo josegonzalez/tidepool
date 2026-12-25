@@ -42,8 +42,12 @@ type homeFilesData struct {
 	NewPath    string
 	NewMode    string
 	NewContent string
+	NewSecret  string
 	EditID     string
-	Archives   []archiveRow
+	// Secrets are the names of the user's secret refs, one of which a
+	// file can hold the value of instead of content (§7.19).
+	Secrets  []string
+	Archives []archiveRow
 	// Used and Limit are the archives' bytes, as text, and LimitMB and
 	// EachMB the limits.
 	Used   string
@@ -54,7 +58,11 @@ type homeFilesData struct {
 // homeFileRow is one home file.
 type homeFileRow struct {
 	ID, Path, Mode, Content string
-	Updated                 dateText
+	// Secret is the secret ref whose value the file holds, and Secrets
+	// the refs to choose from.
+	Secret  string
+	Secrets []string
+	Updated dateText
 }
 
 // archiveRow is one uploaded archive.
@@ -93,9 +101,18 @@ func (u *UI) homeFilesView(r *http.Request) (*homeFilesData, error) {
 	v := &homeFilesData{Tabs: u.homeTabs(r, homeFilesPath), MaxFiles: homeseed.MaxFiles, MaxFileKiB: homeseed.MaxFileBytes >> 10,
 		NewMode: homeseed.FormatMode(homeseed.DefaultMode), EachMB: homeseed.MaxArchiveBytes >> 20,
 		Limit: formatBytes(homeseed.MaxArchivesBytes)}
+	if u.secrets != nil {
+		refs, err := u.secrets.UserRefs(r.Context(), p.User.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, ref := range refs {
+			v.Secrets = append(v.Secrets, ref.Name)
+		}
+	}
 	for _, f := range files {
 		v.Files = append(v.Files, homeFileRow{ID: f.ID, Path: f.Path, Mode: homeseed.FormatMode(f.Mode), Content: f.Content,
-			Updated: dateOf(f.UpdatedAt)})
+			Secret: f.Secret, Secrets: v.Secrets, Updated: dateOf(f.UpdatedAt)})
 	}
 	var used int64
 	for _, a := range archives {
@@ -171,10 +188,15 @@ func (u *UI) homeFilesPage(w http.ResponseWriter, r *http.Request) {
 	u.showHome(w, r, homeNotices[r.URL.Query().Get("done")], nil, nil)
 }
 
-// homeFileInput reads a home file's form.
+// homeFileInput reads a home file's form. A file that holds a secret
+// has no content of its own.
 func homeFileInput(r *http.Request) homeseed.File {
-	return homeseed.File{Path: strings.TrimSpace(r.PostForm.Get("path")), Mode: strings.TrimSpace(r.PostForm.Get("mode")),
-		Content: strings.ReplaceAll(r.PostForm.Get("content"), "\r\n", "\n")}
+	f := homeseed.File{Path: strings.TrimSpace(r.PostForm.Get("path")), Mode: strings.TrimSpace(r.PostForm.Get("mode")),
+		Content: strings.ReplaceAll(r.PostForm.Get("content"), "\r\n", "\n"), Secret: r.PostForm.Get("secret")}
+	if f.Secret != "" {
+		f.Content = ""
+	}
+	return f
 }
 
 func (u *UI) addHomeFile(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +206,9 @@ func (u *UI) addHomeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	in := homeFileInput(r)
 	if _, err := u.homes.CreateFile(r.Context(), principal(r).User.ID, in); err != nil {
-		u.showHome(w, r, "", err, func(v *homeFilesData) { v.NewPath, v.NewMode, v.NewContent = in.Path, in.Mode, in.Content })
+		u.showHome(w, r, "", err, func(v *homeFilesData) {
+			v.NewPath, v.NewMode, v.NewContent, v.NewSecret = in.Path, in.Mode, in.Content, in.Secret
+		})
 		return
 	}
 	seeOther(w, homeFilesPath+"?done=added")
@@ -197,13 +221,13 @@ func (u *UI) saveHomeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	in, id := homeFileInput(r), chi.URLParam(r, "id")
 	_, err := u.homes.UpdateFile(r.Context(), principal(r).User.ID, id,
-		homefiles.Change{Path: &in.Path, Mode: &in.Mode, Content: &in.Content})
+		homefiles.Change{Path: &in.Path, Mode: &in.Mode, Content: &in.Content, Secret: &in.Secret})
 	if err != nil {
 		u.showHome(w, r, "", err, func(v *homeFilesData) {
 			v.EditID = id
 			for i := range v.Files {
 				if v.Files[i].ID == id {
-					v.Files[i].Path, v.Files[i].Mode, v.Files[i].Content = in.Path, in.Mode, in.Content
+					v.Files[i].Path, v.Files[i].Mode, v.Files[i].Content, v.Files[i].Secret = in.Path, in.Mode, in.Content, in.Secret
 				}
 			}
 		})

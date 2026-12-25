@@ -56,6 +56,15 @@ func TestCheckFiles(t *testing.T) {
 			t.Errorf("no %s problem in %v", f, p)
 		}
 	}
+	// A file holds text or a secret ref's value, by the ref's name.
+	if p := CheckFile(File{Path: ".npmrc", Secret: "npm-token"}); len(p) != 0 {
+		t.Errorf("a file that holds a secret: %v", p)
+	}
+	for _, f := range []File{{Path: "a", Secret: "Not A Name"}, {Path: "a", Secret: "npm", Content: "x"}} {
+		if p := CheckFile(f); len(p) != 1 || p[0].Field != "secret" {
+			t.Errorf("%+v: %v", f, p)
+		}
+	}
 	if p[len(p)-1].Index != 2 || !strings.Contains(p[len(p)-1].Msg, "twice") {
 		t.Errorf("last problem = %+v, want the duplicate", p[len(p)-1])
 	}

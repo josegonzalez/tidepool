@@ -10,7 +10,7 @@ import (
 )
 
 // TestOffboardCleanups runs the server's offboarding cleanups on a user
-// with home files and a home credential, then again with nothing left.
+// with home files, a home credential and a secret ref, then again with nothing left.
 func TestOffboardCleanups(t *testing.T) {
 	t.Parallel()
 	st := storetest.New(t)
@@ -24,6 +24,8 @@ func TestOffboardCleanups(t *testing.T) {
 		{`INSERT INTO home_files (id, user_id, path, mode, content, created_at, updated_at)
 			VALUES ('f1', 'u1', '.bashrc', 420, 'x', ?, ?)`, []any{now, now}},
 		{`INSERT INTO home_credentials (user_id, name, value, set_at) VALUES ('u1', 'keytab', 'sealed', ?)`, []any{now}},
+		{`INSERT INTO secret_refs (id, owner_kind, owner_id, name, store, remote_path, key, target_kind, target, mode, created_at,
+			updated_at) VALUES ('r1', 'user', 'u1', 'npm', 'vault', 'p', '', 'env', 'NPM_TOKEN', '', ?, ?)`, []any{now, now}},
 	} {
 		if _, err := st.DB().Exec(q.sql, q.args...); err != nil {
 			t.Fatal(err)
@@ -54,6 +56,9 @@ func TestOffboardCleanups(t *testing.T) {
 	}
 	if names, ok := got["home_creds"].([]string); !ok || len(names) != 1 || names[0] != "keytab" {
 		t.Errorf("home_creds = %v", got["home_creds"])
+	}
+	if names, ok := got["refs"].([]string); !ok || len(names) != 1 || names[0] != "npm" {
+		t.Errorf("refs = %v", got["refs"])
 	}
 	if again := run(); len(again) != 0 {
 		t.Errorf("again = %v", again)

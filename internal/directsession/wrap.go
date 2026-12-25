@@ -57,6 +57,12 @@ type WrapOptions struct {
 	// owns it and only root may write it.
 	ShellFile string
 	ShellsDir string
+	// SecretEnvDir holds each account's secret variables (§7.19), which
+	// the session's process gets; SecretEnvDir when empty.
+	SecretEnvDir string
+	// trusted reports whether a file or a folder is one only root may
+	// change; rootOnly when nil.
+	trusted func(os.FileInfo) bool
 	// MoshServers are where mosh-server may be, by absolute path, so
 	// what the session's environment says can't change it;
 	// defaultMoshServers when nil.
@@ -387,7 +393,10 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	}
 	w.link = newLink(w, c, acc)
 	defer w.link.kill()
-	cmd := &exec.Cmd{Path: argv[0], Args: argv[1:], Env: w.o.Environ, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	// The session's process gets the account's secret variables; the
+	// recorder, this process, never takes them.
+	cmd := &exec.Cmd{Path: argv[0], Args: argv[1:], Env: w.o.secretEnv(w.o.Environ),
+		SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
 	if !strings.Contains(argv[0], "/") {
 		if p, err := exec.LookPath(argv[0]); err == nil {
 			cmd.Path = p

@@ -46,6 +46,9 @@ const (
 	// inputHomeFiles is the home files' count and a link to their page,
 	// which edits them (tplhome.go): they aren't the form's.
 	inputHomeFiles = "homefiles"
+	// inputSecretRefs is the secret refs' count and a link to the same
+	// page, which edits them too.
+	inputSecretRefs = "secretrefs"
 )
 
 // fieldDef is one field of the editor.
@@ -127,6 +130,8 @@ var editorRows = []rowDef{
 		choice("home_seed.mode", "Seed", "files", "volume"), {Key: "home_files", Label: "Home files", Input: inputHomeFiles},
 		text("home_seed.snapshot", "snapshot", widthMid), check("home_seed.user_snapshots", "users may seed from snapshots"),
 	}},
+	{Label: "Secrets", Fields: []fieldDef{{Key: "secret_refs", Label: "Secret refs", Input: inputSecretRefs}},
+		Note: "fetched by each server from a secret store, and given to the owner's sessions as variables or files"},
 	{Label: "Network", Fields: []fieldDef{
 		choice("network.mode", "Mode", "private", "public"), check("network.direct_access", "direct access"),
 		choice("network.reachability", "reachability", "tunnel", "private_network"),
@@ -246,8 +251,10 @@ type templateEditor struct {
 	Hidden   bool
 	Rows     []editorRow
 	Versions []versionView
-	// HomeFiles is how many home files the current version has.
-	HomeFiles int
+	// HomeFiles is how many home files the current version has, and
+	// SecretRefs how many secret refs.
+	HomeFiles  int
+	SecretRefs int
 	// Error explains a failed save, and Problems lists what makes the
 	// template invalid.
 	Error    string
@@ -382,7 +389,8 @@ func published(t templates.Template) fieldState {
 // editorFor is the editor showing t at its current version.
 func (u *UI) editorFor(t templates.Template, vs []templates.Version) *templateEditor {
 	e := &templateEditor{ID: t.ID, Name: t.Name, PublishedName: t.Name, Source: t.Source, Version: t.Version, BaseVersion: t.Version,
-		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems, HomeFiles: len(t.Settings.HomeFiles)}
+		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems, HomeFiles: len(t.Settings.HomeFiles),
+		SecretRefs: len(t.Settings.SecretRefs)}
 	e.Rows = u.withFloor(editorRowsFor(published(t), published(t), u.templates.Base().FlatValues(), t.Problems))
 	for _, v := range vs {
 		by := v.PublishedByName
@@ -408,7 +416,7 @@ func submitted(r *http.Request, base map[string]string, current map[string]bool)
 	spec := map[string]string{}
 	for _, row := range editorRows {
 		for _, f := range row.Fields {
-			if f.Input == inputHomeFiles {
+			if f.Input == inputHomeFiles || f.Input == inputSecretRefs {
 				continue
 			}
 			var v string
@@ -544,8 +552,9 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 		baseVersion = n
 	}
 	if !t.ReadOnly() {
-		// The home files are edited on their own page, and kept.
-		spec = spec.WithHomeFiles(t.Settings.HomeFiles)
+		// The home files and secret refs are edited on their own page,
+		// and kept.
+		spec = spec.WithHomeFiles(t.Settings.HomeFiles).WithSecretRefs(t.Settings.SecretRefs)
 		change.Spec = &spec
 		change.BaseVersion = &baseVersion
 	}

@@ -236,11 +236,14 @@ func TestHomeSeedFaults(t *testing.T) {
 		t.Errorf("archive without servers = %v", err)
 	}
 	e.exec(`ALTER TABLE vms_away RENAME TO vms`)
-	// A file stored before a rule refused it is left out.
+	// A file stored before a rule refused it is left out, and one that
+	// names a secret ref the template doesn't have is sent as one that
+	// can't be fetched.
 	e.exec(`UPDATE template_versions SET spec = json_set(spec, '$.home_files[0].mode', '9999', '$.home_files[1].secret', 'ref')
 		WHERE template_id = ?`, v.TemplateID)
-	if seed, err := e.svc.HomeSeed(t.Context(), v.ID); err != nil || len(seed.Files) != 0 {
-		t.Errorf("seed of refused files = %+v, %v", seed.Files, err)
+	if seed, err := e.svc.HomeSeed(t.Context(), v.ID); err != nil || len(seed.Files) != 1 || seed.Files[0].Secret != "ref" ||
+		seed.Files[0].Content != "" || seed.Sources[0].Available || seed.Sources[0].User || len(seed.Stores) != 0 {
+		t.Errorf("seed of refused files = %+v, %v", seed, err)
 	}
 }
 

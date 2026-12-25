@@ -283,5 +283,23 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"providers modules": func() (cli.Command, error) {
 			return &ProvidersModulesCommand{apiCommand: api()}, nil
 		},
+		"secret-stores list": func() (cli.Command, error) {
+			return &SecretStoresListCommand{apiCommand: api()}, nil
+		},
+		"secret-stores show": func() (cli.Command, error) {
+			return &SecretStoresShowCommand{apiCommand: api()}, nil
+		},
+		"secret-stores create": func() (cli.Command, error) {
+			return &SecretStoresCreateCommand{apiCommand: api()}, nil
+		},
+		"secret-stores edit": func() (cli.Command, error) {
+			return &SecretStoresEditCommand{apiCommand: api()}, nil
+		},
+		"secret-stores delete": func() (cli.Command, error) {
+			return &SecretStoresDeleteCommand{apiCommand: api()}, nil
+		},
+		"secrets list": func() (cli.Command, error) {
+			return &SecretsListCommand{apiCommand: api()}, nil
+		},
 	}
 }

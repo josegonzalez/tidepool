@@ -31,6 +31,18 @@
           <span class="muted small">At most {{.MaxFileKiB}} KiB. These variables are replaced: <code>{{"{{"}}user.username}}</code>, <code>{{"{{"}}user.name}}</code>, <code>{{"{{"}}user.email}}</code>, <code>{{"{{"}}server.name}}</code>, <code>{{"{{"}}server.region}}</code>, <code>{{"{{"}}template.name}}</code> and <code>{{"{{"}}tidepool.url}}</code>.</span>
         </div>
       </div>
+      {{- if .Secrets}}
+      <div class="form-row">
+        <label class="caption" for="file_secret">From a secret</label>
+        <div class="field">
+          <select id="file_secret" name="secret">
+            <option value="">No, use the content above</option>
+            {{- range .Secrets}}<option value="{{.}}"{{if eq . $.Page.NewSecret}} selected{{end}}>{{.}}</option>{{end}}
+          </select>
+          <span class="muted small">One of your <a href="/account/secrets">secret refs</a>, whose value the file holds instead of the content. The server fetches it from the store as it writes the file.</span>
+        </div>
+      </div>
+      {{- end}}
       <div class="form-actions"><button class="btn btn-primary" type="submit">Add file</button></div>
     </form>
   </section>
@@ -42,7 +54,7 @@
       {{- range .Files}}
       <li class="home-file" data-file="{{.Path}}">
         <details{{if eq .ID $edit}} open{{end}}>
-          <summary><span class="mono">{{.Path}}</span> <span class="muted small mono">{{.Mode}}</span> <span class="muted small">updated <time datetime="{{.Updated.ISO}}">{{.Updated.Text}}</time></span></summary>
+          <summary><span class="mono">{{.Path}}</span> <span class="muted small mono">{{.Mode}}</span>{{with .Secret}} <span class="chip" data-secret>secret {{.}}</span>{{end}} <span class="muted small">updated <time datetime="{{.Updated.ISO}}">{{.Updated.Text}}</time></span></summary>
           <form method="post" action="/account/home/files/{{.ID}}" hx-post="/account/home/files/{{.ID}}" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors>
             <div class="form-row">
               <label class="caption" for="path-{{.ID}}">Path</label>
@@ -56,6 +68,18 @@
               <label class="caption" for="content-{{.ID}}">Content</label>
               <div class="field"><textarea id="content-{{.ID}}" name="content" class="mono" rows="6" spellcheck="false">{{.Content}}</textarea></div>
             </div>
+            {{- if or .Secrets .Secret}}
+            <div class="form-row">
+              <label class="caption" for="secret-{{.ID}}">From a secret</label>
+              <div class="field">
+                <select id="secret-{{.ID}}" name="secret">
+                  <option value="">No, use the content above</option>
+                  {{- $secret := .Secret}}
+                  {{- range .Secrets}}<option value="{{.}}"{{if eq . $secret}} selected{{end}}>{{.}}</option>{{end}}
+                </select>
+              </div>
+            </div>
+            {{- end}}
             <div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
           </form>
           <form method="post" action="/account/home/files/{{.ID}}/delete" hx-post="/account/home/files/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors

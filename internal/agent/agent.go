@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -79,6 +80,9 @@ type Options struct {
 	// Dial makes the TCP connections to the agent listener; a
 	// net.Dialer's when nil.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// SecretsHTTP makes the requests to secret stores (§7.19); a client
+	// that follows no redirect when nil.
+	SecretsHTTP *http.Client
 
 	// Executable is the agent's own binary, which an upgrade replaces
 	// (§7.6.4); upgrades are off when it is empty.
@@ -219,10 +223,12 @@ func New(o Options) (*Agent, error) {
 	a.out = &sender{}
 	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.off = newOffliner(o.System, o.StateDir, a.clock, a.log, a.sshd.managed)
-	seeder := &homeSeeder{fetch: a.seedFetch, download: a.seedDownload, stateDir: o.StateDir, write: execWriter(o.Executable)}
+	fetcher := a.newSecretFetcher(o.SecretsHTTP)
+	seeder := &homeSeeder{fetch: a.seedFetch, download: a.seedDownload, stateDir: o.StateDir, write: execWriter(o.Executable),
+		secrets: fetcher}
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
 		installs: &shellInstalls{}, clock: a.clock,
-		seeder: seeder}, out: a.out, sleep: a.sleep, log: a.log}
+		seeder: seeder, fetcher: fetcher}, out: a.out, sleep: a.sleep, log: a.log}
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report

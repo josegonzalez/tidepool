@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/loginshell"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 )
 
 // Bootstrap steps (§7.4.1), in the order the agent runs them: the home
@@ -27,8 +28,9 @@ import (
 // root before the user exists (§7.20.2), a network home is mounted
 // (§7.9.6, StepNetworkMount in networkhome.go, only for a network home),
 // the owner's account is made, and a sync home is restored into it
-// (§7.9.5, StepSyncRestore in sync.go), only for a sync home server, and a new home is seeded (§7.9.2.1,
-// homeseed.go).
+// (§7.9.5, StepSyncRestore in sync.go), only for a sync home server, the
+// server's secrets are fetched (§7.19, StepSecrets in secrets.go), and a
+// new home is seeded (§7.9.2.1, homeseed.go).
 const (
 	StepMounts      = "mounts"
 	StepSSHD        = "sshd"
@@ -37,7 +39,7 @@ const (
 )
 
 // Steps lists the steps in order.
-var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore, StepHomeSeed}
+var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore, StepSecrets, StepHomeSeed}
 
 // A step's statuses in the progress log.
 const (
@@ -126,6 +128,9 @@ type Plan struct {
 	NetworkHome *NetworkHomePlan
 	// HomeSeed is set when the run seeds the owner's home.
 	HomeSeed *HomeSeedPlan
+	// Secrets is what the secrets step fetches (§7.19), nil when the
+	// server has no secret refs. It holds no value.
+	Secrets *SecretsPlan
 }
 
 // Account is a user's account on a server.
@@ -177,15 +182,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		claimPending bool
 		homeMode     string
 		loginShell   string
+		name         string
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, '') FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, ''), v.name FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
 		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
-			&claimPending, &homeMode, &loginShell)
+			&claimPending, &homeMode, &loginShell, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -232,6 +238,13 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		if p.HomeSeed, err = s.homeSeedPlan(ctx, id, set); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading whether the home of %s is new: %w", id, err)
 		}
+		// Secrets, like home credentials, are the owner's: an unclaimed
+		// pool server has none (§7.5).
+		ss, err := s.serverSecrets(ctx, ownerID, set, secrets.Vars{Username: username, ServerName: name, ServerID: id, TemplateName: cur.Name})
+		if err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the secret refs of %s: %w", id, err)
+		}
+		p.Secrets = ss.plan()
 	}
 	if s.sshCAKey != nil {
 		p.CAKey = s.sshCAKey()
@@ -260,6 +273,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		case step == StepSyncRestore && p.Sync == nil:
 		case step == StepNetworkMount && p.NetworkHome == nil:
 		case step == StepHomeSeed && p.HomeSeed == nil:
+		case step == StepSecrets && p.Secrets == nil:
 		case step == StepAccount && unclaimed:
 			// A pool server waits for its user: a claim makes the account.
 		default:

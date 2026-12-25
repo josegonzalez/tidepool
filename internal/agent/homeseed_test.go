@@ -86,16 +86,8 @@ func testSeeder(t *testing.T, s *seedArchive, home string) *homeSeeder {
 	}
 }
 
-func homeFile(path, mode, content string) struct {
-	Content string `json:"content"`
-	Mode    string `json:"mode"`
-	Path    string `json:"path"`
-} {
-	return struct {
-		Content string `json:"content"`
-		Mode    string `json:"mode"`
-		Path    string `json:"path"`
-	}{Content: content, Mode: mode, Path: path}
+func homeFile(path, mode, content string) gen.AgentHomeSeedFile {
+	return gen.AgentHomeSeedFile{Content: content, Mode: mode, Path: path}
 }
 
 func TestHomeSeederWritesFilesThenArchives(t *testing.T) {

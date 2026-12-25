@@ -22,7 +22,8 @@ import (
 // shell is Tidepool's, which reads no file of the user's: it runs the
 // recorder in its own process for the forced command the agent writes,
 // and hands every other login (the gateway's, which the gateway records,
-// su, cron) to the account's own shell, unchanged. The forced command
+// su, cron) to the account's own shell, with the account's secret
+// variables (env.go) and nothing else changed. The forced command
 // comes from the agent's root-owned keys file and the user can't change
 // it, nor what sshd passes the shell for it, so the choice rests on
 // nothing the user controls.
@@ -146,7 +147,7 @@ func Shell(ctx context.Context, o ShellOptions) int {
 		name = "-" + name
 	}
 	argv := append([]string{name}, tail(o.Args)...)
-	env := append(without(w.o.Environ, "SHELL"), "SHELL="+sh)
+	env := w.o.secretEnv(append(without(w.o.Environ, "SHELL"), "SHELL="+sh))
 	run := o.Exec
 	if run == nil {
 		run = syscall.Exec

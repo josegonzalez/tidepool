@@ -72,6 +72,14 @@
             <span>Home files ({{$.Page.HomeFiles}})</span> <a class="btn btn-small" href="/admin/templates/{{$.Page.ID}}/home-files">{{if $.Page.ReadOnly}}View{{else}}Edit{{end}}</a>
             {{- end}}
           </div>
+          {{- else if eq .Input "secretrefs"}}
+          <div class="tf-secretrefs" data-secret-refs="{{$.Page.SecretRefs}}">
+            {{- if $.Page.New}}
+            <span class="muted">Secret refs: add them once the template is created</span>
+            {{- else}}
+            <span>Secret refs ({{$.Page.SecretRefs}})</span> <a class="btn btn-small" href="/admin/templates/{{$.Page.ID}}/home-files#secrets">{{if $.Page.ReadOnly}}View{{else}}Edit{{end}}</a>
+            {{- end}}
+          </div>
           {{- else}}
           <div class="tf{{if .Set}} tf-set{{end}}{{if .Error}} tf-error{{end}}{{if eq .Input "textarea"}} tf-wide{{end}}" data-key="{{.Key}}" data-default="{{.Default}}" data-published="{{.Published}}" data-published-set="{{.PublishedSet}}">
             {{- if eq .Input "check"}}

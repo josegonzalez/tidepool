@@ -27,7 +27,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,6 +161,9 @@ const (
 	ClaimTemplate = "template"
 	ClaimVM       = "vm"
 	ClaimStore    = "store"
+	// ClaimAWSTags holds AWS session tags, in AWS's nested format:
+	// principal_tags, each a list of one value, and transitive_tag_keys.
+	ClaimAWSTags = "https://aws.amazon.com/tags"
 )
 
 // Discovery returns the discovery document, or ErrNoIssuer.
@@ -174,7 +179,7 @@ func (i *Issuer) Discovery() (Discovery, error) {
 		SubjectTypesSupported:            []string{"public"},
 		IDTokenSigningAlgValuesSupported: []string{Algorithm},
 		ClaimsSupported: []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti",
-			ClaimUser, ClaimTemplate, ClaimVM, ClaimStore},
+			ClaimUser, ClaimTemplate, ClaimVM, ClaimStore, ClaimAWSTags},
 	}, nil
 }
 
@@ -216,6 +221,11 @@ type Request struct {
 	Audience string
 	// Claims are the private claims, such as user, template and vm.
 	Claims map[string]string
+	// SessionTags, when set, are the token's AWS session tags
+	// (ClaimAWSTags): each a principal tag of the role session that
+	// AssumeRoleWithWebIdentity makes, and transitive, so a role's
+	// policy can tell users apart with ${aws:PrincipalTag/user}.
+	SessionTags map[string]string
 	// Target is what the audit entry names, and Details what it adds,
 	// such as the secret store.
 	Target  audit.Target
@@ -269,6 +279,13 @@ func (i *Issuer) Issue(ctx context.Context, r Request) (Token, error) {
 			return Token{}, fmt.Errorf("oidc: the claim %q is set by the issuer", k)
 		}
 		claims[k] = v
+	}
+	if len(r.SessionTags) > 0 {
+		tags := map[string][]string{}
+		for k, v := range r.SessionTags {
+			tags[k] = []string{v}
+		}
+		claims[ClaimAWSTags] = map[string]any{"principal_tags": tags, "transitive_tag_keys": slices.Sorted(maps.Keys(tags))}
 	}
 	claims["iss"] = iss
 	claims["sub"] = r.Subject

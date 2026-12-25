@@ -45,6 +45,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/search"
+	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/templates"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
@@ -127,6 +128,10 @@ type Options struct {
 	// Home files tab manages (§7.9.2.1). Without them the tab isn't
 	// mounted.
 	Homes *homefiles.Service
+	// Secrets are the secret stores and the users' secret refs (§7.19).
+	// Without them the admins' Secret stores pages and the account's
+	// Secrets tab aren't mounted.
+	Secrets *secretstores.Service
 	// Offboard lists the disabled users whose data is deleted soon, or
 	// held, on the needs attention page (§7.26.2).
 	Offboard *offboard.Service
@@ -165,6 +170,7 @@ type UI struct {
 	search    *search.Index
 	homeCreds *homecreds.Service
 	homes     *homefiles.Service
+	secrets   *secretstores.Service
 	offboard  *offboard.Service
 	terminal  bool
 	live      Live
@@ -191,7 +197,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
-		terminal: o.Terminal, homes: o.Homes, offboard: o.Offboard, live: o.Live, previews: o.Previews}
+		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, offboard: o.Offboard, live: o.Live, previews: o.Previews}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -295,6 +301,9 @@ func (u *UI) Mount(r chi.Router) {
 				r.Post(homeFilesPath+"/files/{id}/delete", u.deleteHomeFile)
 				r.Post(homeFilesPath+"/archives", u.uploadArchive)
 				r.Post(homeFilesPath+"/archives/{id}/delete", u.deleteArchive)
+			}
+			if u.secrets != nil {
+				u.mountSecrets(r)
 			}
 			u.mountAdmin(r)
 		}

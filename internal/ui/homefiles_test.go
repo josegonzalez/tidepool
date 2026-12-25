@@ -168,8 +168,8 @@ func TestTemplateHomeFilesPage(t *testing.T) {
 	// The editor counts the files and links to their page.
 	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, `data-home-files="0"`, "Home files (0)", `href="`+page+`/home-files"`)
 	expectPage(t, s.send(http.MethodGet, "/admin/templates/new", nil), http.StatusOK, "add them once the template is created")
-	expectPage(t, s.send(http.MethodGet, page+"/home-files", nil), http.StatusOK, "Home files: go-dev", "Add a home file", "Publish v2",
-		`name="base_version" value="1"`)
+	expectPage(t, s.send(http.MethodGet, page+"/home-files", nil), http.StatusOK, "Home files and secrets: go-dev", "Add a home file", "Publish v2",
+		`name="base_version" value="1"`, "Add a secret ref", `There are no <a href="/admin/secret-stores">secret stores</a> yet.`)
 
 	form := url.Values{"path": {".bashrc", ""}, "mode": {"0600", "0644"}, "content": {"hi {{user.name}}\r\n", ""},
 		"base_version": {"1"}}

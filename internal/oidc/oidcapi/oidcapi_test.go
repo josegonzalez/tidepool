@@ -296,6 +296,12 @@ func TestTokenVerifiesAgainstPublishedKeys(t *testing.T) {
 		}
 	}
 
+	// AWS reads the user and the template as session tags (§7.19.3).
+	tags, _ := json.Marshal(claims[oidc.ClaimAWSTags])
+	if string(tags) != `{"principal_tags":{"template":["go-dev"],"user":["jose"]},"transitive_tag_keys":["template","user"]}` {
+		t.Errorf("session tags = %s", tags)
+	}
+
 	// The issuance is audited as the agent, without the token.
 	e.rec.Flush()
 	var action, outcome, actor, target, details string

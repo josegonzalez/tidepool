@@ -59,18 +59,21 @@ func (e *InputError) Error() string { return "homefiles: the " + e.Field + " " +
 
 // File is one of a user's home files.
 type File struct {
-	ID        string
-	UserID    string
-	Path      string
-	Mode      fs.FileMode
-	Content   string
+	ID      string
+	UserID  string
+	Path    string
+	Mode    fs.FileMode
+	Content string
+	// Secret names the user's secret ref whose value the file holds
+	// instead of Content (§7.19).
+	Secret    string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
 // Seed is the file as homeseed takes it.
 func (f File) Seed() homeseed.File {
-	return homeseed.File{Path: f.Path, Mode: homeseed.FormatMode(f.Mode), Content: f.Content}
+	return homeseed.File{Path: f.Path, Mode: homeseed.FormatMode(f.Mode), Content: f.Content, Secret: f.Secret}
 }
 
 // Archive is one of a user's uploaded archives, without its data.
@@ -132,12 +135,12 @@ type querier interface {
 	QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error)
 }
 
-const fileColumns = `id, user_id, path, mode, content, created_at, updated_at`
+const fileColumns = `id, user_id, path, mode, content, coalesce(secret_ref, ''), created_at, updated_at`
 
 func scanFile(sc interface{ Scan(...any) error }) (File, error) {
 	var f File
 	var mode int64
-	err := sc.Scan(&f.ID, &f.UserID, &f.Path, &mode, &f.Content, &f.CreatedAt, &f.UpdatedAt)
+	err := sc.Scan(&f.ID, &f.UserID, &f.Path, &mode, &f.Content, &f.Secret, &f.CreatedAt, &f.UpdatedAt)
 	f.Mode = fs.FileMode(mode).Perm() // #nosec G115 -- a permission mode.
 	return f, err
 }
@@ -208,10 +211,35 @@ func checkTotals(ctx context.Context, tx *sql.Tx, userID string) error {
 	return nil
 }
 
+// checkSecretTx refuses a file whose secret isn't one of the user's
+// secret refs (internal/secretstores keeps them).
+func checkSecretTx(ctx context.Context, tx *sql.Tx, userID, name string) error {
+	if name == "" {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM secret_refs WHERE owner_kind = 'user' AND owner_id = ? AND name = ?`,
+		userID, name).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return &InputError{Field: "secret", Msg: "must name one of your secret refs"}
+	}
+	return nil
+}
+
+// nullable is s, or NULL when it is empty.
+func nullable(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+
 func fileTarget(f File) audit.Target { return audit.Target{Type: "home_file", ID: f.ID, Name: f.Path} }
 
 func fileDetails(f File) map[string]any {
-	return map[string]any{"user_id": f.UserID, "path": f.Path, "mode": homeseed.FormatMode(f.Mode), "size": len(f.Content)}
+	d := map[string]any{"user_id": f.UserID, "path": f.Path, "mode": homeseed.FormatMode(f.Mode), "size": len(f.Content)}
+	if f.Secret != "" {
+		// The ref's name; "secret" as a key would be dropped.
+		d["ref"] = f.Secret
+	}
+	return d
 }
 
 // CreateFile adds a home file for the user.
@@ -221,10 +249,13 @@ func (s *Service) CreateFile(ctx context.Context, userID string, in homeseed.Fil
 		return File{}, err
 	}
 	now := s.clock.Now().UTC()
-	f := File{ID: newID(), UserID: userID, Path: in.Path, Mode: mode, Content: in.Content, CreatedAt: now, UpdatedAt: now}
+	f := File{ID: newID(), UserID: userID, Path: in.Path, Mode: mode, Content: in.Content, Secret: in.Secret, CreatedAt: now, UpdatedAt: now}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO home_files (id, user_id, path, mode, content, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, f.ID, userID, f.Path, int64(f.Mode), f.Content, now, now)
+		if err := checkSecretTx(ctx, tx, userID, f.Secret); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO home_files (id, user_id, path, mode, content, secret_ref, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, f.ID, userID, f.Path, int64(f.Mode), f.Content, nullable(f.Secret), now, now)
 		if isUnique(err) {
 			return ErrPathTaken
 		}
@@ -244,6 +275,9 @@ type Change struct {
 	Path    *string
 	Mode    *string
 	Content *string
+	// Secret names a secret ref; setting it empties the text, and
+	// setting text empties it.
+	Secret *string
 }
 
 // UpdateFile changes one of the user's home files.
@@ -266,15 +300,27 @@ func (s *Service) UpdateFile(ctx context.Context, userID, id string, c Change) (
 		}
 		if c.Content != nil {
 			in.Content = *c.Content
+			if *c.Content != "" && c.Secret == nil {
+				in.Secret = ""
+			}
+		}
+		if c.Secret != nil {
+			in.Secret = *c.Secret
+			if *c.Secret != "" && c.Content == nil {
+				in.Content = ""
+			}
 		}
 		mode, err := check(in)
 		if err != nil {
 			return err
 		}
+		if err := checkSecretTx(ctx, tx, userID, in.Secret); err != nil {
+			return err
+		}
 		f = cur
-		f.Path, f.Mode, f.Content, f.UpdatedAt = in.Path, mode, in.Content, s.clock.Now().UTC()
-		_, err = tx.ExecContext(ctx, `UPDATE home_files SET path = ?, mode = ?, content = ?, updated_at = ? WHERE id = ?`,
-			f.Path, int64(f.Mode), f.Content, f.UpdatedAt, id)
+		f.Path, f.Mode, f.Content, f.Secret, f.UpdatedAt = in.Path, mode, in.Content, in.Secret, s.clock.Now().UTC()
+		_, err = tx.ExecContext(ctx, `UPDATE home_files SET path = ?, mode = ?, content = ?, secret_ref = ?, updated_at = ? WHERE id = ?`,
+			f.Path, int64(f.Mode), f.Content, nullable(f.Secret), f.UpdatedAt, id)
 		if isUnique(err) {
 			return ErrPathTaken
 		}

@@ -226,7 +226,8 @@ func (a *api) identityToken(w http.ResponseWriter, r *http.Request) {
 	tok, err := a.iss.Issue(r.Context(), oidc.Request{Subject: id.String(), Audience: audience, Target: target,
 		Details: map[string]any{"store": body.Store},
 		Claims: map[string]string{oidc.ClaimUser: srv.User, oidc.ClaimTemplate: srv.Template, oidc.ClaimVM: id.ID,
-			oidc.ClaimStore: body.Store}})
+			oidc.ClaimStore: body.Store},
+		SessionTags: map[string]string{oidc.ClaimUser: srv.User, oidc.ClaimTemplate: srv.Template}})
 	if errors.Is(err, oidc.ErrNoIssuer) {
 		server.WriteError(w, http.StatusServiceUnavailable, "issuer_unset",
 			"server.public_url is not set, so no secret store could verify a token.")

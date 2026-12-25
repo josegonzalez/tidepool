@@ -8,7 +8,7 @@
 <div class="admin-main">
 <form class="tpl-home" method="post" action="/admin/templates/{{.ID}}/home-files">
   <section class="tpl-head">
-    <h1>Home files: {{.Name}}</h1>
+    <h1>Home files and secrets: {{.Name}}</h1>
     <span class="chip">v{{.Version}} published</span>
     <span class="grow"></span>
     {{- if not .ReadOnly}}
@@ -28,7 +28,7 @@
   </section>
   {{- end}}
   {{- if .ReadOnly}}
-  <p class="notice">This template is declared in the configuration file; change its home_files there.</p>
+  <p class="notice">This template is declared in the configuration file; change its home_files and secret_refs there.</p>
   {{- end}}
   <p class="muted">These files are written into each new home of the template's servers, before the user's own home files and archives. A file of the same path from the user replaces the template's. Content may use <code>{{"{{"}}user.username}}</code>, <code>{{"{{"}}user.name}}</code>, <code>{{"{{"}}user.email}}</code>, <code>{{"{{"}}server.name}}</code>, <code>{{"{{"}}server.region}}</code>, <code>{{"{{"}}template.name}}</code> and <code>{{"{{"}}tidepool.url}}</code>.</p>
   <input type="hidden" name="base_version" value="{{.BaseVersion}}">
@@ -51,8 +51,78 @@
         <label class="caption" for="content-{{.ID}}">Content</label>
         <div class="field"><textarea id="content-{{.ID}}" name="content" class="mono" rows="6" spellcheck="false">{{.Content}}</textarea></div>
       </div>
+      <div class="form-row">
+        <label class="caption" for="secret-{{.ID}}">From a secret</label>
+        <div class="field">
+          <input id="secret-{{.ID}}" type="text" name="secret" class="mono" value="{{.Secret}}" maxlength="64" spellcheck="false" autocapitalize="none">
+          <span class="muted small">The name of one of the secret refs below, whose value the file holds instead of content.</span>
+        </div>
+      </div>
       {{- if .Path}}
       <label class="tf-check"><input type="checkbox" name="remove" value="{{.ID}}"> Remove this file</label>
+      {{- end}}
+    </section>
+    {{- end}}
+  </fieldset>
+  <h2 id="secrets">Secret refs</h2>
+  <p class="muted">A secret ref says where a secret is kept and how the template's servers get it. Tidepool never sees the value: each server fetches it from the store with its own identity token before the home is seeded, gives it to the owner's sessions as an environment variable, or writes it to a file in the home. A secret that can't be fetched fails the server's start. A user's own ref for the same variable or file wins, unless it is skipped.</p>
+  <fieldset class="tpl-fieldset"{{if .ReadOnly}} disabled{{end}}>
+    <legend class="visually-hidden">Secret refs</legend>
+    {{- range .Refs}}
+    <section class="card home-file-edit" aria-label="{{if .Name}}Secret ref {{.Name}}{{else}}New secret ref{{end}}" data-ref="{{.Name}}">
+      {{- if not .Name}}
+      <h3 class="caption">Add a secret ref</h3>
+      {{- end}}
+      <div class="form-row">
+        <label class="caption" for="ref-name-{{.N}}">Name</label>
+        <div class="field"><input id="ref-name-{{.N}}" type="text" name="ref_name" class="mono" value="{{.Name}}" maxlength="64" spellcheck="false" autocapitalize="none" placeholder="npm-token"></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="ref-store-{{.N}}">Store</label>
+        <div class="field">
+          {{- if .Stores}}
+          <select id="ref-store-{{.N}}" name="ref_store">
+            {{- $store := .Store}}{{$found := false}}
+            {{- range .Stores}}<option value="{{.}}"{{if eq . $store}} selected{{end}}>{{.}}</option>{{if eq . $store}}{{$found = true}}{{end}}{{end}}
+            {{- if and $store (not $found)}}<option value="{{$store}}" selected>{{$store}} (no such store)</option>{{end}}
+          </select>
+          {{- else}}
+          <input id="ref-store-{{.N}}" type="text" name="ref_store" class="mono" value="{{.Store}}" maxlength="64" spellcheck="false" autocapitalize="none">
+          <span class="muted small">There are no <a href="/admin/secret-stores">secret stores</a> yet.</span>
+          {{- end}}
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="ref-path-{{.N}}">Path</label>
+        <div class="field">
+          <input id="ref-path-{{.N}}" type="text" name="ref_path" class="mono" value="{{.Path}}" maxlength="1024" spellcheck="false" autocapitalize="none">
+          <span class="muted small">The secret's path or name in the store. <code>{{"{{"}}user.username}}</code>, <code>{{"{{"}}server.name}}</code>, <code>{{"{{"}}server.id}}</code> and <code>{{"{{"}}template.name}}</code> are replaced. A server's name is its owner's choice, so don't rely on it to keep users apart.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="ref-key-{{.N}}">Key</label>
+        <div class="field">
+          <input id="ref-key-{{.N}}" type="text" name="ref_key" class="mono" value="{{.Key}}" maxlength="255" spellcheck="false" autocapitalize="none">
+          <span class="muted small">The field to take when the secret holds several. Empty takes the whole value.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="ref-env-{{.N}}">Variable</label>
+        <div class="field"><input id="ref-env-{{.N}}" type="text" name="ref_env" class="mono" value="{{.Env}}" maxlength="128" spellcheck="false" autocapitalize="none" placeholder="NPM_TOKEN"></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="ref-file-{{.N}}">File</label>
+        <div class="field">
+          <input id="ref-file-{{.N}}" type="text" name="ref_file" class="mono" value="{{.File}}" maxlength="1024" spellcheck="false" autocapitalize="none" placeholder=".npmrc">
+          <span class="muted small">Relative to the home. A ref with neither a variable nor a file is for a home file to name.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="ref-mode-{{.N}}">File mode</label>
+        <div class="field"><input id="ref-mode-{{.N}}" type="text" name="ref_mode" class="mono w-short" value="{{.FileMode}}" maxlength="4" inputmode="numeric" pattern="[0-7]{3,4}"></div>
+      </div>
+      {{- if .Name}}
+      <label class="tf-check"><input type="checkbox" name="ref_remove" value="{{.N}}"> Remove this secret ref</label>
       {{- end}}
     </section>
     {{- end}}

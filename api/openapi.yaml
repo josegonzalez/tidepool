@@ -642,8 +642,9 @@ paths:
       description: |
         Adds a home file: a clean path relative to the home, an octal
         mode of at most 0777 (0644 when left out) and UTF-8 text, which
-        may use the variables of PRD §7.9.2.1. Secret refs are refused
-        until secrets arrive (§7.19). A path the caller has already
+        may use the variables of PRD §7.9.2.1, or `secret`, the name of
+        one of the caller's secret refs, whose value the agent fetches as
+        it writes (§7.19). A path the caller has already
         answers `409 path_taken`, and a file past the limits `409
         too_many_files`. Browser sessions only.
       requestBody:
@@ -757,6 +758,321 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/secret-stores:
+    get:
+      operationId: listSecretStores
+      tags: [Admin]
+      summary: List secret stores
+      description: |
+        Every secret store (PRD §7.19.2): those the configuration file
+        declares (`source: config`, read-only) and then the database's,
+        each ordered by name. A database store whose name the file
+        declares is listed with `hidden_by_config`. A store says where a
+        backend is and how Tidepool's identity tokens log in to it; it
+        holds no credential. Admins only.
+      responses:
+        "200":
+          description: The stores.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretStoreList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createSecretStore
+      tags: [Admin]
+      summary: Create a secret store
+      description: |
+        Creates a database secret store. Its type decides its settings:
+        `vault` takes `address`, `role` (the JWT role), `mount` (`jwt`
+        when left out) and `namespace`; `aws` takes `role` (an IAM role's
+        ARN) and `region`; `gcp` takes an `audience` that is the workload
+        identity pool provider's resource name and an optional `role`
+        (the service account to act as); `azure` takes `address` (the key
+        vault's URL), `role` (the application's client id) and `tenant`.
+        Every store names the `audience` of the identity tokens issued
+        for it (§7.19.3). A name another store has, in the database or
+        the configuration file, answers `409 name_taken`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecretStoreCreate"
+      responses:
+        "201":
+          description: The store.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretStore"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/secret-stores/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: getSecretStore
+      tags: [Admin]
+      summary: Read a secret store
+      description: One secret store; a declared store's id is `config:` and its name in lower case. Admins only.
+      responses:
+        "200":
+          description: The store.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretStore"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateSecretStore
+      tags: [Admin]
+      summary: Change a secret store
+      description: |
+        Changes a database store's settings; fields left out stay. The
+        name and type can't change. A store the configuration file
+        declares or hides answers `409 config_managed`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecretStoreUpdate"
+      responses:
+        "200":
+          description: The store.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretStore"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteSecretStore
+      tags: [Admin]
+      summary: Delete a secret store
+      description: |
+        Deletes a database store. One that templates' or users' refs name
+        answers `409 store_in_use`, with the templates in
+        `details.templates` and the number of users in `details.users`; a
+        store the configuration file hides can be deleted, and one it
+        declares answers `409 config_managed`. Admins only.
+      responses:
+        "204":
+          description: The store was deleted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/secret-stores:
+    get:
+      operationId: listUserSecretStores
+      tags: [Account]
+      summary: List the secret stores users may use
+      description: The names and types of the secret stores a user's own secret refs may name (PRD §7.19.2), by name.
+      responses:
+        "200":
+          description: The stores.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserSecretStoreList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/me/secret-refs:
+    get:
+      operationId: listMySecretRefs
+      tags: [Account]
+      summary: List the signed-in user's secret refs
+      description: |
+        The caller's secret refs (PRD §7.19.2), by name, which apply to
+        every server they own: each maps a path in a secret store to an
+        environment variable or a file in their home. Tidepool keeps
+        where a secret is, never its value. A user keeps at most 50.
+      responses:
+        "200":
+          description: The refs.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretRefList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createMySecretRef
+      tags: [Account]
+      summary: Add a secret ref
+      description: |
+        Adds a secret ref. Its store must be one users may use. One of
+        `env` and `file` says where the value goes; a ref with neither is
+        for a home file that names it (§7.9.2.1). A name the caller has
+        already answers `409 name_taken`, and a ref past the limit `409
+        too_many_refs`. Browser sessions only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecretRefInput"
+      responses:
+        "201":
+          description: The ref was added.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretRef"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/me/secret-refs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    put:
+      operationId: replaceMySecretRef
+      tags: [Account]
+      summary: Change a secret ref
+      description: Replaces one of the caller's secret refs; its name can't change. Browser sessions only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecretRefInput"
+      responses:
+        "200":
+          description: The ref was changed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretRef"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteMySecretRef
+      tags: [Account]
+      summary: Remove a secret ref
+      description: Removes one of the caller's secret refs. One a home file of theirs names answers `409 ref_in_use`, with the files in `details.files`. Browser sessions only.
+      responses:
+        "204":
+          description: The ref was removed.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -7706,8 +8022,9 @@ components:
       description: >-
         A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD
         §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and
+        `secrets` fetches the server's secrets (PRD §7.19) and
         `home_seed` seeds a new home (PRD §7.9.2.1).
-      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore, home_seed]
+      enum: [mounts, sshd, setup_script, network_mount, account, sync_restore, secrets, home_seed]
     BootstrapStatus:
       type: string
       enum: [started, succeeded, retrying, failed]
@@ -7855,6 +8172,8 @@ components:
           $ref: "#/components/schemas/AgentSyncPlan"
         home_seed:
           $ref: "#/components/schemas/AgentHomeSeedPlan"
+        secrets:
+          $ref: "#/components/schemas/AgentSecrets"
         direct_keys:
           type: array
           description: The owner's SSH public keys in authorized_keys form, which the agent lets log in directly, each through its session recorder, when the template allows direct access (PRD §7.12). Empty when it doesn't, or the owner is disabled. The agent writes them each time it reads its plan.
@@ -8137,19 +8456,16 @@ components:
       properties:
         files:
           type: array
-          description: The template version's home files, then the owner's, with their variables rendered.
+          description: >-
+            The template version's home files, then the owner's, with their variables rendered. A file with a
+            `secret` holds that secret's value, which the agent fetches as it writes (PRD §7.19).
           items:
-            type: object
-            required: [path, mode, content]
-            additionalProperties: false
-            properties:
-              path:
-                type: string
-              mode:
-                type: string
-                description: Octal, at most 0777.
-              content:
-                type: string
+            $ref: "#/components/schemas/AgentHomeSeedFile"
+        stores:
+          type: array
+          description: The secret stores the files' secrets use.
+          items:
+            $ref: "#/components/schemas/AgentSecretStore"
         archives:
           type: array
           description: The owner's archives, oldest first.
@@ -8168,6 +8484,345 @@ components:
               sha256:
                 type: string
                 description: The archive's SHA-256 in hex, which the agent checks.
+    SecretStoreType:
+      type: string
+      enum: [vault, aws, gcp, azure]
+      x-enum-varnames: [SecretStoreTypeVault, SecretStoreTypeAWS, SecretStoreTypeGCP, SecretStoreTypeAzure]
+    SecretStore:
+      type: object
+      required: [id, name, type, source, hidden_by_config, audience, address, role, region, mount, namespace, tenant, user_refs]
+      additionalProperties: false
+      description: A secret store (PRD §7.19.2). It holds no credential.
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          $ref: "#/components/schemas/SecretStoreType"
+        source:
+          type: string
+          enum: [config, database]
+          x-enum-varnames: [SecretStoreSourceConfig, SecretStoreSourceDatabase]
+        hidden_by_config:
+          type: boolean
+          description: A database store the configuration file declares another of the same name over; it can only be deleted.
+        audience:
+          type: string
+          description: The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+        address:
+          type: string
+          description: A Vault server's URL, or an Azure key vault's; empty for the other types.
+        role:
+          type: string
+          description: What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+        region:
+          type: string
+          description: The AWS region.
+        mount:
+          type: string
+          description: Where Vault's JWT auth method is mounted; `jwt` when empty.
+        namespace:
+          type: string
+          description: A Vault namespace.
+        tenant:
+          type: string
+          description: The Azure tenant's id or domain.
+        user_refs:
+          type: boolean
+          description: Whether users may point their own secret refs at the store; only templates may otherwise.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SecretStoreList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretStore"
+    SecretStoreCreate:
+      type: object
+      required: [name, type, audience]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
+        type:
+          $ref: "#/components/schemas/SecretStoreType"
+        audience:
+          type: string
+          description: The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+        address:
+          type: string
+          description: A Vault server's URL, or an Azure key vault's; empty for the other types.
+        role:
+          type: string
+          description: What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+        region:
+          type: string
+          description: The AWS region.
+        mount:
+          type: string
+          description: Where Vault's JWT auth method is mounted; `jwt` when empty.
+        namespace:
+          type: string
+          description: A Vault namespace.
+        tenant:
+          type: string
+          description: The Azure tenant's id or domain.
+        user_refs:
+          type: boolean
+    SecretStoreUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        audience:
+          type: string
+          description: The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+        address:
+          type: string
+          description: A Vault server's URL, or an Azure key vault's; empty for the other types.
+        role:
+          type: string
+          description: What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+        region:
+          type: string
+          description: The AWS region.
+        mount:
+          type: string
+          description: Where Vault's JWT auth method is mounted; `jwt` when empty.
+        namespace:
+          type: string
+          description: A Vault namespace.
+        tenant:
+          type: string
+          description: The Azure tenant's id or domain.
+        user_refs:
+          type: boolean
+    UserSecretStoreList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [name, type]
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+              type:
+                $ref: "#/components/schemas/SecretStoreType"
+    SecretRefSpec:
+      type: object
+      required: [name, store, path]
+      additionalProperties: false
+      description: A secret ref (PRD §7.19.2) - where a secret is and where its value goes on a server, never the value.
+      properties:
+        name:
+          type: string
+          description: 1-64 lowercase letters, digits, `_` and `-`, starting with a letter; unique among its owner's refs.
+        store:
+          type: string
+          description: The secret store's name.
+        path:
+          type: string
+          description: The secret's path in the store, at most 1024 bytes. It may use `{{user.username}}`, `{{server.name}}` and `{{template.name}}`.
+        key:
+          type: string
+          description: The field of the secret to take, when it is a JSON object or a Vault key-value secret; empty for the whole value.
+        env:
+          type: string
+          description: The environment variable the value is set as in the owner's sessions.
+        file:
+          type: string
+          description: The file the value is written to, a clean path relative to the home.
+        mode:
+          type: string
+          description: The file's mode in octal, at most 0777; 0600 when left out.
+    SecretRefInput:
+      type: object
+      required: [store, path]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: 1-64 lowercase letters, digits, `_` and `-`, starting with a letter; unique among its owner's refs.
+        store:
+          type: string
+          description: The secret store's name.
+        path:
+          type: string
+          description: The secret's path in the store, at most 1024 bytes. It may use `{{user.username}}`, `{{server.name}}` and `{{template.name}}`.
+        key:
+          type: string
+          description: The field of the secret to take, when it is a JSON object or a Vault key-value secret; empty for the whole value.
+        env:
+          type: string
+          description: The environment variable the value is set as in the owner's sessions.
+        file:
+          type: string
+          description: The file the value is written to, a clean path relative to the home.
+        mode:
+          type: string
+          description: The file's mode in octal, at most 0777; 0600 when left out.
+    SecretRef:
+      type: object
+      required: [id, name, store, path, key, env, file, mode, created_at, updated_at]
+      additionalProperties: false
+      description: One of a user's secret refs (PRD §7.19.2).
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: 1-64 lowercase letters, digits, `_` and `-`, starting with a letter; unique among its owner's refs.
+        store:
+          type: string
+          description: The secret store's name.
+        path:
+          type: string
+          description: The secret's path in the store, at most 1024 bytes. It may use `{{user.username}}`, `{{server.name}}` and `{{template.name}}`.
+        key:
+          type: string
+          description: The field of the secret to take, when it is a JSON object or a Vault key-value secret; empty for the whole value.
+        env:
+          type: string
+          description: The environment variable the value is set as in the owner's sessions.
+        file:
+          type: string
+          description: The file the value is written to, a clean path relative to the home.
+        mode:
+          type: string
+          description: The file's mode in octal, at most 0777; 0600 when left out.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SecretRefList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretRef"
+    AgentSecretStore:
+      type: object
+      required: [name, type, audience]
+      additionalProperties: false
+      description: A secret store as the agent logs in to it (PRD §7.19.2).
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          description: vault, aws, gcp or azure; an agent that doesn't know a type fails its refs.
+        audience:
+          type: string
+          description: The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
+        address:
+          type: string
+          description: A Vault server's URL, or an Azure key vault's; empty for the other types.
+        role:
+          type: string
+          description: What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
+        region:
+          type: string
+          description: The AWS region.
+        mount:
+          type: string
+          description: Where Vault's JWT auth method is mounted; `jwt` when empty.
+        namespace:
+          type: string
+          description: A Vault namespace.
+        tenant:
+          type: string
+          description: The Azure tenant's id or domain.
+    AgentSecretSource:
+      type: object
+      required: [name, store, path, user, available]
+      additionalProperties: false
+      description: Where the agent fetches one secret from.
+      properties:
+        name:
+          type: string
+          description: The ref's name.
+        store:
+          type: string
+        path:
+          type: string
+          description: The secret's path in the store, with its variables filled in.
+        key:
+          type: string
+        user:
+          type: boolean
+          description: The owner's own ref rather than the template's. One that can't be fetched is skipped and listed; a template's fails the step.
+        available:
+          type: boolean
+          description: False when the ref's store doesn't exist or isn't one the ref may use, so the agent doesn't try it.
+    AgentSecretRef:
+      type: object
+      required: [source]
+      additionalProperties: false
+      description: A secret the `secrets` step fetches, and where its value goes - one of `env` and `file`.
+      properties:
+        source:
+          $ref: "#/components/schemas/AgentSecretSource"
+        env:
+          type: string
+        file:
+          type: string
+          description: A path relative to the owner's home.
+        mode:
+          type: string
+          description: The file's mode in octal.
+    AgentSecrets:
+      type: object
+      required: [stores, refs]
+      additionalProperties: false
+      description: >-
+        What the `secrets` step fetches (PRD §7.19) - the stores the server's refs use and the refs, the template
+        version's and then the owner's, never a value. For each store the agent gets an identity token
+        (`POST /agent/identity-token`), logs in and reads the secrets; it writes the variables to a file only root
+        can change, which Tidepool's login shell adds to the owner's sessions, and the files into the owner's home
+        as the owner.
+      properties:
+        stores:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentSecretStore"
+        refs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentSecretRef"
+    AgentHomeSeedFile:
+      type: object
+      required: [path, mode, content]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+        mode:
+          type: string
+          description: Octal, at most 0777.
+        content:
+          type: string
+          description: The file's text; empty when `secret` is set.
+        secret:
+          $ref: "#/components/schemas/AgentSecretSource"
     HomeFileSpec:
       type: object
       required: [path]
@@ -8185,7 +8840,7 @@ components:
           description: UTF-8 text of at most 64 KiB, which may use the variables of PRD §7.9.2.1.
         secret:
           type: string
-          description: A secret ref, refused until secrets arrive (PRD §7.19).
+          description: The name of one of the template's `secret_refs`, whose value the file holds instead of `content` (PRD §7.19); the agent fetches it as it writes.
     HomeFile:
       type: object
       required: [id, path, mode, content, created_at, updated_at]
@@ -8201,6 +8856,9 @@ components:
           description: Octal, such as 0644.
         content:
           type: string
+        secret:
+          type: string
+          description: The name of one of the user's secret refs, whose value the file holds instead of `content`.
         created_at:
           type: string
           format: date-time
@@ -8229,7 +8887,7 @@ components:
           type: string
         secret:
           type: string
-          description: Refused until secrets arrive (PRD §7.19).
+          description: The name of one of the caller's secret refs, whose value the file holds instead of `content` (PRD §7.19).
     HomeFileUpdate:
       type: object
       additionalProperties: false
@@ -8240,6 +8898,9 @@ components:
           type: string
         content:
           type: string
+        secret:
+          type: string
+          description: The name of one of the caller's secret refs; setting it empties `content`, and setting `content` empties it.
     HomeArchive:
       type: object
       required: [id, name, format, size_bytes, sha256, uploaded_at]
@@ -10598,6 +11259,12 @@ components:
           description: Files that seed new homes in `files` mode, before the user's own (PRD §7.9.2.1); at most 100, of 256 KiB of text in all.
           items:
             $ref: "#/components/schemas/HomeFileSpec"
+        secret_refs:
+          type: array
+          maxItems: 50
+          description: The template's secret refs (PRD §7.19.2), which every server made from it gets; each store must exist.
+          items:
+            $ref: "#/components/schemas/SecretRefSpec"
         devcontainers:
           type: boolean
         sudo:
