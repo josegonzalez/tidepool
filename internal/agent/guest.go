@@ -841,8 +841,8 @@ const (
 )
 
 // The uids the agent's kill helper may take as its real uid
-// (KillAccount): one that no account has, no process holds and no
-// subordinate range covers.
+// (KillAccount): one that no account has, no process holds, no
+// subordinate range covers and no guest's file names.
 const (
 	spareFirst = 64900
 	spareLast  = 64999
@@ -868,8 +868,12 @@ func (s steps) spareUID() (int, error) {
 	if b, err := s.sys.ReadFile(subIDFiles[0]); err == nil {
 		ranges.sub = subRanges(b, func(string) bool { return true })
 	}
+	guest, err := guestUIDs(s.sys, GuestsDir)
+	if err != nil {
+		return 0, err
+	}
 	for uid := spareFirst; uid <= spareLast; uid++ {
-		if _, taken := users.byID[uid]; !taken && !held[uid] && !ranges.subordinate(uid) {
+		if _, taken := users.byID[uid]; !taken && !held[uid] && !ranges.subordinate(uid) && !guest(uid) {
 			return uid, nil
 		}
 	}
@@ -958,10 +962,15 @@ func (s steps) endProcesses(ctx context.Context, login string, mark guestMark, g
 			}
 		}
 		kerr = nil
-		// In a new order each time: a process that slows the helper down
-		// at its uid until the run is ended doesn't keep the same uids
-		// after it from being reached.
-		rand.Shuffle(len(uids), func(i, j int) { uids[i], uids[j] = uids[j], uids[i] })
+		// The account's own uid first, and the others in a new order each
+		// time: a process that slows the helper down at its uid until the
+		// run is ended doesn't keep the same uids after it from being
+		// reached.
+		sub := uids
+		if !mark.removed {
+			sub = uids[1:]
+		}
+		rand.Shuffle(len(sub), func(i, j int) { sub[i], sub[j] = sub[j], sub[i] })
 		for batch := range slices.Chunk(uids, killBatch) {
 			if err := s.killOnce(ctx, batch, gid); err != nil {
 				kerr = err

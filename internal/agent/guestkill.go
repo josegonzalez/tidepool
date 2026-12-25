@@ -3,10 +3,13 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
+	"runtime"
 	"slices"
 	"syscall"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 // GuestKillCommand is the hidden command the agent runs, as root, to
@@ -19,11 +22,15 @@ type accountKiller struct {
 	// guests reads the files in GuestsDir, and returns what reports
 	// whether a uid is a guest account's, or a subordinate uid taken from
 	// one, by them.
-	guests               func() (func(uid int) bool, error)
-	setgroups            func(gids []int) error
+	guests    func() (func(uid int) bool, error)
+	setgroups func(gids []int) error
+	// setresuid, getuid and geteuid are the calling thread's.
 	setresgid, setresuid func(r, e, s int) error
 	getuid, geteuid      func() int
 	kill                 func(pid int, sig syscall.Signal) error
+	// scheduling reads how the calling thread is scheduled, and returns
+	// what has it scheduled that way again, called from any thread.
+	scheduling func() (reset func())
 }
 
 // KillAccount kills every process of each of the uids, an account's own
@@ -54,21 +61,31 @@ type accountKiller struct {
 //     saved uids are as and root's. They can't trace it either, which
 //     takes all three of its uids.
 //
+// Only the thread that signals takes the uids, and it runs nothing else.
+// The process's others stay root's, which the account's processes can
+// signal and trace no more than that one: Linux checks the uids of the
+// thread, and for a signal to the process those of its first thread.
+//
 // Root's saved uid is what lets the caller take the next uid: it goes
 // back to root's effective uid in between, and signals nothing until it
 // has seen that it has the next. While it has a uid, that uid's processes
 // may lower its scheduling priority or choose its CPUs, which goes by the
-// target's effective uid, and so slow it down for the uids after it too:
-// the agent ends a run that takes too long and orders the uids anew each
+// target's effective uid. The thread undoes that once it is back at
+// root's, when they can't any more, so it lasts for one uid. For that it
+// needs a CPU, so another of the process's threads, whose scheduling they
+// can't change, undoes it every schedulingReset too. In a container
+// without CAP_SYS_NICE only the thread itself may, and only its CPUs. The
+// agent ends a run that takes too long, and orders the uids anew each
 // time (steps.endProcesses). A run that is ended halfway has killed the
 // uids before, and left the others as they were, but that the processes
 // of the one it was at may be stopped.
 //
 // It skips a uid that isn't a guest account's by the files in GuestsDir,
 // which it reads before it does anything, kills the others' processes,
-// and then fails. It refuses the whole run for root's ids and an as that
-// is one of the uids. When it can't take a uid it stops there. The
-// process is of no use afterwards: only the guest-kill command calls it.
+// and then fails. It refuses the whole run for root's ids, and for an as
+// that is one of the uids or that those files name. When it can't take a
+// uid it stops there. The process is of no use afterwards: only the
+// guest-kill command calls it.
 func KillAccount(uids []int, gid, as int) error { return hostKiller.run(uids, gid, as) }
 
 func (k accountKiller) run(uids []int, gid, as int) error {
@@ -78,6 +95,9 @@ func (k accountKiller) run(uids []int, gid, as int) error {
 	guest, err := k.guests()
 	if err != nil {
 		return fmt.Errorf("reading the guest accounts: %w", err)
+	}
+	if guest(as) {
+		return fmt.Errorf("the spare uid %d is a guest account's", as)
 	}
 	var errs []error
 	var ours []int
@@ -97,8 +117,14 @@ func (k accountKiller) run(uids []int, gid, as int) error {
 	if err := k.setresgid(gid, gid, gid); err != nil {
 		return fmt.Errorf("taking the gid %d: %w", gid, err)
 	}
+	// It is never unlocked: nothing else may run with the uids it takes.
+	runtime.LockOSThread()
+	done := make(chan struct{})
+	defer close(done)
+	reset := k.scheduling()
+	go resetScheduling(reset, done)
 	for _, uid := range ours {
-		if err := k.take(uid, as); err != nil {
+		if err := k.take(uid, as, reset); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
 		for _, sig := range []syscall.Signal{syscall.SIGSTOP, syscall.SIGKILL} {
@@ -111,37 +137,56 @@ func (k accountKiller) run(uids []int, gid, as int) error {
 	return errors.Join(errs...)
 }
 
-// take gives the process uid as its effective uid, from root's, which
-// only root may, and as as its real one. Signalling every process as
+// schedulingReset is how often the helper's signalling thread is given its
+// scheduling back.
+const schedulingReset = 10 * time.Millisecond
+
+// resetScheduling calls reset every schedulingReset until done is closed.
+func resetScheduling(reset func(), done <-chan struct{}) {
+	c := clock.New()
+	for {
+		select {
+		case <-c.After(schedulingReset):
+			reset()
+		case <-done:
+			return
+		}
+	}
+}
+
+// take gives the calling thread uid as its effective uid, from root's, which
+// only root may, and as as its real one, and calls reset in between.
+// Signalling every process as
 // anyone else would reach theirs too, so it fails unless both are seen
 // to be so.
-func (k accountKiller) take(uid, as int) error {
+func (k accountKiller) take(uid, as int, reset func()) error {
 	if err := k.setresuid(as, 0, 0); err != nil {
 		return fmt.Errorf("taking root's uid back: %w", err)
 	}
+	reset()
 	if err := k.setresuid(as, uid, 0); err != nil {
 		return fmt.Errorf("taking the uid %d: %w", uid, err)
 	}
 	if k.getuid() != as || k.geteuid() != uid {
-		return fmt.Errorf("the process didn't become uid %d", uid)
+		return fmt.Errorf("the thread didn't become uid %d", uid)
 	}
 	return nil
 }
 
 // hostGuests is guestUIDs on the system's GuestsDir.
-func hostGuests() (func(uid int) bool, error) { return guestUIDs(GuestsDir) }
+func hostGuests() (func(uid int) bool, error) { return guestUIDs(HostSystem{}, GuestsDir) }
 
-// guestUIDs reads the files in dir, GuestsDir's files, and returns what
+// guestUIDs reads the files in dir, GuestsDir but in tests, and returns what
 // reports whether one of them says a uid is a guest account's or a
 // subordinate uid taken from one.
-func guestUIDs(dir string) (func(uid int) bool, error) {
+func guestUIDs(sys System, dir string) (func(uid int) bool, error) {
 	var marks []guestMark
-	des, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	des, err := sys.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	for _, de := range des {
-		b, err := os.ReadFile(filepath.Join(dir, de.Name())) // #nosec G304 -- the agent's own folder.
+		b, err := sys.ReadFile(dir + "/" + de.Name())
 		if err != nil {
 			continue
 		}

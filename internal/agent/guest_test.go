@@ -533,7 +533,9 @@ func TestGuestSubordinateIDs(t *testing.T) {
 		if i == 0 {
 			want = []int{10001, 200005, 300001}
 		}
-		if slices.Sort(uids); !slices.Equal(uids, want) || flags[i] != "--gid 10001 --as 64903" {
+		// The account's own is the first killed.
+		first := uids[0]
+		if slices.Sort(uids); first != 10001 || !slices.Equal(uids, want) || flags[i] != "--gid 10001 --as 64903" {
 			t.Errorf("run %d of the helper was for %d, %s", i, uids, flags[i])
 		}
 	}
@@ -606,7 +608,7 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	unnoted := guestProcess(m, "podman", 200005)
 	// The kill helper refuses a uid the account's file doesn't name.
 	fakeKill(m, func(uid int) {
-		if holds, err := guestUIDs(m.Path(GuestsDir)); err != nil || !holds(uid) {
+		if holds, err := guestUIDs(HostSystem{Root: m.Root}, GuestsDir); err != nil || !holds(uid) {
 			t.Errorf("uid %d was killed and not noted: %v", uid, err)
 		}
 	})
@@ -895,7 +897,7 @@ func TestGuestMark(t *testing.T) {
 
 	// The kill helper reads the files of a folder for a uid.
 	dir := t.TempDir()
-	if holds, err := guestUIDs(filepath.Join(dir, "none")); err != nil || holds(10001) {
+	if holds, err := guestUIDs(HostSystem{}, filepath.Join(dir, "none")); err != nil || holds(10001) {
 		t.Errorf("without the folder = %v, %v", ok, err)
 	}
 	for name, content := range map[string]string{"gus": "10001\nsub 200000 1000\n", "junk": "junk\n"} {
@@ -907,11 +909,11 @@ func TestGuestMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	for uid, want := range map[int]bool{10001: true, 200500: true, 10002: false} {
-		if holds, err := guestUIDs(dir); err != nil || holds(uid) != want {
+		if holds, err := guestUIDs(HostSystem{}, dir); err != nil || holds(uid) != want {
 			t.Errorf("guestUIDs(%d) isn't %v, or %v", uid, want, err)
 		}
 	}
-	if _, err := guestUIDs(filepath.Join(dir, "gus")); err == nil {
+	if _, err := guestUIDs(HostSystem{}, filepath.Join(dir, "gus")); err == nil {
 		t.Error("a file was read as the folder")
 	}
 }
@@ -922,6 +924,11 @@ func TestGuestMark(t *testing.T) {
 // nothing as a uid it couldn't take, or for one that isn't a guest's.
 func TestKillAccount(t *testing.T) {
 	t.Parallel()
+	// The time stands still, so only the runs themselves call reset.
+	synctest.Test(t, testKillAccount)
+}
+
+func testKillAccount(t *testing.T) {
 	const stop, kill = int(syscall.SIGSTOP), int(syscall.SIGKILL)
 	var did []string
 	ruid, euid, suid := 0, 0, 0
@@ -970,13 +977,20 @@ func TestKillAccount(t *testing.T) {
 			return nil
 		},
 	}
+	k.scheduling = func() func() {
+		return func() {
+			if _ = step("reset"); euid != 0 {
+				t.Errorf("reset the scheduling as uid %d", euid)
+			}
+		}
+	}
 	run := func(f string, uids ...int) error {
 		did, ruid, euid, suid, fail = nil, 0, 0, 0, f
 		return k.run(uids, 10002, 64900)
 	}
 	dropped := []string{"setgroups []", "setresgid 10002 10002 10002"}
 	as := func(uid int) []string {
-		return []string{"setresuid 64900 0 0", fmt.Sprintf("setresuid 64900 %d 0", uid),
+		return []string{"setresuid 64900 0 0", "reset", fmt.Sprintf("setresuid 64900 %d 0", uid),
 			fmt.Sprintf("kill -1 %d as %d", stop, uid), fmt.Sprintf("kill -1 %d as %d", kill, uid)}
 	}
 	both := slices.Concat(dropped, as(10001), as(200001))
@@ -986,14 +1000,14 @@ func TestKillAccount(t *testing.T) {
 	// It stops at a uid it can't take, and goes on after one whose
 	// processes it can't signal.
 	for f, want := range map[string][]string{
-		both[0]: both[:1],
-		both[1]: both[:2],
-		both[2]: both[:3],
-		both[3]: both[:4],
-		both[4]: slices.Concat(both[:5], as(200001)),
-		both[5]: both,
-		both[7]: both[:8],
-		both[9]: both,
+		both[0]:  both[:1],
+		both[1]:  both[:2],
+		both[2]:  both[:3],
+		both[4]:  both[:5],
+		both[5]:  slices.Concat(both[:6], as(200001)),
+		both[6]:  both,
+		both[9]:  both[:10],
+		both[11]: both,
 	} {
 		if err := run(f, 10001, 200001); !errors.Is(err, syscall.EPERM) || !slices.Equal(did, want) {
 			t.Errorf("with %q failing = %v, did %q", f, err, did)
@@ -1007,7 +1021,12 @@ func TestKillAccount(t *testing.T) {
 	if err := run("", 10005); err == nil || len(did) != 0 {
 		t.Errorf("for a uid that isn't a guest's = %v, did %q", err, did)
 	}
-	// Nor does it do anything when it can't tell.
+	// Nor does it do anything with a spare uid that is a guest's, or
+	// when it can't tell.
+	did = nil
+	if err := k.run([]int{10001}, 10002, 200002); err == nil || !strings.Contains(err.Error(), "spare uid 200002 is a guest account's") || len(did) != 0 {
+		t.Errorf("with a guest's uid as the spare one = %v, did %q", err, did)
+	}
 	guestErr = errors.New("unreadable")
 	if err := run("", 10001); err == nil || len(did) != 0 {
 		t.Errorf("with the guests unreadable = %v, did %q", err, did)
@@ -1015,7 +1034,7 @@ func TestKillAccount(t *testing.T) {
 	guestErr = nil
 	// A process that didn't take the uids kills nothing.
 	k.setresuid = func(int, int, int) error { return nil }
-	if err := run("", 10001, 200001); err == nil || !slices.Equal(did, dropped) {
+	if err := run("", 10001, 200001); err == nil || !slices.Equal(did, append(dropped, "reset")) {
 		t.Errorf("without the uid = %v, did %q", err, did)
 	}
 	// Root's ids, none, and a spare uid that is one of the account's are
@@ -1032,6 +1051,27 @@ func TestKillAccount(t *testing.T) {
 			t.Errorf("KillAccount(%v) worked", ids)
 		}
 	}
+}
+
+// TestResetSchedulingRepeats: the helper's thread gets its scheduling back
+// over and over until the run is done.
+func TestResetSchedulingRepeats(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		at, done, over := time.Now(), make(chan struct{}), make(chan struct{})
+		resets := make(chan time.Duration)
+		go func() {
+			defer close(over)
+			resetScheduling(func() { resets <- time.Since(at) }, done)
+		}()
+		for i := range 3 {
+			if got := <-resets; got != time.Duration(i+1)*schedulingReset {
+				t.Errorf("reset %d came after %v", i+1, got)
+			}
+		}
+		close(done)
+		<-over
+	})
 }
 
 // TestGuestKillBatches: an end with many uids has few runs of the helper,
@@ -1472,11 +1512,19 @@ func TestSpareUIDUnderLock(t *testing.T) {
 			guestProcess(m, "late", spareFirst)
 		}
 	})
+	// Nor is it one that a guest's file alone names.
+	m.Write(GuestsDir+"/hal", "10002\nsub 64901 2\n")
 	if _, err := s.endProcesses(t.Context(), "gus", guestMark{uid: 10001}, 10001); err != nil {
 		t.Error(err)
 	}
-	if count(m, guestKill) != 0 || count(m, strings.Replace(guestKill, "64900", "64901", 1)) == 0 {
+	if count(m, guestKill) != 0 || count(m, strings.Replace(guestKill, "64900", "64903", 1)) == 0 {
 		t.Errorf("ran %q", m.Ran())
+	}
+	// Nothing is killed when those files can't be listed.
+	m.RemoveAll(GuestsDir)
+	m.Write(GuestsDir, "not a folder")
+	if _, err := s.spareUID(); err == nil {
+		t.Error("picked a spare uid without the guests' files")
 	}
 }
 
