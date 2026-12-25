@@ -13,7 +13,9 @@ import (
 func (e *env) until(text string) {
 	e.t.Helper()
 	found := make(chan error, 1)
-	go func() { found <- e.Logs.WaitFor(e.t.Context(), text) }()
+	ctx, cancel := context.WithTimeout(e.t.Context(), stuck)
+	defer cancel()
+	go func() { found <- e.Logs.WaitFor(ctx, text) }()
 	for {
 		select {
 		case d := <-e.waits:

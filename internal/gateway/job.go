@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"io"
+	"log/slog"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
 )
@@ -46,6 +47,28 @@ func (s *Server) OpenJob(ctx context.Context, r JobRequest) (*WebSession, error)
 	}
 	return s.openMem(ctx, memRequest{via: viaJob, job: job, user: r.User, ip: r.ClientIP, server: r.Server,
 		command: r.Command, stderr: r.Stderr})
+}
+
+// jobUserValid reads the job's user again, once their connection counts
+// as theirs: disabling them before that is seen here, and after it closes
+// the connection. The job may have started hours ago. It audits and
+// returns the refusal of a user who is disabled or can't be read.
+func (s *Server) jobUserValid(ctx context.Context, c *conn, r *memRequest) error {
+	if g, ok := s.o.Users.(userGetter); ok {
+		u, err := g.GetUser(ctx, r.user.ID)
+		if err != nil {
+			s.log.Warn("gateway: reading a job's user", slog.String("user", r.user.Username), slog.String("error", err.Error()))
+			s.audit(ctx, c, &r.user, auditRefuse, Target{}, CodeUnavailable, map[string]any{"requested": requested(r.server),
+				"error": "user unreadable"})
+			return &Refusal{Code: CodeUnavailable, Message: "the gateway couldn't read the job's owner; try again in a moment"}
+		}
+		r.user = u
+	}
+	if r.user.Disabled() {
+		s.audit(ctx, c, &r.user, auditRefuse, Target{}, CodeUserDisabled, map[string]any{"requested": requested(r.server)})
+		return &Refusal{Code: CodeUserDisabled, Message: "the job's owner is disabled"}
+	}
+	return nil
 }
 
 // Refusal is why the gateway refused the session rather than run its

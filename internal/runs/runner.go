@@ -120,10 +120,7 @@ func serverProblem(v vms.VM) string {
 
 // run takes the job through its states until it is final or ctx ends.
 func (s *Service) run(ctx context.Context, id string, r *runner) {
-	fails := 0
-	// offline is set while the job waits for its server's agent to
-	// connect again, to log it once.
-	offline := false
+	var t tries
 	for ctx.Err() == nil {
 		j, err := s.get(ctx, id)
 		if err != nil {
@@ -134,6 +131,25 @@ func (s *Service) run(ctx context.Context, id string, r *runner) {
 		}
 		if j.State.Final() {
 			return
+		}
+		if j.State == StateCollecting && j.Artifacts.State == ArtifactsCollected {
+			// The artifacts were recorded, and the job's end wasn't: the
+			// control server stopped in between, or the write failed. Only
+			// the end is left, whatever became of the server; reading them
+			// again could lose the bundle.
+			outcome := j.outcome
+			if j.CancelRequested {
+				outcome = StateCanceled
+			}
+			_ = s.finish(ctx, j, outcome, "")
+			return
+		}
+		if j.State == StateCollecting && t.until.IsZero() {
+			// Every try, and the waits between them, share the time the
+			// artifacts may take: the server stays up for it.
+			t.until = s.clock.Now().Add(CollectTimeout)
+			// What a control server that was killed had read so far.
+			_ = os.Remove(filepath.Join(s.dir(j.ID), artifactsName))
 		}
 		if j.CancelRequested {
 			s.cancelNow(ctx, j)
@@ -175,67 +191,31 @@ func (s *Service) run(ctx context.Context, id string, r *runner) {
 			}
 			moved, progressed, err := s.attach(ctx, r, j)
 			if moved || progressed {
-				fails, offline = 0, false
+				t = tries{}
 			}
 			switch {
 			case moved || err == nil:
-			case signInLapsed(err):
-				// Trying again can't help: only the owner can sign in.
-				_ = s.finish(ctx, j, StateErrored, "the job couldn't be followed on its server: "+lapsedMessage)
-				return
-			case agentOffline(err):
-				// The server isn't flagged as missing its agent (problem is
-				// ""), so the agent is expected back, as after a restart of
-				// the control server: the job waits for it, however long,
-				// until the flag ends it.
-				if !offline {
-					offline = true
-					s.log.Info("runs: a job's server isn't connected; waiting for its agent", "job", id)
-				}
-				if !s.wait(ctx, r, PollInterval) {
-					return
-				}
+			case s.again(ctx, r, id, "following a job", &t, err):
 			default:
-				if fails++; fails >= MaxAttachFailures {
-					_ = s.finish(ctx, j, StateErrored, "the job couldn't be followed on its server: "+err.Error())
-					return
+				why := hopeless(err)
+				if why == "" {
+					why = serverText(err.Error())
 				}
-				s.log.Warn("runs: following a job; trying again", "job", id, "error", err.Error())
-				if !s.wait(ctx, r, min(time.Duration(fails)*AttachBackoff, MaxAttachBackoff)) {
-					return
-				}
+				_ = s.finish(ctx, j, StateErrored, "the job couldn't be followed on its server: "+why)
+				return
 			}
 		case StateCollecting:
 			if problem != "" {
 				s.setArtifacts(ctx, j.ID, Artifacts{State: ArtifactsFailed, Error: problem}, nil)
-			} else if refused := s.collect(ctx, r, j); refused != nil && ctx.Err() == nil {
-				// The session that reads them was refused, as the one that
-				// follows the command may be: the agent is waited for, and
-				// another refusal is tried again a few times, before the
-				// artifacts are given up.
-				switch {
-				case signInLapsed(refused):
-					s.setArtifacts(ctx, j.ID, Artifacts{State: ArtifactsFailed, Error: lapsedMessage}, nil)
-				case agentOffline(refused):
-					if !offline {
-						offline = true
-						s.log.Info("runs: a job's server isn't connected; waiting for its agent", "job", id)
-					}
-					if !s.wait(ctx, r, PollInterval) {
-						return
-					}
+			} else if failed := s.collect(ctx, r, j, t.until); failed != nil {
+				if s.again(ctx, r, id, "reading a job's artifacts", &t, failed) {
 					continue
-				default:
-					if fails++; fails < MaxAttachFailures {
-						s.log.Warn("runs: reading a job's artifacts; trying again", "job", id, "error", refused.Error())
-						if !s.wait(ctx, r, min(time.Duration(fails)*AttachBackoff, MaxAttachBackoff)) {
-							return
-						}
-						continue
-					}
-					s.setArtifacts(ctx, j.ID, Artifacts{State: ArtifactsFailed,
-						Error: "the job's server couldn't be reached: " + refused.Message}, nil)
 				}
+				why := hopeless(failed)
+				if why == "" {
+					why = failed.msg
+				}
+				s.setArtifacts(ctx, j.ID, Artifacts{State: ArtifactsFailed, Error: why}, nil)
 			}
 			if ctx.Err() != nil {
 				return
@@ -250,6 +230,65 @@ func (s *Service) run(ctx context.Context, id string, r *runner) {
 		}
 	}
 }
+
+// tries counts the sessions of a job that failed in a row.
+type tries struct {
+	fails int
+	// offline is set while the job waits for its server's agent to
+	// connect again, to log it once.
+	offline bool
+	// until, when set, is when the job stops trying.
+	until time.Time
+}
+
+// again waits after a session of the job that failed with err, and
+// reports whether the job tries another: not when none can do better
+// (hopeless), after MaxAttachFailures in a row, or when the wait would
+// reach t.until. A server whose agent isn't connected doesn't count as a
+// failure: it isn't flagged as missing its agent (serverProblem), so the
+// agent is expected back, as after a restart of the control server, and
+// the job waits for it until the flag ends the wait. doing says in the
+// log what the session was for. A service that stops ends the wait, and
+// again reports true: the caller's loop sees it.
+func (s *Service) again(ctx context.Context, r *runner, id, doing string, t *tries, err error) bool {
+	if hopeless(err) != "" {
+		return false
+	}
+	wait, away := PollInterval, agentOffline(err)
+	if !away {
+		if t.fails++; t.fails >= MaxAttachFailures {
+			return false
+		}
+		wait = min(time.Duration(t.fails)*AttachBackoff, MaxAttachBackoff)
+	}
+	if !t.until.IsZero() && !s.clock.Now().Add(wait).Before(t.until) {
+		return false
+	}
+	switch {
+	case !away:
+		s.log.Warn("runs: "+doing+"; trying again", "job", id, "error", serverText(err.Error()))
+	case !t.offline:
+		t.offline = true
+		s.log.Info("runs: a job's server isn't connected; waiting for its agent", "job", id)
+	}
+	s.wait(ctx, r, wait)
+	return true
+}
+
+// hopeless is why no later session of the job can do better than the one
+// that failed with err, safe to show, or "" when one may.
+func hopeless(err error) string {
+	if signInLapsed(err) {
+		return lapsedMessage
+	}
+	if r, ok := errors.AsType[*gateway.Refusal](err); ok && r.Code == gateway.CodeUserDisabled {
+		return disabledMessage
+	}
+	return ""
+}
+
+// disabledMessage is why a job whose owner was disabled can't go on.
+const disabledMessage = "its owner's account is disabled, so no session can be opened as them"
 
 // agentOffline reports whether a session couldn't be opened because the
 // server's agent isn't connected right now.
@@ -309,6 +348,22 @@ func (c *capBuffer) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return string(c.b)
+}
+
+// maxServerText is the most bytes kept of what a server said of a
+// failure.
+const maxServerText = 300
+
+// serverText makes what a server said of a failure safe to log, store
+// and show: on one line, without control characters, and the start of it
+// when it is long. The server's owner decides what it says.
+func serverText(text string) string {
+	// Invalid bytes grow to three each.
+	text = strings.Join(strings.Fields(vms.Printable(text, 3*len(text))), " ")
+	if len(text) > maxServerText {
+		text = strings.ToValidUTF8(text[:maxServerText], "") + "..."
+	}
+	return text
 }
 
 // message is the first of the server's runner's own messages on a
@@ -513,7 +568,7 @@ func (s *Service) attach(ctx context.Context, r *runner, j Job) (moved, progress
 // that couldn't find the runner (status 127) means an agent too old to
 // run jobs.
 func runnerFailure(status int, stderr string) string {
-	if msg := message(stderr); msg != "" {
+	if msg := serverText(message(stderr)); msg != "" {
 		return msg
 	}
 	if status == 127 {

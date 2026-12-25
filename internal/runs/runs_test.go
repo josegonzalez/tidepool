@@ -414,7 +414,6 @@ func TestArtifacts(t *testing.T) {
 		},
 			ArtifactsFailed, "tar: dist: Cannot open: No such file or directory"},
 		{"not a tar", func(c *call) { c.write(strings.Repeat("x", 600)); c.end("", 0) }, ArtifactsFailed, "ended early"},
-		{"cut off", func(c *call) { c.write(string(bundle[:700])); c.drop() }, ArtifactsFailed, "ended early"},
 		{"too slow", func(*call) { e.Clock.Advance(CollectTimeout) }, ArtifactsFailed, "took longer than 5m"},
 		{"too large", func(c *call) {
 			c.write(string(tarOf(map[string]string{"big": strings.Repeat("x", 4<<10)}, "big")))
@@ -433,16 +432,11 @@ func TestArtifacts(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(e.svc.dir(j.ID), artifactsName)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: a bundle is left: %v", c.name, err)
 		}
+		if n := len(e.calls); n != 0 || strings.Contains(e.Logs.String(), "trying again") {
+			t.Errorf("%s: the artifacts were read again", c.name)
+		}
 	}
 	e.Config.JobStorage.ArtifactsMaxSize = 1 << 30
-
-	// The session can't be opened.
-	j, c = e.running(StartRequest{ArtifactPath: "dist"})
-	e.failOpens(errors.New("no route"))
-	c.end(result(j, jobrun.StateExited, 0), 0)
-	if j = e.done(j.ID); j.State != StatePassed || !strings.Contains(j.Artifacts.Error, "couldn't be reached: no route") {
-		t.Errorf("the job ended as %+v", j)
-	}
 
 	// With an archive backend the bundle goes there.
 	backend := &memBackend{}
