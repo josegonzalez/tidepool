@@ -206,6 +206,12 @@ func (a *syncAPI) writeErr(w http.ResponseWriter, id pki.Identity, err error) {
 		server.WriteError(w, http.StatusConflict, "sync_limit", "Over the sync home's limit: "+le.Message+".")
 		return
 	}
+	if ue, ok := errors.AsType[*vms.SyncUnmeasuredError](err); ok {
+		// Not a limit the push is over: the agent waits and asks again.
+		w.Header().Set("Retry-After", strconv.Itoa(int((ue.RetryAfter+time.Second-1)/time.Second)))
+		server.WriteError(w, http.StatusTooManyRequests, "sync_unmeasured", "The sync home is waiting to be measured: "+ue.Message()+".")
+		return
+	}
 	switch {
 	case errors.Is(err, vms.ErrNotSync):
 		server.WriteError(w, http.StatusConflict, "not_sync", "The server's home isn't a sync home.")

@@ -1,6 +1,7 @@
 package vmstest
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/permissions"
@@ -12,6 +13,11 @@ import (
 func TestEnv(t *testing.T) {
 	t.Parallel()
 	e := New(t, nil)
+	// The Service's object storage requests have connections of their
+	// own, not the ones every test of the binary shares.
+	if e.ObjectStorageHTTP == nil || e.ObjectStorageHTTP.Transport == nil || e.ObjectStorageHTTP.Transport == http.DefaultTransport {
+		t.Errorf("object storage client = %+v", e.ObjectStorageHTTP)
+	}
 	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: Ada, Username: "ada", Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Template: "go-dev"})
 	if err != nil {
 		t.Fatal(err)

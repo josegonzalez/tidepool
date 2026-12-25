@@ -46,6 +46,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
@@ -331,6 +332,10 @@ type Service struct {
 	// measuring holds a mutex per user whose sync home is being
 	// measured, so one runs at a time.
 	measuring sync.Map
+	// syncSwept is when SweepSync last ended, in Unix nanoseconds, zero
+	// before the first, and syncSweeping whether one is running.
+	syncSwept    atomic.Int64
+	syncSweeping atomic.Bool
 	// snapPools holds a one-slot channel per user whose home snapshots
 	// are being taken, restored or collected (syncsnap.go), so one runs at
 	// a time.

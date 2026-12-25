@@ -25,6 +25,15 @@ import (
 // callback scheduled with a delay of zero or less runs on its own goroutine,
 // as time.AfterFunc's does, so a caller holding a lock the callback takes
 // does not deadlock.
+//
+// A goroutine woken by a timer's channel runs beside the Advance or Set
+// that woke it. What it does next, such as arming its next wait or
+// reading Now, happens at the fired timer's deadline when it gets there
+// while the clock is still moving, and at the target when it gets there
+// later, and a timer it arms meanwhile that is due by the target fires in
+// the same call. So a test that counts a loop's waits, or that moves the
+// clock past several of a goroutine's deadlines whose order matters,
+// moves it by one wait at a time, with BlockUntil in between.
 type Fake struct {
 	mu      sync.Mutex
 	now     time.Time
