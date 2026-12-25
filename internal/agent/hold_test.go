@@ -70,6 +70,79 @@ func TestUpgradeWaitsForTheBootstrap(t *testing.T) {
 	eventually(t, "an exec", func() bool { return len(u.calls()) == 1 })
 }
 
+// TestUpgradeGetsThroughOverlappingRuns: while an upgrade waits for a run
+// the owner asked for, no other starts, so runs that overlap don't keep it
+// waiting for ever.
+func TestUpgradeGetsThroughOverlappingRuns(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	e.serveBinaries(t, "2.0.0", nil, map[string]string{"amd64": bin("2.0.0")})
+	b, _ := json.Marshal(gen.AgentBootstrap{Account: ada(false)})
+	e.setPlan(http.StatusOK, string(b))
+	u := e.newUpgrading(t, "1.0.0", t.TempDir())
+	u.boot.steps.owner.run = (&ownerFake{}).run
+	acct := ada(false)
+	u.account.Store(&acct)
+	// A run is under way as the upgrade comes.
+	one, ok := u.boot.hold()
+	if !ok {
+		t.Fatal("no hold")
+	}
+	run(t, u.Agent)
+	eventually(t, "the wait", func() bool { return strings.Contains(u.logs.String(), "holding the upgrade until") })
+	for what, start := range map[string]func(context.Context, tunnel.Header) tunnel.DotfilesAnswer{
+		"secrets": u.startSecrets, "dotfiles": u.startDotfiles} {
+		if ans := start(t.Context(), tunnel.Header{Run: 1}); ans.Started || ans.Error != upgradingError {
+			t.Errorf("%s while an upgrade waits = %+v", what, ans)
+		}
+	}
+	if n := len(u.calls()); n != 0 {
+		t.Fatalf("%d execs during the run", n)
+	}
+	// An overlapping run would hold on past the first one's end.
+	two, overlaps := u.boot.hold()
+	one()
+	if overlaps {
+		t.Error("a run overlapped the one the upgrade waits for")
+		two()
+	}
+	eventually(t, "an exec", func() bool { return len(u.calls()) == 1 })
+	// The upgrade failed, so runs start again.
+	eventually(t, "a refresh after the upgrade", func() bool { return u.startSecrets(t.Context(), tunnel.Header{Run: 1}).Started })
+}
+
+// TestTheWaitEndsWithTheTunnel: an upgrade that waits when its tunnel
+// closes waits anew on the next one, and once it failed, runs the owner
+// asks for start again.
+func TestTheWaitEndsWithTheTunnel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	e.serveBinaries(t, "2.0.0", nil, map[string]string{"amd64": bin("2.0.0")})
+	b, _ := json.Marshal(gen.AgentBootstrap{Account: ada(false)})
+	e.setPlan(http.StatusOK, string(b))
+	u := e.newUpgrading(t, "1.0.0", t.TempDir())
+	release, ok := u.boot.hold()
+	if !ok {
+		t.Fatal("no hold")
+	}
+	run(t, u.Agent)
+	waits := func(n int) bool { return strings.Count(u.logs.String(), "holding the upgrade until") >= n }
+	eventually(t, "the wait", func() bool { return waits(1) })
+	e.tunnelSerial(t, "")
+	tn, _ := e.hub.Get(vm1)
+	_ = tn.Close()
+	eventually(t, "the wait on the next tunnel", func() bool {
+		// The agent's backoff.
+		e.clock.Advance(time.Second)
+		return waits(2)
+	})
+	release()
+	eventually(t, "an exec", func() bool { return len(u.calls()) == 1 })
+	eventually(t, "a refresh after the upgrade", func() bool { return u.startSecrets(t.Context(), tunnel.Header{Run: 1}).Started })
+}
+
 // TestUpgradeWithoutAPlan has the plan's read fail: the upgrade and the
 // heartbeats go on regardless.
 func TestUpgradeWithoutAPlan(t *testing.T) {
@@ -149,6 +222,14 @@ func TestHoldKeepsAnUpgradeWaiting(t *testing.T) {
 	if b.claim() {
 		t.Fatal("claimed with a hold left")
 	}
+	// The second hold is still there, so the claim waits.
+	eventually(t, "no more holds while an upgrade waits", func() bool {
+		more, ok := b.hold()
+		if ok {
+			more()
+		}
+		return !ok
+	})
 	two()
 	if !<-claimed {
 		t.Fatal("no claim after the holds")
@@ -165,6 +246,12 @@ func TestHoldKeepsAnUpgradeWaiting(t *testing.T) {
 	cancel()
 	if b.claimWhenIdle(ctx) {
 		t.Error("claimed a held booter after ctx ended")
+	}
+	// An upgrade that gave up waiting is waited for no more.
+	if four, ok := b.hold(); !ok {
+		t.Error("no hold after the wait")
+	} else {
+		four()
 	}
 	three()
 }

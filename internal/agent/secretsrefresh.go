@@ -20,7 +20,7 @@ const secretsRefreshTimeout = 2 * time.Minute
 // dotfiles (startDotfiles), the refresh isn't the stream's: it goes on
 // when the stream or its tunnel ends, on a limit of its own, and
 // reports its end in a secrets message (secretsRefresh). An upgrade
-// waits for it, and none starts while an upgrade may replace the
+// waits for it, and none starts while an upgrade waits or may replace the
 // process, or once a stop's final push began (finalPush). The bootstrap's secrets step and a refresh run one at a
 // time.
 func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
@@ -57,7 +57,7 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 	}
 	release, ok := a.boot.hold()
 	if !ok {
-		return tunnel.DotfilesAnswer{Error: "the agent is upgrading; try again in a moment"}
+		return tunnel.DotfilesAnswer{Error: upgradingError}
 	}
 	if !o.secMu.TryLock() {
 		release()

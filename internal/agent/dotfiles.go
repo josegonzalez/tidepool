@@ -1017,8 +1017,8 @@ func (r *ownerRun) remoteEnv(ctx context.Context, docker string, rec *devcontain
 // says whether one is. The run isn't the stream's: it goes on when the
 // stream or its tunnel ends, on a limit of its own, and reports what it
 // does in dotfiles messages (dotfilesRun). An upgrade waits for it, and
-// none starts while an upgrade may replace the process, or once a stop's
-// final push began (finalPush).
+// none starts while an upgrade waits or may replace the process, or once
+// a stop's final push began (finalPush).
 func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
 	if h.Probe {
@@ -1057,7 +1057,7 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 	}
 	release, ok := a.boot.hold()
 	if !ok {
-		return tunnel.DotfilesAnswer{Error: "the agent is upgrading; try again in a moment"}
+		return tunnel.DotfilesAnswer{Error: upgradingError}
 	}
 	// One at a time, the bootstrap's step among them.
 	if !o.mu.TryLock() {

@@ -620,22 +620,31 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	// holding is set while an upgrade waits for the bootstrap, and
 	// unheld says that it may go on.
 	holding, unheld := false, make(chan struct{}, 1)
+	// arrived ends the wait's hold on new runs (await).
+	arrived := func() {}
+	defer func() { arrived() }()
 	upgrade := func() bool {
 		for ctx.Err() == nil {
 			at, ok := a.upgradeAt(sv)
 			if !ok {
+				arrived()
 				return false
 			}
 			if wait := a.clock.Until(at); wait > 0 {
+				arrived()
 				upgradeAt.Reset(wait)
 				return false
 			}
 			// A new process would kill or orphan the bootstrap under way
 			// and run its steps again, so the upgrade waits until the run
-			// has ended, and no run starts while it is tried.
+			// has ended, and no run starts while it is tried. Nor does one
+			// the owner asks for while it waits.
 			if !a.boot.claim() {
 				if !holding {
 					holding = true
+					again := a.boot.await()
+					arrived()
+					arrived = again
 					a.log.Info("agent: holding the upgrade until the bootstrap ends", slog.String("target", sv))
 					go func() {
 						a.boot.waitIdle(sctx)
@@ -647,6 +656,7 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 				}
 				return false
 			}
+			arrived()
 			failed := a.upgrade(ctx, id, sv, func() {
 				stop()
 				_ = t.Close()

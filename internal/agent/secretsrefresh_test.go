@@ -117,7 +117,7 @@ func TestAgentRefreshesSecrets(t *testing.T) {
 	if !<-claimed {
 		t.Fatal("no claim after the refresh")
 	}
-	if ans := a.startSecrets(t.Context(), tunnel.Header{Run: 9}); ans.Error != "the agent is upgrading; try again in a moment" {
+	if ans := a.startSecrets(t.Context(), tunnel.Header{Run: 9}); ans.Error != upgradingError {
 		t.Errorf("a refresh during an upgrade = %+v", ans)
 	}
 	a.boot.release()

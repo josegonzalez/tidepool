@@ -115,6 +115,9 @@ type booter struct {
 	// dotfiles they asked for (hold). held is closed when the last ends.
 	holds int
 	held  chan struct{}
+	// waiting counts the upgrades and rollbacks that wait for the holds
+	// and the run under way to end (await).
+	waiting int
 	// dotUnread is whether the run's dotfiles step couldn't read the
 	// owner's settings, which its report says.
 	dotUnread atomic.Bool
@@ -263,11 +266,12 @@ func (b *booter) release() {
 
 // hold keeps an upgrade from replacing the process until the func it
 // returns is called, as a bootstrap run does. It reports false while an
-// upgrade holds the booter.
+// upgrade holds the booter, or waits for it: holds that overlap would
+// keep it waiting for ever.
 func (b *booter) hold() (func(), bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.claimed {
+	if b.claimed || b.waiting > 0 {
 		return nil, false
 	}
 	if b.holds == 0 {
@@ -284,9 +288,27 @@ func (b *booter) hold() (func(), bool) {
 	}), true
 }
 
+// upgradingError is the answer to a run the owner asked for that is
+// refused for an upgrade (hold).
+const upgradingError = "the agent is about to upgrade; try again shortly"
+
+// await says that an upgrade waits for the booter, so that nothing more
+// holds it, until the func it returns is called.
+func (b *booter) await() func() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.waiting++
+	return sync.OnceFunc(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.waiting--
+	})
+}
+
 // claimWhenIdle waits until no run is under way and claims the booter,
 // reporting false when ctx ends first.
 func (b *booter) claimWhenIdle(ctx context.Context) bool {
+	defer b.await()()
 	for {
 		b.waitIdle(ctx)
 		if ctx.Err() != nil {

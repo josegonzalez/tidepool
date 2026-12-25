@@ -850,7 +850,7 @@ func TestAgentRunsDotfiles(t *testing.T) {
 		t.Fatal("no claim after the run")
 	}
 	// While it upgrades, the agent starts none.
-	if ans := a.startDotfiles(t.Context(), tunnel.Header{Run: 99}); ans.Error != "the agent is upgrading; try again in a moment" {
+	if ans := a.startDotfiles(t.Context(), tunnel.Header{Run: 99}); ans.Error != upgradingError {
 		t.Errorf("a run during an upgrade = %+v", ans)
 	}
 	a.boot.release()
