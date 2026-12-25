@@ -404,7 +404,7 @@ func (s *Server) shutdown() {
 		_ = ln.Close()
 	}
 	for _, c := range all {
-		c.closeBy(byGateway)
+		s.closeSoon(c)
 	}
 }
 
@@ -560,6 +560,7 @@ func (s *Server) leavePreAuthLocked(c *conn) {
 
 // forget drops c once it has closed.
 func (s *Server) forget(c *conn) {
+	c.stopCutTimer()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c.gone = true
@@ -625,7 +626,7 @@ func (s *Server) AccessChanged(userIDs []string) {
 			if c.isHost() && !host() {
 				s.log.Info("gateway: closing a connection: the user may no longer connect to the server itself",
 					slog.String("user_id", id), slog.String("client_ip", c.ip))
-				c.closeBy(byGateway)
+				s.closeSoon(c)
 				continue
 			}
 			// A connection to a server shared with the user ends when
@@ -634,7 +635,7 @@ func (s *Server) AccessChanged(userIDs []string) {
 			if vm != "" && !s.mayConnect(ctx, id, vm) {
 				s.log.Info("gateway: closing a connection: the server is no longer shared with the user to connect to",
 					slog.String("user_id", id), slog.String("server", vm), slog.String("client_ip", c.ip))
-				c.closeBy(byGateway)
+				s.closeSoon(c)
 				continue
 			}
 			// One to a registered host ends when they lost its login.
@@ -656,7 +657,7 @@ func (s *Server) AccessChanged(userIDs []string) {
 			if (had.port && !p.port) || (had.agent && !p.agent) {
 				s.log.Info("gateway: closing a connection: the user may no longer forward what it may",
 					slog.String("user_id", id), slog.String("client_ip", c.ip))
-				c.closeBy(byGateway)
+				s.closeSoon(c)
 			}
 		}
 	}
@@ -744,7 +745,7 @@ func (s *Server) userConns(userID, keyID string) []*conn {
 func (s *Server) closeUser(userID, keyID, why string) {
 	for _, c := range s.userConns(userID, keyID) {
 		s.log.Info("gateway: closing a connection: "+why, slog.String("user_id", userID), slog.String("client_ip", c.ip))
-		c.closeBy(byGateway)
+		s.closeSoon(c)
 	}
 }
 

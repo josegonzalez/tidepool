@@ -114,6 +114,8 @@ type envConfig struct {
 	streams tunnel.StreamHandler
 	// noGuests leaves Options.Guest unset.
 	noGuests bool
+	// listen, when set, wraps the gateway's listener.
+	listen func(net.Listener) net.Listener
 	// options changes the gateway's and the connector's options last.
 	options func(e *env, co *ConnectOptions, o *Options)
 }
@@ -212,6 +214,9 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		t.Fatal(err)
 	}
 	e.addr = ln.Addr().String()
+	if ec.listen != nil {
+		ln = ec.listen(ln)
+	}
 	go func() { e.served <- e.gw.Serve(ctx, ln) }()
 	t.Cleanup(func() {
 		cancel()

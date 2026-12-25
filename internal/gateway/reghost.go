@@ -435,6 +435,9 @@ type PolicyTap interface {
 // the host's profile records more than any of its sessions does.
 func (ct connTap) Request(fromUser bool, typ string, payload []byte) error {
 	c := ct.ss.c
+	if fromUser && c.cut.Load() {
+		return &Refusal{Code: CodeUnavailable, Message: cutRefused}
+	}
 	pt, ok := ct.SessionTap.(PolicyTap)
 	if !ok || !fromUser || !startRequests[typ] || !ct.ss.target.registered() {
 		return ct.SessionTap.Request(fromUser, typ, payload)
@@ -467,7 +470,8 @@ func recordingRank(policy string) int {
 // sessions are told why first.
 func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	h, ok := c.hostOf()
-	if !ok || c.closedBy.Load() != 0 {
+	// One that is closing may still have its hop.
+	if !ok || c.cut.Load() {
 		return
 	}
 	// One about to hop reads its access again.
@@ -504,22 +508,22 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 		why = "the host's profile records more now"
 		says = fmt.Sprintf("more of the sessions on host %q is recorded now", name)
 	}
-	if why == "" || !c.cut.CompareAndSwap(false, true) {
+	if why == "" || !c.cutOff() {
 		return
 	}
 	s.log.Info("gateway: closing a connection: "+why, slog.String("user_id", userID), slog.String("host", h.target.Agent.ID),
 		slog.String("login", h.target.Login), slog.String("client_ip", c.ip))
-	c.setClosedBy(byGateway)
 	// The sessions wait for the message, and the host is cut off before it
 	// is written: a client that doesn't read it gets no more time there.
+	// Closing the hop isn't waited for, nor in the time the message has.
 	sessions := c.holdHostSessions()
-	c.cutHost()
+	timer := s.clock.NewTimer(closeNoticeWait)
+	s.apart(c, c.cutHost)
 	if told := tellHost(sessions, says+", so this connection closed"); told != nil {
 		// Not waited for here, so one client that reads slowly delays no
 		// other connection's close.
-		go func() {
+		if !s.apart(c, func() {
 			defer c.close()
-			timer := s.clock.NewTimer(closeNoticeWait)
 			defer timer.Stop()
 			select {
 			case <-told:
@@ -539,10 +543,13 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 			case <-gone:
 			case <-timer.C():
 			}
-		}()
+		}) {
+			timer.Stop()
+		}
 		return
 	}
-	c.close()
+	timer.Stop()
+	s.closeSoon(c)
 }
 
 // closeNoticeWait is how long checkHost waits for a connection's sessions
@@ -582,11 +589,14 @@ func (c *conn) holdHostSessions() []*tapped {
 	return out
 }
 
-// setHop notes the client of the connection's hop, for cutHost.
-func (c *conn) setHop(client *ssh.Client) {
+// setHop notes the client of the connection's hop, for cutHost, and
+// reports whether the connection was cut off before, so cutHost may not
+// have seen it.
+func (c *conn) setHop(client *ssh.Client) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hop = client
+	return c.cut.Load()
 }
 
 // cutHost closes the connection's hop, and with it every session and

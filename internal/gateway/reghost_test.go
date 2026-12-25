@@ -47,6 +47,8 @@ type hostEnv struct {
 	// accounts makes the users' own accounts with it.
 	agent    fakeGuestAgent
 	accounts *GuestAccounts
+	// hop, when set, wraps the connections to hosts.
+	hop func(net.Conn) net.Conn
 }
 
 // hostTap is the recorder as far as the gateway asks it for the policy
@@ -124,7 +126,14 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 					return (&net.Dialer{}).DialContext(ctx, network, e.sshd.ln.Addr().String())
 				},
 			}
-			o.DialHost = HostDialer(e.hub, e.sshd.port, d.DialHost)
+			dial := HostDialer(e.hub, e.sshd.port, d.DialHost)
+			o.DialHost = func(ctx context.Context, host hosts.Host) (net.Conn, error) {
+				nc, err := dial(ctx, host)
+				if err == nil && h.hop != nil {
+					nc = h.hop(nc)
+				}
+				return nc, err
+			}
 		}
 	})
 	h.env = accessEnv(t, mods...)

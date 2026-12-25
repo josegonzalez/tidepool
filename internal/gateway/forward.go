@@ -298,6 +298,10 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 		refuseGlobal(req)
 		return
 	}
+	if ss.c.cut.Load() {
+		refuseGlobal(req)
+		return
+	}
 	if !ss.c.perms().port {
 		if req.Type == reqTCPIPForward || req.Type == reqStreamForward {
 			ss.refuseForward(ctx, t, req.Type)
@@ -446,6 +450,10 @@ func (ss *session) serverForwards(ctx context.Context, t Target, wg *sync.WaitGr
 	}
 	wg.Go(func() {
 		for nc := range in {
+			if ss.c.cut.Load() {
+				_ = nc.Reject(ssh.Prohibited, cutRefused)
+				continue
+			}
 			typ := nc.ChannelType()
 			kind, ok := ForwardPort, ss.c.perms().port && ss.remote.Load() > 0
 			if typ == chanAgent {
@@ -537,7 +545,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 		user, server = dst, src
 	}
 	tap := ss.forwardTap(ctx, t, kind, command)
-	f := &forwarded{user: user, server: server, tap: tap}
+	f := &forwarded{user: user, server: server, tap: tap, cut: &ss.c.cut}
 	if err := tap.Request(fromUser, nc.ChannelType(), nil); err != nil {
 		// The watch can't see it, so it isn't relayed.
 		f.close()
@@ -591,6 +599,8 @@ func (ss *session) forwardTap(ctx context.Context, t Target, kind, command strin
 type forwarded struct {
 	user, server ssh.Channel
 	tap          SessionTap
+	// cut is the connection's: once set, no data passes.
+	cut *atomic.Bool
 	// slot, when set, is told of the data each way, for the server's
 	// idle timer.
 	slot *SessionSlot
@@ -608,6 +618,7 @@ func (f *forwarded) relay() {
 		in = func(p []byte) error { f.slot.Input(); return f.tap.Input(p) }
 		out = func(p []byte) error { f.slot.output(); return f.tap.Output(p) }
 	}
+	in, out = f.unlessCut(in), f.unlessCut(out)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, err := io.Copy(f.server, seenReader{f.user, in})
@@ -621,6 +632,17 @@ func (f *forwarded) relay() {
 	})
 	wg.Wait()
 	f.close()
+}
+
+// unlessCut is see, refusing the data once the gateway cut the connection
+// off.
+func (f *forwarded) unlessCut(see func([]byte) error) func([]byte) error {
+	return func(p []byte) error {
+		if f.cut.Load() {
+			return errTapped
+		}
+		return see(p)
+	}
 }
 
 // ended notes the side whose data ended first; a watch's error closes

@@ -226,7 +226,7 @@ func (s *Server) releaseJump(outer *session, c *conn, released <-chan struct{}) 
 	t := s.clock.AfterFunc(s.lim.RefusalTimeout, func() {
 		s.log.Warn("gateway: a ProxyJump's client didn't close its channel; closing its connection",
 			slog.String("user", outer.user.Username), slog.String("client_ip", outer.c.ip))
-		outer.c.closeBy(byGateway)
+		s.closeSoon(outer.c)
 	})
 	defer t.Stop()
 	<-released
@@ -237,7 +237,7 @@ func (s *Server) releaseJump(outer *session, c *conn, released <-chan struct{}) 
 // MaxConns and the user's MaxPerUser, from before it authenticates.
 func (s *Server) admitJump(outer *conn, raw net.Conn) (*conn, *Refusal) {
 	c := &conn{srv: s, raw: raw, ip: outer.ip, key: outer.key, net: outer.net, stallNet: outer.stallNet, block: outer.block,
-		jump: true, closers: []func(){}}
+		jump: true, outer: outer, closers: []func(){}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -266,7 +266,7 @@ func (s *Server) serveJump(ctx context.Context, outer *session, c *conn, host st
 	defer c.close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c.onClose(cancel)
+	c.cancelOnClose(cancel)
 	// ctx is outer's: it ends when outer closes, by whoever closed it.
 	stop := context.AfterFunc(ctx, func() {
 		who := outer.c.closedBy.Load()

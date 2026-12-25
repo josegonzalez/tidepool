@@ -61,6 +61,11 @@ type conn struct {
 	// jump is set for a ProxyJump's nested connection (jump.go), which
 	// came through a channel of another connection of its user's.
 	jump bool
+	// outer is the connection a ProxyJump came through, and cutTimer
+	// closes it when the client holds up the close of this one, once cut
+	// off (cutOff). cutTimer is guarded by mu.
+	outer    *conn
+	cutTimer clock.Timer
 	// hopped is set once the connection's hop opened.
 	hopped atomic.Bool
 	// refusal is why the gateway refused the connection or its first
@@ -71,10 +76,14 @@ type conn struct {
 	jumpInit, jumpMark sync.Once
 	jumped             chan struct{}
 	// hop is the client of the hop to a registered host, guarded by mu, and
-	// cut is set once the gateway closes it ahead of the connection
-	// (cutHost), which opens nothing more.
-	hop *ssh.Client
-	cut atomic.Bool
+	// cut is set once the gateway decided to close the connection
+	// (cutOff): nothing more opens or passes on it, however long closing
+	// its hop takes. closing is set once closeSoon closes it.
+	hop          *ssh.Client
+	cut, closing atomic.Bool
+	// cancel ends what the connection waits for, such as its hop. Guarded
+	// by mu.
+	cancel func()
 	// hostSessions are the open sessions to a registered host, to tell why
 	// the connection closes (tellHost). Guarded by mu.
 	hostSessions map[*tapped]struct{}
@@ -260,6 +269,87 @@ func pattern(via string) string {
 func (c *conn) closeBy(who int32) {
 	c.setClosedBy(who)
 	c.close()
+}
+
+// cutOff cuts the connection off, as the gateway's doing, and reports
+// whether this was the first time: from now on nothing passes on it, and
+// what closes it may take its time.
+//
+// Closing a ProxyJump's writes to the connection it came through, which a
+// client that doesn't read holds up for good: that one is closed when the
+// ProxyJump isn't gone after RefusalTimeout.
+func (c *conn) cutOff() bool {
+	c.setClosedBy(byGateway)
+	if !c.cut.CompareAndSwap(false, true) {
+		return false
+	}
+	if c.outer != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.cutTimer = c.srv.clock.AfterFunc(c.srv.lim.RefusalTimeout, func() {
+			c.srv.mu.Lock()
+			gone := c.gone
+			c.srv.mu.Unlock()
+			if !gone {
+				c.srv.log.Warn("gateway: a ProxyJump's client held up its close; closing its connection",
+					slog.String("user_id", c.userID), slog.String("client_ip", c.ip))
+				c.srv.closeSoon(c.outer)
+			}
+		})
+	}
+	return true
+}
+
+// stopCutTimer stops what cutOff started, as the connection is gone.
+func (c *conn) stopCutTimer() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cutTimer != nil {
+		c.cutTimer.Stop()
+	}
+}
+
+// closeSoon cuts the connection off and closes it, without waiting for
+// that: closing the hop to a machine whose agent reads nothing takes
+// until its tunnel's write times out, and must hold up neither the
+// caller nor another connection's close. The hop closes on its own, as
+// closing the user's side takes as long as a ProxyJump's client reads
+// nothing.
+func (s *Server) closeSoon(c *conn) {
+	c.cutOff()
+	c.mu.Lock()
+	cancel := c.cancel
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if c.closing.CompareAndSwap(false, true) {
+		s.apart(c, c.cutHost)
+		s.apart(c, c.close)
+	}
+}
+
+// cancelOnClose makes cancel end what the connection waits for once it
+// closes, or closeSoon is about to close it.
+func (c *conn) cancelOnClose(cancel func()) {
+	c.mu.Lock()
+	c.cancel = cancel
+	c.mu.Unlock()
+	c.onClose(cancel)
+}
+
+// apart runs fn, which closes something of c's, in a goroutine that Serve
+// waits for, unless c closed already, and reports whether it does.
+func (s *Server) apart(c *conn, fn func()) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// One that isn't gone still counts in wg, so Serve can't have stopped
+	// waiting.
+	if c.gone {
+		return false
+	}
+	s.wg.Go(fn)
+	return true
 }
 
 // setClosedBy names who closed the connection unless someone did
@@ -495,7 +585,7 @@ func (s *Server) serveConn(ctx context.Context, c *conn) {
 	// hop.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c.onClose(cancel)
+	c.cancelOnClose(cancel)
 
 	// The handshake and authentication must finish in time.
 	timer := s.startHandshakeTimer(c)

@@ -149,7 +149,9 @@ func (ss *session) run(ctx context.Context) {
 	// A hop that opened just as the connection closed is closed here at
 	// once.
 	ss.c.onClose(func() { _ = client.Close() })
-	ss.c.setHop(client)
+	if ss.c.setHop(client) {
+		s.apart(ss.c, ss.c.cutHost)
+	}
 	ss.c.hopped.Store(true)
 	serial := strconv.FormatUint(cert.Serial, 10)
 	details := map[string]any{"login": t.Login, "key_id": ss.keyID, "key_fingerprint": ss.fp, "cert_serial": serial}
