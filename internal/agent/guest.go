@@ -7,10 +7,12 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -33,9 +35,10 @@ import (
 
 // GuestsDir holds a file for each guest account the agent made, named
 // for its login and holding its uid on its first line: only those are
-// ever ended. An ended account's file also lists the subordinate uids
-// taken from it, a line "sub <first> <count>" each, whose processes are
-// killed with its own.
+// ever ended. Once an account was ended its file also lists the
+// subordinate uids taken from it, a line "sub <first> <count>" each,
+// whose processes are killed with its own; they stay when it is shared
+// with again.
 const GuestsDir = "/etc/tidepool/guests"
 
 // idRange is a range of subordinate ids, as a line of /etc/subuid.
@@ -156,7 +159,17 @@ func (s steps) guest(ctx context.Context, req tunnel.GuestRequest) (int, error) 
 	if err := s.sys.MkdirAll(GuestsDir, 0o755); err != nil {
 		return 0, err
 	}
-	if _, err := s.writeIfChanged(marker, []byte(strconv.Itoa(req.UID)+"\n"), 0o644); err != nil {
+	// The subordinate uids taken from the account when it was ended
+	// before stay in its file: a process may still hold one.
+	mark := guestMark{uid: req.UID}
+	b, err := s.sys.ReadFile(marker)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	if old, ok := parseMark(b); ok && old.uid == req.UID {
+		mark.sub = old.sub
+	}
+	if _, err := s.writeIfChanged(marker, mark.bytes(), 0o644); err != nil {
 		return 0, err
 	}
 	// An account ended before logs in again, and may use cron and at.
@@ -304,7 +317,11 @@ func (s steps) endGuest(ctx context.Context, marker string, req tunnel.GuestRequ
 			return 0, err
 		}
 		if i == 0 && len(taken) > 0 {
-			mark.sub = append(mark.sub, taken...)
+			for _, r := range taken {
+				if !slices.Contains(mark.sub, r) {
+					mark.sub = append(mark.sub, r)
+				}
+			}
 			if err := s.sys.WriteFile(marker, mark.bytes(), 0o644); err != nil {
 				return 0, err
 			}
@@ -610,7 +627,8 @@ func (s steps) spareUID() (int, error) {
 		return 0, err
 	}
 	held := map[int]bool{}
-	for _, p := range uidProcesses(s.sys) {
+	ps, _ := uidProcesses(s.sys)
+	for _, p := range ps {
 		for _, uid := range p.uids {
 			held[uid] = true
 		}
@@ -646,17 +664,26 @@ func (s steps) killAll(ctx context.Context, uid, gid, as int) error {
 // (removeScheduled), and its processes are killed again, since one may
 // have scheduled something as the first was removed. The kill runs in
 // every round, whatever /proc shows, for the account's uid, and for
-// each subordinate uid taken from it that a process holds. A round that
-// then finds no process and nothing scheduled is the last. /proc is
-// read only to see whether any is left, and how many there were, which
-// it returns; it fails when some are left after killPasses rounds, or
-// when the kill couldn't run.
+// each subordinate uid taken from it that a process holds. What /proc
+// then shows that this can't reach is killed by pid (killUnreached). A
+// round that then finds no process and nothing scheduled is the last.
+// /proc is otherwise read only to see whether any is left, and how many
+// there were, which it returns; it fails when some are left after
+// killPasses rounds, or when the kill couldn't run.
+//
+// A process under a subordinate uid that forks and exits over and over,
+// each time under another uid, can be listed in /proc and have ended
+// before its uids are read, by then gone or a zombie. So for an account
+// with subordinate uids a round isn't the last either when any process
+// went that way, or when a zombie under one of them is new since the
+// round before.
 func (s steps) endProcesses(ctx context.Context, login string, mark guestMark, gid int) (int, error) {
-	seen := map[int]bool{}
+	seen, zombies := map[int]bool{}, map[int]bool{}
 	var kerr error
 	kill := func() {
 		uids := []int{mark.uid}
-		for _, p := range uidProcesses(s.sys) {
+		ps, _ := uidProcesses(s.sys)
+		for _, p := range ps {
 			for _, uid := range p.uids {
 				if !mark.holds(uid) {
 					continue
@@ -683,18 +710,32 @@ func (s steps) endProcesses(ctx context.Context, login string, mark guestMark, g
 		kill()
 		s.removeScheduled(ctx, login, mark.uid)
 		kill()
-		left, scheduled := processesOf(s.sys, mark), s.scheduled(ctx, login)
-		for _, pid := range left {
-			delete(seen, pid)
+		left, dead, gone := processesOf(s.sys, mark)
+		scheduled, unsure := s.scheduled(ctx, login), gone && len(mark.sub) > 0
+		before := zombies
+		zombies = map[int]bool{}
+		for _, p := range dead {
+			if slices.ContainsFunc(p.uids, mark.subordinate) {
+				zombies[p.pid] = true
+				unsure = unsure || !before[p.pid]
+			}
+		}
+		for _, p := range left {
+			delete(seen, p.pid)
+			if s.killUnreached(p, mark) {
+				seen[p.pid] = true
+			}
 		}
 		switch {
-		case len(left) == 0 && !scheduled && kerr != nil:
+		case len(left) == 0 && !scheduled && !unsure && kerr != nil:
 			return len(seen), fmt.Errorf("killing the processes of uid %d: %w", mark.uid, kerr)
-		case len(left) == 0 && !scheduled:
+		case len(left) == 0 && !scheduled && !unsure:
 			return len(seen), nil
 		case pass < killPasses-1:
-		case len(left) == 0:
+		case len(left) == 0 && scheduled:
 			return len(seen), fmt.Errorf("what the account %s scheduled is left", login)
+		case len(left) == 0:
+			return len(seen), fmt.Errorf("processes kept ending before their uids were read; one of uid %d's subordinate uids may be left", mark.uid)
 		case kerr != nil:
 			return len(seen), fmt.Errorf("%d processes of uid %d are left: %w", len(left), mark.uid, kerr)
 		default:
@@ -704,6 +745,37 @@ func (s steps) endProcesses(ctx context.Context, login string, mark guestMark, g
 			return len(seen), err
 		}
 	}
+}
+
+// unreached reports whether p holds a uid of the account's that the kill
+// helper can't signal it by: only as its effective or filesystem uid, as
+// when another account runs a set-uid program the guest left and gives
+// up its saved uid. The agent, init and a process that holds root's uid
+// never count: a daemon of root's takes a user's effective uid for a
+// moment, and no guest's process gets root's.
+func (p uidProcess) unreached(mark guestMark) bool {
+	if p.pid <= 1 || p.pid == os.Getpid() || len(p.uids) != 4 || slices.Contains(p.uids, 0) {
+		return false
+	}
+	ruid, euid, suid, fsuid := p.uids[0], p.uids[1], p.uids[2], p.uids[3]
+	return !mark.holds(ruid) && !mark.holds(suid) && (mark.holds(euid) || mark.holds(fsuid))
+}
+
+// killUnreached kills p by its pid, as root, if the kill helper can't
+// reach it, and reports whether it did. Its uids are read again once the
+// pid is held (System.KillIf), so another process that got the pid
+// meanwhile isn't hit.
+func (s steps) killUnreached(p uidProcess, mark guestMark) bool {
+	if !p.unreached(mark) {
+		return false
+	}
+	killed := false
+	err := s.sys.KillIf(p.pid, func() bool {
+		now, err := readUIDs(s.sys, p.pid)
+		killed = err == nil && now.unreached(mark)
+		return killed
+	})
+	return killed && err == nil
 }
 
 // pause waits d, or until ctx ends.
@@ -730,48 +802,64 @@ type uidProcess struct {
 	uids []int
 }
 
+// readUIDs reads the uids of the process pid.
+func readUIDs(sys System, pid int) (uidProcess, error) {
+	p := uidProcess{pid: pid}
+	b, err := sys.ReadFile(procDir + "/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return p, err
+	}
+	for line := range strings.Lines(string(b)) {
+		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+			for _, f := range strings.Fields(rest) {
+				if uid, err := strconv.Atoi(f); err == nil {
+					p.uids = append(p.uids, uid)
+				}
+			}
+		}
+	}
+	return p, nil
+}
+
 // uidProcesses are the system's processes but init, those the agent can
-// read the uids of.
-func uidProcesses(sys System) []uidProcess {
+// read the uids of, and whether any ended after it was listed and before
+// its uids were read.
+func uidProcesses(sys System) (out []uidProcess, gone bool) {
 	des, err := sys.ReadDir(procDir)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var out []uidProcess
 	for _, de := range des {
 		pid, err := strconv.Atoi(de.Name())
 		if err != nil || pid <= 1 {
 			continue
 		}
-		b, err := sys.ReadFile(procDir + "/" + de.Name() + "/status")
+		p, err := readUIDs(sys, pid)
 		if err != nil {
+			gone = gone || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 			continue
-		}
-		p := uidProcess{pid: pid}
-		for line := range strings.Lines(string(b)) {
-			if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
-				for _, f := range strings.Fields(rest) {
-					if uid, err := strconv.Atoi(f); err == nil {
-						p.uids = append(p.uids, uid)
-					}
-				}
-			}
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, gone
 }
 
-// processesOf are the pids of the processes that hold the account's
-// uid or a subordinate uid taken from it, and are alive.
-func processesOf(sys System, mark guestMark) []int {
-	var out []int
-	for _, p := range uidProcesses(sys) {
-		if slices.ContainsFunc(p.uids, mark.holds) && alive(sys, p.pid) {
-			out = append(out, p.pid)
+// processesOf are the processes that hold the account's uid or a
+// subordinate uid taken from it, those alive and those dead but not yet
+// waited for, and whether any process was gone before its uids were read
+// (uidProcesses).
+func processesOf(sys System, mark guestMark) (left, dead []uidProcess, gone bool) {
+	ps, gone := uidProcesses(sys)
+	for _, p := range ps {
+		switch {
+		case !slices.ContainsFunc(p.uids, mark.holds):
+		case alive(sys, p.pid):
+			left = append(left, p)
+		default:
+			dead = append(dead, p)
 		}
 	}
-	return out
+	return left, dead, gone
 }
 
 // dead reports whether a /proc stat file is of a task that is dead and

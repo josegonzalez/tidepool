@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -30,6 +31,18 @@ func guestProcess(m *agenttest.Machine, comm string, uid int) int {
 	return pid
 }
 
+// guestProcessAs adds a process with the real, effective, saved and
+// filesystem uids to m.
+func guestProcessAs(m *agenttest.Machine, uids ...int) int {
+	pid := m.Process("mixed", "S")
+	setUIDs(m, pid, uids...)
+	return pid
+}
+
+func setUIDs(m *agenttest.Machine, pid int, uids ...int) {
+	m.Write(fmt.Sprintf("/proc/%d/status", pid), "Name:\tmixed\nUid:\t"+strings.Trim(fmt.Sprint(uids), "[]")+"\n")
+}
+
 // zombie adds a process of uid to m whose leader is dead and not yet
 // waited for, with a thread in each of the states.
 func zombie(m *agenttest.Machine, uid int, threads ...string) int {
@@ -45,13 +58,17 @@ func zombie(m *agenttest.Machine, uid int, threads ...string) int {
 // with.
 const guestKill = "tidepool guest-kill --uid 10001 --gid 10001 --as 64900"
 
-// fakeKill has guest-kill on m end every process of its uid, as the
-// agent sees them, and then call after, when it isn't nil.
+// fakeKill has guest-kill on m end every process whose real or saved uid
+// is its uid, as the agent sees them, and then call after, when it isn't
+// nil.
 func fakeKill(m *agenttest.Machine, after func(uid int)) {
 	m.Handle("tidepool", func(_ context.Context, _ io.Writer, args []string) error {
 		uid, _ := strconv.Atoi(args[2])
-		for _, pid := range processesOf(HostSystem{Root: m.Root}, guestMark{uid: uid}) {
-			m.Exit(pid)
+		ps, _, _ := processesOf(HostSystem{Root: m.Root}, guestMark{uid: uid})
+		for _, p := range ps {
+			if p.uids[0] == uid || p.uids[2] == uid {
+				m.Exit(p.pid)
+			}
 		}
 		if after != nil {
 			after(uid)
@@ -496,9 +513,21 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	}
 	m.Exit(stays)
 	m.Write("/etc/subuid", "")
-	// Shared again, its file names its uid alone.
-	if _, err := s.guest(t.Context(), gus); err != nil || m.Read(GuestsDir+"/gus") != "10001\n" {
+	// Shared again, its file keeps the ranges, and a range it is given
+	// and loses again is noted once.
+	const kept = "10001\nsub 200000 1000\nsub 300000 10\n"
+	if _, err := s.guest(t.Context(), gus); err != nil || m.Read(GuestsDir+"/gus") != kept {
 		t.Errorf("sharing again = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
+	}
+	m.Write("/etc/subuid", "gus:200000:1000\n")
+	old := guestProcess(m, "podman", 300002)
+	if n, err := s.guest(t.Context(), end); err != nil || n != 1 || m.Read(GuestsDir+"/gus") != kept {
+		t.Errorf("ending again = %d, %v (pid %d), marker %q", n, err, old, m.Read(GuestsDir+"/gus"))
+	}
+	// Another uid's ranges aren't the guest's.
+	m.Write(GuestsDir+"/gus", "10009\nsub 400000 10\n")
+	if _, err := s.guest(t.Context(), gus); err != nil || m.Read(GuestsDir+"/gus") != "10001\n" {
+		t.Errorf("sharing over another uid's file = %v, marker %q", err, m.Read(GuestsDir+"/gus"))
 	}
 	// What can't be read fails the end.
 	for _, file := range subIDFiles {
@@ -520,6 +549,128 @@ func TestGuestSubordinateIDs(t *testing.T) {
 	}
 	if _, err := s.guest(t.Context(), end); err == nil || !strings.Contains(err.Error(), "has no group of its own") {
 		t.Errorf("end of an account without a gid = %v", err)
+	}
+}
+
+// TestGuestEndUnsure: a process that ends between its listing in /proc
+// and the read of its uids may have been under a subordinate uid, so an
+// account that had some isn't ended in a round that saw one.
+func TestGuestEndUnsure(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	fakeKill(m, nil)
+	// A process whose uids are never there to read.
+	hopper := m.Process("hopper", "S")
+	waits := 0
+	s.killWait = func(context.Context) error { waits++; return nil }
+	if n, err := s.endProcesses(t.Context(), "gus", guestMark{uid: 10001}, 10001); err != nil || n != 0 || waits != 0 {
+		t.Errorf("without subordinate uids = %d, %v after %d waits", n, err, waits)
+	}
+	mark := guestMark{uid: 10001, sub: []idRange{{200000, 10}}}
+	if _, err := s.endProcesses(t.Context(), "gus", mark, 10001); err == nil || !strings.Contains(err.Error(), "subordinate uids may be left") || waits != killPasses-1 {
+		t.Errorf("with subordinate uids = %v after %d waits", err, waits)
+	}
+	// Once none is missed the end is done, and one that shows is killed.
+	waits = 0
+	s.killWait = func(context.Context) error {
+		if waits++; waits == 1 {
+			setUIDs(m, hopper, 200003, 200003, 200003, 200003)
+		}
+		return nil
+	}
+	if n, err := s.endProcesses(t.Context(), "gus", mark, 10001); err != nil || n != 1 || waits != 1 {
+		t.Errorf("with the process seen = %d, %v after %d waits", n, err, waits)
+	}
+	// So may one that is a zombie by then: only a zombie that was there
+	// the round before is one that stays.
+	zombie(m, 200004)
+	zombie(m, 10001)
+	waits = 0
+	s.killWait = func(context.Context) error {
+		if waits++; waits < 4 {
+			zombie(m, 200004+waits)
+		}
+		return nil
+	}
+	if n, err := s.endProcesses(t.Context(), "gus", mark, 10001); err != nil || n != 0 || waits != 4 {
+		t.Errorf("with zombies = %d, %v after %d waits", n, err, waits)
+	}
+}
+
+// TestGuestKillUnreached: a process that holds the account's uid only as
+// its effective or filesystem uid, which the kill helper can't signal, is
+// killed by its pid. Root's, the agent and one that no longer holds the
+// uid as it is about to be killed aren't.
+func TestGuestKillUnreached(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	m.OnKill = func(pid int, _ syscall.Signal) { m.Exit(pid) }
+	fakeKill(m, nil)
+	s.killWait = func(context.Context) error { return nil }
+	mark := guestMark{uid: 10001, sub: []idRange{{200000, 10}}}
+	effective, filesystem := guestProcessAs(m, 2000, 10001, 2000, 10001), guestProcessAs(m, 2000, 2000, 2000, 10001)
+	sub, reached := guestProcessAs(m, 2000, 200003, 2000, 200003), guestProcessAs(m, 2000, 10001, 10001, 10001)
+	other := guestProcessAs(m, 2000, 2000, 2000, 2000)
+	if n, err := s.endProcesses(t.Context(), "gus", mark, 10001); err != nil || n != 4 {
+		t.Errorf("end = %d, %v", n, err)
+	}
+	var kills []string
+	for _, c := range m.Ran() {
+		if strings.HasPrefix(c, "kill ") {
+			kills = append(kills, c)
+		}
+	}
+	var want []string
+	for _, pid := range []int{effective, filesystem, sub} {
+		want = append(want, fmt.Sprintf("kill killed %d", pid))
+	}
+	if !slices.Equal(kills, want) {
+		t.Errorf("killed %q, want %q (not %d, %d)", kills, want, reached, other)
+	}
+
+	// A daemon of root's under the account's uid is waited for.
+	daemon := guestProcessAs(m, 0, 10001, 0, 10001)
+	waits := 0
+	s.killWait = func(context.Context) error {
+		if waits++; waits == 2 {
+			setUIDs(m, daemon, 0, 0, 0, 0)
+		}
+		return nil
+	}
+	if n, err := s.endProcesses(t.Context(), "gus", mark, 10001); err != nil || n != 0 || waits != 2 {
+		t.Errorf("with root's daemon = %d, %v after %d waits", n, err, waits)
+	}
+
+	for _, p := range []uidProcess{
+		{pid: 1, uids: []int{2000, 10001, 2000, 10001}},
+		{pid: os.Getpid(), uids: []int{2000, 10001, 2000, 10001}},
+		{pid: 50, uids: []int{2000, 10001, 0, 10001}},
+		{pid: 50, uids: []int{0, 10001, 2000, 10001}},
+		{pid: 50, uids: []int{10001, 10001, 2000, 10001}},
+		{pid: 50, uids: []int{2000, 2000, 2000, 2000}},
+		{pid: 50, uids: []int{2000, 10001}},
+		{pid: 50},
+	} {
+		if p.unreached(mark) || s.killUnreached(p, mark) {
+			t.Errorf("%+v would be killed", p)
+		}
+	}
+
+	// The pid is another process's, or no one's, by the time it is held,
+	// and a kill that fails isn't counted.
+	ran := len(m.Ran())
+	reused := guestProcessAs(m, 2000, 2000, 2000, 2000)
+	if s.killUnreached(uidProcess{pid: reused, uids: []int{2000, 10001, 2000, 10001}}, mark) {
+		t.Error("killed a process that got the pid")
+	}
+	m.Exit(reused)
+	if s.killUnreached(uidProcess{pid: reused, uids: []int{2000, 10001, 2000, 10001}}, mark) || len(m.Ran()) != ran {
+		t.Errorf("killed a pid no process has: %q", m.Ran()[ran:])
+	}
+	m.Fail("kill", syscall.EPERM, "")
+	refused := guestProcessAs(m, 2000, 10001, 2000, 10001)
+	if _, err := s.endProcesses(t.Context(), "gus", mark, 10001); err == nil || !strings.Contains(err.Error(), "1 processes of uid 10001 are left") {
+		t.Errorf("with the kill refused = %v (pid %d)", err, refused)
 	}
 }
 
@@ -840,5 +991,27 @@ func TestAgentTakesGuests(t *testing.T) {
 	}
 	if !strings.Contains(e.agentLg.String(), "a guest account's request failed") {
 		t.Error("the failure wasn't logged")
+	}
+}
+
+// TestKillIf kills a process of the system's own only when it is told
+// to.
+func TestKillIf(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, ok := range []bool{false, true} {
+		if err := (HostSystem{}).KillIf(cmd.Process.Pid, func() bool { asked++; return ok }); err != nil {
+			t.Fatal(err)
+		}
+		if !ok && cmd.Process.Signal(syscall.Signal(0)) != nil {
+			t.Error("killed a process it wasn't told to")
+		}
+	}
+	if err := cmd.Wait(); err == nil || asked != 2 {
+		t.Errorf("the process ended with %v, asked %d times", err, asked)
 	}
 }

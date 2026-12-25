@@ -36,6 +36,9 @@ type System interface {
 	Run(ctx context.Context, out io.Writer, name string, args ...string) error
 	// Signal sends sig to the process pid.
 	Signal(pid int, sig syscall.Signal) error
+	// KillIf kills the process pid if ok, called once the process is
+	// held, says so: a process that gets the pid after that isn't hit.
+	KillIf(pid int, ok func() bool) error
 	// Symlink makes path a symbolic link to target, replacing what was
 	// there, whole.
 	Symlink(target, path string) error
@@ -143,6 +146,23 @@ func (h HostSystem) Signal(pid int, sig syscall.Signal) error {
 		return h.Kill(pid, sig)
 	}
 	return syscall.Kill(pid, sig)
+}
+
+// KillIf holds the process with a pidfd, which os.FindProcess opens. On a
+// kernel without them the signal goes to the pid, right after ok.
+func (h HostSystem) KillIf(pid int, ok func() bool) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = p.Release() }()
+	if !ok() {
+		return nil
+	}
+	if h.Kill != nil {
+		return h.Kill(pid, syscall.SIGKILL)
+	}
+	return p.Signal(syscall.SIGKILL)
 }
 
 // Symlink makes the link beside path and renames it into place, so a
