@@ -23,7 +23,7 @@ func testTemplatesCLI(t *testing.T, veraFile, veraID string) {
 		}
 	}
 
-	write("provider: docker\nimage: tidepool-go\nidle_timeout: 2h\nregions: [nyc3, sfo3]\n")
+	write("provider: docker\nimage: tidepool-go\nidle_timeout: 2h\nregions: [nyc3, sfo3]\nrecording_retention: { local: 60d }\n")
 	if out := ok(t, "templates", "create", "go-dev", "--spec-file", spec); !strings.Contains(out, "Created template go-dev") || !strings.Contains(out, "v1") {
 		t.Errorf("templates create = %q", out)
 	}
@@ -54,7 +54,8 @@ func testTemplatesCLI(t *testing.T, veraFile, veraID string) {
 		t.Errorf("templates list --json = %q", out)
 	}
 	if out := ok(t, "templates", "show", "go-dev"); !strings.Contains(out, "* idle_timeout: 2h") || !strings.Contains(out, "  max_lifetime:") ||
-		!strings.Contains(out, "* regions: [nyc3, sfo3]") {
+		!strings.Contains(out, "* regions: [nyc3, sfo3]") || !strings.Contains(out, "* recording_retention.local: 60d") ||
+		!strings.Contains(out, "  recording_retention.archive: 1y") {
 		t.Errorf("templates show = %q", out)
 	}
 	ok(t, "templates", "show", "go-dev", "--json")

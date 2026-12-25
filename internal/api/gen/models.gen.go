@@ -4519,7 +4519,12 @@ type QuotaStatus struct {
 	WarnAt float64 `json:"warn_at"`
 }
 
-// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
+// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy
+// is `off`, and file transfers, have none. Its `retention` is the one
+// that applies to it (§7.16): the values of its template when its
+// session started, the global ones for those it didn't store, and at
+// least `retention.recordings.floor` as it is now; legal hold still
+// keeps it past them.
 type Recording struct {
 	// ArchivedAt When it was copied to the archive backend.
 	ArchivedAt *time.Time `json:"archived_at,omitempty"`
@@ -4545,9 +4550,17 @@ type Recording struct {
 
 	// Rehydrate How fetching an archived recording back from the archive is going (PRD §7.16).
 	Rehydrate *RehydrateStatus `json:"rehydrate,omitempty"`
-	Sha256    *string          `json:"sha256,omitempty"`
-	SizeBytes *int64           `json:"size_bytes,omitempty"`
-	State     RecordingState   `json:"state"`
+
+	// Retention How long recordings are kept (PRD §7.16): archived `archive_after`
+	// their session ended, the local copy deleted `local` after it, and
+	// the archived copy `archive` after it. A value a template leaves
+	// out is the global one of `retention.recordings`; `local` and
+	// `archive` below `retention.recordings.floor` are refused with
+	// `400`, naming the key.
+	Retention *RecordingRetention `json:"retention,omitempty"`
+	Sha256    *string             `json:"sha256,omitempty"`
+	SizeBytes *int64              `json:"size_bytes,omitempty"`
+	State     RecordingState      `json:"state"`
 
 	// Url Where to download it, while it is `on_disk`.
 	Url *string `json:"url,omitempty"`
@@ -4561,6 +4574,23 @@ type RecordingState string
 
 // RecordingAccess `shared` (on servers shared with the user) or `all`.
 type RecordingAccess string
+
+// RecordingRetention How long recordings are kept (PRD §7.16): archived `archive_after`
+// their session ended, the local copy deleted `local` after it, and
+// the archived copy `archive` after it. A value a template leaves
+// out is the global one of `retention.recordings`; `local` and
+// `archive` below `retention.recordings.floor` are refused with
+// `400`, naming the key.
+type RecordingRetention struct {
+	// Archive A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	Archive *Duration `json:"archive,omitempty"`
+
+	// ArchiveAfter A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	ArchiveAfter *Duration `json:"archive_after,omitempty"`
+
+	// Local A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
+	Local *Duration `json:"local,omitempty"`
+}
 
 // RehydrateStatus How fetching an archived recording back from the archive is going (PRD §7.16).
 type RehydrateStatus struct {
@@ -4664,7 +4694,12 @@ type Session struct {
 	// Pty Whether the session had a terminal.
 	Pty bool `json:"pty"`
 
-	// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy is `off`, and file transfers, have none.
+	// Recording A session's terminal capture (PRD §7.15.2). Sessions whose policy
+	// is `off`, and file transfers, have none. Its `retention` is the one
+	// that applies to it (§7.16): the values of its template when its
+	// session started, the global ones for those it didn't store, and at
+	// least `retention.recordings.floor` as it is now; legal hold still
+	// keeps it past them.
 	Recording *Recording `json:"recording,omitempty"`
 
 	// Search Where a search's words and phrases appear in a session's recorded text (PRD §7.30.1).
@@ -5090,6 +5125,14 @@ type TemplateSettings struct {
 	ProviderOptions map[string]string         `json:"provider_options"`
 	Recording       TemplateSettingsRecording `json:"recording"`
 
+	// RecordingRetention How long recordings are kept (PRD §7.16): archived `archive_after`
+	// their session ended, the local copy deleted `local` after it, and
+	// the archived copy `archive` after it. A value a template leaves
+	// out is the global one of `retention.recordings`; `local` and
+	// `archive` below `retention.recordings.floor` are refused with
+	// `400`, naming the key.
+	RecordingRetention RecordingRetention `json:"recording_retention"`
+
 	// Regions Allowed regions; the first is the default.
 	Regions []string `json:"regions"`
 	Retries struct {
@@ -5308,6 +5351,14 @@ type TemplateSpec struct {
 	// ProviderOptions Choices the provider defines and checks itself, such as the Docker example's runtime; sent to the provider as `template.provider_options`. At most 32, each named like an environment variable, with a value of 1-256 characters without control characters.
 	ProviderOptions *map[string]string     `json:"provider_options,omitempty"`
 	Recording       *TemplateSpecRecording `json:"recording,omitempty"`
+
+	// RecordingRetention How long recordings are kept (PRD §7.16): archived `archive_after`
+	// their session ended, the local copy deleted `local` after it, and
+	// the archived copy `archive` after it. A value a template leaves
+	// out is the global one of `retention.recordings`; `local` and
+	// `archive` below `retention.recordings.floor` are refused with
+	// `400`, naming the key.
+	RecordingRetention *RecordingRetention `json:"recording_retention,omitempty"`
 
 	// Regions Allowed regions; the first is the default.
 	Regions *[]string `json:"regions,omitempty"`

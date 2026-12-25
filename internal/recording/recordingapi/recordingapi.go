@@ -29,6 +29,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/query"
@@ -246,6 +247,9 @@ func RecordingJSON(ctx context.Context, svc *recording.Service, s recording.Sess
 	}
 	sch := svc.Schedule(s)
 	rec.LocalDeleteAt, rec.DeleteAt = optionalTime(sch.LocalDeleteAt), optionalTime(sch.DeleteAt)
+	eff := svc.Effective(*s.Recording)
+	rec.Retention = &gen.RecordingRetention{ArchiveAfter: optional(config.FormatDuration(eff.ArchiveAfter)),
+		Local: optional(config.FormatDuration(eff.Local)), Archive: optional(config.FormatDuration(eff.Archive))}
 	if st := svc.RehydrateStatus(ctx, s); st.State != "" && st.State != recording.RehydrateDone ||
 		s.Recording.State == recording.StateRehydrated {
 		rec.Rehydrate = rehydrateJSON(ctx, st)

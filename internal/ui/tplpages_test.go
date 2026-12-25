@@ -42,9 +42,9 @@ func newEditorSite(t *testing.T) *editorSite {
 	logger := slog.New(slog.DiscardHandler)
 	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	rec := audit.New(audit.Options{Store: s.st, Clock: fake, Logger: logger})
-	s.svc = templates.New(templates.Options{Store: s.st, Recorder: rec, Clock: fake, Logger: logger,
-		Config: func() *config.Config { s.mu.Lock(); defer s.mu.Unlock(); return s.cfg }})
-	u, err := New(Options{Logger: logger, Templates: s.svc})
+	cfg := func() *config.Config { s.mu.Lock(); defer s.mu.Unlock(); return s.cfg }
+	s.svc = templates.New(templates.Options{Store: s.st, Recorder: rec, Clock: fake, Logger: logger, Config: cfg})
+	u, err := New(Options{Logger: logger, Templates: s.svc, Config: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}

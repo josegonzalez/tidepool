@@ -374,6 +374,10 @@ func TestArchiveAndRehydrate(t *testing.T) {
 		!r.DeleteAt.Equal(start.Add(time.Minute+365*24*time.Hour)) || r.Rehydrate != nil {
 		t.Fatalf("archived recording %+v", r)
 	}
+	// Its own retention: the stored archive value.
+	if rt := r.Retention; rt == nil || rt.Archive == nil || *rt.Archive != "1y" || rt.Local == nil || rt.ArchiveAfter == nil {
+		t.Errorf("retention = %+v", rt)
+	}
 	if resp := h.do(bob, "/api/recordings/r-s1.cast"); resp.StatusCode != http.StatusConflict ||
 		!strings.Contains(string(resp.Body), "recording_archived") {
 		t.Errorf("download of an archived recording = %d %s", resp.StatusCode, resp.Body)

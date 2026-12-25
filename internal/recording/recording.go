@@ -150,11 +150,32 @@ type TargetInfo struct {
 	// Policy is its template's recording policy: off, output or
 	// output_input.
 	Policy string
+	// Retention is the recording retention of its template's current
+	// version, or of its host profile (§7.16), stored with each
+	// recording it starts; a value of 0 is the global one.
+	Retention Retention
 }
 
 // Retention is the retention in force when a recording starts (§7.16).
 type Retention struct {
 	ArchiveAfter, Local, Archive time.Duration
+}
+
+// RetentionOf is a template's or host profile's recording retention.
+func RetentionOf(r config.RetentionTimes) Retention {
+	return Retention{ArchiveAfter: r.ArchiveAfter.Std(), Local: r.Local.Std(), Archive: r.Archive.Std()}
+}
+
+// or returns r with each value it doesn't set taken from g.
+func (r Retention) or(g Retention) Retention {
+	pick := func(v, d time.Duration) time.Duration {
+		if v > 0 {
+			return v
+		}
+		return d
+	}
+	return Retention{ArchiveAfter: pick(r.ArchiveAfter, g.ArchiveAfter), Local: pick(r.Local, g.Local),
+		Archive: pick(r.Archive, g.Archive)}
 }
 
 // Options configures a Service.
@@ -598,15 +619,21 @@ type Servers interface {
 	Get(ctx context.Context, id string) (vms.VM, error)
 }
 
-// Versions reads template versions (templates.Service).
+// Versions reads templates and their versions (templates.Service).
 type Versions interface {
 	Version(ctx context.Context, id string, version int) (templates.Version, error)
+	Get(ctx context.Context, id string) (templates.Template, error)
 }
 
-// ServerLookup is Options.Lookup for servers: the owner, and the
-// recording policy of the template version the server was made from
-// (§7.28). A policy this release doesn't know records output, so a
+// ServerLookup is Options.Lookup for servers: the owner, the recording
+// policy of the template version the server was made from (§7.28), and
+// the recording retention of its template's current version, so
+// publishing a new version changes the recordings made after it
+// (§7.16). A policy this release doesn't know records output, so a
 // session is never recorded less than asked.
+//
+// Registered hosts (§7.35) are to get their host profile's retention
+// here the same way, once they are built.
 func ServerLookup(servers Servers, versions Versions) func(ctx context.Context, t gateway.Target) (TargetInfo, error) {
 	return func(ctx context.Context, t gateway.Target) (TargetInfo, error) {
 		if t.Agent.Kind != pki.KindVM {
@@ -626,6 +653,10 @@ func ServerLookup(servers Servers, versions Versions) func(ctx context.Context, 
 		default:
 			policy = PolicyOutput
 		}
-		return TargetInfo{OwnerID: v.OwnerID, Policy: policy}, nil
+		tpl, err := versions.Get(ctx, v.TemplateID)
+		if err != nil {
+			return TargetInfo{}, err
+		}
+		return TargetInfo{OwnerID: v.OwnerID, Policy: policy, Retention: RetentionOf(tpl.Settings.RecordingRetention)}, nil
 	}
 }

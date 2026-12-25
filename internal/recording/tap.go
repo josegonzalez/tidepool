@@ -49,9 +49,12 @@ type tap struct {
 	ended   bool
 	sess    Session
 	owner   string
-	cast    *Cast
-	input   bool
-	failed  bool
+	// retention is the target's template's or profile's recording
+	// retention when the session started (§7.16).
+	retention Retention
+	cast      *Cast
+	input     bool
+	failed    bool
 	// diskFull is set once the disk reserve ended the session (disk.go).
 	diskFull bool
 	exit     *int
@@ -348,7 +351,7 @@ func (t *tap) start(kind, command string) error {
 		return err
 	}
 	now := s.clk.Now()
-	t.owner = ti.OwnerID
+	t.owner, t.retention = ti.OwnerID, ti.Retention
 	t.sess = Session{ID: newID(), TargetKind: target.Agent.Kind, TargetID: target.Agent.ID, TargetName: target.Name,
 		OwnerID: ti.OwnerID, UserID: t.info.User.ID, Username: t.info.User.Username, Login: target.Login, Kind: kind,
 		Path: s.sink.path(), Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
@@ -634,5 +637,6 @@ func nullString(s string) sql.NullString { return sql.NullString{String: s, Vali
 
 // seconds is a retention value as stored: whole seconds, null when unset.
 func seconds(d time.Duration) sql.NullInt64 {
-	return sql.NullInt64{Int64: int64(d / time.Second), Valid: d > 0}
+	// Rounded up, so a value under a second isn't stored as 0.
+	return sql.NullInt64{Int64: int64((d + time.Second - 1) / time.Second), Valid: d > 0}
 }

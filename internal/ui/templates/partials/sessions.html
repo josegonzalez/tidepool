@@ -14,6 +14,7 @@
       {{- else if .OnDisk}}{{if eq .State "rehydrated"}}fetched back from the archive{{else}}in the archive and on this server's disk{{end}}
       {{- else}}in the archive only{{end}}
     </dd></div>
+    <div><dt>Kept</dt><dd data-archive-retention>archive after {{.ArchiveAfter}}, local copy {{.Local}}, archived copy {{.Archive}}, from the session's end</dd></div>
     {{- with .ArchivedAt.ISO}}
     <div><dt>Archived</dt><dd><time datetime="{{.}}">{{$.ArchivedAt.Text}}</time></dd></div>
     {{- end}}
