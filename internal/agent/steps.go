@@ -181,6 +181,9 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := s.beginStep(); err != nil {
+		return "", err
+	}
 	if err := s.sys.MkdirAll(PrincipalsDir, 0o755); err != nil {
 		return "", err
 	}
@@ -244,13 +247,20 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		}
 	}
 	did, state, err := s.reloadSSHD(ctx)
+	if lost := (lostAddrsError{}); s.sup != nil && (err == nil || errors.As(err, &lost)) {
+		again := state == sshdUntold || err != nil || s.unanswered()
+		if err != nil && len(lost.taken) == 0 {
+			// Nobody else has them, and sshd listens on the others.
+			s.sup.log.Warn("agent: " + lost.Error())
+			did, state, err = knownSSHD+"; "+lost.Error(), sshdTold, nil
+		}
+		err = errors.Join(err, s.sup.noteUntold(again))
+	}
 	if err != nil {
 		return "", err
 	}
-	if s.sup != nil {
-		if err := s.sup.noteUntold(state == sshdUntold); err != nil {
-			return "", err
-		}
+	if err := s.endFirstStep(); err != nil {
+		return "", err
 	}
 	if s.sup != nil && !s.sup.managed() {
 		if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
@@ -264,8 +274,8 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 	if state == sshdUntold && s.sup != nil {
 		// Not an error: that would end a server whose sshd reads these
 		// settings already, as after a restart.
-		s.sup.log.Warn("agent: "+did, slog.String("settings", where), slog.String("again_in", planEvery.String()))
-		return installed + did + "; its settings (" + where + ") are in place, certificate logins may fail until it reads them, and the agent tries again every 5 minutes", nil
+		s.sup.log.Warn("agent: "+did+"; until it does, password logins and keys in users' own files may still work", slog.String("settings", where), slog.String("again_in", planEvery.String()))
+		return installed + did + "; its settings (" + where + ") are in place, but until it reads them password logins and keys in users' own files may still work, and certificate logins may fail; the agent tries again every 5 minutes", nil
 	}
 	return installed + "sshd trusts the SSH CA (" + where + "); " + did, nil
 }
@@ -441,6 +451,13 @@ const (
 // unsureSSHD is what reloadSSHD says for sshdUntold.
 const unsureSSHD = "couldn't tell sshd to read its settings: it runs, but the agent isn't sure which process to tell"
 
+// What reloadSSHD says for sshdTold when it had sshd reload, and when
+// sshd had read the settings before.
+const (
+	reloadedSSHD = "reloaded sshd"
+	knownSSHD    = "sshd has read its settings"
+)
+
 // reloadSSHD has a running sshd read its configuration again: through
 // systemd, or with a SIGHUP to the sshd it finds (findSSHD). Where no
 // service manager runs, an sshd that isn't running is started, and kept
@@ -448,8 +465,17 @@ const unsureSSHD = "couldn't tell sshd to read its settings: it runs, but the ag
 //
 // A reload makes sshd start over, and one that can't start ends, so a
 // running sshd whose plain sshd -t fails, as when its host keys are gone,
-// is left as it runs and that is an error.
+// is left as it runs and that is an error. One whose port a user could take
+// meanwhile isn't told either (keepPorts), nor one that has read the
+// settings already. An sshd that lost an address is a lostAddrsError.
 func (s steps) reloadSSHD(ctx context.Context) (did string, state reloadState, err error) {
+	if s.sup != nil {
+		defer func() {
+			s.sup.mu.Lock()
+			defer s.sup.mu.Unlock()
+			s.lowerLimit(ctx)
+		}()
+	}
 	starts := true
 	out := newTail(maxStepOutput)
 	if sshd, lerr := s.sys.LookPath("sshd"); lerr == nil {
@@ -461,30 +487,27 @@ func (s steps) reloadSSHD(ctx context.Context) (did string, state reloadState, e
 	}
 	systemctl, serr := s.sys.LookPath("systemctl")
 	if serr == nil && starts {
-		reloaded := false
-		for _, unit := range []string{"ssh.service", "sshd.service"} {
-			// systemctl also succeeds for a unit that isn't active, which
-			// it leaves as it is.
-			if s.sys.Run(ctx, io.Discard, systemctl, "try-reload-or-restart", unit) == nil && s.unitActive(ctx, systemctl, unit) {
-				reloaded = true
-			}
-		}
-		if reloaded {
-			return "reloaded sshd", sshdTold, nil
+		switch did, state, err := s.reloadUnits(ctx, systemctl); {
+		case err != nil:
+			return "", sshdUntold, err
+		case did != "":
+			return did, state, nil
 		}
 	}
 	if starts {
 		did, runs, err := s.hangUpSSHD(ctx)
 		switch {
+		case errors.As(err, new(errOpenPort)):
+			return err.Error(), sshdUntold, nil
 		case err != nil:
 			return "", sshdUntold, err
-		case did:
-			return "reloaded sshd", sshdTold, nil
+		case did != "":
+			return did, sshdTold, nil
 		case runs:
-			return unsureSSHD, sshdUntold, nil
+			return s.unsure(ctx), sshdUntold, nil
 		}
 	}
-	if serr == nil && (s.unitActive(ctx, systemctl, "ssh.socket") || s.unitActive(ctx, systemctl, "sshd.socket")) {
+	if serr == nil && s.startsForLogins(ctx, systemctl) {
 		return "systemd starts sshd for a login, and it reads the settings then", sshdTold, nil
 	}
 	if s.sup == nil {
@@ -493,7 +516,7 @@ func (s steps) reloadSSHD(ctx context.Context) (did string, state reloadState, e
 	if m, ok := s.sup.manager(); ok {
 		// One on another port that no usual pid file names, as with -p.
 		if slices.ContainsFunc(s.sshdListeners(s.listeningSockets()), func(l sshdListener) bool { return l.conf != otherConf }) {
-			return unsureSSHD, sshdUntold, nil
+			return s.unsure(ctx), sshdUntold, nil
 		}
 		s.sup.log.Warn("agent: sshd isn't running; it is left to the service manager", slog.String("pid1", m))
 		return "sshd isn't running; it is left to the service manager (" + m + ") and reads the settings when it starts", sshdStopped, nil
@@ -504,6 +527,9 @@ func (s steps) reloadSSHD(ctx context.Context) (did string, state reloadState, e
 	started, err := s.sup.ensure(ctx)
 	if err != nil {
 		return "", sshdStopped, err
+	}
+	if err := s.startedLost(ctx); err != nil {
+		return "", sshdUntold, err
 	}
 	if !started {
 		// Another start won the race; it read the settings as it started.

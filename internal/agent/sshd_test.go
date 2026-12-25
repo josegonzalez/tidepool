@@ -124,7 +124,7 @@ func TestSSHDStepMakesHostKeys(t *testing.T) {
 	}
 	// With keys, none are made.
 	m2 := agenttest.New(t)
-	s2 := steps{sys: HostSystem{Root: m2.Root, Command: m2.Run, Kill: m2.Kill}}
+	s2 := steps{sys: HostSystem{Root: m2.Root, Command: m2.Run, Kill: m2.Kill}, stateDir: t.TempDir()}
 	if _, err := s2.sshd(t.Context(), []string{testCAKey}); err != nil || slices.Contains(m2.Ran(), "ssh-keygen -A") {
 		t.Errorf("ran %q, %v", m2.Ran(), err)
 	}

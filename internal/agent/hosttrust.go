@@ -45,7 +45,7 @@ const sshdUnseenName = "sshd-unseen"
 // errUnseen is that sshd's settings trust the SSH CA, but an sshd that
 // runs may not have read them. A reload by hand doesn't end that, as the
 // agent can't see it, so it says how to run sshd.
-var errUnseen = errors.New("sshd's settings trust the SSH CA, but the agent didn't see an sshd running that it could be sure of and have read them; start sshd, or if it runs, run it as ssh.service or sshd.service, or else with " +
+var errUnseen = errors.New("sshd's settings trust the SSH CA, but the agent didn't see an sshd running that it could be sure of and have read them; it may have stopped, so start it, or if it runs, run it as ssh.service or sshd.service, or else with " +
 	SSHDPIDFile + " as its pid file, without -f, with a PATH in its environment, in the host's own mount namespace and alone on its port")
 
 // sshdEdit is a change of one file: what it held, if it existed, and
@@ -261,14 +261,15 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 }
 
 // reloadHost has a registered host's sshd read its settings and says what
-// it did. When it sees no sshd to tell, that is errUnseen, and it stays
+// it did. When it sees no sshd to tell, or one whose port a user could
+// take meanwhile (openPortError) or took (lostAddrsError), that is errUnseen, and it stays
 // noted (unseen) until an sshd was told.
 func (s steps) reloadHost(ctx context.Context) (string, error) {
 	did, state, err := s.reloadSSHD(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnseen) {
 		return "", err
 	}
-	if state == sshdTold {
+	if err == nil && state == sshdTold {
 		if err := os.Remove(filepath.Join(s.stateDir, sshdUnseenName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
@@ -279,6 +280,12 @@ func (s steps) reloadHost(ctx context.Context) (string, error) {
 	}
 	if err := writeFile(s.stateDir, sshdUnseenName, nil); err != nil {
 		return "", err
+	}
+	switch {
+	case err != nil:
+		return "", err
+	case did == openPort:
+		return "", openPortError{}
 	}
 	return "", errUnseen
 }

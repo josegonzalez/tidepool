@@ -276,11 +276,14 @@ func (a *Agent) checkEnrolled(ctx context.Context) error {
 func (a *Agent) forgetServer() {
 	a.off.set(nil)
 	a.direct.forget()
-	for _, f := range []string{offlineFile, directStateName, sshdConfigured, sshdUntoldName, sshdToldName} {
+	for _, f := range []string{offlineFile, directStateName, sshdConfigured, sshdUntoldName, sshdToldName, sshdFirstName} {
 		if err := os.Remove(filepath.Join(a.dir, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			a.log.Warn("agent: removing a server's settings failed; they are ignored", slog.String("file", f), slog.String("error", err.Error()))
 		}
 	}
+	a.sshd.mu.Lock()
+	defer a.sshd.mu.Unlock()
+	a.sshd.steps.lowerLimit(context.Background())
 }
 
 // forHost reports whether the agent is a registered host's: it holds a

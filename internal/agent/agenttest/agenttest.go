@@ -8,7 +8,8 @@
 // makes a host key, groupdel removes a group, getent reads the files
 // alone, id prints the groups, sudo -l knows no rule, sshd -t -f checks
 // its file exists, sshd -o PidFile=FILE starts a fake sshd daemon (its pid
-// in FILE and its folder in /proc, as SSHD makes it), and the rest
+// in FILE and its folder in /proc, as SSHD makes it), systemctl
+// try-reload-or-restart gives every fake sshd a new socket, and the rest
 // succeed, unless a test makes
 // one fail.
 package agenttest
@@ -18,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -249,6 +251,10 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		if i := slices.Index(args, "-o"); i >= 0 && strings.HasPrefix(a(i+1), "PidFile=") {
 			m.startSSHD(strings.TrimPrefix(a(i+1), "PidFile="))
 		}
+	case "systemctl":
+		if a(0) == "try-reload-or-restart" {
+			m.relisten()
+		}
 	case "apk", "apt-get", "dnf", "microdnf", "yum", "zypper":
 		return m.install(base)
 	case "env":
@@ -307,6 +313,16 @@ func (m *Machine) trustedCA(p string, done *bool) string {
 		}
 	}
 	return ""
+}
+
+// relisten gives every fake sshd a new socket, as a reload does.
+func (m *Machine) relisten() {
+	m.mu.Lock()
+	all := maps.Clone(m.listeners)
+	m.mu.Unlock()
+	for pid, l := range all {
+		m.Listen(pid, l.port)
+	}
 }
 
 // startSSHD fakes sshd starting as a daemon, its pid written to pidFile.

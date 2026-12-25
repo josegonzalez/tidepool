@@ -49,8 +49,10 @@ func TestSSHDStepDropIn(t *testing.T) {
 	if fi, err := os.Stat(m.Path(PrincipalsDir)); err != nil || !fi.IsDir() {
 		t.Errorf("principals folder: %v", err)
 	}
-	want := []string{"sshd -t -f " + sshdCandidate, "sshd -t", "systemctl try-reload-or-restart ssh.service",
-		"systemctl is-active --quiet ssh.service", "systemctl try-reload-or-restart sshd.service", "systemctl is-active --quiet sshd.service"}
+	want := []string{"sshd -t -f " + sshdCandidate, "sshd -t", "systemctl is-active --quiet ssh.service", "systemctl show --property=MainPID ssh.service", "sshd -T", "sshd -T",
+		"systemctl try-reload-or-restart ssh.service", "systemctl is-active --quiet ssh.service", "systemctl is-active --quiet sshd.service",
+		"systemctl show --property=MainPID sshd.service", "sshd -T", "sshd -T", "systemctl try-reload-or-restart sshd.service",
+		"systemctl is-active --quiet sshd.service"}
 	if got := m.Ran(); !slices.Equal(got, want) {
 		t.Errorf("ran %q", got)
 	}
@@ -62,12 +64,12 @@ func TestSSHDStepInConfig(t *testing.T) {
 	m.Write(SSHDConfig, "Port 22\nMatch User git\n  X11Forwarding no\n")
 	m.RemoveAll("/usr/bin/systemctl")
 	m.Write("/run/sshd.pid", strconv.Itoa(m.SSHD(22))+"\n")
-	for range 2 {
+	for _, did := range []string{reloadedSSHD, knownSSHD} {
 		out, err := s.sshd(t.Context(), []string{testCAKey})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out != "sshd trusts the SSH CA ("+SSHDConfig+"); reloaded sshd" {
+		if out != "sshd trusts the SSH CA ("+SSHDConfig+"); "+did {
 			t.Errorf("out = %q", out)
 		}
 	}
@@ -91,6 +93,9 @@ func TestSSHDStepReload(t *testing.T) {
 	m.Write("/var/run/sshd.pid", strconv.Itoa(pid))
 	if got, _, err := s.reloadSSHD(t.Context()); err != nil || got != "reloaded sshd" || !slices.Contains(m.Ran(), "kill hangup "+strconv.Itoa(pid)) {
 		t.Errorf("reload = %q %v, ran %q", got, err, m.Ran())
+	}
+	if err := s.dropTold(); err != nil {
+		t.Fatal(err)
 	}
 	m.Fail("kill", errors.New("no such process"), "")
 	if got, _, err := s.reloadSSHD(t.Context()); err == nil {

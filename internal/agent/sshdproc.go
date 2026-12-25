@@ -7,15 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
-
-	"github.com/josegonzalez/tidepool/internal/clock"
 )
 
 // How the agent finds the sshd it tells to read its settings again. Its
@@ -101,10 +99,10 @@ func startTime(stat []byte) string {
 	return fields[19]
 }
 
-// listeningSockets are the TCP sockets that listen in the agent's network
-// namespace, by inode, with their ports.
-func (s steps) listeningSockets() map[string]int {
-	out := map[string]int{}
+// listeners are the TCP sockets that listen in the agent's network
+// namespace, by inode, with their addresses.
+func (s steps) listeners() map[string]netip.AddrPort {
+	out := map[string]netip.AddrPort{}
 	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		b, err := s.sys.ReadFile(f)
 		if err != nil {
@@ -117,11 +115,19 @@ func (s steps) listeningSockets() map[string]int {
 			if len(w) < 10 || w[3] != "0A" {
 				continue
 			}
-			_, hex, _ := strings.Cut(w[1], ":")
-			if port, err := strconv.ParseUint(hex, 16, 16); err == nil {
-				out[w[9]] = int(port)
+			if a, ok := parseListener(w[1]); ok {
+				out[w[9]] = a
 			}
 		}
+	}
+	return out
+}
+
+// listeningSockets are the listeners with their ports.
+func (s steps) listeningSockets() map[string]int {
+	out := map[string]int{}
+	for inode, a := range s.listeners() {
+		out[inode] = int(a.Port())
 	}
 	return out
 }
@@ -340,21 +346,30 @@ func (s steps) sshdConfOf(pid int) sshdConfUse {
 	return ownConf
 }
 
-// sshdPorts are the ports sshd's settings have it listen on.
-func (s steps) sshdPorts(ctx context.Context, sshd string) []int {
+// sshdAddrs are the addresses sshd's settings have it listen on.
+func (s steps) sshdAddrs(ctx context.Context, sshd string) []netip.AddrPort {
 	conf, err := s.showSSHD(ctx, sshd)
 	if err != nil {
 		return nil
 	}
-	var out []int
+	var out []netip.AddrPort
 	for line := range strings.Lines(conf) {
 		w := strings.Fields(line)
 		if len(w) < 2 || !strings.EqualFold(w[0], "ListenAddress") {
 			continue
 		}
-		if port, err := strconv.Atoi(w[1][strings.LastIndexByte(w[1], ':')+1:]); err == nil {
-			out = append(out, port)
+		if a, err := netip.ParseAddrPort(w[1]); err == nil {
+			out = append(out, netip.AddrPortFrom(a.Addr().WithZone(""), a.Port()))
 		}
+	}
+	return out
+}
+
+// sshdPorts are the ports sshd's settings have it listen on.
+func (s steps) sshdPorts(ctx context.Context, sshd string) []int {
+	var out []int
+	for _, a := range s.sshdAddrs(ctx, sshd) {
+		out = append(out, int(a.Port()))
 	}
 	return out
 }
@@ -438,31 +453,93 @@ func (s steps) findSSHD(ctx context.Context) (l sshdListener, sure, runs bool) {
 	return found[0], true, runs
 }
 
-// sshdToldName is a file in the state directory for an sshd that was told
-// to read its settings and didn't listen again in time, so it isn't told
-// once more at every try. It goes when the settings change (dropTold).
+// sshdToldName is a file in the state directory that says which sshd has
+// read the settings, or was told to and didn't listen again in time, so
+// it isn't told once more at every try. It goes when the settings change
+// (dropTold).
 const sshdToldName = "sshd-told"
 
 // sshdToldNote is what sshdToldName holds: every socket that listened
-// when sshd was told, by inode, and the boot they are of. An sshd without
-// any of them opened its own after that, and so has read its settings,
-// whatever process it is by then.
+// when it was made, by inode, the boot they are of, and the settings then
+// (settingsStamp). An sshd without any of these sockets opened its own
+// after that, and so has read the settings, whatever process it is by
+// then. So has one with a socket in Read. Told are the sockets of each
+// sshd that was told to and may still do it: another one that listened
+// all along still has to be told. Lost are the addresses that sshd had
+// before it was told, or, once it has read the settings, those it didn't
+// get back.
 type sshdToldNote struct {
-	Boot    string         `json:"boot"`
-	Sockets map[string]int `json:"sockets"`
+	Boot     string         `json:"boot"`
+	Settings string         `json:"settings"`
+	Sockets  map[string]int `json:"sockets"`
+	Told     map[string]int `json:"told,omitempty"`
+	Read     map[string]int `json:"read,omitempty"`
+	Lost     []string       `json:"lost,omitempty"`
 }
 
-// told is the note of an sshd that didn't listen again in time, if there
-// is one.
+// read reports whether l has read the settings the note is of, in the
+// boot it is asked in.
+func (n sshdToldNote) read(l sshdListener, boot string) bool {
+	return len(l.sockets) > 0 && (n.Boot != boot || l.newSince(n.Sockets) || !l.newSince(n.Read))
+}
+
+// lost are the addresses that an sshd which has read some settings
+// didn't get back; those of one that was told say nothing of another's.
+func (n sshdToldNote) lost() []string {
+	if len(n.Told) > 0 {
+		return nil
+	}
+	return n.Lost
+}
+
+// told is the note, if there is one of the settings as they are.
 func (s steps) told() (sshdToldNote, bool) {
-	var n sshdToldNote
+	n, ok := s.anyNote()
+	return n, ok && n.Settings == s.settingsStamp()
+}
+
+// anyNote is the note, also of other settings.
+func (s steps) anyNote() (n sshdToldNote, ok bool) {
 	b, err := os.ReadFile(filepath.Join(s.stateDir, sshdToldName))
 	return n, err == nil && json.Unmarshal(b, &n) == nil
 }
 
-// noteTold keeps the sockets that listened when sshd was told.
-func (s steps) noteTold(sockets map[string]int) error {
-	b, err := json.Marshal(sshdToldNote{Boot: s.bootID(), Sockets: sockets})
+// note is told's, or a new one that says who listens now, so that an sshd
+// which starts over later is known to have read the settings. Addresses
+// that an sshd lost stay in it.
+func (s steps) note() (sshdToldNote, error) {
+	if n, ok := s.told(); ok {
+		return n, nil
+	}
+	old, _ := s.anyNote()
+	n := sshdToldNote{Boot: s.bootID(), Settings: s.settingsStamp(), Sockets: s.listeningSockets(), Lost: old.lost()}
+	return n, s.noteTold(n)
+}
+
+// unanswered reports whether an sshd was told to read the settings and
+// hasn't started over, so it may still. It won't when it is gone: none of
+// its sockets listen any more, as while it starts over, and no sshd runs.
+func (s steps) unanswered() bool {
+	n, ok := s.told()
+	if !ok || len(n.Told) == 0 || n.Boot != s.bootID() {
+		return false
+	}
+	for inode := range s.listeningSockets() {
+		if _, ok := n.Told[inode]; ok {
+			return true
+		}
+	}
+	return slices.ContainsFunc(s.pids(), s.runsSSHD)
+}
+
+// noteTold keeps n, of this boot.
+func (s steps) noteTold(n sshdToldNote) error {
+	n.Boot = s.bootID()
+	return s.writeNote(n)
+}
+
+func (s steps) writeNote(n sshdToldNote) error {
+	b, err := json.Marshal(n)
 	if err != nil {
 		return err
 	}
@@ -475,6 +552,9 @@ func (s steps) noteTold(sockets map[string]int) error {
 // dropTold forgets the sshd that was told, since it was told of other
 // settings than those about to be there, or has read them.
 func (s steps) dropTold() error {
+	if n, ok := s.anyNote(); ok && len(n.lost()) > 0 {
+		return s.noteTold(sshdToldNote{Lost: n.Lost})
+	}
 	if err := os.Remove(filepath.Join(s.stateDir, sshdToldName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -482,70 +562,90 @@ func (s steps) dropTold() error {
 }
 
 // hangUpSSHD has the sshd that findSSHD finds read its settings again,
-// with a SIGHUP, and waits until it listens again. It reports whether it
-// did, and otherwise whether an sshd runs that may not have read them.
+// with a SIGHUP, unless it has already, and waits until it listens again.
+// It says so when sshd did, or had, and otherwise whether an sshd runs
+// that may not have read them. It is errOpenPort when a user could take
+// sshd's port meanwhile, and a lostAddrsError when one did.
 // sshd starts over in the same process, or in another where it makes
 // itself a daemon again, as on Alpine, with new sockets either way.
-func (s steps) hangUpSSHD(ctx context.Context) (did, runs bool, err error) {
+func (s steps) hangUpSSHD(ctx context.Context) (did string, runs bool, err error) {
 	if s.sup != nil {
 		// sshd has no pid file until it listens again, and the
 		// supervisor mustn't start another meanwhile.
 		s.sup.mu.Lock()
 		defer s.sup.mu.Unlock()
 	}
+	n, err := s.note()
+	if err != nil {
+		return "", true, err
+	}
 	l, sure, runs := s.findSSHD(ctx)
 	if err := ctx.Err(); err != nil {
-		return false, runs, err
+		return "", runs, err
 	}
 	if !sure {
-		return false, runs, nil
+		return "", runs, nil
 	}
-	if n, ok := s.told(); ok {
-		if n.Boot == s.bootID() && !l.newSince(n.Sockets) {
-			return false, true, nil
+	had := n.lost()
+	var free []string
+	if n.read(l, s.bootID()) {
+		if free, err = s.checkRead(ctx, l, n); len(free) == 0 {
+			return knownSSHD, true, err
 		}
-		if err := s.dropTold(); err != nil {
-			return false, true, err
-		}
-		return true, true, nil
+		had = n.Lost
+	} else if !l.newSince(n.Told) {
+		return "", true, nil
 	}
-	var before map[string]int
+	if err := s.keepPorts(ctx, s.portsOf(ctx, l.sockets)); len(free) > 0 && err != nil {
+		return knownSSHD, true, s.keepRead(ctx, l, n, free)
+	} else if err != nil {
+		return "", true, err
+	}
+	told := sshdToldNote{Settings: s.settingsStamp(), Told: maps.Clone(l.sockets)}
+	maps.Copy(told.Told, n.Told)
 	sent := false
+	var noted error
 	err = s.sys.SignalIf(l.pid, syscall.SIGHUP, func() bool {
-		before = s.listeningSockets()
-		now, ok := s.sshdListener(l.pid, before)
+		told.Sockets = s.listeningSockets()
+		now, ok := s.sshdListener(l.pid, told.Sockets)
 		sent = ok && now.is(l) && now.conf == l.conf && ctx.Err() == nil
-		return sent
+		if sent {
+			had = append(s.addrsOf(now.sockets), had...)
+			told.Lost = had
+			// Before the signal, for the agent that starts after this one
+			// was killed or upgraded meanwhile.
+			noted = s.noteTold(told)
+		}
+		return sent && noted == nil
 	})
+	if noted != nil {
+		return "", true, noted
+	}
 	if err != nil {
-		return false, true, fmt.Errorf("sshd runs (pid %d) but the agent can't signal it to read its settings: %w", l.pid, err)
+		err = errors.Join(err, s.writeNote(n))
+		return "", true, fmt.Errorf("sshd runs (pid %d) but the agent can't signal it to read its settings: %w", l.pid, err)
 	}
 	if !sent {
-		return false, true, ctx.Err()
+		return "", true, ctx.Err()
 	}
-	clk := s.clock
-	if clk == nil {
-		clk = clock.New()
+	// sshd binds one address after the other.
+	var now sshdListener
+	all := s.await(ctx, func() bool {
+		now = sshdListener{}
+		for _, o := range s.sshdListeners(s.listeningSockets()) {
+			if o.newSince(told.Sockets) && len(o.sockets) > len(now.sockets) {
+				now = o
+			}
+		}
+		return len(now.sockets) > 0 && s.hasAll(ctx, now.sockets, had)
+	})
+	if err := ctx.Err(); err != nil && !all {
+		return "", true, err
 	}
-	for waited := time.Duration(0); ; waited += sshdStartPoll {
-		if slices.ContainsFunc(s.sshdListeners(s.listeningSockets()), func(l sshdListener) bool { return l.newSince(before) }) {
-			return true, true, nil
-		}
-		if waited >= sshdStartWait {
-			break
-		}
-		t := clk.NewTimer(sshdStartPoll)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return false, true, ctx.Err()
-		case <-t.C():
-		}
-	}
-	if err := s.noteTold(before); err != nil {
-		return false, true, err
+	if len(now.sockets) > 0 {
+		return reloadedSSHD, true, s.startedOver(ctx, told.Settings, now, had, free)
 	}
 	// It may have ended.
 	_, _, runs = s.findSSHD(ctx)
-	return false, runs, nil
+	return "", runs, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,9 @@ type System interface {
 	KillIf(pid int, ok func() bool) error
 	// SignalIf is KillIf with another signal than SIGKILL.
 	SignalIf(pid int, sig syscall.Signal, ok func() bool) error
+	// CanListen is nil when a TCP listener could have the address now, and
+	// otherwise why not, such as syscall.EADDRINUSE.
+	CanListen(addr string) error
 	// Symlink makes path a symbolic link to target, replacing what was
 	// there, whole.
 	Symlink(target, path string) error
@@ -83,6 +87,9 @@ type HostSystem struct {
 	CommandTTY func(ctx context.Context, out io.Writer, name string, args ...string) error
 	// Kill sends a signal for Signal; syscall.Kill when nil.
 	Kill func(pid int, sig syscall.Signal) error
+	// Listen tries to listen on an address for CanListen; net.Listen when
+	// nil.
+	Listen func(addr string) error
 }
 
 // path is p under the root.
@@ -253,6 +260,28 @@ func (h HostSystem) SignalIf(pid int, sig syscall.Signal, ok func() bool) error 
 		return h.Kill(pid, sig)
 	}
 	return p.Signal(sig)
+}
+
+// CanListen listens on the address for a moment, with the options sshd
+// uses.
+func (h HostSystem) CanListen(addr string) error {
+	if h.Listen != nil {
+		return h.Listen(addr)
+	}
+	if h.Root != "" {
+		// A test's machine, whose addresses aren't this one's.
+		return nil
+	}
+	// IPv4 and IPv6 apart, as sshd does.
+	network := "tcp4"
+	if strings.HasPrefix(addr, "[") {
+		network = "tcp6"
+	}
+	l, err := net.Listen(network, addr)
+	if err != nil {
+		return err
+	}
+	return l.Close()
 }
 
 // Symlink makes the link beside path and renames it into place, so a
