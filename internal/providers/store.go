@@ -284,13 +284,15 @@ func (in Input) check(c *config.Config, typ string) error {
 // have, in bytes.
 const MaxEnvValue = 128 << 10
 
-// HasSealedEnv reports whether a database provider has variables, or a
-// user has home credentials, sealed with the environment key, so the
-// server needs the key they were sealed with (LoadEnvKey).
+// HasSealedEnv reports whether a database provider has variables, a user
+// has home credentials, or a secret store has a stored credential, sealed
+// with the environment key, so the server needs the key they were sealed
+// with (LoadEnvKey).
 func HasSealedEnv(ctx context.Context, st *store.Store) (bool, error) {
 	var n int
 	err := st.DB().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM providers WHERE env <> '') +
-		(SELECT count(*) FROM home_credentials)`).Scan(&n)
+		(SELECT count(*) FROM home_credentials) +
+		(SELECT count(*) FROM secret_stores WHERE credential IS NOT NULL)`).Scan(&n)
 	return n > 0, err
 }
 

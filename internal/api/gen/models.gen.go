@@ -259,6 +259,27 @@ func (e AgentStepMessageHome) Valid() bool {
 	}
 }
 
+// Defines values for AgentStoreSessionKind.
+const (
+	AgentStoreSessionKindAWS        AgentStoreSessionKind = "aws"
+	AgentStoreSessionKindBearer     AgentStoreSessionKind = "bearer"
+	AgentStoreSessionKindVaultToken AgentStoreSessionKind = "vault_token"
+)
+
+// Valid indicates whether the value is a known member of the AgentStoreSessionKind enum.
+func (e AgentStoreSessionKind) Valid() bool {
+	switch e {
+	case AgentStoreSessionKindAWS:
+		return true
+	case AgentStoreSessionKindBearer:
+		return true
+	case AgentStoreSessionKindVaultToken:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentSyncLeaseRole.
 const (
 	AgentSyncLeaseRoleReader AgentSyncLeaseRole = "reader"
@@ -3341,7 +3362,10 @@ type AgentSecretStore struct {
 	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
 	Audience string `json:"audience"`
 
-	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	// Credential The store has a stored credential (PRD §7.19.4), so the agent gets a short-lived session for it from `POST /agent/store-session` instead of an identity token; its `audience` may be empty. An agent that doesn't know the field fails the store's refs at login.
+	Credential *bool `json:"credential,omitempty"`
+
+	// Mount Where Vault's auth method is mounted - the JWT method for identity tokens, `jwt` when empty, or the AppRole method for a stored credential, `approle` when empty.
 	Mount *string `json:"mount,omitempty"`
 	Name  string  `json:"name"`
 
@@ -3438,6 +3462,23 @@ type AgentStepMessage struct {
 
 // AgentStepMessageHome On a `network_mount` step's success, the home the server got: `network` for the network home, or `local` for a temporary home on its own disk, as the mount script failed (PRD §7.9.6).
 type AgentStepMessageHome string
+
+// AgentStoreSession What the control server's login to a secret store with its stored credential gave (PRD §7.19.4), never the credential itself.
+type AgentStoreSession struct {
+	AccessKeyId *string `json:"access_key_id,omitempty"`
+
+	// ExpiresAt When the session ends, at most an hour after the login.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Kind `vault_token` (a Vault client token in `token`), `aws` (temporary credentials) or `bearer` (an OAuth access token in `token`, for `gcp` and `azure`).
+	Kind            AgentStoreSessionKind `json:"kind"`
+	SecretAccessKey *string               `json:"secret_access_key,omitempty"`
+	SessionToken    *string               `json:"session_token,omitempty"`
+	Token           *string               `json:"token,omitempty"`
+}
+
+// AgentStoreSessionKind `vault_token` (a Vault client token in `token`), `aws` (temporary credentials) or `bearer` (an OAuth access token in `token`, for `gcp` and `azure`).
+type AgentStoreSessionKind string
 
 // AgentSyncLease defines model for AgentSyncLease.
 type AgentSyncLease struct {
@@ -5362,7 +5403,7 @@ type SecretRefSpec struct {
 	Store string `json:"store"`
 }
 
-// SecretStore A secret store (PRD §7.19.2). It holds no credential.
+// SecretStore A secret store (PRD §7.19.2). A database store may hold a stored credential (§7.19.4), which is never shown.
 type SecretStore struct {
 	// Address A Vault server's URL, or an Azure key vault's; empty for the other types.
 	Address string `json:"address"`
@@ -5371,11 +5412,20 @@ type SecretStore struct {
 	Audience  string     `json:"audience"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
+	// CredentialSet Whether Tidepool holds a stored credential for the store (PRD §7.19.4), with which the control server logs in for its servers' agents.
+	CredentialSet bool `json:"credential_set"`
+
+	// CredentialSetAt When the stored credential was set.
+	CredentialSetAt *time.Time `json:"credential_set_at,omitempty"`
+
+	// CredentialSetBy The name of the admin who set the stored credential, when known.
+	CredentialSetBy *string `json:"credential_set_by,omitempty"`
+
 	// HiddenByConfig A database store the configuration file declares another of the same name over; it can only be deleted.
 	HiddenByConfig bool   `json:"hidden_by_config"`
 	Id             string `json:"id"`
 
-	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	// Mount Where Vault's auth method is mounted - the JWT method for identity tokens, `jwt` when empty, or the AppRole method for a stored credential, `approle` when empty.
 	Mount string `json:"mount"`
 	Name  string `json:"name"`
 
@@ -5406,10 +5456,13 @@ type SecretStoreCreate struct {
 	// Address A Vault server's URL, or an Azure key vault's; empty for the other types.
 	Address *string `json:"address,omitempty"`
 
-	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
-	Audience string `json:"audience"`
+	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name. Required unless the store has a `credential`.
+	Audience *string `json:"audience,omitempty"`
 
-	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	// Credential A store's stored credential (PRD §7.19.4), with the fields of the store's type only. Write-only - no answer ever holds it.
+	Credential *SecretStoreCredential `json:"credential,omitempty"`
+
+	// Mount Where Vault's auth method is mounted - the JWT method for identity tokens, `jwt` when empty, or the AppRole method for a stored credential, `approle` when empty.
 	Mount *string `json:"mount,omitempty"`
 
 	// Name 1-64 letters, digits and `. _ -`, starting with a letter or digit; unique without regard to case.
@@ -5430,6 +5483,27 @@ type SecretStoreCreate struct {
 	UserRefs *bool           `json:"user_refs,omitempty"`
 }
 
+// SecretStoreCredential A store's stored credential (PRD §7.19.4), with the fields of the store's type only. Write-only - no answer ever holds it.
+type SecretStoreCredential struct {
+	// AccessKeyId An AWS access key's id.
+	AccessKeyId *string `json:"access_key_id,omitempty"`
+
+	// ClientSecret An Azure application's client secret, for the store's `role` and `tenant`.
+	ClientSecret *string `json:"client_secret,omitempty"`
+
+	// Key A GCP service account's JSON key, as Google gives it.
+	Key *string `json:"key,omitempty"`
+
+	// RoleId A Vault AppRole's role id.
+	RoleId *string `json:"role_id,omitempty"`
+
+	// SecretAccessKey An AWS access key's secret.
+	SecretAccessKey *string `json:"secret_access_key,omitempty"`
+
+	// SecretId A Vault AppRole's secret id.
+	SecretId *string `json:"secret_id,omitempty"`
+}
+
 // SecretStoreList defines model for SecretStoreList.
 type SecretStoreList struct {
 	Items []SecretStore `json:"items"`
@@ -5446,7 +5520,10 @@ type SecretStoreUpdate struct {
 	// Audience The `aud` of the identity tokens issued for the store (PRD §7.19.3), 1-256 printable characters, such as `sts.amazonaws.com`; for `gcp`, the workload identity pool provider's resource name.
 	Audience *string `json:"audience,omitempty"`
 
-	// Mount Where Vault's JWT auth method is mounted; `jwt` when empty.
+	// Credential A store's stored credential (PRD §7.19.4), with the fields of the store's type only. Write-only - no answer ever holds it.
+	Credential *SecretStoreCredential `json:"credential,omitempty"`
+
+	// Mount Where Vault's auth method is mounted - the JWT method for identity tokens, `jwt` when empty, or the AppRole method for a stored credential, `approle` when empty.
 	Mount *string `json:"mount,omitempty"`
 
 	// Namespace A Vault namespace.
@@ -5454,6 +5531,9 @@ type SecretStoreUpdate struct {
 
 	// Region The AWS region.
 	Region *string `json:"region,omitempty"`
+
+	// RemoveCredential Removes the store's stored credential, so its servers' agents log in with identity tokens again; the store must have an `audience`.
+	RemoveCredential *bool `json:"remove_credential,omitempty"`
 
 	// Role What the tokens are accepted under - a Vault JWT role, an AWS IAM role's ARN, the GCP service account to act as (optional) or an Azure application's client id.
 	Role *string `json:"role,omitempty"`
@@ -7435,6 +7515,9 @@ type AgentSessionStartJSONRequestBody = AgentSessionStart
 
 // AgentSessionEndJSONRequestBody defines body for AgentSessionEnd for application/json ContentType.
 type AgentSessionEndJSONRequestBody = AgentSessionEnd
+
+// AgentStoreSessionJSONRequestBody defines body for AgentStoreSession for application/json ContentType.
+type AgentStoreSessionJSONRequestBody = AgentIdentityTokenRequest
 
 // AgentSyncLeaseJSONRequestBody defines body for AgentSyncLease for application/json ContentType.
 type AgentSyncLeaseJSONRequestBody = AgentSyncLeaseRequest

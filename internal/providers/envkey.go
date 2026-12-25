@@ -41,9 +41,9 @@ func EnvKeyPath(dataDir string) string { return filepath.Join(dataDir, "keys", E
 // or write is refused.
 func LoadEnvKey(path string, sealed bool) ([]byte, error) {
 	return LoadKey(KeyFile{Path: path, Name: "environment key",
-		Missing: "providers' variables or users' home credentials in the database are sealed with it. Restore the file from a " +
+		Missing: "providers' variables, users' home credentials or secret stores' stored credentials in the database are sealed with it. Restore the file from a " +
 			"backup of /data/keys. If it is lost, make a new key with `openssl rand -base64 32`, saved in that file with mode " +
-			"0600, and enter each provider's variables and each user's home credentials again"}, sealed, true)
+			"0600, and enter each provider's variables, each user's home credentials and each stored credential again"}, sealed, true)
 }
 
 // KeyFile is a 32-byte key kept in a file of its own under

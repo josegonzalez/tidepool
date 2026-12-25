@@ -185,6 +185,9 @@ func SecretStoresJSON(stores []secrets.Store) []gen.AgentSecretStore {
 		out[i] = gen.AgentSecretStore{Name: st.Name, Type: st.Type, Audience: st.Audience, Address: optional(st.Address),
 			Role: optional(st.Role), Region: optional(st.Region), Mount: optional(st.Mount), Namespace: optional(st.Namespace),
 			Tenant: optional(st.Tenant)}
+		if st.StoredCredential {
+			out[i].Credential = &st.StoredCredential
+		}
 	}
 	return out
 }

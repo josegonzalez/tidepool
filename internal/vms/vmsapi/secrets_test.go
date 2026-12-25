@@ -19,7 +19,7 @@ func TestSecretsJSON(t *testing.T) {
 	v := apitest.New(t)
 	stores := []secrets.Store{{Name: "vault", Type: secrets.TypeVault, Audience: "vault", Address: "https://vault.example.com",
 		Role: "tidepool", Mount: "oidc", Namespace: "team"}, {Name: "aws", Type: secrets.TypeAWS, Audience: "sts.amazonaws.com",
-		Region: "us-east-1", Role: "arn:aws:iam::123456789012:role/tidepool"}}
+		Region: "us-east-1", Role: "arn:aws:iam::123456789012:role/tidepool", StoredCredential: true}}
 	npm := vms.SecretFetch{Ref: secrets.Ref{Name: "npm", Store: "vault", Path: "users/ada/npm", Key: "token", Env: "NPM_TOKEN"},
 		Available: true}
 	netrc := vms.SecretFetch{Ref: secrets.Ref{Name: "netrc", Store: "aws", Path: "netrc", File: ".netrc"}, User: true}
@@ -34,7 +34,10 @@ func TestSecretsJSON(t *testing.T) {
 		refs[1].Source.Available || refs[1].Source.Key != nil {
 		t.Errorf("refs = %+v", refs)
 	}
-	if st := plan.Secrets.Stores; len(st) != 2 || *st[0].Mount != "oidc" || st[0].Region != nil || *st[1].Region != "us-east-1" {
+	// A store with a stored credential is marked, so the agent asks for
+	// a session.
+	if st := plan.Secrets.Stores; len(st) != 2 || *st[0].Mount != "oidc" || st[0].Region != nil || *st[1].Region != "us-east-1" ||
+		st[0].Credential != nil || st[1].Credential == nil || !*st[1].Credential {
 		t.Errorf("stores = %+v", st)
 	}
 	body, _ := json.Marshal(plan.Secrets)

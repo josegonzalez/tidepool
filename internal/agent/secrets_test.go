@@ -430,6 +430,79 @@ func TestAgentIdentityToken(t *testing.T) {
 	if _, err := a.identityToken(t.Context(), "unknown"); err == nil {
 		t.Error("a token for an unknown store")
 	}
+	s, err := a.storeSession(t.Context(), "stored")
+	if err != nil || s.Kind != secrets.SessionVault || s.Token != "session-for-stored" || s.AccessKeyID != "" ||
+		!s.ExpiresAt.Equal(time.Unix(1700000600, 0)) {
+		t.Errorf("session = %+v, %v", s, err)
+	}
+	if _, err := a.storeSession(t.Context(), "unknown"); err == nil {
+		t.Error("a session for an unknown store")
+	}
+}
+
+// TestAgentStoreSessionWithoutIdentity: no session is asked for before
+// the tunnel opened.
+func TestAgentStoreSessionWithoutIdentity(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	a := e.newAgent(t, t.TempDir())
+	if _, err := a.storeSession(t.Context(), "stored"); err == nil || !strings.Contains(err.Error(), "no identity") {
+		t.Errorf("a session without an identity: %v", err)
+	}
+}
+
+// TestSecretsStepStoredCredential: a store with a stored credential is
+// read with the control server's session, without a login of the
+// agent's own, and a session that can't be had or opened fails the
+// template's refs.
+func TestSecretsStepStoredCredential(t *testing.T) {
+	t.Parallel()
+	s, _, v, _ := secretSteps(t)
+	var asked []string
+	s.fetcher.session = func(_ context.Context, store string) (secrets.StoreSession, error) {
+		asked = append(asked, store)
+		switch store {
+		case "stored":
+			return secrets.StoreSession{Kind: secrets.SessionVault, Token: "vault-session"}, nil
+		case "wrong-kind":
+			return secrets.StoreSession{Kind: secrets.SessionAWS, AccessKeyID: "a", SecretAccessKey: "b"}, nil
+		}
+		return secrets.StoreSession{}, errors.New("the control server refused")
+	}
+	stores := []gen.AgentSecretStore{
+		{Name: "stored", Type: secrets.TypeVault, Address: &v.srv.URL, Credential: new(true)},
+		{Name: "wrong-kind", Type: secrets.TypeVault, Address: &v.srv.URL, Credential: new(true)},
+		{Name: "refused", Type: secrets.TypeVault, Address: &v.srv.URL, Credential: new(true)},
+	}
+	p := testPlan("r1", gen.Secrets)
+	p.Secrets = &gen.AgentSecrets{Stores: stores, Refs: []gen.AgentSecretRef{
+		{Source: source("npm", "stored", "npm", "token", false), Env: new("NPM_TOKEN")}}}
+	out, err := s.secrets(t.Context(), p)
+	if err != nil || !strings.Contains(out, "fetched 1 secrets") {
+		t.Fatalf("secrets = %q, %v", out, err)
+	}
+	v.mu.Lock()
+	logins, tokens := v.logins, len(v.tokens)
+	v.mu.Unlock()
+	if logins != 0 || tokens != 0 || !slices.Equal(asked, []string{"stored"}) {
+		t.Errorf("logins %d, tokens %d, sessions %v", logins, tokens, asked)
+	}
+	for _, store := range []string{"wrong-kind", "refused"} {
+		p.Secrets.Refs = []gen.AgentSecretRef{{Source: source("npm", store, "npm", "token", false), Env: new("NPM_TOKEN")}}
+		_, err := s.secrets(t.Context(), p)
+		if err == nil {
+			t.Errorf("%s: the step succeeded", store)
+			continue
+		}
+		noSecrets(t, store, err.Error())
+	}
+	// A fetcher that can't get sessions fails the ref too.
+	s.fetcher.session = nil
+	p.Secrets.Refs = []gen.AgentSecretRef{{Source: source("npm", "stored", "npm", "token", false), Env: new("NPM_TOKEN")}}
+	if _, err := s.secrets(t.Context(), p); err == nil || !strings.Contains(err.Error(), "can't get store sessions") {
+		t.Errorf("no session func: %v", err)
+	}
 }
 
 // TestSecretsStepFallsBack: the owner's ref wins a variable or a file

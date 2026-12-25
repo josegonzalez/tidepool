@@ -28,7 +28,7 @@ func secretStores(t *testing.T, e *env) {
 			Role: "arn:aws:iam::123456789012:role/tidepool"},
 		{Name: "unused", Type: secrets.TypeVault, Audience: "unused-aud", Address: "https://other.example.com", Role: "r"},
 	} {
-		if _, err := e.Secrets.CreateStore(t.Context(), st); err != nil {
+		if _, err := e.Secrets.CreateStore(t.Context(), st, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -112,6 +112,22 @@ func TestSecretsPlan(t *testing.T) {
 	if _, ok, err := e.svc.SecretStoreAudience(t.Context(), "nope", "team"); ok || err != nil {
 		t.Errorf("a server that isn't there: %v, %v", ok, err)
 	}
+	// A store with a stored credential gets no identity tokens: its
+	// servers get sessions instead (§7.19.4).
+	e.exec(`UPDATE secret_stores SET credential = 'sealed' WHERE name = 'admins'`)
+	if _, ok, err := e.svc.SecretStoreAudience(t.Context(), v.ID, "admins"); ok || err != nil {
+		t.Errorf("a stored credential's audience: %v, %v", ok, err)
+	}
+	if st, ok, err := e.svc.SecretStoreFor(t.Context(), v.ID, "Admins"); !ok || err != nil || !st.StoredCredential || st.Name != "admins" {
+		t.Errorf("SecretStoreFor = %+v, %v, %v", st, ok, err)
+	}
+	if _, ok, err := e.svc.SecretStoreFor(t.Context(), v.ID, "unused"); ok || err != nil {
+		t.Errorf("SecretStoreFor an unused store: %v, %v", ok, err)
+	}
+	if seed, err := e.svc.HomeSeed(t.Context(), v.ID); err != nil || len(seed.Stores) != 2 || !seed.Stores[0].StoredCredential {
+		t.Errorf("seed stores = %+v, %v", seed.Stores, err)
+	}
+	e.exec(`UPDATE secret_stores SET credential = NULL WHERE name = 'admins'`)
 
 	// What can't be read fails, saying so.
 	fails := func(what string) {

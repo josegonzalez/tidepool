@@ -3,8 +3,9 @@
 // the control server check, and the small clients the agent fetches
 // values with, presenting Tidepool's identity token to Vault, AWS
 // Secrets Manager, GCP Secret Manager or Azure Key Vault. The control
-// server never calls a store and never sees a value. It imports only
-// homeseed's path and mode rules.
+// server calls a store only to log in with a stored credential
+// (credential.go) and never sees a value. It imports only homeseed's
+// path and mode rules.
 package secrets
 
 import (
@@ -79,6 +80,12 @@ type Store struct {
 	// UserRefs lets users point their own refs at the store; only
 	// templates may otherwise.
 	UserRefs bool `yaml:"user_refs" json:"user_refs"`
+	// StoredCredential is set for a store Tidepool holds a credential
+	// for (§7.19.4): the control server logs in with it and hands the
+	// agent a short-lived session in place of an identity token. Only a
+	// database store can have one, so it is never read from the
+	// configuration file, and the credential itself is never in a Store.
+	StoredCredential bool `yaml:"-" json:"-"`
 }
 
 // Ref is a secret ref (§7.19.2): a path in a store and where its value
@@ -157,8 +164,17 @@ func CheckStore(s Store) []Problem {
 	if !ValidStoreName(s.Name) {
 		add("name", "must be 1-64 letters, digits and . _ -, starting with a letter or digit")
 	}
-	if !plain(s.Audience, MaxAudience) {
+	// A store with a stored credential needs no audience, since no
+	// identity token is issued for it; one it keeps is still checked,
+	// for when the credential is removed.
+	if (!s.StoredCredential || s.Audience != "") && !plain(s.Audience, MaxAudience) {
 		add("audience", "must be 1-%d printable characters", MaxAudience)
+	}
+	// A stored credential's session reads what the credential may,
+	// whoever the server's user is, except an AWS role assumed with the
+	// user's session tags (§7.19.4).
+	if s.StoredCredential && s.UserRefs && (s.Type != TypeAWS || s.Role == "") {
+		add("user_refs", "can't be on for a store with a stored credential, whose access can't be limited to each user, unless it is an aws store with a role")
 	}
 	// unused refuses a field the type doesn't take, so a store isn't
 	// saved with a setting that does nothing.
@@ -171,14 +187,22 @@ func CheckStore(s Store) []Problem {
 	}
 	switch s.Type {
 	case TypeVault:
-		if msg := checkURL(s.Address, true); msg != "" {
+		// The control server sends a stored credential to the address,
+		// so it must be https; identity tokens may go over http, warned.
+		if msg := checkURL(s.Address, !s.StoredCredential); msg != "" {
+			if s.StoredCredential && strings.HasPrefix(s.Address, "http://") {
+				msg += ", since the control server sends the stored credential to it"
+			}
 			add("address", "%s", msg)
 		}
-		if !plain(s.Role, 128) || strings.ContainsAny(s.Role, " /") {
+		// A store with a stored credential logs in with its AppRole, so
+		// the JWT role is optional, kept for when the credential is
+		// removed.
+		if (!s.StoredCredential || s.Role != "") && (!plain(s.Role, 128) || strings.ContainsAny(s.Role, " /")) {
 			add("role", "must be the JWT role's name, 1-128 characters without spaces or slashes")
 		}
 		if s.Mount != "" && !mountRE.MatchString(s.Mount) {
-			add("mount", "must be the JWT auth method's mount path, such as jwt")
+			add("mount", "must be the auth method's mount path, such as jwt or approle")
 		}
 		if s.Namespace != "" && !mountRE.MatchString(s.Namespace) {
 			add("namespace", "must be a namespace path, such as team/dev")
@@ -186,6 +210,8 @@ func CheckStore(s Store) []Problem {
 		unused(map[string]string{"region": s.Region, "tenant": s.Tenant})
 	case TypeAWS:
 		switch {
+		case s.StoredCredential && s.Role == "":
+			// The credential's own access, through GetSessionToken.
 		case !roleARNRE.MatchString(s.Role):
 			add("role", "must be an IAM role's ARN, such as arn:aws:iam::123456789012:role/tidepool")
 		case strings.HasPrefix(s.Role, "arn:aws-cn:"):
@@ -199,7 +225,7 @@ func CheckStore(s Store) []Problem {
 		}
 		unused(map[string]string{"address": s.Address, "mount": s.Mount, "namespace": s.Namespace, "tenant": s.Tenant})
 	case TypeGCP:
-		if !strings.HasPrefix(s.Audience, "//iam.googleapis.com/") {
+		if (!s.StoredCredential || s.Audience != "") && !strings.HasPrefix(s.Audience, "//iam.googleapis.com/") {
 			add("audience", "must be the workload identity pool provider's resource name, starting with //iam.googleapis.com/")
 		}
 		if s.Role != "" && !gcpAccount.MatchString(s.Role) {

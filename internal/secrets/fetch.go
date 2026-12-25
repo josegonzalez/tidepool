@@ -65,7 +65,9 @@ type Fetcher struct {
 	Now func() time.Time
 	// The endpoints, for tests; the backends' own when empty. AWSSTS and
 	// AWSSecrets take the region in place of %s.
-	AWSSTS, AWSSecrets, GCPSTS, GCPIAM, GCPSecrets, AzureLogin string
+	// GCPOAuth is Google's OAuth token endpoint's base, which a stored
+	// service account key's assertion is sent to (§7.19.4).
+	AWSSTS, AWSSecrets, GCPSTS, GCPIAM, GCPSecrets, GCPOAuth, AzureLogin string
 }
 
 // NewHTTPClient returns a client for a Fetcher: no redirects, and no
@@ -427,23 +429,42 @@ func (f *Fetcher) gcpLogin(ctx context.Context, st Store, token string) (Session
 	}
 	access := out.AccessToken
 	if access != "" && st.Role != "" {
-		req, err := jsonRequest(ctx, http.MethodPost, endpoint(f.GCPIAM, "https://iamcredentials.googleapis.com")+
-			"/v1/projects/-/serviceAccounts/"+url.PathEscape(st.Role)+":generateAccessToken", map[string][]string{"scope": {gcpScope}})
-		if err != nil {
+		var err error
+		if access, _, err = f.gcpActAs(ctx, st.Role, access, ""); err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+access)
-		var sa struct {
-			AccessToken string `json:"accessToken"`
-		}
-		if err := f.call(req, "getting the service account's token", &sa); err != nil {
-			return nil, err
-		}
-		access = sa.AccessToken
 	}
 	if access == "" {
 		return nil, errors.New("exchanging the token with Google: the answer has no token")
 	}
+	return f.gcpSession(access), nil
+}
+
+// gcpActAs gets a token of the service account with an access token
+// that may act as it; lifetime, such as 3600s, is the token's when set.
+func (f *Fetcher) gcpActAs(ctx context.Context, account, access, lifetime string) (string, time.Time, error) {
+	body := map[string]any{"scope": []string{gcpScope}}
+	if lifetime != "" {
+		body["lifetime"] = lifetime
+	}
+	req, err := jsonRequest(ctx, http.MethodPost, endpoint(f.GCPIAM, "https://iamcredentials.googleapis.com")+
+		"/v1/projects/-/serviceAccounts/"+url.PathEscape(account)+":generateAccessToken", body)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	var sa struct {
+		AccessToken string    `json:"accessToken"`
+		ExpireTime  time.Time `json:"expireTime"`
+	}
+	if err := f.call(req, "getting the service account's token", &sa); err != nil {
+		return "", time.Time{}, err
+	}
+	return sa.AccessToken, sa.ExpireTime, nil
+}
+
+// gcpSession reads Secret Manager with an access token.
+func (f *Fetcher) gcpSession(access string) Session {
 	base := endpoint(f.GCPSecrets, "https://secretmanager.googleapis.com")
 	return &bearerSession{f: f, token: access,
 		url: func(p string) string {
@@ -463,7 +484,7 @@ func (f *Fetcher) gcpLogin(ctx context.Context, st Store, token string) (Session
 				return nil, errors.New("reading the secret: the answer has no payload")
 			}
 			return base64.StdEncoding.DecodeString(*out.Payload.Data)
-		}}, nil
+		}}
 }
 
 // Azure: the token is the client assertion of the application's
@@ -485,8 +506,13 @@ func (f *Fetcher) azureLogin(ctx context.Context, st Store, token string) (Sessi
 	if out.AccessToken == "" {
 		return nil, errors.New("logging in to Azure: the answer has no token")
 	}
+	return f.azureSession(st, out.AccessToken), nil
+}
+
+// azureSession reads the store's key vault with an access token.
+func (f *Fetcher) azureSession(st Store, access string) Session {
 	base := strings.TrimRight(st.Address, "/")
-	return &bearerSession{f: f, token: out.AccessToken,
+	return &bearerSession{f: f, token: access,
 		url: func(p string) string { return base + "/secrets/" + escapePath(p) + "?api-version=" + azureAPI },
 		value: func(body []byte) ([]byte, error) {
 			var out struct {
@@ -496,5 +522,5 @@ func (f *Fetcher) azureLogin(ctx context.Context, st Store, token string) (Sessi
 				return nil, errors.New("reading the secret: the answer has no value")
 			}
 			return []byte(*out.Value), nil
-		}}, nil
+		}}
 }

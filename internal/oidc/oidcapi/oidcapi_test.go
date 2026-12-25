@@ -135,7 +135,7 @@ func newEnv(t *testing.T, servers, withStores bool) *env {
 		opts.Lookup = e.lookup
 	}
 	if withStores {
-		opts.Stores = e.store
+		opts.Stores, opts.Sessions, opts.Recorder = e.store, e.session, e.rec
 	}
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },

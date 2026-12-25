@@ -75,3 +75,48 @@ test("a secret store, a secret ref and a home file that holds it", async ({ page
   await expect(page).toHaveURL(/\/admin\/secret-stores\?deleted=1$/);
   await expect(page.getByRole("link", { name: store, exact: true })).toHaveCount(0);
 });
+
+// A store with a stored credential (#240) is marked, and its credential
+// is replaced and removed from its page, never shown.
+test("a secret store with a stored credential", async ({ page }) => {
+  const store = attempt("e2e-legacy");
+  await page.goto("/admin/secret-stores");
+  await page.getByLabel("Name", { exact: true }).fill(store);
+  await page.getByLabel("Type", { exact: true }).selectOption("vault");
+  await page.getByLabel("Address", { exact: true }).fill("https://vault.example.com");
+  await page.getByLabel("A stored credential").check();
+  await page.locator("#cred_vault_role_id").fill("e2e-role");
+  await page.locator("#cred_vault_secret_id").fill("e2e-s3cret-id");
+  await page.screenshot({ path: "test-results/screenshots/admin-secret-stores-credential-light-desktop.png", fullPage: true });
+  await page.getByRole("button", { name: "Add secret store" }).click();
+  await expect(page).toHaveURL(/\/admin\/secret-stores\/[A-Z0-9]+\?saved=created$/);
+  const card = page.locator("[data-credential]");
+  await expect(card.locator("[data-stored-credential]")).toHaveText("stored credential");
+  await expect(card).toContainText("by admin");
+  await expect(page.locator("body")).not.toContainText("e2e-s3cret-id");
+  const storePage = new URL(page.url()).pathname;
+  await page.screenshot({ path: "test-results/screenshots/admin-secret-store-credential-light-desktop.png", fullPage: true });
+
+  await page.goto("/admin/secret-stores");
+  await expect(page.getByRole("row", { name: new RegExp(store) }).locator("[data-stored-credential]")).toBeVisible();
+  await page.screenshot({ path: "test-results/screenshots/admin-secret-stores-marked-light-desktop.png", fullPage: true });
+
+  // Replacing it, then removing it once the store has an audience.
+  await page.goto(storePage);
+  await card.getByLabel("Role id").fill("e2e-role");
+  await card.getByLabel("Secret id").fill("e2e-new-id");
+  await card.getByRole("button", { name: "Replace credential" }).click();
+  await expect(page.getByRole("status")).toContainText("The stored credential is set.");
+  await page.getByLabel("Audience", { exact: true }).fill("vault");
+  await page.getByLabel("Role", { exact: true }).fill("tidepool");
+  await page.getByRole("button", { name: "Save secret store" }).click();
+  await expect(page.getByRole("status")).toContainText("The secret store is saved.");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Remove credential" }).click();
+  await expect(page.getByRole("status")).toContainText("The stored credential is removed.");
+  await expect(card).toContainText("none, servers present identity tokens");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete secret store" }).click();
+  await expect(page).toHaveURL(/\/admin\/secret-stores\?deleted=1$/);
+});

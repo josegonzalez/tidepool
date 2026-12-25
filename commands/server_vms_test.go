@@ -34,7 +34,7 @@ func TestOIDCLookup(t *testing.T) {
 	stores := oidcStores(e.Service)
 	for _, name := range []string{"team", "other"} {
 		if _, err := e.Secrets.CreateStore(e.Ctx, secrets.Store{Name: name, Type: secrets.TypeVault, Audience: name + "-aud",
-			Address: "https://vault.example.com", Role: "r", UserRefs: true}); err != nil {
+			Address: "https://vault.example.com", Role: "r", UserRefs: true}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

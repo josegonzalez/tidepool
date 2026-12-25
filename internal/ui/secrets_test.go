@@ -86,7 +86,7 @@ func TestSecretStoresPages(t *testing.T) {
 		"azure": {Name: "azure", Type: secrets.TypeAzure, Audience: "api://AzureADTokenExchange", Address: "https://kv.vault.azure.net",
 			Role: "11111111-2222-3333-4444-555555555555", Tenant: "contoso.onmicrosoft.com"},
 	} {
-		info, err := s.stores.CreateStore(t.Context(), in)
+		info, err := s.stores.CreateStore(t.Context(), in, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func TestSecretStoresPages(t *testing.T) {
 	for _, in := range []secrets.Store{
 		{Name: "plain", Type: secrets.TypeVault, Audience: "vault-2", Address: "http://vault.example.com", Role: "r", UserRefs: true},
 	} {
-		if _, err := s.stores.CreateStore(t.Context(), in); err != nil {
+		if _, err := s.stores.CreateStore(t.Context(), in, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -226,7 +226,7 @@ func TestSecretsTab(t *testing.T) {
 	}
 	for name, userRefs := range map[string]bool{"vault": true, "team": true, "closed": false} {
 		if _, err := s.stores.CreateStore(t.Context(), secrets.Store{Name: name, Type: secrets.TypeVault, Audience: "a",
-			Address: "https://vault.example.com", Role: "r", UserRefs: userRefs}); err != nil {
+			Address: "https://vault.example.com", Role: "r", UserRefs: userRefs}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -318,7 +318,7 @@ func TestTemplateSecretRefs(t *testing.T) {
 	admin := signedInAdmin(t, s)
 	for _, name := range []string{"vault", "team"} {
 		if _, err := s.stores.CreateStore(t.Context(), secrets.Store{Name: name, Type: secrets.TypeVault, Audience: "a",
-			Address: "https://vault.example.com", Role: "r"}); err != nil {
+			Address: "https://vault.example.com", Role: "r"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
