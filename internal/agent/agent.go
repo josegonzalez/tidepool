@@ -299,7 +299,7 @@ func New(o Options) (*Agent, error) {
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
 	a.stop.clock = a.clock
-	a.sync.quiesce = a.beginFinalPush
+	a.sync.quiesce, a.sync.ask = a.beginFinalPush, a.askSyncPush
 	a.boot.replan = a.replan
 	a.sync.hold = a.boot.holdPush
 	a.boot.syncRestore = a.sync.restore

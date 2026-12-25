@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -308,5 +309,61 @@ func TestAgentSyncUnmeasured(t *testing.T) {
 	}
 	if resp := e.post(t, c, "/agent/sync/presign", put); resp.StatusCode != http.StatusOK {
 		t.Errorf("measured = %d %s", resp.StatusCode, resp.Body)
+	}
+}
+
+// TestAgentSyncPushSettings: the agent of a terminating server that owes
+// a push gets the sync settings for it, though it has no plan, and
+// nothing before its server holds a restored home.
+func TestAgentSyncPushSettings(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	v := e.syncServer(t)
+	c := e.agent(t, v.ID)
+	get := func() apitest.Response {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, e.url+"/agent/sync", nil)
+		return e.api.Send(t, c, req)
+	}
+	if resp := get(); resp.StatusCode != http.StatusConflict || !strings.Contains(string(resp.Body), `"conflict"`) {
+		t.Errorf("before the lease = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := e.post(t, c, "/agent/sync/lease", gen.AgentSyncLeaseRequest{Take: true}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("lease = %d %s", resp.StatusCode, resp.Body)
+	}
+	if resp := get(); resp.StatusCode != http.StatusConflict {
+		t.Errorf("before the restore = %d %s", resp.StatusCode, resp.Body)
+	}
+	isNew := true
+	if resp := e.post(t, c, "/agent/sync/report", gen.AgentSyncReport{Kind: gen.AgentSyncReportKindRestore, Ok: true, New: &isNew}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("report = %d %s", resp.StatusCode, resp.Body)
+	}
+	var plan gen.AgentBootstrap
+	if err := json.Unmarshal(e.bootstrap(t, c).Body, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Service.Terminate(e.Ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if resp := e.bootstrap(t, c); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a terminating server's plan = %d %s", resp.StatusCode, resp.Body)
+	}
+	resp := get()
+	var got gen.AgentSyncPush
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &got) != nil {
+		t.Fatalf("settings = %d %s", resp.StatusCode, resp.Body)
+	}
+	if got.Uid != plan.Account.Uid || got.Gid != plan.Account.Gid || !reflect.DeepEqual(got.Sync, *plan.Sync) {
+		t.Errorf("settings = %+v, the plan's %+v", got, plan.Sync)
+	}
+	// What can't be read is an error, not a push of the wrong files.
+	for _, broken := range []string{`ALTER TABLE users RENAME COLUMN home_excludes TO gone`, `ALTER TABLE users RENAME COLUMN uid TO gone_uid`,
+		`DROP TABLE sync_homes`} {
+		if _, err := e.Store.DB().Exec(broken); err != nil {
+			t.Fatal(err)
+		}
+		if resp := get(); resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("after %s = %d %s", broken, resp.StatusCode, resp.Body)
+		}
 	}
 }

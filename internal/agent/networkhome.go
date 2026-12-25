@@ -670,7 +670,11 @@ func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 		unmounted := a.beginFinalPush(uctx)
 		var out string
 		if err = a.homes.op.lock(uctx); err == nil {
-			_, _, id := a.homes.get()
+			// The certificate's, as an agent without a plan has none kept.
+			id := ""
+			if ident := a.seedID.Load(); ident != nil {
+				id = serverID(*ident)
+			}
 			out, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)
 			a.homes.op.unlock()
 		} else {

@@ -57,8 +57,8 @@ type syncAPI struct {
 }
 
 // MountSync returns the function that adds the sync home routes to the
-// agent listener's router, for server.Options.MountAgent: POST
-// /agent/sync/lease, POST /agent/sync/presign and POST
+// agent listener's router, for server.Options.MountAgent: GET
+// /agent/sync, POST /agent/sync/lease, POST /agent/sync/presign and POST
 // /agent/sync/report. Their access rules (Agent rules) are in
 // internal/auth's route policy, checked by auth.AgentGate.
 func MountSync(o SyncOptions) func(chi.Router) {
@@ -78,6 +78,7 @@ func MountSync(o SyncOptions) func(chi.Router) {
 		a.log = slog.Default()
 	}
 	return func(r chi.Router) {
+		r.Get("/agent/sync", a.push)
 		r.Post("/agent/sync/lease", a.lease)
 		r.Post("/agent/sync/presign", a.presign)
 		r.Post("/agent/sync/report", a.report)
@@ -121,6 +122,20 @@ func (a *syncAPI) take(w http.ResponseWriter, limit *agentlimit.Limits, id pki.I
 		return false
 	}
 	return true
+}
+
+// push answers what a final push needs, for an agent without a plan.
+func (a *syncAPI) push(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.server(w, r)
+	if !ok {
+		return
+	}
+	p, err := a.svc.SyncPushOf(r.Context(), id.ID)
+	if err != nil {
+		a.writeErr(w, id, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, gen.AgentSyncPush{Uid: p.UID, Gid: p.GID, Sync: syncPlanJSON(p.SyncPlan)})
 }
 
 func (a *syncAPI) lease(w http.ResponseWriter, r *http.Request) {

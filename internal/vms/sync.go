@@ -326,6 +326,42 @@ func (s *Service) syncPlan(ctx context.Context, ownerID, login string, set confi
 		Excludes: homesync.Excludes(set, user), MaxBytes: int64(set.Home.Size)}, nil
 }
 
+// SyncPush is what the agent needs for a final push: its sync settings,
+// and whom the push runs as.
+type SyncPush struct {
+	SyncPlan
+	UID, GID int
+}
+
+// SyncPushOf returns what the server's agent needs for its final push
+// when it has no plan, as one that started again while the server is
+// terminating. Only a server that would push gets it, else ErrState.
+func (s *Service) SyncPushOf(ctx context.Context, vmID string) (SyncPush, error) {
+	v, set, err := s.syncVM(ctx, vmID)
+	if err != nil {
+		return SyncPush{}, err
+	}
+	must, err := s.needsFinalPush(ctx, v)
+	if err != nil {
+		return SyncPush{}, err
+	}
+	if !must {
+		return SyncPush{}, ErrState
+	}
+	var username string
+	var out SyncPush
+	if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT username, uid, gid FROM users WHERE id = ?`, v.OwnerID).
+		Scan(&username, &out.UID, &out.GID); err != nil {
+		return SyncPush{}, fmt.Errorf("vms: reading the owner of %s: %w", vmID, err)
+	}
+	p, err := s.syncPlan(ctx, v.OwnerID, Login(username, out.UID), set)
+	if err != nil {
+		return SyncPush{}, fmt.Errorf("vms: reading the sync home of %s: %w", vmID, err)
+	}
+	out.SyncPlan = *p
+	return out, nil
+}
+
 // syncRow is a user's sync_homes row.
 type syncRow struct {
 	holder     string

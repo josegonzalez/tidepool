@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -75,5 +77,61 @@ func TestPlanAfterAStopIsUndone(t *testing.T) {
 				t.Error("the tunnel opened again")
 			}
 		})
+	}
+}
+
+// TestFinalPushWithoutAPlan: an agent that started again while its server
+// is terminating has no plan, and does the final push all the same, with
+// the sync settings it asks for as the push comes. It keeps none of them:
+// it pushes nothing on its own.
+func TestFinalPushWithoutAPlan(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	a := e.newAgent(t, t.TempDir())
+	r := &fakeRunner{}
+	a.sync.runner = r
+	run(t, a)
+	e.tunnelSerial(t, "")
+	tn, _ := e.hub.Get(vm1)
+	// A control server that says nothing of it, as an older one.
+	if err := tn.SyncPush(t.Context()); err == nil || !strings.Contains(err.Error(), errNoSyncPlan.Error()) {
+		t.Errorf("without settings = %v", err)
+	}
+	e.mu.Lock()
+	e.syncPush = `{"uid":1000,"gid":1001,"sync":{"home":"/home/ada","push_interval_seconds":60,"excludes":["tmp/"],"max_bytes":1024}}`
+	e.mu.Unlock()
+	if err := tn.SyncPush(t.Context()); err != nil {
+		t.Fatalf("the final push = %v", err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.jobs) != 1 || r.jobs[0].Op != homesync.OpPush || !r.jobs[0].Final || r.jobs[0].Root != "/home/ada" ||
+		r.jobs[0].MaxBytes != 1024 || r.jobs[0].VMID != vm1.ID || len(r.jobs[0].Excludes) != 1 {
+		t.Errorf("jobs = %+v", r.jobs)
+	}
+	if plan, _, _, _ := a.sync.state(); plan != nil {
+		t.Error("the agent kept the settings")
+	}
+}
+
+// TestUnmountWithoutAPlan: an agent that started again while its server
+// is terminating unmounts its network home with the request alone, the
+// server's id in the script's environment included.
+func TestUnmountWithoutAPlan(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.newToken(t)
+	m := agenttest.New(t)
+	runs := fakeScripts(t, m, false, false)
+	m.Write(mountInfo, homeMountInfo)
+	run(t, e.newAgentOn(t, t.TempDir(), HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}))
+	e.tunnelSerial(t, "")
+	tn, _ := e.hub.Get(vm1)
+	if out, err := tn.Unmount(t.Context(), unmountReq(ada(false), testNetworkHome(gen.AgentNetworkHomeUnreachableFail))); err != nil {
+		t.Fatalf("unmount = %q, %v", out, err)
+	}
+	if r := runs(); len(r) != 1 || r[0].env["TIDEPOOL_SERVER_ID"] != vm1.ID {
+		t.Errorf("runs = %+v", r)
 	}
 }

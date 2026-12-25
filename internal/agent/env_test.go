@@ -71,6 +71,8 @@ type env struct {
 	seed *seedArchive
 	// dotfiles answers GET /agent/dotfiles, 404 when nil.
 	dotfiles *gen.AgentDotfiles
+	// syncPush answers GET /agent/sync, 404 when empty.
+	syncPush string
 	// messages are the control messages the agents sent, each its type
 	// and body.
 	messages []message
@@ -242,6 +244,20 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(body))
 			})
+			r.Get("/agent/sync", func(w http.ResponseWriter, _ *http.Request) {
+				e.mu.Lock()
+				body := e.syncPush
+				e.mu.Unlock()
+				if body == "" {
+					server.WriteError(w, http.StatusNotFound, "not_found", "none")
+					return
+				}
+				_, _ = w.Write([]byte(body))
+			})
+			r.Post("/agent/sync/lease", func(w http.ResponseWriter, _ *http.Request) {
+				server.WriteJSON(w, http.StatusOK, gen.AgentSyncLease{Role: gen.AgentSyncLeaseRoleWriter, Ready: true})
+			})
+			r.Post("/agent/sync/report", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 			r.Get("/agent/home-seed", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()
 				s := e.seed
