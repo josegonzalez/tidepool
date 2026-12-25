@@ -6215,7 +6215,8 @@ paths:
         host enrolls that host again: it keeps its name, profile and
         labels, its facts are updated, and its earlier certificates are
         revoked. A name another live host has answers `409 name_taken`
-        and one that isn't valid `400 invalid_name`, and both leave the
+        and one that isn't valid, or is shaped like an id (26 of `a-z` and
+        `2-7`, in any case), `400 invalid_name`, and both leave the
         token usable; one refused 10 times for a taken name is revoked.
         When the taken name is the token's own, the answer is `409
         token_name_taken`. An agent that holds a host's identity names it
@@ -14520,7 +14521,7 @@ components:
       properties:
         name:
           type: string
-          description: 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+          description: 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit, and not shaped like an id (26 of `a-z` and `2-7`, in any case).
         address:
           type: string
           description: An IP address or host name, not an unspecified, loopback, link-local or multicast address in any spelling.
@@ -14591,7 +14592,7 @@ components:
           description: An agent-enrolled host the token enrolls again, which keeps its profile and labels, so `labels` must be absent.
         name:
           type: string
-          description: The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`.
+          description: The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`. As in `HostRegister`.
     HostJoinToken:
       type: object
       additionalProperties: false

@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +82,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	// The host has no volumes.
 	placed()
 	h := &host{name: fmt.Sprintf("tidepool-e2e-host-%d", os.Getpid())}
-	run(t, "docker", "run", "--detach", "--name", h.name, "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
+	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := exec.Command("docker", "exec", h.name, "sh", "-c", "tail -n +1 /tmp/agent.*.log /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*").CombinedOutput()
@@ -129,9 +131,11 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	}
 	h.sh(t, "mv /tmp/login-cert.pub /tmp/kept; ! "+login+" 2> /dev/null; mv /tmp/kept /tmp/login-cert.pub")
 
+	h.mapped(t, s)
+
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
-	if len(hosts.Items) != 1 || hosts.Items[0].Name != "e2e-host" || hosts.Items[0].AgentLastSeenAt == nil {
+	if len(hosts.Items) != 2 || hosts.Items[0].Name != "e2e-host" || hosts.Items[0].AgentLastSeenAt == nil {
 		t.Fatalf("hosts = %+v", hosts.Items)
 	}
 
@@ -246,6 +250,46 @@ func (h *host) others(t *testing.T) string {
 	t.Helper()
 	return h.sh(t, `for u in ada root; do pgrep -u $u -x sshd -a | grep "/tmp/$u/sshd"; done
 		ls -l "/proc/$(cat /run/other.pid)/fd" | grep -o 'socket:.*'`)
+}
+
+// mapped registers the host a second time, as an agentless one at this
+// machine's address, and logs in through the gateway to the account ada,
+// which the host's own sshd allows for the gateway's certificate.
+func (h *host) mapped(t *testing.T, s *suite) {
+	t.Helper()
+	// No packet is sent: it only picks the address of the default route,
+	// since the gateway connects to no loopback address.
+	c, err := net.Dial("udp", "192.0.2.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := c.LocalAddr().(*net.UDPAddr).IP.String()
+	_ = c.Close()
+	port, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "22/tcp")}}{{.HostPort}} {{end}}`), " ")
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made gen.HostRegistered
+	s.api.do(t, http.MethodPost, "/api/hosts", map[string]any{"name": "e2e-mapped", "address": address, "port": n, "profile": "e2e-hosts",
+		"host_key": h.sh(t, "cat /etc/ssh/ssh_host_ed25519_key.pub")}, http.StatusCreated, &made)
+	out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un")
+	if err != nil || strings.TrimSpace(out) != "ada" {
+		t.Fatalf("ssh ada+e2e-mapped: %q, %v\n%s", out, err, stderr)
+	}
+	eventually(t, 30*time.Second, "the host's session", func() (bool, string) {
+		_, b := s.api.raw(t, http.MethodGet, "/api/sessions", nil)
+		var page gen.SessionPage
+		if err := json.Unmarshal(b, &page); err != nil {
+			return false, err.Error()
+		}
+		for _, sess := range page.Items {
+			if sess.TargetId == made.Host.Id && sess.EndedAt != nil {
+				return sess.Recording != nil && sess.Recording.Policy == "output_input", string(b)
+			}
+		}
+		return false, string(b)
+	})
 }
 
 // certificate leaves a key on the host at /tmp/login, with a certificate

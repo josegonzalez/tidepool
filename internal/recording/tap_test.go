@@ -149,3 +149,25 @@ func TestNewDefaults(t *testing.T) {
 		t.Errorf("New = %+v, %v", s, err)
 	}
 }
+
+// The gateway is told the target's policy, not that a file transfer isn't
+// recorded, once the session started.
+func TestTapPolicy(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := e.user("u-policy")
+	e.server(u, "policy", PolicyOutput)
+	var pt gateway.PolicyTap = e.svc.Open(e.ctx, gateway.TapInfo{User: u,
+		Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: serverID("policy")}, Name: "policy"}}).(*tap)
+	if got := pt.Policy(); got != "" {
+		t.Errorf("before it starts = %q", got)
+	}
+	tp := pt.(*tap)
+	if err := tp.Request(true, "subsystem", ssh.Marshal(execReq{Command: "sftp"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := pt.Policy(); got != PolicyOutput {
+		t.Errorf("an sftp session's = %q", got)
+	}
+	tp.Close(gateway.EndTarget)
+}

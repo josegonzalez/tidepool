@@ -20,7 +20,7 @@ import (
 )
 
 // SessionPolicy is what limits the sessions to a target (PRD §7.11.6):
-// its template's sessions block and warnings.
+// its template's sessions block and warnings, or its host profile's.
 type SessionPolicy struct {
 	// MaxPerUser is the most sessions a user may have open at once,
 	// over every server, when opening one to this target.
@@ -124,6 +124,8 @@ type SessionSlot struct {
 	// uncounted is set for a forwarded channel's slot, which has only
 	// the duration timer and doesn't count against the user's sessions.
 	uncounted bool
+	// kind is what messages call the session's target.
+	kind string
 	// vm is the server whose idle timer the session counts for, when
 	// the gateway has an Activity.
 	vm string
@@ -168,7 +170,7 @@ func (s *Server) openSession(ctx context.Context, u auth.User, t Target,
 		s.log.Error("gateway: reading a server's session limits", slog.String("server", t.Agent.String()),
 			slog.String("error", err.Error()))
 		r := &Refusal{Code: CodeHopFailed,
-			Message: fmt.Sprintf("the gateway couldn't read the session limits of server %q; try again in a moment", t.Name)}
+			Message: fmt.Sprintf("the gateway couldn't read the session limits of %s %q; try again in a moment", t.kind(), t.Name)}
 		refused(r.Code, map[string]any{"error": "session limits unreadable"})
 		return nil, r
 	}
@@ -182,7 +184,7 @@ func (s *Server) openSession(ctx context.Context, u auth.User, t Target,
 	}
 	s.userSessions[u.ID]++
 	s.mu.Unlock()
-	slot := &SessionSlot{s: s, userID: u.ID, p: p, opened: s.clock.Now()}
+	slot := &SessionSlot{s: s, userID: u.ID, p: p, opened: s.clock.Now(), kind: t.kind()}
 	if s.activityOpened(t) {
 		slot.vm = t.Agent.ID
 	}
@@ -344,8 +346,8 @@ func (l *SessionSlot) warnLeft(left time.Duration) {
 	}
 	warn := l.warn
 	l.mu.Unlock()
-	warn(fmt.Sprintf("this session ends in %s; sessions to this server last at most %s",
-		config.FormatDuration(left), config.FormatDuration(l.p.MaxDuration)))
+	warn(fmt.Sprintf("this session ends in %s; sessions to this %s last at most %s",
+		config.FormatDuration(left), l.kind, config.FormatDuration(l.p.MaxDuration)))
 }
 
 // expire ends the session at the longest a session may last.
@@ -358,8 +360,8 @@ func (l *SessionSlot) expire() {
 	l.reason = EndMaxDuration
 	end := l.end
 	l.mu.Unlock()
-	end(&Refusal{Code: EndMaxDuration, Message: fmt.Sprintf("this session reached %s, the longest sessions to this server may last, so it ended",
-		config.FormatDuration(l.p.MaxDuration))})
+	end(&Refusal{Code: EndMaxDuration, Message: fmt.Sprintf("this session reached %s, the longest sessions to this %s may last, so it ended",
+		config.FormatDuration(l.p.MaxDuration), l.kind)})
 }
 
 // handOff moves the slot's count to a new slot, for a mosh session that
@@ -380,7 +382,7 @@ func (l *SessionSlot) handOff() *SessionSlot {
 	if l.idle != nil {
 		l.idle.Stop()
 	}
-	return &SessionSlot{s: l.s, userID: l.userID, p: l.p, opened: l.opened, vm: l.vm}
+	return &SessionSlot{s: l.s, userID: l.userID, p: l.p, opened: l.opened, vm: l.vm, kind: l.kind}
 }
 
 // Reason is why the slot ended its session, EndMaxDuration or EndIdle,
@@ -471,6 +473,7 @@ func (ct connTap) Close(reason string) {
 			reason = r
 		}
 		ct.slot.Close()
+		ct.ss.c.sessionEnded(ct.slot)
 	}
 	ct.SessionTap.Close(reason)
 }

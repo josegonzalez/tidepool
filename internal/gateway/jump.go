@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -97,6 +98,10 @@ func (ss *session) jumps(ctx context.Context, in <-chan ssh.NewChannel) <-chan s
 	go func() {
 		defer close(out)
 		for nc := range in {
+			if ss.c.cut.Load() {
+				_ = nc.Reject(ssh.Prohibited, cutRefused)
+				continue
+			}
 			if host, ok := jumpHost(nc); ok && ss.jump(ctx, nc, host) {
 				continue
 			}
@@ -110,13 +115,37 @@ func (ss *session) jumps(ctx context.Context, in <-chan ssh.NewChannel) <-chan s
 	return out
 }
 
+// setOnTarget says whether the connection's address routed it to a server
+// or host by itself, once that is known, for onTarget.
+func (ss *session) setOnTarget(on bool) {
+	ss.routeOnce.Do(func() {
+		ss.addressed = on
+		if ss.routeKnown != nil {
+			close(ss.routeKnown)
+		}
+	})
+}
+
+// onTarget reports whether the connection is, or will be, on a server or
+// host, waiting until its route is known. One routed by the caller's
+// username, which ssh -J may send by itself, is once it hops.
+func (ss *session) onTarget(ctx context.Context) bool {
+	select {
+	case <-ss.routeKnown:
+		return ss.addressed || ss.c.hopped.Load()
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // jump handles a direct-tcpip channel to host:22 when it is a ProxyJump,
 // and reports whether it was handled: one to the user's server is served
-// as a nested connection. Any other is left to the connection: a port
+// as a nested connection, and so is one to a registered host, unless the
+// connection is on a server already and the channel names no login. Any other is left to the connection: a port
 // forward once its hop is open, and before, where it can't be one, a
 // ProxyJump that names no server (rejectPreHop).
 func (ss *session) jump(ctx context.Context, nc ssh.NewChannel, host string) bool {
-	_, found, err := ss.srv.o.Jump(ctx, ss.user, host)
+	r, found, err := ss.srv.o.Jump(ctx, ss.user, host)
 	switch {
 	case err != nil && !found:
 		if ctx.Err() == nil {
@@ -130,6 +159,9 @@ func (ss *session) jump(ctx context.Context, nc ssh.NewChannel, host string) boo
 		_ = nc.Reject(ssh.ConnectionFailed, lookupFailed)
 		return true
 	case !found:
+		return false
+	case r.Target.registered() && !strings.Contains(host, "+") && ss.onTarget(ctx):
+		// `ssh -L 2222:db-1:22 web@gateway`: db-1 is what web calls it.
 		return false
 	}
 	ss.c.markJumped()

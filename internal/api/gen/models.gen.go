@@ -4416,7 +4416,7 @@ type HostJoinTokenCreate struct {
 	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
 	Labels *HostLabels `json:"labels,omitempty"`
 
-	// Name The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`.
+	// Name The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`. As in `HostRegister`.
 	Name *string `json:"name,omitempty"`
 
 	// Profile The profile's id or name. Required without `host_id`; with it, absent or the host's.
@@ -4715,7 +4715,7 @@ type HostRegister struct {
 	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
 	Labels *HostLabels `json:"labels,omitempty"`
 
-	// Name 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+	// Name 1-64 letters, digits, `.`, `_` and `-`, starting with a letter or digit, and not shaped like an id (26 of `a-z` and `2-7`, in any case).
 	Name string `json:"name"`
 
 	// Port The SSH port; 22 when absent.

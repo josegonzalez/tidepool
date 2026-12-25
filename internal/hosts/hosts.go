@@ -280,7 +280,7 @@ var hostnameRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])
 
 const (
 	badAddress  = "address: must be an IP address or a host name"
-	hereAddress = "address: must not be an unspecified, loopback, link-local or multicast address"
+	hereAddress = "address: must not be an unspecified, loopback, link-local, multicast, broadcast or cloud metadata address"
 )
 
 // numericRE is a last label that makes a name an IPv4 address to
@@ -288,17 +288,16 @@ const (
 var numericRE = regexp.MustCompile(`^([0-9]+|0x[0-9a-f]*)$`)
 
 // checkAddress returns what is wrong with a host's address, or "". It
-// refuses addresses that name the control server itself or its link
-// (§7.35.1), and the numeric spellings of IPv4 addresses some resolvers
+// refuses the addresses the gateway never connects to (RefusedAddr), and the numeric spellings of IPv4 addresses some resolvers
 // take, such as 127.1, 0x7f000001 and 2130706433. A name can still
-// resolve to such an address, which the gateway checks when it dials.
+// resolve to such an address, which is checked again when it is dialed
+// (Dialer).
 func checkAddress(s string) string {
 	if ip, err := netip.ParseAddr(s); err == nil {
-		ip = ip.Unmap()
 		switch {
 		case ip.Zone() != "":
 			return badAddress
-		case ip.IsUnspecified(), ip.IsLoopback(), ip.IsLinkLocalUnicast(), ip.IsMulticast():
+		case RefusedAddr(ip):
 			return hereAddress
 		}
 		return ""
@@ -316,7 +315,7 @@ func checkAddress(s string) string {
 	return ""
 }
 
-const badName = "name: must be 1-64 letters, digits, ., _ and -, starting with a letter or digit"
+const badName = "name: must be 1-64 letters, digits, ., _ and -, starting with a letter or digit, and not shaped like an id (26 of a-z and 2-7)"
 
 // checkLabels checks labels the UI, API or a join token sets, under
 // field.
@@ -380,7 +379,7 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		n.Port = 22
 	}
 	var problems []string
-	if !ValidName(n.Name) {
+	if !ValidHostName(n.Name) {
 		problems = append(problems, badName)
 	}
 	if p := checkAddress(n.Address); p != "" {
@@ -530,6 +529,9 @@ func (s *Service) SetLabels(ctx context.Context, c Caller, id string, ch LabelCh
 		audit.Skip(ctx)
 		return h, nil
 	}
+	if err == nil {
+		s.accessChanged(h.ID)
+	}
 	return h, err
 }
 
@@ -621,6 +623,9 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 		audit.Skip(ctx)
 		return h, nil
 	}
+	if err == nil {
+		s.accessChanged(h.ID)
+	}
 	return h, err
 }
 
@@ -664,6 +669,7 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string) (Deregist
 		return Deregistered{}, err
 	}
 	notify()
+	s.accessChanged(out.ID)
 	return out, nil
 }
 
@@ -764,7 +770,7 @@ func (s *Service) newHostToken(ctx context.Context, tx *sql.Tx, c Caller, n NewJ
 		return enroll.NewToken{}, "", invalid("profile: names no host profile")
 	}
 	if n.Name != "" {
-		if !ValidName(n.Name) {
+		if !ValidHostName(n.Name) {
 			return enroll.NewToken{}, "", invalid(badName)
 		}
 		// Checked again when the host enrolls.

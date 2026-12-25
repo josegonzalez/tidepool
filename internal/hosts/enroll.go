@@ -50,7 +50,7 @@ func (s *Service) EnrollHostTx(ctx context.Context, tx *sql.Tx, t enroll.Token, 
 	if name == "" {
 		name = f.Name
 	}
-	if !ValidName(name) {
+	if !ValidHostName(name) {
 		return enroll.EnrolledHost{}, enroll.ErrHostName
 	}
 	// The token's profile may have been deleted since.
@@ -137,6 +137,8 @@ func (s *Service) enrollAgainTx(ctx context.Context, tx *sql.Tx, by Caller, t en
 	if err := s.touch(ctx, tx, &h); err != nil {
 		return enroll.EnrolledHost{}, err
 	}
+	// Its agent's labels may have changed.
+	s.st.AfterCommit(tx, func() { go s.accessChanged(h.ID) })
 	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, replaced)
 }
 

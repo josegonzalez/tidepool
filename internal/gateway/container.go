@@ -20,7 +20,7 @@ import (
 // agent's tunnel. When the agent answers that none is running, the
 // forward goes through the server's sshd, as every other one does: to
 // another address, on a connection to the server itself (Host) or a
-// guest's, remote forwards (-R) and Unix sockets.
+// guest's or to a registered host, remote forwards (-R) and Unix sockets.
 
 // ContainerDialer connects to port on host, a loopback address or
 // localhost, in the devcontainer of the server t names:
@@ -39,7 +39,7 @@ func TunnelContainerDialer(hub *tunnel.Hub) ContainerDialer {
 // the devcontainer of t, when one is running, ok false for one that
 // goes through the server's sshd in any case.
 func (ss *session) containerAddr(t Target, typ string, extra []byte) (host string, port int, ok bool) {
-	if ss.srv.o.ContainerDial == nil || t.Guest || t.Host || typ != chanDirectTCPIP {
+	if ss.srv.o.ContainerDial == nil || t.Guest || t.Host || t.registered() || typ != chanDirectTCPIP {
 		return "", 0, false
 	}
 	var m struct {

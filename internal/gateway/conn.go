@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
@@ -69,6 +70,14 @@ type conn struct {
 	// jumped is closed once the connection's client opened a ProxyJump.
 	jumpInit, jumpMark sync.Once
 	jumped             chan struct{}
+	// hop is the client of the hop to a registered host, guarded by mu, and
+	// cut is set once the gateway closes it ahead of the connection
+	// (cutHost), which opens nothing more.
+	hop *ssh.Client
+	cut atomic.Bool
+	// hostSessions are the open sessions to a registered host, to tell why
+	// the connection closes (tellHost). Guarded by mu.
+	hostSessions map[*tapped]struct{}
 	// slot is the session slot a mosh session took over from its
 	// bootstrap, for its first session (takeSlot). Guarded by mu.
 	slot *SessionSlot
@@ -95,6 +104,10 @@ type conn struct {
 	// guest is the id of the server the connection is routed to when it
 	// is one shared with its user and not their own, guarded by mu.
 	guest string
+	// reg is the registered host the connection hops to (reghost.go), and
+	// regGen counts the changes to its access. Both are guarded by mu.
+	reg    *hostConn
+	regGen uint64
 	// host is set once the connection hopped to the server itself
 	// rather than its devcontainer (§7.20.3).
 	host bool
@@ -567,7 +580,9 @@ func (s *Server) serveAuthenticated(ctx context.Context, c *conn, sconn *ssh.Ser
 		s.audit(ctx, c, &u, auditRefuse, Target{}, CodeTooMany, map[string]any{"key_fingerprint": fp})
 		return
 	}
-	ss := &session{srv: s, c: c, sconn: sconn, user: u, keyID: k.ID, fp: fp, globals: globals, jumpTo: jumpTo}
+	ss := &session{srv: s, c: c, sconn: sconn, user: u, keyID: k.ID, fp: fp, globals: globals, jumpTo: jumpTo,
+		routeKnown: make(chan struct{})}
+	defer ss.setOnTarget(false)
 	ss.chans = ss.jumps(ctx, chans)
 	defer globals.serve(refuseGlobal)
 	if ctx.Err() != nil {
@@ -727,7 +742,23 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 			return nil, nil, err
 		}
 	}
-	nc, err := s.o.Dial(ctx, t)
+	// sshd sees the tunnel's connections come from its own loopback: a
+	// server's certificate is good for nothing else, on the server alone.
+	// A registered host has no principals files, so its certificate names
+	// the login itself (§7.35.3).
+	principal, options := vms.Principal(t.Agent.ID, t.Login), map[string]string{"source-address": "127.0.0.1/32,::1/128"}
+	var nc net.Conn
+	if t.registered() {
+		principal = t.Login
+		nc, err = s.openHost(ctx, c, u, t)
+		if h, ok := c.hostOf(); ok && h.host.Mode == hosts.ModeAgentless {
+			// An agentless host sees the address the network gives the
+			// gateway, which it can't know behind NAT.
+			options = nil
+		}
+	} else {
+		nc, err = s.o.Dial(ctx, t)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -738,17 +769,13 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	key, _ := ssh.NewSignerFromSigner(priv)
 	cert, err := s.o.CA.SignUserCert(pki.UserCertRequest{
 		Key:       key.PublicKey(),
-		Principal: vms.Principal(t.Agent.ID, t.Login),
+		Principal: principal,
 		KeyID:     "tidepool:" + u.Username + ":" + t.Agent.String(),
 		// The gateway proxies a session's pty request, and the
 		// forwarding the user may do (forward.go); nothing else of
 		// sshd's is used.
-		Extensions: certExtensions(c, t),
-		CriticalOptions: map[string]string{
-			// sshd sees the tunnel's connections come from its own
-			// loopback: the certificate is good for nothing else.
-			"source-address": "127.0.0.1/32,::1/128",
-		},
+		Extensions:      certExtensions(c, t),
+		CriticalOptions: options,
 	})
 	if err != nil {
 		_ = nc.Close()
@@ -776,11 +803,15 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		case errors.As(err, &r):
 			err = r
 		case timedOut.Load():
-			err = errors.New("the server's sshd didn't answer in time")
+			err = fmt.Errorf("the %s's sshd didn't answer in time", t.kind())
 		case closedByCtx:
 			// The connection closing closed nc under the handshake,
 			// which failed for it.
 			err = errors.Join(ctx.Err(), err)
+		case t.registered() && refusedLogin(err):
+			s.log.Warn("gateway: a host didn't accept a login", slog.String("host", t.Agent.ID), slog.String("login", t.Login),
+				slog.String("error", err.Error()))
+			err = hostLoginRefusal(t)
 		}
 		return nil, nil, err
 	}

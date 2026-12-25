@@ -176,6 +176,10 @@ type tapped struct {
 	// under eofMu, after which no notice is written (notice).
 	eofMu sync.Mutex
 	eof   bool
+	// told, once set, is closed when the user was told why the gateway cut
+	// the connection's hop, before which their side isn't closed
+	// (holdHostSessions).
+	told atomic.Pointer[chan struct{}]
 	// upEOF is set once the end of the user's input was passed on to the
 	// server, under upMu, after which a joiner's input isn't
 	// (liveSession.input).
@@ -207,6 +211,14 @@ func (t *tapped) noticeWait(msg string) {
 	done := make(chan struct{})
 	t.queueNotice(msg, done)
 	<-done
+}
+
+// waitTold waits, once the server's side ended because the gateway cut it
+// off, until the user was told why or the connection closed.
+func (t *tapped) waitTold() {
+	if told := t.told.Load(); told != nil {
+		<-*told
+	}
 }
 
 func (t *tapped) queueNotice(msg string, done chan struct{}) {

@@ -56,7 +56,8 @@ func (n *notices) of(id string) []*tapped {
 
 // bindNotices makes the session one the notices of its server go to.
 func (t *tapped) bindNotices(ct connTap) {
-	if ct.ss.target.Agent.Kind != pki.KindVM {
+	if ct.ss.target.registered() {
+		t.unbind = ct.ss.c.addHostSession(t)
 		return
 	}
 	t.unbind = ct.ss.srv.notices.add(ct.ss.target.Agent.ID, t)

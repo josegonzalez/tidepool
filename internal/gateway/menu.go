@@ -42,7 +42,22 @@ func (c *connector) menu(u auth.User) func(ctx context.Context, term *Term) (Tar
 			}
 			more := len(list) > c.o.MaxListed
 			list = list[:min(len(list), c.o.MaxListed)]
+			hs, moreHosts, err := c.menuHosts(ctx, u)
+			if err != nil {
+				return Target{}, err
+			}
+			taken, err := c.hostNamed(ctx, u, list)
+			if err != nil {
+				return Target{}, err
+			}
 			c.drawMenu(term, u, list, more)
+			for _, v := range taken {
+				term.Line("  %s+%s: a registered host is named %s too; ssh %s@<gateway> reaches the server", printable(v.OwnerName), v.Name,
+					v.Name, v.ID)
+			}
+			drawHosts(term, hs, moreHosts, len(list)+1)
+			term.Line("")
+			term.Line("Type a number or a name to connect (a stopped server is started), n to create a server, or q to quit.")
 			a, err := term.ReadLine(ctx, "> ")
 			if err != nil {
 				return Target{}, answerRefusal(term, err)
@@ -58,24 +73,58 @@ func (c *connector) menu(u auth.User) func(ctx context.Context, term *Term) (Tar
 			}
 			if n, ok := number(a); ok && n >= 1 && n <= len(list) {
 				return c.menuPick(ctx, term, u, list[n-1].ID)
+			} else if ok && n > len(list) && n <= len(list)+len(hs) {
+				// Its access is read again: the menu may have been shown a
+				// while.
+				a = hs[n-1-len(list)].Host.ID
 			}
-			if p, err := parseAddress(a, u.Username, vms.Login(u.Username, u.UID)); err == nil && p.ref != "" {
-				v, found, err := c.find(ctx, u, p)
-				if r, ok := errors.AsType[*Refusal](err); ok {
-					term.Line("%s.", strings.ToUpper(r.Message[:1])+r.Message[1:])
-					continue
+			var v vms.VM
+			var r *Route
+			if p, perr := parseAddress(a, u.Username, vms.Login(u.Username, u.UID)); perr == nil && p.ref != "" {
+				v, r, err = c.named(ctx, u, p, a)
+			} else {
+				// A host's name may hold what a server's can't.
+				var host Route
+				var ok bool
+				if host, ok, err = c.registeredHost(ctx, u, a); ok {
+					r = &host
 				}
-				if err != nil {
-					return Target{}, err
-				}
-				if found {
-					return c.menuPick(ctx, term, u, v.ID)
-				}
+			}
+			ref, refused := errors.AsType[*Refusal](err)
+			switch {
+			case refused:
+				term.Line("%s.", strings.ToUpper(ref.Message[:1])+ref.Message[1:])
+				continue
+			case err != nil:
+				return Target{}, err
+			case r != nil:
+				return c.menuHost(ctx, term, *r)
+			case v.ID != "":
+				return c.menuPick(ctx, term, u, v.ID)
 			}
 			term.Line("%s is not a choice.", shown(a))
 		}
 		return Target{}, answerRefusal(term, errQuit)
 	}
+}
+
+// hostNamed returns the servers of list shared with the user whose names
+// reach a registered host instead (named).
+func (c *connector) hostNamed(ctx context.Context, u auth.User, list []vms.VM) ([]vms.VM, error) {
+	var out []vms.VM
+	for _, v := range list {
+		if v.OwnerID == u.ID {
+			continue
+		}
+		_, taken, err := c.registeredHost(ctx, u, v.Name)
+		if err != nil && !taken {
+			return nil, err
+		}
+		if taken {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 // drawMenu writes the menu: the user's servers, numbered, with their
@@ -105,8 +154,6 @@ func (c *connector) drawMenu(term *Term, u auth.User, list []vms.VM, more bool) 
 			term.Line("  and more, not listed; connect to one with ssh <server>@<gateway>")
 		}
 	}
-	term.Line("")
-	term.Line("Type a number or a server's name to connect (a stopped server is started), n to create a server, or q to quit.")
 }
 
 // menuPick connects to the server picked in the menu: picking it is the

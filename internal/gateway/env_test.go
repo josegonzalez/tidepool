@@ -114,6 +114,8 @@ type envConfig struct {
 	streams tunnel.StreamHandler
 	// noGuests leaves Options.Guest unset.
 	noGuests bool
+	// options changes the gateway's and the connector's options last.
+	options func(e *env, co *ConnectOptions, o *Options)
 }
 
 // config is a copy of the configuration, for the connector, which reads
@@ -167,11 +169,15 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		User: e.auth.GetUser, Config: e.config, MaxListed: ec.maxListed, Sharing: e.auth, Clock: e.clock, Logger: log}
 	e.guestAgent = &fakeGuestAgent{}
 	e.guests = NewGuestAccounts(GuestOptions{Store: e.auth, Agent: e.guestAgent.do, Logger: log})
+	var o Options
+	if ec.options != nil {
+		ec.options(e, &co, &o)
+	}
 	jump := Jumper(co)
 	if ec.jump != nil {
 		jump = ec.jump(jump)
 	}
-	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
+	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, ContainerDial: ec.containerDial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
 		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Sharing: e.auth, Clock: e.clock, Logger: log}
 	if !ec.noGuests {
@@ -470,6 +476,11 @@ type testSSHD struct {
 	mu sync.Mutex
 	// rejectSessions makes it refuse sessions.
 	rejectSessions bool
+	// plain makes it take a certificate whose principal is the login, as a
+	// registered host's sshd, which has no principals files, does.
+	plain bool
+	// refuseLogin is an account it lets nobody log in to.
+	refuseLogin string
 	// exec, when set, runs the commands the tiny shell doesn't know, and
 	// returns their exit status.
 	exec func(command string, ch ssh.Channel) uint32
@@ -511,7 +522,17 @@ func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
 		if !checker.IsUserAuthority(cert.SignatureKey) {
 			return nil, errors.New("not the CA")
 		}
-		if err := checker.CheckCert(vms.Principal(vmID, conn.User()), cert); err != nil {
+		principal := vms.Principal(vmID, conn.User())
+		d.mu.Lock()
+		if d.plain && slices.Contains(cert.ValidPrincipals, conn.User()) {
+			principal = conn.User()
+		}
+		refused := conn.User() == d.refuseLogin
+		d.mu.Unlock()
+		if refused {
+			return nil, errors.New("no such account")
+		}
+		if err := checker.CheckCert(principal, cert); err != nil {
 			return nil, err
 		}
 		d.mu.Lock()

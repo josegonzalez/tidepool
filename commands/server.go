@@ -494,7 +494,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	var searchIndex *search.Index
 	sessions, err := recording.New(recording.Options{Store: st, Recorder: rec, Feed: feed,
 		Finished: func(ctx context.Context, tx *sql.Tx, id string) error { return searchIndex.EnqueueTx(ctx, tx, id) },
-		Lookup:   recording.ServerLookup(vmSvc, tplSvc), DataDir: func() string { return dataDir },
+		Lookup:   recording.LookupByKind(recording.ServerLookup(vmSvc, tplSvc), hostSvc), DataDir: func() string { return dataDir },
 		Retention: func() recording.Retention {
 			r := mgr.Current().Retention.Recordings
 			return recording.Retention{ArchiveAfter: r.ArchiveAfter.Std(), Local: r.Local.Std(), Archive: r.Archive.Std()}
@@ -532,7 +532,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// port forward (§7.11.2).
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	connect := gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
-		User: authSvc.GetUser, Config: mgr.Current, Sharing: authSvc, Clock: c.clock, Logger: logger}
+		User: authSvc.GetUser, Config: mgr.Current, Sharing: authSvc, Hosts: hostSvc, Clock: c.clock, Logger: logger}
 	// Shared servers (§7.17.1): a grant gives nothing while the
 	// server's template turns sharing off, and a user a server is
 	// shared with logs in to an account of their own, which its agent
@@ -548,6 +548,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if uiTest != nil && uiTest.dial != nil {
 		dial = uiTest.dial(hostKeys, dial)
 	}
+	// Registered hosts (§7.35): the gateway reaches one through its
+	// agent's tunnel, or at the address it resolved and checked.
+	dialHost := gateway.HostDialer(tunnels, c.sshPort, hosts.Dialer{}.DialHost)
 	// Mosh (§7.13.2): the gateway runs mosh-server itself on
 	// server.mosh_udp_ports, with this binary's mosh-attach in its
 	// terminal, which connects back for the session's SSH hop.
@@ -560,8 +563,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		ContainerDial: gateway.TunnelContainerDialer(tunnels),
 		Allow:         gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
-		Policy: gateway.ServerPolicy(vmSvc, tplSvc), Activity: vmSvc, Permissions: authSvc.Permissions,
+		Policy: gateway.PolicyByKind(gateway.ServerPolicy(vmSvc, tplSvc), hostSvc, mgr.Current), Activity: vmSvc, Permissions: authSvc.Permissions,
 		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Sharing: authSvc, Guest: guests.Ensure,
+		Hosts: hostSvc, DialHost: dialHost,
 		Clock: c.clock, Logger: logger})
 	// Non-interactive jobs (§7.31): each runs its command on its own
 	// server through the gateway, as the user who started it. The jobs a
@@ -590,6 +594,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Whoever held the proxy identity may have made them.
 	authSvc.OnProxyUnlinked(hostTokenRevoker(context.WithoutCancel(ctx), enrollSvc, "proxy unlinked", logger))
 	authSvc.OnAccessChanged(gw.AccessChanged)
+	hostSvc.OnAccess(gw.HostChanged)
 	authSvc.OnAccessChanged(guests.AccessChanged)
 	authSvc.OnUserDisabled(func(id string) { guests.AccessChanged([]string{id}) })
 	// A server's agent writes its owner's keys for direct access (§7.12),
@@ -794,6 +799,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		warnHTTPIssuer(logger, old.Server.PublicURL, next.Server.PublicURL)
 		authSvc.ConfigReloaded(runCtx, old, next)
 		provSvc.ConfigReloaded(old, next)
+		hostSvc.ConfigReloaded()
 		return append(afterReload(runCtx, tplSvc, authSvc), secretStoreWarnings(runCtx, secretSvc)...)
 	}}, logger)
 
@@ -803,6 +809,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	if c.queueHook != nil {
 		c.queueHook(queue)
 	}
+	go gw.RunHostSweep(runCtx)
 	queueDone := make(chan error, 1)
 	go func() { queueDone <- queue.Run(runCtx) }()
 	auditDone := make(chan struct{})

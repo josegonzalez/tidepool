@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,13 @@ type session struct {
 	// connection, which is routed to it rather than by its user name
 	// (jump.go).
 	jumpTo string
+	// routeKnown is closed once the connection's address was routed, and
+	// addressed is set then when it names a server or host
+	// (setOnTarget). An in-memory connection, which never
+	// jumps, has none.
+	routeOnce  sync.Once
+	routeKnown chan struct{}
+	addressed  bool
 	// pending is the channel waitJump or awaitFirst read, for the refusal
 	// or the hop.
 	pending ssh.NewChannel
@@ -81,6 +89,7 @@ var toUser = map[string]bool{
 // doesn't proxy are refused.
 const (
 	forwardingRefused = "port forwarding through the Tidepool gateway is not allowed before the server is connected"
+	cutRefused        = "the Tidepool gateway is closing this connection"
 	channelRefused    = "the Tidepool gateway doesn't proxy this kind of channel"
 )
 
@@ -93,11 +102,13 @@ func (ss *session) run(ctx context.Context) {
 	ctx = audit.WithRequest(ctx, audit.Request{ClientIP: ss.c.ip, Pattern: ss.c.pattern()})
 	if id, write, ok := parseJoin(ss.sconn.User()); ok && ss.jumpTo == "" && ss.c.via == "" {
 		// A join makes no hop (join.go).
+		ss.setOnTarget(false)
 		ss.join(ctx, id, write)
 		return
 	}
 	r, err := ss.resolve(ctx)
 	t := r.Target
+	ss.setOnTarget(err == nil && t.Agent.ID != "" && (ss.jumpTo != "" || ss.sconn.User() != ss.user.Username))
 	// ProxyJump sends the user name (ssh-config) or the local one, whose
 	// route the client may never use: what it does first decides (jump.go).
 	jumpOnly := false
@@ -131,12 +142,13 @@ func (ss *session) run(ctx context.Context) {
 	client, cert, err := s.hop(ctx, ss.c, ss.user, t)
 	if err != nil {
 		ss.hopFailed.Store(true)
-		ss.fail(ctx, t, err, fmt.Sprintf("the gateway couldn't connect to server %q; try again in a moment", t.Name))
+		ss.fail(ctx, t, err, fmt.Sprintf("the gateway couldn't connect to %s %q; try again in a moment", t.kind(), t.Name))
 		return
 	}
 	// A hop that opened just as the connection closed is closed here at
 	// once.
 	ss.c.onClose(func() { _ = client.Close() })
+	ss.c.setHop(client)
 	ss.c.hopped.Store(true)
 	serial := strconv.FormatUint(cert.Serial, 10)
 	details := map[string]any{"login": t.Login, "key_id": ss.keyID, "key_fingerprint": ss.fp, "cert_serial": serial}
@@ -158,7 +170,9 @@ func (ss *session) run(ctx context.Context) {
 	// agent's certificate being revoked, ends the user's too.
 	go func() {
 		_ = client.Wait()
-		ss.c.closeBy(byServer)
+		if !ss.c.cut.Load() {
+			ss.c.closeBy(byServer)
+		}
 	}()
 	var wg sync.WaitGroup
 	ss.serverForwards(ctx, t, &wg)
@@ -181,6 +195,10 @@ func (ss *session) run(ctx context.Context) {
 		nc, ok := ss.nextChannel()
 		if !ok {
 			break
+		}
+		if ss.c.cut.Load() {
+			_ = nc.Reject(ssh.Prohibited, cutRefused)
+			continue
 		}
 		if ss.forwardChannel(ctx, client, t, nc, &wg) {
 			continue
@@ -252,6 +270,13 @@ func (ss *session) resolve(ctx context.Context) (Route, error) {
 		// It is gone since its channel opened.
 		err = &Refusal{Code: CodeNoServer, Message: jumpNoServer(ss.jumpTo)}
 	}
+	if login := ss.sconn.User(); slices.Contains(r.logins, login) {
+		// `ssh -J gateway deploy@db-1`: the SSH user name is one of the
+		// user's logins on the registered host. Any other may be the local
+		// user name, which ssh sends by itself.
+		r = Route{Target: r.Target}
+		r.Target.Login = login
+	}
 	return r, err
 }
 
@@ -284,6 +309,7 @@ func (ss *session) refusal(t Target, err error, msg string) *Refusal {
 // RefusalTimeout.
 func (ss *session) refuse(ctx context.Context, t Target, r *Refusal) {
 	s := ss.srv
+	ss.setOnTarget(false)
 	ss.c.refusal.CompareAndSwap(nil, r)
 	if ss.globals != nil {
 		ss.globals.serve(refuseGlobal)
@@ -414,6 +440,7 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// streams have ended; the channel's EOF can't race a write.
 	go func() {
 		data.Wait()
+		t.waitTold()
 		t.eofMu.Lock()
 		t.eof = true
 		_ = down.CloseWrite()
@@ -440,6 +467,7 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// ahead of that answer, must keep moving for it to arrive.
 	forward(upReqs, down, toUser, data.Wait, t.request(false), nil, &t.turn, false)
 	data.Wait()
+	t.waitTold()
 	// An end under way finishes first, its exit status included, and
 	// none starts after.
 	t.ended.Do(func() {})

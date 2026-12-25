@@ -167,7 +167,7 @@ func (a *api) joined(w http.ResponseWriter, r *http.Request, key string, e enrol
 		server.WriteError(w, http.StatusConflict, "token_kind", wrongKind)
 	case errors.Is(err, enroll.ErrHostName):
 		server.WriteError(w, http.StatusBadRequest, "invalid_name",
-			"A host's name is 1-64 letters, digits, ., _ and -, starting with a letter or digit; enroll with another --name.")
+			"A host's name is 1-64 letters, digits, ., _ and -, starting with a letter or digit, and isn't shaped like an id (26 of a-z and 2-7); enroll with another --name.")
 	case errors.Is(err, enroll.ErrHostNameTaken):
 		server.WriteError(w, http.StatusConflict, "name_taken", "Another host has that name; enroll with another --name.")
 	case errors.Is(err, enroll.ErrTokenNameTaken):

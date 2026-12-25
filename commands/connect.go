@@ -61,7 +61,7 @@ func (c *ConnectCommand) Examples() []command.Example {
 // Arguments returns the command's positional arguments.
 func (c *ConnectCommand) Arguments() []command.Argument {
 	return []command.Argument{
-		{Name: "server", Description: "the server's name or id, or <owner>+<name> for a server shared with you", Type: command.ArgumentString},
+		{Name: "server", Description: "the server's name or id, <owner>+<name> for a server shared with you, or a registered host as <host> or <login>+<host>", Type: command.ArgumentString},
 		{Name: "args", Description: "ssh's options and the remote command, or with --mosh the remote command; put them after --",
 			Optional: true, Type: command.ArgumentList},
 	}
@@ -94,15 +94,34 @@ func (c *apiCommand) gateway() (gen.Gateway, error) {
 	return gw, nil
 }
 
+// sharedServerID is the id of the owner's server of the name when it is
+// shared with the caller, and otherwise <owner>+<name> as it was given.
+func (c *apiCommand) sharedServerID(owner, name string) (string, error) {
+	q := url.Values{"limit": {"200"}, "name": {name}, "shared": {"true"}}
+	var page gen.VMPage
+	if err := c.call(http.MethodGet, "/api/vms?"+q.Encode(), nil, &page); err != nil {
+		return "", err
+	}
+	for _, v := range page.Items {
+		if v.Owner == owner && sessionIDShaped(v.Id) && v.State != gen.VMStateTerminated && v.State != gen.VMStateTerminating {
+			return v.Id, nil
+		}
+	}
+	return owner + "+" + name, nil
+}
+
 // gatewayUser is the SSH user that names the server arg names to the
-// gateway (§7.11.2). <owner>+<name> is sent as it is, for the gateway
-// to resolve among the servers shared with the caller. Any other
+// gateway (§7.11.2). <owner>+<name> of a server shared with the caller
+// is named by its id, since a registered host may have the name, and
+// anything else of that form is sent as it is: it may be
+// <login>+<host>. Any other
 // argument is looked up: one of the caller's servers, by id or by
 // name, is named by its id, which names one server however it and its
 // owner are named, and a server the caller can see by id is named by
 // its id too, for the gateway to allow or refuse. A name that is none
 // of the caller's servers goes to the gateway as it is, which looks
-// for it among the servers shared with the caller and then follows
+// for it among the registered hosts and the servers shared with the
+// caller and then follows
 // connect.on_missing (§7.1.3), as `ssh <name>@gateway` does. Whatever
 // is sent has a shape ssh reads only as a user name: it can't start
 // with "-" or hold anything ssh_config would expand.
@@ -118,7 +137,10 @@ func (c *apiCommand) gatewayUser(arg string) (string, error) {
 		if !config.ValidUsername(owner) || !vms.ValidName(name) && !vms.ValidID(name) {
 			return "", notServer
 		}
-		return arg, nil
+		if vms.ValidID(name) {
+			return arg, nil
+		}
+		return c.sharedServerID(owner, name)
 	}
 	if !vms.ValidName(arg) && !vms.ValidID(arg) {
 		return "", notServer

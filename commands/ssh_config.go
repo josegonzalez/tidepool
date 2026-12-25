@@ -172,7 +172,8 @@ func (c *SSHConfigCommand) sharedServers() ([]gen.VM, error) {
 // key, which is the gateway's own, is checked as the gateway's
 // (HostKeyAlias), so the client's known_hosts entry for the gateway
 // serves every server. A server shared with the user is the Host
-// <owner>+<name>, which the gateway takes for it (§7.17.1).
+// <owner>+<name>, reached by its id, as a registered host may have its
+// name (§7.11.2).
 func sshHosts(username string, gw gen.Gateway, servers, shared []gen.VM) []sshHost {
 	jump, alias := gatewayAddr(gw)
 	hosts := make([]sshHost, 0, len(servers)+len(shared))
@@ -181,7 +182,7 @@ func sshHosts(username string, gw gen.Gateway, servers, shared []gen.VM) []sshHo
 	}
 	for _, v := range shared {
 		name := v.Owner + "+" + v.Name
-		hosts = append(hosts, sshHost{Host: name, HostName: name, Port: sshPort, User: username, ProxyJump: username + "@" + jump, HostKeyAlias: alias})
+		hosts = append(hosts, sshHost{Host: name, HostName: v.Id, Port: sshPort, User: username, ProxyJump: username + "@" + jump, HostKeyAlias: alias})
 	}
 	slices.SortFunc(hosts, func(a, b sshHost) int { return strings.Compare(a.Host, b.Host) })
 	return hosts

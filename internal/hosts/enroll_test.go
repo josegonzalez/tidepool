@@ -81,6 +81,17 @@ func TestEnrollHost(t *testing.T) {
 	if _, err := e.tok.Enroll(ctx, tok.Value, csr(t), facts); !errors.Is(err, enroll.ErrHostName) {
 		t.Errorf("a bad name = %v", err)
 	}
+	facts.Name = "ABCDEFGHIJKLMNOPQRSTUVWX27"
+	if _, err := e.tok.Enroll(ctx, tok.Value, csr(t), facts); !errors.Is(err, enroll.ErrHostName) {
+		t.Errorf("a name shaped like an id = %v", err)
+	}
+	var ie *InvalidError
+	if _, err := e.svc.CreateJoinToken(ctx, admin, NewJoinToken{Profile: "web", Name: facts.Name}); !errors.As(err, &ie) || ie.Field() != "name" {
+		t.Errorf("a token's name shaped like an id = %v", err)
+	}
+	if _, err := e.svc.Register(ctx, admin, NewHost{Name: strings.ToLower(facts.Name), Address: "a.b", Profile: "web"}); !errors.As(err, &ie) || ie.Field() != "name" {
+		t.Errorf("a registered name shaped like an id = %v", err)
+	}
 	facts.Name = "web2"
 	if _, err := e.tok.Enroll(ctx, tok.Value, csr(t), facts); err != nil {
 		t.Errorf("another name = %v", err)

@@ -641,10 +641,8 @@ type Versions interface {
 // the recording retention of its template's current version, so
 // publishing a new version changes the recordings made after it
 // (§7.16). A policy this release doesn't know records output, so a
-// session is never recorded less than asked.
-//
-// Registered hosts (§7.35) are to get their host profile's retention
-// here the same way, once they are built.
+// session is never recorded less than asked. Registered hosts have their
+// own (LookupByKind).
 func ServerLookup(servers Servers, versions Versions) func(ctx context.Context, t gateway.Target) (TargetInfo, error) {
 	return func(ctx context.Context, t gateway.Target) (TargetInfo, error) {
 		if t.Agent.Kind != pki.KindVM {
