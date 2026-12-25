@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +34,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/josegonzalez/tidepool/commands"
 	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -298,6 +302,10 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	}
 	gwOpts := gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: gateway.Connector(connectOpts), Jump: gateway.Jumper(connectOpts), Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log}
+	// The user may forward ports (§7.11.4), for the TCP forward below.
+	gwOpts.Permissions = func(context.Context, string) (permissions.Permissions, error) {
+		return permissions.Permissions{PortForwarding: true}, nil
+	}
 	// Mosh (§7.13.2) runs the real mosh-server, with the built binary's
 	// mosh-attach in its terminal, when the machine has it.
 	var moshSvc *mosh.Service
@@ -459,6 +467,8 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), `tidepool: you have no server named "nope"`) {
 		t.Errorf("refusal = %v %q", err, out)
 	}
+
+	forwardTCP(t, sshBin, opts, gwHost, gwPort, sessions)
 
 	// ProxyJump (§7.11.2), with the Host entry `tidepool ssh-config`
 	// writes: the jump connection checks the gateway's key under its own
@@ -666,6 +676,95 @@ func transferFiles(t *testing.T, svc *recording.Service, kind string, want ...st
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no %s transfer ended: %+v", kind, list)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// forwardTCP forwards a local port to a listener on the server's
+// loopback with the arguments `tidepool forward` gives ssh (§7.18.3),
+// sends bytes through it, and checks the forward is kept as a session
+// with no recording (§7.11.4).
+func forwardTCP(t *testing.T, sshBin string, opts []string, gwHost, gwPort string, svc *recording.Service) {
+	t.Helper()
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = echo.Close() })
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.Copy(c, c)
+				_ = c.Close()
+			}()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(echo.Addr().String())
+	local := freePort(t)
+	var stderr strings.Builder
+	portNum, _ := strconv.Atoi(port)
+	gwPortNum, _ := strconv.Atoi(gwPort)
+	fwd := command(t, sshBin, append(slices.Clone(opts),
+		commands.ForwardArgs(gen.Gateway{Host: gwHost, Port: gwPortNum}, gatewayVM, local, portNum)...)...)
+	fwd.Stderr = &stderr
+	if err := fwd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = fwd.Wait()
+		close(exited)
+	}()
+	stop := func() {
+		_ = fwd.Process.Kill()
+		<-exited
+	}
+	// ssh listens once it has authenticated, so the first tries may fail.
+	through := func() bool {
+		c, err := net.DialTimeout("tcp", local, time.Second)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = c.Close() }()
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 4)
+		if _, err := c.Write([]byte("ping")); err != nil {
+			return false
+		}
+		_, err = io.ReadFull(c, buf)
+		return err == nil && string(buf) == "ping"
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for !through() {
+		select {
+		case <-exited:
+			t.Fatalf("ssh -N -L ended:\n%s", stderr.String())
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatalf("nothing came through the forward:\n%s", stderr.String())
+		}
+	}
+	stop()
+	for {
+		list, err := svc.List(context.Background(), recording.Filter{Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) == 1 && list[0].Kind == recording.KindForward && !list[0].Live() {
+			if s := list[0]; s.Command != "direct-tcpip 127.0.0.1:"+port || s.Recording != nil {
+				t.Errorf("forward session %q, recording %+v", s.Command, s.Recording)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no forward session ended: %+v", list)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

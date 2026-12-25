@@ -112,6 +112,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"preview rm": func() (cli.Command, error) {
 			return &PreviewRmCommand{apiCommand: api()}, nil
 		},
+		"forward": func() (cli.Command, error) {
+			return &ForwardCommand{apiCommand: api()}, nil
+		},
 		"volumes list": func() (cli.Command, error) {
 			return &VolumesListCommand{apiCommand: api()}, nil
 		},
