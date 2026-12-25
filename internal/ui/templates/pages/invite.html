@@ -2,6 +2,10 @@
      through the auth proxy, take the invite's role; a link invite,
      opened through the proxy, links a built-in account to the proxy
      name. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/auth.css"}}">
+{{end}}
+
 {{define "content" -}}
 <section class="card auth-card" aria-labelledby="auth-heading">
   <h1 id="auth-heading">{{if .Form.LinkUser}}Link your account{{else}}Join Tidepool{{end}}</h1>

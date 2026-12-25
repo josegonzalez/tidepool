@@ -5,6 +5,10 @@
      timers (§7.8), and the size of a new data volume (§7.9), whose
      default is the picked template's. The options whose features
      haven't arrived (repo, branch and preset) are left out. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div id="new-server-panel" class="account-panel" data-panel>

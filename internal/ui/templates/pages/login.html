@@ -1,5 +1,9 @@
 {{/* The sign-in page (#23): one centered card, without the top bar's
      navigation and account menu. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/auth.css"}}">
+{{end}}
+
 {{define "content" -}}
 <section class="card auth-card" aria-labelledby="auth-heading">
   <h1 id="auth-heading">Sign in to Tidepool</h1>

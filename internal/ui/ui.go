@@ -5,12 +5,15 @@
 // Templates live in templates/: layout.html holds the page shell (the top
 // bar of §14.1, the slide-in menu for narrow screens and the theme
 // switch), and each file in templates/pages/ is one page that defines
-// "content" and, when it needs extra scripts, "head".
+// "content" and, when it needs more styles or scripts than every page
+// has, "head".
 //
 // Static files live in static/ and are served under /static/. The files
 // in static/css/ and static/js/ are joined in name order into one
-// minified bundle each (css/app.css and js/app.js); static/vendor/ holds
-// the third-party files scripts/uideps.sh vendors at pinned versions.
+// minified bundle each (css/app.css and js/app.js), which every page
+// links; static/pages/ holds what only some pages use, minified, which
+// those pages link in their "head"; static/vendor/ holds the third-party
+// files scripts/uideps.sh vendors at pinned versions.
 // Every file is also served at a URL with a hash of its content in the
 // name, which templates get from the asset function and which is cached
 // for a year; see static.go.

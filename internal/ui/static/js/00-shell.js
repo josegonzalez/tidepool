@@ -1,6 +1,7 @@
 // The page shell: the theme switch, the slide-in menu and the account
 // menu. The server concatenates every js/*.js file in name order into
-// one bundle (static.go), which loads before Alpine so the alpine:init
+// one bundle (static.go) for every page; what only some pages use is in
+// static/pages/. The bundle loads before Alpine so the alpine:init
 // listeners are attached when Alpine starts. Templates use Alpine's CSP
 // build, so expressions in them stay simple: property reads, method
 // calls and comparisons. Anything more lives here.

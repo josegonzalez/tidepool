@@ -11,17 +11,6 @@
 .tpl-head h1 { margin: 0; font-size: var(--text-lg); }
 .tpl-changes { font-size: var(--text-sm); }
 
-.notice {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control);
-  background: var(--bg-surface);
-  font-size: var(--text-sm);
-}
-.notice-warn { color: var(--text-warn); border-color: var(--status-warn); background: var(--warn-bg); }
-.mono { font-family: var(--font-mono); }
-
 .tpl-editor { display: flex; flex-direction: column; gap: var(--space-5); }
 .tpl-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .tpl-row {
@@ -50,7 +39,6 @@
 .tf-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .tf-check input { min-height: 0; }
 .tf-name input { width: 220px; }
-.w-short { width: 72px; }
 .w-mid { width: 150px; }
 .w-long { width: min(480px, 100%); }
 
@@ -71,13 +59,10 @@
 .tf-set .tf-reset { display: inline-flex; }
 .tpl-fieldset:disabled .tf-reset { display: none; }
 .tf-error input, .tf-error select, .tf-error textarea { border-color: var(--status-danger); }
-.tf-message, .tpl-problems li { color: var(--text-danger); font-size: var(--text-xs); }
+.tf-message { color: var(--text-danger); font-size: var(--text-xs); }
 .tf-note { color: var(--text-warn); }
 .tf-warning { margin: var(--space-2) 0 0; font-size: var(--text-sm); }
-
-.tpl-problems { padding: var(--space-3) var(--space-4); }
-.tpl-problems h2, .tpl-versions h2 { margin: 0 0 var(--space-2); }
-.tpl-problems ul { margin: 0; padding-left: var(--space-5); }
+.tpl-versions h2 { margin: 0 0 var(--space-2); }
 
 .tpl-list table, .tpl-versions table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
 .tpl-list th, .tpl-versions th {

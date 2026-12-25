@@ -2,6 +2,12 @@
      that isn't terminated with its estimated run rate, every user's quota
      use, each template's cost this month, and the quota settings, with
      the form that sets one for a user or a group. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

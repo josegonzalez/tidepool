@@ -93,3 +93,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent-fill); 
   .btn { min-height: var(--touch-target); font-size: var(--text-base); }
   select, input[type="text"], input[type="search"] { min-height: 36px; }
 }
+/* A small button in a row or a card, small on phones too unless its page
+ * says otherwise. */
+.btn-small { min-height: 26px; padding: 2px var(--space-2); font-size: var(--text-xs); }

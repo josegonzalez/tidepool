@@ -163,6 +163,7 @@ func expectPage(t *testing.T, w *httptest.ResponseRecorder, status int, wants ..
 	if w.Code != status {
 		t.Fatalf("status %d, want %d: %s", w.Code, status, w.Body)
 	}
+	checkPageFiles(t, w.Body.String())
 	for _, want := range wants {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("the page lacks %q", want)

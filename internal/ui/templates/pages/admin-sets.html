@@ -1,5 +1,11 @@
 {{/* Admin: the permission sets, the configuration file's first and read
      only, and making one (PRD §7.26.4). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

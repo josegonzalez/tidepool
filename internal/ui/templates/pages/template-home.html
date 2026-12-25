@@ -1,6 +1,13 @@
 {{/* A template's home files (PRD §7.9.2.1): the current version's
      files, each with its path, mode and content, and a blank one to add.
      Publishing makes a version with the files. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/templates.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{- with .Page}}
 <div class="admin-layout">

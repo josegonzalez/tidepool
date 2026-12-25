@@ -4,6 +4,11 @@
      matched words marked, each linking to the player at that moment
      (sessions_search.go). An admin's search has a legal hold card that
      holds or releases every recording it selects (sessionsholds.go). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/sessions.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="sessions-panel">

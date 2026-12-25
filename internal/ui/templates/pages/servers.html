@@ -3,10 +3,12 @@
      becomes a card per server on phones. "Load more" replaces its row
      with the next page's rows. The panel reloads itself when a server
      it may show changes, from the live stream it opens, keeping the rows
-     shown (05-servers.js); its controls have ids so htmx keeps their
+     shown (static/pages/servers.js); its controls have ids so htmx keeps their
      focus. */}}
 {{define "head" -}}
-<script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <script src="{{asset "pages/servers.js"}}" defer></script>
+  <script src="{{asset "vendor/htmx-ext-sse.min.js"}}" defer></script>
 {{end}}
 
 {{define "content" -}}

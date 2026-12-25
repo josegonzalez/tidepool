@@ -1,0 +1,21 @@
+/* The home page's server cards (PRD §14.2, ui-layout.md), and the warning
+ * banner a server's page shows too. The servers pages' own rules are in
+ * pages/servers.css. */
+.server-card-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.server-card-name { font-weight: 600; font-size: 15px; color: var(--text-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-card-name:hover { color: var(--link); }
+.server-card-meta { font-size: var(--text-sm); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.server-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* A server's pending warning (§7.22), on its page and its card: the
+   text, then the Pause and Extend buttons, which wrap under it. */
+.warning-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.warning-text { margin: 0; flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.warning-actions { display: flex; gap: var(--space-2); }
+@media (max-width: 640px) {
+  .server-card-actions .btn { width: 100%; min-height: var(--touch-target); }
+  .server-card-actions form, .warning-actions form { flex: 1; }
+  .warning-actions { flex-basis: 100%; }
+  .warning-actions .btn { width: 100%; min-height: var(--touch-target); }
+}

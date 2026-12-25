@@ -38,6 +38,9 @@ func get(t *testing.T, h http.Handler, target string, mod ...func(*http.Request)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
+	if rec.Header().Get("Content-Type") == "text/html; charset=utf-8" && rec.Header().Get("Content-Encoding") == "" {
+		checkPageFiles(t, rec.Body.String())
+	}
 	return rec
 }
 

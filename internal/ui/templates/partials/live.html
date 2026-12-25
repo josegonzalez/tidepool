@@ -1,7 +1,7 @@
 {{/* Live view's shared parts (live.go, PRD §7.17.2): a live session's
      Watch and Join buttons, as the viewer may use them, and the join
      requests waiting for the viewer's answer on a server's page, which
-     its stream reloads as they change (static/js/05-servers.js). */}}
+     its stream reloads as they change (static/pages/server.js). */}}
 {{define "live-actions" -}}
 {{- if .WatchHref}}<a class="btn btn-small" href="{{.WatchHref}}" data-watch>Watch<span class="visually-hidden"> {{.User}}'s session</span></a>{{end}}
 {{- if .JoinHref}} <a class="btn btn-small" href="{{.JoinHref}}" data-join>Join<span class="visually-hidden"> {{.User}}'s session read-write</span></a>{{end}}

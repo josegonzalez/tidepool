@@ -2,6 +2,10 @@
      use, the command, its region when the template has more
      than one, and optionally a folder to collect artifacts from
      and whether a failed job keeps its server. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div id="new-job-panel" class="account-panel" data-panel>

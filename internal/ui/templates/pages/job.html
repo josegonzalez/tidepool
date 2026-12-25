@@ -5,7 +5,10 @@
      output stream (GET /api/jobs/{id}/output, jobs/jobs.js): output is
      appended as it arrives, and a change of state reloads the page. */}}
 {{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/servers.css"}}">
   <link rel="stylesheet" href="{{asset "jobs/jobs.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
   <script src="{{asset "jobs/jobs.js"}}" defer></script>
 {{end}}
 

@@ -1,36 +1,9 @@
-/* The account pages (ui-layout.md): the Account heading with its tabs,
- * then cards with a header row, label-and-field form rows and tables,
- * as in the Access screen. On phones the tabs scroll sideways, form rows
- * stack and each table row becomes a card of its own. */
-.account-head { display: flex; flex-direction: column; gap: var(--space-3); }
-.tabs {
-  display: flex;
-  gap: var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.tabs a {
-  padding: 10px 2px;
-  margin-bottom: -1px;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-  border-bottom: 2px solid transparent;
-  white-space: nowrap;
-}
-.tabs a:hover { color: var(--text-body); text-decoration: none; }
-.tabs a.active { color: var(--text-body); font-weight: 600; border-bottom-color: var(--accent); }
-
+/* The cards the signed-in pages share (ui-layout.md): cards with a header
+ * row, label-and-field form rows, facts and tables, as in the Access
+ * screen. On phones form rows stack and each table row becomes a card of
+ * its own. Pages link this before their own stylesheet. */
 .account-panel { display: flex; flex-direction: column; gap: var(--space-5); }
 .account-panel > p { margin: 0; }
-.notice {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--status-ok);
-  border-radius: var(--radius-control);
-  color: var(--text-ok);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
 .account-panel > .form-error { overflow-wrap: anywhere; }
 
 .card-head {
@@ -93,17 +66,6 @@
 .rows-table tbody tr:hover { background: var(--bg-row-hover); }
 .rows-table .wrap { word-break: break-all; }
 .row-actions { text-align: right; width: 1%; }
-.card > .empty-state { padding: var(--space-5) var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
-
-/* Home files (§7.9.2.1): each file opens into its edit form. */
-.home-files { list-style: none; margin: 0; padding: 0; }
-.home-file { border-bottom: 1px solid var(--border-subtle); }
-.home-file:last-child { border-bottom: 0; }
-.home-file summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); padding: 10px var(--space-4); overflow-wrap: anywhere; }
-.home-file details[open] { padding-bottom: var(--space-3); }
-.home-file details > form:last-child { padding: 0 var(--space-4); }
-.archive-upload { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border-subtle); }
-.archive-upload > .muted { flex-basis: 100%; }
 
 @media (max-width: 640px) {
   .account-panel { gap: var(--space-3); }
@@ -113,8 +75,6 @@
   .field input, .field textarea { min-height: var(--touch-target); font-size: var(--text-md); }
   .choice { min-height: var(--touch-target); align-items: center; }
   .form-actions .btn { flex: 1; }
-  .home-file summary { min-height: var(--touch-target); align-items: center; }
-  .archive-upload input, .archive-upload .btn { width: 100%; min-height: var(--touch-target); }
 
   .rows-table thead { display: none; }
   .rows-table, .rows-table tbody, .rows-table tr, .rows-table td { display: block; }
@@ -124,4 +84,51 @@
   .rows-table td::before { content: attr(data-label); flex: none; width: 96px; color: var(--text-muted); font-size: var(--text-xs); }
   .rows-table td.row-actions { display: block; width: auto; text-align: left; padding-top: var(--space-2); }
   .rows-table td.row-actions .btn { width: 100%; }
+}
+.rows-more td { text-align: center; }
+
+.w-short { width: 72px; }
+
+.tpl-problems { padding: var(--space-3) var(--space-4); }
+.tpl-problems li { color: var(--text-danger); font-size: var(--text-xs); }
+.tpl-problems h2 { margin: 0 0 var(--space-2); }
+.tpl-problems ul { margin: 0; padding-left: var(--space-5); }
+
+.card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+.card-danger { border-color: var(--status-danger); }
+.note {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-info);
+  border-radius: var(--radius-control);
+  color: var(--text-info);
+  font-size: var(--text-sm);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.facts dt, .summary dt { font-size: var(--text-xs); color: var(--text-muted); }
+.facts dd, .summary dd { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.summary { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding-top: 7px; }
+.summary > div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: var(--space-2); }
+.field.wide { max-width: none; }
+.needs-error { color: var(--text-danger); }
+fieldset.plain { border: 0; margin: 0; padding: 0; min-width: 0; }
+
+@media (max-width: 640px) {
+  .summary > div { grid-template-columns: 1fr; gap: 0; }
+  .card-foot form, .card-foot .btn { width: 100%; }
 }

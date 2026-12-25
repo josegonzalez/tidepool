@@ -1,6 +1,12 @@
 {{/* Admin: key rotation (PRD §8.7.4): each rotatable key's generations,
      newest first, with the rotation's steps behind confirmations. A step
      is allowed once the key's period has passed, which the page says. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

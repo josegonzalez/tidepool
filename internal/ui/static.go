@@ -29,6 +29,9 @@ const (
 	bundleJS         = "js/app.js"
 	bundleCSSSources = "css"
 	bundleJSSources  = "js"
+	vendorPrefix     = "vendor/"
+	cssMediaType     = "text/css"
+	jsMediaType      = "text/javascript"
 )
 
 // asset is one file served under /static/.
@@ -52,13 +55,21 @@ type assets struct {
 	byHashed map[string]*asset
 }
 
-// loadAssets reads the static files, builds the CSS and JS bundles, and
-// checks that every custom property the bundles and templates read with
+// loadAssets reads the static files, builds the CSS and JS bundles,
+// minifies them and the pages' own stylesheets and scripts, and checks
+// that every custom property the stylesheets and templates read with
 // var() is defined.
 func loadAssets(static, templates fs.FS) (*assets, error) {
 	a := &assets{byPath: map[string]*asset{}, byHashed: map[string]*asset{}}
 
-	// Everything but the bundle sources, as is.
+	// Everything but the bundle sources: the vendored files and images as
+	// they are, and Tidepool's own stylesheets and scripts, which only
+	// some pages link, minified below.
+	type source struct {
+		path, mediaType string
+		body            []byte
+	}
+	var own []source
 	err := fs.WalkDir(static, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -73,7 +84,12 @@ func loadAssets(static, templates fs.FS) (*assets, error) {
 		if err != nil {
 			return err
 		}
-		a.add(p, body)
+		switch mediaType := ownMediaType(p); mediaType {
+		case "":
+			a.add(p, body)
+		default:
+			own = append(own, source{p, mediaType, body})
+		}
 		return nil
 	})
 	if err != nil {
@@ -88,23 +104,46 @@ func loadAssets(static, templates fs.FS) (*assets, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkCustomProps(templates, string(css)); err != nil {
+	own = append(own, source{bundleCSS, cssMediaType, css}, source{bundleJS, jsMediaType, js})
+	var sheets []string
+	for _, s := range own {
+		if s.mediaType == cssMediaType {
+			sheets = append(sheets, string(s.body))
+		}
+	}
+	if err := checkCustomProps(templates, strings.Join(sheets, "\n")); err != nil {
 		return nil, err
 	}
-	// The stylesheet links fonts by their plain /static/ URLs; point them
-	// at the hashed ones so they are cached for good too.
-	css = a.rewriteURLs(css)
-	for _, b := range []struct {
-		path, mediaType string
-		body            []byte
-	}{{bundleCSS, "text/css", css}, {bundleJS, "text/javascript", js}} {
-		min, err := minify(b.mediaType, b.body)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", b.path, err)
+	// Stylesheets link fonts by their plain /static/ URLs; point them at
+	// the hashed ones so they are cached for good too.
+	rewrite := a.urlRewriter()
+	for _, s := range own {
+		if s.mediaType == cssMediaType {
+			s.body = []byte(rewrite.Replace(string(s.body)))
 		}
-		a.add(b.path, min)
+		min, err := minify(s.mediaType, s.body)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", s.path, err)
+		}
+		a.add(s.path, min)
 	}
 	return a, nil
+}
+
+// ownMediaType returns the media type of one of Tidepool's own
+// stylesheets and scripts, and "" for any other file: vendored files are
+// served byte for byte (vendor/SHA256SUMS).
+func ownMediaType(p string) string {
+	if strings.HasPrefix(p, vendorPrefix) {
+		return ""
+	}
+	switch path.Ext(p) {
+	case ".css":
+		return cssMediaType
+	case ".js":
+		return jsMediaType
+	}
+	return ""
 }
 
 // add registers body at p and at its hashed path.
@@ -183,10 +222,10 @@ func (a *assets) url(p string) (string, error) {
 	return f.url, nil
 }
 
-// rewriteURLs replaces the plain /static/ URLs of known files in body with
-// their hashed URLs, longest path first so one path that starts with
-// another is replaced whole.
-func (a *assets) rewriteURLs(body []byte) []byte {
+// urlRewriter replaces the plain /static/ URLs of known files with their
+// hashed URLs, longest path first so one path that starts with another is
+// replaced whole.
+func (a *assets) urlRewriter() *strings.Replacer {
 	paths := make([]string, 0, len(a.byPath))
 	for p := range a.byPath {
 		paths = append(paths, p)
@@ -198,7 +237,7 @@ func (a *assets) rewriteURLs(body []byte) []byte {
 	for _, p := range paths {
 		pairs = append(pairs, staticURLPrefix+p, a.byPath[p].url)
 	}
-	return []byte(strings.NewReplacer(pairs...).Replace(string(body)))
+	return strings.NewReplacer(pairs...)
 }
 
 // serve writes the static file at p, a hashed or plain path under
@@ -280,7 +319,7 @@ var (
 	cssComment    = regexp.MustCompile(`(?s)/\*.*?\*/`)
 )
 
-// checkCustomProps fails when the stylesheet or a template reads a custom
+// checkCustomProps fails when a stylesheet or a template reads a custom
 // property with var(--name), without a fallback, that nothing defines, so
 // a typo stops the server at startup instead of leaving a page unstyled.
 // Comments are ignored.

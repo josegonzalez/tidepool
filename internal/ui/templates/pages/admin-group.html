@@ -1,5 +1,12 @@
 {{/* Admin: one group (PRD §7.26.5): its name, description and proxy
      link, its members and its permission sets. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}{{$g := .}}
 <div class="admin-layout">

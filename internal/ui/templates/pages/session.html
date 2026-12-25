@@ -16,6 +16,8 @@
      recording's signed bundle (PRD §7.30.3), and admins see the legal
      hold card (PRD §7.30.4). */}}
 {{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/sessions.css"}}">
 {{- if .Page}}{{if .Page.CastURL}}
   <link rel="stylesheet" href="{{asset "vendor/asciinema-player.css"}}">
   <script src="{{asset "vendor/asciinema-player.min.js"}}" defer></script>

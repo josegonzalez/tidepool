@@ -1,6 +1,12 @@
 {{/* Admin: the providers (PRD §7.3), the configuration file's first and
      read only, with their health, and making one from a script or an
      OpenTofu module folder in the scripts folder. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">

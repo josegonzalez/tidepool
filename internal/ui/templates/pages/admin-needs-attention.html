@@ -1,6 +1,12 @@
 {{/* Admin: the needs attention list (PRD §7.1.4, §7.34.3, §14.6): the
      drift reconciliation found, with the actions that resolve each item,
      and each provider's last check. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
 {{define "content" -}}
 {{with .Page -}}
 <div class="admin-layout">
