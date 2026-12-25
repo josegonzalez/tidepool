@@ -71,10 +71,17 @@ func (u *UI) archiveOf(r *http.Request, s recording.Session) *archiveView {
 	if rec == nil || rec.State == recording.StateRecording {
 		return nil
 	}
-	sch := u.sessions.Schedule(s)
+	// Only those who see legal holds learn of one: for everyone else a
+	// held recording shows the dates it would have without it (§7.30.4).
+	full := recordingapi.FullView(r.Context(), recordingapi.Perms(u.perms), auth.FromContext(r.Context()))
+	sch := u.sessions.UnheldSchedule(s)
+	if full {
+		sch = u.sessions.Schedule(s)
+	}
 	v := &archiveView{SessionID: s.ID, Href: sessionsPage + "/" + s.ID + "/rehydrate", State: rec.State, OnDisk: rec.OnDisk(),
 		ArchivedAt: optDate(rec.ArchivedAt), LocalUntil: optDate(sch.LocalDeleteAt), DeleteAt: optDate(sch.DeleteAt),
-		DeletedAt: optDate(rec.DeletedAt), Held: rec.LegalHold}
+		DeletedAt: optDate(rec.DeletedAt)}
+	v.Held = rec.LegalHold && full
 	eff := u.sessions.Effective(*rec)
 	v.ArchiveAfter, v.Local, v.Archive = config.FormatDuration(eff.ArchiveAfter), config.FormatDuration(eff.Local),
 		config.FormatDuration(eff.Archive)

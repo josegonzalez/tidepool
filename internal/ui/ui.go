@@ -331,6 +331,8 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(sessionsPage+"/{id}", u.sessionPage)
 			r.Get(sessionsPage+"/{id}/rehydrate", u.sessionArchive)
 			r.Post(sessionsPage+"/{id}/rehydrate", u.sessionArchive)
+			r.Post(sessionsPage+"/{id}/hold", u.sessionHold)
+			r.Post(sessionsPage+"/holds", u.sessionsHold)
 		}
 		if u.live != nil {
 			r.Get(sessionsPage+"/{id}/live", u.livePage)

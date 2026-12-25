@@ -408,7 +408,7 @@ func (s *Service) markDeleted(ctx context.Context, id, a, b string) (bool, error
 		return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{Action: auditDelete,
 			Actor:  &audit.Actor{Kind: audit.KindSystem, Name: "system"},
 			Target: audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
-			Details: map[string]any{"recording_id": id, "session_id": sess.ID, "archived": sess.Recording.ArchiveRef != "",
+			Details: map[string]any{"recording_id": id, "session": sess.ID, "archived": sess.Recording.ArchiveRef != "",
 				"reason": "retention"}})
 	})
 	if err == nil && rel.Valid {

@@ -629,6 +629,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			auditapi.MountStreams(auditOpts)(r)
 			activityapi.MountStreams(activityapi.Options{Feed: feed, Viewer: viewer, ClientIP: clientIP})(r)
 			vmsapi.MountStreams(vmsapi.StreamOptions{Service: vmSvc})(r)
+			// A recording's export bundle streams from the archive too.
+			recordingapi.MountStreams(recordingapi.StreamOptions{Service: sessions, Signer: keyring.GatewayHostKey,
+				PublicURL: func() string { return mgr.Current().Server.PublicURL }, Permissions: authSvc.Permissions,
+				Clock: c.clock, Logger: logger})(r)
 			// The web terminal takes the gateway's path to the server.
 			terminal.Mount(terminal.Options{Servers: vmSvc.Get, ClientIP: clientIP, KeepAlive: authSvc.KeepAlive, Clock: c.clock, Logger: logger,
 				Open: func(ctx context.Context, r gateway.WebRequest) (terminal.Session, error) {

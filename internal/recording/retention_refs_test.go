@@ -219,6 +219,18 @@ func TestRehydrateReserveAndScriptErrors(t *testing.T) {
 	if err := e.run(KindRehydrate); err == nil || !strings.Contains(err.Error(), "keeping the reserve") {
 		t.Errorf("a script fetch without room for two copies = %v", err)
 	}
+	// Reading the archived copy, as an export does, needs room for the
+	// script's one copy.
+	e.svc.disk.free = func(string) (int64, error) { return 1000 + 50, nil }
+	if _, err := e.svc.OpenContent(e.ctx, e.get(rid)); !errors.Is(err, ErrNoRoom) {
+		t.Errorf("OpenContent without room = %v", err)
+	}
+	e.svc.disk.free = func(string) (int64, error) { return 1000 + 150, nil }
+	rc, err := e.svc.OpenContent(e.ctx, e.get(rid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rc.Close()
 	e.svc.disk.free = func(string) (int64, error) { return 1000 + 200, nil }
 	if _, err := e.svc.Rehydrate(e.ctx, e.session(rid), nil, true); err != nil {
 		t.Fatal(err)

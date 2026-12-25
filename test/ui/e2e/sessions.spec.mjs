@@ -165,3 +165,60 @@ test("a recording is searched by its text", async ({ join, request }) => {
   await box.press("Enter");
   await expect(search.locator("[data-count]")).toHaveText("No matches");
 });
+
+// Export bundles and legal hold (#64): the session's user downloads its
+// signed export bundle from the player, and an admin places the
+// recording under legal hold with a reason on the player's legal hold
+// card, which the retention card then reports, and lifts it again.
+test("a recording exports as a bundle and is held", async ({ join, request, page }) => {
+  const { member } = await serverMember(join, request);
+  const vm = await createServer(member, { name: "brave-otter" });
+  await waitForState(member, vm.id, "bootstrapping");
+  await agentConnected(request, vm.id);
+  const session = await recordSession(member, vm.id);
+  const rid = session.recording.id;
+
+  await member.page.goto("/sessions/" + session.id);
+  const exportLink = member.page.locator("#session-export");
+  await expect(exportLink).toHaveAttribute("href", `/api/recordings/${rid}/export`);
+  const bundle = await member.context.request.get(`/api/recordings/${rid}/export`);
+  expect(bundle.status()).toBe(200);
+  expect(bundle.headers()["content-type"]).toBe("application/gzip");
+  expect(bundle.headers()["content-disposition"]).toBe(`attachment; filename="${rid}.tidepool-export.tar.gz"`);
+  const body = await bundle.body();
+  expect([body[0], body[1]]).toEqual([0x1f, 0x8b]);
+  // Developers don't see the hold card.
+  await expect(member.page.locator("#session-hold")).toHaveCount(0);
+  const key = await (await member.context.request.get("/api/recordings/export-key")).json();
+  expect(key.namespace).toBe("tidepool-recording-export");
+  expect(key.public_key).toMatch(/^ssh-ed25519 /);
+
+  await page.goto("/sessions/" + session.id);
+  const card = page.locator("#session-hold");
+  await expect(card).toHaveAttribute("data-held", "false");
+  await card.getByLabel("Reason").fill("case 4411");
+  await card.getByRole("button", { name: "Place hold" }).click();
+  await expect(page.locator("#session-hold")).toHaveAttribute("data-held", "true");
+  await expect(page.locator("[data-hold-reason]")).toContainText("case 4411");
+  await page.reload();
+  await expect(page.locator("#session-archive")).toContainText("kept until the hold is lifted");
+  await page.locator(".session-panel").screenshot({ path: "test-results/screenshots/session-hold.png" });
+  const held = await (await request.get("/api/sessions/" + session.id)).json();
+  expect(held.recording.legal_hold).toMatchObject({ reason: "case 4411" });
+
+  await page.locator("#session-hold").getByLabel("Why it is lifted").fill("settled");
+  await page.locator("#session-hold").getByRole("button", { name: "Lift hold" }).click();
+  await expect(page.locator("#session-hold")).toHaveAttribute("data-held", "false");
+
+  // On the sessions page, an admin holds every recording a search
+  // selects, after confirming their count, and the list marks them.
+  await page.goto("/sessions?q=" + encodeURIComponent("user:" + member.username));
+  const bulk = page.locator("#sessions-hold");
+  await bulk.getByLabel("Reason").fill("case 4412");
+  await bulk.getByRole("button", { name: "Hold all" }).click();
+  await expect(page.locator("[data-hold-confirm]")).toContainText("the 1 recording this search selects");
+  await page.getByRole("button", { name: "Hold 1 recording" }).click();
+  await expect(page.locator("[data-hold-done]")).toHaveText("Placed 1 recording under legal hold.");
+  await expect(page.locator(`[data-session="${session.id}"] [data-held]`)).toBeVisible();
+  await page.locator(".sessions-panel").screenshot({ path: "test-results/screenshots/sessions-hold.png" });
+});

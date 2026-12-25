@@ -36,6 +36,8 @@ type sessionsListView struct {
 	Sessions []foundView
 	// Next and Newest page through the list.
 	Next, Newest string
+	// Hold is the legal hold card of an admin's search (sessionsholds.go).
+	Hold *bulkHoldView
 }
 
 // foundView is a listed session, with where a search matched it.
@@ -46,6 +48,8 @@ type foundView struct {
 	// is.
 	NotIndexed, Truncated bool
 	Matches               []matchView
+	// Held says its recording is under legal hold (§7.30.4).
+	Held bool
 }
 
 // matchView is one place a search matched in a recording.
@@ -83,8 +87,17 @@ func pad2(n int) string {
 
 func (u *UI) sessionsList(w http.ResponseWriter, r *http.Request) {
 	vals := r.URL.Query()
-	v := &sessionsListView{Query: vals.Get("q")}
-	srch, err := recordingapi.ParseSearch(v.Query)
+	before, _ := strconv.ParseInt(vals.Get("before"), 10, 64)
+	u.renderSessions(w, r, vals.Get("q"), before, nil)
+}
+
+// renderSessions renders the sessions page of the search q, older than
+// before when it is set, with the legal hold card bulk, or the default
+// one when it is nil.
+func (u *UI) renderSessions(w http.ResponseWriter, r *http.Request, q string, before int64, bulk *bulkHoldView) {
+	v := &sessionsListView{Query: q}
+	hctx := recordingapi.WithHolds(r.Context(), recordingapi.Perms(u.perms))
+	srch, err := recordingapi.ParseSearchAs(hctx, v.Query)
 	if err != nil {
 		v.Error = "The search isn't valid: " + err.Error() + "."
 		u.renderStatus(w, r, http.StatusBadRequest, "sessions", pageData{Title: "Sessions", Nav: nav("Sessions"), Page: v})
@@ -92,8 +105,8 @@ func (u *UI) sessionsList(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Searched = v.Query != ""
 	f := recording.Filter{Where: srch.Where, Args: srch.Args, Limit: sessionsPageSize + 1}
-	if b, err := strconv.ParseInt(vals.Get("before"), 10, 64); err == nil && b > 0 {
-		f.Before = b
+	if before > 0 {
+		f.Before = before
 	}
 	p := auth.FromContext(r.Context())
 	all := false
@@ -122,7 +135,7 @@ func (u *UI) sessionsList(w http.ResponseWriter, r *http.Request) {
 	}
 	now := u.clock.Now()
 	for _, s := range list {
-		fv := foundView{sessionView: viewSession(s, now)}
+		fv := foundView{sessionView: viewSession(s, now), Held: s.Recording != nil && s.Recording.LegalHold && recordingapi.SeesHolds(hctx)}
 		if found != nil && s.Recording != nil {
 			res, ok := found[s.Recording.ID]
 			fv.NotIndexed, fv.Truncated = !ok, res.Truncated
@@ -150,6 +163,10 @@ func (u *UI) sessionsList(w http.ResponseWriter, r *http.Request) {
 			v.Newest += "?" + base.Encode()
 		}
 	}
+	if bulk == nil {
+		bulk = bulkHoldOf(r, v.Query)
+	}
+	v.Hold = bulk
 	u.renderPage(w, r, "sessions", pageData{Title: "Sessions", Nav: nav("Sessions"), Page: v})
 }
 

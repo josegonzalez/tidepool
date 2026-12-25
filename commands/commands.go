@@ -145,6 +145,18 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"recordings download": func() (cli.Command, error) {
 			return &RecordingsDownloadCommand{apiCommand: api()}, nil
 		},
+		"recordings hold": func() (cli.Command, error) {
+			return &RecordingsHoldCommand{apiCommand: api()}, nil
+		},
+		"recordings release": func() (cli.Command, error) {
+			return &RecordingsReleaseCommand{apiCommand: api()}, nil
+		},
+		"recordings export": func() (cli.Command, error) {
+			return &RecordingsExportCommand{apiCommand: api()}, nil
+		},
+		"recordings verify": func() (cli.Command, error) {
+			return &RecordingsVerifyCommand{apiCommand: api()}, nil
+		},
 		"quotas list": func() (cli.Command, error) {
 			return &QuotasListCommand{apiCommand: api()}, nil
 		},

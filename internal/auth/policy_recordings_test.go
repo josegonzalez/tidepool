@@ -39,3 +39,14 @@ func TestRehydrateRule(t *testing.T) {
 		t.Errorf("a read token on an empty POST rule = %d", w.Code)
 	}
 }
+
+// TestHoldRules checks that legal hold (PRD §7.30.4) is for admins.
+func TestHoldRules(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"PUT /api/recordings/{id}/hold", "DELETE /api/recordings/{id}/hold", "POST /api/recordings/holds",
+		"POST /sessions/{id}/hold", "POST /sessions/holds"} {
+		if rule, ok := DefaultRules[route]; !ok || !rule.Admin {
+			t.Errorf("%s = %+v, %v; want an admin rule", route, rule, ok)
+		}
+	}
+}

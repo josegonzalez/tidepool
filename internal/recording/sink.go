@@ -78,7 +78,7 @@ func (s *Service) started(ctx context.Context, t *tap, rec *Recording) error {
 			nullString(t.sess.Transfer)); err != nil {
 			return err
 		}
-		details := map[string]any{"session_id": t.sess.ID, "kind": kind, "login": t.sess.Login, "policy": PolicyOff}
+		details := map[string]any{"session": t.sess.ID, "kind": kind, "login": t.sess.Login, "policy": PolicyOff}
 		if rec != nil {
 			if err := insertRecording(ctx, tx, rec, ret); err != nil {
 				return err
@@ -125,7 +125,7 @@ func (s *Service) ended(ctx context.Context, t *tap, e ending) error {
 				return err
 			}
 		}
-		details := map[string]any{"session_id": t.sess.ID, "kind": t.sess.Kind, "reason": e.reason, "bytes_in": t.bytesIn,
+		details := map[string]any{"session": t.sess.ID, "kind": t.sess.Kind, "reason": e.reason, "bytes_in": t.bytesIn,
 			"bytes_out": t.bytesOut, "duration_seconds": int64(dur.Seconds())}
 		if t.exit != nil {
 			details["exit_status"] = *t.exit

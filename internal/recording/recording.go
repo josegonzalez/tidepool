@@ -346,10 +346,14 @@ type Recording struct {
 	// RehydratedAt is when its local copy was fetched back from the
 	// archive, while it is rehydrated.
 	RehydratedAt time.Time
-	// DeletedAt is when it was deleted for good.
-	DeletedAt time.Time
-	// LegalHold exempts it from every deletion (§7.30.4).
+	// DeletedAt is when it was deleted for good, and DeletingAt when
+	// its deletion from the archive began.
+	DeletedAt  time.Time
+	DeletingAt time.Time
+	// LegalHold exempts it from every deletion (§7.30.4), and Hold
+	// says why, who placed it and when, while it is held.
 	LegalHold bool
+	Hold      Hold
 	// Retention is the retention stored with it when its session
 	// started; a value of 0 is unset, and the global one applies.
 	Retention Retention
@@ -540,7 +544,7 @@ func (s *Service) closeOne(ctx context.Context, id, reason string) (bool, error)
 		return s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: end, Action: auditEnd,
 			Actor:   &audit.Actor{Kind: audit.KindSystem, Name: "system"},
 			Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
-			Details: map[string]any{"session_id": sess.ID, "kind": sess.Kind, "reason": reason, "user_id": sess.UserID}})
+			Details: map[string]any{"session": sess.ID, "kind": sess.Kind, "reason": reason, "user_id": sess.UserID}})
 	})
 	if errors.Is(err, errClosed) {
 		return false, nil

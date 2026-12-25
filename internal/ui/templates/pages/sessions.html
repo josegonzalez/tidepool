@@ -2,7 +2,8 @@
      sees, newest first, searched by metadata and by the text recorded in
      them. A session found by its text lists where it matched, the
      matched words marked, each linking to the player at that moment
-     (sessions_search.go). */}}
+     (sessions_search.go). An admin's search has a legal hold card that
+     holds or releases every recording it selects (sessionsholds.go). */}}
 {{define "content" -}}
 {{with .Page -}}
 <div class="sessions-panel">
@@ -36,6 +37,7 @@
         <div class="found-head">
           <a class="found-title" href="{{.Href}}">{{.User}} on {{.Target}}</a>
           {{- if .Live}} <span class="session-live">live</span>{{end}}
+          {{- if .Held}} <span class="session-held" data-held title="Under legal hold: no retention deletes its recording">held</span>{{end}}
           <span class="muted small">{{.Kind}} · <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time> · {{.Duration}} · recording {{.Recording}}</span>
         </div>
         {{- with .Command}}<p class="found-command mono small">{{.}}</p>{{end}}
@@ -74,6 +76,9 @@
     </div>
     {{- end}}
   </section>
+  {{- with .Hold}}
+  {{template "sessions-hold" .}}
+  {{- end}}
 </div>
 {{- end}}
 {{- end}}

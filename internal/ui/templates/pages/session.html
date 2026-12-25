@@ -12,8 +12,9 @@
      filled in. The archive card (partials/sessions.html) says where the
      recording is and fetches an archived one back (PRD §7.16). A live
      session offers Watch and Join, as the viewer may, in place of the
-     timeline (PRD §14.4, live.go). Export bundle and Legal hold join
-     with their features. */}}
+     timeline (PRD §14.4, live.go). An Export bundle button downloads the
+     recording's signed bundle (PRD §7.30.3), and admins see the legal
+     hold card (PRD §7.30.4). */}}
 {{define "head" -}}
 {{- if .Page}}{{if .Page.CastURL}}
   <link rel="stylesheet" href="{{asset "vendor/asciinema-player.css"}}">
@@ -42,10 +43,17 @@
     {{- if or .WatchHref .JoinHref}}
     <div class="session-actions" data-live-actions>{{template "live-actions" .}}</div>
     {{- end}}
-    {{- if .CastURL}}
+    {{- if or .CastURL .ExportURL}}
     <div class="session-actions">
+      {{- if .CastURL}}
       <a id="session-download" class="btn" href="{{.CastURL}}" download>Download .cast</a>
+      {{- end}}
+      {{- with .ExportURL}}
+      <a id="session-export" class="btn" href="{{.}}" download title="The recording with its metadata and audit events, signed by the installation">Export bundle</a>
+      {{- end}}
+      {{- if .CastURL}}
       <span class="muted small">{{.Size}}</span>
+      {{- end}}
     </div>
     {{- end}}
   </section>
@@ -75,6 +83,7 @@
   </section>
   {{- end}}
   {{- with .Archive}}{{template "session-archive" .}}{{end}}
+  {{- with .Hold}}{{template "session-hold" .}}{{end}}
   {{- if .Transfer}}
   <section class="card session-files" aria-labelledby="files-heading" data-transfer="{{.Transfer}}">
     <div class="card-head"><h2 id="files-heading">Files</h2><span class="grow"></span><span class="muted small">{{.Transfer}}</span></div>

@@ -2,6 +2,8 @@ package recordingapi_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
@@ -59,6 +62,11 @@ type harness struct {
 	q         *jobs.Queue
 	s3        *objstoretest.Fake
 	clk       *clock.Fake
+	// signer signs export bundles; exportAll are the users whose
+	// permission sets give recordings.export all.
+	signer    ssh.Signer
+	exportAll map[string]bool
+	rec       *audit.Recorder
 }
 
 // newHarness serves the routes with the principal X-Test-User names.
@@ -68,8 +76,12 @@ type harness struct {
 func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 	t.Helper()
 	clk := clock.NewFake(start)
-	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t), searchAll: map[string]bool{}, clk: clk}
+	h := &harness{t: t, st: storetest.New(t), dir: t.TempDir(), v: apitest.New(t), searchAll: map[string]bool{}, clk: clk,
+		exportAll: map[string]bool{}}
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	h.signer, _ = ssh.NewSignerFromSigner(key)
 	rec := audit.New(audit.Options{Store: h.st, Clock: clk})
+	h.rec = rec
 	feed := activity.New(activity.Options{Store: h.st, Hub: events.New(events.Options{Clock: clk}), Clock: clk})
 	h.q = jobs.New(h.st, jobs.Options{Clock: clk})
 	h.s3 = objstoretest.New(t, clk.Now)
@@ -100,6 +112,9 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 		if h.searchAll[id] {
 			p.Recordings.Search = permissions.RecordingsAll
 		}
+		if h.exportAll[id] {
+			p.Recordings.Export = permissions.RecordingsAll
+		}
 		return p, h.permsErr
 	}
 	names := map[string]string{ada: "ada", bob: "bob", cat: "cat"}
@@ -123,6 +138,11 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 		Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
 		Mount: func(r chi.Router) {
 			recordingapi.Mount(recordingapi.Options{Service: svc, Index: h.idx, Permissions: perms})(r)
+		},
+		MountStreams: func(r chi.Router) {
+			recordingapi.MountStreams(recordingapi.StreamOptions{Service: svc, Signer: func() ssh.Signer { return h.signer },
+				PublicURL: func() string { return "https://tidepool.example.com" }, Permissions: perms, Clock: clk,
+				Logger: slog.New(slog.DiscardHandler)})(r)
 		}})
 	h.h = srv.Handler()
 	for id, owner := range map[string]string{"vm-b": bob, "vm-c": cat} {
