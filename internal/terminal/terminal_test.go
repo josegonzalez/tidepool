@@ -196,7 +196,7 @@ func (h *harness) dial(query string) *websocket.Conn {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, h.url(serverID, query), &websocket.DialOptions{
+	c, _, err := websocket.Dial(ctx, h.url(serverID, query), &websocket.DialOptions{HTTPClient: h.srv.Client(),
 		HTTPHeader: http.Header{"Origin": {h.srv.URL}, "Sec-Fetch-Site": {"same-origin"}}})
 	if err != nil {
 		h.t.Fatal(err)
@@ -215,7 +215,7 @@ func (h *harness) get(id string, headers map[string]string) (int, string) {
 	if headers["Origin"] != "" && headers["Sec-Fetch-Site"] == "same-origin" && id == serverID && h.getErr == nil {
 		// A request that isn't a WebSocket's past the checks: 426, which
 		// the spec leaves out as the browser's own concern.
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := h.srv.Client().Do(req)
 		if err != nil {
 			h.t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func (h *harness) get(id string, headers map[string]string) (int, string) {
 		apitest.New(h.t).Check(h.t, req, resp.StatusCode, resp.Header, b)
 		return resp.StatusCode, string(b)
 	}
-	resp := apitest.New(h.t).Send(h.t, http.DefaultClient, req)
+	resp := apitest.New(h.t).Send(h.t, h.srv.Client(), req)
 	return resp.StatusCode, string(resp.Body)
 }
 

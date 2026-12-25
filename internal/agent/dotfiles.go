@@ -1060,16 +1060,19 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 	}
 	a.dots.Go(func() {
 		defer release()
-		defer o.mu.Unlock()
 		a.dotfilesRun(*life, *acct, h.Run)
+		// The run is over for the control server once it has the end, so
+		// another may start before the end goes out.
+		o.mu.Unlock()
+		a.sendDotfilesEnd()
 	})
 	return tunnel.DotfilesAnswer{Started: true}
 }
 
 // dotfilesRun runs the owner's dotfiles again, on their own limit, and
-// reports each command before it runs and then how the run ended, with
-// the end of what it printed, as a bootstrap step does, each message
-// with the run's id. The end is kept until a tunnel takes it.
+// reports each command before it runs, then keeps how the run ended for
+// sendDotfilesEnd, with the end of what it printed, as a bootstrap step
+// does, each message with the run's id.
 func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int64) {
 	ctx, cancel := context.WithTimeout(ctx, dotfilesTimeout)
 	defer cancel()
@@ -1100,11 +1103,10 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 	a.dotMu.Lock()
 	a.dotEnd, a.dotLast = end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
 	a.dotMu.Unlock()
-	a.sendDotfilesEnd()
 }
 
-// sendDotfilesEnd sends the end of a dotfiles run no tunnel took yet,
-// as when the tunnel was down when the run ended.
+// sendDotfilesEnd sends the end of a dotfiles run no tunnel took yet: as
+// the run ends, or later when the tunnel was down then.
 func (a *Agent) sendDotfilesEnd() {
 	a.dotMu.Lock()
 	defer a.dotMu.Unlock()

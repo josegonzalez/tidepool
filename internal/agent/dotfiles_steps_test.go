@@ -912,6 +912,9 @@ func TestAgentRunsDotfiles(t *testing.T) {
 		end = string(a.dotEnd)
 		return end != ""
 	})
+	// The end is kept a moment before the run is over, and the agent is
+	// busy until then.
+	a.boot.waitIdle(t.Context())
 	if !strings.Contains(end, `"status":"succeeded"`) {
 		t.Errorf("the end kept = %q", end)
 	}

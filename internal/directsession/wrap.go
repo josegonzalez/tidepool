@@ -443,6 +443,13 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 			cmd.Path = p
 		}
 	}
+	// Before the program starts: when the wrapper was started with SIGHUP
+	// ignored, as under nohup, the program would inherit that and outlive
+	// its hang-up until the kill. A signal the wrapper handles starts at
+	// its default in the program.
+	hups := make(chan os.Signal, 1)
+	signal.Notify(hups, syscall.SIGHUP)
+	defer signal.Stop(hups)
 	// gone says a write to the client failed: it went away.
 	gone := make(chan struct{}, 1)
 	var ptm *os.File
@@ -493,13 +500,11 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	}
 	ended := make(chan string, 2)
 	go w.link.watch(ended)
-	// A hang-up and a termination have channels of their own, so a burst
+	// A termination has a channel of its own, as a hang-up has, so a burst
 	// of window changes can't crowd them out.
-	hups, terms, winches := make(chan os.Signal, 1), make(chan os.Signal, 1), make(chan os.Signal, 1)
-	signal.Notify(hups, syscall.SIGHUP)
+	terms, winches := make(chan os.Signal, 1), make(chan os.Signal, 1)
 	signal.Notify(terms, syscall.SIGTERM)
 	signal.Notify(winches, syscall.SIGWINCH)
-	defer signal.Stop(hups)
 	defer signal.Stop(terms)
 	defer signal.Stop(winches)
 	// Window changes go to the agent from a goroutine of their own, only
