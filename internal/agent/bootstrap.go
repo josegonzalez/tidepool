@@ -846,7 +846,7 @@ func keepStart(s string, n int) string {
 }
 
 // errNoPlan means the control server has no plan for the agent: it
-// isn't a live server's.
+// isn't a live server's, or its server is terminating.
 var errNoPlan = errors.New("agent: the control server has no plan for this agent")
 
 // readPlan reads the agent's plan (GET /agent/bootstrap) with id.
@@ -875,14 +875,23 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 	go func() { a.heartbeats(ctx, gen.AgentHeartbeatPlan{}, plans); close(beating) }()
 	defer func() { <-beating }()
 	wait := Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand}
+	// none is whether the control server said it has no plan.
+	none := false
 	for ctx.Err() == nil {
 		rctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		seen := a.boot.epoch()
 		p, err := a.readPlan(rctx, id)
 		cancel()
 		if errors.Is(err, errNoPlan) {
-			a.log.Info("agent: the control server has no plan for this agent; nothing to bootstrap")
-			return
+			// A server that is going away has none, and gets one again when
+			// its terminate is given up (§7.9.5), so the agent goes on
+			// asking.
+			if !none {
+				a.log.Info("agent: the control server has no plan for this agent; asking again until it does")
+			}
+			none = true
+			a.sleep(ctx, wait.Next())
+			continue
 		}
 		if err == nil {
 			a.applyTrust(p)
