@@ -106,6 +106,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"sessions join": func() (cli.Command, error) {
 			return &SessionsJoinCommand{apiCommand: api()}, nil
 		},
+		"connect": func() (cli.Command, error) {
+			return &ConnectCommand{apiCommand: api()}, nil
+		},
 		"host-keys list": func() (cli.Command, error) {
 			return &HostKeysListCommand{apiCommand: api()}, nil
 		},
