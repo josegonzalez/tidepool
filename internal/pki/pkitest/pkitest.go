@@ -10,8 +10,8 @@ package pkitest
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
+	_ "embed" // the testing keys
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -22,26 +22,31 @@ import (
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
-// oidcKey is the OIDC signing key every Keys folder holds, made once per
-// test binary.
-var oidcKey = sync.OnceValue(func() []byte {
-	// GenerateKey fails only for sizes under 1024 bits.
-	k, _ := rsa.GenerateKey(rand.Reader, 3072)
-	der, _ := x509.MarshalPKCS8PrivateKey(k)
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-})
+// testingKeys are four RSA keys made for the tests: one of 3072 bits,
+// the size pki makes, and three of 2048. They sign nothing outside them.
+// Finding their primes in each test binary took a twentieth of the
+// tests' CPU time on CI. Their blocks are named TESTING KEY, as in Go's
+// own tests, so that no scanner takes them for leaked ones.
+//
+//go:embed testdata/oidc.pem
+var testingKeys []byte
 
-// spareOIDCKeys are more OIDC keys, made once per test binary, which
-// Generate hands out for rotations.
-var spareOIDCKeys = sync.OnceValue(func() [][]byte {
-	out := make([][]byte, 3)
-	for i := range out {
-		k, _ := rsa.GenerateKey(rand.Reader, 2048)
-		der, _ := x509.MarshalPKCS8PrivateKey(k)
-		out[i] = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+// oidcKeys are the testing keys as pki writes a key, each a PKCS #8 PEM
+// block.
+var oidcKeys = sync.OnceValue(func() [][]byte {
+	var out [][]byte
+	for b, rest := pem.Decode(testingKeys); b != nil; b, rest = pem.Decode(rest) {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: b.Bytes}))
 	}
 	return out
 })
+
+// oidcKey is the OIDC signing key every Keys folder holds.
+func oidcKey() []byte { return oidcKeys()[0] }
+
+// spareOIDCKeys are more OIDC keys, which Generate hands out for
+// rotations.
+func spareOIDCKeys() [][]byte { return oidcKeys()[1:] }
 
 // Generate returns generators for pki.Options.Generate that hand out
 // premade OIDC keys, so a test that rotates the OIDC key doesn't make an

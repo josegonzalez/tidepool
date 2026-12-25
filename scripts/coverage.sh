@@ -29,13 +29,24 @@ if [[ $# -eq 0 ]]; then
 fi
 
 raw="$(mktemp)"
-trap 'rm -f "$raw"' EXIT
+templates="$(mktemp -d)"
+trap 'rm -rf "$raw" "$templates"' EXIT
+
+# The test binaries of this run share one migrated database to copy
+# (internal/store/storetest) instead of each applying every migration.
+export TIDEPOOL_STORETEST_TEMPLATES="$templates"
+
+# A test binary built with the race detector waits a second before it
+# exits, so that a race of a goroutine left behind still shows. Half as
+# many binaries again as there are cores run at once to use that time.
+procs="$(getconf _NPROCESSORS_ONLN)"
+procs=$((procs + (procs + 1) / 2))
 
 # The SQLite engine (modernc.org/sqlite/lib, C translated to Go) is built
 # without the race detector's instrumentation, which made it most of the
 # tests' CPU time. Every other package keeps it; see docs/development.md
 # for why it is only that package.
-go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -count=1 -covermode=atomic -coverprofile="$raw" "$@"
+go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -p "$procs" -count=1 -covermode=atomic -coverprofile="$raw" "$@"
 
 module="$(go list -m)"
 

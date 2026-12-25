@@ -122,25 +122,51 @@ func readMarkup(src string) markup {
 			return dynamic
 		})
 	}
-	for _, t := range tagPattern.FindAllStringSubmatch(src, -1) {
-		e := element{tag: t[1]}
-		for _, a := range attrPattern.FindAllStringSubmatch(t[2], -1) {
-			name, value := a[1], a[2]
-			pair := name + `="` + value + `"`
-			m.attrs[name], m.attrs[pair] = true, true
-			e.attrs = append(e.attrs, name)
-			switch name {
-			case "class":
-				e.classes = append(e.classes, strings.Fields(value)...)
-			case "id":
-				e.id = value
-			case "type":
-				e.attrs = append(e.attrs, pair)
-			}
+	for _, t := range tagPattern.FindAllString(src, -1) {
+		r := readTag(t)
+		for _, a := range r.attrs {
+			m.attrs[a] = true
 		}
-		m.elements = append(m.elements, e)
+		m.elements = append(m.elements, r.element)
 	}
 	return m
+}
+
+// tag is an opening tag as readTag reads it: its element, and its
+// attributes by name and as name="value".
+type tag struct {
+	element element
+	attrs   []string
+}
+
+// tags are the tags read so far. The pages the tests read have most of
+// theirs in common, and reading each again took much of the tests' time.
+var tags sync.Map
+
+// readTag reads an opening tag.
+func readTag(text string) tag {
+	if r, ok := tags.Load(text); ok {
+		return r.(tag)
+	}
+	t := tagPattern.FindStringSubmatch(text)
+	r := tag{element: element{tag: t[1]}}
+	e := &r.element
+	for _, a := range attrPattern.FindAllStringSubmatch(t[2], -1) {
+		name, value := a[1], a[2]
+		pair := name + `="` + value + `"`
+		r.attrs = append(r.attrs, name, pair)
+		e.attrs = append(e.attrs, name)
+		switch name {
+		case "class":
+			e.classes = append(e.classes, strings.Fields(value)...)
+		case "id":
+			e.id = value
+		case "type":
+			e.attrs = append(e.attrs, pair)
+		}
+	}
+	tags.Store(text, r)
+	return r
 }
 
 // hasClass reports whether the element can have the class.
