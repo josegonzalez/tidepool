@@ -135,6 +135,11 @@ func TestSecretsStep(t *testing.T) {
 	}
 	unavailable := source("gone", "elsewhere", "x", "", true)
 	unavailable.Available = false
+	s.owner = &ownerSteps{}
+	s.owner.setSecretFiles(p.Account, map[string][]byte{"old": []byte("an earlier run's")})
+	if out, err := s.secrets(t.Context(), p); err != nil || out != "the server has no secret refs" || len(s.owner.secretFiles(p.Account)) != 0 {
+		t.Errorf("no refs again = %q, %v", out, err)
+	}
 	p.Secrets = &gen.AgentSecrets{Stores: v.stores(), Refs: []gen.AgentSecretRef{
 		{Source: source("npm", "Vault", "npm", "token", false), Env: new("NPM_TOKEN")},
 		{Source: source("netrc", "vault", "netrc", "text", false), File: new(".netrc"), Mode: new("0400")},
@@ -186,6 +191,11 @@ func TestSecretsStep(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(home, ".netrc")); err != nil || fi.Mode().Perm() != 0o400 {
 		t.Errorf(".netrc's mode: %v, %v", fi, err)
+	}
+	// What the files hold is kept for masking what the owner's commands
+	// print, and a run without secret files keeps none.
+	if got := s.owner.secretFiles(p.Account); !slices.Equal(got, []string{"machine x password " + secretValue}) {
+		t.Errorf("the files' values kept = %d", len(got))
 	}
 
 	// A template's secret that can't be fetched fails the step, naming
@@ -332,7 +342,29 @@ func TestHomeSeederFetchesSecrets(t *testing.T) {
 		held(".mine", source("mine", "vault", "denied", "", true)), held(".npmrc", source("npm", "vault", "npm", "token", true)))
 	h := testSeeder(t, s, home)
 	h.secrets = v.fetcher()
+	// The files that hold a secret are kept for masking what the
+	// owner's commands print, beside the secrets step's: those written,
+	// and never for a preview.
+	o := &ownerSteps{stateDir: t.TempDir()}
+	o.setSecretFiles(ada(false), map[string][]byte{".netrc": []byte("machine x password pw")})
+	h.held = o.setSeedSecretFiles
+	if _, err := h.apply(t.Context(), ada(false), true, nil); err != nil || len(o.secretFiles(ada(false))) != 1 {
+		t.Fatalf("a preview kept %q, %v", o.secretFiles(ada(false)), err)
+	}
 	res, err := h.apply(t.Context(), ada(false), false, nil)
+	if got := o.secretFiles(ada(false)); !slices.Equal(got, []string{"machine x password pw", secretValue, secretValue}) {
+		t.Errorf("the secret files kept = %d values", len(got))
+	}
+	if state, _ := os.ReadFile(filepath.Join(o.stateDir, secretFilesName)); !strings.Contains(string(state), `"seed_paths":["/home/ada/.cert","/home/ada/.npmrc"]`) ||
+		!strings.Contains(string(state), `"paths":["/home/ada/.netrc"]`) || strings.Contains(string(state), secretValue) {
+		t.Errorf("the state = %s", state)
+	}
+	// The secrets step's next run replaces its own, and leaves the
+	// seed's.
+	o.setSecretFiles(ada(false), nil)
+	if got := o.secretFiles(ada(false)); !slices.Equal(got, []string{secretValue, secretValue}) {
+		t.Errorf("after a run without secret refs, kept %d values", len(got))
+	}
 	if err != nil || res.WrittenCount != 3 || res.SkippedCount != 1 || res.Skipped[0].Path != ".mine" ||
 		res.Skipped[0].Reason != "the secret mine (store vault) couldn't be fetched: reading the secret: the store answered 403 Forbidden" {
 		t.Fatalf("apply = %+v, %v", res, err)
@@ -346,8 +378,9 @@ func TestHomeSeederFetchesSecrets(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".mine")); !os.IsNotExist(err) {
 		t.Errorf(".mine was written: %v", err)
 	}
-	if v.logins != 1 {
-		t.Errorf("%d logins for one store", v.logins)
+	// One login to the store for the preview, and one for the apply.
+	if v.logins != 2 {
+		t.Errorf("%d logins for one store in two applies", v.logins)
 	}
 	// A template's file whose secret can't be fetched fails the seed,
 	// so the step is tried again.

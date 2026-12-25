@@ -21,6 +21,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // CreateCommand creates a server.
@@ -31,6 +32,8 @@ type CreateCommand struct {
 	pause       string
 	dataSize    string
 	dataSnap    string
+	repo        string
+	branch      string
 	noWait      bool
 	queue       bool
 	waitTimeout time.Duration
@@ -72,9 +75,11 @@ func (c *CreateCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.pause, "pause", "", "pause the new server's idle and lifetime timers for this long, such as 4h")
 	f.StringVar(&c.dataSize, "data-size", "", "the size of a new data volume, such as 100G; the template's when left out, and a kept one keeps its size")
 	f.StringVar(&c.dataSnap, "data-snapshot", "", "restore a new data volume from one of your data volume snapshots, by id, as tidepool snapshots list shows it")
+	f.StringVar(&c.repo, "repo", "", "a repository to clone for you once the server is set up: an https:// or ssh:// URL, or git@host:path")
+	f.StringVar(&c.branch, "branch", "", "the branch or tag of --repo to check out; the repository's default when left out")
 	f.BoolVar(&c.noWait, "no-wait", false, "return once the server is created, without following it until it is running")
 	f.BoolVar(&c.queue, "queue", false, "when the template's provider is degraded, queue the server to be made once it recovers rather than refusing")
-	f.DurationVar(&c.waitTimeout, "wait-timeout", 15*time.Minute, "how long to follow the server until it is running")
+	f.DurationVar(&c.waitTimeout, "wait-timeout", 0, "how long to follow the server until it is running; 15m when left out, and as much longer as your dotfiles, repository and devcontainer may take when the server runs them")
 	return f
 }
 
@@ -99,6 +104,12 @@ func (c *CreateCommand) Run(args []string) int {
 		}
 		if c.dataSnap != "" {
 			body.DataSnapshot = &c.dataSnap
+		}
+		if c.repo != "" {
+			body.Repo = &c.repo
+		}
+		if c.branch != "" {
+			body.Branch = &c.branch
 		}
 		if c.queue {
 			body.Queue = &c.queue
@@ -138,12 +149,35 @@ const (
 	readTimeout = 3 * events.DefaultHeartbeat
 )
 
-// follower follows a server's stream for create.
+// defaultWait is how long create follows a server without
+// --wait-timeout, before the time the owner's own steps may take.
+const defaultWait = 15 * time.Minute
+
+// follower follows a server's stream: for create, until the server is
+// running, and for dotfiles run, until the run's last progress line.
 type follower struct {
-	c   *CreateCommand
+	c   *apiCommand
 	clk clock.Clock
 	v   gen.VM
 	id  string
+	// wait is how long the wait may take, and auto whether it grows by
+	// the limit of each of the owner's own steps (PRD §7.20) the server
+	// starts, as --wait-timeout wasn't given. timer ends the wait at
+	// ends.
+	wait     time.Duration
+	auto     bool
+	timer    clock.Timer
+	ends     time.Time
+	extended map[string]bool
+	// after is the progress line the wait starts after: lines up to it
+	// are skipped. until, when set, ends the wait at a progress line
+	// rather than a state; ended and endErr are what it said, and late
+	// what running out of time is called.
+	after  int64
+	until  func(e gen.VMEvent) (bool, error)
+	ended  bool
+	endErr error
+	late   string
 	// printed holds the ids of the progress lines printed.
 	printed map[int64]bool
 	// last is the id of the last event read, which a stream opened again
@@ -166,17 +200,28 @@ type follower struct {
 // with a reset, and the first one, read the server and its log again,
 // printing only the lines not printed yet.
 func (c *CreateCommand) follow(v gen.VM) (gen.VM, error) {
-	clk := c.clock
-	if clk == nil {
-		clk = clock.New()
+	f := &follower{c: &c.apiCommand, clk: c.clock, v: v, id: v.Id, wait: c.waitTimeout}
+	if f.wait <= 0 {
+		f.wait, f.auto = defaultWait, true
 	}
+	return f.run()
+}
+
+// run follows the server until the wait is over.
+func (f *follower) run() (gen.VM, error) {
+	c := f.c
+	if f.clk == nil {
+		f.clk = clock.New()
+	}
+	clk := f.clk
 	// The command's context, so an interrupt still ends the wait.
 	ctx, cancel := context.WithCancelCause(c.commandContext())
 	defer cancel(nil)
-	timer := clk.AfterFunc(c.waitTimeout, func() { cancel(errWaitTimeout) })
-	defer timer.Stop()
+	f.ends = clk.Now().Add(f.wait)
+	f.timer = clk.AfterFunc(f.wait, func() { cancel(errWaitTimeout) })
+	defer f.timer.Stop()
 
-	f := &follower{c: c, clk: clk, v: v, id: v.Id, printed: map[int64]bool{}, retry: firstRetry}
+	f.printed, f.retry, f.extended = map[int64]bool{}, firstRetry, map[string]bool{}
 	if done, err := f.done(); done {
 		return f.v, err
 	}
@@ -272,6 +317,9 @@ func (f *follower) stream(ctx context.Context, deadline clock.Timer) (bool, erro
 			if json.Unmarshal([]byte(ev.data), &e) == nil {
 				f.print(e)
 			}
+			if done, err := f.done(); done {
+				return true, err
+			}
 		case "state":
 			var v gen.VM
 			if json.Unmarshal([]byte(ev.data), &v) == nil {
@@ -353,10 +401,14 @@ func (f *follower) catchUp(ctx context.Context) (bool, error) {
 // id rather than by order, since a stream may carry a line after one
 // with a higher id.
 func (f *follower) print(e gen.VMEvent) {
-	if f.printed[e.Id] {
+	if f.printed[e.Id] || e.Id <= f.after {
 		return
 	}
 	f.printed[e.Id] = true
+	f.extend(e)
+	if f.until != nil && !f.ended {
+		f.ended, f.endErr = f.until(e)
+	}
 	if f.c.IsQuiet() || f.c.IsJSON() {
 		return
 	}
@@ -373,11 +425,35 @@ func (f *follower) print(e gen.VMEvent) {
 	f.c.Ui.Info(e.At.Local().Format("15:04:05") + "  " + text)
 }
 
+// extend gives the wait the time one of the owner's own steps may take
+// when the server starts it, once per step, unless --wait-timeout said
+// how long to wait.
+func (f *follower) extend(e gen.VMEvent) {
+	if !f.auto || e.Step == nil || e.Status == nil || *e.Status != gen.BootstrapStatusStarted || f.extended[string(*e.Step)] {
+		return
+	}
+	limit := vms.OwnerStepTime(string(*e.Step))
+	if limit == 0 {
+		return
+	}
+	f.extended[string(*e.Step)] = true
+	f.wait, f.ends = f.wait+limit, f.ends.Add(limit)
+	f.timer.Reset(f.ends.Sub(f.clk.Now()))
+}
+
 // done reports whether the server is done waiting for: running, or a
 // state it won't reach running from on its own, which fails the wait.
+// A wait for a progress line is done at that line, or when the server
+// stops running.
 func (f *follower) done() (bool, error) {
 	v := f.v
 	hint := fmt.Sprintf("See its progress log with `tidepool info %s --events`.", v.Id)
+	if f.until != nil {
+		if !f.ended && v.State != gen.VMState("running") {
+			return true, command.NewUserError(fmt.Sprintf("server %s is %s, so %s ended with it", v.Name, v.State, f.late), hint)
+		}
+		return f.ended, f.endErr
+	}
 	switch v.State {
 	case gen.VMState("running"):
 		return true, nil
@@ -394,8 +470,12 @@ func (f *follower) done() (bool, error) {
 // failed returns the error a wait ends with when err broke it: running
 // out of --wait-timeout says so, and anything else is err.
 func (f *follower) failed(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errWaitTimeout) && f.until != nil {
+		return command.NewUserError(fmt.Sprintf("%s on %s didn't end within %s", f.late, f.v.Name, f.wait),
+			fmt.Sprintf("See the server's progress log with `tidepool info %s --events`.", f.v.Id))
+	}
 	if errors.Is(context.Cause(ctx), errWaitTimeout) {
-		return command.NewUserError(fmt.Sprintf("server %s is still %s after %s", f.v.Name, f.v.State, f.c.waitTimeout),
+		return command.NewUserError(fmt.Sprintf("server %s is still %s after %s", f.v.Name, f.v.State, f.wait),
 			fmt.Sprintf("Check on it with `tidepool info %s`.", f.v.Id))
 	}
 	return err

@@ -117,6 +117,9 @@ type Volume struct {
 	// Scratch marks a snapshot_copy home: a server's own copy of the
 	// owner's home, deleted at its terminate (§7.9.3).
 	Scratch bool
+	// seedCopy marks a planned home made from the template's seed
+	// snapshot rather than a home of the owner's (seededAt).
+	seedCopy bool
 	// DeleteAfter is when an unattached data volume expires (§7.29),
 	// zero for none.
 	DeleteAfter time.Time
@@ -402,7 +405,7 @@ func (s *Service) planHomeSeedTx(ctx context.Context, tx *sql.Tx, vol *Volume, o
 	if err != nil {
 		return err
 	}
-	vol.SourceSnapshotID, vol.SizeBytes = snap.ID, max(vol.SizeBytes, snap.SourceSizeBytes)
+	vol.SourceSnapshotID, vol.SizeBytes, vol.seedCopy = snap.ID, max(vol.SizeBytes, snap.SourceSizeBytes), true
 	return nil
 }
 

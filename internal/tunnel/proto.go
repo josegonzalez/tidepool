@@ -122,6 +122,12 @@ const (
 	// agent's reply. The agent then writes a HomeApplyAnswer as JSON and
 	// closes the stream; an agent of a version without it refuses it.
 	TypeHomeApply = "home_apply"
+	// TypeDotfiles asks the agent to run its owner's dotfiles again (PRD
+	// §7.20.1). The agent starts the run, writes a DotfilesAnswer as
+	// JSON at once and closes the stream; the run goes on without it
+	// and reports in dotfiles messages. An agent of a version without it
+	// refuses it.
+	TypeDotfiles = "dotfiles"
 )
 
 // UnmountResult is what an unmount stream's agent writes once its
@@ -228,6 +234,19 @@ type HomeApplyAnswer struct {
 	Error  string          `json:"error,omitempty"`
 }
 
+// MaxDotfilesAnswer bounds a dotfiles stream's answer.
+const MaxDotfilesAnswer = 4 << 10
+
+// DotfilesAnswer is what a dotfiles stream answers: that a run of the
+// owner's dotfiles started, that one is under way already, or why the
+// agent couldn't start one. A stream that only asks (Header.Probe)
+// answers whether one is under way: Busy, or neither.
+type DotfilesAnswer struct {
+	Started bool   `json:"started,omitempty"`
+	Busy    bool   `json:"busy,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
 // MaxNotice bounds a notice stream's message.
 const MaxNotice = 1 << 10
 
@@ -240,6 +259,11 @@ type Header struct {
 	Message string `json:"message,omitempty"`
 	// Confirm makes a home_apply stream write the files.
 	Confirm bool `json:"confirm,omitempty"`
+	// Run is the id of the run a dotfiles stream starts, which the
+	// agent's dotfiles messages about it carry. Probe makes the stream
+	// only ask whether a run is under way, starting none.
+	Run   int64 `json:"run,omitempty"`
+	Probe bool  `json:"probe,omitempty"`
 }
 
 // Reply answers a stream the control server opens: OK, or why not.
@@ -269,12 +293,16 @@ const (
 	// MessageHome is AgentHomeMessage: a network home mounted again
 	// outside a bootstrap run (PRD §7.9.6).
 	MessageHome = "home"
+	// MessageDotfiles is AgentDotfilesMessage: the progress of a run of
+	// the owner's dotfiles the control server asked for (PRD §7.20.1).
+	MessageDotfiles = "dotfiles"
 
 	MaxStepBody      = 8 << 10
 	MaxBootstrapBody = 2 << 10
 	MaxHeartbeatBody = 4 << 10
 	MaxHostKeysBody  = 16 << 10
 	MaxHomeBody      = 8 << 10
+	MaxDotfilesBody  = 8 << 10
 )
 
 // Hello is MessageHello's body: the agent's version and architecture,

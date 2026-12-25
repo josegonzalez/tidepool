@@ -27,11 +27,14 @@ import (
 // there is nothing to seed.
 
 // seededAt is a new volume's seeded_at: a home made from a snapshot
-// (restored, copied, or the template's seed snapshot) holds that home's
-// files already, so it counts as seeded and the seed never overwrites
-// them.
+// of a home of the owner's (restored or copied) holds that home's files
+// already, so it counts as seeded: the seed never overwrites them, and
+// the owner's dotfiles ran in it. One made from the template's seed
+// snapshot holds the template's files and is new still, for the
+// owner's dotfiles (§7.20.1); the home_seed step doesn't run in volume
+// mode whatever it says.
 func seededAt(vol Volume, now time.Time) any {
-	if vol.Kind == VolumeHome && vol.SourceSnapshotID != "" {
+	if vol.Kind == VolumeHome && vol.SourceSnapshotID != "" && !vol.seedCopy {
 		return now
 	}
 	return nil
@@ -101,41 +104,49 @@ func (l *applyLimiter) take(userID string, preview bool, now time.Time) (func(),
 	}, nil
 }
 
-// homeSeedPlan says whether the server's run seeds its owner's home,
-// and how.
-func (s *Service) homeSeedPlan(ctx context.Context, id string, set config.TemplateSettings) (*HomeSeedPlan, error) {
-	if set.HomeSeed.Mode != "files" {
-		// Volume mode: the home starts as the seed snapshot's copy.
-		return nil, nil
-	}
+// newHome is whether a server's home is new, for the steps that run
+// only then: home_seed and dotfiles (§7.20.1).
+type newHome struct {
+	// isNew is whether the home may be new, and ask whether only the
+	// run can tell: a sync restore that found no manifest, or the mount
+	// script's TIDEPOOL_HOME_NEW.
+	isNew, ask bool
+	// userSeed is whether the owner has home files or archives.
+	userSeed bool
+}
+
+// homeNew reads whether the server's home is new.
+func (s *Service) homeNew(ctx context.Context, id string, set config.TemplateSettings) (newHome, error) {
 	var vmSeeded, volSeeded sql.NullTime
-	var hasVol, userSeed bool
+	var hasVol bool
+	var h newHome
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.home_seeded_at, vol.id IS NOT NULL, vol.seeded_at,
 		EXISTS (SELECT 1 FROM home_files f WHERE f.user_id = v.owner_id) OR EXISTS (SELECT 1 FROM home_archives a WHERE a.user_id = v.owner_id)
 		FROM vms v LEFT JOIN volumes vol ON vol.attached_vm_id = v.id AND vol.kind = 'home' WHERE v.id = ?`, id).
-		Scan(&vmSeeded, &hasVol, &volSeeded, &userSeed)
+		Scan(&vmSeeded, &hasVol, &volSeeded, &h.userSeed)
 	if err != nil {
-		return nil, err
-	}
-	if len(set.HomeFiles) == 0 && !userSeed {
-		return nil, nil
+		return h, err
 	}
 	switch {
 	case set.Home.Mode == "sync" || set.Home.Mode == "network":
-		// The agent knows whether the home is new: a sync restore that
-		// found no manifest, or the mount script's TIDEPOOL_HOME_NEW.
-		if vmSeeded.Valid {
-			return nil, nil
-		}
-		return &HomeSeedPlan{OnlyIfNew: true}, nil
+		// The agent knows whether the home is new.
+		h.isNew, h.ask = !vmSeeded.Valid, !vmSeeded.Valid
 	case hasVol:
-		if volSeeded.Valid {
-			return nil, nil
-		}
-	case vmSeeded.Valid:
-		return nil, nil
+		h.isNew = !volSeeded.Valid
+	default:
+		h.isNew = !vmSeeded.Valid
 	}
-	return &HomeSeedPlan{}, nil
+	return h, nil
+}
+
+// homeSeedPlan says whether the server's run seeds its owner's home,
+// and how.
+func homeSeedPlan(h newHome, set config.TemplateSettings) *HomeSeedPlan {
+	// Volume mode: the home starts as the seed snapshot's copy.
+	if set.HomeSeed.Mode != "files" || (len(set.HomeFiles) == 0 && !h.userSeed) || !h.isNew {
+		return nil
+	}
+	return &HomeSeedPlan{OnlyIfNew: h.ask}
 }
 
 // homeSeededTx records that the server's home is no longer new: its
@@ -144,11 +155,15 @@ func (s *Service) homeSeedPlan(ctx context.Context, id string, set config.Templa
 // got a temporary local home (§7.9.6): the network home it couldn't
 // mount gets its own answer when a later run mounts it. Nor does a sync
 // reader's run (§7.9.5), which never seeds: the server's first run as
-// the writer asks again.
+// the writer asks again. Nor does a job's server (§7.31), which runs no
+// dotfiles: a home volume it used is new still for the owner's first
+// server of their own. Nor does a run whose dotfiles step couldn't read
+// the owner's settings (dotfiles_pending), so the next run tries again.
 func (s *Service) homeSeededTx(ctx context.Context, tx *sql.Tx, id string) error {
 	now := s.clock.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE vms SET home_seeded_at = coalesce(home_seeded_at, ?) WHERE id = ? AND coalesce(owner_id, '') != ''
-		AND coalesce(pool_state, '') != ? AND home_mode != ? AND sync_role != ?`, now, id, PoolUnclaimed, HomeLocal, SyncReader)
+		AND coalesce(pool_state, '') != ? AND home_mode != ? AND sync_role != ? AND is_job = 0 AND dotfiles_pending = 0`,
+		now, id, PoolUnclaimed, HomeLocal, SyncReader)
 	if err != nil {
 		return err
 	}

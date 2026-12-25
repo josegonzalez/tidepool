@@ -180,7 +180,7 @@ func TestSyncRestoreNotesNew(t *testing.T) {
 	r := &fakeRunner{}
 	s, _ := newSyncer(r, clock.NewFake(time.Now()))
 	var notes []bool
-	s.noteNew = func(isNew bool) { notes = append(notes, isNew) }
+	s.noteNew = func(isNew, writer bool) { notes = append(notes, isNew && writer) }
 	c := &syncControl{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

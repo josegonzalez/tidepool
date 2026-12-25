@@ -59,9 +59,14 @@ var ErrProtocol = errors.New("tunnel: the agent broke the protocol")
 // included, and one more each messageEvery, per agent across its
 // tunnels, so reconnecting doesn't refill it. An agent that sends faster
 // closes its tunnel, so it can't flood the control server or the
-// progress log.
+// progress log. The burst holds what an agent sends at once when it
+// does nothing wrong: the largest plan's run, of 10 steps at 2 messages
+// each with a hello, a bootstrap result, host keys and a heartbeat, a
+// dotfiles run right after it, and the start of the next run, with
+// what comes beside them: a retry's line, a network home's report, a
+// heartbeat and host keys again (TestMessageBurstFitsARun).
 const (
-	messageBurst = 16
+	messageBurst = 40
 	messageEvery = time.Second
 )
 
@@ -270,6 +275,56 @@ func HomeApplyAgent(ctx context.Context, h *Hub, agent pki.Identity, prev *homes
 		return homeseed.Result{}, ErrNoTunnel
 	}
 	return t.HomeApply(ctx, prev)
+}
+
+// ErrDotfilesUnanswered means the agent took a dotfiles stream and its
+// answer didn't come: it may have started the run.
+var ErrDotfilesUnanswered = errors.New("tunnel: the agent's answer to the dotfiles stream was lost")
+
+// DotfilesTimeout bounds how long an agent takes to answer a dotfiles
+// stream, which it does once the run started.
+const DotfilesTimeout = 30 * time.Second
+
+// Dotfiles asks the agent to start a run of its owner's dotfiles (PRD
+// §7.20.1) and returns its answer, Started or Busy: an agent that
+// doesn't take dotfiles streams answers ErrRefused, and one that
+// couldn't start them an error with its reason.
+func (t *Tunnel) Dotfiles(ctx context.Context, run int64) (DotfilesAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, DotfilesTimeout)
+	defer cancel()
+	probe := run == 0
+	c, err := t.open(ctx, Header{Type: TypeDotfiles, Run: run, Probe: probe})
+	if err != nil {
+		return DotfilesAnswer{}, err
+	}
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	var ans DotfilesAnswer
+	if err := json.NewDecoder(io.LimitReader(c, MaxDotfilesAnswer)).Decode(&ans); err != nil {
+		// The agent took the stream, so it may have started the run.
+		return DotfilesAnswer{}, errors.Join(ErrDotfilesUnanswered, ctx.Err(), fmt.Errorf("tunnel: reading the agent's dotfiles answer: %w", err))
+	}
+	if probe && ans.Error == "" && !ans.Started {
+		return ans, nil
+	}
+	if ans.Error != "" || ans.Started == ans.Busy || probe {
+		if ans.Error == "" {
+			ans.Error = "its answer says neither that a run started nor that one is under way"
+		}
+		return DotfilesAnswer{}, fmt.Errorf("tunnel: the agent couldn't run the dotfiles: %s", clip(ans.Error))
+	}
+	return ans, nil
+}
+
+// DotfilesAgent is Dotfiles for the agent's open tunnel, ErrNoTunnel
+// when it has none.
+func DotfilesAgent(ctx context.Context, h *Hub, agent pki.Identity, run int64) (DotfilesAnswer, error) {
+	t, ok := h.Get(agent)
+	if !ok {
+		return DotfilesAnswer{}, ErrNoTunnel
+	}
+	return t.Dotfiles(ctx, run)
 }
 
 // open opens a stream with the header and returns it once the agent has

@@ -131,6 +131,44 @@ func TestClaimDefersThePlan(t *testing.T) {
 	}
 }
 
+// TestHoldKeepsAnUpgradeWaiting: what holds the booter, as a dotfiles
+// run the owner asked for, keeps an upgrade from claiming it until every
+// hold is given back, and can't be taken during an upgrade.
+func TestHoldKeepsAnUpgradeWaiting(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	one, ok := b.hold()
+	two, ok2 := b.hold()
+	if !ok || !ok2 || !b.busy() || b.claim() {
+		t.Fatal("a held booter was claimed")
+	}
+	claimed := make(chan bool, 1)
+	go func() { claimed <- b.claimWhenIdle(t.Context()) }()
+	one()
+	one()
+	if b.claim() {
+		t.Fatal("claimed with a hold left")
+	}
+	two()
+	if !<-claimed {
+		t.Fatal("no claim after the holds")
+	}
+	if _, ok := b.hold(); ok {
+		t.Error("held during an upgrade")
+	}
+	b.release()
+	three, ok := b.hold()
+	if !ok {
+		t.Fatal("no hold after the upgrade gave up")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if b.claimWhenIdle(ctx) {
+		t.Error("claimed a held booter after ctx ended")
+	}
+	three()
+}
+
 // TestRollbackWaitsForTheBootstrap has a binary on trial whose tunnel is
 // refused while its bootstrap runs: it rolls back once the run ends.
 func TestRollbackWaitsForTheBootstrap(t *testing.T) {

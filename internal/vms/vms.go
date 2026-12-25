@@ -215,6 +215,11 @@ type VM struct {
 	// template's home mode, as its template attaches no volumes to jobs.
 	Job  bool
 	Bare bool
+	// Repo is the repository the server was created with, which its
+	// agent clones for the owner (§7.20), and Branch the branch or tag it
+	// checks out; "" for none and for the repository's default.
+	Repo   string
+	Branch string
 }
 
 // Warm pool states of a server (§7.5).
@@ -312,8 +317,13 @@ type Options struct {
 	// HomeApply asks a server's agent to apply its owner's home seed,
 	// through its tunnel (§7.9.2.1). Nil answers ErrNoHomeApply.
 	HomeApply HomeApplier
-	Clock     clock.Clock
-	Logger    *slog.Logger
+	// Dotfiles holds users' dotfiles settings (§7.20.1). Nil runs none.
+	Dotfiles DotfilesSource
+	// DotfilesRun asks a server's agent to run its owner's dotfiles
+	// again, through its tunnel. Nil answers ErrNoDotfilesRun.
+	DotfilesRun DotfilesRunner
+	Clock       clock.Clock
+	Logger      *slog.Logger
 }
 
 // Service manages servers.
@@ -364,6 +374,9 @@ type Service struct {
 	secrets   SecretSource
 	homeApply HomeApplier
 	applies   applyLimiter
+	dotfiles  DotfilesSource
+	dotRun    DotfilesRunner
+	dotRuns   runLimiter
 	beats     heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
@@ -391,7 +404,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
 		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, syncPush: o.SyncPush,
 		objHTTP: o.ObjectStorageHTTP, unmount: o.Unmount, homeCreds: o.HomeCredentials,
-		homes: o.Homes, secrets: o.Secrets, homeApply: o.HomeApply, clock: o.Clock, log: o.Logger}
+		homes: o.Homes, secrets: o.Secrets, homeApply: o.HomeApply, dotfiles: o.Dotfiles, dotRun: o.DotfilesRun, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -510,7 +523,7 @@ const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.te
 	v.lifetime_extension_seconds,
 	v.agent_missing_at IS NOT NULL AND v.state = 'running',
 	EXISTS (SELECT 1 FROM jobs j WHERE j.vm_id = v.id AND j.state = 'pending' AND j.held_by IS NOT NULL),
-	coalesce(v.pool_state, ''), v.is_job, v.bare_home`
+	coalesce(v.pool_state, ''), v.is_job, v.bare_home, v.repo, v.repo_branch`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -525,7 +538,7 @@ func scanVM(r scanner) (VM, error) {
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
 		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension, &v.AgentMissing,
-		&v.WaitingForProvider, &v.Pool, &v.Job, &v.Bare); err != nil {
+		&v.WaitingForProvider, &v.Pool, &v.Job, &v.Bare, &v.Repo, &v.Branch); err != nil {
 		return VM{}, err
 	}
 	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}

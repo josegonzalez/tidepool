@@ -29,8 +29,10 @@ import (
 // (§7.9.6, StepNetworkMount in networkhome.go, only for a network home),
 // the owner's account is made, and a sync home is restored into it
 // (§7.9.5, StepSyncRestore in sync.go), only for a sync home server, the
-// server's secrets are fetched (§7.19, StepSecrets in secrets.go), and a
-// new home is seeded (§7.9.2.1, homeseed.go).
+// server's secrets are fetched (§7.19, StepSecrets in secrets.go), a
+// new home is seeded (§7.9.2.1, homeseed.go), the owner's dotfiles run
+// in a new home, the repository the server was created with is cloned,
+// and its devcontainer is built (§7.20, repo.go).
 const (
 	StepMounts      = "mounts"
 	StepSSHD        = "sshd"
@@ -39,7 +41,8 @@ const (
 )
 
 // Steps lists the steps in order.
-var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore, StepSecrets, StepHomeSeed}
+var Steps = []string{StepMounts, StepSSHD, StepSetupScript, StepNetworkMount, StepAccount, StepSyncRestore, StepSecrets, StepHomeSeed,
+	StepDotfiles, StepRepo, StepDevcontainer}
 
 // A step's statuses in the progress log.
 const (
@@ -131,6 +134,12 @@ type Plan struct {
 	// Secrets is what the secrets step fetches (§7.19), nil when the
 	// server has no secret refs. It holds no value.
 	Secrets *SecretsPlan
+	// Dotfiles is set when the run runs the owner's dotfiles (§7.20.1).
+	Dotfiles *DotfilesPlan
+	// Repo is the repository the server was created with (§7.20), nil
+	// for none, and Devcontainer whether its devcontainer is built.
+	Repo         *RepoPlan
+	Devcontainer bool
 }
 
 // Account is a user's account on a server.
@@ -183,16 +192,18 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		homeMode     string
 		loginShell   string
 		name         string
-		bare         bool
+		bare, isJob  bool
+		repo, branch string
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, ''), v.name, v.bare_home FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, ''), v.name, v.bare_home,
+		v.repo, v.repo_branch, v.is_job FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
 		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
-			&claimPending, &homeMode, &loginShell, &name, &bare)
+			&claimPending, &homeMode, &loginShell, &name, &bare, &repo, &branch, &isJob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -239,9 +250,23 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		if err := s.fillNetworkHome(ctx, p.NetworkHome, ownerID, homeMode); err != nil {
 			return Plan{}, fmt.Errorf("vms: reading the network home of %s: %w", id, err)
 		}
-		if p.HomeSeed, err = s.homeSeedPlan(ctx, id, set); err != nil {
+		home, err := s.homeNew(ctx, id, set)
+		if err != nil {
 			return Plan{}, fmt.Errorf("vms: reading whether the home of %s is new: %w", id, err)
 		}
+		p.HomeSeed = homeSeedPlan(home, set)
+		kind := ""
+		switch {
+		case p.Sync != nil:
+			kind = "sync"
+		case p.NetworkHome != nil:
+			kind = "network"
+		}
+		if p.Dotfiles, err = s.dotfilesPlan(ctx, id, ownerID, home, isJob, kind); err != nil {
+			return Plan{}, fmt.Errorf("vms: reading the dotfiles of %s's owner: %w", id, err)
+		}
+		p.Repo = repoPlan(repo, branch, login, p.Volumes)
+		p.Devcontainer = p.Repo != nil && set.Devcontainers
 		// Secrets, like home credentials, are the owner's: an unclaimed
 		// pool server has none (§7.5).
 		ss, err := s.serverSecrets(ctx, ownerID, set, secrets.Vars{Username: username, ServerName: name, ServerID: id, TemplateName: cur.Name})
@@ -278,6 +303,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		case step == StepNetworkMount && p.NetworkHome == nil:
 		case step == StepHomeSeed && p.HomeSeed == nil:
 		case step == StepSecrets && p.Secrets == nil:
+		case step == StepDotfiles && p.Dotfiles == nil:
+		case step == StepRepo && p.Repo == nil:
+		case step == StepDevcontainer && !p.Devcontainer:
 		case step == StepAccount && unclaimed:
 			// A pool server waits for its user: a claim makes the account.
 		default:
@@ -316,7 +344,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 			}
 			run = sql.NullString{String: newID(), Valid: true}
 			if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrap_run = ?, bootstrap_steps = ?, bootstrap_token = ?,
-				bootstrap_lines = 0, home_lines = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
+				bootstrap_lines = 0, home_lines = 0, dotfiles_pending = 0 WHERE id = ?`, run.String, strings.Join(p.Steps, ","), nullStr(token), id); err != nil {
 				return err
 			}
 			if err := s.eventTx(ctx, tx, id, eventBootstrap, "the agent connected and is bootstrapping the server"); err != nil {
@@ -370,6 +398,11 @@ type StepReport struct {
 	// Home is the home a network_mount step's success got: HomeNetwork,
 	// or HomeLocal for a temporary home (§7.9.6); "" otherwise.
 	Home string
+	// DotfilesPending says the owner's home still waits for their
+	// dotfiles (§7.20.1): a sync_restore or network_mount step's success
+	// that found the home new, or a dotfiles step's that couldn't read
+	// the owner's settings.
+	DotfilesPending bool
 }
 
 // ReportStep adds a step's line to the progress log of the server's
@@ -378,13 +411,18 @@ type StepReport struct {
 // isn't provisioning or bootstrapping, is dropped, and so is every line
 // past a run's MaxRunLines. An unknown status, or a step that isn't
 // one of the run's, is ErrBadReport, and so is a home on any report but
-// a network_mount step's success. The home a network_mount step got is
-// recorded even past the run's lines (networkHomeTx).
+// a network_mount step's success, or pending dotfiles on any but a
+// sync_restore, network_mount or dotfiles step's. The home a
+// network_mount step got is recorded even past the run's lines
+// (networkHomeTx), and so are a home's pending dotfiles.
 func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error {
 	if !slices.Contains(Steps, r.Step) || !slices.Contains(Statuses, r.Status) {
 		return ErrBadReport
 	}
 	if r.Home != "" && (r.Step != StepNetworkMount || r.Status != StatusSucceeded || (r.Home != HomeNetwork && r.Home != HomeLocal)) {
+		return ErrBadReport
+	}
+	if r.DotfilesPending && (r.Status != StatusSucceeded || (r.Step != StepSyncRestore && r.Step != StepNetworkMount && r.Step != StepDotfiles)) {
 		return ErrBadReport
 	}
 	detail := Printable(r.Detail, MaxDetail)
@@ -403,9 +441,16 @@ func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error
 				return err
 			}
 		}
-		// The home is seeded once its step succeeds, whatever the rest of
-		// the run does, so a later run doesn't seed it again.
-		if r.Step == StepHomeSeed && r.Status == StatusSucceeded {
+		if r.Status == StatusSucceeded {
+			if err := s.dotfilesPendingTx(ctx, tx, id, ru.steps, r); err != nil {
+				return err
+			}
+		}
+		// The home is seeded once the last of its steps succeeds, whatever
+		// the rest of the run does, so a later run doesn't seed it or run
+		// the owner's dotfiles again: home_seed, or dotfiles after it.
+		// Dotfiles whose settings couldn't be read leave it new.
+		if r.Status == StatusSucceeded && (r.Step == StepDotfiles || (r.Step == StepHomeSeed && !slices.Contains(ru.steps, StepDotfiles))) {
 			if err := s.homeSeededTx(ctx, tx, id); err != nil {
 				return err
 			}

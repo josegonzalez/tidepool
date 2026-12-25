@@ -265,6 +265,15 @@
         </form>
       </section>
       {{- end}}
+      {{- if .DotfilesRun}}
+      <section class="card" aria-labelledby="dotfiles-heading" data-dotfiles>
+        <div class="card-head"><h2 id="dotfiles-heading">Dotfiles</h2><span class="grow"></span><a class="muted small" href="/account/dotfiles">Your dotfiles</a></div>
+        <form method="post" action="/vms/{{$vm.ID}}/dotfiles/run" class="home-apply">
+          <p class="muted">Your dotfiles and setup script ran when this home was new. Run them again to bring it up to date: they run on the server for up to 10 minutes, and the progress log below shows each step and the end of what they printed.</p>
+          <button class="btn" type="submit">Run dotfiles again</button>
+        </form>
+      </section>
+      {{- end}}
       <section class="card" aria-labelledby="progress-heading">
         <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
         <ol class="progress-log">
@@ -328,6 +337,9 @@
           <dt class="muted">Owner</dt><dd>{{$vm.Owner}}</dd>
           <dt class="muted">Template</dt><dd>{{if $vm.TemplateHref}}<a id="vm-template" href="{{$vm.TemplateHref}}">{{$vm.Template}} v{{$vm.TemplateVersion}}</a>{{else}}{{$vm.Template}} v{{$vm.TemplateVersion}}{{end}}</dd>
           <dt class="muted">Provider</dt><dd>{{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}}</dd>
+          {{- with $vm.Repo}}
+          <dt class="muted">Repository</dt><dd class="mono wrap" data-repo>{{.}}{{with $vm.Branch}} ({{.}}){{end}}</dd>
+          {{- end}}
           <dt class="muted">Arch</dt><dd>{{$vm.Arch}}</dd>
           <dt class="muted">Created</dt><dd><time datetime="{{$vm.Created.ISO}}">{{$vm.CreatedAt}}</time></dd>
           {{- with $vm.InstanceID}}

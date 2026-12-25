@@ -81,6 +81,9 @@ type steps struct {
 	seeder *homeSeeder
 	// fetcher fetches the server's secrets from their stores (§7.19).
 	fetcher *secretFetcher
+	// owner runs the owner's dotfiles, repository clone and
+	// devcontainer (§7.20).
+	owner *ownerSteps
 	// installs remembers the login shells whose install failed for good
 	// (§7.9.2); each install is tried on every run when nil.
 	installs *shellInstalls

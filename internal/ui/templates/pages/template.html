@@ -84,6 +84,9 @@
           <div class="tf{{if .Set}} tf-set{{end}}{{if .Error}} tf-error{{end}}{{if eq .Input "textarea"}} tf-wide{{end}}" data-key="{{.Key}}" data-default="{{.Default}}" data-published="{{.Published}}" data-published-set="{{.PublishedSet}}">
             {{- if eq .Input "check"}}
             <label class="tf-check"><input type="checkbox" name="f.{{.Key}}" value="true"{{if .Checked ""}} checked{{end}}>{{.Label}}</label>
+            {{- if eq .Key "sudo"}}
+            <p class="notice notice-warn tf-warning" role="status" data-docker-root-warning x-show="dockerRoot"{{if not $.Page.DockerRoot}} x-cloak{{end}}>devcontainers without owner sudo: a devcontainer needs the owner in the docker group, and the docker group makes the owner root on the server.</p>
+            {{- end}}
             {{- else if eq .Input "checks"}}
             <span class="tf-group" role="group" aria-label="{{.Label}}">{{.Label}}
               {{- $f := .}}{{range .Options}}

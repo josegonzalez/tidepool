@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/dotfiles"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -41,6 +42,7 @@ type site struct {
 	creds  *homecreds.Service
 	homes  *homefiles.Service
 	stores *secretstores.Service
+	dots   *dotfiles.Service
 	u      *UI
 }
 
@@ -90,9 +92,10 @@ func newSiteOn(t *testing.T, st *store.Store, fake *clock.Fake, keys func(*store
 	s.homes = homefiles.New(homefiles.Options{Store: st, Recorder: rec, Clock: fake})
 	s.stores = secretstores.New(secretstores.Options{Store: st, Recorder: rec, Clock: fake,
 		Config: func() *config.Config { return s.cfg }, Templates: tpl.SecretStoreUsers})
+	s.dots = dotfiles.New(dotfiles.Options{Store: st, Recorder: rec, Clock: fake})
 	o := Options{Logger: logger, Auth: svc, Audit: rec, Templates: tpl, Providers: prov, Clock: fake,
 		Config: func() *config.Config { return s.cfg }, HomeCredentials: s.creds,
-		Homes: s.homes, Secrets: s.stores}
+		Homes: s.homes, Secrets: s.stores, Dotfiles: s.dots}
 	if keys != nil {
 		o.Keys = keys(st, fake)
 	}

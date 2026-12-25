@@ -78,6 +78,10 @@ document.addEventListener("alpine:init", () => {
     // privileged shows the warning that a privileged server is root on
     // its host.
     privileged: false,
+    // dockerRoot shows the warning that devcontainers put the owner in
+    // the docker group, which is root on the server, though the
+    // template gives them no sudo (tplpages.go DockerRoot).
+    dockerRoot: false,
 
     init() {
       this.initialName = this.$refs.name ? this.$refs.name.dataset.published || "" : "";
@@ -134,6 +138,7 @@ document.addEventListener("alpine:init", () => {
     recount() {
       const inherit = [];
       const keys = [];
+      const checked = {};
       this.fields().forEach((el) => {
         const key = el.dataset.key;
         const set = el.classList.contains("tf-set");
@@ -144,6 +149,7 @@ document.addEventListener("alpine:init", () => {
         if (key === "provider_options") {
           this.privileged = setsPrivileged(value);
         }
+        checked[key] = value === "true";
         const was = this.initial[key];
         if (was && (was.value !== value || was.set !== set)) {
           keys.push(set ? fieldName(key) + " (" + (value === "" ? "empty" : value) + ")" : fieldName(key) + " (inherits)");
@@ -152,6 +158,7 @@ document.addEventListener("alpine:init", () => {
       if (this.$refs.name && this.$refs.name.value !== this.initialName) {
         keys.unshift("name (" + this.$refs.name.value + ")");
       }
+      this.dockerRoot = checked.devcontainers === true && checked.sudo === false;
       this.$refs.inherit.value = inherit.join(" ");
       this.changedKeys = keys;
       this.changes = keys.length;

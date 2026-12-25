@@ -113,8 +113,14 @@ var DefaultRules = map[string]Rule{
 	"POST /account/secrets":             ruleBrowser,
 	"POST /account/secrets/{id}":        ruleBrowser,
 	"POST /account/secrets/{id}/delete": ruleBrowser,
+	"GET /account/dotfiles":             ruleBrowser,
+	"POST /account/dotfiles":            ruleBrowser,
 	// Home files and archives (§7.9.2.1, #59): written from a browser,
 	// as the account's other settings are.
+	// Dotfiles settings (§7.20.1, #69): what they name runs as the user
+	// on their servers, so only a browser session changes them.
+	"GET /api/me/dotfiles":                    ruleRead,
+	"PUT /api/me/dotfiles":                    ruleBrowser,
 	"GET /api/me/home-files":                  ruleRead,
 	"GET /api/me/home-files/{id}":             ruleRead,
 	"POST /api/me/home-files":                 ruleBrowser,
@@ -241,6 +247,9 @@ var DefaultRules = map[string]Rule{
 	// Re-applying home files (§7.9.2.1, #59): the handler checks the
 	// caller owns the server.
 	"POST /api/vms/{id}/home/apply": {Scope: ScopeVMControl},
+	// Running the owner's dotfiles again (§7.20.1, #69): the handler
+	// checks the caller owns the server.
+	"POST /api/vms/{id}/dotfiles/run": {Scope: ScopeVMControl},
 	// Previews (PRD §7.18, §13.5): the handlers check whose servers
 	// they are. Opening a private preview needs a browser's sign-in,
 	// which its host's cookie is made from.
@@ -305,6 +314,7 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/resume":             ruleBrowser,
 	"POST /vms/{id}/extend":             ruleBrowser,
 	"POST /vms/{id}/home/apply":         ruleBrowser,
+	"POST /vms/{id}/dotfiles/run":       ruleBrowser,
 	"POST /vms/{id}/previews":           ruleBrowser,
 	"POST /previews/{id}":               ruleBrowser,
 	"POST /previews/{id}/remove":        ruleBrowser,
@@ -492,6 +502,7 @@ var DefaultRules = map[string]Rule{
 	// Home seeding (§7.9.2.1, #59): an agent reads its owner's home
 	// seed with its certificate.
 	"GET /agent/home-seed":               {Agent: true},
+	"GET /agent/dotfiles":                {Agent: true},
 	"GET /agent/home-seed/archives/{id}": {Agent: true},
 	// Direct sessions (§7.12, #48): an agent reports the direct sessions
 	// it recorded, and sends their recordings, with its certificate.

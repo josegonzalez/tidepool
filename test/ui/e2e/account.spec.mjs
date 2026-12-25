@@ -11,7 +11,7 @@ test("the account menu leads to the profile, which saves", async ({ join }) => {
   await expect(page).toHaveURL(/\/account$/);
   await expect(page).toHaveTitle("Profile · Tidepool");
   const tabs = page.getByRole("navigation", { name: "Account" });
-  await expect(tabs.getByRole("link")).toHaveText(["Profile", "SSH keys", "API tokens", "Home files", "Secrets", "Password"]);
+  await expect(tabs.getByRole("link")).toHaveText(["Profile", "SSH keys", "API tokens", "Home files", "Secrets", "Dotfiles", "Password"]);
   await expect(tabs.getByRole("link", { name: "Profile" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByText("Developer", { exact: true })).toBeVisible();
 

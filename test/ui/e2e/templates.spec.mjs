@@ -113,6 +113,30 @@ test("a privileged runtime warns that it is root on its host", async ({ page }) 
   await expect(warning).toBeVisible();
 });
 
+test("devcontainers without owner sudo warn that the docker group is root", async ({ page }) => {
+  await create(page, "contained");
+  const warning = page.locator("[data-docker-root-warning]");
+  const devcontainers = page.getByLabel("devcontainers", { exact: true });
+  const sudo = page.getByLabel("owner sudo", { exact: true });
+  await expect(sudo).toBeChecked();
+  await expect(warning).toBeHidden();
+  // With sudo the owner is root already; without it the docker group
+  // still makes them root.
+  await devcontainers.check();
+  await expect(warning).toBeHidden();
+  await sudo.uncheck();
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("the docker group makes the owner root on the server");
+  await devcontainers.uncheck();
+  await expect(warning).toBeHidden();
+  // Published so, the warning shows when the page opens.
+  await devcontainers.check();
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page).toHaveURL(/\?published=2$/);
+  await expect(warning).toBeVisible();
+});
+
 test.describe("invalid provider options", () => {
   test.use({ expectedErrors: [/^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/] });
 

@@ -69,6 +69,8 @@ type env struct {
 	plan       string
 	// seed answers GET /agent/home-seed and its archives, 404 when nil.
 	seed *seedArchive
+	// dotfiles answers GET /agent/dotfiles, 404 when nil.
+	dotfiles *gen.AgentDotfiles
 	// messages are the control messages the agents sent, each its type
 	// and body.
 	messages []message
@@ -225,7 +227,7 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 			tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger,
 				Messages: map[string]tunnel.MessageType{tunnel.MessageStep: e.record(tunnel.MessageStep),
 					tunnel.MessageBootstrap: e.record(tunnel.MessageBootstrap), tunnel.MessageHeartbeat: e.record(tunnel.MessageHeartbeat),
-					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys)}})(r)
+					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys), tunnel.MessageDotfiles: e.record(tunnel.MessageDotfiles)}})(r)
 			r.Get("/agent/bootstrap", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()
 				status, body := e.planStatus, e.plan
@@ -246,6 +248,16 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 					return
 				}
 				server.WriteJSON(w, http.StatusOK, s.AgentHomeSeed)
+			})
+			r.Get("/agent/dotfiles", func(w http.ResponseWriter, r *http.Request) {
+				e.mu.Lock()
+				d := e.dotfiles
+				e.mu.Unlock()
+				if d == nil {
+					server.WriteError(w, http.StatusNotFound, "unknown_server", "none")
+					return
+				}
+				server.WriteJSON(w, http.StatusOK, d)
 			})
 			r.Get("/agent/home-seed/archives/{id}", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()

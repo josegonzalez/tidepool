@@ -191,13 +191,15 @@ func (s *Service) checkDeadline(ctx context.Context, cache versions, v VM) error
 		return fmt.Errorf("vms: reading the template of %s: %w", v.ID, err)
 	}
 	var since, finished sql.NullTime
-	if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT state_since, (SELECT max(finished_at) FROM jobs WHERE vm_id = ?)
-		FROM vms WHERE id = ?`, v.ID, v.ID).Scan(&since, &finished); err != nil {
+	var runSteps string
+	if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT state_since, (SELECT max(finished_at) FROM jobs WHERE vm_id = ?),
+		coalesce(bootstrap_steps, '') FROM vms WHERE id = ?`, v.ID, v.ID).Scan(&since, &finished, &runSteps); err != nil {
 		return fmt.Errorf("vms: reading %s: %w", v.ID, err)
 	}
 	from := latest(since.Time, finished.Time)
 	seen := !v.AgentLastSeenAt.IsZero() && !v.AgentLastSeenAt.Before(from)
-	if s.clock.Now().Before(from.Add(BootstrapDeadline(set, seen))) {
+	// The owner's own steps of the run under way count on top (§7.20).
+	if s.clock.Now().Before(from.Add(BootstrapDeadline(set, seen) + ownerStepsTime(splitSteps(runSteps)))) {
 		return nil
 	}
 	msg := errNoAgent
