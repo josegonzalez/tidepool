@@ -158,6 +158,8 @@ func (s *Service) refused(ctx context.Context, info gateway.TapInfo, kind string
 		pattern = "web"
 	case info.Mosh:
 		pattern = "mosh"
+	case info.Job != "":
+		pattern = "job"
 	}
 	actx := audit.WithRequest(ctx, audit.Request{ClientIP: info.ClientIP, Pattern: pattern})
 	if rerr := s.o.Recorder.Record(actx, audit.Entry{Action: auditStart, Outcome: audit.OutcomeFailure, Code: EndRecordingFailed,

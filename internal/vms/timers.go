@@ -300,15 +300,28 @@ type versions map[string]config.TemplateSettings
 
 func (s *Service) settings(ctx context.Context, cache versions, v VM) (config.TemplateSettings, error) {
 	key := fmt.Sprintf("%s@%d", v.TemplateID, v.TemplateVersion)
-	if set, ok := cache[key]; ok {
-		return set, nil
+	set, ok := cache[key]
+	if !ok {
+		ver, err := s.tpls.Version(ctx, v.TemplateID, v.TemplateVersion)
+		if err != nil {
+			return config.TemplateSettings{}, err
+		}
+		set = ver.Settings
+		cache[key] = set
 	}
-	ver, err := s.tpls.Version(ctx, v.TemplateID, v.TemplateVersion)
-	if err != nil {
-		return config.TemplateSettings{}, err
+	if v.Bare {
+		set = bareSettings(set)
 	}
-	cache[key] = ver.Settings
-	return ver.Settings, nil
+	return set, nil
+}
+
+// bareSettings are a template's settings for a job server that gets no
+// volumes (§7.31): its home is its own disk's, as a block home's is on a
+// provider without volumes, so nothing of a sync or network home, or of
+// the owner's stored home, applies to it.
+func bareSettings(set config.TemplateSettings) config.TemplateSettings {
+	set.Home.Mode = "block"
+	return set
 }
 
 // TimersOf returns the server's timers now.

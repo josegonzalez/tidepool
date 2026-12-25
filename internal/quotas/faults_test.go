@@ -118,7 +118,7 @@ func TestReadFailures(t *testing.T) {
 			return err
 		}},
 		{"template names", `ALTER TABLE templates RENAME TO tpls`, func(e *env) error { _, err := e.Quotas.TemplateCosts(ctx); return err }},
-		{"sweep users", `ALTER TABLE vms DROP COLUMN is_job`, func(e *env) error { _, err := e.Quotas.Sweep(ctx); return err }},
+		{"sweep users", `ALTER TABLE vms RENAME COLUMN owner_id TO owner`, func(e *env) error { _, err := e.Quotas.Sweep(ctx); return err }},
 		{"check", `DROP TABLE quotas`, func(e *env) error { _, err := e.create("x"); return err }},
 		{"check usage", `DROP TABLE cost_ledger`, func(e *env) error { _, err := e.create("x"); return err }},
 		{"check warning", `CREATE TRIGGER fault BEFORE INSERT ON quota_warnings BEGIN SELECT RAISE(ABORT, 'injected'); END`,

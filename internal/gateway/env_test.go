@@ -453,6 +453,9 @@ type testSSHD struct {
 	mu sync.Mutex
 	// rejectSessions makes it refuse sessions.
 	rejectSessions bool
+	// exec, when set, runs the commands the tiny shell doesn't know, and
+	// returns their exit status.
+	exec func(command string, ch ssh.Channel) uint32
 	// rejectShell makes it refuse shell requests, and rejectPTY pty-req
 	// requests.
 	rejectShell bool
@@ -671,7 +674,17 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 				}()
 				continue
 			default:
-				exit(127)
+				d.mu.Lock()
+				run := d.exec
+				d.mu.Unlock()
+				if run == nil {
+					exit(127)
+					return
+				}
+				// The command's output is all sent before its status.
+				status := run(cmd.Command, ch)
+				_ = ch.CloseWrite()
+				exit(status)
 			}
 			return
 		case "shell", "subsystem":

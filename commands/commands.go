@@ -31,6 +31,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"session-record": func() (cli.Command, error) {
 			return &SessionRecordCommand{Meta: meta}, nil
 		},
+		"job-run": func() (cli.Command, error) {
+			return &JobRunCommand{Meta: meta}, nil
+		},
 		"home-sync": func() (cli.Command, error) {
 			return &HomeSyncCommand{Meta: meta}, nil
 		},
@@ -42,6 +45,24 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		},
 		"list": func() (cli.Command, error) {
 			return &ListCommand{apiCommand: api()}, nil
+		},
+		"run": func() (cli.Command, error) {
+			return &RunCommand{apiCommand: api()}, nil
+		},
+		"jobs logs": func() (cli.Command, error) {
+			return &JobsLogsCommand{apiCommand: api()}, nil
+		},
+		"jobs list": func() (cli.Command, error) {
+			return &JobsListCommand{apiCommand: api()}, nil
+		},
+		"jobs show": func() (cli.Command, error) {
+			return &JobsShowCommand{apiCommand: api()}, nil
+		},
+		"jobs cancel": func() (cli.Command, error) {
+			return &JobsCancelCommand{apiCommand: api()}, nil
+		},
+		"jobs download": func() (cli.Command, error) {
+			return &JobsDownloadCommand{apiCommand: api()}, nil
 		},
 		"info": func() (cli.Command, error) {
 			return &InfoCommand{apiCommand: api()}, nil

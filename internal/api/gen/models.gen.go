@@ -1186,6 +1186,69 @@ func (e Role) Valid() bool {
 	}
 }
 
+// Defines values for RunJobArtifactsState.
+const (
+	RunJobArtifactsStateCollected RunJobArtifactsState = "collected"
+	RunJobArtifactsStateExpired   RunJobArtifactsState = "expired"
+	RunJobArtifactsStateFailed    RunJobArtifactsState = "failed"
+	RunJobArtifactsStateNone      RunJobArtifactsState = "none"
+	RunJobArtifactsStateTooLarge  RunJobArtifactsState = "too_large"
+)
+
+// Valid indicates whether the value is a known member of the RunJobArtifactsState enum.
+func (e RunJobArtifactsState) Valid() bool {
+	switch e {
+	case RunJobArtifactsStateCollected:
+		return true
+	case RunJobArtifactsStateExpired:
+		return true
+	case RunJobArtifactsStateFailed:
+		return true
+	case RunJobArtifactsStateNone:
+		return true
+	case RunJobArtifactsStateTooLarge:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RunJobState.
+const (
+	RunJobStateCanceled   RunJobState = "canceled"
+	RunJobStateCollecting RunJobState = "collecting"
+	RunJobStateErrored    RunJobState = "errored"
+	RunJobStateFailed     RunJobState = "failed"
+	RunJobStatePassed     RunJobState = "passed"
+	RunJobStateRunning    RunJobState = "running"
+	RunJobStateStarting   RunJobState = "starting"
+	RunJobStateTimedOut   RunJobState = "timed_out"
+)
+
+// Valid indicates whether the value is a known member of the RunJobState enum.
+func (e RunJobState) Valid() bool {
+	switch e {
+	case RunJobStateCanceled:
+		return true
+	case RunJobStateCollecting:
+		return true
+	case RunJobStateErrored:
+		return true
+	case RunJobStateFailed:
+		return true
+	case RunJobStatePassed:
+		return true
+	case RunJobStateRunning:
+		return true
+	case RunJobStateStarting:
+		return true
+	case RunJobStateTimedOut:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SearchMatchSource.
 const (
 	SearchMatchCommands SearchMatchSource = "commands"
@@ -4891,6 +4954,148 @@ type RehydrateStatusState string
 // Role `developer` or `admin` (PRD §7.26.4).
 type Role string
 
+// RunJob defines model for RunJob.
+type RunJob struct {
+	ArtifactPath    *string         `json:"artifact_path,omitempty"`
+	Artifacts       RunJobArtifacts `json:"artifacts"`
+	CancelRequested bool            `json:"cancel_requested"`
+	Command         string          `json:"command"`
+	CreatedAt       time.Time       `json:"created_at"`
+	EndedAt         *time.Time      `json:"ended_at,omitempty"`
+
+	// Error Why an `errored` job couldn't run to its end.
+	Error *string `json:"error,omitempty"`
+
+	// ExitCode The command's exit status, or 128 plus the signal's number for one a signal ended; absent when the command didn't end by itself.
+	ExitCode      *int   `json:"exit_code,omitempty"`
+	Id            string `json:"id"`
+	KeepOnFailure bool   `json:"keep_on_failure"`
+
+	// KeepRefused Why a failed job that asked to keep its server didn't - the owner's server quota that refused one more server. The server was terminated.
+	KeepRefused *string `json:"keep_refused,omitempty"`
+
+	// KeepUntil When the output and artifacts are deleted.
+	KeepUntil *time.Time `json:"keep_until,omitempty"`
+
+	// MaxRuntime How long the command may run, as a duration such as `2h`.
+	MaxRuntime string `json:"max_runtime"`
+
+	// OutputBytes How much of the output is kept.
+	OutputBytes int64 `json:"output_bytes"`
+
+	// OutputExpired Whether the output and artifacts were deleted at their retention.
+	OutputExpired bool `json:"output_expired"`
+
+	// OutputTruncated Whether the command wrote more output than is kept.
+	OutputTruncated bool `json:"output_truncated"`
+
+	// Owner The username of the user who started the job, and whom its command runs as.
+	Owner   string `json:"owner"`
+	OwnerId string `json:"owner_id"`
+
+	// ServerKept Whether the job failed and kept its server.
+	ServerKept bool `json:"server_kept"`
+
+	// Sessions The ids of the sessions that ran and followed the command, oldest first; only when one job is read.
+	Sessions *[]string `json:"sessions,omitempty"`
+
+	// Signal The signal that ended the command, when one did.
+	Signal *string `json:"signal,omitempty"`
+
+	// StartedAt When the command started.
+	StartedAt *time.Time `json:"started_at,omitempty"`
+
+	// State Where a job is in its life (PRD §7.31): `starting` while its
+	// server is made, `running` while its command runs, `collecting`
+	// while its artifacts are read, and then `passed`, `failed` (the
+	// command's exit status wasn't 0), `timed_out`, `canceled` or
+	// `errored` (the job couldn't run to its end; `error` says why).
+	State      RunJobState `json:"state"`
+	Template   string      `json:"template"`
+	TemplateId string      `json:"template_id"`
+
+	// VmId The job's server.
+	VmId   string `json:"vm_id"`
+	VmName string `json:"vm_name"`
+
+	// Warnings The quota warnings of the start (PRD §7.21.1), absent when there are none.
+	Warnings *[]string `json:"warnings,omitempty"`
+}
+
+// RunJobArtifacts defines model for RunJobArtifacts.
+type RunJobArtifacts struct {
+	// Bytes The size of the bundle, a gzipped tar.
+	Bytes int64   `json:"bytes"`
+	Error *string `json:"error,omitempty"`
+
+	// Files How many files the bundle holds.
+	Files int `json:"files"`
+
+	// List The bundle's first files, at most 1,000, with paths cut to 4 KiB and 256 KiB of paths in all; only when one job is read.
+	List *[]RunJobFile `json:"list,omitempty"`
+
+	// State `none` when the job has none (yet), `collected`, `too_large`
+	// (their tar is larger than `jobs.artifacts_max_size`, or
+	// keeping them would take the user past
+	// `jobs.artifacts_max_total`), `failed` (`error` says why) or
+	// `expired` (deleted at their retention).
+	State RunJobArtifactsState `json:"state"`
+}
+
+// RunJobArtifactsState `none` when the job has none (yet), `collected`, `too_large`
+// (their tar is larger than `jobs.artifacts_max_size`, or
+// keeping them would take the user past
+// `jobs.artifacts_max_total`), `failed` (`error` says why) or
+// `expired` (deleted at their retention).
+type RunJobArtifactsState string
+
+// RunJobFile defines model for RunJobFile.
+type RunJobFile struct {
+	// Path The file's path under the artifact path.
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// RunJobOutput defines model for RunJobOutput.
+type RunJobOutput struct {
+	// Data The piece of output, in base64.
+	Data []byte `json:"data"`
+
+	// Offset Where the next piece of the output starts.
+	Offset int64 `json:"offset"`
+}
+
+// RunJobPage defines model for RunJobPage.
+type RunJobPage struct {
+	Items      []RunJob `json:"items"`
+	NextCursor *string  `json:"next_cursor,omitempty"`
+}
+
+// RunJobStart defines model for RunJobStart.
+type RunJobStart struct {
+	// ArtifactPath A folder on the server, absolute or under the home, whose files are collected when the command ends.
+	ArtifactPath *string `json:"artifact_path,omitempty"`
+
+	// Command The command, one line, run by the caller's shell on the server.
+	Command string `json:"command"`
+
+	// KeepOnFailure Keep the server, as an ordinary one, when the command fails. A server quota of the caller's that refuses one more server terminates it instead (`keep_refused`).
+	KeepOnFailure *bool `json:"keep_on_failure,omitempty"`
+
+	// Region One of the template's regions; its first when omitted.
+	Region *string `json:"region,omitempty"`
+
+	// Template The template's id or name; the one template the caller may use when omitted.
+	Template *string `json:"template,omitempty"`
+}
+
+// RunJobState Where a job is in its life (PRD §7.31): `starting` while its
+// server is made, `running` while its command runs, `collecting`
+// while its artifacts are read, and then `passed`, `failed` (the
+// command's exit status wasn't 0), `timed_out`, `canceled` or
+// `errored` (the job couldn't run to its end; `error` says why).
+type RunJobState string
+
 // SSHKey defines model for SSHKey.
 type SSHKey struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -6885,6 +7090,30 @@ type StreamEventsParams struct {
 // StreamEventsParamsWho defines parameters for StreamEvents.
 type StreamEventsParamsWho string
 
+// ListRunJobsParams defines parameters for ListRunJobs.
+type ListRunJobsParams struct {
+	// Owner Only the jobs of this user, by user id or username. A developer sees only their own.
+	Owner *string `form:"owner,omitempty" json:"owner,omitempty"`
+
+	// State Only the jobs in this state.
+	State *RunJobState `form:"state,omitempty" json:"state,omitempty"`
+
+	// Cursor The `next_cursor` of the previous page. Omit it for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit The most items to return.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// StreamRunJobOutputParams defines parameters for StreamRunJobOutput.
+type StreamRunJobOutputParams struct {
+	// Offset The same as `Last-Event-ID`, for clients that can't set headers; the header wins.
+	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// LastEventID The `id` of the last `output` event received, to resume after.
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
+}
+
 // UploadMyHomeArchiveParams defines parameters for UploadMyHomeArchive.
 type UploadMyHomeArchiveParams struct {
 	// Name The archive's name, 1-255 characters without control characters or slashes.
@@ -7073,6 +7302,9 @@ type CreateInviteJSONRequestBody = InviteCreate
 
 // AcceptInviteJSONRequestBody defines body for AcceptInvite for application/json ContentType.
 type AcceptInviteJSONRequestBody = InviteAccept
+
+// StartRunJobJSONRequestBody defines body for StartRunJob for application/json ContentType.
+type StartRunJobJSONRequestBody = RunJobStart
 
 // UpdateMeJSONRequestBody defines body for UpdateMe for application/json ContentType.
 type UpdateMeJSONRequestBody = ProfileUpdate

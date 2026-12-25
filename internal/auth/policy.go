@@ -218,6 +218,15 @@ var DefaultRules = map[string]Rule{
 	"GET /admin/templates/{id}/home-files":             ruleAdmin,
 	"POST /admin/templates/{id}/home-files":            ruleAdminBrowser,
 
+	// Non-interactive jobs (§7.31, §13.9): starting and canceling one
+	// change servers.
+	"GET /api/jobs":                {},
+	"POST /api/jobs":               {Scope: ScopeVMControl},
+	"GET /api/jobs/{id}":           {},
+	"POST /api/jobs/{id}/cancel":   {Scope: ScopeVMControl},
+	"GET /api/jobs/{id}/output":    {},
+	"GET /api/jobs/{id}/artifacts": {},
+
 	// Servers (PRD §7.1, §13.2): reading takes any token, and the
 	// actions vm_control; the handlers check whose servers they are.
 	"GET /api/vms":               {},

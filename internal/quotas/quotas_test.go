@@ -634,7 +634,7 @@ func TestStatusAndOverview(t *testing.T) {
 		!near(st.Usage.Of(quotas.Cost), 1) || len(st.Quotas) != len(quotas.All) {
 		t.Errorf("Status() = %+v", st)
 	}
-	if q := st.Quota(quotas.JobHours); q.Name != quotas.JobHours || q.Name.Enforced() {
+	if q := st.Quota(quotas.JobHours); q.Name != quotas.JobHours || !q.Name.Enforced() || quotas.Name("nope").Enforced() {
 		t.Errorf("job hours = %+v", q)
 	}
 	if q := (quotas.Status{}).Quota(quotas.Cost); !q.IsUnlimited() {

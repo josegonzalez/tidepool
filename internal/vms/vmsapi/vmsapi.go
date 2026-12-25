@@ -118,6 +118,11 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// WriteErr answers an error of a server's create or action with its
+// status and code, for the packages whose requests make servers, such as
+// jobs.
+func WriteErr(w http.ResponseWriter, err error) { writeErr(w, err) }
+
 // writeQuota answers a create or start a quota refuses with 409
 // quota_exceeded, naming the quota, and reports whether err was one.
 func writeQuota(w http.ResponseWriter, err error) bool {

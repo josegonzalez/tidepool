@@ -56,9 +56,23 @@ var All = []Name{ConcurrentVMs, Storage, VMHours, Cost, ConcurrentJobs, JobHours
 // Valid reports whether n is one of All.
 func (n Name) Valid() bool { return slices.Contains(All, n) }
 
-// Enforced reports whether creates and starts check n: job quotas wait
-// for jobs.
-func (n Name) Enforced() bool { return n != ConcurrentJobs && n != JobHours }
+// Enforced reports whether n is checked: every quota is, the job quotas
+// when a job starts (§7.31) and the server ones on creates and starts.
+func (n Name) Enforced() bool { return n.Valid() }
+
+// checkedFor reports whether n is checked for a job's start (job) or
+// for a server's create or start: concurrent servers and server hours
+// count only servers, the job quotas only jobs, and storage and cost
+// both.
+func (n Name) checkedFor(job bool) bool {
+	switch n {
+	case ConcurrentVMs, VMHours:
+		return !job
+	case ConcurrentJobs, JobHours:
+		return job
+	}
+	return true
+}
 
 // monthly reports whether n counts a month's use, which warns at
 // quotas.warn_at.
@@ -263,6 +277,11 @@ func (e *ExceededError) Message() string {
 			config.FormatSize(int64(e.Used)), q.LimitText())
 	case VMHours:
 		return fmt.Sprintf("you have used %s of your %s server hours this month", hours(e.Used), q.LimitText())
+	case ConcurrentJobs:
+		return fmt.Sprintf("you have %d of your %s concurrent jobs running or starting; wait for one to end, or cancel one",
+			int(e.Used), q.LimitText())
+	case JobHours:
+		return fmt.Sprintf("you have used %s of your %s job hours this month", hours(e.Used), q.LimitText())
 	}
 	return fmt.Sprintf("your servers' estimated cost this month is %s, at your %s cap", Dollars(e.Used*100), Dollars(q.Limit*100))
 }
@@ -307,6 +326,8 @@ type Service struct {
 	clock clock.Clock
 	log   *slog.Logger
 	stop  func(ctx context.Context, vmID string) error
+	// stopJobs cancels a user's running jobs (OnStopJobs).
+	stopJobs func(ctx context.Context, userID string) (int, error)
 }
 
 // New returns a Service.
@@ -323,6 +344,13 @@ func New(o Options) *Service {
 
 // OnStop sets how the sweep stops a server past a `stop` cap.
 func (s *Service) OnStop(fn func(ctx context.Context, vmID string) error) { s.stop = fn }
+
+// OnStopJobs sets how the sweep cancels the running jobs of a user past
+// a `stop` cap on job hours or cost (§7.31); fn returns how many it
+// canceled.
+func (s *Service) OnStopJobs(fn func(ctx context.Context, userID string) (int, error)) {
+	s.stopJobs = fn
+}
 
 // Querier reads the database: the store's read handle or a transaction.
 type Querier interface {
@@ -434,7 +462,8 @@ func anys(s []string) []any {
 const ErrorUndeletable = "the provider can't delete volumes; delete it at the provider"
 
 // Usage returns what the user uses now, leaving out the server exclude
-// (the one a start is for) from concurrent servers.
+// (the one a start is for) from concurrent servers, and its job from
+// concurrent jobs.
 func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) (Usage, error) {
 	var u Usage
 	args := append([]any{userID, exclude}, anys(LiveStates)...)
@@ -463,20 +492,26 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 		Scan(&u.StorageBytes); err != nil {
 		return Usage{}, fmt.Errorf("quotas: counting storage: %w", err)
 	}
+	// A job counts from its start until it reaches a final state (§7.31).
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM run_jobs WHERE user_id = ? AND vm_id != ?
+		AND state IN ('starting', 'running', 'collecting')`, userID, exclude).Scan(&u.ConcurrentJobs); err != nil {
+		return Usage{}, fmt.Errorf("quotas: counting jobs: %w", err)
+	}
 	now := s.clock.Now().UTC()
 	m, err := s.month(ctx, q, userID, now)
 	if err != nil {
 		return Usage{}, err
 	}
-	u.VMHours, u.CostCents, u.CostKnown = m.hours, m.cents, m.known
+	u.VMHours, u.JobHours, u.CostCents, u.CostKnown = m.hours, m.jobHours, m.cents, m.known
 	return u, nil
 }
 
-// spend is a month's server hours and estimated cost.
+// spend is a month's server hours, job server hours and estimated cost.
 type spend struct {
-	hours float64
-	cents float64
-	known bool
+	hours    float64
+	jobHours float64
+	cents    float64
+	known    bool
 }
 
 // month sums the user's servers' hours and cost in now's UTC month:
@@ -489,7 +524,7 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 	if err != nil {
 		return spend{}, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT coalesce(vm_id, ''), period_start, period_end, hourly_cents, estimate_cents FROM cost_ledger
+	rows, err := q.QueryContext(ctx, `SELECT coalesce(vm_id, ''), period_start, period_end, hourly_cents, estimate_cents, job FROM cost_ledger
 		WHERE billed_to = ? AND volume_id IS NULL AND period_end > ?`, userID, start)
 	if err != nil {
 		return spend{}, fmt.Errorf("quotas: reading the cost ledger: %w", err)
@@ -499,21 +534,26 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 		var from, to time.Time
 		var rate sql.NullFloat64
 		var cents float64
-		if err := rows.Scan(&id, &from, &to, &rate, &cents); err != nil {
+		var job bool
+		if err := rows.Scan(&id, &from, &to, &rate, &cents, &job); err != nil {
 			_ = rows.Close()
 			return spend{}, err
 		}
 		// Periods never span months; one that ends past start began in
-		// this month.
-		m.hours += (to.Sub(from) - pausedIn(paused[id], from, to)).Hours()
+		// this month. A job server's hours are job hours (§7.31).
+		if h := (to.Sub(from) - pausedIn(paused[id], from, to)).Hours(); job {
+			m.jobHours += h
+		} else {
+			m.hours += h
+		}
 		m.cents += cents
 		m.known = m.known || rate.Valid
 	}
 	if err := rows.Close(); err != nil {
 		return spend{}, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT id, accrued_at, cost_hourly_cents FROM vms
-		WHERE owner_id = ? AND accrued_at IS NOT NULL AND is_job = 0 AND coalesce(pool_state, '') != 'unclaimed'`, userID)
+	rows, err = q.QueryContext(ctx, `SELECT id, accrued_at, cost_hourly_cents, is_job FROM vms
+		WHERE owner_id = ? AND accrued_at IS NOT NULL AND coalesce(pool_state, '') != 'unclaimed'`, userID)
 	if err != nil {
 		return spend{}, fmt.Errorf("quotas: reading open periods: %w", err)
 	}
@@ -522,7 +562,8 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 		var id string
 		var from time.Time
 		var rate sql.NullFloat64
-		if err := rows.Scan(&id, &from, &rate); err != nil {
+		var job bool
+		if err := rows.Scan(&id, &from, &rate, &job); err != nil {
 			return spend{}, err
 		}
 		if from.Before(start) {
@@ -532,7 +573,11 @@ func (s *Service) month(ctx context.Context, q Querier, userID string, now time.
 			continue
 		}
 		h := now.Sub(from).Hours()
-		m.hours += h - pausedIn(paused[id], from, now).Hours()
+		if counted := h - pausedIn(paused[id], from, now).Hours(); job {
+			m.jobHours += counted
+		} else {
+			m.hours += counted
+		}
 		if rate.Valid {
 			m.cents += h * rate.Float64
 			m.known = true

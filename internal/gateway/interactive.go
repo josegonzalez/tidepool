@@ -231,6 +231,9 @@ func (f *first) done() {
 // exit status 1.
 func (f *first) refuse(msg string) {
 	f.pause()
+	// A refusal that came with no code of its own, as a server that
+	// refused the session, is the hop's.
+	f.ss.c.refusal.CompareAndSwap(nil, &Refusal{Code: CodeHopFailed, Message: msg})
 	_, _ = io.WriteString(f.ch.Stderr(), "tidepool: "+msg+"\r\n")
 	_, _ = f.ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
 	_ = f.ch.Close()

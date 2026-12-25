@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
@@ -48,6 +49,11 @@ type CreateRequest struct {
 	DataSnapshot string
 }
 
+// JobHook runs in the transaction of a job server's create once the
+// server is recorded, with the settings of its template, and may fail
+// it.
+type JobHook func(tx *sql.Tx, record activity.RecordFunc, v VM, set config.TemplateSettings) error
+
 // Owner of a create: the user the server is for.
 type Creator struct {
 	UserID   string
@@ -66,6 +72,19 @@ func target(v VM) audit.Target { return audit.Target{Type: "vm", ID: v.ID, Name:
 // Create records a pending server for the creator and enqueues the job
 // that provisions it, returning both. Audited as vm.create.
 func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM, jobs.Job, error) {
+	return s.createFor(ctx, c, req, false, nil)
+}
+
+// CreateJob is Create for the server of a non-interactive job (§7.31):
+// the owner's job quotas are checked in place of their server ones, it
+// claims from its template's warm pool only when the template's jobs do,
+// and it gets no volumes and a home of its own unless the template's
+// jobs attach them. hook records the job with its server.
+func (s *Service) CreateJob(ctx context.Context, c Creator, req CreateRequest, hook JobHook) (VM, jobs.Job, error) {
+	return s.createFor(ctx, c, req, true, hook)
+}
+
+func (s *Service) createFor(ctx context.Context, c Creator, req CreateRequest, forJob bool, hook JobHook) (VM, jobs.Job, error) {
 	tpl, err := s.pickTemplate(ctx, c.Perms, req.Template)
 	if err != nil {
 		return VM{}, jobs.Job{}, err
@@ -87,6 +106,10 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 	}
 	if problem := s.installProblem(tpl); problem != "" {
 		return VM{}, jobs.Job{}, &InvalidError{Field: "template", Problem: problem}
+	}
+	bare := forJob && !tpl.Settings.Jobs.AttachVolumes
+	if bare {
+		tpl.Settings = bareSettings(tpl.Settings)
 	}
 	if tpl.Settings.Home.Mode == "sync" {
 		if _, err := s.objClient(); err != nil {
@@ -130,16 +153,37 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 				return err
 			}
 		}
-		plan, err := s.planVolumesTx(ctx, tx, c.UserID, tpl.Settings.Provider, providerID, region, v.Name, tpl.Settings, req.DataSize,
-			req.DataSnapshot)
-		if err != nil {
-			return err
-		}
-		if s.quotas != nil {
+		plan := volumePlan{none: true}
+		if !bare {
 			var err error
-			if v.Warnings, err = s.quotas.CheckAddTx(ctx, tx, record, c.UserID, "", plan.newBytes); err != nil {
+			if plan, err = s.planVolumesTx(ctx, tx, c.UserID, tpl.Settings.Provider, providerID, region, v.Name, tpl.Settings,
+				req.DataSize, req.DataSnapshot); err != nil {
 				return err
 			}
+		}
+		if s.quotas != nil {
+			check := s.quotas.CheckAddTx
+			if forJob {
+				check = s.quotas.CheckJobTx
+			}
+			var err error
+			if v.Warnings, err = check(ctx, tx, record, c.UserID, "", plan.newBytes); err != nil {
+				return err
+			}
+		}
+		// done marks the server a job's and runs the job's own part of
+		// the transaction.
+		done := func() error {
+			if forJob {
+				if _, err := tx.ExecContext(ctx, `UPDATE vms SET is_job = 1, bare_home = ? WHERE id = ?`, bare, v.ID); err != nil {
+					return err
+				}
+				v.Job, v.Bare = true, bare
+			}
+			if hook != nil {
+				return hook(tx, record, v, tpl.Settings)
+			}
+			return nil
 		}
 		// A create that matches the template's warm pool claims a ready
 		// server from it (§7.5), even while the provider is degraded,
@@ -151,7 +195,7 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 		}
 		ok := false
 		var claimed VM
-		if plan.none || (!noAttach && plan.homeMode != HomeFresh) {
+		if (!forJob || tpl.Settings.Jobs.UsePool) && (plan.none || (!noAttach && plan.homeMode != HomeFresh)) {
 			if claimed, ok, err = s.claimTx(ctx, tx, c, tpl, region, v.Name); err != nil {
 				return err
 			}
@@ -168,7 +212,10 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 					return err
 				}
 			}
-			return s.claimedTx(ctx, tx, record, c, tpl, &v, req, &job)
+			if err := s.claimedTx(ctx, tx, record, c, tpl, &v, req, &job); err != nil {
+				return err
+			}
+			return done()
 		}
 		if !req.Queue && degraded {
 			return ErrProviderDegraded
@@ -202,14 +249,54 @@ func (s *Service) Create(ctx context.Context, c Creator, req CreateRequest) (VM,
 			}
 			v.Pauses = paused.Pauses
 		}
-		job, _, err = s.queue.EnqueueTx(ctx, tx, KindCreate, jobPayload{VMID: v.ID},
-			append([]jobs.EnqueueOption{jobs.ForVM(v.ID)}, retryOptions(tpl.Settings)...)...)
-		return err
+		if job, _, err = s.queue.EnqueueTx(ctx, tx, KindCreate, jobPayload{VMID: v.ID},
+			append([]jobs.EnqueueOption{jobs.ForVM(v.ID)}, retryOptions(tpl.Settings)...)...); err != nil {
+			return err
+		}
+		return done()
 	})
 	if err != nil {
 		return VM{}, jobs.Job{}, err
 	}
 	return v, job, nil
+}
+
+// KeepJobTx makes a job's server an ordinary one of its owner's (§7.31),
+// as a job that failed and was asked to keep its server does, in the
+// transaction that ends the job: from now it counts toward their
+// concurrent servers and server hours, under its template's idle and
+// lifetime rules. The owner's server quotas are checked as for one more
+// server (§7.21): when a `block` or `stop` quota refuses it, nothing
+// changes and refused says why, for the caller to terminate the server
+// as a job that keeps nothing does.
+func (s *Service) KeepJobTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, id string) (refused string, err error) {
+	var owner sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT owner_id FROM vms WHERE id = ? AND is_job = 1`, id).Scan(&owner); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if s.quotas != nil && owner.String != "" {
+		// A job's server isn't one of the owner's servers yet, so this is
+		// the check of one more.
+		if _, err := s.quotas.CheckTx(ctx, tx, record, owner.String, ""); err != nil {
+			if qe, ok := errors.AsType[*quotas.ExceededError](err); ok {
+				return qe.Message(), nil
+			}
+			return "", err
+		}
+	}
+	now := s.clock.Now().UTC()
+	// Its hours so far were a job's.
+	if err := s.closePeriodTx(ctx, tx, id, now); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE vms SET is_job = 0, accrued_at = CASE WHEN accrued_at IS NULL THEN NULL ELSE ? END
+		WHERE id = ?`, now, id); err != nil {
+		return "", err
+	}
+	return "", s.eventTx(ctx, tx, id, "job", "kept after its job failed; it is an ordinary server from here")
 }
 
 // claimedTx finishes a create that claimed the pool server v: it audits

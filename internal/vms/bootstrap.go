@@ -183,15 +183,16 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		homeMode     string
 		loginShell   string
 		name         string
+		bare         bool
 	)
 	// An unclaimed pool server has no owner (§7.5): its run sets up the
 	// server without an account, which a claim's run makes.
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.state, coalesce(u.username, ''), coalesce(u.uid, 0), coalesce(u.gid, 0),
 		v.template_id, v.template_version, v.bootstrap_run, coalesce(v.bootstrap_steps, ''), v.bootstrapped_at IS NOT NULL,
-		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, ''), v.name FROM vms v
+		v.owner_id, coalesce(u.disabled_at IS NOT NULL, 0), coalesce(v.pool_state, ''), u.id IS NOT NULL, v.claim_pending != 0, v.home_mode, coalesce(u.login_shell, ''), v.name, v.bare_home FROM vms v
 		LEFT JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
 		Scan(&state, &username, &uid, &gid, &tplID, &tplVersion, &run, &runSteps, &bootstrapped, &ownerID, &disabled, &pool, &hasOwner,
-			&claimPending, &homeMode, &loginShell, &name)
+			&claimPending, &homeMode, &loginShell, &name, &bare)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrUnknown
 	}
@@ -207,6 +208,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		return Plan{}, fmt.Errorf("vms: reading the template of %s: %w", id, err)
 	}
 	set := ver.Settings
+	if bare {
+		set = bareSettings(set)
+	}
 	login := Login(username, uid)
 	// sudo follows the template's current version, unlike the rest, so
 	// turning it off takes it away on each server's next start (§7.9.2).

@@ -103,8 +103,8 @@ func TestMine(t *testing.T) {
 				t.Errorf("cost = %+v", q)
 			}
 		case "job_hours":
-			if q.Enforced {
-				t.Error("job hours are enforced")
+			if !q.Enforced {
+				t.Error("job hours aren't enforced")
 			}
 		}
 	}
