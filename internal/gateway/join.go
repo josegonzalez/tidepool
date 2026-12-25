@@ -79,8 +79,8 @@ func (ss *session) join(ctx context.Context, id string, write bool) {
 	}()
 	asking, withdraw := context.WithCancel(ctx)
 	defer withdraw()
-	in := &joinInput{withdraw: withdraw}
-	go in.relay(f.in)
+	in := &joinInput{in: f.in, withdraw: withdraw}
+	go in.relay()
 	w, err := s.Join(asking, JoinRequest{User: ss.user, SessionID: id, Write: write, ClientIP: ss.c.ip, KeyID: ss.keyID,
 		Status: func(msg string) { _, _ = io.WriteString(f.ch, "tidepool: "+msg+"\r\n") }})
 	if err != nil {
@@ -105,9 +105,11 @@ func (ss *session) join(ctx context.Context, id string, write bool) {
 	if w.Silent() {
 		how = "silently; the session's user isn't told"
 	}
+	// The input is joined before the joiner is told, so what they type
+	// once they see it counts.
+	in.joined(w)
 	_, _ = io.WriteString(f.ch, fmt.Sprintf("tidepool: watching %s's session on %s (%s); press Ctrl-] then q to leave\r\n",
 		info.Username, info.Target.Name, how))
-	in.joined(w)
 	for {
 		ev, err := w.Next(ctx)
 		if err != nil {
@@ -167,13 +169,19 @@ func (z *joinSize) session(cols, rows int) string {
 
 // joinInput reads a joiner's keys: Ctrl-] then q withdraws the request
 // while it waits and leaves once joined; a read-write joiner's other
-// keys go to the session once joined, and are dropped before. The
-// joiner's input ending does as q does.
+// keys go to the session once joined, and are dropped before: what the
+// gateway read from the joiner before the join is dropped even when the
+// relay gets to it after, so nothing typed while waiting reaches the
+// session. The joiner's input ending does as q does.
 type joinInput struct {
+	in       *input
 	withdraw func()
 
-	mu   sync.Mutex
-	w    *Watcher
+	mu sync.Mutex
+	w  *Watcher
+	// from is the place of the last chunk read before the join; only
+	// chunks after it go to the session.
+	from uint64
 	left bool
 }
 
@@ -182,6 +190,7 @@ type joinInput struct {
 func (j *joinInput) joined(w *Watcher) {
 	j.mu.Lock()
 	j.w = w
+	j.from = j.in.mark()
 	left := j.left
 	j.mu.Unlock()
 	if left {
@@ -202,13 +211,13 @@ func (j *joinInput) leave() {
 	}
 }
 
-// relay reads in until the joiner leaves or their input ends.
-func (j *joinInput) relay(in io.Reader) {
+// relay reads the input until the joiner leaves or their input ends.
+func (j *joinInput) relay() {
 	defer j.leave()
 	buf := make([]byte, 4096)
 	esc := false
 	for {
-		n, err := in.Read(buf)
+		n, seq, err := j.in.read(buf)
 		out := make([]byte, 0, n+1)
 		for _, b := range buf[:n] {
 			switch {
@@ -224,8 +233,14 @@ func (j *joinInput) relay(in io.Reader) {
 				out = append(out, b)
 			}
 		}
+		// joined marks the input and sets the watcher under one lock,
+		// so a chunk seen here without a watcher was read before the
+		// join, and is at or before from once there is one.
 		j.mu.Lock()
 		w := j.w
+		if seq <= j.from {
+			w = nil
+		}
 		j.mu.Unlock()
 		if len(out) > 0 && w != nil && w.Writable() {
 			if _, werr := w.Write(out); werr != nil {

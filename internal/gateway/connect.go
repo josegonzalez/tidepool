@@ -563,7 +563,7 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 			}
 			// Ctrl-C stops waiting; anything else typed is dropped,
 			// so it doesn't run in the shell later.
-			if slices.Contains(k, 0x03) {
+			if slices.Contains(k.b, 0x03) {
 				return Target{}, canceled()
 			}
 		case <-ctx.Done():
