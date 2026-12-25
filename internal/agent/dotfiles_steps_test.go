@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -999,6 +1000,10 @@ type followEnv struct {
 	noUser error
 	// user is what the container runs as.
 	user string
+	// labels are the images' labels, as JSON, by container, and noImage
+	// is set when a container's image can't be read.
+	labels  map[string]string
+	noImage bool
 }
 
 var goneID, rebuiltID = strings.Repeat("ab", 32), strings.Repeat("cd", 32)
@@ -1014,6 +1019,13 @@ func newFollowEnv(t *testing.T) *followEnv {
 	m.Exec("/usr/local/bin/devcontainer")
 	m.Handle("docker", func(_ context.Context, out io.Writer, args []string) error {
 		switch id := args[len(args)-1]; {
+		case slices.Contains(args, "{{.Image}}"):
+			if e.noImage {
+				return errors.New("exit status 1")
+			}
+			_, _ = io.WriteString(out, "sha256:"+id+"\n")
+		case slices.Contains(args, "image"):
+			_, _ = io.WriteString(out, cmp.Or(e.labels[strings.TrimPrefix(id, "sha256:")], "null")+"\n")
 		case slices.Contains(args, "inspect"):
 			if id == goneID && e.gone {
 				_, _ = io.WriteString(out, "Error: No such container: "+goneID+"\n")
@@ -1151,6 +1163,40 @@ func TestFollowDevcontainer(t *testing.T) {
 	e.s.owner = nil
 	if _, err := e.follow(); err == nil {
 		t.Error("followed without the owner's commands")
+	}
+}
+
+// TestFollowIgnoresAnImagesLabel: a container whose image claims the
+// repository's folder isn't the owner's devcontainer, whatever they run
+// it for, and doesn't hide theirs. An image that carries a devcontainer's
+// metadata, or another folder, is one the CLI's containers may be from.
+func TestFollowIgnoresAnImagesLabel(t *testing.T) {
+	t.Parallel()
+	e := newFollowEnv(t)
+	e.f.config, e.gone = newConfig, true
+	other := strings.Repeat("ef", 32)
+	e.labels = map[string]string{other: `{"devcontainer.local_folder":"/workspace/api","devcontainer.config_file":"/workspace/api/.devcontainer/devcontainer.json"}`,
+		rebuiltID: `{"devcontainer.metadata":"[{\"remoteUser\":\"node\"}]","devcontainer.local_folder":"/home/dev/elsewhere"}`}
+	e.write(oldRecord(e.a.Uid))
+	e.ps = other + "\n"
+	e.still("an image's label")
+	if lines := e.f.lines(); len(lines) != 0 {
+		t.Errorf("ran %q", lines)
+	}
+	// An image that can't be read says nothing.
+	e.noImage = true
+	if got, err := e.follow(); err == nil || got.Container != goneID {
+		t.Errorf("no image = %+v, %v", got, err)
+	}
+	e.noImage = false
+	e.labels[other+"x"] = "nonsense"
+	e.ps = other + "x\n"
+	if got, err := e.follow(); err == nil || got.Container != goneID {
+		t.Errorf("unreadable labels = %+v, %v", got, err)
+	}
+	e.ps = other + "\n" + rebuiltID + "\n"
+	if got, err := e.follow(); err != nil || got.Container != rebuiltID {
+		t.Errorf("beside the owner's = %+v, %v", got, err)
 	}
 }
 

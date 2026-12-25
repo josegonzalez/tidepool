@@ -27,7 +27,8 @@ import (
 // caller's servers (PRD §7.18.3): it runs ssh with a local forward
 // (-N -L) at the gateway, so the user's own key authenticates and the
 // gateway's port forwarding rules apply (§7.11.4). The port is reached
-// on the server's loopback. An interrupt (Ctrl-C or SIGTERM) ends ssh
+// on the loopback of the owner's devcontainer, or of the server when
+// none is running (§7.20.3). An interrupt (Ctrl-C or SIGTERM) ends ssh
 // and exits with status 130, as an interrupted command does.
 type ForwardCommand struct {
 	apiCommand
@@ -39,7 +40,9 @@ type ForwardCommand struct {
 func (c *ForwardCommand) Name() string { return "forward" }
 
 // Synopsis returns a one-line description of the command.
-func (c *ForwardCommand) Synopsis() string { return "Forward a local port to a TCP port on a server" }
+func (c *ForwardCommand) Synopsis() string {
+	return "Forward a local port to a TCP port on a server or in its devcontainer"
+}
 
 // Help returns the command's help text.
 func (c *ForwardCommand) Help() string { return command.CommandHelp(c) }

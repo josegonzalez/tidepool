@@ -59,5 +59,5 @@ func (j *JobEnv) DisconnectAgent(t *testing.T) {
 
 // ConnectAgent connects the server's agent again.
 func (j *JobEnv) ConnectAgent() {
-	j.e.agent = j.e.connectAgent(slog.New(slog.DiscardHandler))
+	j.e.agent = j.e.connectAgent(slog.New(slog.DiscardHandler), nil)
 }

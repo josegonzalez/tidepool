@@ -15,6 +15,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/devcontainer"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
 // Port and agent forwarding (PRD §7.11.4): allowed per permission set,
@@ -395,9 +396,19 @@ func (ss *session) forwardChannel(ctx context.Context, client *ssh.Client, t Tar
 		_ = nc.Reject(ssh.Prohibited, portRefused)
 		return true
 	}
+	sshd := func() (ssh.Channel, <-chan *ssh.Request, error) { return client.OpenChannel(typ, nc.ExtraData()) }
+	open := sshd
+	if host, port, ok := ss.containerAddr(t, typ, nc.ExtraData()); ok {
+		open = func() (ssh.Channel, <-chan *ssh.Request, error) {
+			ch, reqs, err := ss.openContainer(ctx, t, host, port)
+			if errors.Is(err, tunnel.ErrNoContainer) {
+				return sshd()
+			}
+			return ch, reqs, err
+		}
+	}
 	wg.Go(func() {
-		ss.proxyForward(ctx, t, nc, ForwardPort, forwardCommand(typ, nc.ExtraData()), true,
-			func() (ssh.Channel, <-chan *ssh.Request, error) { return client.OpenChannel(typ, nc.ExtraData()) })
+		ss.proxyForward(ctx, t, nc, ForwardPort, forwardCommand(typ, nc.ExtraData()), true, open)
 	})
 	return true
 }

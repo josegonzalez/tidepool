@@ -61,7 +61,14 @@ func (s *Stream) Accept() error {
 // Refuse tells the control server why the stream can't be served.
 func (s *Stream) Refuse(why string) {
 	s.answered = true
-	_ = writeFrame(s.Conn, Reply{Error: why}, MaxHeader)
+	_ = writeFrame(s.Conn, Reply{Error: why, Code: codeRefused}, MaxHeader)
+}
+
+// RefuseNoContainer answers a container stream on a server without a
+// devcontainer it could enter.
+func (s *Stream) RefuseNoContainer() {
+	s.answered = true
+	_ = writeFrame(s.Conn, Reply{Error: ErrNoContainer.Error(), Code: codeNoContainer}, MaxHeader)
 }
 
 // DialOptions configures Dial.
@@ -256,7 +263,7 @@ func (c *Client) Serve(ctx context.Context, h StreamHandler) {
 
 // refuseFull refuses a stream the agent has no room for, and closes it.
 func refuseFull(st net.Conn) {
-	(&Stream{Conn: st}).Refuse("the agent has as many streams open as it may")
+	_ = writeFrame(st, Reply{Error: "the agent has as many streams open as it may", Code: codeFull}, MaxHeader)
 	_ = st.Close()
 }
 
@@ -306,6 +313,7 @@ func ended(err error) bool {
 
 // LoopbackDialer serves dial streams by connecting to the port on the
 // agent's loopback, such as sshd's or a preview's, and refuses the rest.
+// It has no devcontainer, which is what it answers a container stream.
 type LoopbackDialer struct {
 	// Dial connects; a net.Dialer's when nil.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -313,7 +321,11 @@ type LoopbackDialer struct {
 
 // ServeStream implements StreamHandler.
 func (d LoopbackDialer) ServeStream(ctx context.Context, h Header, s *Stream) {
-	if h.Type != TypeDial {
+	if h.Type == TypeContainer && !h.Fallback {
+		s.RefuseNoContainer()
+		return
+	}
+	if h.Type != TypeDial && h.Type != TypeContainer {
 		s.Refuse(fmt.Sprintf("the agent doesn't serve %q streams", h.Type))
 		return
 	}

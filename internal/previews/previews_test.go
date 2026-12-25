@@ -88,9 +88,11 @@ type env struct {
 	// agents' tunnels, in place of the app's address.
 	hub *tunnel.Hub
 	// shared are the users servers are shared with, as "user/server",
-	// and sharedErr fails the read (sharing_test.go).
-	shared    map[string]bool
-	sharedErr error
+	// and sharedErr fails the read (sharing_test.go). afterShared,
+	// when set, runs once, after the next read and before its answer.
+	shared      map[string]bool
+	sharedErr   error
+	afterShared func()
 }
 
 func newEnv(t *testing.T) *env {
@@ -119,8 +121,13 @@ func newEnv(t *testing.T) *env {
 		Traffic: func(string) { e.mu.Lock(); e.traffic++; e.mu.Unlock() },
 		Shared: func(_ context.Context, userID, vmID string) (bool, error) {
 			e.mu.Lock()
-			defer e.mu.Unlock()
-			return e.shared[userID+"/"+vmID], e.sharedErr
+			ok, err, then := e.shared[userID+"/"+vmID], e.sharedErr, e.afterShared
+			e.afterShared = nil
+			e.mu.Unlock()
+			if then != nil {
+				then()
+			}
+			return ok, err
 		},
 		Dial: func(ctx context.Context, vmID string, port int) (net.Conn, error) {
 			e.mu.Lock()

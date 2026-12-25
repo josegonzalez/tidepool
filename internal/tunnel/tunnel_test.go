@@ -286,6 +286,20 @@ func TestTunnelDialsThroughTheAgent(t *testing.T) {
 		t.Errorf("echo = %q", line)
 	}
 	_ = conn.Close()
+	// A preview's dial reaches a server without a devcontainer on its
+	// own loopback, and a forward is told there is none.
+	conn, err = DialAgentPreview(t.Context(), e.hub, tn.Agent, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn, "inside\n")
+	if line, _ := bufio.NewReader(conn).ReadString('\n'); line != "inside\n" {
+		t.Errorf("preview echo = %q", line)
+	}
+	_ = conn.Close()
+	if _, err := DialAgentForward(t.Context(), e.hub, tn.Agent, "localhost", port); !errors.Is(err, ErrNoContainer) {
+		t.Errorf("DialAgentForward = %v", err)
+	}
 
 	// Refused streams: a bad port, and nothing listening.
 	if _, err := tn.Dial(t.Context(), 0); !errors.Is(err, ErrRefused) {

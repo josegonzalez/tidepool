@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -36,6 +37,19 @@ var (
 	// ErrRefused means the agent refused the stream.
 	ErrRefused = errors.New("tunnel: the agent refused the stream")
 )
+
+// RefusedError is an ErrRefused with the agent's reason, cut to
+// maxLogged bytes.
+type RefusedError struct {
+	Reason string
+	// Full is set when the agent has as many streams open as it may.
+	Full bool
+}
+
+func (e *RefusedError) Error() string { return ErrRefused.Error() + ": " + e.Reason }
+
+// Unwrap returns ErrRefused.
+func (e *RefusedError) Unwrap() error { return ErrRefused }
 
 // MessageHandler handles one type of control message from an agent. An
 // error that wraps ErrProtocol means the agent broke the protocol, as
@@ -80,6 +94,14 @@ type Tunnel struct {
 	sess  *yamux.Session
 	mux   *muxConn
 	slots slots
+	// forwards and lookups bound the forwards into the devcontainer
+	// (DialForward).
+	forwards, lookups slots
+	// noContainer is set while the agent's last answer to a forward was
+	// that no devcontainer runs.
+	noContainer atomic.Bool
+	// taking is held to take one of slots.
+	taking sync.Mutex
 }
 
 // Close ends the tunnel and every stream in it.
@@ -359,7 +381,19 @@ func SecretsAgent(ctx context.Context, h *Hub, agent pki.Identity, run int64) (D
 // open opens a stream with the header and returns it once the agent has
 // answered it.
 func (t *Tunnel) open(ctx context.Context, hdr Header) (net.Conn, error) {
-	if !t.slots.take() {
+	return t.openKeeping(ctx, hdr, 0)
+}
+
+// takeSlot takes a stream's slot, unless that leaves fewer than kept.
+func (t *Tunnel) takeSlot(kept int) bool {
+	t.taking.Lock()
+	defer t.taking.Unlock()
+	return len(t.slots) < cap(t.slots)-kept && t.slots.take()
+}
+
+// openKeeping is open for a stream that leaves kept slots free.
+func (t *Tunnel) openKeeping(ctx context.Context, hdr Header, kept int) (net.Conn, error) {
+	if !t.takeSlot(kept) {
 		return nil, ErrTooManyStreams
 	}
 	yst, err := t.sess.OpenStream()
@@ -393,7 +427,10 @@ func (t *Tunnel) open(ctx context.Context, hdr Header) (net.Conn, error) {
 		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
 	case !reply.OK:
 		_ = c.Close()
-		return nil, fmt.Errorf("%w: %s", ErrRefused, clip(reply.Error))
+		if reply.Code == codeNoContainer || (hdr.Type == TypeContainer && reply.Code == "") {
+			return nil, ErrNoContainer
+		}
+		return nil, &RefusedError{Reason: clip(reply.Error), Full: reply.Code == codeFull}
 	}
 	return c, nil
 }
@@ -570,7 +607,8 @@ func Handler(o HandlerOptions) http.Handler {
 		mux := newMuxConn(ctx, ws)
 		sess, _ := yamux.Server(newFrameGuard(mux, time.Now), muxConfig(o.Logger))
 		addr := audit.RequestFrom(r.Context()).ClientIP
-		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, mux: mux, slots: make(slots, MaxStreams)}
+		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, mux: mux, slots: make(slots, MaxStreams),
+			forwards: make(slots, MaxContainerForwards), lookups: make(slots, containerLookups)}
 		ctx = WithTunnel(ctx, t)
 		log := o.Logger.With(slog.String("agent", agent.String()), slog.String("serial", serial), slog.String("client_ip", addr))
 		// The tunnel is dialable, and replaces the agent's earlier one,

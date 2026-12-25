@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -649,19 +650,26 @@ func TestUserNamedRouteSessionIsNotDelayed(t *testing.T) {
 func TestUserNamedRouteForwardsAfterTheWait(t *testing.T) {
 	t.Parallel()
 	// ssh -N -L on the same route opens nothing at first: the hop opens
-	// once the wait is up, and forwards go through it.
-	e := newEnv(t, grant(permissions.Permissions{PortForwarding: true}))
+	// once the wait is up, and forwards go through it. The user's
+	// permissions are read as the wait ends, before the hop's own timer
+	// starts, which the clock must not run out.
+	var waited atomic.Bool
+	e := newEnv(t, func(c *envConfig) {
+		c.perms = func(context.Context, string) (permissions.Permissions, error) {
+			waited.Store(true)
+			return permissions.Permissions{PortForwarding: true}, nil
+		}
+	})
 	vera := e.user("vera", auth.RoleDeveloper)
 	key := e.key(vera)
 	e.server(vera, "vera", vms.StateRunning)
 	c := e.mustDial("vera", key)
 	connected := func() bool { return slices.Contains(e.audited(), "gateway.connect success  vera "+vmID) }
 	eventually(t, "the hop after the wait", func() bool {
-		if connected() {
-			return true
+		if !waited.Load() {
+			e.clock.Advance(time.Second)
 		}
-		e.clock.Advance(time.Second)
-		return false
+		return connected()
 	})
 	fwd, err := c.Dial("tcp", "127.0.0.1:80")
 	if err != nil {

@@ -271,9 +271,9 @@ func TestLosingHostShellDuringStart(t *testing.T) {
 
 // demotedDuringStart is an env with ann, an admin, whose stopped server
 // calm-heron starts on connect, and who is demoted as it starts.
-func demotedDuringStart(t *testing.T) (*env, auth.User) {
+func demotedDuringStart(t *testing.T, mods ...func(*envConfig)) (*env, auth.User) {
 	t.Helper()
-	e := accessEnv(t)
+	e := accessEnv(t, mods...)
 	e.setConnect("", "start")
 	ann := e.user("ann", auth.RoleAdmin)
 	e.serverID(ann, vmID, "calm-heron", vms.StateStopped)

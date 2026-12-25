@@ -228,9 +228,7 @@ func New(o Options) (*Agent, error) {
 	// The gateway's sessions reach sshd from the agent's loopback
 	// connections, which a revocation of direct access leaves (conns.go).
 	gatewayPorts := newPortSet()
-	if a.streams == nil {
-		a.streams = tunnel.LoopbackDialer{Dial: gatewayPorts.dialer(nil)}
-	}
+	a.streams = newStreams(a.streams, gatewayPorts, a.account.Load)
 	a.refresh = make(chan struct{}, 1)
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, host: a.host.Load, notice: func(msg string) { a.direct.notice(msg) },

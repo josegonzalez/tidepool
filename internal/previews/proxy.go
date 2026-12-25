@@ -368,9 +368,18 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 		x.reserved(w, r, rt)
 		return
 	}
+	// A request can stay open for as long as its app likes (an event
+	// stream, a long poll, a download, an upgraded connection): it ends
+	// when the preview changes, and a private one when its viewer's
+	// sign-in or access does. It is noted before its viewer is checked,
+	// so a change that lands during the check ends it.
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), routeKey{}, &proxied{rt: rt, header: w.Header()}))
+	defer cancel()
+	st := stream{preview: rt.p.ID, sub: rt.p.Subdomain, started: x.s.clock.Now(), cancel: cancel}
 	public := rt.p.Effective == AccessPublic
-	var grant *Grant
-	if !public {
+	if public {
+		defer x.track(st)()
+	} else {
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			x.preflight(w, r, rt)
 			return
@@ -379,11 +388,16 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 			page(w, http.StatusForbidden, "This preview is private, and only its own pages and those of its server's other previews can send it requests.")
 			return
 		}
-		g, ok := x.authorize(w, r, rt)
-		if !ok {
+		if g, ok := x.cookieGrant(r, rt); ok && x.sessions != nil {
+			st.grant = &g
+			defer x.track(st)()
+			var done func()
+			ctx, done = x.sessions.TrackPreview(ctx, g)
+			defer done()
+		}
+		if !x.authorize(w, r, rt, st.grant) {
 			return
 		}
-		grant = &g
 	}
 	if public || rt.pol.LimitPrivate {
 		if ok, wait := x.limits.allow(rt.p.ID, rt.pol.Limit, x.s.clock.Now()); !ok {
@@ -395,18 +409,6 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 	if rt.v.State != vms.StateRunning {
 		page(w, http.StatusServiceUnavailable, fmt.Sprintf("The server %s is not running.", rt.v.Name))
 		return
-	}
-	// A request can stay open for as long as its app likes (an event
-	// stream, a long poll, a download, an upgraded connection): it ends
-	// when the preview changes, and a private one when its viewer's
-	// sign-in or access does.
-	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), routeKey{}, &proxied{rt: rt, header: w.Header()}))
-	defer cancel()
-	defer x.track(stream{preview: rt.p.ID, sub: rt.p.Subdomain, grant: grant, started: x.s.clock.Now(), cancel: cancel})()
-	if grant != nil {
-		var done func()
-		ctx, done = x.sessions.TrackPreview(ctx, *grant)
-		defer done()
 	}
 	if !x.acquire(ctx, rt.v.ID, public) {
 		x.upstreamError(w, r.WithContext(ctx), errBusy)
@@ -788,13 +790,13 @@ func navigation(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// authorize checks a private preview's request: it returns the grant of
-// its cookie when that still holds and its user may open the server's
-// previews. Otherwise it answers the request, sending a browser opening
-// a page through the UI to sign in.
-func (x *proxy) authorize(w http.ResponseWriter, r *http.Request, rt route) (Grant, bool) {
-	if g, ok := x.cookieGrant(r, rt); ok && x.sessions != nil {
-		viewer, live, err := x.sessions.PreviewViewer(r.Context(), g)
+// authorize checks a private preview's request: it reports whether the
+// grant of its cookie, nil for none, still holds and its user may open
+// the server's previews. Otherwise it answers the request, sending a
+// browser opening a page through the UI to sign in.
+func (x *proxy) authorize(w http.ResponseWriter, r *http.Request, rt route, g *Grant) bool {
+	if g != nil {
+		viewer, live, err := x.sessions.PreviewViewer(r.Context(), *g)
 		can := false
 		if err == nil && live {
 			can, err = x.s.CanView(r.Context(), viewer.UserID, viewer.Admin || g.GroupAdmin, rt.v)
@@ -803,24 +805,24 @@ func (x *proxy) authorize(w http.ResponseWriter, r *http.Request, rt route) (Gra
 		case err != nil:
 			x.s.log.Error("previews: checking a preview's viewer", "error", err.Error())
 			page(w, http.StatusInternalServerError, "Tidepool failed to check your sign-in.")
-			return Grant{}, false
+			return false
 		case live && can:
-			return g, true
+			return true
 		case live:
 			page(w, http.StatusForbidden, "You don't have access to this preview.")
-			return Grant{}, false
+			return false
 		}
 	}
 	public := x.s.cfg().Server.PublicURL
 	if !navigation(r) || public == "" {
 		w.Header().Set("WWW-Authenticate", `Cookie realm="tidepool preview"`)
 		page(w, http.StatusUnauthorized, "This preview is private. Open it in a browser signed in to Tidepool.")
-		return Grant{}, false
+		return false
 	}
 	q := url.Values{"preview": {rt.p.ID}, "next": {r.URL.RequestURI()}}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, strings.TrimSuffix(public, "/")+AuthorizePath+"?"+q.Encode(), http.StatusSeeOther)
-	return Grant{}, false
+	return false
 }
 
 // cookieGrant reads the grant of the request's preview cookie, when it

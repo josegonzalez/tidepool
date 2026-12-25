@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -312,7 +313,9 @@ var containerEnvRE = regexp.MustCompile(`\$\{containerEnv:([A-Za-z_][A-Za-z0-9_]
 // (containerEnv, as NAME=value), or their default. A variable that
 // still holds a ${...} reference, whose name isn't a variable's, or
 // whose value can't pass into the container (a line break, or longer
-// than 32 KiB) is left out and named in skipped. The result is sorted.
+// than 32 KiB) is left out and named in skipped, and expanding it stops
+// there, so many references to a long variable stay small. The result is
+// sorted, and ends at MaxEnv variables.
 func Resolve(remote map[string]string, containerEnv []string) (env, skipped []string) {
 	cenv := map[string]string{}
 	for _, kv := range containerEnv {
@@ -320,25 +323,44 @@ func Resolve(remote map[string]string, containerEnv []string) (env, skipped []st
 			cenv[k] = v
 		}
 	}
-	for k, v := range remote {
-		v = containerEnvRE.ReplaceAllStringFunc(v, func(ref string) string {
-			m := containerEnvRE.FindStringSubmatch(ref)
-			if val, ok := cenv[m[1]]; ok {
-				return val
-			}
-			return m[2]
-		})
-		if !envName.MatchString(k) || strings.Contains(v, "${") || !Passable(v) {
+	for _, k := range slices.Sorted(maps.Keys(remote)) {
+		if len(env) == MaxEnv {
+			skipped = append(skipped, "and every variable after the first "+strconv.Itoa(MaxEnv))
+			break
+		}
+		v, ok := expand(remote[k], cenv)
+		if !ok || !envName.MatchString(k) || strings.Contains(v, "${") || !Passable(v) {
 			skipped = append(skipped, k)
 			continue
 		}
 		env = append(env, k+"="+v)
 	}
 	slices.Sort(env)
-	slices.Sort(skipped)
-	if len(env) > MaxEnv {
-		skipped = append(skipped, "and every variable after the first "+strconv.Itoa(MaxEnv))
-		env = env[:MaxEnv]
-	}
 	return env, skipped
+}
+
+// expand gives v's ${containerEnv:NAME} references their values. It
+// stops, ok false, once the value is longer than maxEnvValue.
+func expand(v string, cenv map[string]string) (string, bool) {
+	var b strings.Builder
+	for {
+		m := containerEnvRE.FindStringSubmatchIndex(v)
+		text, val := v, ""
+		if m != nil {
+			text = v[:m[0]]
+			var ok bool
+			if val, ok = cenv[v[m[2]:m[3]]]; !ok && m[4] >= 0 {
+				val = v[m[4]:m[5]]
+			}
+		}
+		if b.Len()+len(text)+len(val) > maxEnvValue {
+			return "", false
+		}
+		b.WriteString(text)
+		b.WriteString(val)
+		if m == nil {
+			return b.String(), true
+		}
+		v = v[m[1]:]
+	}
 }

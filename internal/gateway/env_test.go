@@ -108,6 +108,10 @@ type envConfig struct {
 	notice func(context.Context, Target) string
 	// liveChanged is Options.LiveChanged.
 	liveChanged func(string)
+	// containerDial is Options.ContainerDial.
+	containerDial ContainerDialer
+	// streams serves the agent's streams, on its loopback when nil.
+	streams tunnel.StreamHandler
 	// noGuests leaves Options.Guest unset.
 	noGuests bool
 }
@@ -149,12 +153,11 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	e.admin = e.user("ada", auth.RoleAdmin)
 	e.sshd = newTestSSHD(t, e.keyring.SSHCA().PublicKey(), e.clock)
 	e.hub = tunnel.NewTunnelHub(tunnel.RegistryOptions{Logger: log})
-	e.agent = e.connectAgent(log)
-
 	ec := envConfig{dial: TunnelDialer(e.hub, e.sshd.port)}
 	for _, m := range mods {
 		m(&ec)
 	}
+	e.agent = e.connectAgent(log, ec.streams)
 	e.keys = hostkeys.New(hostkeys.Options{Store: e.st, Recorder: e.rec, Clock: e.clock, Logger: log})
 	if !ec.unpinned {
 		e.report()
@@ -169,7 +172,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		jump = ec.jump(jump)
 	}
 	o := Options{HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
-		Dial: ec.dial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
+		Dial: ec.dial, ContainerDial: ec.containerDial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
 		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Sharing: e.auth, Clock: e.clock, Logger: log}
 	if !ec.noGuests {
 		o.Guest = e.guests.Ensure
@@ -379,7 +382,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 
 // connectAgent opens a real tunnel for vmID whose agent serves dial
 // streams on its loopback.
-func (e *env) connectAgent(log *slog.Logger) *tunnel.Client {
+func (e *env) connectAgent(log *slog.Logger, streams tunnel.StreamHandler) *tunnel.Client {
 	t := e.t
 	t.Helper()
 	ca := newTLSCA(t)
@@ -407,7 +410,10 @@ func (e *env) connectAgent(log *slog.Logger) *tunnel.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	go c.Serve(e.ctx, tunnel.LoopbackDialer{})
+	if streams == nil {
+		streams = tunnel.LoopbackDialer{}
+	}
+	go c.Serve(e.ctx, streams)
 	eventually(t, "the tunnel", func() bool { _, ok := e.hub.Get(pki.Identity{Kind: pki.KindVM, ID: vmID}); return ok })
 	return c
 }

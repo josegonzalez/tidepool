@@ -301,7 +301,8 @@ func TestGatewayToOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	gwOpts := gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
-		Resolve: gateway.Connector(connectOpts), Jump: gateway.Jumper(connectOpts), Dial: gateway.TunnelDialer(hub, sshdPortNum), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log}
+		Resolve: gateway.Connector(connectOpts), Jump: gateway.Jumper(connectOpts), Dial: gateway.TunnelDialer(hub, sshdPortNum),
+		ContainerDial: gateway.TunnelContainerDialer(hub), HostKeys: hostKeys, Recorder: rec, Tap: sessions, Logger: log}
 	// The user may forward ports (§7.11.4), for the TCP forward below.
 	gwOpts.Permissions = func(context.Context, string) (permissions.Permissions, error) {
 		return permissions.Permissions{PortForwarding: true}, nil
@@ -684,7 +685,9 @@ func transferFiles(t *testing.T, svc *recording.Service, kind string, want ...st
 // forwardTCP forwards a local port to a listener on the server's
 // loopback with the arguments `tidepool forward` gives ssh (§7.18.3),
 // sends bytes through it, and checks the forward is kept as a session
-// with no recording (§7.11.4).
+// with no recording (§7.11.4). The server has no devcontainer, so its
+// forwards go through its sshd (§7.20.3): one closed for writing is still
+// answered, and an address sshd's PermitOpen leaves out is refused.
 func forwardTCP(t *testing.T, sshBin string, opts []string, gwHost, gwPort string, svc *recording.Service) {
 	t.Helper()
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
@@ -705,6 +708,17 @@ func forwardTCP(t *testing.T, sshBin string, opts []string, gwHost, gwPort strin
 		}
 	}()
 	_, port, _ := net.SplitHostPort(echo.Addr().String())
+	stdio := func(addr string) ([]byte, error) {
+		c := command(t, sshBin, append(slices.Clone(opts), "-p", gwPort, "-W", net.JoinHostPort(addr, port), gatewayVM+"@"+gwHost)...)
+		c.Stdin = strings.NewReader("ping")
+		return c.CombinedOutput()
+	}
+	if out, err := stdio("127.0.0.1"); err != nil || string(out) != "ping" {
+		t.Errorf("ssh -W 127.0.0.1 = %v %q", err, out)
+	}
+	if out, err := stdio("localhost"); err == nil || !strings.Contains(string(out), "prohibited") {
+		t.Errorf("ssh -W to an address sshd refuses = %v %q", err, out)
+	}
 	local := freePort(t)
 	var stderr strings.Builder
 	portNum, _ := strconv.Atoi(port)
@@ -791,6 +805,8 @@ func startSSHD(t *testing.T, bin, dir, logFile string) string {
 			"UsePAM no",
 			"StrictModes no",
 			"Subsystem sftp internal-sftp",
+			// Forwards to localhost are refused, for forwardTCP.
+			"PermitOpen 127.0.0.1:*",
 			"LogLevel VERBOSE",
 		}, "\n") + "\n"
 		if err := os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(config), 0o600); err != nil {

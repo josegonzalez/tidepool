@@ -188,6 +188,29 @@ type followed struct {
 	again time.Time
 }
 
+// folderFromImage reports whether the container's image already names
+// the folder as its devcontainer.local_folder, which docker ps's filter
+// matches too. The devcontainer CLI labels the containers it makes, not
+// its images, which carry devcontainer.metadata alone, so such a
+// container may be any the owner ran from an image that claims the
+// folder, and isn't one to give their sessions and secrets to.
+func folderFromImage(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), docker, id, folder string) (bool, error) {
+	image, err := run(ctx, docker, append(devcontainer.DockerArgs(""), "inspect", "--type", "container", "--format", "{{.Image}}", id)...)
+	if err != nil {
+		return false, fmt.Errorf("the image of container %s can't be read: %w", id, err)
+	}
+	out, err := run(ctx, docker, append(devcontainer.DockerArgs(""), "inspect", "--type", "image", "--format", "{{json .Config.Labels}}",
+		strings.TrimSpace(string(image)))...)
+	labels := map[string]string{}
+	if err == nil {
+		err = json.Unmarshal(out, &labels)
+	}
+	if err != nil {
+		return false, fmt.Errorf("the labels of the image of container %s can't be read: %w", id, err)
+	}
+	return labels["devcontainer.local_folder"] == folder, nil
+}
+
 // followDevcontainer records the owner's running devcontainer when the
 // container the record names is gone, or the record says why there is
 // none: one the owner started since, with its remote user, workspace and
@@ -232,7 +255,16 @@ func (s steps) followDevcontainer(ctx context.Context, a gen.AgentAccount, last 
 	if err != nil {
 		return err
 	}
-	ids := strings.Fields(string(out))
+	ids := []string{}
+	for _, id := range strings.Fields(string(out)) {
+		inherited, err := folderFromImage(ctx, run, docker, id, rec.LocalFolder)
+		if err != nil {
+			return err
+		}
+		if !inherited {
+			ids = append(ids, id)
+		}
+	}
 	if len(ids) != 1 || (last.id == ids[0] && now.Before(last.again)) {
 		return nil
 	}
