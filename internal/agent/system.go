@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -49,6 +51,10 @@ type System interface {
 	// LockPasswd takes the lock the shadow tools take on the account
 	// files, as lckpwdf(3) does, and returns what releases it.
 	LockPasswd() (func(), error)
+	// LockSubIDs takes the locks useradd and usermod take on
+	// /etc/subuid and /etc/subgid, trying until ctx ends or for a few
+	// seconds, and returns what releases them.
+	LockSubIDs(ctx context.Context) (func(), error)
 }
 
 // HostSystem is the machine the agent runs on, under Root, which is "" in
@@ -108,6 +114,7 @@ func (h HostSystem) WriteFile(p string, data []byte, mode fs.FileMode) error {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 			_ = f.Chown(int(st.Uid), int(st.Gid))
 		}
+		keepLabel(full, f)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -119,6 +126,18 @@ func (h HostSystem) WriteFile(p string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, full)
+}
+
+// labelAttr holds a file's SELinux label.
+const labelAttr = "security.selinux"
+
+// keepLabel gives f the SELinux label of the file at path, where it has
+// one and the agent may give it.
+func keepLabel(path string, f *os.File) {
+	label := make([]byte, 4096)
+	if n, err := unix.Getxattr(path, labelAttr, label); err == nil && n > 0 {
+		_ = unix.Fsetxattr(int(f.Fd()), labelAttr, label[:n], 0)
+	}
 }
 
 // binDirs are where LookPath looks, in order.
@@ -192,22 +211,52 @@ func (h HostSystem) Symlink(target, p string) error {
 func (h HostSystem) Readlink(p string) (string, error) { return os.Readlink(h.path(p)) }
 
 // passwdLock is the file lckpwdf(3) locks, and passwdLockWait how long
-// LockPasswd waits for it, as lckpwdf does.
+// LockPasswd waits for it, as lckpwdf does. subIDLockWait is how long
+// LockSubIDs waits for all it takes: other guests' connections wait
+// meanwhile.
 const (
 	passwdLock     = "/etc/.pwd.lock" //nolint:gosec // G101: a lock file's path, not a credential
 	passwdLockWait = 15 * time.Second
+	subIDLockWait  = 5 * time.Second
 )
+
+// passwdHeld is full while something in this process holds passwdLock:
+// fcntl's lock doesn't keep the process from itself, and closing any
+// descriptor of the file, as another holder does when it is done, drops
+// it.
+var passwdHeld = make(chan struct{}, 1)
 
 // LockPasswd takes a write lock on /etc/.pwd.lock with fcntl, as
 // lckpwdf(3), and so useradd, usermod and passwd, do, trying for up to
-// passwdLockWait.
+// passwdLockWait. What holds it must not take it again.
 func (h HostSystem) LockPasswd() (func(), error) {
+	ctx, cancel := context.WithTimeout(context.Background(), passwdLockWait)
+	defer cancel()
+	return h.lockPasswd(ctx)
+}
+
+// lockPasswd is LockPasswd, trying until ctx ends and at least once.
+func (h HostSystem) lockPasswd(ctx context.Context) (_ func(), err error) {
+	select {
+	case passwdHeld <- struct{}{}:
+	default:
+		select {
+		case passwdHeld <- struct{}{}:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("locking the account files: %w", ctx.Err())
+		}
+	}
+	defer func() {
+		if err != nil {
+			<-passwdHeld
+		}
+	}()
 	f, err := os.OpenFile(h.path(passwdLock), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: 0}
-	deadline := time.Now().Add(passwdLockWait)
+	again := lockRetry(ctx)
 	for {
 		err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
 		if err == nil {
@@ -215,14 +264,109 @@ func (h HostSystem) LockPasswd() (func(), error) {
 				lk.Type = unix.F_UNLCK
 				_ = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
 				_ = f.Close()
+				<-passwdHeld
 			}, nil
 		}
-		if !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EACCES) || time.Now().After(deadline) {
+		if !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EACCES) || !again() {
 			_ = f.Close()
 			return nil, fmt.Errorf("locking the account files: %w", err)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// lockRetry waits a moment before a lock is tried again, and reports
+// false once ctx ended.
+func lockRetry(ctx context.Context) func() bool {
+	return func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+			return true
+		}
+	}
+}
+
+// LockSubIDs takes the locks in the order useradd takes them: the
+// account files' (LockPasswd), then /etc/subuid.lock and
+// /etc/subgid.lock.
+func (h HostSystem) LockSubIDs(ctx context.Context) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, subIDLockWait)
+	defer cancel()
+	passwd, err := h.lockPasswd(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unlocks := []func(){passwd}
+	unlock := func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}
+	for _, file := range subIDFiles {
+		u, err := lockFile(h.path(file), lockRetry(ctx))
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		unlocks = append(unlocks, u)
+	}
+	return unlock, nil
+}
+
+// lockFile takes the shadow tools' lock on the file at path, as their
+// commonio_lock does: <path>.lock, a hard link to a file with the
+// holder's pid, and returns what releases it. While another process has
+// it, it tries again for as long as again says to. The lock of a process
+// that is dead is removed. So is one with the agent's own pid, left by
+// an agent that had the same pid before a crash. Callers hold
+// LockPasswd's lock, as the shadow tools do, so none removes a lock that
+// another just took over from a dead process, and nothing else in this
+// process has a lock file with its pid.
+func lockFile(path string, again func() bool) (func(), error) {
+	lock, own := path+".lock", path+"."+strconv.Itoa(os.Getpid())
+	f, err := os.OpenFile(own, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- beside the agent's own path.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(own) }()
+	_, err = f.WriteString(strconv.Itoa(os.Getpid()) + "\x00")
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	for {
+		err := os.Link(own, lock)
+		if err == nil {
+			return func() { _ = os.Remove(lock) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if staleLock(lock) {
+			if err := os.Remove(lock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			continue
+		}
+		if !again() {
+			return nil, fmt.Errorf("%s is held by another process", lock)
+		}
+	}
+}
+
+// staleLock reports whether the lock file names a process that is dead,
+// or this one, which has no lock when it asks. One that names no process
+// isn't stale.
+func staleLock(lock string) bool {
+	b, err := os.ReadFile(lock) // #nosec G304 -- the lock beside the agent's own path.
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimRight(string(b), "\x00\n"))
+	if err != nil || pid <= 0 {
+		return false
+	}
+	return pid == os.Getpid() || errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 // commandWait is how long a killed command is waited for.

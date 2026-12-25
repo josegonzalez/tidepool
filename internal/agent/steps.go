@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/crypto/ssh"
@@ -94,6 +95,9 @@ type steps struct {
 	// killWait replaces the wait between two rounds of ending an
 	// account's processes, for tests.
 	killWait func(ctx context.Context) error
+	// guestFiles is the server's lock on the account files (guests);
+	// none is taken when nil.
+	guestFiles sync.Locker
 }
 
 // shell is the login shell's setup.

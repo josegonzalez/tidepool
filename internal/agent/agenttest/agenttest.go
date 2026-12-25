@@ -60,7 +60,7 @@ const PublicHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpkuoNTWwQJUiTq/BwNR
 
 // New returns a machine with /etc/passwd, /etc/group and /etc/shadow
 // holding root, an sshd_config that includes its drop-in folder, a host
-// key, /bin/bash and Commands.
+// key, /bin/bash, an empty /proc and Commands.
 func New(t testing.TB) *Machine {
 	t.Helper()
 	m := &Machine{t: t, fail: map[string]error{}, output: map[string]string{}}
@@ -71,6 +71,9 @@ func New(t testing.TB) *Machine {
 	m.Write("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication no\n")
 	m.Write(HostKey, "key\n")
 	m.Exec("/bin/bash")
+	if err := os.Mkdir(m.Path("/proc"), 0o755); err != nil { // #nosec G301 -- a test machine's folder.
+		t.Fatal(err)
+	}
 	for _, c := range Commands {
 		dir := "/usr/sbin"
 		if c == "sudo" || c == "systemctl" {
