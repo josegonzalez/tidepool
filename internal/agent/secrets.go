@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
+	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -217,19 +218,26 @@ func (s steps) writeSecretEnv(ctx context.Context, a gen.AgentAccount, vars map[
 	if err := rootFolder(ctx, s.sys, s.rootUID, directsession.SecretEnvDir); err != nil {
 		return err
 	}
-	// Nobody but root reads the file until it is the account's group's.
-	if err := s.sys.WriteFile(file, directsession.EncodeSecretEnv(vars), 0o400); err != nil {
-		return err
-	}
 	chown, err := s.sys.LookPath("chown")
 	if err != nil {
 		return fmt.Errorf("chown isn't installed: %w", err)
 	}
+	// A new file gets the variables, the group and the mode before it
+	// takes the old one's place, so a session that starts meanwhile, or
+	// after a failure, reads the old ones whole.
+	tmp := file + ".new"
+	defer func() { _ = s.sys.Remove(tmp) }()
+	if err := s.sys.WriteFile(tmp, directsession.EncodeSecretEnv(vars), 0o400); err != nil {
+		return err
+	}
 	out := newTail(maxStepOutput)
-	if err := s.sys.Run(ctx, out, chown, "0:"+strconv.Itoa(a.Gid), file); err != nil {
+	if err := s.sys.Run(ctx, out, chown, "0:"+strconv.Itoa(a.Gid), tmp); err != nil {
 		return &outputError{err: fmt.Errorf("chown failed: %w", err), output: out.String()}
 	}
-	return s.sys.Chmod(file, 0o440)
+	if err := s.sys.Chmod(tmp, 0o440); err != nil {
+		return err
+	}
+	return s.sys.Rename(tmp, file)
 }
 
 // userFetchTimeout bounds the fetch of one of the owner's own refs, so
@@ -246,6 +254,9 @@ type fetchedSecret struct {
 	ref   gen.AgentSecretRef
 	value []byte
 	mode  fs.FileMode
+	// kept is one of the owner's refs that a refresh couldn't fetch:
+	// value is its variable's, as it is, and its file stays as it is.
+	kept bool
 }
 
 // target names the variable or the file a ref sets.
@@ -335,17 +346,26 @@ var errEnvFull = fmt.Errorf("the server's secret variables would take over %d Ki
 // a mistake in one of the owner's neither keeps their servers from
 // starting nor takes the template's value away.
 func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error) {
+	return s.fetchSecrets(ctx, p, false)
+}
+
+// fetchSecrets is the secrets step, or, with refresh, a refresh of a
+// running server's secrets, in which one of the owner's refs that can't
+// be fetched keeps the value it last gave its variable or file, listed
+// as skipped, so a store that doesn't answer takes nothing from
+// sessions that worked. One Tidepool no longer allows is dropped.
+func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh bool) (string, error) {
 	a := p.Account
 	if !loginRE.MatchString(a.Login) || a.Uid <= 0 || a.Gid <= 0 {
 		return "", fmt.Errorf("the account %q has no login, uid and gid to fetch secrets for", a.Login)
 	}
 	if p.Secrets == nil {
 		// Nothing to fetch, so nothing is kept from an earlier run.
+		s.owner.remember(a, s.owner.secretValues(a))
 		if err := s.writeSecretEnv(ctx, a, nil); err != nil {
 			return "", fmt.Errorf("removing the secret variables: %w", err)
 		}
-		s.owner.setSecretFiles(a, nil)
-		return "the server has no secret refs", nil
+		return "the server has no secret refs" + s.owner.pruneSecretFiles(ctx, p, nil).text(), nil
 	}
 	ss := s.fetcher.sessions(p.Secrets.Stores)
 	var fetched, skipped []string
@@ -355,7 +375,9 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 	// The owner's refs first: those fetched take their variable or file.
 	var mine []fetchedSecret
 	taken := map[string]bool{}
-	for _, r := range p.Secrets.Refs {
+	// dropped are the refs a refresh takes for gone from the plan.
+	var dropped []int
+	for i, r := range p.Secrets.Refs {
 		if !r.Source.User {
 			continue
 		}
@@ -365,7 +387,14 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 		}
 		if err != nil {
 			skip(r, err)
-			continue
+			if refresh && notAllowed(err) {
+				dropped = append(dropped, i)
+				continue
+			}
+			var ok bool
+			if f, ok = s.keptSecret(a, r); !refresh || !ok {
+				continue
+			}
 		}
 		mine = append(mine, f)
 		taken[secretTarget(r)] = true
@@ -418,7 +447,9 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 				// ref failed, as it would have without the owner's.
 				return "", err
 			}
-			skip(f.ref, errEnvFull)
+			if !f.kept {
+				skip(f.ref, errEnvFull)
+			}
 			continue
 		case replaces:
 			use[i] = f
@@ -429,59 +460,112 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 		size = next
 	}
 	vars := map[string]string{}
-	var files bytes.Buffer
-	st := homeseed.NewStream(&files)
-	nfiles := 0
-	// What the files hold is masked in what the owner's commands print
-	// (§7.20.1), as the variables' values are.
-	held := map[string][]byte{}
-	defer func() { s.owner.setSecretFiles(a, held) }()
+	var files []fetchedSecret
 	for _, f := range use {
 		switch {
 		case f.ref.Env != nil:
 			vars[*f.ref.Env] = string(f.value)
-		case f.ref.File != nil:
-			if err := st.File(*f.ref.File, f.mode, f.value); err != nil {
-				return "", fmt.Errorf("the secret %s: %w", secretName(f.ref.Source), err)
-			}
-			held[*f.ref.File] = f.value
-			nfiles++
+		case f.ref.File != nil && !f.kept:
+			files = append(files, f)
 		}
-		fetched = append(fetched, secretName(f.ref.Source))
+		if !f.kept {
+			fetched = append(fetched, secretName(f.ref.Source))
+		}
 	}
-	if err := st.Close(); err != nil {
+	// What the variables and files hold, and held until now, is masked
+	// in what the owner's commands print (§7.20.1).
+	seen := s.owner.secretValues(a)
+	for _, f := range use {
+		seen = append(seen, string(f.value))
+	}
+	s.owner.remember(a, seen)
+	// The files first: a write that fails leaves the variables as they
+	// were, and the files written before it with their new values.
+	holding := map[string][]byte{}
+	res, err := s.writeSecretFiles(ctx, a, files, holding)
+	if err != nil {
 		return "", err
+	}
+	var mineEnv, theirEnv []string
+	for _, f := range use {
+		switch {
+		case f.ref.Env == nil:
+		case f.ref.Source.User:
+			mineEnv = append(mineEnv, secretTarget(f.ref))
+		default:
+			theirEnv = append(theirEnv, secretTarget(f.ref))
+		}
+	}
+	// What the template takes is off the owner's record before it is
+	// written, and what the owner's refs set on it after, so a value of
+	// the template's is never kept for the owner's.
+	if err := s.owner.noteMine(a, nil, theirEnv); err != nil {
+		return "", fmt.Errorf("recording the secret variables: %w", err)
 	}
 	if err := s.writeSecretEnv(ctx, a, vars); err != nil {
 		return "", fmt.Errorf("writing the secret variables: %w", err)
 	}
-	var res homeseed.Result
-	if nfiles > 0 {
-		if s.seeder == nil || s.seeder.write == nil {
-			return "", errors.New("the agent can't write files into the home")
-		}
-		var err error
-		if res, err = s.seeder.write(ctx, a, "/home/"+a.Login, false, nil, io.Reader(&files)); err != nil {
-			return "", fmt.Errorf("writing the secret files: %w", err)
+	if err := s.owner.noteMine(a, mineEnv, nil); err != nil {
+		return "", fmt.Errorf("recording the secret variables: %w", err)
+	}
+	// Only now that the new values are in place are the files of refs
+	// the plan no longer has removed (§7.19.2), and then those a file
+	// among them stood in the way of written.
+	left := *p.Secrets
+	left.Refs = nil
+	for i, r := range p.Secrets.Refs {
+		if !slices.Contains(dropped, i) {
+			left.Refs = append(left.Refs, r)
 		}
 	}
-	return secretsSummary(fetched, skipped, len(vars), res), nil
+	p.Secrets = &left
+	pruned := s.owner.pruneSecretFiles(ctx, p, holding)
+	if again := unblocked(files, res.skipped, pruned.removed); len(again) > 0 {
+		more, err := s.writeSecretFiles(ctx, a, again, holding)
+		if err != nil {
+			return "", err
+		}
+		res.written += more.written
+		res.replaced = append(res.replaced, more.replaced...)
+		res.skipped = slices.DeleteFunc(res.skipped, func(k homeseed.Skip) bool {
+			return slices.ContainsFunc(again, func(f fetchedSecret) bool { return *f.ref.File == k.Path })
+		})
+		res.skipped = append(res.skipped, more.skipped...)
+	}
+	return secretsSummary(fetched, skipped, len(vars), res, pruned), nil
 }
 
 // secretsSummary is the step's detail: which secrets were fetched and
 // which of the owner's were skipped, by name and store, never a value.
-func secretsSummary(fetched, skipped []string, vars int, res homeseed.Result) string {
+func secretsSummary(fetched, skipped []string, vars int, res secretFilesResult, pruned prunedFiles) string {
 	sort.Strings(fetched)
 	var b strings.Builder
-	fmt.Fprintf(&b, "fetched %d secrets: %d environment variables, %d files written", len(fetched), vars, res.WrittenCount+res.OverwrittenCount)
+	fmt.Fprintf(&b, "fetched %d secrets: %d environment variables, %d files written", len(fetched), vars, res.written)
 	if len(fetched) > 0 {
 		b.WriteString("\n" + strings.Join(fetched, ", "))
 	}
 	for _, s := range skipped {
 		b.WriteString("\nskipped " + s)
 	}
-	for _, s := range res.Skipped {
+	if len(res.replaced) > 0 {
+		b.WriteString("\nreplaced " + strings.Join(res.replaced, ", "))
+	}
+	for _, s := range res.skipped {
 		fmt.Fprintf(&b, "\nnot written %s: %s", s.Path, s.Reason)
+	}
+	b.WriteString(pruned.text())
+	return b.String()
+}
+
+// text is the lines the step's detail says of the files removed and
+// left, "" for none.
+func (p prunedFiles) text() string {
+	var b strings.Builder
+	if n := len(p.removed); n > 0 {
+		fmt.Fprintf(&b, "\nremoved %d secret files of refs no longer set", n)
+	}
+	for _, n := range p.notes {
+		b.WriteString("\n" + n)
 	}
 	return b.String()
 }
@@ -493,4 +577,61 @@ func (a *Agent) newSecretFetcher(client *http.Client) *secretFetcher {
 		client = secrets.NewHTTPClient(storeTimeout)
 	}
 	return &secretFetcher{token: a.identityToken, session: a.storeSession, client: &secrets.Fetcher{HTTP: client, Now: a.clock.Now}}
+}
+
+// notAllowed reports whether a ref failed because Tidepool gives it no
+// store, as one that was deleted or takes no users' refs any more,
+// rather than because the store or the way to it failed.
+func notAllowed(err error) bool {
+	ae, ok := errors.AsType[*APIError](err)
+	return errors.Is(err, errUnavailable) || ok && ae.Code == "unknown_store"
+}
+
+// keptSecret is what one of the owner's refs set the last time, and
+// whether one of theirs was the last to set it, rather than the
+// template's: its variable's value, or its file, which the record has.
+func (s steps) keptSecret(a gen.AgentAccount, r gen.AgentSecretRef) (fetchedSecret, bool) {
+	out := fetchedSecret{ref: r, kept: true}
+	if !s.owner.setLast(a, secretTarget(r)) {
+		return out, false
+	}
+	if r.File != nil {
+		return out, s.owner.wrote(a, *r.File)
+	}
+	for _, kv := range s.owner.secretVars(a.Uid) {
+		if v, ok := strings.CutPrefix(kv, *r.Env+"="); ok {
+			out.value = []byte(v)
+			return out, true
+		}
+	}
+	return out, false
+}
+
+// userTargets are the targets of the plan's refs of the owner's own.
+func userTargets(p *gen.AgentSecrets) map[string]bool {
+	out := map[string]bool{}
+	if p == nil {
+		return out
+	}
+	for _, r := range p.Refs {
+		if r.Source.User {
+			out[secretTarget(r)] = true
+		}
+	}
+	return out
+}
+
+// plannedFiles are the files the plan's refs set, by their paths in the
+// home, whether or not they are fetched.
+func plannedFiles(p *gen.AgentSecrets) map[string]bool {
+	out := map[string]bool{}
+	if p == nil {
+		return out
+	}
+	for _, r := range p.Refs {
+		if r.File != nil {
+			out[path.Clean(*r.File)] = true
+		}
+	}
+	return out
 }

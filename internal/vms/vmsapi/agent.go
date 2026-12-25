@@ -265,6 +265,9 @@ func AgentMessages(svc *vms.Service) map[string]tunnel.MessageType {
 		tunnel.MessageDotfiles: {MaxBody: tunnel.MaxDotfilesBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentDotfilesMessage) error {
 			return svc.ReportDotfiles(ctx, id, vms.DotfilesReport{Run: m.Run, Status: string(m.Status), Detail: deref(m.Detail)})
 		})},
+		tunnel.MessageSecrets: {MaxBody: tunnel.MaxSecretsBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentSecretsMessage) error {
+			return svc.ReportSecrets(ctx, id, vms.SecretsReport{Run: m.Run, Status: string(m.Status), Detail: deref(m.Detail)})
+		})},
 		tunnel.MessageBootstrap: {MaxBody: tunnel.MaxBootstrapBody, Handle: forServer(func(ctx context.Context, id string, m gen.AgentBootstrapMessage) error {
 			step := ""
 			if m.Step != nil {

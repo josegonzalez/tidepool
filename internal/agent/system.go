@@ -24,6 +24,8 @@ type System interface {
 	// reader sees the old file or the new one.
 	WriteFile(path string, data []byte, mode fs.FileMode) error
 	Remove(path string) error
+	// Rename moves the file at from over the one at to, whole.
+	Rename(from, to string) error
 	MkdirAll(path string, mode fs.FileMode) error
 	Chmod(path string, mode fs.FileMode) error
 	Stat(path string) (fs.FileInfo, error)
@@ -75,6 +77,8 @@ func (h HostSystem) Remove(p string) error {
 	}
 	return err
 }
+
+func (h HostSystem) Rename(from, to string) error { return os.Rename(h.path(from), h.path(to)) }
 
 func (h HostSystem) MkdirAll(p string, mode fs.FileMode) error { return os.MkdirAll(h.path(p), mode) }
 

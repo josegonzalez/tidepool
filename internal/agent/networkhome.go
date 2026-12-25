@@ -654,6 +654,9 @@ func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 		// The limit starts before the wait for a mount under way, as the
 		// control server's does.
 		uctx, cancel := context.WithTimeout(ctx, unmountTimeout)
+		// A refresh of the secrets writes into the home, and holds it
+		// mounted: it ends first.
+		a.stopSecretsRefresh(uctx)
 		a.homes.op.Lock()
 		var out string
 		_, _, id := a.homes.get()

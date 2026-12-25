@@ -331,10 +331,18 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 	if !slices.Contains(p.Steps, gen.Secrets) {
 		// A server without secret refs keeps no secret variables, as
 		// one whose refs were all removed since its last run.
+		o := b.steps.owner
+		o.remember(p.Account, o.secretValues(p.Account))
 		b.steps.clearSecretEnv()
-		b.steps.owner.setSecretFiles(p.Account, nil)
 	}
+	// And, once the home is there, none of the files it wrote for refs
+	// since removed (pruneSecrets).
+	pruned := slices.Contains(p.Steps, gen.Secrets)
 	for _, step := range p.Steps {
+		if !pruned && !slices.Contains(homeSteps, step) {
+			b.pruneSecrets(ctx, p)
+			pruned = true
+		}
 		if err := b.step(ctx, run, step, p); err != nil {
 			// The run's own error leaves masked too, as its steps' do.
 			msg := maskSecrets(err.Error(), b.steps.owner.secretValues(p.Account))
@@ -343,9 +351,26 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 			})
 		}
 	}
+	if !pruned {
+		b.pruneSecrets(ctx, p)
+	}
 	b.log.Info("agent: bootstrapped the server", slog.String("run", run))
 	ok, _ := json.Marshal(gen.AgentBootstrapMessage{Run: run, Ok: true})
 	return ok
+}
+
+// homeSteps are the steps that may come before the home is there: its
+// volume, its network mount, its account and its sync restore among
+// them.
+var homeSteps = []gen.BootstrapStep{gen.Mounts, gen.Sshd, gen.SetupScript, gen.NetworkMount, gen.Account, gen.SyncRestore}
+
+// pruneSecrets removes the secret files of a server that has no secret
+// refs any more, as the secrets step would (pruneSecretFiles).
+func (b *booter) pruneSecrets(ctx context.Context, p gen.AgentBootstrap) {
+	p.Secrets = nil
+	if said := strings.TrimSpace(b.steps.owner.pruneSecretFiles(ctx, p, nil).text()); said != "" {
+		b.log.Info("agent: " + strings.ReplaceAll(said, "\n", "; "))
+	}
 }
 
 // step runs one step with its retries, reporting each attempt.
@@ -482,7 +507,15 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 	case gen.HomeSeed:
 		return func(ctx context.Context) (string, error) { return b.homeSeed(ctx, p) }, homeSeedTimeout
 	case gen.Secrets:
-		return func(ctx context.Context) (string, error) { return b.steps.secrets(ctx, p) }, stepTimeout
+		return func(ctx context.Context) (string, error) {
+			// One at a time with a refresh (§7.19.2).
+			o := b.steps.owner
+			if o != nil {
+				o.secMu.Lock()
+				defer o.secMu.Unlock()
+			}
+			return b.steps.secrets(ctx, p)
+		}, stepTimeout
 	case gen.StepDotfiles:
 		return func(ctx context.Context) (string, error) { return b.dotfiles(ctx, p) }, dotfilesTimeout
 	case gen.StepRepo:
@@ -665,8 +698,10 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.direct.apply(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p)
-			// The end of a dotfiles run the last tunnel didn't take.
+			// The end of a dotfiles run or a secrets refresh the last
+			// tunnel didn't take.
 			a.sendDotfilesEnd()
+			a.sendSecretsEnd()
 			// A network home a reboot Tidepool didn't make left
 			// unmounted is mounted again (§7.9.6).
 			remounted := make(chan struct{})
@@ -763,7 +798,21 @@ type refreshStreams struct {
 	homeApply func(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error)
 	// dotfiles answers dotfiles streams (§7.20.1).
 	dotfiles func(ctx context.Context, h tunnel.Header) tunnel.DotfilesAnswer
-	next     tunnel.StreamHandler
+	// secrets answers secrets streams (§7.19.2).
+	secrets func(ctx context.Context, h tunnel.Header) tunnel.DotfilesAnswer
+	next    tunnel.StreamHandler
+}
+
+// starter is what answers a stream of the type that starts a run: a
+// dotfiles or a secrets stream. Nil for another type.
+func (r refreshStreams) starter(typ string) func(ctx context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
+	switch typ {
+	case tunnel.TypeDotfiles:
+		return r.dotfiles
+	case tunnel.TypeSecrets:
+		return r.secrets
+	}
+	return nil
 }
 
 // ServeStream implements tunnel.StreamHandler.
@@ -790,11 +839,11 @@ func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tun
 		serveHomeApply(ctx, h, s, r.homeApply)
 		return
 	}
-	if h.Type == tunnel.TypeDotfiles && r.dotfiles != nil {
+	if start := r.starter(h.Type); start != nil {
 		defer func() { _ = s.Close() }()
 		if err := s.Accept(); err == nil {
 			// The run it starts isn't the stream's.
-			b, _ := json.Marshal(r.dotfiles(ctx, h))
+			b, _ := json.Marshal(start(ctx, h))
 			_, _ = s.Write(b)
 		}
 		return

@@ -60,7 +60,7 @@ type credField struct {
 func credFields(typ string) []credField {
 	all := map[string]credField{
 		"role_id":           {Name: "role_id", Label: "Role id", Help: "The AppRole's role id."},
-		"secret_id":         {Name: "secret_id", Label: "Secret id", Help: "The AppRole's secret id. Its tokens must last an hour or less (token_ttl and token_max_ttl)."},
+		"secret_id":         {Name: "secret_id", Label: "Secret id", Help: "The AppRole's secret id. Its tokens must last an hour or less (token_ttl and token_max_ttl). Each start of a server that uses the store, and each secrets refresh its owner asks for, is a login that uses one of its uses, so a secret_id_num_uses limit runs out."},
 		"access_key_id":     {Name: "access_key_id", Label: "Access key id", Help: "An IAM user's access key id."},
 		"secret_access_key": {Name: "secret_access_key", Label: "Secret access key", Help: "The access key's secret."},
 		"key":               {Name: "key", Label: "Service account key", Help: "The service account's JSON key, as Google gives it.", Multiline: true},

@@ -3832,6 +3832,64 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/vms/{id}/secrets/refresh:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    post:
+      operationId: refreshVMSecrets
+      tags: [Servers]
+      summary: Fetch the server's secrets again
+      description: |
+        Asks the server's agent to fetch the server's secrets again
+        (PRD §7.19.2) without a restart: it reads its plan again, so
+        refs that changed or were removed since the server started
+        apply, fetches every ref from its store, and replaces the
+        secret files and variables, removing the files it wrote for
+        refs that are no longer in the plan, unless they changed since
+        or the home is a network home. One of the owner's own refs that
+        can't be fetched keeps the value it last gave and is listed as
+        skipped, unless Tidepool no longer allows its store. Only sessions started
+        after it see new variables; running processes keep the
+        environment they started with. The refresh is asynchronous:
+        the answer comes at once, and the refresh goes on for up to 2
+        minutes on the server. Its progress is in the server's
+        progress log, as `secrets` step lines after the `event_id`
+        line: `succeeded` or `failed` with the secrets fetched and
+        skipped, by name and store, never a value. A template's ref
+        that can't be fetched fails the refresh before anything is
+        written. A failure while writing leaves the variables as they
+        were, but files written before it may hold their new values.
+        Neither fails the server, and a stop ends the refresh. Only the owner,
+        with the `vm_control` scope, on a running server whose agent
+        is connected; another caller answers `403 not_owner`, and a
+        server that isn't running, whose agent isn't connected or
+        can't refresh secrets, or that has a refresh under way,
+        `409 conflict`. An owner who asked for more than 6 refreshes
+        in a minute answers `429 too_many_requests`. Audited
+        (`secrets.refresh`) before the agent is asked.
+      responses:
+        "202":
+          description: The refresh was started.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretsRefreshStarted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/vms/{id}/home/apply:
     parameters:
       - $ref: "#/components/parameters/IDPath"
@@ -9456,6 +9514,34 @@ components:
         of another run than the server's current one is dropped. `started` names a command about to run, and
         `succeeded` or `failed` ends the run, with what ran or failed and the end of the output in `detail`. At
         most 8 KiB.
+      required: [run, status]
+      properties:
+        run:
+          type: integer
+          format: int64
+        status:
+          $ref: "#/components/schemas/BootstrapStatus"
+        detail:
+          type: string
+    SecretsRefreshStarted:
+      type: object
+      required: [event_id]
+      additionalProperties: false
+      description: A refresh of the server's secrets that was started (PRD §7.19.2).
+      properties:
+        event_id:
+          type: integer
+          format: int64
+          description: >-
+            The id of the progress line that records the request. The refresh is over at the first `secrets` step
+            line after it that `succeeded` or `failed`.
+    AgentSecretsMessage:
+      type: object
+      description: >-
+        The control stream's `secrets` message (PRD §7.19.2): the end of a refresh of the server's secrets the
+        control server asked for. `run` is the refresh's id, which the secrets stream that started it gave; a
+        message of another refresh than the server's current one is dropped. `status` is `succeeded` or `failed`,
+        and `detail` names the secrets fetched and skipped, never a value. At most 8 KiB.
       required: [run, status]
       properties:
         run:

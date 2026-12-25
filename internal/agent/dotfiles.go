@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
@@ -138,6 +139,10 @@ type ownerSteps struct {
 	// mu holds one dotfiles run at a time: the step's, or one the owner
 	// asked for.
 	mu sync.Mutex
+	// secMu holds one fetch of the server's secrets at a time: the
+	// bootstrap's secrets step, or a refresh the owner asked for
+	// (§7.19.2).
+	secMu sync.Mutex
 	// stateDir keeps where the owner's secret files are (secretFilesName).
 	stateDir string
 	// now names a folder moved aside; the real time when nil.
@@ -147,6 +152,13 @@ type ownerSteps struct {
 	fileMu   sync.Mutex
 	files    map[string][]string
 	filesUID int
+	// seen are the values kept for masking after others took their
+	// place (remember), oldest first, of the account seenUID.
+	seen    []string
+	seenUID int
+	// remove removes files from the home as the owner (§7.19.2).
+	remove homeRemover
+	log    *slog.Logger
 }
 
 // secretVars are the account's secret variables (§7.19), as NAME=value.
@@ -175,14 +187,6 @@ const cutMark = "...\n"
 // they hold. It never holds a secret.
 const secretFilesName = "secret-files.json"
 
-// secretFilesState is secretFilesName's content: the files the secrets
-// step wrote, and those of the home seed that hold a secret.
-type secretFilesState struct {
-	UID       int      `json:"uid"`
-	Paths     []string `json:"paths"`
-	SeedPaths []string `json:"seed_paths,omitempty"`
-}
-
 // The steps that write secret files, each of which keeps its own.
 const (
 	fromSecrets = "secrets"
@@ -202,26 +206,24 @@ func maskable(v []byte) bool {
 	return len(v) >= minMasked && len(v) <= maxMaskedFile && utf8.Valid(v) && !bytes.ContainsRune(v, 0)
 }
 
-// setSecretFiles takes the secret files the secrets step wrote into the
-// account's home, by their paths in it, and what they hold.
-func (o *ownerSteps) setSecretFiles(a gen.AgentAccount, files map[string][]byte) {
-	o.keepSecretFiles(a, fromSecrets, files)
-}
-
 // setSeedSecretFiles takes the files of the account's home seed that
-// hold a secret (§7.9.2.1), as setSecretFiles does the secrets step's.
+// hold a secret (§7.9.2.1), for masking.
 func (o *ownerSteps) setSeedSecretFiles(a gen.AgentAccount, files map[string][]byte) {
-	o.keepSecretFiles(a, fromSeed, files)
+	if err := o.keepSecretFiles(a, fromSeed, files, nil); err != nil {
+		o.warn("recording the home seed's secret files failed", err)
+	}
 }
 
-// keepSecretFiles replaces the secret files a step keeps for the
-// account: what they hold, for this process, and where they are, in the
-// state folder, for the next.
-func (o *ownerSteps) keepSecretFiles(a gen.AgentAccount, from string, files map[string][]byte) {
+// keepSecretFiles replaces the secret files a step keeps for masking
+// for the account: what they hold, for this process, and where they
+// are, in the state folder, for the next. kept are the paths of files
+// an earlier step wrote that are still there, which are read as the
+// account for what they hold.
+func (o *ownerSteps) keepSecretFiles(a gen.AgentAccount, from string, files map[string][]byte, kept []string) error {
 	if o == nil {
-		return
+		return nil
 	}
-	paths, values := []string{}, []string{}
+	paths, values := slices.Clone(kept), o.readSecretFiles(a, kept)
 	for rel, v := range files {
 		paths = append(paths, path.Join("/home/"+a.Login, rel))
 		if maskable(v) {
@@ -229,22 +231,16 @@ func (o *ownerSteps) keepSecretFiles(a gen.AgentAccount, from string, files map[
 		}
 	}
 	slices.Sort(paths)
+	paths = slices.Compact(paths)
 	o.fileMu.Lock()
 	defer o.fileMu.Unlock()
 	if o.files == nil || o.filesUID != a.Uid {
 		o.files, o.filesUID = map[string][]string{}, a.Uid
 	}
 	o.files[from] = values
-	if o.stateDir == "" {
-		return
-	}
 	st := o.secretFilesState(a)
 	*st.of(from) = paths
-	name := filepath.Join(o.stateDir, secretFilesName)
-	_ = os.Remove(name)
-	if b, err := json.Marshal(st); err == nil && len(st.Paths)+len(st.SeedPaths) > 0 && os.MkdirAll(o.stateDir, 0o700) == nil {
-		_ = writePrivate(name, b)
-	}
+	return o.saveSecretFiles(st)
 }
 
 // secretFilesState reads where the account's secret files are from the
@@ -306,7 +302,8 @@ func (o *ownerSteps) readSecretFiles(a gen.AgentAccount, paths []string) []strin
 
 // secretValues are the account's secrets worth masking, longest first:
 // the values of its secret variables and what its secret files hold,
-// each as it is and without the space around it, as a command that
+// and those they replaced while this process ran (remember), each as it
+// is and without the space around it, as a command that
 // prints one often leaves it.
 func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
 	if o == nil {
@@ -325,6 +322,9 @@ func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
 		add(v)
 	}
 	for _, v := range o.secretFiles(a) {
+		add(v)
+	}
+	for _, v := range o.seenValues(a.Uid) {
 		add(v)
 	}
 	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
@@ -507,8 +507,9 @@ type ownerRun struct {
 	home   string
 	env    []string
 	groups []uint32
-	// secrets are the values masked in what leaves the agent, and
-	// longest the longest's length.
+	// secrets are the values masked in what leaves the agent, those
+	// the run started with and those a refresh set since, and longest
+	// the longest's length.
 	secrets []string
 	longest int
 	// note is told each command before it runs, when set.
@@ -575,6 +576,7 @@ func (r *ownerRun) exec(ctx context.Context, what string, c OwnerCommand) bool {
 	}
 	raw := newTail(maxStepOutput + r.longest)
 	err := r.o.run(ctx, r.a, c, raw)
+	r.secrets = r.o.valuesSince(r.a, r.secrets)
 	_, _ = io.WriteString(r.out, maskOutput(raw, r.secrets))
 	switch {
 	case err == nil:
@@ -594,6 +596,7 @@ func (r *ownerRun) end(ctx context.Context) (ownerResult, error) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ownerResult{}, ctx.Err()
 	}
+	r.secrets = r.o.valuesSince(r.a, r.secrets)
 	// Each command's output was masked as it came, untrimmed.
 	r.res.output = strings.TrimSpace(r.out.String())
 	for _, list := range [][]string{r.res.done, r.res.failed} {
@@ -886,12 +889,16 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 		o.mu.Unlock()
 		// A run whose end is being sent, or that no tunnel took yet,
 		// isn't over for the control server: the end goes out now, and
-		// the next answer says so.
+		// the next answer names the run and how it ended, as the end
+		// may still be on its way.
 		if !a.dotMu.TryLock() {
 			return tunnel.DotfilesAnswer{Busy: true}
 		}
 		defer a.dotMu.Unlock()
-		return tunnel.DotfilesAnswer{Busy: a.flushDotfilesEnd()}
+		if a.flushDotfilesEnd() {
+			return tunnel.DotfilesAnswer{Busy: true}
+		}
+		return a.dotLast
 	}
 	acct := a.account.Load()
 	if acct == nil || acct.Login == "" {
@@ -933,6 +940,7 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 	// The output is masked already, and what heads it is masked here,
 	// the run's own error among it, before either is cut.
 	message := func(status gen.BootstrapStatus, head, tail string) []byte {
+		secrets = o.valuesSince(acct, secrets)
 		head, tail = keepStart(maskSecrets(head, secrets), maxReportedError), keepEnd(tail, maxStepOutput)
 		return fit(tunnel.MaxDotfilesBody, head, tail, func(d string) any {
 			return gen.AgentDotfilesMessage{Run: run, Status: status, Detail: &d}
@@ -941,17 +949,18 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 	res, err := o.runDotfiles(ctx, acct, func(what string) {
 		a.out.sendRaw(tunnel.MessageDotfiles, message(gen.BootstrapStatusStarted, what, ""))
 	})
-	var end []byte
+	status, end := gen.BootstrapStatusFailed, []byte(nil)
 	switch {
 	case err != nil:
-		end = message(gen.BootstrapStatusFailed, "the dotfiles didn't run: "+strings.ReplaceAll(err.Error(), "\n", " "), "")
+		end = message(status, "the dotfiles didn't run: "+strings.ReplaceAll(err.Error(), "\n", " "), "")
 	case !res.ok():
-		end = message(gen.BootstrapStatusFailed, res.detail(), res.output)
+		end = message(status, res.detail(), res.output)
 	default:
-		end = message(gen.BootstrapStatusSucceeded, res.detail(), res.output)
+		status = gen.BootstrapStatusSucceeded
+		end = message(status, res.detail(), res.output)
 	}
 	a.dotMu.Lock()
-	a.dotEnd = end
+	a.dotEnd, a.dotLast = end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
 	a.dotMu.Unlock()
 	a.sendDotfilesEnd()
 }

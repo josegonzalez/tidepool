@@ -480,9 +480,11 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	}
 	// A change of state ends an agent missing flag: it is a running
 	// server's.
-	// It also ends a run of the owner's dotfiles (§7.20.1): one asked for
-	// before a stop or a start isn't under way after it.
-	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL, dotfiles_run_at = NULL`
+	// It also ends a run of the owner's dotfiles (§7.20.1) and a refresh
+	// of the server's secrets (§7.19.2): one asked for before a stop or a
+	// start isn't under way after it.
+	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL, dotfiles_run_at = NULL,
+		secrets_refresh_at = NULL`
 	args := []any{string(to), now, nullStr(errMsg), now}
 	switch to {
 	case StateRunning:

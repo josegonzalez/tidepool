@@ -80,6 +80,7 @@ func Mount(o Options) func(chi.Router) {
 		r.Post("/api/vms/{id}/extend", a.extend)
 		r.Post("/api/vms/{id}/home/apply", a.applyHome)
 		r.Post("/api/vms/{id}/dotfiles/run", a.runDotfiles)
+		r.Post("/api/vms/{id}/secrets/refresh", a.refreshSecrets)
 		r.Get("/api/vms/{id}/events", a.events)
 	}
 }

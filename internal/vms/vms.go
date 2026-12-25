@@ -322,8 +322,11 @@ type Options struct {
 	// DotfilesRun asks a server's agent to run its owner's dotfiles
 	// again, through its tunnel. Nil answers ErrNoDotfilesRun.
 	DotfilesRun DotfilesRunner
-	Clock       clock.Clock
-	Logger      *slog.Logger
+	// SecretsRefresh asks a server's agent to fetch its secrets again,
+	// through its tunnel (§7.19.2). Nil answers ErrNoSecretsRefresh.
+	SecretsRefresh SecretsRefresher
+	Clock          clock.Clock
+	Logger         *slog.Logger
 }
 
 // Service manages servers.
@@ -377,6 +380,8 @@ type Service struct {
 	dotfiles  DotfilesSource
 	dotRun    DotfilesRunner
 	dotRuns   runLimiter
+	secRun    SecretsRefresher
+	secRuns   runLimiter
 	beats     heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
@@ -404,7 +409,8 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{st: o.Store, rec: o.Recorder, feed: o.Feed, queue: o.Queue, provs: o.Providers, tpls: o.Templates,
 		enroll: o.Enroll, quotas: o.Quotas, cfg: o.Config, sshCAKey: o.SSHCAKey, refresh: o.Refresh, syncPush: o.SyncPush,
 		objHTTP: o.ObjectStorageHTTP, unmount: o.Unmount, homeCreds: o.HomeCredentials,
-		homes: o.Homes, secrets: o.Secrets, homeApply: o.HomeApply, dotfiles: o.Dotfiles, dotRun: o.DotfilesRun, clock: o.Clock, log: o.Logger}
+		homes: o.Homes, secrets: o.Secrets, homeApply: o.HomeApply, dotfiles: o.Dotfiles, dotRun: o.DotfilesRun,
+		secRun: o.SecretsRefresh, secRuns: runLimiter{limit: MaxSecretsRefreshes}, clock: o.Clock, log: o.Logger}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

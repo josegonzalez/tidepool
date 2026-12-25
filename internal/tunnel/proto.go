@@ -128,6 +128,13 @@ const (
 	// and reports in dotfiles messages. An agent of a version without it
 	// refuses it.
 	TypeDotfiles = "dotfiles"
+	// TypeSecrets asks the agent to fetch its server's secrets again
+	// (PRD §7.19.2), as a dotfiles stream asks for a run of the
+	// dotfiles: the agent starts the refresh, writes a DotfilesAnswer as
+	// JSON at once and closes the stream; the refresh goes on without it
+	// and reports its end in a secrets message. Header.Run and Probe are
+	// a dotfiles stream's. An agent of a version without it refuses it.
+	TypeSecrets = "secrets"
 )
 
 // UnmountResult is what an unmount stream's agent writes once its
@@ -239,12 +246,17 @@ const MaxDotfilesAnswer = 4 << 10
 
 // DotfilesAnswer is what a dotfiles stream answers: that a run of the
 // owner's dotfiles started, that one is under way already, or why the
-// agent couldn't start one. A stream that only asks (Header.Probe)
-// answers whether one is under way: Busy, or neither.
+// agent couldn't start one. A secrets stream answers the same of a
+// refresh of the server's secrets. A stream that only asks (Header.Probe)
+// answers whether one is under way: Busy, or not, with the id and the
+// end, succeeded or failed, of the last one the agent sent the end of,
+// if any since it started, as that report may still be on its way.
 type DotfilesAnswer struct {
 	Started bool   `json:"started,omitempty"`
 	Busy    bool   `json:"busy,omitempty"`
 	Error   string `json:"error,omitempty"`
+	Ended   int64  `json:"ended,omitempty"`
+	Status  string `json:"status,omitempty"`
 }
 
 // MaxNotice bounds a notice stream's message.
@@ -296,6 +308,9 @@ const (
 	// MessageDotfiles is AgentDotfilesMessage: the progress of a run of
 	// the owner's dotfiles the control server asked for (PRD §7.20.1).
 	MessageDotfiles = "dotfiles"
+	// MessageSecrets is AgentSecretsMessage: the end of a refresh of
+	// the server's secrets the control server asked for (PRD §7.19.2).
+	MessageSecrets = "secrets"
 
 	MaxStepBody      = 8 << 10
 	MaxBootstrapBody = 2 << 10
@@ -303,6 +318,7 @@ const (
 	MaxHostKeysBody  = 16 << 10
 	MaxHomeBody      = 8 << 10
 	MaxDotfilesBody  = 8 << 10
+	MaxSecretsBody   = 8 << 10
 )
 
 // Hello is MessageHello's body: the agent's version and architecture,

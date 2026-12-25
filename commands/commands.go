@@ -343,5 +343,8 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"secrets list": func() (cli.Command, error) {
 			return &SecretsListCommand{apiCommand: api()}, nil
 		},
+		"secrets refresh": func() (cli.Command, error) {
+			return &SecretsRefreshCommand{apiCommand: api()}, nil
+		},
 	}
 }

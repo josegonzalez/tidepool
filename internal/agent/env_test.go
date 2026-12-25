@@ -227,7 +227,8 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 			tunnelapi.Mount(tunnelapi.Options{Service: e.svc, Hub: e.hub, Recorder: e.rec, Logger: logger,
 				Messages: map[string]tunnel.MessageType{tunnel.MessageStep: e.record(tunnel.MessageStep),
 					tunnel.MessageBootstrap: e.record(tunnel.MessageBootstrap), tunnel.MessageHeartbeat: e.record(tunnel.MessageHeartbeat),
-					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys), tunnel.MessageDotfiles: e.record(tunnel.MessageDotfiles)}})(r)
+					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys), tunnel.MessageDotfiles: e.record(tunnel.MessageDotfiles),
+					tunnel.MessageSecrets: e.record(tunnel.MessageSecrets)}})(r)
 			r.Get("/agent/bootstrap", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()
 				status, body := e.planStatus, e.plan

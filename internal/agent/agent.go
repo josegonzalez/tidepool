@@ -175,6 +175,17 @@ type Agent struct {
 	dots   sync.WaitGroup
 	dotMu  sync.Mutex
 	dotEnd []byte
+	// dotLast answers a question about the last run once its end went
+	// out: its id and how it ended.
+	dotLast tunnel.DotfilesAnswer
+	// secEnd is the end of a refresh of the server's secrets no tunnel
+	// took yet (§7.19.2); dots waits for those refreshes too.
+	secEndMu sync.Mutex
+	secEnd   []byte
+	// secLast is dotLast's of the last refresh.
+	secLast tunnel.DotfilesAnswer
+	// secRun is the refresh under way, nil for none.
+	secRun atomic.Pointer[secretsRun]
 }
 
 const (
@@ -213,7 +224,7 @@ func New(o Options) (*Agent, error) {
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, notice: func(msg string) { a.direct.notice(msg) },
 		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream,
-		guest: a.guestStream, homeApply: a.homeApply, dotfiles: a.startDotfiles, next: a.streams}
+		guest: a.guestStream, homeApply: a.homeApply, dotfiles: a.startDotfiles, secrets: a.startSecrets, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}
@@ -242,12 +253,13 @@ func New(o Options) (*Agent, error) {
 		secrets: fetcher}
 	a.boot = &booter{steps: steps{sys: o.System, stateDir: o.StateDir, sup: a.sshd, self: o.Executable, accountReady: a.replan,
 		installs: &shellInstalls{}, clock: a.clock,
-		seeder: seeder, fetcher: fetcher, owner: &ownerSteps{sys: o.System, fetch: a.seedFetch, run: o.OwnerRun, stateDir: o.StateDir, now: a.clock.Now}},
+		seeder: seeder, fetcher: fetcher, owner: &ownerSteps{sys: o.System, fetch: a.seedFetch, run: o.OwnerRun, stateDir: o.StateDir, now: a.clock.Now, log: a.log}},
 		out: a.out, sleep: a.sleep, log: a.log}
 	if a.boot.steps.owner.run == nil {
 		a.boot.steps.owner.run = execOwner(o.StateDir)
 	}
-	seeder.held = a.boot.steps.owner.setSeedSecretFiles
+	seeder.held, seeder.wrote = a.boot.steps.owner.setSeedSecretFiles, a.boot.steps.owner.seedWrote
+	a.boot.steps.owner.remove = execRemover(o.Executable)
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
@@ -256,6 +268,7 @@ func New(o Options) (*Agent, error) {
 		runner = ExecSyncRunner{Executable: o.Executable, Credential: true}
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
+	a.sync.quiesce = a.stopSecretsRefresh
 	a.boot.syncRestore = a.sync.restore
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,

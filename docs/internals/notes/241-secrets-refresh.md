@@ -1,0 +1,15 @@
+# #241 Refresh a server's secrets without a restart
+
+## What the PRD said
+
+§7.19.2 said refs and stores are read when a run's plan is made, so a change applies from the server's next start, and that nothing refreshes a running server's secrets. Files were written over what was there, and a file of a ref that was removed stayed in the home with its value.
+
+## What was done
+
+The owner refreshes a running server's secrets with `tidepool secrets refresh`, a "Refresh secrets" card on the server's page, or `POST /api/vms/{id}/secrets/refresh`. It follows the dotfiles run's pattern: a `202` with the `event_id`, a `secrets.refresh` audit entry and a `secrets` step line before the agent is asked on a new `secrets` tunnel stream, the agent reading its plan again and running the secrets step apart from the request within 2 minutes, and its end as a `secrets` message tagged with the refresh's id. One refresh runs at a time per server, shared on the agent with the bootstrap's secrets step. A refresh with no end for 4 minutes is taken as over, and a user may ask for 6 a minute, counted apart from dotfiles runs. Migration 0047 adds `vms.secrets_refresh_at` and `secrets_refresh_id`. New variables reach only sessions started afterwards, and files are replaced in place. A ref of the owner's own whose store fails during a refresh keeps the value it last gave, which the agent tells from the template's by a record of what the owner's refs set; one Tidepool no longer allows is dropped. The agent now also removes the secret files it wrote for refs the plan no longer has, at a refresh and at a bootstrap: only those the writer said it wrote, or was writing when it was killed, only while they still hold what it wrote, told by a digest keyed with a key that stays on the server, and never from a network home. The removal runs as the owner in the process that writes homes and follows no link. A stop ends a refresh before the home is unmounted. The agent's answer to a probe now names the last run that ended and how, for dotfiles runs too, so a report that is late isn't logged as a failure. §7.6.2, §7.19.1, §7.19.2, §7.19.4, §7.23, §10.1 and §13.2 are updated.
+
+## Why
+
+The lead approved the design: owner only, the dotfiles run's asynchronous pattern, a 2-minute agent limit, a 4-minute stale window and a separate limit of 6 a minute. The lead added that a removed ref shouldn't leave its value on disk, and that the agent must not remove any file Tidepool didn't write. No periodic refresh was added: it raises questions about token use, load on the stores and audit volume, so it is filed as a follow-up, #277.
+
+A review reproduced the first version of the removal deleting files Tidepool never wrote, as behind a folder the owner had linked elsewhere, so the record holds only what the writer reports, or was given when it died before reporting, and the content is checked. Network homes are left alone because several servers can share one, and a server knows only its own refs, so no server can tell that a file isn't wanted by another.

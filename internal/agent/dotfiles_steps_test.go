@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -772,7 +773,8 @@ func TestAgentRunsDotfiles(t *testing.T) {
 	if got := held.of(tunnel.MessageDotfiles); len(got) != 1 || got[0] != end {
 		t.Errorf("asking sent %q", got)
 	}
-	if ans := a.startDotfiles(t.Context(), asked); ans.Busy || ans.Started || ans.Error != "" {
+	if ans := a.startDotfiles(t.Context(), asked); ans.Ended == 0 || ans != (tunnel.DotfilesAnswer{Ended: ans.Ended, Status: "succeeded"}) ||
+		!strings.Contains(end, fmt.Sprintf(`"run":%d`, ans.Ended)) {
 		t.Errorf("asked after the end went out = %+v", ans)
 	}
 	a.dotMu.Lock()

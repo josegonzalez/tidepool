@@ -131,6 +131,9 @@ type syncer struct {
 	// new, and whether the server is the home's writer, for the
 	// home_seed and dotfiles steps after it (§7.9.2.1, §7.20.1).
 	noteNew func(isNew, writer bool)
+	// quiesce, when set, ends what writes into the home before the push
+	// that comes before a stop or terminate.
+	quiesce func(ctx context.Context)
 }
 
 // note tells noteNew whether the restore found the home new.
@@ -343,6 +346,9 @@ func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 	if err := st.Accept(); err != nil {
 		return
+	}
+	if s.quiesce != nil {
+		s.quiesce(ctx)
 	}
 	_, err := s.pushIfHolder(ctx, true)
 	if err != nil {
