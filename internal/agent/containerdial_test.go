@@ -159,6 +159,19 @@ func listenOn(t *testing.T, addr, greeting string) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
+// refusedPort returns a port of 127.0.0.1 that refuses connections until
+// the test ends: it is the near end of an open one, so no other test's
+// listener gets it meanwhile.
+func refusedPort(t *testing.T) int {
+	t.Helper()
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", listenOn(t, "127.0.0.1:0", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c.LocalAddr().(*net.TCPAddr).Port
+}
+
 func liveRecord() *devcontainer.Record {
 	return &devcontainer.Record{Container: dialContainerID[:12], RemoteUser: "vscode", Workspace: "/w"}
 }
@@ -203,7 +216,7 @@ func TestContainerStreamsTheAddress(t *testing.T) {
 	f := newContainerFixture(t, liveRecord(), dialContainerID+liveState)
 	var entered []int
 	f.c.inNetns = f.here(&entered)
-	port := listenOn(t, "[::1]:0", "six")
+	port := listenOn(t, fmt.Sprintf("[::1]:%d", refusedPort(t)), "six")
 	for host, ok := range map[string]bool{"::1": true, "localhost": true, "": true, "127.0.0.1": false} {
 		for _, fallback := range []bool{false, true} {
 			h := dialHeader(port, fallback)
