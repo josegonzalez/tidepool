@@ -26,7 +26,7 @@ func HomeFilesJSON(files []homeseed.File) []gen.HomeFileSpec {
 func (a *api) homeFiles(w http.ResponseWriter, r *http.Request) {
 	t, err := a.svc.Get(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, gen.TemplateHomeFiles{TemplateId: t.ID, Version: t.Version, ReadOnly: t.ReadOnly(),
@@ -43,7 +43,7 @@ func (a *api) putHomeFiles(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	t, err := a.svc.Get(r.Context(), id)
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	files := make([]homeseed.File, len(body.Files))
@@ -55,7 +55,7 @@ func (a *api) putHomeFiles(w http.ResponseWriter, r *http.Request) {
 	out, err := a.svc.Update(r.Context(), auth.FromContext(r.Context()).User.ID, id,
 		templates.Change{Spec: &spec, ApplyPolicy: apply, BaseVersion: body.BaseVersion})
 	if err != nil {
-		writeErr(w, err)
+		a.writeErr(w, r, err)
 		return
 	}
 	status := http.StatusOK

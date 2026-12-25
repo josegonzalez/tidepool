@@ -283,6 +283,27 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"permission-sets revoke": func() (cli.Command, error) {
 			return &PermissionSetsRevokeCommand{apiCommand: api()}, nil
 		},
+		"host-profiles list": func() (cli.Command, error) {
+			return &HostProfilesListCommand{apiCommand: api()}, nil
+		},
+		"host-profiles show": func() (cli.Command, error) {
+			return &HostProfilesShowCommand{apiCommand: api()}, nil
+		},
+		"host-profiles create": func() (cli.Command, error) {
+			return &HostProfilesCreateCommand{apiCommand: api()}, nil
+		},
+		"host-profiles publish": func() (cli.Command, error) {
+			return &HostProfilesPublishCommand{apiCommand: api()}, nil
+		},
+		"host-profiles edit": func() (cli.Command, error) {
+			return &HostProfilesEditCommand{apiCommand: api()}, nil
+		},
+		"host-profiles versions": func() (cli.Command, error) {
+			return &HostProfilesVersionsCommand{apiCommand: api()}, nil
+		},
+		"host-profiles delete": func() (cli.Command, error) {
+			return &HostProfilesDeleteCommand{apiCommand: api()}, nil
+		},
 		"templates list": func() (cli.Command, error) {
 			return &TemplatesListCommand{apiCommand: api()}, nil
 		},

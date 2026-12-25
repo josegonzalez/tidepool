@@ -200,6 +200,16 @@ var DefaultRules = map[string]Rule{
 	"POST /account/tokens":             ruleBrowser,
 	"POST /account/tokens/{id}/revoke": ruleBrowser,
 
+	// Host profiles (§7.35.2), which admins manage.
+	"GET /api/admin/host-profiles":                         ruleAdmin,
+	"POST /api/admin/host-profiles":                        ruleAdmin,
+	"GET /api/admin/host-profiles/{id}":                    ruleAdmin,
+	"PATCH /api/admin/host-profiles/{id}":                  ruleAdmin,
+	"DELETE /api/admin/host-profiles/{id}":                 ruleAdmin,
+	"GET /api/admin/host-profiles/{id}/versions":           ruleAdmin,
+	"POST /api/admin/host-profiles/{id}/versions":          ruleAdmin,
+	"GET /api/admin/host-profiles/{id}/versions/{version}": ruleAdmin,
+
 	// Templates (PRD §7.2, §7.28): developers read the ones their
 	// permission sets allow; admins manage them, in the API and the
 	// editor pages.

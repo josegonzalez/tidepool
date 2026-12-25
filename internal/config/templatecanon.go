@@ -18,8 +18,9 @@ import (
 
 // SetKeys are the template list keys whose order means nothing: a spec
 // keeps them sorted, so the same values in another order are the same
-// spec. Regions are kept in order, as the first is the default.
-var SetKeys = []string{"warnings", "activity_signals", "agent_load.processes", "home.excludes"}
+// spec. Regions are kept in order, as the first is the default. A host
+// profile's approvers (§7.35.2) are one too.
+var SetKeys = []string{"warnings", "activity_signals", "agent_load.processes", "home.excludes", "approvers"}
 
 // ScriptKeys are the template's scripts, by dotted key: they can hold
 // anything, credentials included, so logs and the audit log get their

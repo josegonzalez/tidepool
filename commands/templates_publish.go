@@ -48,7 +48,7 @@ func (c *TemplatesPublishCommand) Arguments() []command.Argument {
 // FlagSet returns the command's flags.
 func (c *TemplatesPublishCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
-	f.StringVar(&c.specFile, "spec-file", "", "a YAML or JSON file of every field the new version sets, or - for stdin; the others inherit")
+	f.StringVar(&c.specFile, "spec-file", "", "a YAML or JSON file of every field the new version sets, or - for stdin; the others inherit, all of them with {}")
 	f.BoolVar(&c.applyPolicy, "apply-policy", false, "apply the new version's policy changes to running servers")
 	return f
 }
