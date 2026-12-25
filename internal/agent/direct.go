@@ -71,9 +71,13 @@ type directSessions struct {
 	clock    clock.Clock
 	log      *slog.Logger
 	backoff  Backoff
-	// gateway keeps the ports of the agent's loopback connections, which
-	// carry the gateway's sessions.
-	gateway *portSet
+	// gateway keeps which of sshd's connections are the gateway's.
+	gateway *gatewayConns
+	// applying is held while a plan is applied, and by settle. Only under
+	// it does a revocation start.
+	applying sync.Mutex
+	// ending waits for the revocations under way.
+	ending sync.WaitGroup
 	// homeNotice, when set, is the line written into each new direct
 	// session, "" for none, as a temporary home's warning (§7.9.6).
 	homeNotice func() string
@@ -109,7 +113,7 @@ func newDirectSessions(sys System, stateDir, self, socket string, c clock.Clock,
 		self = DefaultExecutable
 	}
 	d := &directSessions{sys: sys, stateDir: stateDir, self: self, socket: socket, clock: c, log: log, backoff: b,
-		kick: make(chan struct{}, 1), ready: make(chan struct{}), sent: map[string]*sentState{}, gateway: newPortSet()}
+		kick: make(chan struct{}, 1), ready: make(chan struct{}), sent: map[string]*sentState{}, gateway: newGatewayConns(sys, c, log)}
 	if b, err := os.ReadFile(filepath.Join(stateDir, directStateName)); err == nil { //nolint:gosec // G304: the agent's own state folder
 		_ = json.Unmarshal(b, &d.cfg)
 	}
@@ -171,6 +175,8 @@ func (d *directSessions) changed() {
 // and the account, kept in the state directory, and the owner's keys,
 // written for sshd, none when the template doesn't allow direct access.
 func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
+	d.applying.Lock()
+	defer d.applying.Unlock()
 	policy := recording.PolicyOutput
 	if p.Recording != nil {
 		policy = string(*p.Recording)
@@ -215,6 +221,27 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	d.endChanged(allowed, cfg.Login, cfg.UID)
 }
 
+// settle has the plan being applied and the revocations under way end
+// before another process takes the agent's place, which wouldn't know of
+// them, and holds back the next plan's until release. It waits at most
+// endFor, as long as a revocation takes.
+func (d *directSessions) settle() (release func()) {
+	settled := make(chan struct{})
+	go func() {
+		d.applying.Lock()
+		d.ending.Wait()
+		close(settled)
+	}()
+	select {
+	case <-settled:
+	case <-d.clock.After(endFor):
+		d.log.Warn("agent: restarting before the direct sessions whose access was taken away have ended")
+	}
+	return func() {
+		go func() { <-settled; d.applying.Unlock() }()
+	}
+}
+
 // endChanged ends every open direct session of the account when access
 // was taken away: a key deleted (the owner disabled or unlinked leaves
 // none) or a forwarding option lost, as the gateway closes a user's
@@ -241,11 +268,23 @@ func (d *directSessions) endChanged(allowed map[string]string, login string, uid
 	}
 	// A connection that only forwards, or the channels a recorder left,
 	// end with the account's sshd connections; the gateway's stay.
-	conns := endConnections(d.sys, uid, d.gateway)
-	if n > 0 || conns > 0 {
-		d.log.Info("agent: ended direct sessions whose access was taken away", slog.Int("sessions", n),
-			slog.Int("connections", conns))
-	}
+	v := d.gateway.revoke(login, uid)
+	// What sshd was still starting ends in the background: the plan, the
+	// heartbeats and the next revocation don't wait for it.
+	d.ending.Go(func() {
+		r := v.finish()
+		if n > 0 || r.ended > 0 {
+			d.log.Info("agent: ended direct sessions whose access was taken away", slog.Int("sessions", n),
+				slog.Int("processes", r.ended))
+		}
+		if r.unsure > 0 {
+			d.log.Warn("agent: ended sshd processes that may have been the gateway's, as the agent couldn't tell",
+				slog.Int("processes", r.unsure))
+		}
+		if r.left > 0 {
+			d.log.Warn("agent: sshd processes whose access was taken away haven't ended yet", slog.Int("processes", r.left))
+		}
+	})
 }
 
 // revoked reports whether a key of prev is gone from now, or lost an

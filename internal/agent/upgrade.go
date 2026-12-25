@@ -384,8 +384,16 @@ func (a *Agent) rollback(why error) {
 	_ = syncDir(filepath.Dir(u.exe))
 	a.fail(p.From, p.To, p.SHA256, fmt.Errorf("rolled back: %w", why))
 	a.log.Warn("agent: rolled back the upgrade; restarting", slog.String("version", p.From))
-	err := u.exec(u.exe, u.args, os.Environ())
+	err := a.replace()
 	a.log.Error("agent: restarting after the rollback failed", slog.String("error", err.Error()))
+}
+
+// replace runs the binary in place in this process's stead, once the
+// direct sessions whose access was taken away have ended. It returns only
+// when that fails.
+func (a *Agent) replace() error {
+	defer a.direct.settle()()
+	return a.up.exec(a.up.exe, a.up.args, os.Environ())
 }
 
 // upgradeAt returns when the agent should next try to upgrade to sv,
@@ -485,7 +493,7 @@ func (a *Agent) tryUpgrade(ctx context.Context, id Identity, target string, clos
 	}
 	a.log.Info("agent: installed the new binary; restarting", slog.String("version", a.version), slog.String("target", target))
 	closeTunnel()
-	eerr := u.exec(u.exe, u.args, os.Environ())
+	eerr := a.replace()
 	// The exec failed: the old binary goes back.
 	return sum, fmt.Errorf("starting the new binary: %w", errors.Join(eerr, putBack()))
 }

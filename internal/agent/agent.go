@@ -230,8 +230,9 @@ func New(o Options) (*Agent, error) {
 	}
 	// The gateway's sessions reach sshd from the agent's loopback
 	// connections, which a revocation of direct access leaves (conns.go).
-	gatewayPorts := newPortSet()
-	a.streams = newStreams(a.streams, gatewayPorts, a.account.Load)
+	a.streams = newStreams(a.streams, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return a.direct.gateway.dial(ctx, network, addr)
+	}, a.account.Load)
 	a.refresh = make(chan struct{}, 1)
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, host: a.host.Load, notice: func(msg string) { a.direct.notice(msg) },
@@ -288,7 +289,6 @@ func New(o Options) (*Agent, error) {
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice = a.homes.notice
 	a.boot.homes, a.boot.homeNotice = a.homes, a.direct.notice
-	a.direct.gateway = gatewayPorts
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys
 	a.up.backoff = Backoff{Min: a.backoff.Min, Max: max(a.backoff.Max, maxDownloadWait), Rand: a.backoff.Rand}
@@ -348,6 +348,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	// A dotfiles run the owner asked for ends with the agent.
 	a.life.Store(&ctx)
 	defer a.dots.Wait()
+	// A revocation goes on to its end, a few seconds at most: the next
+	// agent wouldn't know of it.
+	defer a.direct.ending.Wait()
 	a.resumeUpgrade()
 	defer a.stopUpgrade()
 	sctx, stopSSHD := context.WithCancel(ctx)

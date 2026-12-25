@@ -387,7 +387,17 @@ func TestContainerDialsAreNotTheGateways(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 	port := ln.Addr().(*net.TCPAddr).Port
-	gateway := newPortSet()
+	var mu sync.Mutex
+	dialed := map[string]bool{}
+	gateway := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil {
+			mu.Lock()
+			defer mu.Unlock()
+			dialed[c.LocalAddr().String()] = true
+		}
+		return c, err
+	}
 	f := newContainerFixture(t, liveRecord(), dialContainerID+liveState)
 	streams := newStreams(nil, gateway, f.c.account)
 	f.c.next, f.c.host = streams.next, streams.host
@@ -417,9 +427,11 @@ func TestContainerDialsAreNotTheGateways(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := gateway.has(c.RemoteAddr().(*net.TCPAddr).Port); got != tc.noted {
+		mu.Lock()
+		if got := dialed[c.RemoteAddr().String()]; got != tc.noted {
 			t.Errorf("%s: noted = %v", name, got)
 		}
+		mu.Unlock()
 		_, _ = c.Close(), conn.Close()
 	}
 	own := &hostStreams{}

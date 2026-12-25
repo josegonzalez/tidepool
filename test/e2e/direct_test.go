@@ -63,7 +63,7 @@ func (s *suite) directSessions(t *testing.T) []gen.Session {
 // Tidepool's shell the account's login shell and turned on
 // ExposeAuthInfo; a session with a terminal and an sftp transfer are
 // recorded and sent to the control server; and deleting a key ends the
-// owner's open direct sessions.
+// owner's open direct sessions, and none of theirs through the gateway.
 func stepDirect(t *testing.T, s *suite) {
 	name := s.container(t)
 	if s.login == "" {
@@ -176,6 +176,24 @@ func stepDirect(t *testing.T, s *suite) {
 	case <-time.After(time.Minute):
 		t.Fatalf("the held session printed nothing within a minute\n%s", holdErr.String())
 	}
+	gw := gatewayClient(t, s, s.vm.Id)
+	defer func() { _ = gw.Close() }()
+	s.sessions++
+	stays, err := gw.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var staysOut syncBuffer
+	stays.Stdout = &staysOut
+	staysIn, err := stays.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stays.Start("cat"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(staysIn, "before\n")
+	waitOutput(t, &staysOut, "before")
 	s.api.do(t, http.MethodDelete, "/api/me/keys/"+added.Id, nil, http.StatusNoContent, nil)
 	ended := make(chan error, 1)
 	go func() { _, _ = io.Copy(io.Discard, r); ended <- hold.Wait() }()
@@ -194,4 +212,10 @@ func stepDirect(t *testing.T, s *suite) {
 		}
 		return false, "no session ended as access_revoked"
 	})
+	_, _ = io.WriteString(staysIn, "after\n")
+	waitOutput(t, &staysOut, "after")
+	_ = staysIn.Close()
+	if err := stays.Wait(); err != nil {
+		t.Errorf("the session through the gateway ended with %v", err)
+	}
 }

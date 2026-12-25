@@ -64,8 +64,9 @@ var steps = []step{
 	{"terminate", stepTerminate},
 }
 
-// apartStep is a step that makes a server of its own and leaves the
-// suite's alone. It calls placed once its server has its volumes.
+// apartStep is a step that makes a server, or containers, of its own and
+// leaves the suite's server alone. It calls placed once its server has
+// its volumes.
 type apartStep struct {
 	name string
 	run  func(t *testing.T, s *suite, placed func())
@@ -81,6 +82,7 @@ var apart = []apartStep{
 	{"job", stepJob},
 	{"stop on idle", stepIdle},
 	{"registered host", stepHost},
+	{"connections", stepConnections},
 }
 
 // TestDocker runs the steps against the real server, the Docker example
