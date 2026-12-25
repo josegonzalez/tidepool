@@ -594,3 +594,32 @@ func TestFlushActivity(t *testing.T) {
 	// A session to a server that doesn't exist is only counted.
 	e.svc.SessionOpened("nope")
 }
+
+func TestPreviewTrafficIsActivity(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.template("served", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "activity_signals": ["previews"]}`)
+	v, job := e.create(vms.CreateRequest{Template: "served"})
+	e.runOK(job)
+	if err := e.Bootstrap(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.until(30*time.Minute, v.ID)
+	e.svc.PreviewTraffic(v.ID)
+	if got := e.until(2*time.Hour, v.ID); got != time.Hour {
+		t.Fatalf("the idle action ran %s after the preview's traffic, want 1h", got)
+	}
+
+	// Without the signal a preview's traffic holds nothing.
+	e.template("quiet", `{"provider": "fake", "image": "img", "size": "small", "regions": ["local"], "activity_signals": []}`)
+	w, job := e.create(vms.CreateRequest{Template: "quiet"})
+	e.runOK(job)
+	if err := e.Bootstrap(w.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.until(30*time.Minute, w.ID)
+	e.svc.PreviewTraffic(w.ID)
+	if got := e.until(2*time.Hour, w.ID); got != 30*time.Minute {
+		t.Fatalf("the idle action ran after %s more, want 30m", got)
+	}
+}

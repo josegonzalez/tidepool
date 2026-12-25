@@ -42,6 +42,9 @@ type live struct {
 	open     int
 	closedAt time.Time
 	inputAt  time.Time
+	// previewAt is when a request last went through one of the
+	// server's previews (§7.18).
+	previewAt time.Time
 }
 
 // liveSessions is the gateway's view of each server's sessions (§7.7.1),
@@ -81,7 +84,8 @@ func (l *liveSessions) get(id string) (live, bool) {
 func (l *liveSessions) forget(id string, flushed live) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if e, ok := l.m[id]; ok && e.open == 0 && !e.closedAt.After(flushed.closedAt) && !e.inputAt.After(flushed.inputAt) {
+	if e, ok := l.m[id]; ok && e.open == 0 && !e.closedAt.After(flushed.closedAt) && !e.inputAt.After(flushed.inputAt) &&
+		!e.previewAt.After(flushed.previewAt) {
 		delete(l.m, id)
 	}
 }
@@ -170,6 +174,14 @@ func (s *Service) SessionClosed(id string) {
 func (s *Service) SessionInput(id string) {
 	now := s.clock.Now().UTC()
 	s.live.update(id, func(e *live) { e.inputAt = now })
+}
+
+// PreviewTraffic tells the timers a request went through one of the
+// server's previews (§7.18), which counts as activity when its template
+// has the previews signal (§7.7.1).
+func (s *Service) PreviewTraffic(id string) {
+	now := s.clock.Now().UTC()
+	s.live.update(id, func(e *live) { e.previewAt = now })
 }
 
 // Timers are a server's idle and lifetime timers (§7.7.2) at one moment.
@@ -266,6 +278,9 @@ func liveActive(signals []string, l live, now time.Time) time.Time {
 	}
 	if slices.Contains(signals, "input") {
 		at = latest(at, l.inputAt)
+	}
+	if slices.Contains(signals, "previews") {
+		at = latest(at, l.previewAt)
 	}
 	return at
 }

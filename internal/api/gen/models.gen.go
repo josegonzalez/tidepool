@@ -883,6 +883,39 @@ func (e PoolMode) Valid() bool {
 	}
 }
 
+// Defines values for PreviewProtocol.
+const (
+	Http PreviewProtocol = "http"
+)
+
+// Valid indicates whether the value is a known member of the PreviewProtocol enum.
+func (e PreviewProtocol) Valid() bool {
+	switch e {
+	case Http:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PreviewAccess.
+const (
+	PreviewAccessPrivate PreviewAccess = "private"
+	PreviewAccessPublic  PreviewAccess = "public"
+)
+
+// Valid indicates whether the value is a known member of the PreviewAccess enum.
+func (e PreviewAccess) Valid() bool {
+	switch e {
+	case PreviewAccessPrivate:
+		return true
+	case PreviewAccessPublic:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProviderHealth.
 const (
 	Degraded ProviderHealth = "degraded"
@@ -4258,6 +4291,54 @@ type PoolServerList struct {
 	Items []VM `json:"items"`
 }
 
+// Preview defines model for Preview.
+type Preview struct {
+	Access    PreviewAccess `json:"access"`
+	CreatedAt time.Time     `json:"created_at"`
+
+	// Custom Whether the owner chose the subdomain; false for the default `<port>-<server>-<owner>`.
+	Custom bool `json:"custom"`
+
+	// EffectiveAccess The access in force, the template's when it forces one (PRD §7.18.2).
+	EffectiveAccess PreviewAccess   `json:"effective_access"`
+	Id              string          `json:"id"`
+	Port            int             `json:"port"`
+	Protocol        PreviewProtocol `json:"protocol"`
+
+	// Subdomain The label before the preview domain.
+	Subdomain string `json:"subdomain"`
+
+	// Url The preview's address, with the scheme and port of `server.public_url`.
+	Url  string `json:"url"`
+	VmId string `json:"vm_id"`
+}
+
+// PreviewProtocol defines model for Preview.Protocol.
+type PreviewProtocol string
+
+// PreviewAccess defines model for PreviewAccess.
+type PreviewAccess string
+
+// PreviewCreate defines model for PreviewCreate.
+type PreviewCreate struct {
+	Access    *string `json:"access,omitempty"`
+	Port      int     `json:"port"`
+	Subdomain *string `json:"subdomain,omitempty"`
+}
+
+// PreviewList defines model for PreviewList.
+type PreviewList struct {
+	Items []Preview `json:"items"`
+}
+
+// PreviewUpdate defines model for PreviewUpdate.
+type PreviewUpdate struct {
+	Access *string `json:"access,omitempty"`
+
+	// Subdomain The owner's own subdomain, or an empty string for the default.
+	Subdomain *string `json:"subdomain,omitempty"`
+}
+
 // ProfileUpdate defines model for ProfileUpdate.
 type ProfileUpdate struct {
 	// DisplayName At most 128 characters; an empty string clears it.
@@ -5902,10 +5983,13 @@ type VM struct {
 	Pause *VMPause `json:"pause,omitempty"`
 
 	// PoolState `unclaimed` for a warm pool server no one has claimed, which has no owner, and `claimed` for one a create claimed (PRD §7.5); absent for a server made for its owner.
-	PoolState    *VMPoolState `json:"pool_state,omitempty"`
-	ProviderId   string       `json:"provider_id"`
-	Region       string       `json:"region"`
-	RunningSince *time.Time   `json:"running_since,omitempty"`
+	PoolState *VMPoolState `json:"pool_state,omitempty"`
+
+	// Previews The server's previews (PRD §7.18), on the detail only.
+	Previews     *[]Preview `json:"previews,omitempty"`
+	ProviderId   string     `json:"provider_id"`
+	Region       string     `json:"region"`
+	RunningSince *time.Time `json:"running_since,omitempty"`
 
 	// State Where a server is in its life (PRD §7.1.1).
 	State VMState `json:"state"`
@@ -6677,6 +6761,9 @@ type ChangeMyPasswordJSONRequestBody = PasswordChange
 // CreateMyTokenJSONRequestBody defines body for CreateMyToken for application/json ContentType.
 type CreateMyTokenJSONRequestBody = TokenCreate
 
+// UpdatePreviewJSONRequestBody defines body for UpdatePreview for application/json ContentType.
+type UpdatePreviewJSONRequestBody = PreviewUpdate
+
 // HoldRecordingsJSONRequestBody defines body for HoldRecordings for application/json ContentType.
 type HoldRecordingsJSONRequestBody = RecordingHoldsRequest
 
@@ -6724,6 +6811,9 @@ type ApplyVMHomeJSONRequestBody = HomeApplyRequest
 
 // PauseVMJSONRequestBody defines body for PauseVM for application/json ContentType.
 type PauseVMJSONRequestBody = VMPauseRequest
+
+// AddPreviewJSONRequestBody defines body for AddPreview for application/json ContentType.
+type AddPreviewJSONRequestBody = PreviewCreate
 
 // GrowVolumeJSONRequestBody defines body for GrowVolume for application/json ContentType.
 type GrowVolumeJSONRequestBody = VolumeGrow

@@ -108,6 +108,19 @@
   .home-apply .btn, .server-home .form-actions .btn { width: 100%; min-height: var(--touch-target); }
 }
 
+/* The previews card (server.html): the add form's fields on one line
+ * with its button, then the hint; the fields stack on phones. */
+.preview-form { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); font-size: var(--text-sm); }
+.preview-form-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-end; }
+.preview-form-row .field { flex: 1 1 8rem; min-width: 0; }
+.preview-form-row input, .preview-form-row select { width: 100%; }
+.previews-table a { overflow-wrap: anywhere; }
+.card > #vm-preview-error, .card > [data-previews-off] { margin: var(--space-3) var(--space-4); }
+@media (max-width: 640px) {
+  .preview-form-row .field { flex-basis: 100%; }
+  .preview-form-row .btn { width: 100%; min-height: var(--touch-target); }
+}
+
 /* Volume and snapshot actions (volumes.html, the storage card). */
 .volume-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; align-items: center; }
 .volume-actions form { display: flex; gap: var(--space-2); align-items: center; }

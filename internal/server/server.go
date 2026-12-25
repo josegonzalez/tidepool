@@ -73,11 +73,27 @@ type Options struct {
 	// Their contexts end after RequestTimeout.
 	MountAgent      func(r chi.Router)
 	AgentMiddleware []func(http.Handler) http.Handler
+	// Hosts are other sites served on server.http_listen, such as the
+	// preview domain (§7.18): a request one of them matches goes to its
+	// handler after the request ID, logging and panic recovery, and
+	// reaches neither Middleware nor any route, so such a site shares
+	// nothing with the UI and the API. It has no request timeout.
+	Hosts []Host
 	// MountAgentStreams, when set, adds long-lived routes to the agent
 	// listener, such as the tunnel (§7.6.2): they have AgentMiddleware
 	// but no request timeout, and last until the agent leaves or the
 	// server shuts down.
 	MountAgentStreams func(r chi.Router)
+}
+
+// Host is another site served on server.http_listen.
+type Host struct {
+	// Label names the site's requests in the log and the metrics, in
+	// place of a route pattern.
+	Label string
+	// Match reports whether the request is the site's.
+	Match   func(r *http.Request) bool
+	Handler http.Handler
 }
 
 // Server builds the control server's HTTP handlers.
@@ -89,6 +105,7 @@ type Server struct {
 	checks   map[string]Check
 	timeout  time.Duration
 	metrics  *httpMetrics
+	hosts    []Host
 	handler  http.Handler
 	agent    http.Handler
 }
@@ -103,6 +120,7 @@ func New(o Options) *Server {
 		registry: o.Registry,
 		checks:   o.Checks,
 		timeout:  o.RequestTimeout,
+		hosts:    o.Hosts,
 	}
 	if s.clock == nil {
 		s.clock = clock.New()
@@ -163,7 +181,7 @@ func (s *Server) MetricsHandler() http.Handler {
 // wherever GET is.
 func (s *Server) routes(mws []func(http.Handler) http.Handler, mount, streams func(chi.Router)) http.Handler {
 	r := chi.NewRouter()
-	r.Use(requestID, s.observe, s.recoverPanics, middleware.GetHead)
+	r.Use(requestID, s.observe, s.recoverPanics, s.otherHosts, middleware.GetHead)
 	r.Use(mws...)
 	r.NotFound(notFound)
 	r.MethodNotAllowed(methodNotAllowed)
@@ -178,6 +196,25 @@ func (s *Server) routes(mws []func(http.Handler) http.Handler, mount, streams fu
 		r.Group(streams)
 	}
 	return r
+}
+
+// otherHosts hands a request one of Options.Hosts matches to that site's
+// handler, in place of the router.
+func (s *Server) otherHosts(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range s.hosts {
+			if h.Match(r) {
+				// The label stands in for the route pattern observe
+				// reads once the request ends.
+				if rc := chi.RouteContext(r.Context()); rc != nil {
+					rc.RoutePatterns = []string{h.Label}
+				}
+				h.Handler.ServeHTTP(w, r)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // WriteJSON writes v as a JSON response with the given status, for

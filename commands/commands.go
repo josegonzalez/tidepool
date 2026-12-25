@@ -103,6 +103,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"pools list": func() (cli.Command, error) {
 			return &PoolsListCommand{apiCommand: api()}, nil
 		},
+		"preview add": func() (cli.Command, error) {
+			return &PreviewAddCommand{apiCommand: api()}, nil
+		},
+		"preview list": func() (cli.Command, error) {
+			return &PreviewListCommand{apiCommand: api()}, nil
+		},
+		"preview rm": func() (cli.Command, error) {
+			return &PreviewRmCommand{apiCommand: api()}, nil
+		},
 		"volumes list": func() (cli.Command, error) {
 			return &VolumesListCommand{apiCommand: api()}, nil
 		},

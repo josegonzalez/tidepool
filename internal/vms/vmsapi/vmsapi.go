@@ -42,18 +42,22 @@ type Options struct {
 	// Permissions returns a user's effective permissions, for the
 	// templates a developer may use. Required.
 	Permissions PermsFunc
+	// Previews, when set, lists a server's previews for its detail
+	// (§13.2), as previewsapi.ListJSON does.
+	Previews func(ctx context.Context, v vms.VM) ([]gen.Preview, error)
 }
 
 type api struct {
-	svc   *vms.Service
-	perms PermsFunc
+	svc      *vms.Service
+	perms    PermsFunc
+	previews func(ctx context.Context, v vms.VM) ([]gen.Preview, error)
 }
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in and the route policy for the token scopes.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, perms: o.Permissions}
+	a := &api{svc: o.Service, perms: o.Permissions, previews: o.Previews}
 	return func(r chi.Router) {
 		r.Get("/api/vms", a.list)
 		r.Post("/api/vms", a.create)
@@ -243,6 +247,11 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := DetailJSON(r.Context(), a.svc, v)
+	if err == nil && a.previews != nil {
+		var list []gen.Preview
+		list, err = a.previews(r.Context(), v)
+		out.Previews = &list
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

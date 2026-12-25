@@ -96,7 +96,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 
 ## M10 - previews, secrets, setup and jobs
 
-- [ ] M10.1 HTTP previews
+- [x] M10.1 HTTP previews
 - [ ] M10.2 TCP forwarding
 - [ ] M10.3 secrets
 - [ ] M10.4 dotfiles, repo clone and devcontainers
