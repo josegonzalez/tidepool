@@ -20,7 +20,10 @@ import (
 	"time"
 )
 
-// freePort returns a loopback address with a port nothing listens on.
+// freePort returns a loopback address with a port nothing listens on,
+// for programs that need their port before they start, such as sshd.
+// Another process can take the port before the program binds it, so
+// tidepool itself listens on port 0 instead.
 func freePort(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -104,9 +107,11 @@ func TestServer(t *testing.T) {
 	t.Parallel()
 	bin := buildTidepool(t)
 	dir := t.TempDir()
-	httpAddr, metricsAddr, agentAddr, sshAddr := freePort(t), freePort(t), freePort(t), freePort(t)
+	// Every listener takes a free port of its own (port 0), read back from
+	// the server's log, so no two can share one. agent_url must be set
+	// then; the agents below are given the agent listener's address.
 	config := filepath.Join(dir, "tidepool.yml")
-	yaml := fmt.Sprintf("server:\n  http_listen: %q\n  metrics_listen: %q\n  agent_listen: %q\n  ssh_listen: %q\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", httpAddr, metricsAddr, agentAddr, sshAddr, filepath.Join(dir, "data"))
+	yaml := fmt.Sprintf("server:\n  http_listen: \"127.0.0.1:0\"\n  metrics_listen: \"127.0.0.1:0\"\n  agent_listen: \"127.0.0.1:0\"\n  agent_url: \"https://localhost\"\n  ssh_listen: \"127.0.0.1:0\"\nstorage:\n  data_dir: %q\nauth:\n  bootstrap_admin: \"admin:a temporary password\"\n", filepath.Join(dir, "data"))
 	if err := os.WriteFile(config, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,43 +136,50 @@ func TestServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 
-	// Wait for the three listeners from the JSON log on stdout, for at most 30
-	// seconds, so a server that hangs fails with its logs.
+	// Wait for the HTTP, metrics and agent listeners' addresses from the
+	// JSON log on stdout, for at most 30 seconds, so a server that hangs
+	// fails with its logs.
 	type scanResult struct {
-		logs string
-		err  error
+		logs  string
+		addrs map[string]string
+		err   error
 	}
 	started := make(chan scanResult, 1)
 	serverLogs := &logBuffer{}
 	go func() {
 		lines := bufio.NewScanner(stdout)
-		listening := 0
+		addrs := map[string]string{}
+		listening := func() bool { return addrs["http"] != "" && addrs["metrics"] != "" && addrs["agent"] != "" }
 		var logs strings.Builder
-		for listening < 3 && lines.Scan() {
+		for !listening() && lines.Scan() {
 			logs.WriteString(lines.Text() + "\n")
 			var entry struct {
-				Msg string `json:"msg"`
+				Msg      string `json:"msg"`
+				Listener string `json:"listener"`
+				Addr     string `json:"addr"`
 			}
 			if err := json.Unmarshal(lines.Bytes(), &entry); err != nil {
-				started <- scanResult{logs.String(), fmt.Errorf("log line is not JSON: %q", lines.Text())}
+				started <- scanResult{logs.String(), nil, fmt.Errorf("log line is not JSON: %q", lines.Text())}
 				return
 			}
 			if entry.Msg == "listening" {
-				listening++
+				addrs[entry.Listener] = entry.Addr
 			}
 		}
 		var err error
-		if listening < 3 {
+		if !listening() {
 			err = fmt.Errorf("the server stopped before listening")
 		}
-		started <- scanResult{logs.String(), err}
+		started <- scanResult{logs.String(), addrs, err}
 		_, _ = io.Copy(serverLogs, stdout)
 	}()
+	var httpAddr, metricsAddr, agentAddr string
 	select {
 	case res := <-started:
 		if res.err != nil {
 			t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", res.err, res.logs, stderr.String())
 		}
+		httpAddr, metricsAddr, agentAddr = res.addrs["http"], res.addrs["metrics"], res.addrs["agent"]
 	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
 		t.Fatalf("the server didn't listen within 30s\nstderr:\n%s", stderr.String())
