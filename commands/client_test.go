@@ -311,6 +311,7 @@ templates:
 	testHostsCLI(t, veraControl)
 	testProvidersCLI(t, filepath.Join(st.dir, "data"), veraFile)
 	testKeysCLI(t, st.cmd.clock.(*clock.Fake), veraFile)
+	testSSHKeysCLI(t, veraSession, veraFile)
 	testHomeCredentialsCLI(t, veraFile)
 	testSecretsCLI(t, veraSession, veraFile)
 	testOffboardingCLI(t, admin)

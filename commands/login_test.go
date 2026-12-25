@@ -222,13 +222,13 @@ type loginRun struct {
 	polled pollSignal
 }
 
-// pollSignal is a transport that says when a request for a token was
-// answered.
+// pollSignal is a transport that says when a request for a token, or for
+// the user's SSH keys, was answered.
 type pollSignal chan struct{}
 
 func (p pollSignal) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
-	if strings.HasSuffix(r.URL.Path, "/token") {
+	if strings.HasSuffix(r.URL.Path, "/token") || r.URL.Path == "/api/me/keys" {
 		p <- struct{}{}
 	}
 	return resp, err

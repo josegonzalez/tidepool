@@ -29,10 +29,11 @@ docker run -d --name tidepool \
   ghcr.io/josegonzalez/tidepool:latest
 ```
 
-Sign in as `admin` with the temporary password the first start writes to the log (`docker logs tidepool`), choose your own, configure a provider and a template, add an SSH key, then create a server and connect:
+Sign in as `admin` with the temporary password the first start writes to the log (`docker logs tidepool`), choose your own, configure a provider and a template, then sign the CLI in, add an SSH key, create a server and connect:
 
 ```bash
 tidepool login --server https://tidepool.example.com
+tidepool ssh-keys add ~/.ssh/id_ed25519.pub
 tidepool create --connect
 ```
 

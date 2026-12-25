@@ -139,6 +139,15 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"keys rotate": func() (cli.Command, error) {
 			return &KeysRotateCommand{apiCommand: api()}, nil
 		},
+		"ssh-keys add": func() (cli.Command, error) {
+			return &SSHKeysAddCommand{sshKeysCommand: sshKeysCommand{apiCommand: api()}}, nil
+		},
+		"ssh-keys rm": func() (cli.Command, error) {
+			return &SSHKeysRmCommand{sshKeysCommand: sshKeysCommand{apiCommand: api()}}, nil
+		},
+		"ssh-keys list": func() (cli.Command, error) {
+			return &SSHKeysListCommand{apiCommand: api()}, nil
+		},
 		"tokens list": func() (cli.Command, error) {
 			return &TokensListCommand{apiCommand: api()}, nil
 		},
