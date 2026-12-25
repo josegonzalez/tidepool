@@ -3476,7 +3476,7 @@ type AgentHostPlan struct {
 // sent once on each tunnel and when that changes. It is kept with
 // the host, audited and shown in the admins' feed. At most 8 KiB.
 type AgentHostTrustMessage struct {
-	// Error What failed, or empty once sshd follows the keys again.
+	// Error What failed, or that no sshd was seen that could be told to read the setting, or empty once sshd follows the keys again.
 	Error string `json:"error"`
 
 	// MatchCa The other file of CA keys that a Match block of a following sshd names for the logins it matches, or empty.
@@ -4344,13 +4344,13 @@ type Host struct {
 	// CaTrustChangedAt When any of these last changed.
 	CaTrustChangedAt *time.Time `json:"ca_trust_changed_at,omitempty"`
 
-	// CaTrustError What keeps sshd from the keys. Admins only.
+	// CaTrustError What keeps sshd from the keys, or that the setting is in place but the agent saw no running sshd it could tell to read it. Admins only.
 	CaTrustError *string `json:"ca_trust_error,omitempty"`
 
-	// CaTrustMatchBlock Whether a Match block of its sshd names another file of CA keys, which Tidepool doesn't keep, for the logins it matches. A retired key can still count for those. Absent before the agent's first report.
+	// CaTrustMatchBlock Whether a Match block of its sshd names another file of CA keys, which Tidepool doesn't keep, for the logins it matches. A retired key can still count for those. Only given while ca_trust is ok, since the agent doesn't report it otherwise; absent doesn't mean there is none.
 	CaTrustMatchBlock *bool `json:"ca_trust_match_block,omitempty"`
 
-	// CaTrustMatchFile The file that Match block names. Admins only.
+	// CaTrustMatchFile The file that Match block names, while ca_trust is ok. Admins only.
 	CaTrustMatchFile *string    `json:"ca_trust_match_file,omitempty"`
 	DeregisteredAt   *time.Time `json:"deregistered_at,omitempty"`
 	EnrolledAt       time.Time  `json:"enrolled_at"`

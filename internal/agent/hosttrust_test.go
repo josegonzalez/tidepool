@@ -33,7 +33,8 @@ func (s steps) pending() bool {
 func TestHostTrust(t *testing.T) {
 	t.Parallel()
 	first := []string{"sshd -T", "sshd -t -f " + sshdCandidate, "sshd -t", "sshd -T", "sshd -t",
-		"systemctl try-reload-or-restart ssh.service", "systemctl try-reload-or-restart sshd.service"}
+		"systemctl try-reload-or-restart ssh.service", "systemctl is-active --quiet ssh.service",
+		"systemctl try-reload-or-restart sshd.service", "systemctl is-active --quiet sshd.service"}
 	s, m := newSteps(t)
 	if got, err := s.hostTrust(t.Context(), []string{testCAKey}); err != nil || got != "sshd trusts the SSH CA ("+SSHDDropIn+"); reloaded sshd" {
 		t.Fatalf("drop-in = %q, %v", got, err)
@@ -106,7 +107,7 @@ func TestHostTrustPutsBack(t *testing.T) {
 		"no sshd":           {setup: func(m *agenttest.Machine) { m.RemoveAll("/usr/sbin/sshd") }, want: "finding sshd"},
 		"no reload": {setup: func(m *agenttest.Machine) {
 			m.Fail("systemctl", errors.New("no unit"), "")
-			m.Write("/run/sshd.pid", strconv.Itoa(m.Process("sshd", "S")))
+			m.Write("/run/sshd.pid", strconv.Itoa(m.SSHD(22)))
 			m.Fail("kill", errors.New("not permitted"), "")
 		}, want: "can't signal it", reloads: true},
 		"none before it": {conf: "TrustedUserCAKeys none\n" + includeDropIns, want: "doesn't use the setting"},
@@ -275,7 +276,7 @@ func TestHostTrustMakesNoHostKeys(t *testing.T) {
 	}
 	refused("an active unit")
 	m.Fail("systemctl", errors.New("exit status 5"), "")
-	pid := strconv.Itoa(m.Process("sshd", "S"))
+	pid := strconv.Itoa(m.SSHD(22))
 	m.Write("/run/sshd.pid", pid)
 	refused("a running sshd")
 	// Nor is it after an interrupted change, which stays noted.
@@ -289,7 +290,9 @@ func TestHostTrustMakesNoHostKeys(t *testing.T) {
 	}
 	// One that doesn't run reads the settings when it starts.
 	m.RemoveAll("/run/sshd.pid")
-	if got, err := s.hostTrust(t.Context(), []string{testCAKey}); err != nil || !strings.HasSuffix(got, "reads the settings when it starts") {
+	stopped, _ := strconv.Atoi(pid)
+	m.Exit(stopped)
+	if got, err := s.hostTrust(t.Context(), []string{testCAKey}); !errors.Is(err, errUnseen) || !s.trustSet() || s.pending() {
 		t.Errorf("= %q, %v", got, err)
 	}
 	untouched("an sshd that doesn't run")
@@ -624,7 +627,7 @@ func TestFinishEdit(t *testing.T) {
 	}
 	note(s, sshdEdit{Path: SSHDDropIn, New: []byte("x")})
 	m.Handle("systemctl", func(context.Context, io.Writer, []string) error { return errors.New("no unit") })
-	m.Write("/run/sshd.pid", strconv.Itoa(m.Process("sshd", "S")))
+	m.Write("/run/sshd.pid", strconv.Itoa(m.SSHD(22)))
 	m.Fail("kill", errors.New("not permitted"), "")
 	if err := s.finishEdit(t.Context()); err == nil || !s.pending() {
 		t.Errorf("no reload = %v", err)

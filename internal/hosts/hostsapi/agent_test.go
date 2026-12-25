@@ -104,7 +104,8 @@ func TestAgentMessagesAndOpened(t *testing.T) {
 	}
 	var got gen.Host
 	h.expect("ada", http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &got)
-	if got.CaTrust == nil || *got.CaTrust != gen.HostCaTrustFailed || got.CaTrustError == nil || *got.CaTrustError != "no sshd" || got.CaTrustChangedAt == nil {
+	if got.CaTrust == nil || *got.CaTrust != gen.HostCaTrustFailed || got.CaTrustError == nil || *got.CaTrustError != "no sshd" || got.CaTrustChangedAt == nil ||
+		got.CaTrustMatchBlock != nil {
 		t.Errorf("the host's trust = %+v", got)
 	}
 	// Someone else who sees the host sees that, but not why.

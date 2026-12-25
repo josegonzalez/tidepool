@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
 	"golang.org/x/crypto/ssh"
 
@@ -68,6 +67,8 @@ var (
 
 // steps runs the bootstrap steps on sys.
 type steps struct {
+	// noStart has reloadSSHD leave an sshd that doesn't run stopped.
+	noStart  bool
 	sys      System
 	stateDir string
 	// sshd starts sshd where no service manager does (§7.3.5); the
@@ -215,7 +216,7 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		}
 		old, oerr := s.sys.ReadFile(SSHDDropIn)
 		oldMode := s.modeOf(SSHDDropIn, 0o644)
-		changed, err := s.writeIfChanged(SSHDDropIn, []byte(SSHDDirectives), oldMode)
+		changed, err := s.writeSetting(SSHDDropIn, []byte(SSHDDirectives), oldMode)
 		if err != nil {
 			return "", err
 		}
@@ -229,16 +230,21 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 	// A vendor sshd_config that includes the drop-in folder stays where it
 	// is; one that doesn't gets an sshd_config of its own with the block.
 	if ownConfig || !dropIn {
-		if _, err := s.writeIfChanged(SSHDConfig, conf, mode); err != nil {
+		if _, err := s.writeSetting(SSHDConfig, conf, mode); err != nil {
 			if uerr := undoAll(undo); uerr != nil {
 				return "", fmt.Errorf("%w; putting the old drop-in back failed: %w", err, uerr)
 			}
 			return "", err
 		}
 	}
-	did, err := s.reloadSSHD(ctx)
+	did, state, err := s.reloadSSHD(ctx)
 	if err != nil {
 		return "", err
+	}
+	if s.sup != nil {
+		if err := s.sup.noteUntold(state == sshdUntold); err != nil {
+			return "", err
+		}
 	}
 	if s.sup != nil && !s.sup.managed() {
 		if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
@@ -248,6 +254,12 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 			return "", err
 		}
 		s.sup.watchSSHD()
+	}
+	if state == sshdUntold && s.sup != nil {
+		// Not an error: that would end a server whose sshd reads these
+		// settings already, as after a restart.
+		s.sup.log.Warn("agent: "+did, slog.String("settings", where), slog.String("again_in", planEvery.String()))
+		return installed + did + "; its settings (" + where + ") are in place, certificate logins may fail until it reads them, and the agent tries again every 5 minutes", nil
 	}
 	return installed + "sshd trusts the SSH CA (" + where + "); " + did, nil
 }
@@ -396,69 +408,118 @@ func (s steps) writeIfChanged(path string, data []byte, mode fs.FileMode) (bool,
 	return true, s.sys.WriteFile(path, data, mode)
 }
 
+// writeSetting is writeIfChanged for a file of sshd's settings.
+func (s steps) writeSetting(path string, data []byte, mode fs.FileMode) (bool, error) {
+	if s.holds(path, data) {
+		return false, nil
+	}
+	if err := s.dropTold(); err != nil {
+		return false, err
+	}
+	return s.writeIfChanged(path, data, mode)
+}
+
+// reloadState is what reloadSSHD left sshd with.
+type reloadState int
+
+const (
+	// sshdStopped is no sshd that the agent saw.
+	sshdStopped reloadState = iota
+	// sshdUntold is an sshd that runs and may not have read its settings,
+	// since the agent isn't sure of it.
+	sshdUntold
+	// sshdTold is an sshd that uses its settings as they are now.
+	sshdTold
+)
+
+// unsureSSHD is what reloadSSHD says for sshdUntold.
+const unsureSSHD = "couldn't tell sshd to read its settings: it runs, but the agent isn't sure which process to tell"
+
 // reloadSSHD has a running sshd read its configuration again: through
-// systemd, or with a SIGHUP to the sshd its pid file names. Where no
+// systemd, or with a SIGHUP to the sshd it finds (findSSHD). Where no
 // service manager runs, an sshd that isn't running is started, and kept
 // running from then on (§7.3.5). It says what it did.
 //
 // A reload makes sshd start over, and one that can't start ends, so a
 // running sshd whose plain sshd -t fails, as when its host keys are gone,
 // is left as it runs and that is an error.
-func (s steps) reloadSSHD(ctx context.Context) (string, error) {
-	starts, err := true, error(nil)
+func (s steps) reloadSSHD(ctx context.Context) (did string, state reloadState, err error) {
+	starts := true
 	out := newTail(maxStepOutput)
 	if sshd, lerr := s.sys.LookPath("sshd"); lerr == nil {
 		err = s.sys.Run(ctx, out, sshd, "-t")
 		starts = err == nil
 	}
 	if !starts && s.sshdRuns(ctx) {
-		return "", &outputError{err: fmt.Errorf("sshd runs but couldn't start again with its settings and host keys, so it wasn't reloaded: %w", err), output: out.String()}
+		return "", sshdStopped, &outputError{err: fmt.Errorf("sshd runs but couldn't start again with its settings and host keys, so it wasn't reloaded: %w", err), output: out.String()}
 	}
-	if systemctl, err := s.sys.LookPath("systemctl"); err == nil && starts {
+	systemctl, serr := s.sys.LookPath("systemctl")
+	if serr == nil && starts {
 		reloaded := false
 		for _, unit := range []string{"ssh.service", "sshd.service"} {
-			if s.sys.Run(ctx, io.Discard, systemctl, "try-reload-or-restart", unit) == nil {
+			// systemctl also succeeds for a unit that isn't active, which
+			// it leaves as it is.
+			if s.sys.Run(ctx, io.Discard, systemctl, "try-reload-or-restart", unit) == nil && s.unitActive(ctx, systemctl, unit) {
 				reloaded = true
 			}
 		}
 		if reloaded {
-			return "reloaded sshd", nil
+			return "reloaded sshd", sshdTold, nil
 		}
 	}
-	if pid := sshdPID(s.sys); pid != 0 {
-		if err := s.sys.Signal(pid, syscall.SIGHUP); err != nil {
-			return "", fmt.Errorf("sshd runs (pid %d) but the agent can't signal it to read its settings: %w", pid, err)
+	if starts {
+		did, runs, err := s.hangUpSSHD(ctx)
+		switch {
+		case err != nil:
+			return "", sshdUntold, err
+		case did:
+			return "reloaded sshd", sshdTold, nil
+		case runs:
+			return unsureSSHD, sshdUntold, nil
 		}
-		return "reloaded sshd", nil
+	}
+	if serr == nil && (s.unitActive(ctx, systemctl, "ssh.socket") || s.unitActive(ctx, systemctl, "sshd.socket")) {
+		return "systemd starts sshd for a login, and it reads the settings then", sshdTold, nil
 	}
 	if s.sup == nil {
-		return "sshd isn't running; it reads the settings when it starts", nil
+		return "sshd wasn't seen running; it reads the settings when it starts", sshdStopped, nil
 	}
 	if m, ok := s.sup.manager(); ok {
+		// One on another port that no usual pid file names, as with -p.
+		if slices.ContainsFunc(s.sshdListeners(s.listeningSockets()), func(l sshdListener) bool { return l.conf != otherConf }) {
+			return unsureSSHD, sshdUntold, nil
+		}
 		s.sup.log.Warn("agent: sshd isn't running; it is left to the service manager", slog.String("pid1", m))
-		return "sshd isn't running; it is left to the service manager (" + m + ") and reads the settings when it starts", nil
+		return "sshd isn't running; it is left to the service manager (" + m + ") and reads the settings when it starts", sshdStopped, nil
+	}
+	if s.noStart {
+		return "sshd isn't running; it reads the settings when it starts", sshdStopped, nil
 	}
 	started, err := s.sup.ensure(ctx)
 	if err != nil {
-		return "", err
+		return "", sshdStopped, err
 	}
 	if !started {
 		// Another start won the race; it read the settings as it started.
-		return "sshd runs", nil
+		return "sshd runs", sshdTold, nil
 	}
-	return "started sshd", nil
+	return "started sshd", sshdTold, nil
 }
 
-// sshdRuns reports whether sshd runs, by its pid file or its systemd
-// unit.
+// sshdRuns reports whether sshd runs, by its systemd unit or what seeSSHD
+// sees.
 func (s steps) sshdRuns(ctx context.Context) bool {
-	if sshdPID(s.sys) != 0 {
+	if systemctl, err := s.sys.LookPath("systemctl"); err == nil &&
+		(s.unitActive(ctx, systemctl, "ssh.service") || s.unitActive(ctx, systemctl, "sshd.service")) {
 		return true
 	}
-	systemctl, err := s.sys.LookPath("systemctl")
-	return err == nil && slices.ContainsFunc([]string{"ssh.service", "sshd.service"}, func(unit string) bool {
-		return s.sys.Run(ctx, io.Discard, systemctl, "is-active", "--quiet", unit) == nil
-	})
+	_, _, runs := s.seeSSHD(ctx)
+	return runs
+}
+
+// unitActive reports whether a systemd unit is active.
+func (s steps) unitActive(ctx context.Context, systemctl, unit string) bool {
+	return s.sys.Run(ctx, io.Discard, systemctl, "is-active", "--quiet", unit) == nil
 }
 
 // setupScript runs the template's setup script as root (§7.20.2), once

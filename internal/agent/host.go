@@ -261,11 +261,11 @@ func (a *Agent) checkEnrolled(ctx context.Context) error {
 // forgetServer drops what an agent of a server kept in the state
 // directory, so none of it applies to a registered host: the offline
 // action, which would power the host off, the direct sessions' settings,
-// and that sshd is the agent's to start.
+// that sshd is the agent's to start, and what became of its reloads.
 func (a *Agent) forgetServer() {
 	a.off.set(nil)
 	a.direct.forget()
-	for _, f := range []string{offlineFile, directStateName, sshdConfigured} {
+	for _, f := range []string{offlineFile, directStateName, sshdConfigured, sshdUntoldName, sshdToldName} {
 		if err := os.Remove(filepath.Join(a.dir, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			a.log.Warn("agent: removing a server's settings failed; they are ignored", slog.String("file", f), slog.String("error", err.Error()))
 		}

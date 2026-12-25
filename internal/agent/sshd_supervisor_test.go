@@ -442,7 +442,18 @@ func TestSSHDSupervisorWaits(t *testing.T) {
 	m.Write("/proc/1/comm", "systemd\n")
 	m.Write("/run/systemd/system/x", "")
 	writeMarker(t, s)
-	s.sup.run(t.Context())
+	// It only tries again to have an sshd read its settings.
+	if err := s.sup.noteUntold(true); err != nil {
+		t.Fatal(err)
+	}
+	c = clock.NewFake(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+	s.sup.clock = c
+	ctx, cancel = context.WithCancel(t.Context())
+	done = make(chan struct{})
+	go func() { s.sup.run(ctx); close(done) }()
+	awaitTimer(t, c)
+	cancel()
+	<-done
 	if starts(m) != 0 {
 		t.Errorf("started under systemd: %q", m.Ran())
 	}
