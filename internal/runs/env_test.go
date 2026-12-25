@@ -41,6 +41,9 @@ type env struct {
 	openErr []error
 	backend archive.Backend
 	diskLow []bool
+	// opening, when set, is closed by the next open, which then waits for
+	// its context to end.
+	opening chan struct{}
 }
 
 // stuck is how long, in real time, the helpers that wait for a runner
@@ -158,6 +161,11 @@ func (e *env) service() *Service {
 	if e.stop != nil {
 		e.stop()
 		e.svc.Wait()
+		// Its last waits are over: advancing the clock for one of them
+		// would move the new one's time.
+		for len(e.waits) > 0 {
+			<-e.waits
+		}
 	}
 	ctx, stop := context.WithCancel(e.t.Context())
 	e.stop = stop
@@ -208,7 +216,14 @@ func (e *env) open(ctx context.Context, r gateway.JobRequest) (Session, error) {
 		e.mu.Unlock()
 		return nil, err
 	}
+	opening := e.opening
+	e.opening = nil
 	e.mu.Unlock()
+	if opening != nil {
+		close(opening)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	pr, pw := io.Pipe()
 	s := &session{r: pr, w: pw}
 	// A session ends with its context, as the gateway's do.
@@ -219,6 +234,15 @@ func (e *env) open(ctx context.Context, r gateway.JobRequest) (Session, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// many is n times err.
+func many(err error, n int) []error {
+	out := make([]error, n)
+	for i := range out {
+		out[i] = err
+	}
+	return out
 }
 
 func (e *env) failOpens(errs ...error) {
@@ -341,7 +365,12 @@ func (e *env) running(req StartRequest) (Job, *call) {
 
 // result is the stderr of a job's session whose command ended.
 func result(j Job, state string, exit int) string {
-	r := jobrun.Result{State: state, ExitCode: exit, StartedAt: j.StartedAt, EndedAt: j.StartedAt.Add(time.Minute)}
+	return signed(j, jobrun.Result{State: state, ExitCode: exit, StartedAt: j.StartedAt, EndedAt: j.StartedAt.Add(time.Minute)})
+}
+
+// signed is the line that holds the result, signed as the server's
+// runner does.
+func signed(j Job, r jobrun.Result) string {
 	r.MAC = r.Sign(j.token)
 	b, _ := json.Marshal(r)
 	return jobrun.ResultPrefix + string(b) + "\n"

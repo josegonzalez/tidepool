@@ -129,3 +129,36 @@ func TestCreateJob(t *testing.T) {
 		}
 	}
 }
+
+// A job's server that is being terminated, or was, can't be kept, and no
+// quota is asked about it.
+func TestKeepJobServerThatGoes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v, job, err := e.svc.CreateJob(e.ctx, e.ada, vms.CreateRequest{Template: "go-dev"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runOK(job)
+	e.Config.Quotas.ConcurrentVMs = config.CountQuota{Limit: 0, Action: "block"}
+	if _, job, err = e.svc.TerminateFor(e.ctx, v.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []vms.State{vms.StateTerminating, vms.StateTerminated} {
+		if want == vms.StateTerminated {
+			e.runOK(job)
+		}
+		var refused string
+		err := e.Store.Tx(e.ctx, func(tx *sql.Tx) (err error) {
+			refused, err = e.svc.KeepJobTx(e.ctx, tx, func(activity.Entry) error { return nil }, v.ID)
+			return err
+		})
+		got, gerr := e.svc.Get(e.ctx, v.ID)
+		if gerr != nil || got.State != want {
+			t.Fatalf("the server is %s, %v, want %s", got.State, gerr, want)
+		}
+		if !errors.Is(err, vms.ErrNotFound) || refused != "" || !got.Job {
+			t.Errorf("%s: KeepJobTx() = %q, %v; still a job's %v", want, refused, err, got.Job)
+		}
+	}
+}

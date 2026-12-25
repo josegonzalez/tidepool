@@ -121,6 +121,7 @@ func serverProblem(v vms.VM) string {
 // run takes the job through its states until it is final or ctx ends.
 func (s *Service) run(ctx context.Context, id string, r *runner) {
 	var t tries
+	began := s.clock.Now()
 	for ctx.Err() == nil {
 		j, err := s.get(ctx, id)
 		if err != nil {
@@ -154,6 +155,23 @@ func (s *Service) run(ctx context.Context, id string, r *runner) {
 		if j.CancelRequested {
 			s.cancelNow(ctx, j)
 			return
+		}
+		if j.State == StateRunning {
+			// Looked at before the server is: whether it can be reached,
+			// or read at all, doesn't give the job more time.
+			t.deadline = j.deadline()
+			if last := began.Add(LastLook); !t.deadline.IsZero() && j.attached != attachNone && t.deadline.Before(last) {
+				t.deadline = last
+			}
+			if t.expired(s.clock.Now()) {
+				if err := s.decide(ctx, j, jobrun.Result{State: jobrun.StateTimedOut}); err != nil {
+					s.log.Error("runs: timing out a job; trying again", "job", id, "error", err.Error())
+					s.wait(ctx, r, PollInterval)
+				} else {
+					t = tries{}
+				}
+				continue
+			}
 		}
 		v, err := s.o.Servers.Get(ctx, j.VMID)
 		switch {
@@ -189,9 +207,13 @@ func (s *Service) run(ctx context.Context, id string, r *runner) {
 				_ = s.finish(ctx, j, StateErrored, problem)
 				return
 			}
-			moved, progressed, err := s.attach(ctx, r, j)
-			if moved || progressed {
+			moved, progressed, err := s.attach(ctx, r, j, t.deadline)
+			if moved {
+				// The deadline was the command's: what follows it has a
+				// time of its own.
 				t = tries{}
+			} else if progressed {
+				t = tries{deadline: t.deadline}
 			}
 			switch {
 			case moved || err == nil:
@@ -237,14 +259,33 @@ type tries struct {
 	// offline is set while the job waits for its server's agent to
 	// connect again, to log it once.
 	offline bool
-	// until, when set, is when the job stops trying.
+	// until, when set, is when the job stops trying to read its
+	// artifacts.
 	until time.Time
+	// deadline, when set, is when the job stops following its command
+	// and is timed out (Job.deadline).
+	deadline time.Time
+}
+
+// expired reports whether the job's command is out of time.
+func (t *tries) expired(now time.Time) bool { return !t.deadline.IsZero() && !now.Before(t.deadline) }
+
+// deadline is when the job's command is out of time, whatever its
+// server's runner did: its longest runtime and a grace after it started.
+// It is zero for a job without a longest runtime. Both are stored with
+// the job, so a restart of the control server changes nothing.
+func (j Job) deadline() time.Time {
+	if j.MaxRuntime <= 0 || j.StartedAt.IsZero() {
+		return time.Time{}
+	}
+	return j.StartedAt.Add(j.MaxRuntime + BackstopGrace)
 }
 
 // again waits after a session of the job that failed with err, and
 // reports whether the job tries another: not when none can do better
 // (hopeless), after MaxAttachFailures in a row, or when the wait would
-// reach t.until. A server whose agent isn't connected doesn't count as a
+// reach t.until. A wait ends at t.deadline, where the job is timed out
+// rather than given up. A server whose agent isn't connected doesn't count as a
 // failure: it isn't flagged as missing its agent (serverProblem), so the
 // agent is expected back, as after a restart of the control server, and
 // the job waits for it until the flag ends the wait. doing says in the
@@ -254,6 +295,10 @@ func (s *Service) again(ctx context.Context, r *runner, id, doing string, t *tri
 	if hopeless(err) != "" {
 		return false
 	}
+	now := s.clock.Now()
+	if t.expired(now) {
+		return true
+	}
 	wait, away := PollInterval, agentOffline(err)
 	if !away {
 		if t.fails++; t.fails >= MaxAttachFailures {
@@ -261,8 +306,11 @@ func (s *Service) again(ctx context.Context, r *runner, id, doing string, t *tri
 		}
 		wait = min(time.Duration(t.fails)*AttachBackoff, MaxAttachBackoff)
 	}
-	if !t.until.IsZero() && !s.clock.Now().Add(wait).Before(t.until) {
+	if !t.until.IsZero() && !now.Add(wait).Before(t.until) {
 		return false
+	}
+	if !t.deadline.IsZero() {
+		wait = min(wait, t.deadline.Sub(now))
 	}
 	switch {
 	case !away:
@@ -400,7 +448,8 @@ func (s *Service) setAttached(ctx context.Context, id string, attached int) erro
 // recorded, which the caller tries again, and false without one a cancel
 // or the service stopping. progressed is set when the session brought
 // output or stayed up for AttachSettled: the server was reached, so the
-// failures before it no longer count.
+// failures before it no longer count. A session, or the wait for one to
+// open, ends at the deadline when there is one, and the job is timed out.
 //
 // The command is started by one session only. That it was sent is
 // recorded before the session opens, and taken back only when the
@@ -408,7 +457,7 @@ func (s *Service) setAttached(ctx context.Context, id string, attached int) erro
 // (the control server, the session) leaves a job that is followed and
 // never started again: a server that no longer has the command then
 // reports it lost.
-func (s *Service) attach(ctx context.Context, r *runner, j Job) (moved, progressed bool, err error) {
+func (s *Service) attach(ctx context.Context, r *runner, j Job, deadline time.Time) (moved, progressed bool, err error) {
 	if err := os.MkdirAll(s.dir(j.ID), 0o700); err != nil {
 		return false, false, err
 	}
@@ -458,26 +507,12 @@ func (s *Service) attach(ctx context.Context, r *runner, j Job) (moved, progress
 			s.changed(j.ID)
 		}
 	}
-	opened := s.clock.Now()
-	sess, err := s.open(actx, j, CommandLine(s.o.Executable, j, size, start), false, stderr)
-	if err != nil {
-		unsent()
-		return false, false, err
-	}
-	defer func() { _ = sess.Close() }()
-	if start {
-		// The session that starts the command hands the server's runner
-		// the token its result is signed with.
-		_, _ = io.WriteString(sess, j.token+"\n")
-	}
-	_ = sess.CloseInput()
-
 	var timedOut, canceled atomic.Bool
-	if j.MaxRuntime > 0 {
+	opened := s.clock.Now()
+	if !deadline.IsZero() {
 		// The server's runner ends the command at its longest runtime;
-		// this is for one that doesn't.
-		left := j.StartedAt.Add(j.MaxRuntime + BackstopGrace).Sub(s.clock.Now())
-		t := s.clock.AfterFunc(max(left, 0), func() {
+		// this is for one that doesn't, or can't be reached.
+		t := s.clock.AfterFunc(max(deadline.Sub(opened), 0), func() {
 			timedOut.Store(true)
 			cancel()
 		})
@@ -491,6 +526,22 @@ func (s *Service) attach(ctx context.Context, r *runner, j Job) (moved, progress
 		case <-actx.Done():
 		}
 	}()
+	sess, err := s.open(actx, j, CommandLine(s.o.Executable, j, size, start), false, stderr)
+	if err != nil {
+		unsent()
+		if timedOut.Load() || canceled.Load() || ctx.Err() != nil {
+			// The loop sees which.
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	defer func() { _ = sess.Close() }()
+	if start {
+		// The session that starts the command hands the server's runner
+		// the token its result is signed with.
+		_, _ = io.WriteString(sess, j.token+"\n")
+	}
+	_ = sess.CloseInput()
 
 	truncated := j.OutputTruncated
 	buf := make([]byte, 32<<10)
@@ -546,14 +597,18 @@ func (s *Service) attach(ctx context.Context, r *runner, j Job) (moved, progress
 	case ok && res.State == jobrun.StateLost:
 		err = s.finish(ctx, j, StateErrored, "the job's command was lost on its server, as after a reboot; it isn't run again")
 	case ok && res.State == jobrun.StateUnwritten:
-		why := res.Error
+		why := serverText(res.Error)
 		if why == "" {
 			why = "its disk may be full"
 		}
-		err = s.finish(ctx, j, StateErrored, "the job's command ended, but its result couldn't be written on its server: "+brief(why))
+		err = s.finish(ctx, j, StateErrored, "the job's command ended, but its result couldn't be written on its server: "+why)
 	case ok && !res.Verify(j.token):
 		err = s.finish(ctx, j, StateErrored, "the job's result on its server wasn't written by Tidepool, so it isn't trusted")
 	case ok:
+		if end := j.deadline(); !end.IsZero() && !s.clock.Now().Before(end) && res.EndedAt.After(end) {
+			// A last look found a command that ended, but too late.
+			res = jobrun.Result{State: jobrun.StateTimedOut, Truncated: res.Truncated}
+		}
 		err = s.decide(ctx, j, res)
 	case exited && status != 0:
 		err = s.finish(ctx, j, StateErrored, "the job couldn't be run on its server: "+runnerFailure(status, stderr.String()))
@@ -577,7 +632,7 @@ func runnerFailure(status int, stderr string) string {
 	msg := fmt.Sprintf("its runner ended with status %d", status)
 	// The runner's own word that it started isn't why it ended.
 	stderr = strings.TrimPrefix(strings.TrimSpace(stderr), jobrun.StartedLine)
-	if line := brief(strings.SplitN(strings.TrimSpace(stderr), "\n", 2)[0]); line != "" {
+	if line := serverText(strings.SplitN(strings.TrimSpace(stderr), "\n", 2)[0]); line != "" {
 		msg += ": " + line
 	}
 	return msg
@@ -594,6 +649,9 @@ func (s *Service) grow(id string, size int64) {
 // decide records how the job's command ended, and moves the job on: to
 // collecting when it has artifacts to read, and otherwise to its end.
 func (s *Service) decide(ctx context.Context, j Job, res jobrun.Result) error {
+	// The signal's name is the server's word, though the result is signed:
+	// its owner can read the key there.
+	signal := serverText(res.Signal)
 	outcome := StateFailed
 	var exit sql.NullInt64
 	switch res.State {
@@ -609,7 +667,7 @@ func (s *Service) decide(ctx context.Context, j Job, res jobrun.Result) error {
 	}
 	ctx = context.WithoutCancel(ctx)
 	if _, err := s.st.DB().ExecContext(ctx, `UPDATE run_jobs SET exit_code = ?, signal = ?, outcome = ?,
-		output_truncated = output_truncated OR ? WHERE id = ?`, exit, sql.NullString{String: res.Signal, Valid: res.Signal != ""},
+		output_truncated = output_truncated OR ? WHERE id = ?`, exit, sql.NullString{String: signal, Valid: signal != ""},
 		string(outcome), res.Truncated, j.ID); err != nil {
 		return err
 	}
