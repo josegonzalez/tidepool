@@ -112,10 +112,21 @@ func testHostsCLI(t *testing.T, veraFile string) {
 	}
 	fail(t, "hosts", "revoke-token", "nothing")
 
+	// nas has no agent, so there is nothing to confirm.
+	if out := fail(t, "hosts", "confirm-gateway-only", "nas"); !strings.Contains(out, "deploys, Ansible and git over SSH") || !strings.Contains(out, "--yes") {
+		t.Errorf("hosts confirm-gateway-only = %q", out)
+	}
+	fail(t, "hosts", "confirm-gateway-only", "nas", "--yes")
+	fail(t, "hosts", "confirm-gateway-only", "nothing", "--yes")
+	if r := runCLI(t, "hosts", "enroll-token", "--profile", "web-servers", "--confirm-gateway-only"); r.code != 0 || !strings.Contains(r.stderr, closedWarning) {
+		t.Errorf("hosts enroll-token --confirm-gateway-only = %+v", r)
+	}
+	fail(t, "hosts", "enroll-token", "--profile", "web-servers", "--confirm-gateway-only", "--token-file", veraFile)
+
 	if out := ok(t, "hosts", "deregister", "nas"); !strings.Contains(out, "Deregistered nas") {
 		t.Errorf("hosts deregister = %q", out)
 	}
-	ok(t, "hosts", "deregister", "vault", "--json")
+	ok(t, "hosts", "deregister", "vault", "--force", "--json")
 	fail(t, "hosts", "deregister", "nas")
 	ok(t, "permission-sets", "delete", "web-enrollers")
 }

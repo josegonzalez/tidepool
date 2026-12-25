@@ -57,7 +57,12 @@ func (e *env) newHostAgent(t *testing.T, dir, name string, sys System) *Agent {
 }
 
 func (e *env) setHostPlan(keys ...string) {
-	b, _ := json.Marshal(gen.AgentHostPlan{SshCaKeys: keys, CaBundle: string(e.pki.TLSCAPEM()),
+	e.setEnforcement(gen.AgentHostPlanEnforcementKeep, nil, keys...)
+}
+
+// setEnforcement is setHostPlan with how users log in and the pinned keys.
+func (e *env) setEnforcement(how gen.AgentHostPlanEnforcement, pinned []string, keys ...string) {
+	b, _ := json.Marshal(gen.AgentHostPlan{SshCaKeys: keys, CaBundle: string(e.pki.TLSCAPEM()), Enforcement: how, HostKeys: pinned,
 		Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: 60, Signals: []gen.AgentHeartbeatPlanSignals{}, Processes: []string{}}})
 	e.setPlan(http.StatusOK, string(b))
 }

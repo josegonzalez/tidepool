@@ -249,11 +249,15 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 			return err
 		}
 		if a(0) == "-T" {
-			ca := m.trustedCA("/etc/ssh/sshd_config", new(bool))
-			if ca == "" {
-				ca = "none"
+			text := "port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\n"
+			set := m.sshdSettings(args[1:])
+			for _, d := range sshdDefaults {
+				// sshd leaves these out when they are none.
+				if v := set[d[0]]; v != "" && (d[0] != "authorizedkeysfile" || v != "none") {
+					text += d[0] + " " + v + "\n"
+				}
 			}
-			_, err := fmt.Fprintf(out, "port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\ntrustedusercakeys %s\n", ca)
+			_, err := io.WriteString(out, text)
 			return err
 		}
 		if i := slices.Index(args, "-o"); i >= 0 && strings.HasPrefix(a(i+1), "PidFile=") {
@@ -261,7 +265,7 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		}
 	case "systemctl":
 		if a(0) == "try-reload-or-restart" {
-			m.relisten()
+			m.Reread()
 		}
 	case "apk", "apt-get", "dnf", "microdnf", "yum", "zypper":
 		return m.install(base)
@@ -288,10 +292,65 @@ func (m *Machine) groups(out io.Writer, login string) error {
 	return err
 }
 
-// trustedCA is the first TrustedUserCAKeys of the sshd settings at p and
-// the files they include, outside Match blocks, as sshd -T says; none
-// sets done, as sshd takes a setting's first value.
-func (m *Machine) trustedCA(p string, done *bool) string {
+// sshdDefaults are the settings the fake sshd -T shows, with the value
+// each has when no file sets it.
+var sshdDefaults = [][2]string{{"trustedusercakeys", "none"}, {"passwordauthentication", "yes"}, {"kbdinteractiveauthentication", "yes"},
+	{"hostbasedauthentication", "no"}, {"gssapiauthentication", "no"}, {"authorizedkeysfile", ".ssh/authorized_keys .ssh/authorized_keys2"},
+	{"authorizedkeyscommand", "none"}, {"pubkeyauthentication", "yes"}, {"authorizedprincipalsfile", "none"},
+	{"authorizedprincipalscommand", "none"}, {"authenticationmethods", "any"},
+	{"allowusers", ""}, {"denyusers", ""}, {"allowgroups", ""}, {"denygroups", ""},
+	{"casignaturealgorithms", "ssh-ed25519,rsa-sha2-512"}, {"pubkeyacceptedalgorithms", "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"}}
+
+// sshdSettings are the settings of an sshd started with args, whose -o
+// options come first.
+func (m *Machine) sshdSettings(args []string) map[string]string {
+	out := map[string]string{}
+	for _, d := range sshdDefaults {
+		out[d[0]] = m.sshdSetting("/etc/ssh/sshd_config", d[0], new(bool))
+		for i, a := range args {
+			v, ok := strings.CutPrefix(a, "-o")
+			if v == "" && i+1 < len(args) {
+				v = args[i+1]
+			}
+			if k, v, _ := strings.Cut(strings.Replace(v, "=", " ", 1), " "); ok && strings.EqualFold(k, d[0]) {
+				out[d[0]] = v
+			}
+		}
+		if out[d[0]] == "" {
+			out[d[0]] = d[1]
+		}
+	}
+	return out
+}
+
+// Offers are the ways to log in that the fake sshd on port offers, by the
+// settings it read when it last started or was told to.
+func (m *Machine) Offers(port int) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.listeners {
+		if l.port == port {
+			return slices.Clone(l.offers)
+		}
+	}
+	return nil
+}
+
+// Reread has every fake sshd read its settings and open a new socket, as
+// a reload does.
+func (m *Machine) Reread() {
+	m.mu.Lock()
+	ls := maps.Clone(m.listeners)
+	m.mu.Unlock()
+	for pid, l := range ls {
+		m.Listen(pid, l.port)
+	}
+}
+
+// sshdSetting is the first value of the setting name in the sshd settings
+// at p and the files they include, outside Match blocks, as sshd -T says,
+// "" for none; it sets done, as sshd takes a setting's first value.
+func (m *Machine) sshdSetting(p, name string, done *bool) string {
 	for line := range strings.Lines(m.Read(p)) {
 		w := strings.Fields(strings.NewReplacer("=", " ", `"`, "").Replace(line))
 		if len(w) < 2 {
@@ -300,11 +359,9 @@ func (m *Machine) trustedCA(p string, done *bool) string {
 		switch strings.ToLower(w[0]) {
 		case "match":
 			return ""
-		case "trustedusercakeys":
-			if *done = true; w[1] != "none" {
-				return w[1]
-			}
-			return ""
+		case name:
+			*done = true
+			return strings.Join(w[1:], " ")
 		case "include":
 			for _, pattern := range w[1:] {
 				if !filepath.IsAbs(pattern) {
@@ -312,9 +369,9 @@ func (m *Machine) trustedCA(p string, done *bool) string {
 				}
 				files, _ := filepath.Glob(m.Path(pattern))
 				for _, f := range files {
-					ca := m.trustedCA(strings.TrimPrefix(f, m.Root), done)
+					v := m.sshdSetting(strings.TrimPrefix(f, m.Root), name, done)
 					if *done {
-						return ca
+						return v
 					}
 				}
 			}
@@ -323,23 +380,17 @@ func (m *Machine) trustedCA(p string, done *bool) string {
 	return ""
 }
 
-// relisten gives every fake sshd a new socket, as a reload does.
-func (m *Machine) relisten() {
-	m.mu.Lock()
-	all := maps.Clone(m.listeners)
-	m.mu.Unlock()
-	for pid, l := range all {
-		m.Listen(pid, l.port)
-	}
-}
-
 // startSSHD fakes sshd starting as a daemon, its pid written to pidFile.
 func (m *Machine) startSSHD(pidFile string) {
 	m.Write(pidFile, fmt.Sprintf("%d\n", m.SSHD(22)))
 }
 
-// socket is a listening socket: its inode and port.
-type socket struct{ inode, port int }
+// socket is a listening socket, its inode and port, with the ways to log
+// in its sshd offers and the options that was started with.
+type socket struct {
+	inode, port  int
+	offers, args []string
+}
 
 // SSHD adds root's sshd to the machine's /proc, run with args and
 // listening on port, as Linux shows one, and returns its pid. A SIGHUP
@@ -359,6 +410,12 @@ func (m *Machine) SSHD(port int, args ...string) int {
 		}
 	}
 	m.Link("/dev/null", dir+"/fd/0")
+	m.mu.Lock()
+	if m.listeners == nil {
+		m.listeners = map[int]socket{}
+	}
+	m.listeners[pid] = socket{args: args}
+	m.mu.Unlock()
 	m.Listen(pid, port)
 	return pid
 }
@@ -387,12 +444,22 @@ func (m *Machine) Link(target, p string) {
 // Listen gives the fake sshd pid a new listening socket on port.
 func (m *Machine) Listen(pid, port int) {
 	m.mu.Lock()
+	args := m.listeners[pid].args
+	m.mu.Unlock()
+	set, offers := m.sshdSettings(args), []string{"publickey"}
+	for _, w := range [][2]string{{"password", "passwordauthentication"}, {"keyboard-interactive", "kbdinteractiveauthentication"},
+		{"hostbased", "hostbasedauthentication"}, {"gssapi-with-mic", "gssapiauthentication"}} {
+		if set[w[1]] == "yes" {
+			offers = append(offers, w[0])
+		}
+	}
+	m.mu.Lock()
 	m.lastInode++
 	if m.listeners == nil {
 		m.listeners = map[int]socket{}
 	}
 	inode := 7000 + m.lastInode
-	m.listeners[pid] = socket{inode, port}
+	m.listeners[pid] = socket{inode, port, offers, args}
 	tcp := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 	for _, l := range m.listeners {
 		tcp += fmt.Sprintf("   0: 00000000:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %d 1 0 100 0 0 10 0\n", l.port, l.inode)

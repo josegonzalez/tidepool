@@ -216,6 +216,9 @@ type NewToken struct {
 	// HostName is the name an admin gives the host a host token
 	// enrolls, or "" for the one its agent sends.
 	HostName string
+	// ConfirmEnforcement says that an admin confirmed in advance that the
+	// gateway may become the only way in to the host.
+	ConfirmEnforcement bool
 }
 
 // Token is a stored join token, without its value.
@@ -226,6 +229,9 @@ type Token struct {
 	ProfileID string
 	Labels    map[string]string
 	HostName  string
+	// ConfirmEnforcement is NewToken's.
+	ConfirmEnforcement bool
+
 	CreatedBy string
 	CreatedAt time.Time
 	ExpiresAt time.Time
@@ -277,7 +283,7 @@ func (s *Service) CreateTokenTx(ctx context.Context, tx *sql.Tx, n NewToken) (st
 	now := s.clock.Now().UTC()
 	actor := audit.ActorFrom(ctx)
 	t := Token{ID: rand.Text(), Kind: n.Kind, TargetID: n.TargetID, ProfileID: n.ProfileID, Labels: n.Labels, HostName: n.HostName,
-		CreatedBy: actorRef(actor), CreatedAt: now, ExpiresAt: now.Add(TokenTTL)}
+		ConfirmEnforcement: n.ConfirmEnforcement, CreatedBy: actorRef(actor), CreatedAt: now, ExpiresAt: now.Add(TokenTTL)}
 	var labels sql.NullString
 	if n.Kind == pki.KindHost {
 		if t.Labels == nil {
@@ -295,8 +301,8 @@ func (s *Service) CreateTokenTx(ctx context.Context, tx *sql.Tx, n NewToken) (st
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO join_tokens (id, token_hash, kind, target_id, profile_id, labels,
-		host_name, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, hashToken(value), t.Kind, nullStr(t.TargetID), nullStr(t.ProfileID), labels, nullStr(t.HostName),
+		host_name, confirm_enforcement, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, hashToken(value), t.Kind, nullStr(t.TargetID), nullStr(t.ProfileID), labels, nullStr(t.HostName), t.ConfirmEnforcement,
 		t.CreatedBy, t.CreatedAt, t.ExpiresAt); err != nil {
 		return "", Token{}, err
 	}
@@ -327,8 +333,8 @@ func (s *Service) UsableHostTokens(ctx context.Context) ([]Token, error) {
 func (n NewToken) check() error {
 	switch n.Kind {
 	case pki.KindVM:
-		if !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid() || n.ProfileID != "" || n.Labels != nil || n.HostName != "" {
-			return errors.New("enroll: a vm join token needs a server id, and no profile, labels or host name")
+		if !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid() || n.ProfileID != "" || n.Labels != nil || n.HostName != "" || n.ConfirmEnforcement {
+			return errors.New("enroll: a vm join token needs a server id, and no profile, labels, host name or confirmation")
 		}
 	case pki.KindHost:
 		if n.ProfileID == "" || (n.TargetID != "" && !(pki.Identity{Kind: n.Kind, ID: n.TargetID}).Valid()) {
@@ -366,6 +372,9 @@ func tokenDetails(t Token) map[string]any {
 	if t.HostName != "" {
 		d["host_name"] = t.HostName
 	}
+	if t.ConfirmEnforcement {
+		d["confirm_enforcement"] = true
+	}
 	return d
 }
 
@@ -379,7 +388,7 @@ func (s *Service) GetToken(ctx context.Context, id string) (Token, error) {
 	return t, err
 }
 
-const joinColumns = `id, kind, coalesce(target_id, ''), coalesce(profile_id, ''), labels, coalesce(host_name, ''), created_by, created_at,
+const joinColumns = `id, kind, coalesce(target_id, ''), coalesce(profile_id, ''), labels, coalesce(host_name, ''), confirm_enforcement, created_by, created_at,
 	expires_at, used_at, coalesce(used_by, ''), revoked_at`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -388,7 +397,7 @@ func scanToken(r scanner) (Token, error) {
 	var t Token
 	var labels sql.NullString
 	var used, revoked sql.NullTime
-	if err := r.Scan(&t.ID, &t.Kind, &t.TargetID, &t.ProfileID, &labels, &t.HostName, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt,
+	if err := r.Scan(&t.ID, &t.Kind, &t.TargetID, &t.ProfileID, &labels, &t.HostName, &t.ConfirmEnforcement, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt,
 		&used, &t.UsedBy, &revoked); err != nil {
 		return Token{}, err
 	}

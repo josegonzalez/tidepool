@@ -211,7 +211,7 @@ func TestAgentSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]bool{"h1": true, nas.ID: false, "gone": false} {
-		if ok, err := e.svc.Enrolled(ctx, id); ok != want || err != nil {
+		if ok, err := agentPolicyOK(e, id); ok != want || err != nil {
 			t.Errorf("Enrolled(%s) = %v, %v", id, ok, err)
 		}
 	}
@@ -379,6 +379,65 @@ func TestEnrollAgainUsesTheHost(t *testing.T) {
 		!strings.Contains(details, first.Cert.Serial) || !strings.Contains(details, "192.0.2.7") {
 		t.Errorf("details = %s, %v", details, err)
 	}
+}
+
+// TestEnrollConfirms: an admin's token can confirm in advance that a host
+// may be closed, while they are one still; enrolling a host again without
+// one takes back what was confirmed, and keeps what the host said.
+func TestEnrollConfirms(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	web := e.profile("web", `{}`)
+	enroller := Caller{UserID: "u1", Perms: permissions.Permissions{EnrollHosts: []permissions.EnrollHosts{{Profiles: []string{web.ID}}}}}
+	if _, err := e.svc.CreateJoinToken(ctx, enroller, NewJoinToken{Profile: "web", Confirm: true}); !errors.Is(err, ErrConfirmAdmin) {
+		t.Errorf("an enroller's token = %v", err)
+	}
+	id := ""
+	step := func(what string, n NewJoinToken, by Caller, confirmed bool) {
+		t.Helper()
+		if n.Profile == "" {
+			n.HostID = id
+		}
+		tok := e.joinToken(n)
+		if tok.ConfirmEnforcement != n.Confirm {
+			t.Errorf("%s: the token = %+v", what, tok)
+		}
+		e.madeBy(by, true, nil)
+		got, err := e.tok.Enroll(ctx, tok.Value, csr(t), enroll.HostFacts{Name: "web1"})
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		id = got.Identity.ID
+		h, err := e.svc.Host(ctx, admin, id)
+		if err != nil || h.ConfirmedAt.IsZero() == confirmed || (h.ConfirmedBy == "ada") != confirmed {
+			t.Errorf("%s: %+v, %v", what, h, err)
+		}
+	}
+	step("in advance", NewJoinToken{Profile: "web", Confirm: true}, admin, true)
+	if err := e.svc.EnforcementReported(ctx, id, true, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	step("again", NewJoinToken{}, admin, false)
+	// What was said before may be another machine's, but counts for
+	// deregistering it.
+	if en := e.enforcement(id); en.Problem != ProblemUnconfirmed || en.InForce || en.Closed || !en.ReportedAt.IsZero() {
+		t.Errorf("a closed host enrolled again = %+v", en)
+	}
+	if _, err := e.svc.Deregister(ctx, admin, id, false); !errors.Is(err, ErrEnforced) {
+		t.Errorf("deregistering it = %v", err)
+	}
+	if err := e.svc.EnforcementReported(ctx, id, true, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if en := e.enforcement(id); !en.InForce || !en.Closed {
+		t.Errorf("once its agent says so = %+v", en)
+	}
+	if p, _, ok, err := e.svc.AgentPolicy(ctx, id); p != "" || !ok || err != nil {
+		t.Errorf("its agent's policy = %q, %v, %v", p, ok, err)
+	}
+	step("again, in advance", NewJoinToken{Confirm: true}, admin, true)
+	step("a former admin's", NewJoinToken{Confirm: true}, enroller, false)
 }
 
 func TestTokenNameTaken(t *testing.T) {

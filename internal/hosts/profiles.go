@@ -139,6 +139,10 @@ type Service struct {
 	feed    *activity.Feed
 	// reports bound each host's trust reports (TrustReported).
 	reports *agentlimit.Limits
+	// enforceReports bound its enforcement reports likewise.
+	enforceReports *agentlimit.Limits
+	// onTrust are called when a report changes a host's trust (OnPolicy).
+	onTrust []func(hostID string)
 	// onAccess are the OnAccess functions.
 	onAccess []func(hostID string)
 }
@@ -146,7 +150,8 @@ type Service struct {
 // New returns a Service.
 func New(o Options) *Service {
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, changed: o.Changed,
-		creator: o.Creator, feed: o.Feed, reports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents)}
+		creator: o.Creator, feed: o.Feed, reports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents),
+		enforceReports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents)}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

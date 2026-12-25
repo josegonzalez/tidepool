@@ -78,12 +78,29 @@ func (s *Service) EnrollHostTx(ctx context.Context, tx *sql.Tx, t enroll.Token, 
 	if h.Labels, err = putAgentLabels(ctx, tx, h.ID, f); err != nil {
 		return enroll.EnrolledHost{}, err
 	}
-	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, f, nil)
+	confirmed, err := s.confirmEnrolled(ctx, tx, h.ID, by, t)
+	if err != nil {
+		return enroll.EnrolledHost{}, err
+	}
+	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, f, nil, confirmed)
 }
 
 // refused is ErrTokenInvalid with why, for the audit log: the agent
 // isn't told.
 func refused(why string) error { return fmt.Errorf("%w: %s", enroll.ErrTokenInvalid, why) }
+
+// confirmEnrolled confirms that the host just enrolled may be closed when
+// t says so and its creator, by, is still an admin, and otherwise takes
+// back what was confirmed before: the machine may be another one.
+func (s *Service) confirmEnrolled(ctx context.Context, tx *sql.Tx, id string, by Caller, t enroll.Token) (bool, error) {
+	at, who := sql.NullTime{}, sql.NullString{}
+	ok := t.ConfirmEnforcement && by.Admin
+	if ok {
+		at, who = sql.NullTime{Time: s.clock.Now().UTC(), Valid: true}, sql.NullString{String: t.CreatedBy, Valid: true}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE hosts SET enforce_confirmed_at = ?, enforce_confirmed_by = ? WHERE id = ?`, at, who, id)
+	return ok, err
+}
 
 func hasProfile(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 	var n int
@@ -137,15 +154,27 @@ func (s *Service) enrollAgainTx(ctx context.Context, tx *sql.Tx, by Caller, t en
 	if err := s.touch(ctx, tx, &h); err != nil {
 		return enroll.EnrolledHost{}, err
 	}
+	// What the agent before said may be of another machine. That its
+	// settings are in place stays for closedTx, but isn't told
+	// (enforcementOf) until this agent says so.
+	if _, err := tx.ExecContext(ctx, `UPDATE hosts SET gateway_only = 0, enforce_error = NULL, enforce_reported_at = NULL, enforce_changed_at = NULL,
+		enforce_recorded = NULL WHERE id = ?`, h.ID); err != nil {
+		return enroll.EnrolledHost{}, err
+	}
+	confirmed, err := s.confirmEnrolled(ctx, tx, h.ID, by, t)
+	if err != nil {
+		return enroll.EnrolledHost{}, err
+	}
 	// Its agent's labels may have changed.
 	s.st.AfterCommit(tx, func() { go s.accessChanged(h.ID) })
-	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, f, replaced)
+	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, f, replaced, confirmed)
 }
 
 // recordEnroll reserves the accounts the agent reported (reserveAccounts)
 // and audits host.enroll; replaced are the certificates that a
-// host enrolled again had, or nil for a new host.
-func (s *Service) recordEnroll(ctx context.Context, tx *sql.Tx, h Host, t enroll.Token, f enroll.HostFacts, replaced []replacedCert) error {
+// host enrolled again had, or nil for a new host, and confirmed says that
+// t confirmed that the host may be closed.
+func (s *Service) recordEnroll(ctx context.Context, tx *sql.Tx, h Host, t enroll.Token, f enroll.HostFacts, replaced []replacedCert, confirmed bool) error {
 	kept, err := s.reserveAccounts(ctx, tx, h.ID, f.Accounts)
 	if err != nil {
 		return err
@@ -153,6 +182,9 @@ func (s *Service) recordEnroll(ctx context.Context, tx *sql.Tx, h Host, t enroll
 	id := pki.Identity{Kind: pki.KindHost, ID: h.ID}
 	ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindAgent, ID: h.ID, Name: id.String()})
 	d := map[string]any{"join_token": t.ID, "token_created_by": t.CreatedBy, "again": replaced != nil}
+	if t.ConfirmEnforcement {
+		d["enforcement_confirmed"] = confirmed
+	}
 	if kept > 0 {
 		d["accounts"] = kept
 	}
@@ -192,18 +224,9 @@ func factLabels(f enroll.HostFacts) map[string]string {
 	return out
 }
 
-// Enrolled reports whether id is a live agent-enrolled host's, which has
-// a plan.
-func (s *Service) Enrolled(ctx context.Context, id string) (bool, error) {
-	var n int
-	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM hosts WHERE id = ? AND mode = ? AND state = ?`,
-		id, ModeAgent, StateActive).Scan(&n)
-	return n > 0, err
-}
-
 // Heartbeat records that a live host's agent was seen (§7.35.10), unless
-// it was within minSeen, and records its trust in the SSH CA if the limit
-// kept a report from being recorded.
+// it was within minSeen, and records its trust in the SSH CA and how it is
+// enforced if the limit kept a report from being recorded.
 func (s *Service) Heartbeat(ctx context.Context, id string) error {
 	var seen sql.NullTime
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT agent_last_seen_at FROM hosts WHERE id = ? AND state = ?`, id, StateActive).Scan(&seen)
@@ -220,7 +243,7 @@ func (s *Service) Heartbeat(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("hosts: recording the heartbeat of %s: %w", id, err)
 	}
-	return s.recordTrust(ctx, id)
+	return errors.Join(s.recordTrust(ctx, id), s.recordEnforcement(ctx, id))
 }
 
 // agentVersionRE is a version an agent may name.
@@ -253,11 +276,16 @@ const (
 // file matchCA. A change of the problem is recorded too (recordTrust).
 func (s *Service) TrustReported(ctx context.Context, id, problem, matchCA string) error {
 	problem, matchCA = reported(problem), reported(matchCA)
-	_, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET trust_error = ?, trust_match_ca = ?, trust_changed_at = ?
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET trust_error = ?, trust_match_ca = ?, trust_changed_at = ?
 		WHERE id = ? AND state = ? AND (trust_error IS NOT ? OR coalesce(trust_match_ca, '') <> ?)`,
 		problem, matchCA, s.clock.Now().UTC(), id, StateActive, problem, matchCA)
 	if err != nil {
 		return fmt.Errorf("hosts: keeping the trust report of %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		for _, fn := range s.onTrust {
+			fn(id)
+		}
 	}
 	return s.recordTrust(ctx, id)
 }

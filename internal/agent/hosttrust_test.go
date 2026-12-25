@@ -693,7 +693,7 @@ func TestHostTrustWriteFailures(t *testing.T) {
 	// The agent says so and goes on.
 	e := newEnv(t, server.AgentLimits{})
 	a := e.newAgentOn(t, filepath.Join(t.TempDir(), "s"), s.sys)
-	a.applyHostPlan(t.Context(), gen.AgentHostPlan{SshCaKeys: []string{otherCAKey}, CaBundle: string(e.pki.TLSCAPEM())})
+	a.applyHostPlan(t.Context(), Identity{}, gen.AgentHostPlan{SshCaKeys: []string{otherCAKey}, CaBundle: string(e.pki.TLSCAPEM())})
 	if !strings.Contains(e.agentLg.String(), "having sshd trust the SSH CA failed") {
 		t.Errorf("logs = %s", e.agentLg.String())
 	}

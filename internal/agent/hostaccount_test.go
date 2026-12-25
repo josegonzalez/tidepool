@@ -474,6 +474,13 @@ func TestHostAccountExtraRights(t *testing.T) {
 			})
 		}
 	}
+	// beside is another sudo on the host, which fails with text.
+	beside := func(name, text string) func(m *agenttest.Machine) {
+		return func(m *agenttest.Machine) {
+			m.Exec("/usr/bin/" + name)
+			m.Fail(name, errors.New("exit status 1"), text)
+		}
+	}
 	const group = "%staff ALL=(ALL) ALL\n"
 	const all = "    (root) NOPASSWD: /usr/bin/uptime\n"
 	for name, tc := range map[string]struct {
@@ -530,12 +537,15 @@ func TestHostAccountExtraRights(t *testing.T) {
 				return nil
 			})
 		}, "has the sudo rule (ALL) NOPASSWD: ALL"},
-		"defaults besides everyone's": {defaults, "has other sudo defaults than everyone: env_reset, targetpw, !authenticate"},
-		"a doas rule":                 {doas("/etc/doas.conf", "# ivy\npermit nopass keepenv setenv { as=x } \"ivy\" as root # x\n"), "has a doas rule"},
-		"a doas rule on Alpine":       {doas(doasDir+"/ivy.conf", "permit nopass \\\n :10001 cmd reboot\n"), "has a doas rule"},
-		"others' doas rules":          {doas("/etc/doas.conf", "permit :wheel\npermit ops as ivy\ndeny ivy\npermit ops cmd ls args ivy\n"), ""},
-		"doas rules that aren't":      {doas("/etc/doas.conf/x", ""), "doas.conf"},
-		"a folder of them that isn't": {doas(doasDir, ""), "doas.d"},
+		"an older sudo-rs beside sudo": {beside("sudo-rs", "sudo-rs: Sorry, user root is not allowed to execute 'list' as ivy on h.\n"), ""},
+		"one that means another":       {beside("sudo-rs", "sudo-rs: Sorry, user root is not allowed to execute 'list' as eve on h.\n"), "asking sudo-rs what ivy may do"},
+		"classic sudo that says so":    {beside("sudo.ws", "Sorry, user root is not allowed to execute 'list' as ivy on h.\n"), "asking sudo.ws what ivy may do"},
+		"defaults besides everyone's":  {defaults, "has other sudo defaults than everyone: env_reset, targetpw, !authenticate"},
+		"a doas rule":                  {doas("/etc/doas.conf", "# ivy\npermit nopass keepenv setenv { as=x } \"ivy\" as root # x\n"), "has a doas rule"},
+		"a doas rule on Alpine":        {doas(doasDir+"/ivy.conf", "permit nopass \\\n :10001 cmd reboot\n"), "has a doas rule"},
+		"others' doas rules":           {doas("/etc/doas.conf", "permit :wheel\npermit ops as ivy\ndeny ivy\npermit ops cmd ls args ivy\n"), ""},
+		"doas rules that aren't":       {doas("/etc/doas.conf/x", ""), "doas.conf"},
+		"a folder of them that isn't":  {doas(doasDir, ""), "doas.d"},
 		"sudo that wants a terminal": {func(m *agenttest.Machine) {
 			m.Fail("sudo", errors.New("exit status 1"), "sudo: sorry, you must have a tty to run sudo")
 		}, "asking sudo what ivy may do"},

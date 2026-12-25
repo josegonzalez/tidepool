@@ -16,6 +16,7 @@ type HostsEnrollTokenCommand struct {
 	apiCommand
 	profile, host, name string
 	labels              []string
+	confirm             bool
 }
 
 // Name returns the command's name.
@@ -45,6 +46,7 @@ func (c *HostsEnrollTokenCommand) FlagSet() *flag.FlagSet {
 	f.StringArrayVar(&c.labels, "label", nil, "a label the host enrolls with, as key=value; repeat for more")
 	f.StringVar(&c.host, "host", "", "an agent-enrolled host, by name or id, to enroll again, which keeps its profile and labels")
 	f.StringVar(&c.name, "name", "", "the host's name, instead of its hostname (admins)")
+	f.BoolVar(&c.confirm, "confirm-gateway-only", false, "confirm in advance that the gateway may become the only way in to the host, which ends its logins with keys and passwords, also those of automation (admins)")
 	return f
 }
 
@@ -65,6 +67,9 @@ func (c *HostsEnrollTokenCommand) Run(args []string) int {
 		if c.name != "" {
 			body.Name = &c.name
 		}
+		if c.confirm {
+			body.ConfirmGatewayOnly = &c.confirm
+		}
 		if labels != nil {
 			l := gen.HostLabels(labels)
 			body.Labels = &l
@@ -82,6 +87,9 @@ func (c *HostsEnrollTokenCommand) Run(args []string) int {
 		}
 		if c.IsJSON() {
 			return c.OutputJSON(out)
+		}
+		if out.ConfirmGatewayOnly {
+			c.Ui.Warn("Warning: " + closedWarning)
 		}
 		c.Ui.Output(printable(fmt.Sprintf("Token:    %s\nID:       %s\nProfile:  %s\nExpires:  %s\n\nOn the host, save this as tidepool-ca.pem:\n\n%s\n\nand within 15 minutes, as root, run this and paste the token when it asks:\n  tidepool agent enroll --agent-url %s --ca-file tidepool-ca.pem",
 			out.Token, out.Id, out.ProfileName, out.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"), strings.TrimSpace(out.Ca), out.AgentUrl)))

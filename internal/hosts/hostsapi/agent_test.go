@@ -49,8 +49,35 @@ func TestAgentPlan(t *testing.T) {
 	w := get("h1")
 	var p gen.AgentHostPlan
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil || len(p.SshCaKeys) != 2 || p.CaBundle != "bundle" ||
+		p.Enforcement != gen.AgentHostPlanEnforcementKeep || p.HostKeys == nil || p.LoginMode != gen.AgentHostPlanLoginModeMapped || p.OwnLogins == nil ||
 		p.Heartbeat.IntervalSeconds != 30 || p.Heartbeat.Signals == nil || p.Heartbeat.Processes == nil {
 		t.Errorf("plan = %d %s", w.Code, w.Body)
+	}
+	// It says who may get in when only the gateway may, also while nothing
+	// may be closed, as the host may be already.
+	h.expect("ada", http.MethodPost, "/api/admin/host-profiles/p-h1/versions", `{"spec":{"login_mode":"created"}}`, http.StatusCreated)
+	if w := get("h1"); !strings.Contains(w.Body.String(), `"enforcement":"keep"`) || !strings.Contains(w.Body.String(), `"own_logins":["ada"]`) {
+		t.Errorf("kept = %s", w.Body)
+	}
+	if err := h.svc.TrustReported(t.Context(), "h1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("ada", http.MethodPost, "/api/admin/hosts/h1/confirm-gateway-only", "", http.StatusOK)
+	if _, err := h.st.DB().Exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source, state, seen_at)
+		VALUES ('p', 'host', 'h1', 'ssh-ed25519', 'ssh-ed25519 AAAA', 'SHA256:x', 'agent', 'pinned', ?)`, start); err != nil {
+		t.Fatal(err)
+	}
+	if w := get("h1"); !strings.Contains(w.Body.String(), `"enforcement":"gateway_only"`) ||
+		!strings.Contains(w.Body.String(), `"login_mode":"created"`) || !strings.Contains(w.Body.String(), `"own_logins":["ada"]`) {
+		t.Errorf("gateway_only = %s", w.Body)
+	}
+	h.usersErr = errors.New("boom")
+	if w := get("h1"); w.Code != http.StatusInternalServerError {
+		t.Errorf("without the users = %d %s", w.Code, w.Body)
+	}
+	h.expect("ada", http.MethodPost, "/api/admin/host-profiles/p-h1/versions", `{"spec":{"enforcement":"direct_allowed"}}`, http.StatusCreated)
+	if w := get("h1"); !strings.Contains(w.Body.String(), `"enforcement":"direct_allowed"`) {
+		t.Errorf("direct_allowed = %s", w.Body)
 	}
 	if w := get("gone"); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "unknown_host") {
 		t.Errorf("no host = %d %s", w.Code, w.Body)
@@ -130,6 +157,29 @@ func TestAgentMessagesAndOpened(t *testing.T) {
 			t.Errorf("%s sees %+v", user, h1)
 		}
 	}
+	// How users log in is told likewise.
+	enforce := msgs[tunnel.MessageHostEnforcement]
+	for _, c := range []struct {
+		who  pki.Identity
+		body string
+	}{{vm, `{"gateway_only":true}`}, {host, `[]`}} {
+		if err := enforce.Handle(t.Context(), c.who, json.RawMessage(c.body)); !errors.Is(err, tunnel.ErrProtocol) {
+			t.Errorf("%v's enforcement report %s = %v", c.who, c.body, err)
+		}
+	}
+	h.expect("ada", http.MethodPost, "/api/admin/host-profiles/p-h1/versions", `{"spec":{"enforcement":"direct_allowed"}}`, http.StatusCreated)
+	if err := enforce.Handle(t.Context(), host, json.RawMessage(`{"gateway_only":true,"error":"read-only"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for user, why := range map[string]string{"ada": "read-only", "vera": ""} {
+		var h1 gen.Host
+		h.expect(user, http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &h1)
+		e := h1.Enforcement
+		if e == nil || !e.InForce || e.Policy == nil || *e.Policy != gen.HostEnforcementPolicyDirectAllowed || e.Problem == nil ||
+			*e.Problem != gen.HostEnforcementProblemFailed || e.ChangedAt == nil || (e.Error != nil) != (why != "") || why != "" && *e.Error != why {
+			t.Errorf("%s sees %+v", user, e)
+		}
+	}
 	if got.AgentLastSeenAt == nil || got.AgentVersion != nil {
 		t.Errorf("after a heartbeat = %+v", got)
 	}
@@ -148,4 +198,54 @@ func TestAgentMessagesAndOpened(t *testing.T) {
 	if !strings.Contains(logs.String(), "recording a host's agent") {
 		t.Errorf("logs = %q", logs.String())
 	}
+}
+
+// TestConfirmGatewayOnly: an admin confirms that a host may be closed,
+// and one that is closed is deregistered only by force.
+func TestConfirmGatewayOnly(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.agentHost("h1")
+	const confirm = "/api/admin/hosts/h1/confirm-gateway-only"
+	h.expect("vera", http.MethodPost, confirm, "", http.StatusForbidden)
+	h.expect("ada", http.MethodPost, "/api/admin/hosts/gone/confirm-gateway-only", "", http.StatusNotFound)
+	var got gen.Host
+	show := func(problem gen.HostEnforcementProblem) {
+		t.Helper()
+		h.expect("ada", http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &got)
+		if got.Enforcement.Problem == nil || *got.Enforcement.Problem != problem {
+			t.Errorf("enforcement = %+v, want %s", got.Enforcement, problem)
+		}
+	}
+	show(gen.HostEnforcementProblemUnconfirmed)
+	h.expect("ada", http.MethodPost, confirm, "", http.StatusOK).JSON(t, &got)
+	if e := got.Enforcement; e.ConfirmedAt == nil || e.ConfirmedByName == nil || *e.ConfirmedByName != "ada" {
+		t.Errorf("confirmed = %+v", got.Enforcement)
+	}
+	show(gen.HostEnforcementProblemNoHostKey)
+	if err := h.svc.EnforcementReported(t.Context(), "h1", true, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if c := code(t, h.expect("ada", http.MethodPost, "/api/hosts/h1/deregister", "", http.StatusConflict)); c != "host_enforced" {
+		t.Errorf("deregistering a closed host = %s", c)
+	}
+	h.expect("ada", http.MethodPost, "/api/hosts/h1/deregister?force=maybe", "", http.StatusBadRequest)
+	h.expect("ada", http.MethodPost, "/api/hosts/h1/deregister?force=true", "", http.StatusOK)
+
+	h.agentHost("h2")
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET mode = 'agentless', address = '10.0.0.9' WHERE id = 'h2'`); err != nil {
+		t.Fatal(err)
+	}
+	if c := code(t, h.expect("ada", http.MethodPost, "/api/admin/hosts/h2/confirm-gateway-only", "", http.StatusConflict)); c != "agentless_host" {
+		t.Errorf("an agentless host = %s", c)
+	}
+
+	var tok gen.HostJoinToken
+	h.expect("ada", http.MethodPost, "/api/host-join-tokens", `{"profile":"p-h1","confirm_gateway_only":true}`, http.StatusCreated).JSON(t, &tok)
+	var list gen.HostJoinTokenList
+	h.expect("ada", http.MethodGet, "/api/admin/host-join-tokens", "", http.StatusOK).JSON(t, &list)
+	if !tok.ConfirmGatewayOnly || len(list.Items) != 1 || !list.Items[0].ConfirmGatewayOnly {
+		t.Errorf("a token that confirms = %+v, %+v", tok, list)
+	}
+	h.expect("vera", http.MethodPost, "/api/host-join-tokens", `{"profile":"p-h1","confirm_gateway_only":true}`, http.StatusForbidden)
 }

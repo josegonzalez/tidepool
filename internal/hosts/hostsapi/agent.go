@@ -19,11 +19,11 @@ import (
 // AgentPlan answers GET /agent/bootstrap for a registered host's agent,
 // for vmsapi.AgentOptions.Host: the SSH CA keys sshd trusts and the TLS
 // CA bundle, which trust returns, read at each request so a rotation
-// (PRD §8.7.4) applies at once, and the heartbeat. It holds none of a
+// (PRD §8.7.4) applies at once, how users log in (§7.35.4), and the heartbeat. It holds none of a
 // server's steps.
 func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []byte), log *slog.Logger) func(http.ResponseWriter, *http.Request, string) {
 	return func(w http.ResponseWriter, r *http.Request, id string) {
-		ok, err := svc.Enrolled(r.Context(), id)
+		policy, hostKeys, ok, err := svc.AgentPolicy(r.Context(), id)
 		if err != nil {
 			log.Error("hosts: reading an agent's plan", slog.String("host", id), slog.String("error", err.Error()))
 			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
@@ -33,15 +33,27 @@ func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []
 			server.WriteError(w, http.StatusNotFound, "unknown_host", "No live host has this agent's id.")
 			return
 		}
+		enforce := gen.AgentHostPlanEnforcementKeep
+		if policy != "" {
+			enforce = gen.AgentHostPlanEnforcement(policy)
+		}
+		// Also without a policy: the host may be closed.
+		mode, own, err := svc.OwnLogins(r.Context(), id)
+		if err != nil {
+			log.Error("hosts: reading an agent's plan", slog.String("host", id), slog.String("error", err.Error()))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return
+		}
 		keys, bundle := trust()
 		server.WriteJSON(w, http.StatusOK, gen.AgentHostPlan{SshCaKeys: keys, CaBundle: string(bundle),
+			Enforcement: enforce, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own,
 			Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: int(hosts.HeartbeatEvery / time.Second),
 				Signals: []gen.AgentHeartbeatPlanSignals{}, Processes: []string{}}})
 	}
 }
 
 // AgentMessages are the servers' control messages with a host's
-// heartbeat and its trust report handled too. A host's agent sends no
+// heartbeat and its trust and enforcement reports handled too. A host's agent sends no
 // other message, so the servers' handlers refuse the rest, and the tunnel's message budget
 // counts a host's heartbeats as it does a server's.
 func AgentMessages(svc *hosts.Service, servers map[string]tunnel.MessageType) map[string]tunnel.MessageType {
@@ -68,6 +80,17 @@ func AgentMessages(svc *hosts.Service, servers map[string]tunnel.MessageType) ma
 				return fmt.Errorf("only a host reports its trust: %w", tunnel.ErrProtocol)
 			}
 			return svc.TrustReported(ctx, agent.ID, m.Error, m.MatchCa)
+		}}
+	out[tunnel.MessageHostEnforcement] = tunnel.MessageType{MaxBody: tunnel.MaxHostEnforcementBody,
+		Handle: func(ctx context.Context, agent pki.Identity, body json.RawMessage) error {
+			var m gen.AgentHostEnforcementMessage
+			if err := json.Unmarshal(body, &m); err != nil {
+				return fmt.Errorf("the body isn't valid: %w", tunnel.ErrProtocol)
+			}
+			if agent.Kind != pki.KindHost {
+				return fmt.Errorf("only a host reports how users log in: %w", tunnel.ErrProtocol)
+			}
+			return svc.EnforcementReported(ctx, agent.ID, m.GatewayOnly, m.Closed, m.Error)
 		}}
 	return out
 }

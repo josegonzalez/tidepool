@@ -103,6 +103,8 @@ type steps struct {
 	// host is set on a registered host, whose accounts, homes and sudoers
 	// are its operator's but for the ones the agent made (§7.35.3).
 	host bool
+	// logins are the ones the gateway may use on a registered host.
+	logins hostLogins
 	// unfinished is set on a registered host while the account is being
 	// made: only then does the account step give it its password field.
 	unfinished bool
@@ -415,15 +417,30 @@ func undoAll(undo []func() error) error {
 
 // withoutBlock removes the agent's block from sshd_config.
 func withoutBlock(conf []byte) []byte {
-	start := bytes.Index(conf, []byte(sshdBlockBegin+"\n"))
-	if start < 0 {
+	start, end := blockIn(conf)
+	if start < 0 || end < 0 {
 		return conf
 	}
-	end := bytes.Index(conf[start:], []byte(sshdBlockEnd+"\n"))
-	if end < 0 {
-		return conf
+	return append(bytes.Clone(conf[:start]), conf[end:]...)
+}
+
+// blockIn is where the agent's block starts and ends in sshd_config, from
+// the line of its first marker to after that of its last, each a line of
+// its own; -1 for one that isn't there.
+func blockIn(conf []byte) (start, end int) {
+	start, end = -1, -1
+	at := 0
+	for line := range bytes.Lines(conf) {
+		text := string(bytes.TrimSuffix(line, []byte("\n")))
+		switch {
+		case start < 0 && text == sshdBlockBegin:
+			start = at
+		case start >= 0 && text == sshdBlockEnd:
+			return start, at + len(line)
+		}
+		at += len(line)
 	}
-	return append(append([]byte{}, conf[:start]...), conf[start+end+len(sshdBlockEnd)+1:]...)
+	return start, end
 }
 
 // writeIfChanged writes the file when it doesn't already hold data, and

@@ -103,6 +103,46 @@ A host that is enrolled again tells Tidepool which accounts its agent made, and 
 
 Sudo is one line an account in `/etc/sudoers.d/tidepool`. The agent checks every addition with `visudo`, and puts back what was there if the host's sudoers passed before and don't with it. It removes only its own lines, and adds none to the file once it holds anything else. The agent asks `sudo -l` what a new account may do, so a host with `Defaults !root_sudo` in its sudoers gets no new accounts until you remove that setting; `Defaults requiretty` is no problem. The host needs `sudo` installed and an `@includedir /etc/sudoers.d` in its sudoers, also in `/etc/sudoers-rs` if you made one, which sudo-rs reads instead. Without `sudo` the account works without it, and the user is told. When making an account or its sudo fails, admins see the agent's reason; other users are told to ask one.
 
+## Making the gateway the only way in
+
+A host's profile has `enforcement: gateway_only` by default. The agent then turns off passwords, authorized keys and every other way to log in to the host's sshd but certificates of Tidepool's CA.
+
+> **Warning:** Everything that logs in with a key or password stops working on a closed host, also automation: backups, deploys, Ansible and git over SSH.
+
+So an admin confirms it for each host first. Until then the host's own ways in keep working, and `tidepool hosts list` and `tidepool hosts show` say that it waits for confirmation:
+
+```bash
+tidepool hosts confirm-gateway-only web1 --yes
+```
+
+For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
+
+After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1, and the profile has `standing_access`. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing. Today no host with an agent has a pinned key, so none is closed yet.
+
+With `login_mode: created` the gateway uses only the accounts that Tidepool makes, so an `AllowUsers deploy` keeps it out and the host isn't closed. Add the users' logins to the list, or use `AllowGroups` with a group that new accounts get. In `AllowUsers` and `DenyUsers`, write addresses such as `*@127.0.0.1`; the agent doesn't look up host names. An `AllowUsers *@localhost` keeps the host from being closed even with `UseDNS yes`, where sshd would accept it, and so does a `DenyUsers` with a host name when `UseDNS` is on and it covers every login.
+
+What it doesn't cover:
+
+- Connections made before stay open. End them yourself if you need to.
+- Logins with your own ways in aren't recorded while they are open.
+- Only the sshd on port 22 is closed, not a second sshd, dropbear or another way in to the machine.
+- Users with sudo can change the host's sshd. The agent notices at its next plan, at most 5 minutes later.
+- With `login_mode: created` and no sudo in any permission set, nobody can administer the host through the gateway. Give someone `sudo`, or allow a login that can, before you close it.
+
+Tidepool's settings are in `/etc/ssh/sshd_config.d/10-tidepool.conf`, or in a block at the top of `/etc/ssh/sshd_config` when that doesn't include the folder. Don't add your own there: the agent puts back what is changed. It doesn't change your other sshd settings. When one before Tidepool's, one in a `Match` block or an option sshd was started with leaves another way in open, nothing is enforced, and admins see which it is. In a `Match` block, settings such as `ForceCommand`, `ChrootDirectory` and `X11Forwarding` are fine. Those that decide who logs in and how aren't, and neither is one the agent doesn't know: remove it from the block to have the host closed.
+
+If `tidepool hosts show` says that sshd ended the connection, there may have been failed logins from 127.0.0.1: since OpenSSH 9.8, sshd turns an address away for a while after those. The gateway's connections come from 127.0.0.1 too. To prevent it, add `PerSourcePenaltyExemptList 127.0.0.1` to your sshd settings.
+
+> **Warning:** Keep console access to your hosts. If a host loses its pinned key or its trust in the CA after it was closed, passwords and keys stay off and the gateway can't get in either.
+
+To get back in, fix the cause, or move the host to a profile with `enforcement: direct_allowed`: the agent takes its settings out again, for which it needs no SSH. If the agent doesn't run, delete the lines after `TrustedUserCAKeys` in `/etc/ssh/sshd_config.d/10-tidepool.conf` on the console, or in Tidepool's block at the top of `/etc/ssh/sshd_config`, and reload sshd.
+
+Open a closed host the same way before you deregister it, or nobody can log in to it any more. Tidepool refuses to deregister it otherwise. For a machine that is gone, use `tidepool hosts deregister <host> --force`; while its agent is connected, only an admin can.
+
+With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doesn't record logins that don't go through the gateway, and doesn't issue certificates for direct logins yet.
+
+The sshd of an agentless host is yours to set up: Tidepool can't enforce anything there, and says so.
+
 ## Labels
 
 Permission sets match registered hosts by their labels. A label comes from one of four places, its source, which `tidepool hosts list` and `tidepool hosts show` print after it:

@@ -229,7 +229,8 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 				Messages: map[string]tunnel.MessageType{tunnel.MessageStep: e.record(tunnel.MessageStep),
 					tunnel.MessageBootstrap: e.record(tunnel.MessageBootstrap), tunnel.MessageHeartbeat: e.record(tunnel.MessageHeartbeat),
 					tunnel.MessageHostKeys: e.record(tunnel.MessageHostKeys), tunnel.MessageDotfiles: e.record(tunnel.MessageDotfiles), tunnel.MessageHostTrust: e.record(tunnel.MessageHostTrust),
-					tunnel.MessageSecrets: e.record(tunnel.MessageSecrets)}})(r)
+					tunnel.MessageHostEnforcement: e.record(tunnel.MessageHostEnforcement),
+					tunnel.MessageSecrets:         e.record(tunnel.MessageSecrets)}})(r)
 			r.Get("/agent/bootstrap", func(w http.ResponseWriter, r *http.Request) {
 				e.mu.Lock()
 				status, body := e.planStatus, e.plan

@@ -112,6 +112,48 @@ func (e AgentHomeMessageHome) Valid() bool {
 	}
 }
 
+// Defines values for AgentHostPlanEnforcement.
+const (
+	AgentHostPlanEnforcementDirectAllowed AgentHostPlanEnforcement = "direct_allowed"
+	AgentHostPlanEnforcementGatewayOnly   AgentHostPlanEnforcement = "gateway_only"
+	AgentHostPlanEnforcementKeep          AgentHostPlanEnforcement = "keep"
+)
+
+// Valid indicates whether the value is a known member of the AgentHostPlanEnforcement enum.
+func (e AgentHostPlanEnforcement) Valid() bool {
+	switch e {
+	case AgentHostPlanEnforcementDirectAllowed:
+		return true
+	case AgentHostPlanEnforcementGatewayOnly:
+		return true
+	case AgentHostPlanEnforcementKeep:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentHostPlanLoginMode.
+const (
+	AgentHostPlanLoginModeBoth    AgentHostPlanLoginMode = "both"
+	AgentHostPlanLoginModeCreated AgentHostPlanLoginMode = "created"
+	AgentHostPlanLoginModeMapped  AgentHostPlanLoginMode = "mapped"
+)
+
+// Valid indicates whether the value is a known member of the AgentHostPlanLoginMode enum.
+func (e AgentHostPlanLoginMode) Valid() bool {
+	switch e {
+	case AgentHostPlanLoginModeBoth:
+		return true
+	case AgentHostPlanLoginModeCreated:
+		return true
+	case AgentHostPlanLoginModeMapped:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentIdentityKind.
 const (
 	AgentKindHost AgentIdentityKind = "host"
@@ -598,6 +640,63 @@ func (e HostState) Valid() bool {
 	}
 }
 
+// Defines values for HostEnforcementPolicy.
+const (
+	HostEnforcementPolicyDirectAllowed HostEnforcementPolicy = "direct_allowed"
+	HostEnforcementPolicyGatewayOnly   HostEnforcementPolicy = "gateway_only"
+)
+
+// Valid indicates whether the value is a known member of the HostEnforcementPolicy enum.
+func (e HostEnforcementPolicy) Valid() bool {
+	switch e {
+	case HostEnforcementPolicyDirectAllowed:
+		return true
+	case HostEnforcementPolicyGatewayOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostEnforcementProblem.
+const (
+	HostEnforcementProblemAgentless        HostEnforcementProblem = "agentless"
+	HostEnforcementProblemCaNotTrusted     HostEnforcementProblem = "ca_not_trusted"
+	HostEnforcementProblemFailed           HostEnforcementProblem = "failed"
+	HostEnforcementProblemMatchBlock       HostEnforcementProblem = "match_block"
+	HostEnforcementProblemNoHostKey        HostEnforcementProblem = "no_host_key"
+	HostEnforcementProblemNoStandingAccess HostEnforcementProblem = "no_standing_access"
+	HostEnforcementProblemProfileProblems  HostEnforcementProblem = "profile_problems"
+	HostEnforcementProblemUnconfirmed      HostEnforcementProblem = "unconfirmed"
+	HostEnforcementProblemWaiting          HostEnforcementProblem = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the HostEnforcementProblem enum.
+func (e HostEnforcementProblem) Valid() bool {
+	switch e {
+	case HostEnforcementProblemAgentless:
+		return true
+	case HostEnforcementProblemCaNotTrusted:
+		return true
+	case HostEnforcementProblemFailed:
+		return true
+	case HostEnforcementProblemMatchBlock:
+		return true
+	case HostEnforcementProblemNoHostKey:
+		return true
+	case HostEnforcementProblemNoStandingAccess:
+		return true
+	case HostEnforcementProblemProfileProblems:
+		return true
+	case HostEnforcementProblemUnconfirmed:
+		return true
+	case HostEnforcementProblemWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostKeySource.
 const (
 	HostKeySourceAgent    HostKeySource = "agent"
@@ -687,16 +786,16 @@ func (e HostProfileSpecApprovers) Valid() bool {
 
 // Defines values for HostProfileSpecEnforcement.
 const (
-	DirectAllowed HostProfileSpecEnforcement = "direct_allowed"
-	GatewayOnly   HostProfileSpecEnforcement = "gateway_only"
+	HostProfileSpecEnforcementDirectAllowed HostProfileSpecEnforcement = "direct_allowed"
+	HostProfileSpecEnforcementGatewayOnly   HostProfileSpecEnforcement = "gateway_only"
 )
 
 // Valid indicates whether the value is a known member of the HostProfileSpecEnforcement enum.
 func (e HostProfileSpecEnforcement) Valid() bool {
 	switch e {
-	case DirectAllowed:
+	case HostProfileSpecEnforcementDirectAllowed:
 		return true
-	case GatewayOnly:
+	case HostProfileSpecEnforcementGatewayOnly:
 		return true
 	default:
 		return false
@@ -723,19 +822,19 @@ func (e HostProfileSpecGrantExpiry) Valid() bool {
 
 // Defines values for HostProfileSpecLoginMode.
 const (
-	Both    HostProfileSpecLoginMode = "both"
-	Created HostProfileSpecLoginMode = "created"
-	Mapped  HostProfileSpecLoginMode = "mapped"
+	HostProfileSpecLoginModeBoth    HostProfileSpecLoginMode = "both"
+	HostProfileSpecLoginModeCreated HostProfileSpecLoginMode = "created"
+	HostProfileSpecLoginModeMapped  HostProfileSpecLoginMode = "mapped"
 )
 
 // Valid indicates whether the value is a known member of the HostProfileSpecLoginMode enum.
 func (e HostProfileSpecLoginMode) Valid() bool {
 	switch e {
-	case Both:
+	case HostProfileSpecLoginModeBoth:
 		return true
-	case Created:
+	case HostProfileSpecLoginModeCreated:
 		return true
-	case Mapped:
+	case HostProfileSpecLoginModeMapped:
 		return true
 	default:
 		return false
@@ -3455,6 +3554,21 @@ type AgentHomeSeedPlan struct {
 	OnlyIfNew *bool `json:"only_if_new,omitempty"`
 }
 
+// AgentHostEnforcementMessage The control stream's `host_enforcement` message (PRD §7.35.4):
+// whether the gateway is the only way in to a registered host, sent
+// once on each tunnel and when it changes. It is kept with the host
+// and audited. At most 8 KiB.
+type AgentHostEnforcementMessage struct {
+	// Closed Whether the agent's settings for that are in place, also while something undoes them.
+	Closed bool `json:"closed"`
+
+	// Error What keeps them from being applied, undoes them, or keeps the gateway out while they are in place; or empty.
+	Error string `json:"error"`
+
+	// GatewayOnly Whether the host's running sshd lets in nobody without a certificate of the SSH CA.
+	GatewayOnly bool `json:"gateway_only"`
+}
+
 // AgentHostKeysMessage The control stream's `host_keys` message (PRD §7.11.7): the
 // server's sshd host keys, sent once the `sshd` step has run, when
 // each tunnel opens and whenever they change. The set replaces the
@@ -3467,12 +3581,38 @@ type AgentHostKeysMessage struct {
 // AgentHostPlan What a registered host's agent applies. It never holds a server's bootstrap steps.
 type AgentHostPlan struct {
 	// CaBundle The TLS CA's certificates the agent trusts, PEM.
-	CaBundle  string             `json:"ca_bundle"`
-	Heartbeat AgentHeartbeatPlan `json:"heartbeat"`
+	CaBundle string `json:"ca_bundle"`
+
+	// Enforcement How users log in to the host (PRD §7.35.4): `gateway_only`
+	// has sshd take only certificates of the SSH CA, `direct_allowed`
+	// leaves its other ways in to its operator, and `keep` changes
+	// nothing, as while the profile has problems, the host has no
+	// pinned key or its sshd doesn't follow the SSH CA.
+	Enforcement AgentHostPlanEnforcement `json:"enforcement"`
+	Heartbeat   AgentHeartbeatPlan       `json:"heartbeat"`
+
+	// HostKeys The host's pinned keys, in authorized_keys form, one of which sshd must present before `gateway_only` is applied.
+	HostKeys []string `json:"host_keys"`
+
+	// LoginMode The profile's `login_mode`, for the agent to check that sshd's own lists leave a login the gateway may use before it applies `gateway_only`.
+	LoginMode AgentHostPlanLoginMode `json:"login_mode"`
+
+	// OwnLogins Logins of users who may have an account of their own on the host, for the same check, those with one first.
+	OwnLogins []string `json:"own_logins"`
 
 	// SshCaKeys The SSH CA's public keys the host's sshd trusts, in authorized_keys form.
 	SshCaKeys []string `json:"ssh_ca_keys"`
 }
+
+// AgentHostPlanEnforcement How users log in to the host (PRD §7.35.4): `gateway_only`
+// has sshd take only certificates of the SSH CA, `direct_allowed`
+// leaves its other ways in to its operator, and `keep` changes
+// nothing, as while the profile has problems, the host has no
+// pinned key or its sshd doesn't follow the SSH CA.
+type AgentHostPlanEnforcement string
+
+// AgentHostPlanLoginMode The profile's `login_mode`, for the agent to check that sshd's own lists leave a login the gateway may use before it applies `gateway_only`.
+type AgentHostPlanLoginMode string
 
 // AgentHostTrustMessage The control stream's `host_trust` message (PRD §7.35.1): what
 // keeps a registered host's sshd from following the SSH CA's keys,
@@ -4363,10 +4503,13 @@ type Host struct {
 	// CaTrustMatchFile The file that Match block names, while ca_trust is ok. Admins only.
 	CaTrustMatchFile *string    `json:"ca_trust_match_file,omitempty"`
 	DeregisteredAt   *time.Time `json:"deregistered_at,omitempty"`
-	EnrolledAt       time.Time  `json:"enrolled_at"`
-	EnrolledBy       *string    `json:"enrolled_by,omitempty"`
-	EnrolledByName   *string    `json:"enrolled_by_name,omitempty"`
-	Id               string     `json:"id"`
+
+	// Enforcement How users log in to the host (PRD §7.35.4), given for live hosts.
+	Enforcement    *HostEnforcement `json:"enforcement,omitempty"`
+	EnrolledAt     time.Time        `json:"enrolled_at"`
+	EnrolledBy     *string          `json:"enrolled_by,omitempty"`
+	EnrolledByName *string          `json:"enrolled_by_name,omitempty"`
+	Id             string           `json:"id"`
 
 	// Labels Ordered by key.
 	Labels []HostLabel `json:"labels"`
@@ -4399,20 +4542,80 @@ type HostDeregistered struct {
 	JoinTokensRevoked int  `json:"join_tokens_revoked"`
 }
 
+// HostEnforcement How users log in to the host (PRD §7.35.4), given for live hosts.
+type HostEnforcement struct {
+	// ChangedAt When the agent's report last changed.
+	ChangedAt *time.Time `json:"changed_at,omitempty"`
+
+	// Closed Whether the agent's settings for that are in place, as it last said, also while something undoes them.
+	Closed bool `json:"closed"`
+
+	// ConfirmedAt When an admin confirmed that the host may be closed. Absent until one does.
+	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+
+	// ConfirmedByName That admin's username. Absent when they are gone.
+	ConfirmedByName *string `json:"confirmed_by_name,omitempty"`
+
+	// Error What the agent said, for `failed`. Admins only.
+	Error *string `json:"error,omitempty"`
+
+	// InForce Whether the gateway is the only way in to the host's sshd on port 22, as its agent last said. Connections made before stay open.
+	InForce bool `json:"in_force"`
+
+	// Policy What the profile asks for. Absent while the profile has problems.
+	Policy *HostEnforcementPolicy `json:"policy,omitempty"`
+
+	// Problem What stands between the policy and the host. With `in_force`
+	// and `gateway_only`, it is what now keeps the gateway out too,
+	// and nothing reopens by itself. `agentless`: the host's sshd is
+	// its operator's to set up. `unconfirmed`: it waits for an admin to
+	// confirm it; a host that is `closed` stays so. `no_standing_access`:
+	// the profile lets nobody in through the gateway. `no_host_key`: no
+	// pinned host key.
+	// `ca_not_trusted`: its sshd doesn't follow the SSH CA.
+	// `match_block`: a Match block trusts another CA. `waiting`: the
+	// agent hasn't applied the policy yet. `failed`: it couldn't.
+	Problem *HostEnforcementProblem `json:"problem,omitempty"`
+
+	// ReportedAt When the agent last said how users log in. Absent before its first report.
+	ReportedAt *time.Time `json:"reported_at,omitempty"`
+
+	// Stale Whether the agent wasn't seen for 90 seconds, so the host may be otherwise by now.
+	Stale bool `json:"stale"`
+}
+
+// HostEnforcementPolicy What the profile asks for. Absent while the profile has problems.
+type HostEnforcementPolicy string
+
+// HostEnforcementProblem What stands between the policy and the host. With `in_force`
+// and `gateway_only`, it is what now keeps the gateway out too,
+// and nothing reopens by itself. `agentless`: the host's sshd is
+// its operator's to set up. `unconfirmed`: it waits for an admin to
+// confirm it; a host that is `closed` stays so. `no_standing_access`:
+// the profile lets nobody in through the gateway. `no_host_key`: no
+// pinned host key.
+// `ca_not_trusted`: its sshd doesn't follow the SSH CA.
+// `match_block`: a Match block trusts another CA. `waiting`: the
+// agent hasn't applied the policy yet. `failed`: it couldn't.
+type HostEnforcementProblem string
+
 // HostJoinToken defines model for HostJoinToken.
 type HostJoinToken struct {
 	// AgentUrl The URL the host's agent enrolls at (`--agent-url`).
 	AgentUrl string `json:"agent_url"`
 
 	// Ca The TLS CA's certificates the agent trusts, PEM (`--ca-file`).
-	Ca          string            `json:"ca"`
-	ExpiresAt   time.Time         `json:"expires_at"`
-	HostId      *string           `json:"host_id,omitempty"`
-	Id          string            `json:"id"`
-	Labels      map[string]string `json:"labels"`
-	Name        *string           `json:"name,omitempty"`
-	ProfileId   string            `json:"profile_id"`
-	ProfileName string            `json:"profile_name"`
+	Ca string `json:"ca"`
+
+	// ConfirmGatewayOnly Whether the token confirms in advance that the gateway may become the only way in.
+	ConfirmGatewayOnly bool              `json:"confirm_gateway_only"`
+	ExpiresAt          time.Time         `json:"expires_at"`
+	HostId             *string           `json:"host_id,omitempty"`
+	Id                 string            `json:"id"`
+	Labels             map[string]string `json:"labels"`
+	Name               *string           `json:"name,omitempty"`
+	ProfileId          string            `json:"profile_id"`
+	ProfileName        string            `json:"profile_name"`
 
 	// Token The token's value, shown only now.
 	Token string `json:"token"`
@@ -4420,6 +4623,9 @@ type HostJoinToken struct {
 
 // HostJoinTokenCreate defines model for HostJoinTokenCreate.
 type HostJoinTokenCreate struct {
+	// ConfirmGatewayOnly Confirm in advance that the gateway may become the only way in to the host, as `confirmHostGatewayOnly` does later, with the same warning. Only admins may, and it counts only if they still are one when the host enrolls.
+	ConfirmGatewayOnly *bool `json:"confirm_gateway_only,omitempty"`
+
 	// HostId An agent-enrolled host the token enrolls again, which keeps its profile and labels, so `labels` must be absent.
 	HostId *string `json:"host_id,omitempty"`
 
@@ -4435,10 +4641,12 @@ type HostJoinTokenCreate struct {
 
 // HostJoinTokenInfo defines model for HostJoinTokenInfo.
 type HostJoinTokenInfo struct {
-	CreatedAt     time.Time `json:"created_at"`
-	CreatedBy     string    `json:"created_by"`
-	CreatedByName *string   `json:"created_by_name,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	// ConfirmGatewayOnly Whether the token confirms in advance that the gateway may become the only way in.
+	ConfirmGatewayOnly bool      `json:"confirm_gateway_only"`
+	CreatedAt          time.Time `json:"created_at"`
+	CreatedBy          string    `json:"created_by"`
+	CreatedByName      *string   `json:"created_by_name,omitempty"`
+	ExpiresAt          time.Time `json:"expires_at"`
 
 	// HostId The host the token enrolls again.
 	HostId *string           `json:"host_id,omitempty"`
@@ -4616,8 +4824,15 @@ type HostProfileSpec struct {
 	Approvers         *[]HostProfileSpecApprovers `json:"approvers,omitempty"`
 	Breakglass        *bool                       `json:"breakglass,omitempty"`
 	Description       *string                     `json:"description,omitempty"`
-	Enforcement       *HostProfileSpecEnforcement `json:"enforcement,omitempty"`
-	GrantExpiry       *HostProfileSpecGrantExpiry `json:"grant_expiry,omitempty"`
+
+	// Enforcement How users log in to the hosts (PRD §7.35.4). `gateway_only`
+	// leaves the gateway as the only way in, once a host has a
+	// pinned key and its sshd follows the SSH CA. `direct_allowed`
+	// leaves the host's own ways in alone: Tidepool doesn't record
+	// logins made with them, and issues no certificates for direct
+	// logins yet.
+	Enforcement *HostProfileSpecEnforcement `json:"enforcement,omitempty"`
+	GrantExpiry *HostProfileSpecGrantExpiry `json:"grant_expiry,omitempty"`
 
 	// JitMaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 	JitMaxDuration *Duration `json:"jit_max_duration,omitempty"`
@@ -4662,7 +4877,12 @@ type HostProfileSpec struct {
 // HostProfileSpecApprovers defines model for HostProfileSpec.Approvers.
 type HostProfileSpecApprovers string
 
-// HostProfileSpecEnforcement defines model for HostProfileSpec.Enforcement.
+// HostProfileSpecEnforcement How users log in to the hosts (PRD §7.35.4). `gateway_only`
+// leaves the gateway as the only way in, once a host has a
+// pinned key and its sshd follows the SSH CA. `direct_allowed`
+// leaves the host's own ways in alone: Tidepool doesn't record
+// logins made with them, and issues no certificates for direct
+// logins yet.
 type HostProfileSpecEnforcement string
 
 // HostProfileSpecGrantExpiry defines model for HostProfileSpec.GrantExpiry.
@@ -8120,6 +8340,12 @@ type StreamEventsParams struct {
 
 // StreamEventsParamsWho defines parameters for StreamEvents.
 type StreamEventsParamsWho string
+
+// DeregisterHostParams defines parameters for DeregisterHost.
+type DeregisterHostParams struct {
+	// Force Deregister it although the gateway is the only way in, as when the machine is gone. While its agent is connected, or was within 90 seconds, only an admin may (`403`). The audit entry has what the agent said last. Its sshd then lets nobody in until somebody changes it on its console.
+	Force *bool `form:"force,omitempty" json:"force,omitempty"`
+}
 
 // ListRunJobsParams defines parameters for ListRunJobs.
 type ListRunJobsParams struct {

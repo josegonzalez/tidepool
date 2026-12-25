@@ -72,7 +72,7 @@ func TestAccess(t *testing.T) {
 	if _, err := e.svc.FindAccess(ctx, "u1", "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such host = %v", err)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, "h2"); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h2", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Access(ctx, "u1", "h2"); !errors.Is(err, ErrNotFound) {
@@ -212,7 +212,7 @@ func TestOnAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("enrolling again", "h1")
-	_, _ = e.svc.Deregister(ctx, admin, "h1")
+	_, _ = e.svc.Deregister(ctx, admin, "h1", false)
 	want("deregistering", "h1")
 }
 

@@ -57,6 +57,16 @@ func (c *HostProfilesShowCommand) FlagSet() *flag.FlagSet {
 	return f
 }
 
+// hostSettingsText is a profile's settings, with what direct_allowed means
+// for the record.
+func hostSettingsText(s gen.HostProfileSettings, set []string) string {
+	out := valuesText(s, nil, set)
+	if s.Enforcement != nil && *s.Enforcement == gen.HostProfileSpecEnforcementDirectAllowed {
+		out += "\nWith direct_allowed, Tidepool doesn't record logins that don't go through the gateway, and issues no certificates for direct logins yet."
+	}
+	return out
+}
+
 // Run runs the command.
 func (c *HostProfilesShowCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
@@ -75,7 +85,7 @@ func (c *HostProfilesShowCommand) Run(args []string) int {
 			}
 			c.Ui.Output(printable(fmt.Sprintf("Profile:      %s (%s)\nVersion:      %d\nPublished:    %s by %s\nProblems:     %s\nSettings (* set by this version):\n%s",
 				p.Name, p.Id, v.Version, v.PublishedAt.UTC().Format("2006-01-02T15:04:05Z"), publisher(v.PublishedBy, v.PublishedByName),
-				listOrNone(v.Problems), valuesText(v.Settings, nil, specKeysOf(v.Spec)))))
+				listOrNone(v.Problems), hostSettingsText(v.Settings, specKeysOf(v.Spec)))))
 			return nil
 		}
 		if c.IsJSON() {
@@ -83,7 +93,7 @@ func (c *HostProfilesShowCommand) Run(args []string) int {
 		}
 		c.Ui.Output(printable(fmt.Sprintf("ID:           %s\nName:         %s\nVersion:      %d\nHosts:        %d\nPublished:    %s by %s\nProblems:     %s\nSettings (* set by the profile, the others inherit from host_defaults):\n%s",
 			p.Id, p.Name, p.Version, p.Hosts, p.PublishedAt.UTC().Format("2006-01-02T15:04:05Z"), publisher(p.PublishedBy, p.PublishedByName),
-			listOrNone(p.Problems), valuesText(p.Settings, nil, p.Overridden))))
+			listOrNone(p.Problems), hostSettingsText(p.Settings, p.Overridden))))
 		return nil
 	})
 }

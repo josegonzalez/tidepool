@@ -5492,7 +5492,9 @@ paths:
         Deregisters a live host (§7.35.11): admins any host, an enroller one
         within their scope. Its usable join tokens and its agent's certificates
         are revoked, and its name can be used again. A host already
-        deregistered answers `409 deregistered`.
+        deregistered answers `409 deregistered`. One that the gateway is the
+        only way in to, or is about to be (§7.35.4), answers `409
+        host_enforced`: move it to a profile with `direct_allowed` first.
       parameters:
         - name: id
           in: path
@@ -5500,6 +5502,12 @@ paths:
           description: The host id.
           schema:
             type: string
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Deregister it although the gateway is the only way in, as when the machine is gone. While its agent is connected, or was within 90 seconds, only an admin may (`403`). The audit entry has what the agent said last. Its sshd then lets nobody in until somebody changes it on its console.
       responses:
         "200":
           description: The deregistered host, with what was revoked.
@@ -5510,6 +5518,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HostDeregistered"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -5566,6 +5576,47 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/hosts/{id}/confirm-gateway-only:
+    post:
+      operationId: confirmHostGatewayOnly
+      tags: [Hosts]
+      summary: Confirm that the gateway may become the only way in to a host
+      description: |
+        Confirms that an agent-enrolled host may be closed (§7.35.4) when its
+        profile has `gateway_only`. Until then its own ways in stay open.
+        **Warning:** once it is closed, every login to its sshd with a key or
+        password stops working, also those of automation such as backups,
+        deploys, Ansible and git over SSH. It lasts until the host is enrolled
+        again or deregistered, whatever its profile; confirming again changes
+        nothing. An agentless host answers `409 agentless_host`. Audited as
+        `host.enforcement_confirm`. Admins only.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The host id.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The host.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Host"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/host-join-tokens:
@@ -11499,9 +11550,36 @@ components:
     AgentHostPlan:
       type: object
       description: What a registered host's agent applies. It never holds a server's bootstrap steps.
-      required: [ssh_ca_keys, ca_bundle, heartbeat]
+      required: [ssh_ca_keys, ca_bundle, heartbeat, enforcement, host_keys, login_mode, own_logins]
       additionalProperties: false
       properties:
+        login_mode:
+          type: string
+          enum: [mapped, created, both]
+          description: >-
+            The profile's `login_mode`, for the agent to check that sshd's own lists leave a login the gateway may use before
+            it applies `gateway_only`.
+        own_logins:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+          description: >-
+            Logins of users who may have an account of their own on the host, for the same check, those with one first.
+        enforcement:
+          type: string
+          enum: [gateway_only, direct_allowed, keep]
+          description: |
+            How users log in to the host (PRD §7.35.4): `gateway_only`
+            has sshd take only certificates of the SSH CA, `direct_allowed`
+            leaves its other ways in to its operator, and `keep` changes
+            nothing, as while the profile has problems, the host has no
+            pinned key or its sshd doesn't follow the SSH CA.
+        host_keys:
+          type: array
+          items:
+            type: string
+          description: The host's pinned keys, in authorized_keys form, one of which sshd must present before `gateway_only` is applied.
         ssh_ca_keys:
           type: array
           items:
@@ -11641,6 +11719,24 @@ components:
         match_ca:
           type: string
           description: The other file of CA keys that a Match block of a following sshd names for the logins it matches, or empty.
+    AgentHostEnforcementMessage:
+      type: object
+      description: |
+        The control stream's `host_enforcement` message (PRD §7.35.4):
+        whether the gateway is the only way in to a registered host, sent
+        once on each tunnel and when it changes. It is kept with the host
+        and audited. At most 8 KiB.
+      required: [gateway_only, closed, error]
+      properties:
+        gateway_only:
+          type: boolean
+          description: Whether the host's running sshd lets in nobody without a certificate of the SSH CA.
+        closed:
+          type: boolean
+          description: Whether the agent's settings for that are in place, also while something undoes them.
+        error:
+          type: string
+          description: What keeps them from being applied, undoes them, or keeps the gateway out while they are in place; or empty.
     AgentIdentityToken:
       type: object
       required: [token, expires_at]
@@ -14250,6 +14346,13 @@ components:
         enforcement:
           type: string
           enum: [gateway_only, direct_allowed]
+          description: |
+            How users log in to the hosts (PRD §7.35.4). `gateway_only`
+            leaves the gateway as the only way in, once a host has a
+            pinned key and its sshd follows the SSH CA. `direct_allowed`
+            leaves the host's own ways in alone: Tidepool doesn't record
+            logins made with them, and issues no certificates for direct
+            logins yet.
         login_mode:
           type: string
           enum: [mapped, created, both]
@@ -14516,11 +14619,64 @@ components:
           type: string
           format: date-time
           description: When any of these last changed.
+        enforcement:
+          $ref: "#/components/schemas/HostEnforcement"
         labels:
           type: array
           description: Ordered by key.
           items:
             $ref: "#/components/schemas/HostLabel"
+    HostEnforcement:
+      type: object
+      description: How users log in to the host (PRD §7.35.4), given for live hosts.
+      required: [in_force, closed, stale]
+      additionalProperties: false
+      properties:
+        policy:
+          type: string
+          enum: [gateway_only, direct_allowed]
+          description: What the profile asks for. Absent while the profile has problems.
+        in_force:
+          type: boolean
+          description: Whether the gateway is the only way in to the host's sshd on port 22, as its agent last said. Connections made before stay open.
+        closed:
+          type: boolean
+          description: Whether the agent's settings for that are in place, as it last said, also while something undoes them.
+        problem:
+          type: string
+          enum: [agentless, profile_problems, unconfirmed, no_standing_access, no_host_key, ca_not_trusted, match_block, waiting, failed]
+          description: |
+            What stands between the policy and the host. With `in_force`
+            and `gateway_only`, it is what now keeps the gateway out too,
+            and nothing reopens by itself. `agentless`: the host's sshd is
+            its operator's to set up. `unconfirmed`: it waits for an admin to
+            confirm it; a host that is `closed` stays so. `no_standing_access`:
+            the profile lets nobody in through the gateway. `no_host_key`: no
+            pinned host key.
+            `ca_not_trusted`: its sshd doesn't follow the SSH CA.
+            `match_block`: a Match block trusts another CA. `waiting`: the
+            agent hasn't applied the policy yet. `failed`: it couldn't.
+        error:
+          type: string
+          description: What the agent said, for `failed`. Admins only.
+        changed_at:
+          type: string
+          format: date-time
+          description: When the agent's report last changed.
+        reported_at:
+          type: string
+          format: date-time
+          description: When the agent last said how users log in. Absent before its first report.
+        stale:
+          type: boolean
+          description: Whether the agent wasn't seen for 90 seconds, so the host may be otherwise by now.
+        confirmed_at:
+          type: string
+          format: date-time
+          description: When an admin confirmed that the host may be closed. Absent until one does.
+        confirmed_by_name:
+          type: string
+          description: That admin's username. Absent when they are gone.
     HostList:
       type: object
       additionalProperties: false
@@ -14614,10 +14770,13 @@ components:
         name:
           type: string
           description: The host's name, instead of the one its agent sends. Only admins give one, and not with `host_id`. As in `HostRegister`.
+        confirm_gateway_only:
+          type: boolean
+          description: Confirm in advance that the gateway may become the only way in to the host, as `confirmHostGatewayOnly` does later, with the same warning. Only admins may, and it counts only if they still are one when the host enrolls.
     HostJoinToken:
       type: object
       additionalProperties: false
-      required: [id, token, profile_id, profile_name, labels, expires_at, agent_url, ca]
+      required: [id, token, profile_id, profile_name, labels, confirm_gateway_only, expires_at, agent_url, ca]
       properties:
         id:
           type: string
@@ -14636,6 +14795,9 @@ components:
           type: string
         name:
           type: string
+        confirm_gateway_only:
+          type: boolean
+          description: Whether the token confirms in advance that the gateway may become the only way in.
         expires_at:
           type: string
           format: date-time
@@ -14648,7 +14810,7 @@ components:
     HostJoinTokenInfo:
       type: object
       additionalProperties: false
-      required: [id, profile_id, profile_name, labels, created_by, created_at, expires_at]
+      required: [id, profile_id, profile_name, labels, confirm_gateway_only, created_by, created_at, expires_at]
       properties:
         id:
           type: string
@@ -14667,6 +14829,9 @@ components:
         name:
           type: string
           description: The name the token gives the host.
+        confirm_gateway_only:
+          type: boolean
+          description: Whether the token confirms in advance that the gateway may become the only way in.
         created_by:
           type: string
         created_by_name:

@@ -175,10 +175,13 @@ type Agent struct {
 	// takes no server's streams (§7.35.1).
 	host atomic.Bool
 	// checked is set once checkEnrolled has, and trustSaid is the last
-	// report reportTrust sent on this tunnel.
-	checked   bool
-	trustSaid string
-	account   atomic.Pointer[gen.AgentAccount]
+	// report reportTrust sent on this tunnel; enforceSaid is
+	// reportEnforcement's, and dialSSHD reaches the host's sshd.
+	checked     bool
+	trustSaid   string
+	enforceSaid string
+	dialSSHD    func(ctx context.Context, network, addr string) (net.Conn, error)
+	account     atomic.Pointer[gen.AgentAccount]
 	// life is Run's context, which a run of the owner's dotfiles the
 	// control server asked for runs on (§7.20.1), dots waits for those
 	// runs, and dotEnd is the end of one no tunnel took yet.
@@ -250,6 +253,7 @@ func New(o Options) (*Agent, error) {
 	if a.dial == nil {
 		a.dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
+	a.dialSSHD = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 	if o.Arch == "" {
 		o.Arch = runtime.GOARCH
 	}

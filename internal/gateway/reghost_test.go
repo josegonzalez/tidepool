@@ -421,7 +421,7 @@ func TestLosingAHostLoginCloses(t *testing.T) {
 			h.cfgMu.Unlock()
 			h.svc.ConfigReloaded()
 		}, "no longer has the login", false},
-		"the host is deregistered": {func(h *hostEnv) { _, _ = h.svc.Deregister(h.ctx, h.caller, h.host.ID) }, "the host is gone", false},
+		"the host is deregistered": {func(h *hostEnv) { _, _ = h.svc.Deregister(h.ctx, h.caller, h.host.ID, false) }, "the host is gone", false},
 		"the host's address changes": {func(h *hostEnv) {
 			_, _ = h.svc.Update(h.ctx, h.caller, h.host.ID, hosts.HostChange{Address: &address})
 		}, "the host's address changed", true},
