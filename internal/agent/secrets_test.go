@@ -388,6 +388,9 @@ func TestAgentIdentityToken(t *testing.T) {
 	}
 	run(t, a)
 	e.tunnelSerial(t, "")
+	// The hub has the tunnel before the agent's own goroutine has kept
+	// the identity it opened with.
+	eventually(t, "the tunnel's identity", func() bool { return a.seedID.Load() != nil })
 	if got, err := a.identityToken(t.Context(), "vault"); err != nil || got != "token-for-vault" {
 		t.Errorf("token = %q, %v", got, err)
 	}
