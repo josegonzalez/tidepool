@@ -87,13 +87,19 @@ func TestConnect(t *testing.T) {
 		t.Errorf("ssh to a shared server: args %q", got)
 	}
 	w.meErr = true
-	for _, name := range []string{"omar+calm-heron", "jose@example.com+calm-heron", "a+b+calm-heron", "root+db-1", "omar+" + forwardOtherID} {
+	for _, name := range []string{"omar+calm-heron", "jose@example.com+calm-heron", "a+b+calm-heron", "root+db-1", "omar+" + forwardOtherID,
+		"deploy+db1.example.com", "deploy+db_1", "deploy+Web1", "_apt+db-1", "Web1", "db1.example.com", "db_1"} {
 		ok(t, sshCLI(name)...)
 		if got := read(sshArgs); got != "-p\n2222\n"+name+"@tidepool.example.com\n" {
 			t.Errorf("ssh %s: args %q", name, got)
 		}
 	}
 	*w = *newForwardWorld()
+	w.host = forwardOtherID
+	ok(t, sshCLI(forwardOtherID)...)
+	if got := read(sshArgs); got != "-p\n2222\n"+forwardOtherID+"@tidepool.example.com\n" {
+		t.Errorf("ssh to a host's id: args %q", got)
+	}
 	ok(t, sshCLI("quiet-heron")...)
 	if got := read(sshArgs); got != "-p\n2222\nquiet-heron@tidepool.example.com\n" {
 		t.Errorf("ssh to another name: args %q", got)
@@ -118,19 +124,23 @@ func TestConnect(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{"an option", nil, []string{"--", "-oProxyCommand=id"}, "isn't a server's name or id"},
-		{"a name with a capital", nil, []string{"Brave-otter"}, "isn't a server's name or id"},
-		{"a name ssh_config would expand", nil, []string{"$(id)"}, "isn't a server's name or id"},
-		{"a name with a space", nil, []string{"brave otter"}, "isn't a server's name or id"},
-		{"a name with an @", nil, []string{"brave-otter@evil.example"}, "isn't a server's name or id"},
-		{"an owner shaped like an option", nil, []string{"--", "-x+brave-otter"}, "isn't a server's name or id"},
-		{"an owner with a space", nil, []string{"o mar+brave-otter"}, "isn't a server's name or id"},
-		{"no owner", nil, []string{"+brave-otter"}, "isn't a server's name or id"},
+		{"an option", nil, []string{"--", "-oProxyCommand=id"}, "isn't a server's or host's name or id"},
+		{"a name like an id in capitals", nil, []string{strings.ToUpper(forwardOtherID)}, "isn't a server's or host's name or id"},
+		{"a name with a control character", nil, []string{"db\n1"}, "isn't a server's or host's name or id"},
+		{"a login with a dot first", nil, []string{".apt+db-1"}, "isn't a server's or host's name or id"},
+		{"a host after an option", nil, []string{"--", "-l+Web1"}, "isn't a server's or host's name or id"},
+		{"a name ssh_config would expand", nil, []string{"$(id)"}, "isn't a server's or host's name or id"},
+		{"a name with a space", nil, []string{"brave otter"}, "isn't a server's or host's name or id"},
+		{"a name with an @", nil, []string{"brave-otter@evil.example"}, "isn't a server's or host's name or id"},
+		{"an owner shaped like an option", nil, []string{"--", "-x+brave-otter"}, "isn't a server's or host's name or id"},
+		{"an owner with a space", nil, []string{"o mar+brave-otter"}, "isn't a server's or host's name or id"},
+		{"no owner", nil, []string{"+brave-otter"}, "isn't a server's or host's name or id"},
 		{"the shared servers can't be read", func(w *forwardWorld) { w.sharedErr = true }, []string{"olga+calm-heron"}, "broken"},
-		{"no name after the owner", nil, []string{"omar+"}, "isn't a server's name or id"},
-		{"a bad name after the owner", nil, []string{"omar+Brave"}, "isn't a server's name or id"},
+		{"no name after the owner", nil, []string{"omar+"}, "isn't a server's or host's name or id"},
+		{"a bad name after the owner", nil, []string{"omar+-Brave"}, "isn't a server's or host's name or id"},
 		{"a live session", nil, []string{"join+" + forwardOtherID}, "tidepool sessions join " + forwardOtherID},
-		{"no server by that id", nil, []string{forwardOtherID}, `you have no server "` + forwardOtherID + `"`},
+		{"no server by that id", nil, []string{forwardOtherID}, `you have no server or host "` + forwardOtherID + `"`},
+		{"a host that can't be read", func(w *forwardWorld) { w.host, w.hostErr = forwardOtherID, true }, []string{forwardOtherID}, "broken"},
 		{"two of the caller's by one name", func(w *forwardWorld) { w.vms = append(w.vms, w.vms[0]) }, []string{"brave-otter"},
 			"more than one of your servers"},
 		{"a terminated server", func(w *forwardWorld) { w.vms[0].State = gen.VMStateTerminated }, []string{forwardID},

@@ -89,6 +89,9 @@ type forwardWorld struct {
 	listErr   bool
 	// sharedErr fails the list of the servers shared with the caller.
 	sharedErr bool
+	// host is the id of the host the caller sees, and hostErr fails it.
+	host    string
+	hostErr bool
 }
 
 // forwardAPI serves w, with the caller's token in the environment.
@@ -104,6 +107,13 @@ func forwardAPI(t *testing.T, w *forwardWorld) {
 		rw.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(rw).Encode(v)
 	}
+	mux.HandleFunc("GET /api/hosts/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != w.host {
+			http.Error(rw, `{"error":{"code":"not_found","message":"no such host"}}`, http.StatusNotFound)
+			return
+		}
+		write(rw, w.hostErr, gen.Host{Id: w.host})
+	})
 	mux.HandleFunc("GET /api/vms/{id}", func(rw http.ResponseWriter, r *http.Request) {
 		for _, v := range w.vms {
 			if v.Id == r.PathValue("id") {
