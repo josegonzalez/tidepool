@@ -143,6 +143,9 @@ func TestAgentRefreshesSecrets(t *testing.T) {
 		end = string(a.secEnd)
 		return end != ""
 	})
+	// The end is kept a moment before the refresh is over, and the agent
+	// is busy until then.
+	a.boot.waitIdle(t.Context())
 	probe := tunnel.Header{Type: tunnel.TypeSecrets, Probe: true}
 	a.secEndMu.Lock()
 	if ans := a.startSecrets(t.Context(), probe); !ans.Busy {
@@ -246,4 +249,48 @@ func TestStopEndsTheSecretsRefresh(t *testing.T) {
 	a.secRun.Store(&secretsRun{cancel: func(error) {}, done: make(chan struct{})})
 	a.stopSecretsRefresh(stopped)
 	a.secRun.Store(nil)
+}
+
+// onEnd is a tunnel that calls next with the type of each message that is
+// the end of a refresh or a run, before it takes it.
+type onEnd struct{ next func(typ string) }
+
+func (o onEnd) Send(typ string, body json.RawMessage) error {
+	if !strings.Contains(string(body), `"status":"started"`) {
+		o.next(typ)
+	}
+	return nil
+}
+
+// TestTheNextStartsAsTheEndGoesOut: the control server lets the owner ask
+// for another refresh, or another run of the dotfiles, as soon as it has
+// the end of the last, and the agent takes it.
+func TestTheNextStartsAsTheEndGoesOut(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	a := e.newAgent(t, t.TempDir())
+	a.boot.steps.owner.run = (&ownerFake{}).run
+	// The agent doesn't run, since the tunnel it opens would take the
+	// place of the test's. Neither a refresh nor a run gets far without
+	// one, and each has an end all the same.
+	ctx, acct := t.Context(), ada(false)
+	a.seedID.Store(&Identity{})
+	a.life.Store(&ctx)
+	a.account.Store(&acct)
+	for typ, start := range map[string]func(context.Context, tunnel.Header) tunnel.DotfilesAnswer{
+		tunnel.MessageSecrets: a.startSecrets, tunnel.MessageDotfiles: a.startDotfiles} {
+		var next []tunnel.DotfilesAnswer
+		a.out.use(onEnd{next: func(got string) {
+			if got == typ && len(next) == 0 {
+				next = append(next, start(ctx, tunnel.Header{Run: 2}))
+			}
+		}})
+		if ans := start(ctx, tunnel.Header{Run: 1}); !ans.Started {
+			t.Fatalf("%s: the first = %+v", typ, ans)
+		}
+		a.boot.waitIdle(ctx)
+		if len(next) != 1 || !next[0].Started {
+			t.Errorf("%s: the next, asked for as the end goes out = %+v", typ, next)
+		}
+	}
 }

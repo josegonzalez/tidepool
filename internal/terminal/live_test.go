@@ -129,7 +129,7 @@ func (l *liveHarness) dialLive(query string) *websocket.Conn {
 	l.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, l.liveURL(query), &websocket.DialOptions{
+	c, _, err := websocket.Dial(ctx, l.liveURL(query), &websocket.DialOptions{HTTPClient: l.srv.Client(),
 		HTTPHeader: http.Header{"Origin": {l.srv.URL}, "Sec-Fetch-Site": {"same-origin"}}})
 	if err != nil {
 		l.t.Fatal(err)
@@ -289,7 +289,7 @@ func TestLiveRefusesOtherOrigins(t *testing.T) {
 	l := newLiveHarness(t, vera, nil)
 	req, _ := http.NewRequest(http.MethodGet, l.srv.URL+"/api/sessions/"+sessionID+"/live", nil)
 	req.Header.Set("Origin", "https://evil.example")
-	resp := apitest.New(t).Send(t, http.DefaultClient, req)
+	resp := apitest.New(t).Send(t, l.srv.Client(), req)
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(resp.Body), "cross_origin") {
 		t.Errorf("cross-origin: %d %s", resp.StatusCode, resp.Body)
 	}

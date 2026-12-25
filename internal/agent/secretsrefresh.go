@@ -63,11 +63,15 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 	a.secRun.Store(run)
 	a.dots.Go(func() {
 		defer release()
-		defer o.secMu.Unlock()
 		defer cancel(nil)
 		defer close(run.done)
-		defer a.secRun.Store(nil)
+		// The next refresh may have started by then.
+		defer a.secRun.CompareAndSwap(run, nil)
 		a.secretsRefresh(ctx, h.Run)
+		// The refresh is over for the control server once it has the end,
+		// so another may start before the end goes out.
+		o.secMu.Unlock()
+		a.sendSecretsEnd()
 	})
 	return tunnel.DotfilesAnswer{Started: true}
 }
@@ -99,9 +103,8 @@ func (a *Agent) stopSecretsRefresh(ctx context.Context) {
 
 // secretsRefresh reads the plan again, so refs changed or removed since
 // the server started apply, and runs the secrets step with it, on its
-// own limit, then reports how it ended with the run's id: the secrets
-// fetched and skipped, by name and store, never a value. The end is
-// kept until a tunnel takes it. A failure to fetch changes nothing: the
+// own limit, then keeps how it ended for sendSecretsEnd, with the run's
+// id: the secrets fetched and skipped, by name and store, never a value. A failure to fetch changes nothing: the
 // step writes nothing until every ref it needs was fetched. One while
 // it writes leaves the variables as they were, and may leave some files
 // with their new values (fetchSecrets).
@@ -127,7 +130,6 @@ func (a *Agent) secretsRefresh(ctx context.Context, run int64) {
 	a.secEndMu.Lock()
 	a.secEnd, a.secLast = end, tunnel.DotfilesAnswer{Ended: run, Status: string(status)}
 	a.secEndMu.Unlock()
-	a.sendSecretsEnd()
 }
 
 // refreshSecrets reads the plan and runs its secrets step. A network
@@ -163,8 +165,8 @@ func (a *Agent) refreshSecrets(ctx context.Context) (string, error) {
 	return a.boot.steps.fetchSecrets(ctx, p, true)
 }
 
-// sendSecretsEnd sends the end of a refresh no tunnel took yet, as when
-// the tunnel was down when it ended.
+// sendSecretsEnd sends the end of a refresh no tunnel took yet: as the
+// refresh ends, or later when the tunnel was down then.
 func (a *Agent) sendSecretsEnd() {
 	a.secEndMu.Lock()
 	defer a.secEndMu.Unlock()
