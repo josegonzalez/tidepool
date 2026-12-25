@@ -3391,6 +3391,13 @@ type AgentSecrets struct {
 	Stores []AgentSecretStore `json:"stores"`
 }
 
+// AgentSecretsMessage The control stream's `secrets` message (PRD §7.19.2): the end of a refresh of the server's secrets the control server asked for. `run` is the refresh's id, which the secrets stream that started it gave; a message of another refresh than the server's current one is dropped. `status` is `succeeded` or `failed`, and `detail` names the secrets fetched and skipped, never a value. At most 8 KiB.
+type AgentSecretsMessage struct {
+	Detail *string         `json:"detail,omitempty"`
+	Run    int64           `json:"run"`
+	Status BootstrapStatus `json:"status"`
+}
+
 // AgentSession defines model for AgentSession.
 type AgentSession struct {
 	// Id The session's id on the control server.
@@ -5541,6 +5548,12 @@ type SecretStoreUpdate struct {
 	// Tenant The Azure tenant's id or domain.
 	Tenant   *string `json:"tenant,omitempty"`
 	UserRefs *bool   `json:"user_refs,omitempty"`
+}
+
+// SecretsRefreshStarted A refresh of the server's secrets that was started (PRD §7.19.2).
+type SecretsRefreshStarted struct {
+	// EventId The id of the progress line that records the request. The refresh is over at the first `secrets` step line after it that `succeeded` or `failed`.
+	EventId int64 `json:"event_id"`
 }
 
 // ServerAction defines model for ServerAction.

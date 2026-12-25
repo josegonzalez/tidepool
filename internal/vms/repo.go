@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -264,7 +265,34 @@ const (
 // one under way: a call through the server's tunnel, which answers at
 // once. An error that is ErrDotfilesUnanswered means the agent was
 // asked and its answer was lost, so the run may have started.
-type DotfilesRunner func(ctx context.Context, vmID string, run int64) (DotfilesState, error)
+type DotfilesRunner func(ctx context.Context, vmID string, run int64) (AgentAnswer, error)
+
+// AgentAnswer is a server's agent's answer about a run of the owner's
+// dotfiles or a refresh of the server's secrets. An agent with none
+// under way names the last one it sent the report of, Ended, and how it
+// ended, Status, as that report may still be on its way: 0 when it has
+// had none since it started.
+type AgentAnswer struct {
+	State  DotfilesState
+	Ended  int64
+	Status string
+}
+
+// lostEnd is how the run ended that the agent says it doesn't have, and
+// what the progress log says of it: as the agent says, when it is the
+// last that ended, or else failed, for the reason why.
+func (a AgentAnswer) lostEnd(run int64, why string) (status, detail string) {
+	if a.Ended != run || (a.Status != StatusSucceeded && a.Status != StatusFailed) {
+		return StatusFailed, why
+	}
+	return a.Status, "it " + a.Status + ", as the server's agent says; its report didn't arrive"
+}
+
+// agentReason is why an agent took no run, made safe to show and to
+// store: the agent wrote it.
+func agentReason(err error) string {
+	return strings.ReplaceAll(Printable(err.Error(), MaxDetail), "\n", " ")
+}
 
 // ErrDotfilesUnanswered is a DotfilesRunner's error when the agent took
 // the request and its answer didn't come.
@@ -294,15 +322,18 @@ const (
 	dotfilesRunStale = dotfilesStepTimeout + 2*time.Minute
 )
 
-// runLimiter holds when each user asked for a dotfiles run in the last
-// minute.
+// runLimiter holds when each user asked for a run in the last minute:
+// of their dotfiles, or a refresh of their secrets.
 type runLimiter struct {
+	// limit is how many runs a user may ask for in a minute,
+	// MaxDotfilesRuns when zero.
+	limit int
 	mu    sync.Mutex
 	asked map[string][]time.Time
 }
 
 // take counts a run the user asks for at now, reporting false when they
-// asked for MaxDotfilesRuns in the minute before.
+// asked for the limit in the minute before.
 func (l *runLimiter) take(userID string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -317,7 +348,11 @@ func (l *runLimiter) take(userID string, now time.Time) bool {
 			l.asked[u] = kept
 		}
 	}
-	if len(l.asked[userID]) >= MaxDotfilesRuns {
+	limit := l.limit
+	if limit == 0 {
+		limit = MaxDotfilesRuns
+	}
+	if len(l.asked[userID]) >= limit {
 		return false
 	}
 	l.asked[userID] = append(l.asked[userID], now)
@@ -388,23 +423,24 @@ func (s *Service) RunDotfiles(ctx context.Context, id string) (DotfilesRun, erro
 	if err != nil {
 		return DotfilesRun{}, err
 	}
-	state, err := s.dotRun(ctx, id, run.EventID)
+	ans, err := s.dotRun(ctx, id, run.EventID)
 	switch {
-	case err == nil && state == DotfilesStarted:
+	case err == nil && ans.State == DotfilesStarted:
 		return run, nil
 	case errors.Is(err, ErrDotfilesUnanswered):
 		// It may run: its reports say, or the stale window ends it.
-		s.log.Warn("vms: the agent's answer to a dotfiles run was lost", "vm", id, "error", err.Error())
+		s.log.Warn("vms: the agent's answer to a dotfiles run was lost", "vm", id, "error", agentReason(err))
 		return run, nil
 	}
 	// The agent took no run: the log says so, and the server is free
 	// for another.
 	why, out := "the server's agent has a dotfiles run under way", ErrDotfilesRunning
 	if err != nil {
-		s.log.Warn("vms: starting a dotfiles run failed", "vm", id, "error", err.Error())
-		why, out = "the server's agent couldn't be asked: "+err.Error(), fmt.Errorf("%w: %s", ErrNoDotfilesRun, err.Error())
+		reason := agentReason(err)
+		s.log.Warn("vms: starting a dotfiles run failed", "vm", id, "error", reason)
+		why, out = "the server's agent couldn't be asked: "+reason, fmt.Errorf("%w: %s", ErrNoDotfilesRun, reason)
 	}
-	if err := s.endDotfiles(context.WithoutCancel(ctx), id, run.EventID, why); err != nil {
+	if err := s.endDotfiles(context.WithoutCancel(ctx), id, run.EventID, StatusFailed, why); err != nil {
 		return DotfilesRun{}, err
 	}
 	return DotfilesRun{}, out
@@ -421,15 +457,17 @@ func (s *Service) endLostDotfiles(ctx context.Context, id string, now time.Time)
 	if err != nil || !at.Valid || now.Sub(at.Time) >= dotfilesRunStale {
 		return err
 	}
-	if state, err := s.dotRun(ctx, id, 0); err != nil || state != DotfilesIdle {
+	ans, err := s.dotRun(ctx, id, 0)
+	if err != nil || ans.State != DotfilesIdle {
 		return nil
 	}
-	return s.endDotfiles(ctx, id, run, "the run ended without a report, as when the server's agent started again")
+	status, detail := ans.lostEnd(run, "the run ended without a report, as when the server's agent started again")
+	return s.endDotfiles(ctx, id, run, status, detail)
 }
 
 // endDotfiles ends the run with the id, which the agent never took or
-// no longer has, with a failed line.
-func (s *Service) endDotfiles(ctx context.Context, id string, run int64, why string) error {
+// no longer has, with a line of the status.
+func (s *Service) endDotfiles(ctx context.Context, id string, run int64, status, why string) error {
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE vms SET dotfiles_run_at = NULL WHERE id = ? AND dotfiles_run_at IS NOT NULL AND dotfiles_run_id = ?`, id, run)
 		if err != nil {
@@ -438,7 +476,7 @@ func (s *Service) endDotfiles(ctx context.Context, id string, run int64, why str
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
-		return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepDotfiles, Status: StatusFailed, Detail: Printable(why, MaxDetail)})
+		return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepDotfiles, Status: status, Detail: Printable(why, MaxDetail)})
 	})
 }
 

@@ -450,23 +450,26 @@ type dotAgent struct {
 	err      error
 	busy     bool
 	probeErr error
+	// ended and status are the last run it says ended, and how.
+	ended  int64
+	status string
 	// on runs before it answers a run.
 	on func(id string, run int64)
 }
 
-func (a *dotAgent) run(_ context.Context, id string, run int64) (vms.DotfilesState, error) {
+func (a *dotAgent) run(_ context.Context, id string, run int64) (vms.AgentAnswer, error) {
 	if run == 0 {
 		a.probes++
 		if a.busy {
-			return vms.DotfilesTaken, a.probeErr
+			return vms.AgentAnswer{State: vms.DotfilesTaken}, a.probeErr
 		}
-		return vms.DotfilesIdle, a.probeErr
+		return vms.AgentAnswer{State: vms.DotfilesIdle, Ended: a.ended, Status: a.status}, a.probeErr
 	}
 	a.asked = append(a.asked, run)
 	if a.on != nil {
 		a.on(id, run)
 	}
-	return a.answer, a.err
+	return vms.AgentAnswer{State: a.answer}, a.err
 }
 
 // TestRunDotfiles: a run of the owner's dotfiles on a running server
@@ -602,6 +605,19 @@ func TestRunDotfiles(t *testing.T) {
 	if err := e.svc.ReportDotfiles(t.Context(), v.ID, vms.DotfilesReport{Run: lost, Status: vms.StatusSucceeded}); err != nil || running() != 1 {
 		t.Errorf("the lost run's report = %v, running %d", err, running())
 	}
+	report(vms.StatusSucceeded, "there was nothing to run")
+	before += 4
+
+	// One the agent says succeeded, whose report is still on its way,
+	// didn't fail.
+	e.clock.Advance(time.Minute)
+	start()
+	agent.ended, agent.status = cur, vms.StatusSucceeded
+	start()
+	if got := lines(); len(got) != 3 || got[1] != "succeeded: it succeeded, as the server's agent says; its report didn't arrive" {
+		t.Errorf("lines after a run the agent says ended = %q", got)
+	}
+	agent.ended, agent.status = 0, ""
 	report(vms.StatusSucceeded, "there was nothing to run")
 	before += 4
 

@@ -80,15 +80,15 @@ func TestRunDotfilesRoute(t *testing.T) {
 	var asked []int64
 	busy, answer := false, vms.DotfilesStarted
 	var failure error
-	h.DotfilesRun = func(_ context.Context, _ string, run int64) (vms.DotfilesState, error) {
+	h.DotfilesRun = func(_ context.Context, _ string, run int64) (vms.AgentAnswer, error) {
 		if run == 0 {
 			if busy {
-				return vms.DotfilesTaken, nil
+				return vms.AgentAnswer{State: vms.DotfilesTaken}, nil
 			}
-			return vms.DotfilesIdle, nil
+			return vms.AgentAnswer{State: vms.DotfilesIdle}, nil
 		}
 		asked = append(asked, run)
-		return answer, failure
+		return vms.AgentAnswer{State: answer}, failure
 	}
 	// The run is started, and the answer names the line its own follow.
 	var out gen.DotfilesRunStarted

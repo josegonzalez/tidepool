@@ -284,6 +284,15 @@
         </form>
       </section>
       {{- end}}
+      {{- if .SecretsRefresh}}
+      <section class="card" aria-labelledby="secrets-heading" data-secrets-refresh>
+        <div class="card-head"><h2 id="secrets-heading">Secrets</h2><span class="grow"></span><a class="muted small" href="/account/secrets">Your secrets</a></div>
+        <form method="post" action="/vms/{{$vm.ID}}/secrets/refresh" class="home-apply">
+          <p class="muted">The server fetched its secrets when it started. Fetch them again to pick up a rotated value or a changed secret ref: the variables and files are replaced, and the files Tidepool wrote for refs you removed are deleted, unless you changed them or your home is a network home. Only sessions you start afterwards get the new variables; running ones keep theirs. The progress log below shows what was fetched.</p>
+          <button class="btn" type="submit">Refresh secrets</button>
+        </form>
+      </section>
+      {{- end}}
       <section class="card" aria-labelledby="progress-heading">
         <div class="card-head"><h2 id="progress-heading">Progress</h2><span class="grow"></span>{{with .ReadyIn}}<span class="muted small" data-ready>ready in {{.}}</span>{{end}}</div>
         <ol class="progress-log">

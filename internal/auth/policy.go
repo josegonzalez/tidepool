@@ -254,6 +254,9 @@ var DefaultRules = map[string]Rule{
 	// Running the owner's dotfiles again (§7.20.1, #69): the handler
 	// checks the caller owns the server.
 	"POST /api/vms/{id}/dotfiles/run": {Scope: ScopeVMControl},
+	// Refreshing the server's secrets (§7.19.2, #241): the handler
+	// checks the caller owns the server.
+	"POST /api/vms/{id}/secrets/refresh": {Scope: ScopeVMControl},
 	// Previews (PRD §7.18, §13.5): the handlers check whose servers
 	// they are. Opening a private preview needs a browser's sign-in,
 	// which its host's cookie is made from.
@@ -319,6 +322,7 @@ var DefaultRules = map[string]Rule{
 	"POST /vms/{id}/extend":             ruleBrowser,
 	"POST /vms/{id}/home/apply":         ruleBrowser,
 	"POST /vms/{id}/dotfiles/run":       ruleBrowser,
+	"POST /vms/{id}/secrets/refresh":    ruleBrowser,
 	"POST /vms/{id}/previews":           ruleBrowser,
 	"POST /previews/{id}":               ruleBrowser,
 	"POST /previews/{id}/remove":        ruleBrowser,

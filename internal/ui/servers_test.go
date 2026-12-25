@@ -143,7 +143,7 @@ func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...fu
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
 		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Quotas: s.Quotas, Terminal: true, Live: s.live,
-		Dotfiles: s.Dotfiles, Auth: s.auth})
+		Dotfiles: s.Dotfiles, Auth: s.auth, Secrets: s.Secrets})
 	if err != nil {
 		t.Fatal(err)
 	}

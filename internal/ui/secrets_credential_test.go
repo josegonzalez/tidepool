@@ -37,7 +37,7 @@ func TestSecretStoreCredentialPages(t *testing.T) {
 	}
 	expectPage(t, admin.send(http.MethodGet, adminStoresPage, nil), http.StatusOK, "data-stored-credential", ">none<")
 	w = admin.send(http.MethodGet, page, nil)
-	expectPage(t, w, http.StatusOK, "data-credential", "Tidepool holds a credential for this store", "Replace credential",
+	expectPage(t, w, http.StatusOK, "data-credential", "Tidepool holds a credential for this store", "secret_id_num_uses", "Replace credential",
 		"Remove credential", `name="cred_role_id"`, `name="audience" value="" maxlength="256" spellcheck="false" autocapitalize="none">`)
 	if strings.Contains(w.Body.String(), "s3cret-id") || strings.Contains(w.Body.String(), `name="cred_client_secret"`) {
 		t.Errorf("the store's page: %s", w.Body)

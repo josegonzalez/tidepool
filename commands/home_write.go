@@ -17,12 +17,14 @@ import (
 
 // HomeWriteCommand writes a home seed into a home (PRD §7.9.2.1). The
 // agent runs it as the home's owner, with the seed on its stdin; it
-// prints what it wrote as JSON. It is hidden: only the agent runs it.
+// prints what it wrote as JSON. With --remove it removes files Tidepool
+// wrote there instead (§7.19.2). It is hidden: only the agent runs it.
 type HomeWriteCommand struct {
 	command.Meta
 
 	home    string
 	dryRun  bool
+	remove  bool
 	allowFD int
 	// stdin and stdout are the process's but in tests.
 	stdin  io.Reader
@@ -63,6 +65,7 @@ func (c *HomeWriteCommand) FlagSet() *flag.FlagSet {
 	f := c.Meta.FlagSet(c.Name(), command.FlagSetClient)
 	f.StringVar(&c.home, "into", "", "the home to write into, which the process's user must own")
 	f.BoolVar(&c.dryRun, "dry-run", false, "write nothing, and say what would be written")
+	f.BoolVar(&c.remove, "remove", false, "remove files instead: those the JSON request on the input names, while they hold what Tidepool wrote")
 	f.IntVar(&c.allowFD, "allow-fd", 0, "a file descriptor to read, as a JSON list, the only paths it may overwrite")
 	return f
 }
@@ -70,7 +73,7 @@ func (c *HomeWriteCommand) FlagSet() *flag.FlagSet {
 // AutocompleteFlags completes the command's flags.
 func (c *HomeWriteCommand) AutocompleteFlags() complete.Flags {
 	return command.MergeAutocompleteFlags(c.Meta.AutocompleteFlags(command.FlagSetClient),
-		complete.Flags{"--into": complete.PredictDirs("*"), "--dry-run": complete.PredictNothing, "--allow-fd": complete.PredictAnything})
+		complete.Flags{"--into": complete.PredictDirs("*"), "--dry-run": complete.PredictNothing, "--remove": complete.PredictNothing, "--allow-fd": complete.PredictAnything})
 }
 
 // Run runs the command.
@@ -86,6 +89,9 @@ func (c *HomeWriteCommand) Run(args []string) int {
 		if out == nil {
 			out = os.Stdout
 		}
+		if c.remove {
+			return removeFiles(c.home, in, out)
+		}
 		o := homeseed.Options{DryRun: c.dryRun}
 		if c.allowFD > 0 {
 			allow, err := readAllow(os.NewFile(uintptr(c.allowFD), "allow")) // #nosec G115 -- checked above 0.
@@ -94,12 +100,25 @@ func (c *HomeWriteCommand) Run(args []string) int {
 			}
 			o.Allow = allow
 		}
+		// What was written before a failure is said too, so the agent
+		// knows which files are its own.
 		res, err := homeseed.ApplyDir(c.home, in, o)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(out).Encode(res)
+		return errors.Join(err, json.NewEncoder(out).Encode(res))
 	})
+}
+
+// removeFiles removes the files the request read from in names, and
+// writes what became of each to out.
+func removeFiles(home string, in io.Reader, out io.Writer) error {
+	var req homeseed.RemoveRequest
+	if err := json.NewDecoder(io.LimitReader(in, maxAllow)).Decode(&req); err != nil {
+		return fmt.Errorf("reading the files to remove: %w", err)
+	}
+	res, err := homeseed.RemoveDir(home, req)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(res)
 }
 
 // maxAllow bounds the list of paths home-write may overwrite.

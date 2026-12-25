@@ -183,7 +183,7 @@ func TestSecretsStep(t *testing.T) {
 	if fi, err := os.Stat(m.Path(envFile)); err != nil || fi.Mode().Perm() != 0o440 {
 		t.Errorf("the variables file's mode: %v, %v", fi, err)
 	}
-	if !slices.Contains(m.Ran(), "chown 0:10000 "+envFile) {
+	if !slices.Contains(m.Ran(), "chown 0:10000 "+envFile+".new") {
 		t.Errorf("ran %q", m.Ran())
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".netrc")); string(b) != "machine x password "+secretValue {
@@ -255,9 +255,10 @@ func TestSecretsStepFailures(t *testing.T) {
 	if _, err := s.secrets(t.Context(), p); err == nil || !strings.Contains(err.Error(), "chown isn't installed") {
 		t.Errorf("no chown: %v", err)
 	}
-	// Until it is the group's, nobody but root reads it.
-	if fi, err := os.Stat(m.Path(envFile)); err != nil || fi.Mode().Perm() != 0o400 {
-		t.Errorf("the variables file before chown: %v, %v", fi, err)
+	// Until it is the group's, it doesn't take the old one's place, and
+	// nothing of it is left.
+	if entries, err := os.ReadDir(m.Path(directsession.SecretEnvDir)); err != nil || len(entries) != 0 {
+		t.Errorf("the variables' folder after a failed chown: %v, %v", entries, err)
 	}
 	m.RemoveAll(directsession.SecretEnvDir)
 	m.Write(directsession.SecretEnvDir, "a file")

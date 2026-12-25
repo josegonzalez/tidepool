@@ -55,14 +55,14 @@ func TestDotfilesRunCLI(t *testing.T) {
 	// The agent takes the run and reports it, as its messages would.
 	reports := []vms.DotfilesReport{{Status: vms.StatusStarted, Detail: "the setup script"},
 		{Status: vms.StatusSucceeded, Detail: "the setup script\nhello from the script"}}
-	s.DotfilesRun = func(ctx context.Context, id string, run int64) (vms.DotfilesState, error) {
+	s.DotfilesRun = func(ctx context.Context, id string, run int64) (vms.AgentAnswer, error) {
 		for _, r := range reports {
 			r.Run = run
 			if err := s.Service.ReportDotfiles(ctx, id, r); err != nil {
-				return vms.DotfilesIdle, err
+				return vms.AgentAnswer{State: vms.DotfilesIdle}, err
 			}
 		}
-		return vms.DotfilesStarted, nil
+		return vms.AgentAnswer{State: vms.DotfilesStarted}, nil
 	}
 	// The run's lines are printed as they come, and not the lines
 	// before it.
@@ -99,8 +99,8 @@ func TestDotfilesRunCLI(t *testing.T) {
 		t.Errorf("--no-wait --json = %q", out)
 	}
 	// The agent's failure, and a server that isn't there.
-	s.DotfilesRun = func(context.Context, string, int64) (vms.DotfilesState, error) {
-		return vms.DotfilesIdle, errors.New("the server has no owner's account yet")
+	s.DotfilesRun = func(context.Context, string, int64) (vms.AgentAnswer, error) {
+		return vms.AgentAnswer{State: vms.DotfilesIdle}, errors.New("the server has no owner's account yet")
 	}
 	if out := fail(t, "dotfiles", "run", "calm-heron"); !strings.Contains(out, "no owner's account") {
 		t.Errorf("failure = %q", out)
@@ -260,9 +260,13 @@ func TestDotfilesRunText(t *testing.T) {
 	// The agent's answers, and one that was lost.
 	for ans, want := range map[tunnel.DotfilesAnswer]vms.DotfilesState{{Started: true}: vms.DotfilesStarted, {Busy: true}: vms.DotfilesTaken,
 		{}: vms.DotfilesIdle} {
-		if got, err := dotfilesState(ans, nil); err != nil || got != want {
+		if got, err := dotfilesState(ans, nil); err != nil || got.State != want {
 			t.Errorf("dotfilesState(%+v) = %v, %v", ans, got, err)
 		}
+	}
+	if got, err := dotfilesState(tunnel.DotfilesAnswer{Ended: 7, Status: "succeeded"}, nil); err != nil ||
+		got != (vms.AgentAnswer{State: vms.DotfilesIdle, Ended: 7, Status: "succeeded"}) {
+		t.Errorf("the last run that ended = %+v, %v", got, err)
 	}
 	lost := fmt.Errorf("%w: the stream closed", tunnel.ErrDotfilesUnanswered)
 	if _, err := dotfilesState(tunnel.DotfilesAnswer{}, lost); !errors.Is(err, vms.ErrDotfilesUnanswered) || !errors.Is(err, tunnel.ErrDotfilesUnanswered) {

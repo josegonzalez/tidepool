@@ -131,6 +131,8 @@ func appendMax[T any](a, b []T) []T {
 type Stream struct {
 	tw     *tar.Writer
 	budget Budget
+	// Added, when set, hears the path of every file added.
+	Added func(p string)
 }
 
 // NewStream starts a seed on w.
@@ -157,6 +159,9 @@ func (s *Stream) add(p string, dir bool, mode fs.FileMode, size int64, r io.Read
 	}
 	if dir {
 		return nil
+	}
+	if s.Added != nil {
+		s.Added(p)
 	}
 	n, err := io.Copy(s.tw, io.LimitReader(r, size+1))
 	if err == nil && n != size {
@@ -251,22 +256,32 @@ func (a *applier) run(r io.Reader) error {
 // not a link, that the process's effective user owns: the agent runs it
 // as the home's owner.
 func ApplyDir(dir string, r io.Reader, o Options) (Result, error) {
-	fi, err := os.Lstat(dir)
+	root, err := openOwned(dir)
 	if err != nil {
-		return Result{}, fmt.Errorf("the home: %w", err)
-	}
-	if !fi.IsDir() {
-		return Result{}, fmt.Errorf("the home %s isn't a directory", dir)
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int64(st.Uid) != int64(os.Geteuid()) {
-		return Result{}, fmt.Errorf("the home %s belongs to uid %d, not %d", dir, st.Uid, os.Geteuid())
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return Result{}, fmt.Errorf("the home: %w", err)
+		return Result{}, err
 	}
 	defer func() { _ = root.Close() }()
 	return Apply(root, r, o)
+}
+
+// openOwned opens the home at dir, a directory the process's effective
+// user owns.
+func openOwned(dir string) (*os.Root, error) {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the home: %w", err)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("the home %s isn't a directory", dir)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int64(st.Uid) != int64(os.Geteuid()) {
+		return nil, fmt.Errorf("the home %s belongs to uid %d, not %d", dir, st.Uid, os.Geteuid())
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the home: %w", err)
+	}
+	return root, nil
 }
 
 func ptr[T any](v T) *T { return &v }

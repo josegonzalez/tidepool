@@ -452,7 +452,8 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		Refresh: agentRefresher(tunnels), SyncPush: agentSyncPush(tunnels), Unmount: agentUnmounter(tunnels),
 		HomeCredentials: homeCreds.Values, Homes: homeSvc, Secrets: secretSvc,
 		HomeApply: agentHomeApplier(tunnels), Dotfiles: dotfilesSvc, DotfilesRun: agentDotfilesRunner(tunnels),
-		Clock: c.clock, Logger: logger})
+		SecretsRefresh: agentSecretsRefresher(tunnels),
+		Clock:          c.clock, Logger: logger})
 	if err != nil {
 		return err
 	}
@@ -940,26 +941,47 @@ func agentHomeApplier(tunnels *tunnel.Hub) vms.HomeApplier {
 // agentDotfilesRunner asks a server's agent to run its owner's dotfiles
 // again through its tunnel (§7.20.1).
 func agentDotfilesRunner(tunnels *tunnel.Hub) vms.DotfilesRunner {
-	return func(ctx context.Context, vmID string, run int64) (vms.DotfilesState, error) {
+	return func(ctx context.Context, vmID string, run int64) (vms.AgentAnswer, error) {
 		return dotfilesState(tunnel.DotfilesAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, run))
 	}
+}
+
+// agentSecretsRefresher asks a server's agent to fetch its secrets
+// again through its tunnel (§7.19.2).
+func agentSecretsRefresher(tunnels *tunnel.Hub) vms.SecretsRefresher {
+	return func(ctx context.Context, vmID string, run int64) (vms.AgentAnswer, error) {
+		return secretsState(tunnel.SecretsAgent(ctx, tunnels, pki.Identity{Kind: pki.KindVM, ID: vmID}, run))
+	}
+}
+
+// secretsState is an agent's answer on a secrets stream as the service
+// takes it: a lost answer is told from a refusal, and an agent too old
+// to take the stream says so.
+func secretsState(ans tunnel.DotfilesAnswer, err error) (vms.AgentAnswer, error) {
+	switch {
+	case errors.Is(err, tunnel.ErrSecretsUnanswered):
+		return vms.AgentAnswer{State: vms.DotfilesIdle}, fmt.Errorf("%w: %w", vms.ErrSecretsUnanswered, err)
+	case errors.Is(err, tunnel.ErrRefused):
+		return vms.AgentAnswer{State: vms.DotfilesIdle}, errors.New("its version can't refresh secrets; upgrade it")
+	}
+	return dotfilesState(ans, err)
 }
 
 // dotfilesState is an agent's answer on a dotfiles stream as the
 // service takes it. An answer that was lost is told from a refusal: the
 // agent may have started the run.
-func dotfilesState(ans tunnel.DotfilesAnswer, err error) (vms.DotfilesState, error) {
+func dotfilesState(ans tunnel.DotfilesAnswer, err error) (vms.AgentAnswer, error) {
 	switch {
 	case errors.Is(err, tunnel.ErrDotfilesUnanswered):
-		return vms.DotfilesIdle, fmt.Errorf("%w: %w", vms.ErrDotfilesUnanswered, err)
+		return vms.AgentAnswer{State: vms.DotfilesIdle}, fmt.Errorf("%w: %w", vms.ErrDotfilesUnanswered, err)
 	case err != nil:
-		return vms.DotfilesIdle, err
+		return vms.AgentAnswer{State: vms.DotfilesIdle}, err
 	case ans.Started:
-		return vms.DotfilesStarted, nil
+		return vms.AgentAnswer{State: vms.DotfilesStarted}, nil
 	case ans.Busy:
-		return vms.DotfilesTaken, nil
+		return vms.AgentAnswer{State: vms.DotfilesTaken}, nil
 	}
-	return vms.DotfilesIdle, nil
+	return vms.AgentAnswer{State: vms.DotfilesIdle, Ended: ans.Ended, Status: ans.Status}, nil
 }
 
 func agentRefresher(tunnels *tunnel.Hub) func(ctx context.Context, vmID string) error {

@@ -79,12 +79,12 @@ func TestServerDotfilesRun(t *testing.T) {
 	var run int64
 	answer := vms.DotfilesStarted
 	var failure error
-	s.DotfilesRun = func(_ context.Context, _ string, id int64) (vms.DotfilesState, error) {
+	s.DotfilesRun = func(_ context.Context, _ string, id int64) (vms.AgentAnswer, error) {
 		if id == 0 {
-			return vms.DotfilesTaken, nil
+			return vms.AgentAnswer{State: vms.DotfilesTaken}, nil
 		}
 		run = id
-		return answer, failure
+		return vms.AgentAnswer{State: answer}, failure
 	}
 	// A run that starts goes back to the server's page, whose progress
 	// log shows it as it goes.

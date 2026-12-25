@@ -76,6 +76,9 @@ type homeSeeder struct {
 	// written, and what they hold, which is masked in what the owner's
 	// commands print (§7.20.1).
 	held func(a gen.AgentAccount, files map[string][]byte)
+	// wrote, when set, is told every file the seed wrote, or, when the
+	// writer failed or lists too many to say, may have.
+	wrote func(a gen.AgentAccount, paths map[string]bool)
 }
 
 // apply writes the account's home seed, or, for a dry run, says what it
@@ -196,14 +199,23 @@ func (h *homeSeeder) writeSeed(ctx context.Context, a gen.AgentAccount, p *prepa
 	pr, pw := io.Pipe()
 	out := &trackedWriter{w: pw}
 	streamed := make(chan error, 1)
+	added := map[string]bool{}
 	go func() {
-		err := h.stream(out, p, readers, &mine)
+		err := h.stream(out, p, readers, &mine, added)
 		_ = pw.CloseWithError(err)
 		streamed <- err
 	}()
 	res, err := h.write(ctx, a, "/home/"+a.Login, dryRun, allow, pr)
 	_ = pr.CloseWithError(errors.New("the writer ended"))
 	serr := <-streamed
+	if err == nil {
+		for _, s := range res.Skipped {
+			delete(added, s.Path)
+		}
+	}
+	if !dryRun && h.wrote != nil {
+		h.wrote(a, added)
+	}
 	if serr != nil && out.err == nil && !slices.ContainsFunc(readers, func(r *trackedReader) bool { return r.err != nil }) {
 		return homeseed.Result{}, &contentError{fmt.Errorf("streaming the seed: %w", serr)}
 	}
@@ -216,8 +228,8 @@ func (h *homeSeeder) writeSeed(ctx context.Context, a gen.AgentAccount, p *prepa
 	res.Merge(mine)
 	if !dryRun && h.held != nil {
 		files := map[string][]byte{}
-		for i, f := range p.seed.Files {
-			if _, skipped := p.unfetched[i]; f.Secret != nil && !skipped {
+		for _, f := range p.seed.Files {
+			if f.Secret != nil && added[f.Path] {
 				files[f.Path] = []byte(f.Content)
 			}
 		}
@@ -255,11 +267,13 @@ func (t *trackedWriter) Write(b []byte) (int, error) {
 }
 
 // stream writes the seed to w: the files in order, then each archive's
-// entries, noting in skipped what it leaves out.
-func (h *homeSeeder) stream(w io.Writer, p *preparedSeed, files []*trackedReader, skipped *homeseed.Result) error {
+// entries, noting in skipped what it leaves out and in added the files
+// it streamed.
+func (h *homeSeeder) stream(w io.Writer, p *preparedSeed, files []*trackedReader, skipped *homeseed.Result, added map[string]bool) error {
 	seed := p.seed
 	meta := seed.Archives
 	st := homeseed.NewStream(w)
+	st.Added = func(p string) { added[p] = true }
 	for i, f := range seed.Files {
 		if why, ok := p.unfetched[i]; ok {
 			skipped.Skip(f.Path, why)
@@ -377,32 +391,64 @@ func execWriter(self string) homeWriter {
 			extra = []*os.File{pr}
 			args = append(args, "--allow-fd", "3")
 		}
-		cmd := exec.CommandContext(ctx, self, args...) // #nosec G204 -- the agent's own binary, without a shell.
-		cmd.Dir = "/"
-		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
-		cmd.Stdin = r
-		cmd.ExtraFiles = extra
-		out := &limitBuffer{max: maxWriterOutput}
-		errOut := newTail(maxReportedError)
-		cmd.Stdout, cmd.Stderr = out, errOut
-		cmd.WaitDelay = commandWait
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-		switch euid := os.Geteuid(); {
-		case euid == 0:
-			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: []uint32{}} // #nosec G115 -- checked above 0.
-		case euid != a.Uid:
-			return homeseed.Result{}, fmt.Errorf("the agent runs as uid %d, so it can't write uid %d's home", euid, a.Uid)
-		}
-		if err := cmd.Run(); err != nil {
-			return homeseed.Result{}, &outputError{err: fmt.Errorf("writing the home: %w", err), output: errOut.String()}
-		}
 		var res homeseed.Result
-		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
-			return homeseed.Result{}, fmt.Errorf("reading what writing the home did: %w", err)
-		}
-		return res, nil
+		err := runHomeWrite(ctx, self, a, home, args, r, extra, &res)
+		return res, err
 	}
+}
+
+// execRemover runs home-write as execWriter does, to remove files: the
+// request goes on its stdin, so neither it nor its key is among the
+// arguments.
+func execRemover(self string) homeRemover {
+	return func(ctx context.Context, a gen.AgentAccount, home string, req homeseed.RemoveRequest) ([]homeseed.Removal, error) {
+		if self == "" {
+			self = DefaultExecutable
+		}
+		b, err := json.Marshal(req)
+		if err != nil {
+			return nil, err
+		}
+		var res []homeseed.Removal
+		err = runHomeWrite(ctx, self, a, home, []string{HomeWriteCommand, "--into", home, "--remove"}, bytes.NewReader(b), nil, &res)
+		return res, err
+	}
+}
+
+// errUnsaid is a home-write that started and ended without saying what
+// it did, as one that was killed.
+var errUnsaid = errors.New("the writer ended without saying what it wrote")
+
+// runHomeWrite runs home-write with the arguments and reads the JSON it
+// prints into res, also when it failed after it printed it.
+func runHomeWrite(ctx context.Context, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
+	cmd := exec.CommandContext(ctx, self, args...) // #nosec G204 -- the agent's own binary, without a shell.
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
+	cmd.Stdin = in
+	cmd.ExtraFiles = extra
+	out := &limitBuffer{max: maxWriterOutput}
+	errOut := newTail(maxReportedError)
+	cmd.Stdout, cmd.Stderr = out, errOut
+	cmd.WaitDelay = commandWait
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	switch euid := os.Geteuid(); {
+	case euid == 0:
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: []uint32{}} // #nosec G115 -- checked above 0.
+	case euid != a.Uid:
+		return fmt.Errorf("the agent runs as uid %d, so it can't write uid %d's home", euid, a.Uid)
+	}
+	if err := cmd.Run(); err != nil {
+		if json.Unmarshal(out.Bytes(), res) != nil && cmd.Process != nil {
+			err = fmt.Errorf("%w: %w", errUnsaid, err)
+		}
+		return &outputError{err: fmt.Errorf("writing the home: %w", err), output: errOut.String()}
+	}
+	if err := json.Unmarshal(out.Bytes(), res); err != nil {
+		return fmt.Errorf("reading what writing the home did: %w: %w", errUnsaid, err)
+	}
+	return nil
 }
 
 // limitBuffer keeps the first max bytes written to it.

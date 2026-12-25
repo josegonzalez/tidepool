@@ -156,6 +156,37 @@ func TestHomeWrite(t *testing.T) {
 	if code, _ := run("--into", filepath.Join(home, "missing")); code == 0 {
 		t.Error("a missing home worked")
 	}
+	// A seed that is cut says what it wrote before it fails.
+	var cut bytes.Buffer
+	st = homeseed.NewStream(&cut)
+	if err := errors.Join(st.File(".profile", 0o644, []byte("x")), st.File(".other", 0o644, []byte("y"))); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	// Inside the second file's header, after the first's header and
+	// content.
+	data = cut.Bytes()[:1024+100]
+	code, out = run("--into", home)
+	res = homeseed.Result{}
+	if code == 0 || json.Unmarshal([]byte(out), &res) != nil || res.WrittenCount != 1 {
+		t.Errorf("a cut seed = %d %q", code, out)
+	}
+	// With --remove it removes the files the request names that hold
+	// what was written.
+	key := []byte("k")
+	data, _ = json.Marshal(homeseed.RemoveRequest{Key: key, Files: []homeseed.Owned{{Path: ".profile", Digest: homeseed.Digest(key, []byte("x"))}}})
+	code, out = run("--into", home, "--remove")
+	var gone []homeseed.Removal
+	if code != 0 || json.Unmarshal([]byte(out), &gone) != nil || len(gone) != 1 || gone[0].Status != homeseed.Removed {
+		t.Errorf("remove = %d %q", code, out)
+	}
+	if code, _ := run("--into", filepath.Join(home, "missing"), "--remove"); code == 0 {
+		t.Error("removed from a missing home")
+	}
+	data = []byte("nope")
+	if code, _ := run("--into", home, "--remove"); code == 0 {
+		t.Error("a bad request worked")
+	}
 	c := &HomeWriteCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev")}
 	_ = c.AutocompleteArgs()
 	if c.Synopsis() == "" || !strings.Contains(c.Help(), "--dry-run") || c.AutocompleteFlags()["--into"] == nil {

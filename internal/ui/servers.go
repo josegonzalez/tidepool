@@ -466,6 +466,9 @@ type serverDetailView struct {
 	HomeApply bool
 	// DotfilesRun offers running the owner's dotfiles again (§7.20.1).
 	DotfilesRun bool
+	// SecretsRefresh offers fetching the server's secrets again
+	// (§7.19.2).
+	SecretsRefresh bool
 	// Previews is the previews card, nil when previews aren't served
 	// (previews.go).
 	Previews *previewsView
@@ -616,6 +619,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 	}
 	d.HomeApply = canApplyHome(auth.FromContext(r.Context()), v)
 	d.DotfilesRun = u.dotfiles != nil && d.HomeApply
+	d.SecretsRefresh = u.secrets != nil && d.HomeApply
 	d.VM.Provider = v.ProviderID
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name

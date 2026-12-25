@@ -357,6 +357,7 @@ func (u *UI) Mount(r chi.Router) {
 			r.Post(serversPage+"/{id}/extend", u.extendServer)
 			r.Post(serversPage+"/{id}/home/apply", u.applyHome)
 			r.Post(serversPage+"/{id}/dotfiles/run", u.runDotfiles)
+			r.Post(serversPage+"/{id}/secrets/refresh", u.refreshSecrets)
 			if u.auth != nil {
 				r.Post(serversPage+"/{id}/grants", u.shareServer)
 				r.Post(serversPage+"/{id}/grants/remove", u.unshareServer)

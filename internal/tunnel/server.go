@@ -290,10 +290,29 @@ const DotfilesTimeout = 30 * time.Second
 // doesn't take dotfiles streams answers ErrRefused, and one that
 // couldn't start them an error with its reason.
 func (t *Tunnel) Dotfiles(ctx context.Context, run int64) (DotfilesAnswer, error) {
+	return t.startRun(ctx, TypeDotfiles, run, ErrDotfilesUnanswered, "run the dotfiles")
+}
+
+// ErrSecretsUnanswered means the agent took a secrets stream and its
+// answer didn't come: it may have started the refresh.
+var ErrSecretsUnanswered = errors.New("tunnel: the agent's answer to the secrets stream was lost")
+
+// Secrets asks the agent to start a refresh of its server's secrets
+// (PRD §7.19.2), or with run 0 only whether one is under way, as
+// Dotfiles does a run of the dotfiles.
+func (t *Tunnel) Secrets(ctx context.Context, run int64) (DotfilesAnswer, error) {
+	return t.startRun(ctx, TypeSecrets, run, ErrSecretsUnanswered, "refresh the secrets")
+}
+
+// startRun opens a stream of the type that starts a run on the agent,
+// a dotfiles or a secrets stream, and returns the agent's answer:
+// unanswered when it was lost, and what the agent couldn't do in its
+// error.
+func (t *Tunnel) startRun(ctx context.Context, typ string, run int64, unanswered error, what string) (DotfilesAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, DotfilesTimeout)
 	defer cancel()
 	probe := run == 0
-	c, err := t.open(ctx, Header{Type: TypeDotfiles, Run: run, Probe: probe})
+	c, err := t.open(ctx, Header{Type: typ, Run: run, Probe: probe})
 	if err != nil {
 		return DotfilesAnswer{}, err
 	}
@@ -303,7 +322,7 @@ func (t *Tunnel) Dotfiles(ctx context.Context, run int64) (DotfilesAnswer, error
 	var ans DotfilesAnswer
 	if err := json.NewDecoder(io.LimitReader(c, MaxDotfilesAnswer)).Decode(&ans); err != nil {
 		// The agent took the stream, so it may have started the run.
-		return DotfilesAnswer{}, errors.Join(ErrDotfilesUnanswered, ctx.Err(), fmt.Errorf("tunnel: reading the agent's dotfiles answer: %w", err))
+		return DotfilesAnswer{}, errors.Join(unanswered, ctx.Err(), fmt.Errorf("tunnel: reading the agent's %s answer: %w", typ, err))
 	}
 	if probe && ans.Error == "" && !ans.Started {
 		return ans, nil
@@ -312,7 +331,7 @@ func (t *Tunnel) Dotfiles(ctx context.Context, run int64) (DotfilesAnswer, error
 		if ans.Error == "" {
 			ans.Error = "its answer says neither that a run started nor that one is under way"
 		}
-		return DotfilesAnswer{}, fmt.Errorf("tunnel: the agent couldn't run the dotfiles: %s", clip(ans.Error))
+		return DotfilesAnswer{}, fmt.Errorf("tunnel: the agent couldn't %s: %s", what, clip(ans.Error))
 	}
 	return ans, nil
 }
@@ -325,6 +344,16 @@ func DotfilesAgent(ctx context.Context, h *Hub, agent pki.Identity, run int64) (
 		return DotfilesAnswer{}, ErrNoTunnel
 	}
 	return t.Dotfiles(ctx, run)
+}
+
+// SecretsAgent is Secrets for the agent's open tunnel, ErrNoTunnel when
+// it has none.
+func SecretsAgent(ctx context.Context, h *Hub, agent pki.Identity, run int64) (DotfilesAnswer, error) {
+	t, ok := h.Get(agent)
+	if !ok {
+		return DotfilesAnswer{}, ErrNoTunnel
+	}
+	return t.Secrets(ctx, run)
 }
 
 // open opens a stream with the header and returns it once the agent has
