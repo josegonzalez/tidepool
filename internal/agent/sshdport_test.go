@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -1068,5 +1069,100 @@ func TestTakenPortAfterStart(t *testing.T) {
 	}
 	if !s.sup.lost() {
 		t.Error("the supervisor doesn't know")
+	}
+}
+
+// TestReloadFollowsSSHD: another sshd that starts while the one that was
+// told starts over isn't taken for it, whatever addresses either has.
+func TestReloadFollowsSSHD(t *testing.T) {
+	t.Parallel()
+	const altV4, altV6 = "00000000:07E6", "00000000000000000000000000000000:07E6"
+	other := []string{"-f", "/tmp/other"}
+	type sshd struct {
+		args  []string
+		addrs []string
+	}
+	for name, tc := range map[string]struct {
+		// stays says that the sshd goes on in its process, with the
+		// addresses in own. The others start in the order they are in.
+		stays  bool
+		own    []string
+		others []sshd
+		// read is which has read the settings then, -1 for the one that
+		// stays and -2 for none, and lost what the agent says it lost.
+		read int
+		lost string
+	}{
+		"in its process":               {stays: true, own: []string{anyV4, anyV6}, others: []sshd{{nil, []string{altV4, altV6, loV4}}}, read: -1},
+		"in another":                   {others: []sshd{{[]string{"-p", "2022"}, []string{altV4, altV6}}, {nil, []string{anyV4, anyV6}}}, read: 1},
+		"with fewer addresses":         {stays: true, own: []string{anyV6}, others: []sshd{{nil, []string{altV4, altV6}}}, read: -1, lost: "no longer listens on " + v4},
+		"with fewer in another":        {others: []sshd{{nil, []string{altV4, altV6}}, {nil, []string{anyV6}}}, read: 1, lost: "no longer listens on " + v4},
+		"another took one":             {stays: true, own: []string{anyV6}, others: []sshd{{nil, []string{anyV4, altV4, altV6}}}, read: -1, lost: "another process took " + v4},
+		"another took one, in another": {others: []sshd{{other, []string{anyV4, altV4, altV6}}, {nil, []string{anyV6}}}, read: 1, lost: "another process took " + v4},
+		"not listening yet":            {stays: true, others: []sshd{{nil, []string{anyV4, anyV6}}}, read: -2},
+		"gone":                         {others: []sshd{{nil, []string{altV4, altV6}}}, read: -2},
+		"gone, with other settings":    {others: []sshd{{other, []string{anyV4, anyV6}}}, read: -2},
+	} {
+		s, m := newSteps(t)
+		m.RemoveAll("/usr/bin/systemctl")
+		s.clock = clock.NewFake(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+		overlapping(&s, m, v4, v6)
+		pid := m.SSHD(22)
+		addresses(m, pid, 100, []string{anyV4, anyV6})
+		var inodes [][]string
+		m.OnKill = func(int, syscall.Signal) {
+			all := []sshd{{nil, tc.own}}
+			pids := []int{pid}
+			for _, o := range tc.others {
+				all, pids = append(all, o), append(pids, m.SSHD(22, o.args...))
+			}
+			tcp, inode := "  sl  local_address rem_address   st\n", 200
+			for i, o := range all {
+				m.RemoveAll(procPath(pids[i], "fd"))
+				m.Link("/dev/null", procPath(pids[i], "fd/0"))
+				var has []string
+				for j, a := range o.addrs {
+					tcp += fmt.Sprintf("   0: %s 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %d 1 0 100 0 0 10 0\n", a, inode)
+					m.Link(fmt.Sprintf("socket:[%d]", inode), procPath(pids[i], "fd/"+strconv.Itoa(3+j)))
+					has = append(has, strconv.Itoa(inode))
+					inode++
+				}
+				inodes = append(inodes, has)
+			}
+			if !tc.stays {
+				m.Exit(pid)
+			}
+			m.Write("/proc/net/tcp", tcp)
+		}
+		var state reloadState
+		var err error
+		asked := 0
+		sys := s.sys.(HostSystem)
+		run := sys.Command
+		sys.Command = func(ctx context.Context, out io.Writer, name string, args ...string) error {
+			if slices.Contains(args, "-T") {
+				asked++
+			}
+			return run(ctx, out, name, args...)
+		}
+		s.sys = sys
+		advancing(s.clock.(*clock.Fake), func() { _, state, err = s.reloadSSHD(t.Context()) })
+		// However often it looks during the wait, it reads the settings once.
+		if asked > 8 {
+			t.Errorf("%s: sshd -T ran %d times", name, asked)
+		}
+		n, _ := s.told()
+		if tc.read == -2 {
+			if err != nil || state == sshdTold || len(n.Read) != 0 {
+				t.Errorf("%s: %v, %v, read %v", name, state, err, n.Read)
+			}
+			continue
+		}
+		if tc.lost == "" && (err != nil || state != sshdTold) || tc.lost != "" && (err == nil || !strings.Contains(err.Error(), tc.lost)) {
+			t.Errorf("%s: %v, %v", name, state, err)
+		}
+		if got := slices.Sorted(maps.Keys(n.Read)); !slices.Equal(got, inodes[tc.read+1]) {
+			t.Errorf("%s: %v read the settings, want %v", name, got, inodes[tc.read+1])
+		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -381,16 +382,33 @@ func parseListener(v string) (netip.AddrPort, bool) {
 // more. An sshd that had none its settings name got its own from its
 // command line.
 func (s steps) lostAddrs(ctx context.Context, sockets map[string]int, want []string) []string {
+	return s.lostOf(sockets, want, s.namedAddrs(ctx))
+}
+
+// namedAddrs are the addresses that sshd's settings name, read once, when
+// they are first asked for: sshd -T takes a while, and a wait
+// checks sshd again and again.
+func (s steps) namedAddrs(ctx context.Context) func() []string {
+	return sync.OnceValue(func() []string {
+		sshd, err := s.sys.LookPath("sshd")
+		if err != nil {
+			return nil
+		}
+		var out []string
+		for _, a := range s.sshdAddrs(ctx, sshd) {
+			out = append(out, a.String())
+		}
+		return out
+	})
+}
+
+// lostOf is lostAddrs with the addresses that sshd's settings name.
+func (s steps) lostOf(sockets map[string]int, want []string, names func() []string) []string {
 	lost := s.lacks(want, sockets)
 	if len(lost) == 0 {
 		return nil
 	}
-	var named []string
-	if sshd, err := s.sys.LookPath("sshd"); err == nil {
-		for _, a := range s.sshdAddrs(ctx, sshd) {
-			named = append(named, a.String())
-		}
-	}
+	named := names()
 	if len(named) > 0 && len(s.lacks(named, sockets)) == 0 {
 		return nil
 	}
@@ -506,8 +524,8 @@ func (s steps) lostError(lost []string, sockets map[string]int) lostAddrsError {
 // hasAll reports whether an sshd with these sockets has every address of
 // want that the machine has (lostAddrs). It leaves sshd's ports alone,
 // which sshd may be about to bind.
-func (s steps) hasAll(ctx context.Context, sockets map[string]int, want []string) bool {
-	return !slices.ContainsFunc(s.lostAddrs(ctx, sockets, want), func(a string) bool {
+func (s steps) hasAll(sockets map[string]int, want []string, names func() []string) bool {
+	return !slices.ContainsFunc(s.lostOf(sockets, want, names), func(a string) bool {
 		host, _, _ := net.SplitHostPort(a)
 		return !s.ownDoing(a, sockets) && !errors.Is(s.sys.CanListen(net.JoinHostPort(host, "0")), syscall.EADDRNOTAVAIL)
 	})
@@ -648,12 +666,12 @@ func (s steps) reloadUnit(ctx context.Context, systemctl, unit string) (string, 
 	if len(l.sockets) == 0 {
 		return reloadedSSHD, sshdTold, nil
 	}
-	now := l
+	now, names := l, s.namedAddrs(ctx)
 	// systemctl may return before sshd listens again, on one address after
 	// the other.
 	if !kept && !s.await(ctx, func() bool {
 		now = s.unitSSHD(ctx, systemctl, unit)
-		return len(now.sockets) > 0 && now.newSince(before) && s.hasAll(ctx, now.sockets, had)
+		return len(now.sockets) > 0 && now.newSince(before) && s.hasAll(now.sockets, had, names)
 	}) {
 		if err := ctx.Err(); err != nil {
 			return "", sshdUntold, err
