@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -440,12 +441,18 @@ type sshClient struct {
 // run runs command on the server named target through the gateway and
 // returns its stdout and stderr.
 func (c sshClient) run(target, command string) (string, string, error) {
-	cmd := exec.Command("ssh", "-F", "none", "-p", c.port, "-i", c.key,
+	return c.runInput(context.Background(), target, nil, command)
+}
+
+// runInput is run with the command's input, none when it is nil, until
+// ctx ends.
+func (c sshClient) runInput(ctx context.Context, target string, in io.Reader, command string) (string, string, error) {
+	cmd := exec.CommandContext(ctx, "ssh", "-F", "none", "-p", c.port, "-i", c.key,
 		"-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30",
 		"-o", "UserKnownHostsFile="+c.knownHosts, "-o", "StrictHostKeyChecking=accept-new",
 		"-o", "LogLevel=ERROR", target+"@127.0.0.1", command)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, &stdout, &stderr
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err
 }

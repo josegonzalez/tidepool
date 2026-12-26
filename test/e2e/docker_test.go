@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -324,6 +325,7 @@ const (
 // stepConnect runs a command on the server through the gateway with the
 // OpenSSH client.
 func stepConnect(t *testing.T, s *suite) {
+	checkInput(t, s)
 	stdout, stderr, err := s.ssh.run(s.vm.Name, markerCommand)
 	if err != nil {
 		t.Fatalf("ssh %s: %v\nstdout:\n%s\nstderr:\n%s", s.vm.Name, err, stdout, stderr)
@@ -334,6 +336,21 @@ func stepConnect(t *testing.T, s *suite) {
 		t.Fatalf("ssh printed %q, want %s and the owner's login\nstderr:\n%s", stdout, marker, stderr)
 	}
 	s.login = lines[1]
+}
+
+// checkInput checks that a command on the server reads the user's input
+// and its end, also when it is empty and ends at once.
+func checkInput(t *testing.T, s *suite) {
+	t.Helper()
+	for _, in := range []string{"", "\n\nx"} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		out, stderr, err := s.ssh.runInput(ctx, s.vm.Name, strings.NewReader(in), "cat; echo ended")
+		cancel()
+		s.sessions++
+		if err != nil || out != in+"ended\n" {
+			t.Fatalf("cat of %q printed %q, %v\nstderr:\n%s", in, out, err, stderr)
+		}
+	}
 }
 
 // stepRecording finds the session, waits for its recording to be kept,
