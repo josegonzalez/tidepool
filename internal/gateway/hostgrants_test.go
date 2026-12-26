@@ -262,6 +262,35 @@ func TestSudoGrantWithoutSudo(t *testing.T) {
 	}
 }
 
+// TestLateGrantWarning checks that a warning that comes only after the
+// grant ended closes the connection, as the check at the end would.
+func TestLateGrantWarning(t *testing.T) {
+	t.Parallel()
+	h := newAccountEnv(t, false)
+	first := h.mustDial("db-1", h.key)
+	tm := command(t, first, "hang")
+	h.grant("g1", "@self", true, time.Hour)
+	if !newWhoami(h.mustDial("db-1", h.key)) {
+		t.Fatal("a connection with sudo opens nothing")
+	}
+	conns := h.gw.userConns(h.ivy.ID, "")
+	var ends time.Time
+	for _, c := range conns {
+		c.mu.Lock()
+		ends = c.reg.grant.ends
+		for _, tm := range c.reg.grant.timers {
+			tm.Stop()
+		}
+		c.mu.Unlock()
+	}
+	h.clock.Advance(time.Hour)
+	for _, c := range conns {
+		go h.gw.warnGrant(c, h.ivy.ID, ends, time.Minute)
+	}
+	tm.expect(`your grant for sudo on host "db-1" ended`)
+	waitClosed(t, first)
+}
+
 // TestSudoAfterAnError checks that an account counts as having sudo when
 // its agent failed, as it may have given it.
 func TestSudoAfterAnError(t *testing.T) {

@@ -114,7 +114,8 @@ func (s *Server) warnGrant(c *conn, userID string, ends time.Time, left time.Dur
 		return
 	}
 	if now, ok := a.Ends(t.Login, sudo); !ok || !now.Equal(ends) {
-		s.watchGrant(c, userID, a)
+		// The grant may have ended already, when the warning comes late.
+		s.checkHost(context.Background(), c, userID)
 		return
 	}
 	what := "your grant for " + shown(t.Login)
