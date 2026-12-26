@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,6 +34,18 @@ type workerMessage struct {
 
 // progressEvery is how often a worker says at most that it gets on.
 const progressEvery = 10 * time.Second
+
+// A worker may say maxProgress times at once that it gets on, as when the
+// agent was slow to read, and then once each progressRefill. One that says
+// it more often isn't the agent's own.
+const (
+	maxProgress    = 100
+	progressRefill = time.Second
+)
+
+// maxWorkerError bounds what Drive's errors say, which goes into the
+// agent's log and can hold anything the worker said.
+const maxWorkerError = 2 << 10
 
 // agentMessage is one line to the worker after the Job: the answer to a
 // presign.
@@ -120,8 +133,19 @@ func sometimes(now func() time.Time, f func()) func() {
 
 // Drive is the agent's side: it sends job to the worker's stdin, w,
 // answers its presigns with broker, and returns its result, read from
-// its stdout, r.
+// its stdout, r. Its error is cut to maxWorkerError.
 func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker) (Result, error) {
+	res, err := drive(ctx, job, w, r, broker)
+	if err != nil {
+		if msg := err.Error(); len(msg) > maxWorkerError {
+			err = errWorker{msg: strings.ToValidUTF8(msg[:maxWorkerError], "")}
+		}
+	}
+	return res, err
+}
+
+// drive is Drive with its errors whole.
+func drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker) (Result, error) {
 	lw := &lineWriter{w: w}
 	job.Progress = job.OnProgress != nil
 	gotOn := func() {
@@ -133,6 +157,7 @@ func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker
 		return Result{}, fmt.Errorf("homesync: starting the worker: %w", err)
 	}
 	br := bufio.NewReaderSize(r, 64<<10)
+	said := newAllowance(job.Now)
 	for {
 		line, err := readLine(br)
 		if err != nil {
@@ -141,6 +166,9 @@ func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker
 		var m workerMessage
 		if err := json.Unmarshal(line, &m); err != nil {
 			return Result{}, fmt.Errorf("homesync: the worker's answer isn't valid: %w", err)
+		}
+		if m.Progress && !said.take() {
+			return Result{}, errors.New("homesync: the worker says too often that it gets on")
 		}
 		gotOn()
 		switch {
@@ -164,6 +192,34 @@ func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker
 		// The wait for the control server's answer wasn't the worker's.
 		gotOn()
 	}
+}
+
+// allowance is what a worker may still say of its progress.
+type allowance struct {
+	now  func() time.Time
+	left int
+	at   time.Time
+}
+
+// newAllowance is a full allowance by now, time.Now when nil.
+func newAllowance(now func() time.Time) *allowance {
+	if now == nil {
+		now = time.Now
+	}
+	return &allowance{now: now, left: maxProgress, at: now()}
+}
+
+// take uses one up, and reports whether there was one.
+func (a *allowance) take() bool {
+	if n := a.now().Sub(a.at) / progressRefill; n > 0 {
+		a.left = int(min(maxProgress, time.Duration(a.left)+n))
+		a.at = a.at.Add(n * progressRefill)
+	}
+	if a.left == 0 {
+		return false
+	}
+	a.left--
+	return true
 }
 
 // readLine reads one line, at most maxWorkerLine bytes.
