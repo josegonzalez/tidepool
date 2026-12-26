@@ -184,16 +184,23 @@ func (l loginShell) ensure(ctx context.Context, login string) error {
 
 // set reports whether login's shell is Tidepool's.
 func (l loginShell) set(login string) bool {
+	shell, _ := l.current(login)
+	return shell == directsession.ShellPath
+}
+
+// current is login's shell, and false when there is no such account or it
+// can't be told.
+func (l loginShell) current(login string) (string, bool) {
 	passwd, err := l.sys.ReadFile(passwdFile)
 	if err != nil {
-		return false
+		return "", false
 	}
 	for line := range strings.Lines(string(passwd)) {
 		if f := strings.Split(strings.TrimSuffix(line, "\n"), ":"); len(f) == 7 && f[0] == login {
-			return f[6] == directsession.ShellPath
+			return f[6], true
 		}
 	}
-	return false
+	return "", false
 }
 
 // named is the account's own shell as the agent named it before, or the

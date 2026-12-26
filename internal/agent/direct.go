@@ -74,9 +74,16 @@ type directSessions struct {
 	backoff  Backoff
 	// gateway keeps which of sshd's connections are the gateway's.
 	gateway *gatewayConns
-	// applying is held while a plan is applied, and by settle. Only under
-	// it does a revocation start.
+	// applying is held while an account's keys are written, and by settle.
+	// Only under it does a revocation start. It guards want.
 	applying sync.Mutex
+	// want is the access that isn't in place yet, nil when there is none,
+	// and placing wakes what puts it in place (keepPlacing). setting is
+	// held while that sets the login shell, which can take minutes, and
+	// taken before applying.
+	want    *access
+	placing chan struct{}
+	setting sync.Mutex
 	// ending waits for the revocations under way.
 	ending sync.WaitGroup
 	// revoking are the accounts whose access was taken away and whose
@@ -124,7 +131,7 @@ func newDirectSessions(sys System, stateDir, self, socket string, c clock.Clock,
 		self = DefaultExecutable
 	}
 	d := &directSessions{sys: sys, stateDir: stateDir, self: self, socket: socket, clock: c, log: log, backoff: b,
-		kick: make(chan struct{}, 1), ready: make(chan struct{}), sent: map[string]*sentState{}, revoking: map[revokee]*underWay{}, uptime: sinceBoot, gateway: newGatewayConns(sys, c, log)}
+		kick: make(chan struct{}, 1), placing: make(chan struct{}, 1), ready: make(chan struct{}), sent: map[string]*sentState{}, revoking: map[revokee]*underWay{}, uptime: sinceBoot, gateway: newGatewayConns(sys, c, log)}
 	if b, err := os.ReadFile(filepath.Join(stateDir, directStateName)); err == nil { //nolint:gosec // G304: the agent's own state folder
 		_ = json.Unmarshal(b, &d.cfg)
 	}
@@ -133,7 +140,7 @@ func newDirectSessions(sys System, stateDir, self, socket string, c clock.Clock,
 }
 
 // heldBack starts the line of a key that the account keeps but that logs
-// nobody in for now (apply). sshd takes it for a comment.
+// nobody in for now (share). sshd takes it for a comment.
 const heldBack = "#held back: "
 
 // written is each key's options in the keys an earlier agent wrote for
@@ -186,77 +193,209 @@ func (d *directSessions) changed() {
 	}
 }
 
-// apply takes what a plan says for direct sessions: the recording policy
+// access is what an account's keys file should let in.
+type access struct {
+	cfg  directConfig
+	keys []string
+	// opts are the options of each key, "" for those it had, as of keys
+	// that were held back when the agent started.
+	opts string
+}
+
+// follow takes what a plan says for direct sessions: the recording policy
 // and the account, kept in the state directory, and the owner's keys,
 // written for sshd, none when the template doesn't allow direct access.
 //
-// What the plan takes away goes first, since setting the login shell can
-// take minutes. Until the shell is Tidepool's, access stays as the last
-// plan had it, less that: the keys and forwardings both have. A login
-// with another shell could skip the recorder, so meanwhile those keys are
-// held back, whatever the policy: they log nobody in, and end no session.
-//
-// It returns an error when the plan's keys aren't all in place and it
-// should be applied again.
-func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
+// What the plan takes away goes at once. The rest is in place on return
+// unless the account's login shell has to be changed, which can take
+// minutes, or something fails: keepPlacing then sees to it.
+func (d *directSessions) follow(p gen.AgentBootstrap, serverID string) {
+	d.take(p, serverID)
+	if sh, ok := (loginShell{sys: d.sys, self: d.self}).current(p.Account.Login); (!ok || sh == directsession.ShellPath) && d.setting.TryLock() {
+		err := d.placeNow()
+		d.setting.Unlock()
+		if err == nil {
+			return
+		}
+	}
+	d.wakePlacing()
+}
+
+// wakePlacing has keepPlacing try now.
+func (d *directSessions) wakePlacing() {
+	select {
+	case d.placing <- struct{}{}:
+	default:
+	}
+}
+
+// take makes the plan's access the one wanted, and takes away what it
+// doesn't give.
+func (d *directSessions) take(p gen.AgentBootstrap, serverID string) {
 	d.applying.Lock()
 	defer d.applying.Unlock()
 	policy := recording.PolicyOutput
 	if p.Recording != nil {
 		policy = string(*p.Recording)
 	}
-	cfg := directConfig{ServerID: serverID, Login: p.Account.Login, UID: p.Account.Uid, Policy: policy}
+	w := &access{cfg: directConfig{ServerID: serverID, Login: p.Account.Login, UID: p.Account.Uid, Policy: policy}, opts: "restrict,pty"}
 	d.mu.Lock()
-	d.cfg = cfg
+	d.cfg = w.cfg
 	d.mu.Unlock()
-	if b, err := json.Marshal(cfg); err == nil {
+	if b, err := json.Marshal(w.cfg); err == nil {
 		if err := writeFile(d.stateDir, directStateName, b); err != nil {
 			d.log.Error("agent: saving the direct session settings", slog.String("error", err.Error()))
 		}
 	}
-	var keys []string
 	if p.DirectKeys != nil {
-		keys = *p.DirectKeys
+		w.keys = *p.DirectKeys
 	}
-	opts := "restrict,pty"
 	if p.DirectPortForwarding != nil && *p.DirectPortForwarding {
-		opts += ",port-forwarding"
+		w.opts += ",port-forwarding"
 	}
 	if p.DirectAgentForwarding != nil && *p.DirectAgentForwarding {
-		opts += ",agent-forwarding"
+		w.opts += ",agent-forwarding"
 	}
-	d.mu.Lock()
-	last := d.allowed
-	d.mu.Unlock()
-	// kept is what the last plan and this one share.
-	kept := func(fp string) (string, bool) {
-		had, ok := last[fp]
-		return common(opts, had), ok
+	d.want = w
+	// One that fails is tried again as the access is put in place.
+	_ = d.share(w)
+}
+
+// takeHeld makes the keys that an earlier agent held back the access
+// wanted, unless a plan came first, so that they log in again without the
+// control server: the last plan it read allowed them.
+func (d *directSessions) takeHeld() {
+	d.applying.Lock()
+	defer d.applying.Unlock()
+	cfg := d.config()
+	if d.want != nil || cfg.ServerID == "" || !loginRE.MatchString(cfg.Login) {
+		return
 	}
-	if len(keys) > 0 {
-		shell := loginShell{sys: d.sys, self: d.self}
-		if len(last) > 0 {
-			if err := d.grant(cfg, keys, kept, !shell.set(cfg.Login)); err != nil {
-				return err
-			}
+	b, err := d.sys.ReadFile(AuthorizedKeysDir + "/" + cfg.Login)
+	if err != nil {
+		return
+	}
+	w, held := &access{cfg: cfg}, false
+	for line := range strings.Lines(string(b)) {
+		key, back := strings.CutPrefix(strings.TrimSpace(line), heldBack)
+		if held = held || back; key != "" && !strings.HasPrefix(key, "#") {
+			w.keys = append(w.keys, key)
 		}
+	}
+	if held {
+		d.want = w
+		d.wakePlacing()
+	}
+}
+
+// keepPlacing puts the access wanted in place until ctx ends, trying again
+// with the agent's backoff, whether the control server is there or not.
+func (d *directSessions) keepPlacing(ctx context.Context) {
+	d.takeHeld()
+	wait := Backoff{Min: d.backoff.Min, Max: d.backoff.Max, Rand: d.backoff.Rand}
+	var retry <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.placing:
+		case <-retry:
+		}
+		retry = nil
+		if err := d.place(); err != nil {
+			after := wait.Next()
+			d.log.Warn("agent: direct access isn't as the plan says yet; trying again", slog.String("error", err.Error()),
+				slog.String("wait", after.String()))
+			retry = d.clock.After(after)
+			continue
+		}
+		wait.Reset()
+	}
+}
+
+// place puts the access wanted in place.
+func (d *directSessions) place() error {
+	d.setting.Lock()
+	defer d.setting.Unlock()
+	return d.placeNow()
+}
+
+// placeNow makes the account's login shell Tidepool's and then has the
+// wanted keys log in. Until the shell is, access stays as it was, less
+// what was taken away (share). A plan that comes meanwhile takes this
+// one's place, and is put in place after it. setting is held.
+func (d *directSessions) placeNow() error {
+	d.applying.Lock()
+	w := d.want
+	var err error
+	if w != nil {
+		err = d.share(w)
+	}
+	d.applying.Unlock()
+	if w == nil || err != nil {
+		return err
+	}
+	shell := loginShell{sys: d.sys, self: d.self}
+	if len(w.keys) > 0 {
 		// A key logs in only to an account whose login shell runs the
 		// recorder first; an account the account step hasn't made yet
 		// gets its keys once it has (steps.accountReady).
 		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
-		err := shell.ensure(ctx, cfg.Login)
+		err = shell.ensure(ctx, w.cfg.Login)
 		cancel()
-		switch {
-		case errors.Is(err, errNoAccount):
-			keys = nil
-		case err != nil:
-			hold := !shell.set(cfg.Login)
-			d.log.Error("agent: setting the login shell for direct access failed; no key is added until it is set",
-				slog.String("error", err.Error()), slog.Bool("logins_refused", hold))
-			return errors.Join(fmt.Errorf("setting the login shell for direct access: %w", err), d.grant(cfg, keys, kept, hold))
-		}
 	}
-	return d.grant(cfg, keys, func(string) (string, bool) { return opts, true }, false)
+	d.applying.Lock()
+	defer d.applying.Unlock()
+	if d.want != w {
+		return nil
+	}
+	keys := w.keys
+	switch {
+	case errors.Is(err, errNoAccount) && w.opts != "":
+		keys = nil
+	case err != nil:
+		d.log.Error("agent: setting the login shell for direct access failed; no key is added until it is set",
+			slog.String("error", err.Error()), slog.Bool("logins_refused", !shell.set(w.cfg.Login)))
+		return errors.Join(fmt.Errorf("setting the login shell for direct access: %w", err), d.share(w))
+	}
+	if err := d.grant(w.cfg, keys, d.granted(w, w.opts == ""), false); err != nil {
+		return err
+	}
+	d.want = nil
+	return nil
+}
+
+// granted gives each key the options w gives it, or with shared only
+// those the account's keys file has now.
+func (d *directSessions) granted(w *access, shared bool) func(fp string) (string, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	last := d.allowed
+	return func(fp string) (string, bool) {
+		if !shared {
+			return w.opts, true
+		}
+		had, ok := last[fp]
+		if w.opts == "" {
+			return had, ok
+		}
+		return common(w.opts, had), ok
+	}
+}
+
+// share has the account keep what it has and w gives too: the keys and
+// forwardings both have. A login with a shell that isn't Tidepool's could
+// skip the recorder, so with one those keys are held back, whatever the
+// policy: they log nobody in, and end no session. applying is held.
+func (d *directSessions) share(w *access) error {
+	d.mu.Lock()
+	had := len(d.allowed)
+	d.mu.Unlock()
+	if had == 0 && len(w.keys) > 0 || !loginRE.MatchString(w.cfg.Login) {
+		return nil
+	}
+	hold := len(w.keys) > 0 && !(loginShell{sys: d.sys, self: d.self}).set(w.cfg.Login)
+	return d.grant(w.cfg, w.keys, d.granted(w, true), hold)
 }
 
 // grant writes the account's keys file, of the keys that granted gives
@@ -307,13 +446,14 @@ func common(a, b string) string {
 	return strings.Join(slices.DeleteFunc(strings.Split(a, ","), func(o string) bool { return !slices.Contains(have, o) }), ",")
 }
 
-// settle has the plan being applied and the revocations under way end
-// before another process takes the agent's place, which wouldn't know of
-// them, and holds back the next plan's until release. It waits at most
+// settle has the access being put in place and the revocations under way
+// end before another process takes the agent's place, which wouldn't know
+// of them, and holds back the next plan's until release. It waits at most
 // endFor, as long as a revocation takes.
 func (d *directSessions) settle() (release func()) {
 	settled := make(chan struct{})
 	go func() {
+		d.setting.Lock()
 		d.applying.Lock()
 		d.ending.Wait()
 		close(settled)
@@ -324,7 +464,7 @@ func (d *directSessions) settle() (release func()) {
 		d.log.Warn("agent: restarting before the direct sessions whose access was taken away have ended")
 	}
 	return func() {
-		go func() { <-settled; d.applying.Unlock() }()
+		go func() { <-settled; d.applying.Unlock(); d.setting.Unlock() }()
 	}
 }
 
