@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 )
@@ -54,6 +57,7 @@ var steps = []step{
 	{"create", stepCreate},
 	{"connect", stepConnect},
 	{"recording", stepRecording},
+	{"starts", stepStarts},
 	{"devcontainer", stepDevcontainer},
 	{"direct", stepDirect},
 	{"sharing", stepSharing},
@@ -405,6 +409,48 @@ func stepRecording(t *testing.T, s *suite) {
 	if !strings.Contains(output, marker) {
 		t.Errorf("the recording's output %q doesn't hold %s", output, marker)
 	}
+}
+
+// stepStarts: a session channel starts one thing. sshd would take a
+// command after a subsystem it doesn't have, and the session's row would
+// still name that one. A client that sends a command, its input and the
+// channel's close without waiting for an answer has the command read all
+// of the input.
+func stepStarts(t *testing.T, s *suite) {
+	c := gatewayClient(t, s, s.vm.Name)
+	defer func() { _ = c.Close() }()
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.RequestSubsystem("tidepool-e2e-none"); err == nil {
+		t.Error("sshd started a subsystem it doesn't have")
+	}
+	if out, err := sess.CombinedOutput("echo ran"); err == nil || len(out) > 0 {
+		t.Errorf("a command after a refused subsystem printed %q, %v", out, err)
+	}
+	_ = sess.Close()
+
+	const file = "/tmp/tidepool-e2e-input"
+	want := strings.Repeat("some input\n", 20_000)
+	ch, reqs, err := c.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ssh.DiscardRequests(reqs)
+	if _, err := ch.SendRequest("exec", false, ssh.Marshal(struct{ Command string }{"cat > " + file})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(ch, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the command reading its input", func() (bool, string) {
+		out, _ := exec.Command("docker", "exec", s.container(t), "cat", file).Output()
+		return string(out) == want, fmt.Sprintf("it read %d bytes of %d", len(out), len(want))
+	})
 }
 
 // playCast checks an asciicast v2 recording and returns its output.

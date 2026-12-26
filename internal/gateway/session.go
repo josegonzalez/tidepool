@@ -452,7 +452,7 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	exit := sync.OnceFunc(func() { close(exited) })
 	go func() {
 		data.Wait()
-		holdEnd(exited, clk)
+		holdEnd(exited, exitWait, clk)
 		close(held)
 		t.waitTold()
 		t.eofMu.Lock()
@@ -469,7 +469,9 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	if started {
 		begin()
 	}
+	inputEnded := make(chan struct{})
 	go func() {
+		defer close(inputEnded)
 		<-begun
 		_, _ = io.Copy(up, tapReader{t, down})
 		// A read-write joiner's input can't race the end of the input.
@@ -489,6 +491,13 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 			}
 		}, &t.turn, true)
 		t.userGone.Store(true)
+		select {
+		case <-begun:
+			// What the user sent before they closed the channel is
+			// still the command's to read.
+			holdEnd(inputEnded, inputWait, clk)
+		default:
+		}
 		_ = up.Close()
 		begin()
 	}()
@@ -523,12 +532,16 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 // the end of the output that much later.
 const exitWait = time.Second
 
-// holdEnd waits until exited is closed, for exitWait at most.
-func holdEnd(exited <-chan struct{}, clk clock.Clock) {
-	timer := clk.NewTimer(exitWait)
+// inputWait is how long the close of the user's channel waits for the
+// input before it to reach the server, whose command may not read it.
+const inputWait = time.Second
+
+// holdEnd waits until done is closed, for limit at most.
+func holdEnd(done <-chan struct{}, limit time.Duration, clk clock.Clock) {
+	timer := clk.NewTimer(limit)
 	defer timer.Stop()
 	select {
-	case <-exited:
+	case <-done:
 	case <-timer.C():
 	}
 }
