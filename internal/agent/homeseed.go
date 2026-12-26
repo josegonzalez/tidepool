@@ -393,7 +393,6 @@ func execWriterWait(self string, w writeWaits) homeWriter {
 			if err != nil {
 				return homeseed.Result{}, err
 			}
-			defer func() { _ = pr.Close() }()
 			go func() {
 				_ = json.NewEncoder(pw).Encode(paths)
 				_ = pw.Close()
@@ -435,7 +434,7 @@ var errUnsaid = errors.New("the writer ended without saying what it wrote")
 // runHomeWrite runs home-write with the arguments and reads the JSON it
 // prints into res, also when it failed after it printed it. One that
 // hasn't ended w.stays after ctx did is left (runWithin). what is what it
-// does, for its errors.
+// does, for its errors. It closes extra, the files the writer gets.
 func runHomeWrite(ctx context.Context, w writeWaits, what, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
 	cmd := exec.CommandContext(ctx, self, args...) // #nosec G204 -- the agent's own binary, without a shell.
 	cmd.Dir = "/"
@@ -453,9 +452,10 @@ func runHomeWrite(ctx context.Context, w writeWaits, what, self string, a gen.Ag
 	case euid == 0:
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: []uint32{}} // #nosec G115 -- checked above 0.
 	case euid != a.Uid:
+		closeFiles(extra...)
 		return fmt.Errorf("the agent runs as uid %d, so it can't write uid %d's home", euid, a.Uid)
 	}
-	err := runWithin(ctx, cmd.Run, w.stays)
+	err := runWithin(ctx, runFiles(cmd, extra...), w.stays)
 	if errors.Is(err, errStays) {
 		return fmt.Errorf("%s: %w", what, &staysError{also: []error{errUnsaid, ctx.Err()}})
 	}

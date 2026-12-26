@@ -239,7 +239,7 @@ func (h HostSystem) RunTTY(ctx context.Context, out io.Writer, name string, args
 	if err != nil {
 		return fmt.Errorf("opening a terminal: %w", err)
 	}
-	defer func() { _, _ = ptm.Close(), tty.Close() }()
+	defer func() { _ = ptm.Close() }()
 	return h.runCommand(ctx, out, tty, name, args...)
 }
 
@@ -494,22 +494,21 @@ const outputKeep = 64 << 10
 // up nor dies writing to a closed pipe; the end of the file is copied to
 // out once the command exits, and the file removed (the child keeps
 // writing to it unlinked). tty, when it isn't nil, is the command's
-// terminal, which it reads from. A command that is still there stays
+// terminal, which it reads from, and which runCommand closes. A command that is still there stays
 // after ctx ended is left (runWithin).
 func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, stays time.Duration, name string, args ...string) error {
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
+			closeFiles(tty)
 			return err
 		}
 	}
 	f, err := os.CreateTemp(dir, "command-*.out")
 	if err != nil {
+		closeFiles(tty)
 		return err
 	}
-	defer func() {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-	}()
+	defer func() { _ = os.Remove(f.Name()) }()
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the agent's own commands, with arguments, no shell.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8"}
@@ -521,7 +520,7 @@ func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, st
 		cmd.Stdin = tty
 		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty = false, true, true
 	}
-	err = runWithin(ctx, cmd.Run, stays)
+	err = runWithin(ctx, runFiles(cmd, f, tty), stays)
 	copyTail(out, f.Name())
 	return err
 }

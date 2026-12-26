@@ -131,10 +131,7 @@ func execOwnerWait(dir string, asked, stays time.Duration) OwnerRunner {
 		if err != nil {
 			return err
 		}
-		defer func() {
-			_ = f.Close()
-			_ = os.Remove(f.Name())
-		}()
+		defer func() { _ = os.Remove(f.Name()) }()
 		name, args := c.Name, c.Args
 		if c.Dir != "" {
 			name, args = "/bin/sh", append([]string{"-c", inDir, "sh", c.Dir, c.Name}, c.Args...)
@@ -157,9 +154,10 @@ func execOwnerWait(dir string, asked, stays time.Duration) OwnerRunner {
 		case euid == 0:
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: c.Groups} // #nosec G115 -- checked above 0.
 		case euid != a.Uid:
+			closeFiles(f)
 			return fmt.Errorf("the agent runs as uid %d, so it can't run commands as uid %d", euid, a.Uid)
 		}
-		err = runWithin(ctx, cmd.Run, wait)
+		err = runWithin(ctx, runFiles(cmd, f), wait)
 		copyTail(out, f.Name())
 		return err
 	}

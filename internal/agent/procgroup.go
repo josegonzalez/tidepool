@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -78,6 +79,25 @@ func runWithin(ctx context.Context, run func() error, wait time.Duration) error 
 		return err
 	case <-late.C:
 		return &staysError{also: []error{ctx.Err()}}
+	}
+}
+
+// runFiles is cmd's Run for runWithin, which closes the files the command
+// was given once it ended. A command that is left may still be starting
+// with them, so whoever started it doesn't close them.
+func runFiles(cmd *exec.Cmd, files ...*os.File) func() error {
+	return func() error {
+		defer closeFiles(files...)
+		return cmd.Run()
+	}
+}
+
+// closeFiles closes the files that aren't nil.
+func closeFiles(files ...*os.File) {
+	for _, f := range files {
+		if f != nil {
+			_ = f.Close()
+		}
 	}
 }
 
