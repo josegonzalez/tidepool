@@ -6325,6 +6325,49 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/breakglass/check:
+    post:
+      operationId: checkBreakGlass
+      tags: [Hosts]
+      summary: Check what breaking glass gives
+      description: |
+        The hosts that `POST /api/breakglass` with the same body would give
+        the caller access to now, with those where they have it already
+        without a grant, for a client to show before it asks to go on. What
+        that would refuse is refused here in the same way. It gives nothing
+        and tells nobody.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessRequestCreate"
+      responses:
+        "200":
+          description: The hosts.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassCheck"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/breakglass-reviews:
     get:
       operationId: listBreakGlassReviews
@@ -16223,6 +16266,28 @@ components:
           type: string
         name:
           type: string
+    BreakGlassCheck:
+      type: object
+      additionalProperties: false
+      required: [hosts]
+      properties:
+        hosts:
+          type: array
+          description: By name.
+          items:
+            $ref: "#/components/schemas/BreakGlassCheckHost"
+    BreakGlassCheckHost:
+      type: object
+      additionalProperties: false
+      required: [id, name, have_already]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        have_already:
+          type: boolean
+          description: Whether the caller has the login there, and sudo when they ask for it, without a grant.
     BreakGlassUse:
       type: object
       description: A break-glass grant as its user sees it (PRD §7.35.7).

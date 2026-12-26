@@ -237,6 +237,7 @@ var DefaultRules = map[string]Rule{
 	"DELETE /api/access-grants/{id}":                        {Scope: ScopeVMControl},
 	"GET /api/breakglass":                                   ruleRead,
 	"POST /api/breakglass":                                  {Scope: ScopeVMControl},
+	"POST /api/breakglass/check":                            {Scope: ScopeVMControl},
 	"GET /api/admin/breakglass-reviews":                     ruleAdmin,
 	"GET /api/admin/breakglass-reviews/{id}":                ruleAdmin,
 	"POST /api/admin/breakglass-reviews/{id}":               ruleAdmin,

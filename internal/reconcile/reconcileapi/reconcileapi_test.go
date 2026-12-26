@@ -326,8 +326,19 @@ func TestBreakGlassReviews(t *testing.T) {
 	if out := h.list(); out.BreakglassReviewsTotal != 1 || len(out.BreakglassReviews) != 1 || out.BreakglassReviews[0].Reason != "INC-412" {
 		t.Errorf("reviews = %+v", out.BreakglassReviews)
 	}
-	if _, err := h.Store.DB().Exec(`DROP TABLE breakglass_reviews`); err != nil {
-		t.Fatal(err)
+	// A part that can't be read fails the list, rather than look empty.
+	for name, q := range map[string][2]string{
+		"reviews":         {`ALTER TABLE breakglass_reviews RENAME TO away`, `ALTER TABLE away RENAME TO breakglass_reviews`},
+		"stuck jobs":      {`ALTER TABLE jobs RENAME TO away`, `ALTER TABLE away RENAME TO jobs`},
+		"held servers":    {`ALTER TABLE vms RENAME COLUMN sync_held_at TO away`, `ALTER TABLE vms RENAME COLUMN away TO sync_held_at`},
+		"failing secrets": {`ALTER TABLE vms RENAME COLUMN secrets_failures TO away`, `ALTER TABLE vms RENAME COLUMN away TO secrets_failures`},
+	} {
+		if _, err := h.Store.DB().Exec(q[0]); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		h.send("ada", http.MethodGet, "/api/admin/needs-attention", "", http.StatusInternalServerError)
+		if _, err := h.Store.DB().Exec(q[1]); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
-	h.send("ada", http.MethodGet, "/api/admin/needs-attention", "", http.StatusInternalServerError)
 }

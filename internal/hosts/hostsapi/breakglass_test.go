@@ -38,11 +38,20 @@ func TestBreakGlass(t *testing.T) {
 		if c := code(t, h.expect(tc.who, http.MethodPost, all, tc.body, tc.status)); tc.code != "" && c != tc.code {
 			t.Errorf("%s with %s = %s", tc.who, tc.body, c)
 		}
+		// The check says the same.
+		if c := code(t, h.expect(tc.who, http.MethodPost, all+"/check", tc.body, tc.status)); tc.code != "" && c != tc.code {
+			t.Errorf("checking %s with %s = %s", tc.who, tc.body, c)
+		}
 	}
 	var hosts gen.HostList
 	h.expect("bob", http.MethodGet, "/api/hosts", "", http.StatusOK).JSON(t, &hosts)
 	if len(hosts.Items) != 1 || !hosts.Items[0].Access.CanBreakGlass {
 		t.Errorf("hosts = %+v", hosts)
+	}
+	var check gen.BreakGlassCheck
+	h.expect("bob", http.MethodPost, all+"/check", ask, http.StatusOK).JSON(t, &check)
+	if len(check.Hosts) != 1 || check.Hosts[0].Name != "nas" || check.Hosts[0].HaveAlready {
+		t.Errorf("check = %+v", check)
 	}
 	var u gen.BreakGlassUse
 	h.expect("bob", http.MethodPost, all, ask, http.StatusCreated).JSON(t, &u)

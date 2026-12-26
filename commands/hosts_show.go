@@ -69,6 +69,9 @@ func hostText(h gen.Host) string {
 	}
 	if h.Access != nil {
 		out += "\nYou can use:  " + hostLoginsText(h.Access.Logins, h.Access.AnyLogin) + "\nYou can ask:  " + hostLoginsText(h.Access.CanRequest, h.Access.CanRequestAny)
+		if h.Access.CanBreakGlass {
+			out += "; in an emergency also without an approval (tidepool breakglass " + h.Name + ")"
+		}
 	}
 	return printable(out)
 }

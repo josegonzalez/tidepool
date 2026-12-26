@@ -361,6 +361,18 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"access revoke": func() (cli.Command, error) {
 			return &AccessRevokeCommand{apiCommand: api()}, nil
 		},
+		"access complete-review": func() (cli.Command, error) {
+			return &AccessCompleteReviewCommand{apiCommand: api()}, nil
+		},
+		"access show-review": func() (cli.Command, error) {
+			return &AccessShowReviewCommand{apiCommand: api()}, nil
+		},
+		"access reviews": func() (cli.Command, error) {
+			return &AccessReviewsCommand{apiCommand: api()}, nil
+		},
+		"breakglass": func() (cli.Command, error) {
+			return &BreakglassCommand{apiCommand: api()}, nil
+		},
 		"host-profiles list": func() (cli.Command, error) {
 			return &HostProfilesListCommand{apiCommand: api()}, nil
 		},

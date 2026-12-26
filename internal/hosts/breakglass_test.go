@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -453,6 +454,43 @@ func (e *requestEnv) host(id string) Host {
 		e.t.Fatal(err)
 	}
 	return h
+}
+
+// TestCheckBreakGlass checks that it says what BreakGlass would do.
+func TestCheckBreakGlass(t *testing.T) {
+	t.Parallel()
+	e := glassEnv(t)
+	bob := e.users["bob"]
+	bob.Perms.HostLogins = []permissions.HostLogin{{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"root"}}}
+	e.users["bob"] = bob
+	e.agentHost("h4", "h4", e.profile("standing", `{"login_mode":"mapped","breakglass":true}`).ID, map[string]string{"env": "prod"})
+	check := func(n NewRequest) (string, error) {
+		n.Duration, n.Reason = time.Hour, "x"
+		hs, err := e.svc.CheckBreakGlass(context.Background(), Caller{UserID: "bob"}, n)
+		var out []string
+		for _, h := range hs {
+			out = append(out, fmt.Sprintf("%s %s %v", h.ID, h.Name, h.Has))
+		}
+		return strings.Join(out, ", "), err
+	}
+	before := len(e.actions())
+	prod := permissions.Labels{"env": "prod"}
+	// h4 allows standing access, by which bob has root there.
+	if got, err := check(NewRequest{Labels: prod, Login: "root"}); err != nil || got != "h1 h1 false, h2 h2 false, h4 h4 true" {
+		t.Errorf("hosts = %q, %v", got, err)
+	}
+	if _, err := check(NewRequest{Host: "h4", Login: "root"}); !errors.Is(err, ErrHaveAccess) {
+		t.Errorf("what they have = %v", err)
+	}
+	if _, err := check(NewRequest{Host: "h1", Login: "root", Sudo: true}); err == nil {
+		t.Error("sudo for root")
+	}
+	if _, err := check(NewRequest{Host: "h1", Login: "nobody"}); !errors.Is(err, ErrCantBreakGlass) {
+		t.Errorf("what they can't ask for = %v", err)
+	}
+	if len(e.actions()) != before {
+		t.Errorf("a check is audited: %q", e.actions()[before:])
+	}
 }
 
 // TestBreakGlassAnHour checks that breaking glass in a loop ends.

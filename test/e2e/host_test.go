@@ -190,6 +190,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	h.certificate(t, s, "tidepool:host:"+mapped+":ada")
 	h.sh(t, "! "+login+" 2> /dev/null")
 	h.granted(t, s, mapped)
+	h.glass(t, s, mapped)
 	// An admin pasted the key for the other registration, so this one
 	// waits.
 	h.keys(t, s, gen.HostHostKeyStatePending)
@@ -567,6 +568,32 @@ func (h *host) granted(t *testing.T, s *suite, id string) {
 	}
 	if _, _, err := s.ssh.run(target, "true"); err == nil {
 		t.Error("logged in after the grant was ended")
+	}
+}
+
+// glass has the admin break glass on the agentless host, whose profile
+// records nothing, checks that the session is recorded all the same, and
+// completes the review as the only admin.
+func (h *host) glass(t *testing.T, s *suite, id string) {
+	t.Helper()
+	const target = "ada+e2e-mapped"
+	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": "e2e-glass",
+		"spec": map[string]any{"standing_access": false, "breakglass": true, "recording": "off"}}, http.StatusCreated, nil)
+	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+id, map[string]any{"profile": "e2e-glass"}, http.StatusOK, nil)
+	var use gen.BreakGlassUse
+	s.api.do(t, http.MethodPost, "/api/breakglass", map[string]any{"host": "e2e-mapped", "login": "ada", "duration_seconds": 600, "reason": "e2e"},
+		http.StatusCreated, &use)
+	if out, stderr, err := s.ssh.run(target, "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
+		t.Fatalf("ssh %s after breaking the glass: %q, %v\n%s", target, out, err, stderr)
+	}
+	s.api.do(t, http.MethodDelete, "/api/access-grants/"+use.Id, nil, http.StatusNoContent, nil)
+	if _, _, err := s.ssh.run(target, "true"); err == nil {
+		t.Error("logged in after the break-glass grant was ended")
+	}
+	var review gen.BreakGlassReview
+	s.api.do(t, http.MethodPost, "/api/admin/breakglass-reviews/"+use.Id, map[string]any{"outcome": "justified"}, http.StatusOK, &review)
+	if review.OwnReview == nil || !*review.OwnReview || review.Sessions == nil || len(*review.Sessions) != 1 || (*review.Sessions)[0].RecordingId == nil {
+		t.Errorf("the review = %+v", review)
 	}
 }
 
