@@ -25,6 +25,69 @@ func (e AccessPermissionSetsVia) Valid() bool {
 	}
 }
 
+// Defines values for AccessGrantSource.
+const (
+	Breakglass AccessGrantSource = "breakglass"
+	Jit        AccessGrantSource = "jit"
+)
+
+// Valid indicates whether the value is a known member of the AccessGrantSource enum.
+func (e AccessGrantSource) Valid() bool {
+	switch e {
+	case Breakglass:
+		return true
+	case Jit:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AccessRequestDecisionDecision.
+const (
+	Approve AccessRequestDecisionDecision = "approve"
+	Deny    AccessRequestDecisionDecision = "deny"
+)
+
+// Valid indicates whether the value is a known member of the AccessRequestDecisionDecision enum.
+func (e AccessRequestDecisionDecision) Valid() bool {
+	switch e {
+	case Approve:
+		return true
+	case Deny:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AccessRequestState.
+const (
+	AccessRequestStateApproved  AccessRequestState = "approved"
+	AccessRequestStateCancelled AccessRequestState = "cancelled"
+	AccessRequestStateDenied    AccessRequestState = "denied"
+	AccessRequestStateExpired   AccessRequestState = "expired"
+	AccessRequestStatePending   AccessRequestState = "pending"
+)
+
+// Valid indicates whether the value is a known member of the AccessRequestState enum.
+func (e AccessRequestState) Valid() bool {
+	switch e {
+	case AccessRequestStateApproved:
+		return true
+	case AccessRequestStateCancelled:
+		return true
+	case AccessRequestStateDenied:
+		return true
+	case AccessRequestStateExpired:
+		return true
+	case AccessRequestStatePending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivityKind.
 const (
 	ActivityKindJob       ActivityKind = "job"
@@ -681,15 +744,14 @@ func (e HostEnforcementPolicy) Valid() bool {
 
 // Defines values for HostEnforcementProblem.
 const (
-	HostEnforcementProblemAgentless        HostEnforcementProblem = "agentless"
-	HostEnforcementProblemCaNotTrusted     HostEnforcementProblem = "ca_not_trusted"
-	HostEnforcementProblemFailed           HostEnforcementProblem = "failed"
-	HostEnforcementProblemMatchBlock       HostEnforcementProblem = "match_block"
-	HostEnforcementProblemNoHostKey        HostEnforcementProblem = "no_host_key"
-	HostEnforcementProblemNoStandingAccess HostEnforcementProblem = "no_standing_access"
-	HostEnforcementProblemProfileProblems  HostEnforcementProblem = "profile_problems"
-	HostEnforcementProblemUnconfirmed      HostEnforcementProblem = "unconfirmed"
-	HostEnforcementProblemWaiting          HostEnforcementProblem = "waiting"
+	HostEnforcementProblemAgentless       HostEnforcementProblem = "agentless"
+	HostEnforcementProblemCaNotTrusted    HostEnforcementProblem = "ca_not_trusted"
+	HostEnforcementProblemFailed          HostEnforcementProblem = "failed"
+	HostEnforcementProblemMatchBlock      HostEnforcementProblem = "match_block"
+	HostEnforcementProblemNoHostKey       HostEnforcementProblem = "no_host_key"
+	HostEnforcementProblemProfileProblems HostEnforcementProblem = "profile_problems"
+	HostEnforcementProblemUnconfirmed     HostEnforcementProblem = "unconfirmed"
+	HostEnforcementProblemWaiting         HostEnforcementProblem = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the HostEnforcementProblem enum.
@@ -704,8 +766,6 @@ func (e HostEnforcementProblem) Valid() bool {
 	case HostEnforcementProblemMatchBlock:
 		return true
 	case HostEnforcementProblemNoHostKey:
-		return true
-	case HostEnforcementProblemNoStandingAccess:
 		return true
 	case HostEnforcementProblemProfileProblems:
 		return true
@@ -3334,6 +3394,165 @@ type Access struct {
 // AccessPermissionSetsVia defines model for Access.PermissionSets.Via.
 type AccessPermissionSetsVia string
 
+// AccessDecision defines model for AccessDecision.
+type AccessDecision struct {
+	// HostIds To approve, the hosts of the request that the approver was shown.
+	// The approval is for those of them they may approve for, and never
+	// for one that turned up since. Without it, it is for every host
+	// they may approve for now. Ignored to deny.
+	HostIds *[]string `json:"host_ids,omitempty"`
+
+	// Reason Why, for the requester, at most 500 characters on one line and
+	// without characters that change the text's direction; required to
+	// deny.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// AccessGrant defines model for AccessGrant.
+type AccessGrant struct {
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Hosts The hosts it counts on now, by name.
+	Hosts []AccessGrantHost `json:"hosts"`
+	Id    string            `json:"id"`
+
+	// Labels Host labels to match; `*` matches any value of the key, and no labels
+	// match every host. `os`, `arch` and `hostname` are what the machine says
+	// about itself: a compromised or malicious host can report anything, so
+	// don't grant access on them alone.
+	Labels *Labels `json:"labels,omitempty"`
+
+	// Login An account the hosts have, or `@self` for the user's own.
+	Login     string            `json:"login"`
+	RequestId *string           `json:"request_id,omitempty"`
+	Source    AccessGrantSource `json:"source"`
+	StartsAt  time.Time         `json:"starts_at"`
+	Sudo      bool              `json:"sudo"`
+	UserId    string            `json:"user_id"`
+	Username  string            `json:"username"`
+}
+
+// AccessGrantSource defines model for AccessGrant.Source.
+type AccessGrantSource string
+
+// AccessGrantHost defines model for AccessGrantHost.
+type AccessGrantHost struct {
+	// EndsAt When it ends there, which a shorter maximum duration of the host's profile can bring forward.
+	EndsAt time.Time `json:"ends_at"`
+	Id     string    `json:"id"`
+	Name   string    `json:"name"`
+}
+
+// AccessGrantList defines model for AccessGrantList.
+type AccessGrantList struct {
+	Items []AccessGrant `json:"items"`
+}
+
+// AccessRequest defines model for AccessRequest.
+type AccessRequest struct {
+	// CanDecide Whether the caller may approve or deny it now.
+	CanDecide bool      `json:"can_decide"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// DecidedAt When it stopped being pending.
+	DecidedAt       *time.Time              `json:"decided_at,omitempty"`
+	Decisions       []AccessRequestDecision `json:"decisions"`
+	DurationSeconds int64                   `json:"duration_seconds"`
+
+	// ExpiresAt When a pending request expires.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// GrantId The grant an approved request gave.
+	GrantId *string `json:"grant_id,omitempty"`
+
+	// HiddenHosts How many more hosts it is for: those an approver may not approve
+	// for, and those its requester can no longer see.
+	HiddenHosts int `json:"hidden_hosts"`
+
+	// Hosts The hosts it is for that the caller may know of. An approver sees those they may approve for.
+	Hosts []AccessRequestHost `json:"hosts"`
+	Id    string              `json:"id"`
+
+	// Labels Host labels to match; `*` matches any value of the key, and no labels
+	// match every host. `os`, `arch` and `hostname` are what the machine says
+	// about itself: a compromised or malicious host can report anything, so
+	// don't grant access on them alone.
+	Labels *Labels `json:"labels,omitempty"`
+
+	// Login An account the hosts have, or `@self` for the user's own.
+	Login  string             `json:"login"`
+	Reason string             `json:"reason"`
+	State  AccessRequestState `json:"state"`
+	Sudo   bool               `json:"sudo"`
+	UserId string             `json:"user_id"`
+
+	// Username Who asks.
+	Username string `json:"username"`
+}
+
+// AccessRequestCreate defines model for AccessRequestCreate.
+type AccessRequestCreate struct {
+	// DurationSeconds How long the grant lasts once approved, at least 60.
+	DurationSeconds int64 `json:"duration_seconds"`
+
+	// Host The host's id or name; or give `labels`.
+	Host *string `json:"host,omitempty"`
+
+	// Labels Host labels to match; `*` matches any value of the key, and no labels
+	// match every host. `os`, `arch` and `hostname` are what the machine says
+	// about itself: a compromised or malicious host can report anything, so
+	// don't grant access on them alone.
+	Labels *Labels `json:"labels,omitempty"`
+
+	// Login An account the host has, such as `deploy`, or `@self` for the caller's own.
+	Login string `json:"login"`
+
+	// Reason Why, for the approvers and the audit log, 1-500 characters on one line.
+	Reason string `json:"reason"`
+
+	// Sudo Whether to ask for sudo, for `@self` only.
+	Sudo *bool `json:"sudo,omitempty"`
+}
+
+// AccessRequestDecision defines model for AccessRequestDecision.
+type AccessRequestDecision struct {
+	At time.Time `json:"at"`
+
+	// Counts Whether it is an approval that counts now for some host it was for, because its approver may still approve there.
+	Counts   bool                          `json:"counts"`
+	Decision AccessRequestDecisionDecision `json:"decision"`
+	Reason   *string                       `json:"reason,omitempty"`
+	UserId   string                        `json:"user_id"`
+	Username string                        `json:"username"`
+}
+
+// AccessRequestDecisionDecision defines model for AccessRequestDecision.Decision.
+type AccessRequestDecisionDecision string
+
+// AccessRequestHost defines model for AccessRequestHost.
+type AccessRequestHost struct {
+	// Approvals How many approvers who may still approve for it have done so.
+	Approvals         int    `json:"approvals"`
+	ApprovalsRequired int    `json:"approvals_required"`
+	Id                string `json:"id"`
+
+	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
+	Labels HostLabels `json:"labels"`
+
+	// Lapsed Why the user can't have the login there any more; absent when they can. Such a host isn't covered.
+	Lapsed      *string `json:"lapsed,omitempty"`
+	Name        string  `json:"name"`
+	ProfileName string  `json:"profile_name"`
+}
+
+// AccessRequestList defines model for AccessRequestList.
+type AccessRequestList struct {
+	Items []AccessRequest `json:"items"`
+}
+
+// AccessRequestState defines model for AccessRequestState.
+type AccessRequestState string
+
 // ActivityActor Who did it; `system` with no id for automatic work.
 type ActivityActor struct {
 	Id   *string `json:"id,omitempty"`
@@ -4659,8 +4878,7 @@ type HostEnforcement struct {
 	// and `gateway_only`, it is what now keeps the gateway out too,
 	// and nothing reopens by itself. `agentless`: the host's sshd is
 	// its operator's to set up. `unconfirmed`: it waits for an admin to
-	// confirm it; a host that is `closed` stays so. `no_standing_access`:
-	// the profile lets nobody in through the gateway. `no_host_key`: no
+	// confirm it; a host that is `closed` stays so. `no_host_key`: no
 	// pinned host key.
 	// `ca_not_trusted`: its sshd doesn't follow the SSH CA.
 	// `match_block`: a Match block trusts another CA. `waiting`: the
@@ -4681,8 +4899,7 @@ type HostEnforcementPolicy string
 // and `gateway_only`, it is what now keeps the gateway out too,
 // and nothing reopens by itself. `agentless`: the host's sshd is
 // its operator's to set up. `unconfirmed`: it waits for an admin to
-// confirm it; a host that is `closed` stays so. `no_standing_access`:
-// the profile lets nobody in through the gateway. `no_host_key`: no
+// confirm it; a host that is `closed` stays so. `no_host_key`: no
 // pinned host key.
 // `ca_not_trusted`: its sshd doesn't follow the SSH CA.
 // `match_block`: a Match block trusts another CA. `waiting`: the
@@ -5709,6 +5926,20 @@ type Permissions struct {
 		// Watch `shared` (on servers shared with the user) or `all`.
 		Watch *RecordingAccess `json:"watch,omitempty"`
 	} `json:"recordings,omitempty"`
+
+	// RequestAccess Logins on registered hosts matching labels that the user may
+	// ask for, for a limited time (§7.35.6), in the form of
+	// `host_logins`. On a host whose profile turns standing access
+	// off, they may also ask for the logins `host_logins` names.
+	RequestAccess *[]struct {
+		// Labels Host labels to match; `*` matches any value of the key, and no labels
+		// match every host. `os`, `arch` and `hostname` are what the machine says
+		// about itself: a compromised or malicious host can report anything, so
+		// don't grant access on them alone.
+		Labels *Labels  `json:"labels,omitempty"`
+		Logins []string `json:"logins"`
+		Sudo   *bool    `json:"sudo,omitempty"`
+	} `json:"request_access,omitempty"`
 
 	// Server Server actions, on servers shared under the set, or on every server when the set is assigned to the user or a group.
 	Server *[]PermissionsServer `json:"server,omitempty"`
@@ -8695,6 +8926,15 @@ type AgentSyncPresignJSONRequestBody = AgentSyncPresignRequest
 
 // AgentSyncReportJSONRequestBody defines body for AgentSyncReport for application/json ContentType.
 type AgentSyncReportJSONRequestBody = AgentSyncReport
+
+// CreateAccessRequestJSONRequestBody defines body for CreateAccessRequest for application/json ContentType.
+type CreateAccessRequestJSONRequestBody = AccessRequestCreate
+
+// ApproveAccessRequestJSONRequestBody defines body for ApproveAccessRequest for application/json ContentType.
+type ApproveAccessRequestJSONRequestBody = AccessDecision
+
+// DenyAccessRequestJSONRequestBody defines body for DenyAccessRequest for application/json ContentType.
+type DenyAccessRequestJSONRequestBody = AccessDecision
 
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest

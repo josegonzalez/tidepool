@@ -227,6 +227,14 @@ var DefaultRules = map[string]Rule{
 	"DELETE /api/host-join-tokens/{id}":                     {Scope: ScopeVMControl},
 	"GET /api/admin/host-join-tokens":                       ruleAdmin,
 	"GET /api/host-profiles":                                ruleRead,
+	"GET /api/access-requests":                              ruleRead,
+	"POST /api/access-requests":                             {Scope: ScopeVMControl},
+	"GET /api/access-requests/{id}":                         ruleRead,
+	"POST /api/access-requests/{id}/approve":                {Scope: ScopeVMControl},
+	"POST /api/access-requests/{id}/deny":                   {Scope: ScopeVMControl},
+	"POST /api/access-requests/{id}/cancel":                 {Scope: ScopeVMControl},
+	"GET /api/access-grants":                                ruleRead,
+	"DELETE /api/access-grants/{id}":                        {Scope: ScopeVMControl},
 
 	// Templates (PRD §7.2, §7.28): developers read the ones their
 	// permission sets allow; admins manage them, in the API and the

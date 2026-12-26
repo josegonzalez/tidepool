@@ -13,6 +13,13 @@ import (
 	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
+// asks lets a user ask for any of the logins the tests give.
+func asks(label, value string) permissions.Permissions {
+	p := grants(label, value, "deploy")
+	p.RequestAccess = []permissions.HostLogin{{Labels: permissions.Labels{label: value}, Logins: []string{"root", "@self"}, Sudo: true}}
+	return p
+}
+
 // addGrant gives the user u2 a grant for the hosts.
 func (e *env) addGrant(g Grant, hosts ...string) Grant {
 	e.t.Helper()
@@ -37,7 +44,7 @@ func TestStoredGrants(t *testing.T) {
 	for _, id := range []string{"h1", "h2", "h3"} {
 		e.agentHost(id, id, web.ID, map[string]string{"env": "prod"})
 	}
-	bob := Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: grants("env", "prod", "deploy")}
+	bob := Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: asks("env", "prod")}
 	e.madeBy(bob, true, nil)
 	var told []string
 	e.svc.OnAccess(func(id string) { told = append(told, id) })
@@ -67,7 +74,7 @@ func TestStoredGrants(t *testing.T) {
 	if _, err := e.svc.SetLabels(ctx, admin, "h2", LabelChange{Set: map[string]string{"env": "dev"}}); err != nil {
 		t.Fatal(err)
 	}
-	e.madeBy(Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: grants("env", "dev", "deploy")}, true, nil)
+	e.madeBy(Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: asks("env", "dev")}, true, nil)
 	if got := logins("h2"); got != "" {
 		t.Errorf("a host with other labels: %q", got)
 	}
@@ -118,7 +125,7 @@ func TestRevokeGrant(t *testing.T) {
 	e.agentHost("h1", "h1", web.ID, map[string]string{"env": "prod"})
 	e.agentHost("h2", "h2", web.ID, map[string]string{"env": "dev"})
 	e.agentHost("h3", "h3", only.ID, map[string]string{"env": "prod"})
-	bob := Caller{UserID: "u2", Perms: grants("env", "prod", "deploy")}
+	bob := Caller{UserID: "u2", Perms: asks("env", "prod")}
 	e.madeBy(bob, true, nil)
 	approver := Caller{UserID: "u3", Perms: permissions.Permissions{ApproveAccess: []permissions.ApproveAccess{{Labels: permissions.Labels{"env": "prod"}}}}}
 	for _, tc := range []struct {
@@ -158,7 +165,7 @@ func TestLapsedGrant(t *testing.T) {
 	ctx := context.Background()
 	web := e.profile("web", strings.TrimSuffix(jitOnly, "}")+`,"grant_expiry":"continue"}`)
 	e.agentHost("h1", "h1", web.ID, map[string]string{"env": "prod"})
-	bob := Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: grants("env", "prod", "deploy")}
+	bob := Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: asks("env", "prod")}
 	e.madeBy(bob, true, nil)
 	g := e.addGrant(Grant{Login: "@self", Sudo: true, ExpiresAt: start.Add(time.Hour)}, "h1")
 	check := func(what string, allows, goesOn bool) {
@@ -177,6 +184,43 @@ func TestLapsedGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("revoked", false, false)
+}
+
+// TestGrantWithoutRequest checks that a grant counts only while its user
+// may still ask for the login.
+func TestGrantWithoutRequest(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	web := e.profile("web", jitOnly)
+	open := e.profile("open", `{"login_mode":"both","sudo":true}`)
+	e.agentHost("h1", "h1", web.ID, map[string]string{"env": "prod"})
+	e.agentHost("h2", "h2", open.ID, map[string]string{"env": "prod"})
+	for _, l := range []string{"deploy", "root", "@self"} {
+		e.addGrant(Grant{Login: l, Sudo: l == "@self", ExpiresAt: start.Add(time.Hour)}, "h1", "h2")
+	}
+	self := asks("env", "prod")
+	self.RequestAccess[0].Sudo = false
+	for _, tc := range []struct {
+		name   string
+		perms  permissions.Permissions
+		admin  bool
+		h1, h2 string
+		sudo   bool
+	}{
+		{"all", asks("env", "prod"), false, "bob deploy root", "bob deploy root", true},
+		{"no sudo", self, false, "bob deploy root", "bob deploy root", false},
+		// host_logins count where they give nothing by themselves.
+		{"host_logins", grants("env", "prod", "deploy", "root"), false, "deploy root", "deploy root", false},
+		{"an admin", permissions.Permissions{}, true, "bob deploy root", "bob deploy root", true},
+	} {
+		e.madeBy(Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Admin: tc.admin, Perms: tc.perms}, true, nil)
+		for host, want := range map[string]string{"h1": tc.h1, "h2": tc.h2} {
+			a, err := e.svc.Access(context.Background(), "u2", host)
+			if err != nil || strings.Join(a.Logins, " ") != want || a.Sudo != tc.sudo {
+				t.Errorf("%s, %s: %v, sudo %v, %v", tc.name, host, a.Logins, a.Sudo, err)
+			}
+		}
+	}
 }
 
 // TestBadGrants checks the grants that aren't stored.
@@ -379,7 +423,7 @@ func TestGrantFailures(t *testing.T) {
 	ctx := context.Background()
 	web := e.profile("web", jitOnly)
 	e.agentHost("h1", "h1", web.ID, map[string]string{"env": "prod"})
-	bob := Caller{UserID: "u2", Perms: grants("env", "prod", "deploy")}
+	bob := Caller{UserID: "u2", Perms: asks("env", "prod")}
 	e.madeBy(bob, true, nil)
 	approver := Caller{UserID: "u3", Perms: permissions.Permissions{ApproveAccess: []permissions.ApproveAccess{{}}}}
 	g := e.addGrant(Grant{Login: "deploy", ExpiresAt: start.Add(time.Hour)}, "h1")

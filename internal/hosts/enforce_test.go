@@ -84,7 +84,7 @@ func TestEnforcement(t *testing.T) {
 	e.sql(`UPDATE host_keys SET state = 'pinned'`)
 	step("ready", EnforceGatewayOnly, ProblemWaiting, false)
 	e.sql(`UPDATE host_profile_versions SET spec = '{"standing_access": false}'`)
-	step("nobody may log in", "", ProblemNoAccess, false)
+	step("only grants let anyone in", EnforceGatewayOnly, ProblemWaiting, false)
 	e.sql(`UPDATE host_profile_versions SET spec = '{}'`)
 	trust("no sshd", "")
 	step("no trust", "", ProblemTrust, false)
@@ -538,6 +538,8 @@ func TestOwnLogins(t *testing.T) {
 	add("c", "admin", "cat", permissions.Permissions{})
 	add("d", "developer", "dan", self)
 	add("e", "developer", "eve", self)
+	// Fay may only ask for an account.
+	add("f", "developer", "fay", permissions.Permissions{RequestAccess: self.HostLogins})
 	e.creator = func(_ context.Context, id string) (Caller, bool, error) {
 		c, ok := users[id]
 		return c, ok && id != "e", nil
@@ -551,13 +553,13 @@ func TestOwnLogins(t *testing.T) {
 	}
 	e.agentHost("h1", "web1", e.profile("own", `{"login_mode": "created"}`).ID, map[string]string{"env": "prod"})
 	e.agentHost("h2", "web2", e.profile("mapped", `{"login_mode": "mapped"}`).ID, map[string]string{"env": "prod"})
-	want("h1", "created", "cat", "ann", "dan")
+	want("h1", "created", "cat", "ann", "dan", "fay")
 	e.made(Account{HostID: "h1", UserID: "d", Login: "dan", UID: 10004, GID: 10004})
-	want("h1", "created", "dan", "cat", "ann")
+	want("h1", "created", "dan", "cat", "ann", "fay")
 	want("h2", "mapped", []string{}...)
 	// Who could log in with standing access, for a host that is closed.
 	e.agentHost("h3", "web3", e.profile("asked", `{"login_mode": "created", "standing_access": false}`).ID, map[string]string{"env": "prod"})
-	want("h3", "created", "cat", "ann", "dan")
+	want("h3", "created", "cat", "ann", "dan", "fay")
 	e.sql(`UPDATE host_profile_versions SET spec = '{"login_mode": "nonsense"}' WHERE profile_id = (SELECT profile_id FROM hosts WHERE id = 'h1')`)
 	want("h1", "both", "dan")
 	e.sql(`UPDATE host_profile_versions SET spec = '{"login_mode": "created"}' WHERE profile_id = (SELECT profile_id FROM hosts WHERE id = 'h1')`)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -247,6 +248,105 @@ func (s *Service) RevokeGrant(ctx context.Context, c Caller, id string) (Grant, 
 	return g, nil
 }
 
+// GrantView is a grant that runs, as its reader sees it.
+type GrantView struct {
+	Grant
+	Username string
+	// Hosts are those it counts on now, by name.
+	Hosts []GrantHost
+}
+
+// GrantHost is a host a grant counts on, and when it ends there, which
+// the profile's maximum duration can bring forward.
+type GrantHost struct {
+	ID, Name string
+	EndsAt   time.Time
+}
+
+// Grants lists the grants that count on some host now, the newest first:
+// the caller's own, those of everyone for an admin, and those that whoever
+// may approve for all of their hosts may end.
+func (s *Service) Grants(ctx context.Context, c Caller) ([]GrantView, error) {
+	now := s.clock.Now()
+	out := []GrantView{}
+	var all []GrantView
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT `+grantColumns+`, COALESCE(u.username, '') FROM access_grants g LEFT JOIN users u ON u.id = g.user_id
+		WHERE g.revoked_at IS NULL AND g.expires_at > ? ORDER BY g.starts_at DESC, g.id`, now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var v GrantView
+		if v.Grant, err = scanGrant(rows, &v.Username); err != nil {
+			return nil, err
+		}
+		all = append(all, v)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	rd := newReads()
+	for _, v := range all {
+		if err := s.people(ctx, rd, v.UserID); err != nil {
+			return nil, err
+		}
+		err := s.st.ReadTx(ctx, func(tx *sql.Tx) error {
+			ids, _, err := grantHosts(ctx, tx, v.ID)
+			if err != nil {
+				return err
+			}
+			if v.UserID != c.UserID && !c.Admin {
+				if ok, err := s.approvesAll(ctx, tx, c, ids); err != nil || !ok {
+					return err
+				}
+			}
+			if v.Hosts, err = s.countsOn(ctx, tx, rd, v.Grant, ids); err == nil && len(v.Hosts) > 0 {
+				out = append(out, v)
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// countsOn are the hosts of ids the grant gives its login on now.
+func (s *Service) countsOn(ctx context.Context, q querier, rd reads, g Grant, ids []string) ([]GrantHost, error) {
+	var out []GrantHost
+	for _, id := range ids {
+		h, err := s.readHost(ctx, q, rd, id)
+		if err != nil {
+			return nil, err
+		}
+		here, err := grantsFor(ctx, q, g.UserID, h.Host)
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(here, func(o Grant) bool { return o.ID == g.ID })
+		if i < 0 || !here[i].active(h.profile.Settings, s.clock.Now()) {
+			continue
+		}
+		user, login := rd.users[g.UserID], g.Login
+		if login == permissions.Self {
+			login = user.Login
+		}
+		if may, _ := user.mayRequest(h.Host, h.profile.Settings, g.Login); g.Source == SourceJIT && !may {
+			continue
+		}
+		// What the grant gives by itself.
+		p := h.profile
+		p.Settings.StandingAccess = false
+		if h.State == StateActive && user.UserID != "" && accessOf(user, h.Host, p, h.made, []Grant{here[i]}, s.clock.Now()).Allows(login) {
+			out = append(out, GrantHost{ID: h.ID, Name: h.Name, EndsAt: here[i].end(h.profile.Settings).UTC()})
+		}
+	}
+	slices.SortFunc(out, func(a, b GrantHost) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
 // mayApprove reports whether the caller may approve requests for the host
 // with the profile: as an admin or by their permission sets' labels, as
 // the profile's approvers say.
@@ -385,12 +485,13 @@ func minTime(a, b time.Time) time.Time {
 // grantsEvery is how often RunGrants looks for grants that ended.
 const grantsEvery = time.Minute
 
-// RunGrants runs EndGrants each minute until ctx ends.
+// RunGrants runs EndGrants, and closes the requests nobody decided on in
+// time, each minute until ctx ends.
 func (s *Service) RunGrants(ctx context.Context) {
 	t := s.clock.NewTicker(grantsEvery)
 	defer t.Stop()
 	for {
-		if err := s.EndGrants(ctx); err != nil && ctx.Err() == nil {
+		if err := errors.Join(s.EndGrants(ctx), s.expireRequests(ctx)); err != nil && ctx.Err() == nil {
 			s.log.Error("hosts: ending grants", slog.String("error", err.Error()))
 		}
 		select {

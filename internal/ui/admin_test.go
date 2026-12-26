@@ -367,7 +367,7 @@ func TestPermissionSetPages(t *testing.T) {
 		`value="`+goDev.ID+`"><span>go-dev</span>`, `value="`+python.ID+`"><span>python</span>`)
 	form := url.Values{"name": {"go devs"}, "description": {"Go developers"}, "templates": {goDev.ID, python.ID}, "grantable": {"viewer, go devs"},
 		"server": {"connect", "pause"}, "watch": {"shared"}, "port_forwarding": {"1"}, "host_shell": {"1"},
-		"rules": {"host_logins:\n  - labels: { env: prod }\n    logins: [deploy]\n"}}
+		"rules": {"host_logins:\n  - labels: { env: prod }\n    logins: [deploy]\nrequest_access:\n  - labels: { env: prod }\n    logins: [root]\n"}}
 	expectRedirect(t, admin.send(http.MethodPost, page, form), page+"?saved=saved")
 	w = admin.send(http.MethodGet, page+"?saved=saved", nil)
 	expectPage(t, w, http.StatusOK, "The permission set is saved.", `value="`+goDev.ID+`" checked><span>go-dev</span>`, `value="*"><span>Any template</span>`, `value="connect" checked`, `value="pause" checked`,
@@ -377,7 +377,7 @@ func TestPermissionSetPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := ps.Permissions; len(p.HostLogins) != 1 || p.HostLogins[0].Labels["env"] != "prod" || !p.PortForwarding || p.BreakGlass ||
+	if p := ps.Permissions; len(p.HostLogins) != 1 || len(p.RequestAccess) != 1 || p.RequestAccess[0].Logins[0] != "root" || p.HostLogins[0].Labels["env"] != "prod" || !p.PortForwarding || p.BreakGlass ||
 		p.Recordings.Watch != permissions.RecordingsShared || strings.Join(p.Grantable, "|") != "go devs|viewer" || !slices.Equal(slices.Sorted(slices.Values(p.Templates)), slices.Sorted(slices.Values([]string{goDev.ID, python.ID}))) {
 		t.Errorf("saved = %+v", p)
 	}

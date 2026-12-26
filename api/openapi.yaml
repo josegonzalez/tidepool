@@ -75,7 +75,7 @@ tags:
   - name: OIDC
     description: The OIDC issuer's discovery document and keys, for secret stores (PRD §7.19.3).
   - name: Hosts
-    description: Registered hosts, their labels and host join tokens (PRD §7.35).
+    description: Registered hosts, their labels, host join tokens and access requests (PRD §7.35).
   - name: Agent
     description: |
       The agents' endpoints (PRD §13.12). They are served on their own
@@ -5342,8 +5342,8 @@ paths:
       description: |
         The live registered hosts the caller can see (PRD §7.35), ordered by
         name: every host for an admin, and for others the hosts one of their
-        `host_logins`, `approve_access` or `enroll_hosts` entries matches
-        (§7.26.4). An admin's `read` or `vm_control` token sees what the
+        `host_logins`, `request_access`, `approve_access` or `enroll_hosts`
+        entries matches (§7.26.4). An admin's `read` or `vm_control` token sees what the
         admin's own permission sets reach, and an API token limited to certain
         servers sees no hosts and changes none (§7.26.3).
       responses:
@@ -5938,6 +5938,315 @@ paths:
                 $ref: "#/components/schemas/HostProfileSummaryList"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-requests:
+    get:
+      operationId: listAccessRequests
+      tags: [Hosts]
+      summary: List access requests
+      description: |
+        The access requests the caller may see (PRD §7.35.6), the pending ones
+        first and then the newest, at most 200, looked for among the first
+        1,000 that are pending or could be theirs to see: their own, those they may
+        decide on now, those they decided on, and for an admin everyone's. An
+        admin's `read` or `vm_control` token goes by the admin's own
+        permission sets, and an API token limited to certain servers sees
+        none (§7.26.3).
+      responses:
+        "200":
+          description: The requests.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequestList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createAccessRequest
+      tags: [Hosts]
+      summary: Request access to hosts
+      description: |
+        Asks for a login on one host (`host`, an id or name) or on every host
+        that matches `labels` now, for a limited time and with a reason, for
+        the caller themselves. The login must be one a `request_access` entry
+        of the caller's permission sets names there, or on a host whose
+        profile has no standing access a `host_logins` entry, and the host's
+        profile must allow it (`403 cant_request` otherwise, for a host the
+        caller can't see too). The duration is at most the shortest maximum
+        of the hosts' profiles. A user has at most 10 requests pending (`409
+        too_many_requests`), none of them the same as another (`409
+        same_request`), makes at most 30 in an hour, whatever became of them
+        (`429 rate_limited`), and one covers at most 200 hosts. A request nobody
+        decided on expires after 24 hours. An API token that someone else
+        made for the caller can't be used (`403`). The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessRequestCreate"
+      responses:
+        "201":
+          description: The request.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-requests/{id}:
+    get:
+      operationId: getAccessRequest
+      tags: [Hosts]
+      summary: Show an access request
+      description: |
+        One access request the caller may see, as in the list. An approver who
+        didn't decide on it no longer sees it once it isn't pending, so it
+        then answers `404`, also when others decided in the meantime.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The access request id.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The request.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-requests/{id}/approve:
+    post:
+      operationId: approveAccessRequest
+      tags: [Hosts]
+      summary: Approve an access request
+      description: |
+        Approves a pending request for the hosts the caller may approve for,
+        as each host's profile says (§7.35.6), and that `host_ids` names when
+        it is given (`409 request_changed` when none is left). It counts for
+        those hosts only; approving again adds others. Once every host that can still
+        be had has the distinct approvers its profile requires, who must all
+        still be allowed to approve, the request is `approved` and its grant
+        runs from then. A host that no longer matches the request's labels,
+        or where the user can no longer have the login, drops out; when none
+        is left the answer is `409 request_lapsed` with the reason. Nobody
+        approves their own request (`403 own_request`). When others decided
+        first, a caller who hadn't decided yet gets `404`, as they no longer
+        see the request, and one who had gets `409 request_over`. Approving as
+        an admin
+        takes a browser session or an `admin` token, and an API token that
+        someone else made for the caller can't be used (`403`). The body is
+        JSON.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The access request id.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessDecision"
+      responses:
+        "200":
+          description: The request.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-requests/{id}/deny:
+    post:
+      operationId: denyAccessRequest
+      tags: [Hosts]
+      summary: Deny an access request
+      description: |
+        Denies a pending request, which ends it, also after approving it.
+        `reason` is required. Who may is as for approving. The body is JSON.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The access request id.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessDecision"
+      responses:
+        "200":
+          description: The request.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-requests/{id}/cancel:
+    post:
+      operationId: cancelAccessRequest
+      tags: [Hosts]
+      summary: Cancel an access request
+      description: |
+        Withdraws the caller's own pending request. One that is no longer
+        pending answers `409 request_over`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The access request id.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The request.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-grants:
+    get:
+      operationId: listAccessGrants
+      tags: [Hosts]
+      summary: List running grants
+      description: |
+        The grants that give a login on some host now, the newest first: the
+        caller's own, those they may end because they may approve requests for
+        all of their hosts, and for an admin everyone's.
+      responses:
+        "200":
+          description: The grants.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessGrantList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/access-grants/{id}:
+    delete:
+      operationId: revokeAccessGrant
+      tags: [Hosts]
+      summary: End a grant early
+      description: |
+        Ends a grant and closes its connections at once, also those that go
+        on after it ended by itself (`grant_expiry: continue`). Its user may,
+        an admin, and whoever may approve requests for all of its hosts; for
+        anyone else it doesn't exist. One that is over answers `409
+        grant_over`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The grant id.
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Ended.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/admin/needs-attention:
@@ -13525,6 +13834,26 @@ components:
                   type: string
               sudo:
                 type: boolean
+        request_access:
+          type: array
+          description: |
+            Logins on registered hosts matching labels that the user may
+            ask for, for a limited time (§7.35.6), in the form of
+            `host_logins`. On a host whose profile turns standing access
+            off, they may also ask for the logins `host_logins` names.
+          items:
+            type: object
+            required: [logins]
+            additionalProperties: false
+            properties:
+              labels:
+                $ref: "#/components/schemas/Labels"
+              logins:
+                type: array
+                items:
+                  type: string
+              sudo:
+                type: boolean
         approve_access:
           type: array
           description: Approving access requests for hosts matching labels.
@@ -15025,14 +15354,13 @@ components:
           description: Whether the agent's settings for that are in place, as it last said, also while something undoes them.
         problem:
           type: string
-          enum: [agentless, profile_problems, unconfirmed, no_standing_access, no_host_key, ca_not_trusted, match_block, waiting, failed]
+          enum: [agentless, profile_problems, unconfirmed, no_host_key, ca_not_trusted, match_block, waiting, failed]
           description: |
             What stands between the policy and the host. With `in_force`
             and `gateway_only`, it is what now keeps the gateway out too,
             and nothing reopens by itself. `agentless`: the host's sshd is
             its operator's to set up. `unconfirmed`: it waits for an admin to
-            confirm it; a host that is `closed` stays so. `no_standing_access`:
-            the profile lets nobody in through the gateway. `no_host_key`: no
+            confirm it; a host that is `closed` stays so. `no_host_key`: no
             pinned host key.
             `ca_not_trusted`: its sshd doesn't follow the SSH CA.
             `match_block`: a Match block trusts another CA. `waiting`: the
@@ -15238,6 +15566,215 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HostJoinTokenInfo"
+    AccessRequestCreate:
+      type: object
+      additionalProperties: false
+      required: [login, duration_seconds, reason]
+      properties:
+        host:
+          type: string
+          description: The host's id or name; or give `labels`.
+        labels:
+          $ref: "#/components/schemas/Labels"
+        login:
+          type: string
+          description: An account the host has, such as `deploy`, or `@self` for the caller's own.
+        sudo:
+          type: boolean
+          description: Whether to ask for sudo, for `@self` only.
+        duration_seconds:
+          type: integer
+          format: int64
+          description: How long the grant lasts once approved, at least 60.
+        reason:
+          type: string
+          description: Why, for the approvers and the audit log, 1-500 characters on one line.
+    AccessDecision:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          description: |
+            Why, for the requester, at most 500 characters on one line and
+            without characters that change the text's direction; required to
+            deny.
+        host_ids:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+          description: |
+            To approve, the hosts of the request that the approver was shown.
+            The approval is for those of them they may approve for, and never
+            for one that turned up since. Without it, it is for every host
+            they may approve for now. Ignored to deny.
+    AccessRequestState:
+      type: string
+      enum: [pending, approved, denied, cancelled, expired]
+    AccessRequest:
+      type: object
+      additionalProperties: false
+      required: [id, user_id, username, login, sudo, reason, duration_seconds, state, created_at, expires_at, hosts, hidden_hosts, decisions, can_decide]
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        username:
+          type: string
+          description: Who asks.
+        login:
+          type: string
+          description: An account the hosts have, or `@self` for the user's own.
+        sudo:
+          type: boolean
+        labels:
+          $ref: "#/components/schemas/Labels"
+        reason:
+          type: string
+        duration_seconds:
+          type: integer
+          format: int64
+        state:
+          $ref: "#/components/schemas/AccessRequestState"
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: When a pending request expires.
+        decided_at:
+          type: string
+          format: date-time
+          description: When it stopped being pending.
+        grant_id:
+          type: string
+          description: The grant an approved request gave.
+        hosts:
+          type: array
+          description: The hosts it is for that the caller may know of. An approver sees those they may approve for.
+          items:
+            $ref: "#/components/schemas/AccessRequestHost"
+        hidden_hosts:
+          type: integer
+          description: |
+            How many more hosts it is for: those an approver may not approve
+            for, and those its requester can no longer see.
+        decisions:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessRequestDecision"
+        can_decide:
+          type: boolean
+          description: Whether the caller may approve or deny it now.
+    AccessRequestHost:
+      type: object
+      additionalProperties: false
+      required: [id, name, profile_name, labels, approvals, approvals_required]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        profile_name:
+          type: string
+        labels:
+          $ref: "#/components/schemas/HostLabels"
+        approvals:
+          type: integer
+          description: How many approvers who may still approve for it have done so.
+        approvals_required:
+          type: integer
+        lapsed:
+          type: string
+          description: Why the user can't have the login there any more; absent when they can. Such a host isn't covered.
+    AccessRequestDecision:
+      type: object
+      additionalProperties: false
+      required: [user_id, username, decision, at, counts]
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        decision:
+          type: string
+          enum: [approve, deny]
+        reason:
+          type: string
+        at:
+          type: string
+          format: date-time
+        counts:
+          type: boolean
+          description: Whether it is an approval that counts now for some host it was for, because its approver may still approve there.
+    AccessRequestList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessRequest"
+    AccessGrant:
+      type: object
+      additionalProperties: false
+      required: [id, user_id, username, login, sudo, source, starts_at, expires_at, hosts]
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        username:
+          type: string
+        login:
+          type: string
+          description: An account the hosts have, or `@self` for the user's own.
+        sudo:
+          type: boolean
+        labels:
+          $ref: "#/components/schemas/Labels"
+        source:
+          type: string
+          enum: [jit, breakglass]
+        request_id:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        hosts:
+          type: array
+          description: The hosts it counts on now, by name.
+          items:
+            $ref: "#/components/schemas/AccessGrantHost"
+    AccessGrantHost:
+      type: object
+      additionalProperties: false
+      required: [id, name, ends_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        ends_at:
+          type: string
+          format: date-time
+          description: When it ends there, which a shorter maximum duration of the host's profile can bring forward.
+    AccessGrantList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessGrant"
     HostProfileSummary:
       type: object
       additionalProperties: false

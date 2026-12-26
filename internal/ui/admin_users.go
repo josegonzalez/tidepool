@@ -176,6 +176,7 @@ func permissionSummary(p permissions.Permissions, refs []auth.TemplateRef) []sum
 		}
 	}
 	count("Host logins", len(p.HostLogins), "rule", "rules")
+	count("Request access", len(p.RequestAccess), "rule", "rules")
 	count("Approve access", len(p.ApproveAccess), "rule", "rules")
 	count("Enroll hosts", len(p.EnrollHosts), "rule", "rules")
 	var flags []string

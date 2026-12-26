@@ -12,6 +12,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
@@ -26,7 +27,6 @@ const (
 	ProblemAgentless   = "agentless"
 	ProblemProfile     = "profile_problems"
 	ProblemUnconfirmed = "unconfirmed"
-	ProblemNoAccess    = "no_standing_access"
 	ProblemHostKey     = "no_host_key"
 	ProblemTrust       = "ca_not_trusted"
 	ProblemMatch       = "match_block"
@@ -139,9 +139,6 @@ func enforcementOf(h Host, p Profile, keys []string, now time.Time) Enforcement 
 		}
 	case e.Policy == EnforceGatewayOnly && h.ConfirmedAt.IsZero():
 		e.Problem = ProblemUnconfirmed
-	case e.Policy == EnforceGatewayOnly && !p.Settings.StandingAccess:
-		// Nobody would get in through the gateway (Access).
-		e.Problem = ProblemNoAccess
 	case e.Policy == EnforceGatewayOnly && len(keys) == 0:
 		e.Problem = ProblemHostKey
 	case e.Policy == EnforceGatewayOnly && h.Trust != TrustOK:
@@ -239,7 +236,10 @@ func (s *Service) OwnLogins(ctx context.Context, id string) (mode string, logins
 		if !ok || !c.sees(h) {
 			continue
 		}
-		if own := accessOf(c, h, p, made, nil, s.clock.Now()).Own; own != "" {
+		// Also one they could only have with a grant.
+		now := s.clock.Now()
+		could := []Grant{{Login: permissions.Self, Source: SourceJIT, StartsAt: now, ExpiresAt: now.Add(time.Hour)}}
+		if own := accessOf(c, h, p, made, could, now).Own; own != "" {
 			if logins = append(logins, own); len(logins) == maxOwnLogins {
 				break
 			}

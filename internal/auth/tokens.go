@@ -499,7 +499,7 @@ func (a tokenAuthenticator) Authenticate(_ http.ResponseWriter, r *http.Request)
 			_ = touchUserSeen(ctx, s.st.DB(), u.ID, now)
 		}
 	}
-	return &Principal{User: u, Role: u.Role, Grants: s, Method: MethodToken, TokenID: t.ID, Scope: t.Scope,
+	return &Principal{User: u, Role: u.Role, Grants: s, Method: MethodToken, TokenID: t.ID, TokenBy: t.CreatedBy, Scope: t.Scope,
 		Servers: t.Servers, absolute: t.ExpiresAt}, nil
 }
 

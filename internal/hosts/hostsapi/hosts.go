@@ -35,6 +35,14 @@ func (a *api) mountHosts(r chi.Router) {
 	r.With(auth.RequireAdmin).Get("/api/admin/host-join-tokens", a.listTokens)
 	r.Get("/api/host-profiles", a.enrollable)
 	a.mountHostKeys(r)
+	r.Get("/api/access-requests", a.listRequests)
+	r.With(refuseOthersToken).Post("/api/access-requests", a.request)
+	r.Get("/api/access-requests/{id}", a.getRequest)
+	r.With(refuseOthersToken).Post("/api/access-requests/{id}/approve", a.approve)
+	r.With(refuseOthersToken).Post("/api/access-requests/{id}/deny", a.deny)
+	r.Post("/api/access-requests/{id}/cancel", a.cancel)
+	r.Get("/api/access-grants", a.listGrants)
+	r.Delete("/api/access-grants/{id}", a.revokeGrant)
 }
 
 // refuseLimited refuses changes with a token limited to certain servers
@@ -373,6 +381,13 @@ var hostErrors = []struct {
 	{hosts.ErrAgentKeys, http.StatusConflict, "agent_host", "The host's agent reports its keys; accept or dismiss those instead."},
 	{hostkeys.ErrNotFound, http.StatusNotFound, "not_found", "No such object."},
 	{hostkeys.ErrState, http.StatusConflict, "conflict", "The key isn't waiting for a decision: it was accepted, dismissed or reported since."},
+	{hosts.ErrCantRequest, http.StatusForbidden, "cant_request", "You may not ask for that login there: no permission set of yours names it for a host you can see, or the host's profile doesn't allow it."},
+	{hosts.ErrOwnRequest, http.StatusForbidden, "own_request", "Nobody decides on their own access request."},
+	{hosts.ErrTooManyRequests, http.StatusConflict, "too_many_requests", "You have 10 access requests waiting, the most allowed; cancel one or wait for a decision."},
+	{hosts.ErrSameRequest, http.StatusConflict, "same_request", "You have the same access request waiting already."},
+	{hosts.ErrRequestOver, http.StatusConflict, "request_over", "The access request was already decided or cancelled, or it expired."},
+	{hosts.ErrRequestChanged, http.StatusConflict, "request_changed", "You may approve for none of the hosts you named any more; read the request again."},
+	{hosts.ErrGrantOver, http.StatusConflict, "grant_over", "The grant has already ended."},
 	{hosts.ErrMode, http.StatusConflict, "agent_host", "Only an agentless host has an address and port."},
 }
 

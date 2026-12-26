@@ -57,6 +57,9 @@ type Principal struct {
 	GroupAdmin bool
 	// TokenID is the API token, for MethodToken.
 	TokenID string
+	// TokenBy is the user who made the API token, for MethodToken: an
+	// admin can make one for someone else.
+	TokenBy string
 	// Scope is the API token's scope, for MethodToken.
 	Scope string
 	// Servers are the servers an API token is limited to; empty means
@@ -118,6 +121,12 @@ func (p *Principal) AllowsServer(id string) bool {
 // keys, it reads as any other token does (PRD §7.26.3).
 func (p *Principal) ServerLimited() bool {
 	return p != nil && p.Method == MethodToken && len(p.Servers) > 0
+}
+
+// ByOthersToken reports whether the principal came with an API token that
+// someone else made for them, so that another person may be acting.
+func (p *Principal) ByOthersToken() bool {
+	return p != nil && p.Method == MethodToken && p.TokenBy != p.User.ID
 }
 
 // ScopeAllows reports whether the principal may use a route that needs

@@ -16,7 +16,7 @@ Sudo is the account's and not a connection's. When a connection has the agent gi
 
 Migration 0054 has the hosts of a grant in a table of their own, `access_grant_hosts`, instead of a `host_id` on the grant. Break-glass (#75) can use both tables with its own `source`.
 
-§7.35.5, §7.35.6 and §10.1 are updated. Nothing makes grants until requests are built.
+§7.35.5, §7.35.6 and §10.1 are updated. Requests are in [74-access-requests.md](74-access-requests.md).
 
 ## Why
 

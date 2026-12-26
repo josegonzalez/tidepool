@@ -71,15 +71,14 @@ const directLogins = "its own ways in are open besides the gateway; Tidepool doe
 
 // notEnforced says why the gateway isn't, or may not stay, the only way in.
 var notEnforced = map[gen.HostEnforcementProblem]string{
-	gen.HostEnforcementProblemAgentless:        "the host has no agent, so its sshd is yours to set up",
-	gen.HostEnforcementProblemProfileProblems:  "its profile has problems",
-	gen.HostEnforcementProblemUnconfirmed:      "it waits for an admin to confirm it with `tidepool hosts confirm-gateway-only`, as " + closedWarning,
-	gen.HostEnforcementProblemNoStandingAccess: "its profile has standing_access off, so the gateway lets nobody in",
-	gen.HostEnforcementProblemNoHostKey:        "Tidepool has no pinned host key for it",
-	gen.HostEnforcementProblemCaNotTrusted:     "its sshd doesn't follow the SSH CA",
-	gen.HostEnforcementProblemMatchBlock:       "a Match block of its sshd trusts another CA",
-	gen.HostEnforcementProblemWaiting:          "its agent hasn't changed it yet",
-	gen.HostEnforcementProblemFailed:           "its agent couldn't, or found something that undoes it",
+	gen.HostEnforcementProblemAgentless:       "the host has no agent, so its sshd is yours to set up",
+	gen.HostEnforcementProblemProfileProblems: "its profile has problems",
+	gen.HostEnforcementProblemUnconfirmed:     "it waits for an admin to confirm it with `tidepool hosts confirm-gateway-only`, as " + closedWarning,
+	gen.HostEnforcementProblemNoHostKey:       "Tidepool has no pinned host key for it",
+	gen.HostEnforcementProblemCaNotTrusted:    "its sshd doesn't follow the SSH CA",
+	gen.HostEnforcementProblemMatchBlock:      "a Match block of its sshd trusts another CA",
+	gen.HostEnforcementProblemWaiting:         "its agent hasn't changed it yet",
+	gen.HostEnforcementProblemFailed:          "its agent couldn't, or found something that undoes it",
 }
 
 // enforcementText says how users log in to the host (PRD §7.35.4), and for

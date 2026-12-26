@@ -97,12 +97,15 @@
   - labels: { env: prod }
     logins: [deploy, &quot;@self&quot;]
     sudo: false
+request_access:
+  - labels: { env: prod }
+    logins: [root]
 approve_access:
   - labels: { env: prod }
 enroll_hosts:
   - profiles: [web]
     labels: { env: &quot;*&quot; }">{{.Rules}}</textarea>
-              <span class="muted small">YAML or JSON with host_logins, approve_access and enroll_hosts. A host must have every label of an entry; "*" matches any value. The login "@self" is the user's own account, the only one sudo is for.</span>
+              <span class="muted small">YAML or JSON with host_logins, request_access, approve_access and enroll_hosts. A host must have every label of an entry; "*" matches any value. The login "@self" is the user's own account, the only one sudo is for. A login under request_access can be asked for, and approvers decide.</span>
             </div>
           </div>
         </fieldset>
