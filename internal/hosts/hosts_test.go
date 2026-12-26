@@ -137,7 +137,7 @@ func TestVisibility(t *testing.T) {
 	if _, err := e.svc.Host(ctx, admin, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a missing host = %v", err)
 	}
-	if _, err := e.svc.Deregister(ctx, dev, "h3", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, dev, "h3", DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Host(ctx, dev, "h3"); !errors.Is(err, ErrNotFound) {
@@ -225,7 +225,7 @@ func TestSetLabels(t *testing.T) {
 	if _, err := e.svc.SetLabels(ctx, Caller{UserID: "u3"}, "h1", LabelChange{Set: map[string]string{"a": "b"}}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a caller who can't see the host = %v", err)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, "h1", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.SetLabels(ctx, admin, "h1", LabelChange{Set: map[string]string{"a": "b"}}); !errors.Is(err, ErrDeregistered) {
@@ -288,17 +288,17 @@ func TestDeregister(t *testing.T) {
 	enroller := Caller{UserID: "u2", Perms: permissions.Permissions{
 		EnrollHosts: []permissions.EnrollHosts{{Profiles: []string{web.ID}, Labels: permissions.Labels{"env": "prod"}}},
 		HostLogins:  []permissions.HostLogin{{Labels: permissions.Labels{}, Logins: []string{"x"}}}}}
-	if _, err := e.svc.Deregister(ctx, enroller, "h2", false); !errors.Is(err, ErrForbidden) {
+	if _, err := e.svc.Deregister(ctx, enroller, "h2", DeregisterOptions{}); !errors.Is(err, ErrForbidden) {
 		t.Errorf("an enroller out of scope = %v", err)
 	}
-	d, err := e.svc.Deregister(ctx, enroller, "h1", false)
+	d, err := e.svc.Deregister(ctx, enroller, "h1", DeregisterOptions{})
 	if err != nil || d.Tokens != 1 || d.Certs != 0 || d.State != StateDeregistered {
 		t.Fatalf("Deregister = %+v, %v", d, err)
 	}
 	if got, _ := e.tok.GetToken(ctx, tok.ID); got.RevokedAt.IsZero() {
 		t.Error("the re-enroll token isn't revoked")
 	}
-	if _, err := e.svc.Deregister(ctx, admin, "h1", false); !errors.Is(err, ErrDeregistered) {
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{}); !errors.Is(err, ErrDeregistered) {
 		t.Errorf("deregistering again = %v", err)
 	}
 	// The name is free again.
@@ -399,7 +399,7 @@ func TestJoinTokens(t *testing.T) {
 	}
 
 	// Deregistered hosts take no re-enroll token.
-	if _, err := e.svc.Deregister(ctx, admin, "h1", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.CreateJoinToken(ctx, admin, NewJoinToken{Profile: "web", HostID: "h1"}); !errors.Is(err, ErrDeregistered) {
@@ -428,7 +428,7 @@ func TestHostOfDeletedProfile(t *testing.T) {
 	ctx := context.Background()
 	p := e.profile("web", `{}`)
 	e.agentHost("h1", "one", p.ID, map[string]string{"env": "prod"})
-	if _, err := e.svc.Deregister(ctx, admin, "h1", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.DeleteProfile(ctx, p.ID); err != nil {
@@ -506,7 +506,7 @@ func TestJoinTokenRaces(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, f := range []func(){
 			func() { _, _ = e.svc.CreateJoinToken(ctx, admin, NewJoinToken{HostID: host}) },
-			func() { _, _ = e.svc.Deregister(ctx, admin, host, false) },
+			func() { _, _ = e.svc.Deregister(ctx, admin, host, DeregisterOptions{}) },
 			func() { _, _ = e.svc.CreateJoinToken(ctx, admin, NewJoinToken{Profile: p.ID}) },
 			func() { _ = e.svc.DeleteProfile(ctx, p.ID) },
 		} {

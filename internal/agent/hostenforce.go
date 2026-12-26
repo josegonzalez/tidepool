@@ -269,7 +269,7 @@ func (s steps) gatewayLogins(ctx context.Context, conf map[string]string) ([]str
 		if err != nil {
 			return nil, err
 		}
-		made = made && mark.made
+		made = made && mark.made && !mark.dropped
 		if made && (s.logins.mode == modeMapped || !slices.Contains(s.logins.own, f[0])) || !made && s.logins.mode == modeCreated {
 			continue
 		}
@@ -898,6 +898,9 @@ func (s steps) readAnd(ctx context.Context, live func(context.Context) error) er
 	return live(ctx)
 }
 
+// errOwnClosed is that settings which aren't the agent's close the host.
+var errOwnClosed = errors.New("the agent's settings are gone, but sshd still lets in nobody without a certificate, by settings that aren't the agent's; an earlier version of them may have been moved or edited")
+
 // hostOpen takes the settings of hostOnly out again and leaves the host's
 // ways in to its operator. It needs nothing of the trust in the SSH CA,
 // so it also gets an operator back in when that is broken. It is done once
@@ -953,7 +956,7 @@ func (s steps) hostOpen(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if open(conf) == "" {
-		return "", errors.New("the agent's settings are gone, but sshd still lets in nobody without a certificate, by settings that aren't the agent's; an earlier version of them may have been moved or edited")
+		return "", errOwnClosed
 	}
 	if err := s.setWay(""); err != nil {
 		return "", err

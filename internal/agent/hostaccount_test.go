@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -785,6 +786,73 @@ func TestHostAccountHome(t *testing.T) {
 	m.RemoveAll("/home")
 	if _, err := s.hostGuest(t.Context(), ivy); err == nil || !strings.Contains(err.Error(), "admin chose it") {
 		t.Errorf("a home elsewhere: %v", err)
+	}
+}
+
+// TestHostAccountAgain: what a clean-up noted of an account is gone once it
+// is made again or opened again, so the next clean-up doesn't go by it.
+func TestHostAccountAgain(t *testing.T) {
+	t.Parallel()
+	for _, there := range []bool{true, false} {
+		s, m := newHostSteps(t)
+		if _, err := s.hostGuest(t.Context(), ivyWith(true, false)); err != nil {
+			t.Fatal(err)
+		}
+		m.Write(GuestsDir+"/ivy", m.Read(GuestsDir+"/ivy")+"found web1\ndropped\nclosed 1 2\nhome /srv/ivy\n")
+		if mark, _, err := s.readMark(GuestsDir + "/ivy"); err != nil || mark.found != "web1" || !mark.dropped || mark.closed != (folderID{1, 2}) || mark.home != "/srv/ivy" {
+			t.Fatalf("noted %+v, %v", mark, err)
+		}
+		if !there {
+			m.Write(passwdFile, "root:x:0:0:root:/root:/bin/bash\n")
+			m.Write(groupFile, "root:x:0:\n")
+		} else {
+			// With it the account would be somebody else's.
+			m.Write(GuestsDir+"/ivy", strings.Replace(m.Read(GuestsDir+"/ivy"), "dropped\n", "", 1))
+		}
+		if _, err := s.hostGuest(t.Context(), ivyWith(true, false)); err != nil {
+			t.Fatal(err)
+		}
+		if mark, _, err := s.readMark(GuestsDir + "/ivy"); err != nil || !mark.made || mark.found != "" || mark.dropped || mark.closed != (folderID{}) || mark.home != "" {
+			t.Errorf("there %v: noted %+v, %v", there, mark, err)
+		}
+	}
+}
+
+// TestHostAccountMadeSince: an account that the host's admin made after a
+// clean-up had removed the agent's, with its login and uid, isn't the
+// agent's: it isn't opened, ended or named, and its processes stay.
+func TestHostAccountMadeSince(t *testing.T) {
+	t.Parallel()
+	s, m := newHostSteps(t)
+	if _, err := s.hostGuest(t.Context(), ivy); err != nil {
+		t.Fatal(err)
+	}
+	const file = GuestsDir + "/ivy"
+	m.Write(file, m.Read(file)+"found web1\ndropped\n")
+	m.RemoveAll(PrincipalsDir + "/ivy")
+	pid := guestProcess(m, "sleep", 10001)
+	before := m.Read(passwdFile) + m.Read(shadowFile) + m.Read(file)
+	for _, req := range []tunnel.GuestRequest{ivyWith(true, false), ivyWith(false, true)} {
+		if r, err := s.hostGuest(t.Context(), req); err == nil || !strings.Contains(err.Error(), "somebody else's") || r.Made || r.Sudo {
+			t.Errorf("remove %v = %+v, %v", req.Remove, r, err)
+		}
+	}
+	if n, err := s.sweepGuest(t.Context(), "ivy"); n != 0 || err != nil {
+		t.Errorf("swept %d, %v", n, err)
+	}
+	if got, err := s.madeAccounts(); err != nil || len(got) != 0 {
+		t.Errorf("made = %v, %v", got, err)
+	}
+	if m.Read(passwdFile)+m.Read(shadowFile)+m.Read(file) != before || !running(m, pid) || strings.Contains(m.Read(SudoersFile), "ivy") {
+		t.Errorf("the account changed: %q", m.Read(shadowFile))
+	}
+	// It is one of the host's own, which the gateway may use.
+	if got, err := s.gatewayLogins(t.Context(), nil); err != nil || !slices.Contains(got, "ivy") {
+		t.Errorf("the gateway's logins = %v, %v", got, err)
+	}
+	m.RemoveAll(passwdFile)
+	if _, err := s.madeAccounts(); err == nil {
+		t.Error("no accounts to look in")
 	}
 }
 

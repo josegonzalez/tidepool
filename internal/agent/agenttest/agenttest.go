@@ -214,6 +214,14 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 	case "adduser":
 		// adduser names the group; the fake gives the uid as the gid.
 		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(4), a(2), a(8)), login, a(2))
+	case "userdel", "deluser":
+		var kept strings.Builder
+		for line := range strings.Lines(m.Read("/etc/passwd")) {
+			if !strings.HasPrefix(line, login+":") {
+				kept.WriteString(line)
+			}
+		}
+		return os.WriteFile(m.Path("/etc/passwd"), []byte(kept.String()), 0o600)
 	case "groupdel", "delgroup":
 		var kept strings.Builder
 		for line := range strings.Lines(m.Read("/etc/group")) {

@@ -557,7 +557,9 @@ var DefaultRules = map[string]Rule{
 	// everything else the agent's certificate.
 	"POST /agent/join":   {JoinToken: true},
 	"POST /agent/enroll": {JoinToken: true},
-	"POST /agent/renew":  {Agent: true},
+	// The handler checks what the agent signed.
+	"POST /agent/deregistered": {JoinToken: true},
+	"POST /agent/renew":        {Agent: true},
 
 	// The OIDC issuer (§7.19.3, #41): secret stores fetch the discovery
 	// document and the keys without credentials, and agents get their

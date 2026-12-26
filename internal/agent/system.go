@@ -36,6 +36,12 @@ type System interface {
 	// fails.
 	WriteFileIf(path string, data []byte, mode fs.FileMode, ready func() error) error
 	Remove(path string) error
+	// RemoveTree removes the folder at path and all in it. It follows no
+	// symbolic link, and goes into no other file system and nothing that
+	// is mounted there, a folder of the same file system included. A
+	// folder that isn't owner's, by its uid, or isn't the one with the id,
+	// stays with all in it.
+	RemoveTree(ctx context.Context, path string, owner int, id folderID) error
 	// Rename moves the file at from over the one at to, whole.
 	Rename(from, to string) error
 	MkdirAll(path string, mode fs.FileMode) error
@@ -98,6 +104,10 @@ type HostSystem struct {
 	Log *slog.Logger
 	// stays is how long such a one is waited for; writersWait when 0.
 	stays time.Duration
+	// mountOf tells RemoveTree the mount a folder is in; mountID when nil.
+	mountOf func(f *os.File) (uint64, error)
+	// heldAs tells RemoveTree whose an open folder is; openOwner when nil.
+	heldAs func(f *os.File) (int, error)
 }
 
 // path is p under the root.
@@ -120,6 +130,178 @@ func (h HostSystem) Remove(p string) error {
 		return nil
 	}
 	return err
+}
+
+// maxTree is how deep RemoveTree goes, which is deeper than a path can be.
+const maxTree = 2100
+
+// RemoveTree holds each folder open while it works in it (os.Root), so
+// nothing that is swapped for a link meanwhile leads it out. What can't be
+// removed doesn't keep the rest, and the first such is the error.
+func (h HostSystem) RemoveTree(ctx context.Context, p string, owner int, id folderID) error {
+	full := h.path(p)
+	parent, err := os.OpenRoot(filepath.Dir(full))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	t := tree{mountOf: h.mountOf, heldAs: h.heldAs, owner: owner, id: id}
+	if t.mountOf == nil {
+		t.mountOf = mountID
+	}
+	if t.heldAs == nil {
+		t.heldAs = openOwner
+	}
+	in, err := parent.Open(".")
+	if err != nil {
+		return err
+	}
+	t.mount, err = t.mountOf(in)
+	_ = in.Close()
+	if err != nil {
+		return err
+	}
+	fi, err := parent.Lstat(filepath.Base(full))
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s isn't a folder", p)
+	}
+	t.dev = deviceOf(fi)
+	return t.remove(ctx, parent, filepath.Base(full), maxTree)
+}
+
+// tree is what RemoveTree stays in: a file system, and a mount of it, which
+// a bind mount of another of its folders isn't.
+type tree struct {
+	dev, mount uint64
+	mountOf    func(f *os.File) (uint64, error)
+	// owner is whose the folder itself has to be, and id which one; what is
+	// in it may be anybody's.
+	owner  int
+	id     folderID
+	heldAs func(f *os.File) (int, error)
+}
+
+// openOwner is the uid that owns the open file.
+func openOwner(f *os.File) (int, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return ownerOf(fi), nil
+}
+
+// folderID tells a folder from most that have its path later. One made once
+// it is gone may get its inode.
+type folderID struct{ dev, ino uint64 }
+
+// idOf is the id of the folder, the zero one when that isn't known.
+func idOf(fi fs.FileInfo) folderID {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return folderID{deviceOf(fi), st.Ino}
+	}
+	return folderID{}
+}
+
+func deviceOf(fi fs.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return deviceNumber(st.Dev)
+	}
+	return 0
+}
+
+// deviceNumber is a device number, which is a uint64 on Linux and an int32
+// on darwin.
+func deviceNumber[T int32 | uint64](n T) uint64 {
+	return uint64(n) // #nosec G115 -- compared only.
+}
+
+// remove removes the folder name of in. It looks at the folder it opened,
+// so something mounted a moment ago isn't emptied either.
+func (t tree) remove(ctx context.Context, in *os.Root, name string, depth int) error {
+	if depth == 0 {
+		return errors.New("its folders are nested too deep")
+	}
+	dir, err := in.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	f, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	if depth == maxTree {
+		if err := t.expected(f, name); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	des, first, err := t.list(f, name)
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	for _, de := range des {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if de.IsDir() {
+			err = t.remove(ctx, dir, de.Name(), depth-1)
+		} else {
+			err = dir.Remove(de.Name())
+		}
+		if first == nil && !errors.Is(err, fs.ErrNotExist) {
+			first = err
+		}
+	}
+	if first != nil {
+		return first
+	}
+	return in.Remove(name)
+}
+
+// expected is an error when the folder f, whose name is name, isn't the one
+// to remove.
+func (t tree) expected(f *os.File, name string) error {
+	uid, err := t.heldAs(f)
+	if err != nil {
+		return err
+	}
+	if uid != t.owner {
+		return fmt.Errorf("%s belongs to the uid %d", name, uid)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if idOf(fi) != t.id {
+		return fmt.Errorf("%s is another folder than before", name)
+	}
+	return nil
+}
+
+// list is what is in the folder f, whose name is name, and why that isn't
+// all. err means that f isn't in t.
+func (t tree) list(f *os.File, name string) (des []fs.DirEntry, first, err error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if deviceOf(fi) != t.dev {
+		return nil, nil, fmt.Errorf("%s is on another file system", name)
+	}
+	mount, err := t.mountOf(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	if mount != t.mount {
+		return nil, nil, fmt.Errorf("something is mounted at %s", name)
+	}
+	des, first = f.ReadDir(-1)
+	return des, first, nil
 }
 
 func (h HostSystem) Rename(from, to string) error { return os.Rename(h.path(from), h.path(to)) }

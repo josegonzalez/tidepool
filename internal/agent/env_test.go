@@ -62,6 +62,8 @@ type env struct {
 	binary  http.Handler
 	// failRenew answers renewals 500, as a server that fails does.
 	failRenew bool
+	// gone answers for hostGone.
+	gone func(id string, did *enroll.Cleanup) (bool, bool, error)
 	// renewals are the times, on the clock, the server got renewals.
 	renewals []time.Time
 	// planStatus and plan answer GET /agent/bootstrap: 404
@@ -198,6 +200,43 @@ func (e *env) serveBinaries(t *testing.T, version string, signer crypto.Signer, 
 	return st
 }
 
+// hostGone answers for a host's agent that asks whether it is deregistered:
+// as gone says, or no one is.
+func (e *env) hostGone(id string, did *enroll.Cleanup) (removeHomes, gone bool, err error) {
+	e.mu.Lock()
+	f := e.gone
+	e.mu.Unlock()
+	if f == nil {
+		return false, false, nil
+	}
+	return f(id, did)
+}
+
+// deregister has the control server say that the host is deregistered, and
+// returns what its agent said it undid.
+func (e *env) deregister(t *testing.T, id string, removeHomes bool) func() *enroll.Cleanup {
+	t.Helper()
+	var said *enroll.Cleanup
+	e.mu.Lock()
+	e.gone = func(host string, did *enroll.Cleanup) (bool, bool, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if host == id && did != nil {
+			said = did
+		}
+		return removeHomes, host == id, nil
+	}
+	e.mu.Unlock()
+	if _, err := e.svc.RevokeAgent(audit.WithActor(t.Context(), audit.System), pki.Identity{Kind: pki.KindHost, ID: id}, "host_deregistered"); err != nil {
+		t.Fatal(err)
+	}
+	return func() *enroll.Cleanup {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return said
+	}
+}
+
 // renewedAt returns the times the server got renewals.
 func (e *env) renewedAt() []time.Time {
 	e.mu.Lock()
@@ -234,7 +273,9 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 	ro.Clock, ro.Logger = e.clock, logger
 	e.hub = tunnel.NewTunnelHub(ro)
 	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, PKI: e.pki, Clock: e.clock, Logger: logger, Revoked: e.hub.Revoked,
-		Hosts: hostsByName{}})
+		Hosts: hostsByName{}, HostGone: func(_ context.Context, id string, _ time.Time, did *enroll.Cleanup) (bool, bool, error) {
+			return e.hostGone(id, did)
+		}})
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: e.rec, Config: func() *config.Config { return cfg },
 		Clock: e.clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})

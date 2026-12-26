@@ -197,7 +197,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err == nil || !strings.Contains(stderr, "SSH host key") {
 		t.Errorf("ssh ada+e2e-host with a key another host has: %q, %v\n%s", out, err, stderr)
 	}
-	h.own(t, s)
+	login := h.own(t, s)
 
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
@@ -233,6 +233,8 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 		}
 		return false, string(b)
 	})
+	h.leftOthers(t, others)
+	h.deregistered(t, s, mine[0].Id, login)
 	h.leftOthers(t, others)
 }
 
@@ -604,11 +606,13 @@ func (h *host) glass(t *testing.T, s *suite, id string) {
 
 // own connects through the gateway to the user's own account on the host,
 // which the agent makes with sudo, and then takes sudo and the account away.
-func (h *host) own(t *testing.T, s *suite) {
+// It returns the account's login.
+func (h *host) own(t *testing.T, s *suite) (login string) {
 	t.Helper()
 	// An admin's plain address names their own account.
 	_, stderr, _ := s.ssh.run("e2e-host", "true")
-	_, login, ok := strings.Cut(strings.TrimSpace(stderr), "your own account there is ")
+	var ok bool
+	_, login, ok = strings.Cut(strings.TrimSpace(stderr), "your own account there is ")
 	if !ok {
 		t.Fatalf("ssh e2e-host: %s", stderr)
 	}
@@ -700,6 +704,35 @@ func (h *host) own(t *testing.T, s *suite) {
 	enforced(false, "")
 	h.sh(t, direct)
 	gone("the end of the account", "getent passwd "+login+" | grep nologin && ! "+sleeps+" && test -d /home/"+login)
+	return login
+}
+
+// deregistered deregisters the host, whose agent undoes what it set up: the
+// ended account goes with its home, and the host's own accounts and settings
+// stay.
+func (h *host) deregistered(t *testing.T, s *suite, id, login string) {
+	t.Helper()
+	conf := h.sh(t, "cat /etc/ssh/sshd_config; getent passwd ada")
+	path := "/api/hosts/" + id + "/deregister?remove_homes=true"
+	// The machine is also registered without its agent.
+	s.api.do(t, http.MethodPost, path, nil, http.StatusConflict, nil)
+	s.api.do(t, http.MethodPost, path+"&other_hosts=true", nil, http.StatusOK, nil)
+	var got gen.Host
+	eventually(t, 30*time.Second, "the clean-up", func() (bool, string) {
+		s.api.do(t, http.MethodGet, "/api/hosts/"+id, nil, http.StatusOK, &got)
+		b, _ := json.Marshal(got.Cleanup)
+		return got.Cleanup != nil && got.Cleanup.State != gen.HostCleanupStatePending, string(b)
+	})
+	if c := got.Cleanup; c.State != gen.HostCleanupStateDone || !slices.ContainsFunc(c.Removed, func(it string) bool { return strings.HasPrefix(it, "removed the account "+login+" (uid ") }) || !slices.Contains(c.Removed, "removed /home/"+login) {
+		t.Errorf("clean-up = %+v", c)
+	}
+	h.sh(t, `! getent passwd `+login+`; ! getent group `+login+`
+		for p in /home/`+login+` `+agent.SSHCAFile+` `+agent.SSHDDropIn+` `+agent.GuestsDir+` `+agent.PrincipalsDir+`; do if [ -e "$p" ]; then echo "$p is there" >&2; exit 1; fi; done
+		sshd -t; test -d /home/ada`)
+	if now := h.sh(t, "cat /etc/ssh/sshd_config; getent passwd ada"); now != conf {
+		t.Errorf("the host's own were\n%s\nand are\n%s", conf, now)
+	}
+	h.logged(t, "there is nothing left to do")
 }
 
 // certificate leaves a key on the host at /tmp/login, with a certificate

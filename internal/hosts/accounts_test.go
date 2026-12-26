@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/permissions"
@@ -255,14 +256,22 @@ func TestAccounts(t *testing.T) {
 	acts("create", "create", "sudo", "sudo", "end", "reopen")
 
 	// A deregistered host's are forgotten.
-	if _, err := e.svc.Deregister(ctx, admin, "h2", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h2", DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := list("", "", false); got != "h1:ivy" {
 		t.Errorf("after deregistering = %s", got)
 	}
+	// They stay on the books until its agent said what it did.
 	do(e.svc.ForgetAccounts(ctx))
 	var n int
+	if err := e.st.DB().QueryRow(`SELECT count(*) FROM host_accounts`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("%d rows left before the clean-up, %v", n, err)
+	}
+	if _, gone, err := e.svc.CleanedUp(ctx, "h2", start.Add(-time.Hour), &enroll.Cleanup{}); !gone || err != nil {
+		t.Fatalf("CleanedUp = %v, %v", gone, err)
+	}
+	do(e.svc.ForgetAccounts(ctx))
 	if err := e.st.DB().QueryRow(`SELECT count(*) FROM host_accounts`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("%d rows left, %v", n, err)
 	}

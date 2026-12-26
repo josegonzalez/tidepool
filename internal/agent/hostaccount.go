@@ -47,6 +47,18 @@ type hostMark struct {
 	// checked is set once making it was finished, the check of its rights
 	// included.
 	checked bool
+	// found is the id of the deregistered host whose clean-up saw the
+	// account in the host's own files with its uid, right before it removed
+	// it. Without it the login's home and mail may be a directory user's.
+	found string
+	// dropped is set once a clean-up removed the account, so one of its
+	// login and uid that is there later isn't the agent's.
+	dropped bool
+	// closed is the home that the clean-up is about to give to root.
+	closed folderID
+	// home is where the host's admin moved the account's home, "" when they
+	// didn't, noted as the clean-up removes the account.
+	home string
 	// ended is what the account was as the agent ended it, nil while it
 	// isn't.
 	ended *endedState
@@ -68,6 +80,18 @@ func (m *hostMark) parse(line string) {
 		m.made = true
 	case line == "checked":
 		m.checked = true
+	case f[0] == "found" && len(f) == 2:
+		m.found = f[1]
+	case line == "dropped":
+		m.dropped = true
+	case f[0] == "closed" && len(f) == 3:
+		dev, derr := strconv.ParseUint(f[1], 10, 64)
+		ino, ierr := strconv.ParseUint(f[2], 10, 64)
+		if derr == nil && ierr == nil {
+			m.closed = folderID{dev, ino}
+		}
+	case strings.HasPrefix(line, "home /"):
+		m.home = strings.TrimPrefix(line, "home ")
 	case f[0] == "ended" && len(f) == 4:
 		m.ended = &endedState{locked: f[1] == "locked", shell: f[3]}
 		if f[2] != "-" {
@@ -84,6 +108,18 @@ func (m hostMark) lines() string {
 	}
 	if m.checked {
 		b.WriteString("checked\n")
+	}
+	if m.found != "" {
+		b.WriteString("found " + m.found + "\n")
+	}
+	if m.dropped {
+		b.WriteString("dropped\n")
+	}
+	if m.closed != (folderID{}) {
+		fmt.Fprintf(&b, "closed %d %d\n", m.closed.dev, m.closed.ino)
+	}
+	if m.home != "" {
+		b.WriteString("home " + m.home + "\n")
 	}
 	if e := m.ended; e != nil {
 		was, expiry := "open", e.expiry
@@ -134,6 +170,9 @@ func (s steps) hostGuest(ctx context.Context, req tunnel.GuestRequest) (r tunnel
 	entry, err := s.passwdEntry(req.Login)
 	if err != nil {
 		return r, errors.Join(serr, err)
+	}
+	if mark.dropped && entry != nil {
+		return r, errors.Join(serr, untouched("the account %s was made after Tidepool had removed its own, so it is somebody else's", req.Login))
 	}
 	// Its uid is the user's, so this is too, or nothing's.
 	r.Made = mark.made
@@ -414,6 +453,8 @@ func (s steps) reopen(ctx context.Context, login string, was endedState) error {
 // account files.
 func (s steps) makeHostGuest(ctx context.Context, marker string, req tunnel.GuestRequest, mark guestMark, entry []string) (guestMark, error) {
 	mark.uid = req.UID
+	// What a clean-up noted is about the account that it removed.
+	mark.found, mark.dropped, mark.closed, mark.home = "", false, folderID{}, ""
 	if entry == nil {
 		// useradd gives it subordinate ids, which are taken (makeGuest).
 		mark.hostMark, mark.take = hostMark{}, true
@@ -943,6 +984,13 @@ func (s steps) madeAccounts() ([]gen.AgentMadeAccount, error) {
 		mark, _, err := s.readMark(GuestsDir + "/" + de.Name())
 		if err != nil {
 			return nil, err
+		}
+		if mark.dropped {
+			if entry, err := s.passwdEntry(de.Name()); err != nil {
+				return nil, err
+			} else if entry != nil {
+				continue // It was made after the agent removed its own.
+			}
 		}
 		if mark.made {
 			out = append(out, gen.AgentMadeAccount{Login: de.Name(), Uid: mark.uid})

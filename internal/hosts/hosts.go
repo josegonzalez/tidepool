@@ -169,6 +169,8 @@ type Host struct {
 	HealthError     string
 	HealthChangedAt time.Time
 	recordedHealth  string
+	// Cleanup is what its agent undid once it was deregistered.
+	Cleanup Cleanup
 	// Labels are ordered by key.
 	Labels []Label
 }
@@ -240,19 +242,25 @@ const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mo
 	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.sshd_warning, h.trust_changed_at,
 	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
 	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), ''),
-	h.named_by_admin, h.cert_names, h.names_applied, h.names_error, h.health, h.health_error, h.health_changed_at
+	h.named_by_admin, h.cert_names, h.names_applied, h.names_error, h.health, h.health_error, h.health_changed_at,
+	h.cleanup, h.remove_homes, h.cleanup_removed, h.cleanup_left, h.cleanup_at
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
 	var h Host
-	var seen, gone, changed, enforced, said, confirmed, health sql.NullTime
+	var seen, gone, changed, enforced, said, confirmed, health, cleaned sql.NullTime
 	var trust sql.NullString
+	var removed, left string
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
 		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &h.SSHDWarning, &changed,
 		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin,
-		&h.CertNames, &h.NamesApplied, &h.NamesError, &h.Health, &h.HealthError, &health)
+		&h.CertNames, &h.NamesApplied, &h.NamesError, &h.Health, &h.HealthError, &health,
+		&h.Cleanup.State, &h.Cleanup.RemoveHomes, &removed, &left, &cleaned)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
+	}
+	if err == nil {
+		err = h.Cleanup.scan(removed, left, cleaned)
 	}
 	h.AgentLastSeenAt, h.DeregisteredAt, h.TrustChangedAt = seen.Time, gone.Time, changed.Time
 	h.EnforceChangedAt, h.EnforceReportedAt, h.ConfirmedAt = enforced.Time, said.Time, confirmed.Time
@@ -755,16 +763,32 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 type Deregistered struct {
 	Host
 	Tokens, Certs int
+	// Shared are the hosts without an agent that its machine is also
+	// registered as, nil for none: nobody can log in there either once its
+	// agent has cleaned up.
+	Shared *SharedError
+}
+
+// DeregisterOptions are what Deregister was told besides the host.
+type DeregisterOptions struct {
+	// Force deregisters a host that the gateway is the only way in to, and
+	// one whose machine is also registered without an agent.
+	Force bool
+	// OtherHosts only the latter, for whoever was told of those hosts.
+	OtherHosts bool
+	// RemoveHomes has the agent remove the homes of the accounts it made.
+	RemoveHomes bool
 }
 
 // Deregister deregisters a live host (§7.35.11): admins any host,
 // enrollers one within their scope. Its usable join tokens and its
-// agent's certificates are revoked, its name is free for another host,
-// and it is audited as host.deregister. A host that the gateway is the
-// only way in to, or is about to be, is ErrEnforced without force, which
-// takes an admin while its agent is connected. Ending sessions, revoking grants
-// and the agent's clean-up come with health and full deregistration.
-func (s *Service) Deregister(ctx context.Context, c Caller, id string, force bool) (Deregistered, error) {
+// agent's certificates are revoked, which ends its connections, grants on
+// it end, its name is free for another host, and it is audited as
+// host.deregister. Its agent then undoes what it set up there and says so
+// (CleanedUp), once it is told. A host that the gateway is the only way in
+// to, or is about to be, is ErrEnforced without Force, which takes an admin
+// while its agent is connected.
+func (s *Service) Deregister(ctx context.Context, c Caller, id string, o DeregisterOptions) (Deregistered, error) {
 	var out Deregistered
 	var notify func()
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
@@ -779,16 +803,33 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string, force boo
 		if err != nil {
 			return err
 		}
-		if closed && !force {
+		if closed && !o.Force {
 			return ErrEnforced
 		}
 		if closed && !c.Admin && !stale(h, s.clock.Now()) {
 			return ErrForceConnected
 		}
+		if o.RemoveHomes {
+			switch {
+			case h.Mode != ModeAgent:
+				return invalid("remove_homes: the host has no agent, so Tidepool made no accounts on it")
+			case !c.Admin:
+				return ErrRemoveHomes
+			}
+		}
+		if h.Mode == ModeAgent {
+			if out.Shared, err = s.sharedTx(ctx, tx, c, h); err != nil {
+				return err
+			}
+			if out.Shared != nil && !o.Force && !o.OtherHosts {
+				return out.Shared
+			}
+			h.Cleanup = Cleanup{State: CleanupPending, RemoveHomes: o.RemoveHomes}
+		}
 		now := s.clock.Now().UTC()
 		h.State, h.DeregisteredAt, h.UpdatedAt = StateDeregistered, now, now
-		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET state = ?, deregistered_at = ?, updated_at = ? WHERE id = ?`,
-			h.State, now, now, h.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET state = ?, deregistered_at = ?, updated_at = ?, cleanup = ?, remove_homes = ? WHERE id = ?`,
+			h.State, now, now, h.Cleanup.State, h.Cleanup.RemoveHomes, h.ID); err != nil {
 			return err
 		}
 		out.Host = h
@@ -796,6 +837,12 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string, force boo
 			return err
 		}
 		details := map[string]any{"join_tokens": out.Tokens, "agent_certs": out.Certs}
+		if o.RemoveHomes {
+			details["remove_homes"] = true
+		}
+		if out.Shared != nil {
+			details["other_hosts"] = out.Shared.all
+		}
 		if closed {
 			// What the agent said last, for whoever has to get in again.
 			said := map[string]any{"gateway_only": h.GatewayOnly, "closed": h.EnforceClosed, "error": h.EnforceError}

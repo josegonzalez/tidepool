@@ -47,6 +47,9 @@ func hostText(h gen.Host) string {
 	if h.Health != nil {
 		out += "\nHealth:       " + healthText(h)
 	}
+	if h.Cleanup != nil {
+		out += "\nClean-up:     " + strings.ReplaceAll(cleanupText(h), "\n", "\n  ")
+	}
 	out += "\nHost key:     " + hostKeyText(h)
 	if h.Mode == gen.HostModeAgent {
 		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)

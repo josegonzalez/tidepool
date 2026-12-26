@@ -424,7 +424,7 @@ func TestEnrollConfirms(t *testing.T) {
 	if en := e.enforcement(id); en.Problem != ProblemUnconfirmed || en.InForce || en.Closed || !en.ReportedAt.IsZero() {
 		t.Errorf("a closed host enrolled again = %+v", en)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, id, false); !errors.Is(err, ErrEnforced) {
+	if _, err := e.svc.Deregister(ctx, admin, id, DeregisterOptions{}); !errors.Is(err, ErrEnforced) {
 		t.Errorf("deregistering it = %v", err)
 	}
 	if err := e.svc.EnforcementReported(ctx, id, true, true, ""); err != nil {

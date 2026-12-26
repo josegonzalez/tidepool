@@ -5552,6 +5552,12 @@ paths:
         deregistered answers `409 deregistered`. One that the gateway is the
         only way in to, or is about to be (§7.35.4), answers `409
         host_enforced`: move it to a profile with `direct_allowed` first.
+        One with an agent whose machine is also registered without one, by
+        its SSH host key, answers `409 host_shared` and names that host,
+        as nobody could log in there either. The host's agent then undoes
+        what it set up there, at once or when it is back, which `cleanup`
+        of the host tells. The answer for a host without an agent has the
+        lines to take out of its sshd's settings.
       parameters:
         - name: id
           in: path
@@ -5564,7 +5570,19 @@ paths:
           required: false
           schema:
             type: boolean
-          description: Deregister it although the gateway is the only way in, as when the machine is gone. While its agent is connected, or was within 90 seconds, only an admin may (`403`). The audit entry has what the agent said last. Its sshd then lets nobody in until somebody changes it on its console.
+          description: Deregister it although the gateway is the only way in, as when the machine is gone. While its agent is connected, or was within 90 seconds, only an admin may (`403`). The audit entry has what the agent said last. Its agent opens it once it is told; without its agent, its sshd lets nobody in until somebody changes it on its console. It also deregisters a host whose machine is registered twice.
+        - name: other_hosts
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Deregister it although its machine is also registered as the hosts `host_shared` named.
+        - name: remove_homes
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Have the agent remove the homes of the accounts it made, which it keeps otherwise. Admins only (`403`), and only for a host with an agent.
       responses:
         "200":
           description: The deregistered host, with what was revoked.
@@ -7129,6 +7147,63 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentCertificate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /agent/deregistered:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentDeregistered
+      tags: [Agent]
+      summary: Ask whether the agent's host is deregistered
+      description: |
+        The agent of a host whose certificate is refused, or expired, asks
+        whether its host is deregistered (PRD §7.35.11), and only then
+        undoes what it set up there. It then says what it removed and left
+        with `report`, which is kept the first time. It sends its
+        certificate and a signature by the certificate's key, since a
+        revoked or expired one opens no connection. Every other answer than
+        `200` means that no deregistration of the certificate's host is
+        recorded: `401 not_deregistered` is the same for a live host, one
+        the server doesn't know, and a certificate or signature that isn't
+        good, 5 of which from one address have it wait as for
+        `/agent/join`. A request signed more than 5 minutes from the
+        server's time answers `409 clock_skew`. Served on the agent
+        listener; needs no client certificate.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentDeregisteredRequest"
+      responses:
+        "200":
+          description: The host is deregistered.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentDeregistered"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -10904,6 +10979,41 @@ components:
         csr:
           type: string
           description: A PEM `CERTIFICATE REQUEST` for the agent's key. Only its key is used.
+    AgentDeregisteredRequest:
+      type: object
+      required: [certificate, signed_at, signature]
+      additionalProperties: false
+      properties:
+        certificate:
+          type: string
+          description: The agent's certificate, in PEM.
+        signed_at:
+          type: string
+          format: date-time
+          description: When the agent signed the request, to the second.
+        signature:
+          type: string
+          format: byte
+          description: |
+            The ECDSA signature, by the certificate's key, of the SHA-256 of
+            the text `tidepool: is this host deregistered`, the
+            certificate's serial number in hexadecimal, the host's id,
+            `signed_at` in Unix seconds and `report`, each after its length
+            in 8 bytes, big-endian.
+        report:
+          type: string
+          description: "What the agent undid, as JSON: `removed` and `left`, two lists of texts."
+    AgentDeregistered:
+      type: object
+      required: [host_id, remove_homes]
+      additionalProperties: false
+      properties:
+        host_id:
+          type: string
+          description: The deregistered host.
+        remove_homes:
+          type: boolean
+          description: Whether the homes of the accounts the agent made go too.
     AgentEnrollRequest:
       type: object
       required: [token, csr, name, os, arch, hostname]
@@ -15826,6 +15936,8 @@ components:
           enum: [active, deregistered]
         health:
           $ref: "#/components/schemas/HostHealth"
+        cleanup:
+          $ref: "#/components/schemas/HostCleanup"
         agent_last_seen_at:
           type: string
           format: date-time
@@ -16090,6 +16202,48 @@ components:
           type: integer
         agent_certs_revoked:
           type: integer
+        manual_lines:
+          type: array
+          items:
+            type: string
+          description: The lines to take out of the sshd's settings of a host without an agent.
+        other_hosts:
+          type: array
+          items:
+            type: string
+          description: The names of the hosts without an agent that its machine is also registered as, where nobody can log in any more once its agent has cleaned up. Absent when there are none.
+        more_other_hosts:
+          type: boolean
+          description: Whether there are more of those than you can see.
+    HostCleanup:
+      type: object
+      additionalProperties: false
+      required: [state, remove_homes, removed, left]
+      description: What the agent of a deregistered host undid on it (PRD §7.35.11). Absent for other hosts, and for one deregistered before agents did that.
+      properties:
+        state:
+          type: string
+          enum: [pending, done, partial]
+          description: "`pending` until the agent has said what it did, `partial` when it left something."
+        remove_homes:
+          type: boolean
+        removed:
+          type: array
+          items:
+            type: string
+        left:
+          type: array
+          items:
+            type: string
+          description: What the agent left, and why.
+        reported_at:
+          type: string
+          format: date-time
+        accounts:
+          type: array
+          items:
+            type: string
+          description: While it is pending, the accounts the agent made there.
     HostJoinTokenCreate:
       type: object
       additionalProperties: false

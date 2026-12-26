@@ -252,6 +252,10 @@ func (a *Agent) checkEnrolled(ctx context.Context) error {
 		a.keep(next)
 		a.log.Info("agent: enrolled this host again", slog.String("host", id), slog.String("name", rec.Name))
 	case refused && ae.Code == "already_enrolled":
+		// The token may be to enroll the machine anew.
+		if err := a.departed(ctx, *a.cur); err != nil {
+			return err
+		}
 		return &OtherHostError{ID: id, Name: rec.Name}
 	case refused && (ae.Code == "invalid_token" || ae.Code == "token_kind"):
 		// Not sent again at the next start.

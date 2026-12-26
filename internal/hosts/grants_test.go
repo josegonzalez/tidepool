@@ -361,7 +361,7 @@ func TestGrantOnGoneHost(t *testing.T) {
 	e.madeBy(Caller{UserID: "u2", Perms: grants("env", "prod", "deploy")}, true, nil)
 	g := e.addGrant(Grant{Login: "deploy", ExpiresAt: start.Add(time.Hour)}, "h1", "h2")
 	gone := e.addGrant(Grant{Login: "deploy", ExpiresAt: start.Add(time.Hour)}, "h2")
-	if _, err := e.svc.Deregister(ctx, admin, "h2", true); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h2", DeregisterOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.DeleteProfile(ctx, old.ID); err != nil {
