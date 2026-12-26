@@ -40,8 +40,8 @@ const sshdLogin = "alice"
 
 // startRealSSHD makes the account and starts the system's sshd on port
 // 22, and returns the account's uid, its key and the file sshd reads the
-// key from.
-func startRealSSHD(t *testing.T) (int, ssh.Signer, string) {
+// key from. opts are further options for sshd.
+func startRealSSHD(t *testing.T, opts ...string) (int, ssh.Signer, string) {
 	t.Helper()
 	run := func(name string, args ...string) {
 		t.Helper()
@@ -73,7 +73,11 @@ func startRealSSHD(t *testing.T) (int, ssh.Signer, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-E", "/tmp/sshd.log", "-o", "PidFile=" + SSHDPIDFile, "-o", "AuthorizedKeysFile=" + keys + " " + AuthorizedKeysDir + "/%u", "-o", "MaxStartups=500", "-o", "AllowTcpForwarding=yes"}
+	args := []string{"-E", "/tmp/sshd.log", "-o", "PidFile=" + SSHDPIDFile, "-o", "AuthorizedKeysFile=" + keys + " " + AuthorizedKeysDir + "/%u", "-o", "AllowTcpForwarding=yes"}
+	if len(opts) == 0 {
+		opts = []string{"-o", "MaxStartups=500"}
+	}
+	args = append(args, opts...)
 	// From 9.8 on sshd turns away an address whose logins fail.
 	if exec.Command(sshd, "-t", "-o", "PerSourcePenalties=no").Run() == nil { //nolint:gosec // G204: the system's sshd
 		args = append(args, "-o", "PerSourcePenalties=no")

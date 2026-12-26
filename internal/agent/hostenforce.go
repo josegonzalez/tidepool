@@ -625,7 +625,7 @@ func (s steps) runningOptions() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		opts, ok := sshdOptions(string(b))
+		opts, ok := sshdOptions(string(b), "op")
 		if !ok || i > 0 && !slices.Equal(opts, out) {
 			return nil, fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
 		}
@@ -634,11 +634,12 @@ func (s steps) runningOptions() ([]string, error) {
 	return out, nil
 }
 
-// sshdOptions are the -o and -p options in an sshd's command line, each
-// as "-o" or "-p" and its value. In its title, "sshd: /usr/sbin/sshd -D [listener] ...",
-// the words of a value aren't kept together, so those that follow one are
-// taken for its. ok is false when a word can't be told.
-func sshdOptions(cmdline string) (opts []string, ok bool) {
+// sshdOptions are the options in an sshd's command line that keep names,
+// each as "-o" and its value, or alone when it has none. In its title,
+// "sshd: /usr/sbin/sshd -D [listener] ...", the words of a value aren't
+// kept together, so those that follow a -o are taken for its. ok is false
+// when a word can't be told.
+func sshdOptions(cmdline, keep string) (opts []string, ok bool) {
 	words := strings.Split(strings.TrimRight(cmdline, "\x00"), "\x00")
 	title, isTitle := strings.CutPrefix(strings.TrimRight(cmdline, "\x00"), "sshd: ")
 	if isTitle {
@@ -661,6 +662,9 @@ func sshdOptions(cmdline string) (opts []string, ok bool) {
 		value = false
 		for j, c := range w[1:] {
 			if !strings.ContainsRune("CEbcfghkopu", c) {
+				if strings.ContainsRune(keep, c) {
+					opts = append(opts, "-"+string(c))
+				}
 				continue
 			}
 			v := w[j+2:]
@@ -670,7 +674,7 @@ func sshdOptions(cmdline string) (opts []string, ok bool) {
 				}
 				v = words[i]
 			}
-			if c == 'o' || c == 'p' {
+			if strings.ContainsRune(keep, c) {
 				opts, value = append(opts, "-"+string(c), v), c == 'o'
 			}
 			break

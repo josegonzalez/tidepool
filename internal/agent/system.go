@@ -480,6 +480,9 @@ func staleLock(lock string) bool {
 	return pid == os.Getpid() || errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
+// plainEnv is the environment of the commands the agent runs.
+var plainEnv = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8"}
+
 // commandWait is how long a killed command is waited for.
 const commandWait = 5 * time.Second
 
@@ -511,7 +514,7 @@ func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, st
 	defer func() { _ = os.Remove(f.Name()) }()
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the agent's own commands, with arguments, no shell.
 	cmd.Dir = "/"
-	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8"}
+	cmd.Env = plainEnv
 	cmd.Stdout, cmd.Stderr = f, f
 	cmd.WaitDelay = commandWait
 	setProcessGroup(cmd)

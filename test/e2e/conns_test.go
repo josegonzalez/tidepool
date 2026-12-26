@@ -7,14 +7,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // stepConnections runs the agent's TestEndConnectionsWithSSHD, as root
 // and beside a real sshd, in containers of the servers' image: with
 // Docker's default capabilities, as the Docker example provider's
 // servers have, and with SYS_PTRACE too, as root on a virtual machine
-// has. In others it runs TestPenaltiesWithSSHD and TestHostPenaltiesWithSSHD.
+// has. In others it runs TestPenaltiesWithSSHD, TestHostPenaltiesWithSSHD
+// and TestGatewaySSHDWithSSHD, the last also with systemd as PID 1.
 func stepConnections(t *testing.T) {
 	// In a folder of the module's, which a Docker in a virtual machine
 	// can mount, as it may not the system's temporary one.
@@ -32,6 +35,7 @@ func stepConnections(t *testing.T) {
 	bin := filepath.Join(dir, "agent.test")
 	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + dockerArch(t)}, "go", "test", "-c", "-o", bin, "../../internal/agent")
 	const ends, penalties = "TestEndConnectionsWithSSHD", "TestPenaltiesWithSSHD"
+	const own = "TestGatewaySSHDWithSSHD"
 	for name, c := range map[string]struct {
 		test, env string
 		args      []string
@@ -39,6 +43,7 @@ func stepConnections(t *testing.T) {
 		"default":   {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1"},
 		"ptrace":    {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--cap-add", "SYS_PTRACE"}},
 		"penalties": {test: penalties, env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1"},
+		"own":       {test: own, env: "TIDEPOOL_TEST_REAL_SSHD_OWN=1"},
 		// Docker lets every user bind every port, which a host doesn't.
 		"host_penalties": {test: "TestHostPenaltiesWithSSHD", env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1",
 			args: []string{"--sysctl", "net.ipv4.ip_unprivileged_port_start=1024"}},
@@ -59,4 +64,32 @@ func stepConnections(t *testing.T) {
 			t.Logf("%s", out)
 		})
 	}
+	t.Run("own_systemd", func(t *testing.T) {
+		t.Parallel()
+		container := fmt.Sprintf("tidepool-e2e-conns-systemd-%d", os.Getpid())
+		t.Cleanup(func() { _ = exec.Command("docker", "container", "rm", "--force", container).Run() })
+		docker := func(args ...string) string {
+			t.Helper()
+			out, err := exec.Command("docker", args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("docker %q: %v\n%s", args, err, out)
+			}
+			return string(out)
+		}
+		docker("run", "--detach", "--name", container, "--privileged", "--cgroupns", "private", "--tmpfs", "/run", "--tmpfs", "/tmp",
+			"--sysctl", "net.ipv6.conf.lo.disable_ipv6=0", "--volume", bin+":/agent.test:ro", "--entrypoint", "/lib/systemd/systemd", image)
+		// Until it is up, systemd still starts and stops the image's units.
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+			state, _ := exec.Command("docker", "exec", container, "systemctl", "is-system-running").Output()
+			if s := strings.TrimSpace(string(state)); s == "running" || s == "degraded" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("systemd is %q", state)
+			}
+		}
+		// The test starts the image's sshd itself, with options of its own.
+		docker("exec", container, "sh", "-c", "systemctl stop ssh.socket ssh.service; systemctl reset-failed")
+		t.Log(docker("exec", "--env", "TIDEPOOL_TEST_REAL_SSHD_OWN=1", container, "/agent.test", "-test.run", "^"+own+"$", "-test.v", "-test.timeout", "2m"))
+	})
 }

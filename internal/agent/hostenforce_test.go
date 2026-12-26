@@ -779,7 +779,7 @@ func TestSSHDOptions(t *testing.T) {
 		"a stray word":   {"/usr/sbin/sshd\x00x\x00", nil, false},
 		"one in a title": {"sshd: /usr/sbin/sshd -D x [listener] 0 of 10-100 startups", nil, false},
 	} {
-		if got, ok := sshdOptions(tc.line); ok != tc.ok || ok && !slices.Equal(got, tc.want) {
+		if got, ok := sshdOptions(tc.line, "op"); ok != tc.ok || ok && !slices.Equal(got, tc.want) {
 			t.Errorf("%s = %q, %v", name, got, ok)
 		}
 	}

@@ -313,6 +313,8 @@ func New(o Options) (*Agent, error) {
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice, a.direct.shellOutput = a.homes.notice, a.boot.keepLoginShellOutput
+	// A registered host's sshd is its operator's.
+	a.direct.gateway.own = newOwnSSHD(o.System, o.StateDir, a.clock, a.log, a.host.Load)
 	a.boot.homes, a.boot.homeNotice = a.homes, a.direct.notice
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys
@@ -380,6 +382,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// doesn't wait for the next agent, which finishes one cut short.
 	defer a.direct.ending.Wait()
 	a.direct.finishRevoking()
+	a.direct.gateway.own.adopt()
 	a.resumeUpgrade()
 	defer a.stopUpgrade()
 	sctx, stopSSHD := context.WithCancel(ctx)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -63,6 +64,26 @@ func TestNetnsHelper(t *testing.T) {
 	}
 	fmt.Println("listening", ln.Addr())
 	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// TestOffMain: nothing runs on the process's first thread, also when many
+// ask at once.
+func TestOffMain(t *testing.T) {
+	t.Parallel()
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Go(func() {
+			if err := offMain(func() error {
+				if unix.Gettid() == unix.Getpid() {
+					return errors.New("on the first thread")
+				}
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // TestNetnsDial: a dial reaches a port on another network namespace's
