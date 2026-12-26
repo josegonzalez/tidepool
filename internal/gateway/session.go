@@ -460,7 +460,17 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 		_ = down.CloseWrite()
 		t.eofMu.Unlock()
 	}()
+	// The user's input, its end above all, waits until the server started
+	// the shell, command or subsystem, or the user's requests ended: sshd
+	// ignores what comes before, and a command whose input ends at once
+	// would wait for the end for good.
+	begun := make(chan struct{})
+	begin := sync.OnceFunc(func() { close(begun) })
+	if started {
+		begin()
+	}
 	go func() {
+		<-begun
 		_, _ = io.Copy(up, tapReader{t, down})
 		// A read-write joiner's input can't race the end of the input.
 		t.upMu.Lock()
@@ -472,9 +482,15 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// is answered, so an answer the server gave is relayed before the
 	// exit status that followed it, and before the channel closes.
 	go func() {
-		forward(downReqs, up, toServer, nil, t.request(true), t.answered, &t.turn, true)
+		forward(downReqs, up, toServer, nil, t.request(true), func(req *ssh.Request, granted bool) {
+			t.answered(req, granted)
+			if granted && startRequests[req.Type] {
+				begin()
+			}
+		}, &t.turn, true)
 		t.userGone.Store(true)
 		_ = up.Close()
+		begin()
 	}()
 	// The exit status follows the output that came before it. A request
 	// from the server that waits for the user's answer, such as a
