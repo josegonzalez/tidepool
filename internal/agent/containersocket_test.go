@@ -139,14 +139,17 @@ func TestContainerSocketIsRefused(t *testing.T) {
 
 // TestSocketHelpersAreBounded: helpers a filesystem holds up don't hold up
 // the session. Once all there may be are, others fail at once, and what they
-// still make is removed.
+// made is removed, also when they were killed and don't say what.
 func TestSocketHelpersAreBounded(t *testing.T) {
 	t.Parallel()
 	s, _ := socketFixture(t)
 	held, started := make(chan struct{}), make(chan struct{}, maxSocketHelpers+1)
-	s.help = func(*os.File, socketJob) (*os.File, string, error) {
+	s.help = func(_ *os.File, j socketJob) (*os.File, string, error) {
 		started <- struct{}{}
 		<-held
+		if j.name == "killed" {
+			return nil, "", errors.New("the helper gave no answer")
+		}
 		ln, err := os.Open(os.DevNull)
 		return ln, "/tmp", err
 	}
@@ -160,7 +163,11 @@ func TestSocketHelpersAreBounded(t *testing.T) {
 	for i := range maxSocketHelpers {
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() { <-started; cancel() }()
-		if _, _, err := s.run(ctx, ns, socketJob{}, remove); !errors.Is(err, errSocketTime) {
+		j := socketJob{}
+		if i%2 == 0 {
+			j.name = "killed"
+		}
+		if _, _, err := s.run(ctx, ns, j, remove); !errors.Is(err, errSocketTime) {
 			t.Errorf("a held up helper = %v", err)
 		}
 		if i == 0 {

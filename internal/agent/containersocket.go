@@ -193,7 +193,8 @@ var (
 
 // run runs a helper, for as long as ctx lets it, and at once fails when
 // all there may be are held up. One that can't be waited for any longer
-// keeps its place, and what it still makes is removed.
+// keeps its place until it ends, and what it made is removed then, also
+// when it was killed before it said so.
 func (s *containerSockets) run(ctx context.Context, ns *os.File, j socketJob, remove func(context.Context)) (*os.File, string, error) {
 	if s.stuck.Load() >= maxSocketHelpers {
 		return nil, "", errSocketStuck
@@ -223,6 +224,9 @@ func (s *containerSockets) run(ctx context.Context, ns *os.File, j socketJob, re
 	}()
 	select {
 	case r := <-done:
+		if r.err != nil && ctx.Err() != nil && remove != nil {
+			go remove(ctx) // Killed as its time ended.
+		}
 		return r.ln, r.dir, r.err
 	case <-ctx.Done():
 		s.stuck.Add(1)
@@ -231,6 +235,8 @@ func (s *containerSockets) run(ctx context.Context, ns *os.File, j socketJob, re
 			s.stuck.Add(-1)
 			if r.ln != nil {
 				_ = r.ln.Close()
+			}
+			if remove != nil {
 				remove(ctx)
 			}
 		}()

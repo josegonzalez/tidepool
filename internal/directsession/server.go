@@ -33,6 +33,10 @@ const (
 	longHellos = 4
 	// MaxSessions is the most sessions the agent serves at once.
 	MaxSessions = 256
+	// MaxAgentSockets is the most sessions that have a socket for an SSH
+	// agent at once. Each keeps a connection to the agent for it, which
+	// counts here and not as a session.
+	MaxAgentSockets = 256
 	// maxTerm is the most bytes of a terminal type kept.
 	maxTerm = 64
 	// ackEvery is how much of a session the agent takes between saving
@@ -251,9 +255,10 @@ func (s *Server) Serve(ctx context.Context) {
 			break
 		}
 		s.mu.Lock()
-		if len(s.conns) >= MaxSessions || ctx.Err() != nil {
+		// What it is for shows once it sends something (place).
+		if len(s.conns) >= MaxSessions+MaxAgentSockets || ctx.Err() != nil {
 			s.mu.Unlock()
-			s.refuse(c, "this server has too many direct sessions open; try again later")
+			s.refuse(c, msgFull)
 			_ = c.Close()
 			continue
 		}
@@ -272,8 +277,41 @@ func (s *Server) Serve(ctx context.Context) {
 	s.wg.Wait()
 }
 
-// live is a session the Server serves.
+// use is what a connection is for.
+type use int
+
+const (
+	// useUnknown is a connection that hasn't said yet.
+	useUnknown use = iota
+	useSession
+	useAgent
+)
+
+// place has c count as what it turned out to be for, and reports whether
+// there was room among those.
+func (s *Server) place(c *net.UnixConn, u use, limit int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, l := range s.conns {
+		if l.use == u {
+			n++
+		}
+	}
+	if n >= limit {
+		return false
+	}
+	if l := s.conns[c]; l != nil {
+		l.use = u
+	}
+	return true
+}
+
+// live is a session the Server serves, or another connection to it.
 type live struct {
+	// use is guarded by the Server's mu.
+	use use
+
 	// mu orders what is written to the wrapper, and is held for as long
 	// as a write takes, which the wrapper decides, up to writeTimeout. So
 	// nothing takes it that a user's process mustn't hold up.
@@ -496,6 +534,9 @@ func (s *Server) account(uid int) (Account, bool) {
 	return Account{}, false
 }
 
+// msgFull refuses a session past MaxSessions.
+const msgFull = "this server has too many direct sessions open; try again later"
+
 // msgBadStart refuses a connection whose first message isn't a wrapper's.
 const msgBadStart = "the session didn't start as Tidepool's wrapper starts it"
 
@@ -550,6 +591,10 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 	by := time.Now().Add(helloTimeout)
 	_ = c.SetReadDeadline(by)
 	typ, n, err := readHeader(c, maxHello)
+	if err == nil && typ != FrameAgent && !s.place(c, useSession, MaxSessions) {
+		s.refuse(c, msgFull)
+		return
+	}
 	if err == nil && typ == FrameResume {
 		var b []byte
 		if b, err = readPayload(c, n); err == nil {
@@ -559,6 +604,10 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		}
 	}
 	if err == nil && typ == FrameAgent {
+		if !s.place(c, useAgent, MaxAgentSockets) {
+			s.refuse(c, "this server has too many sessions with a forwarded agent open")
+			return
+		}
 		s.agentSocket(ctx, c, acct, n)
 		return
 	}
