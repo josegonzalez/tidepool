@@ -753,17 +753,19 @@ func (s *Service) volumeSpecs(ctx context.Context, v VM, set config.TemplateSett
 
 // detachVolumes has the provider detach the server's volumes before
 // terminate destroys its instances (§7.4.5): the one it records and those
-// of found, which list shows. A provider that can't detach (the Docker
-// example) releases them with the instance.
+// of found, which list shows. They are stopped first, so that what the
+// server wrote last is on the volumes. A provider that can't detach (the
+// Docker example) releases them with the instance, which isn't stopped
+// for it.
 //
-// A detach that fails, as of a volume in use, is tried again with the
-// instance stopped. While it still fails no instance is destroyed: a
-// provider may delete the volumes attached to one along with it.
+// While a stop or a detach fails no instance is destroyed: a provider may
+// delete the volumes attached to one along with it.
 func (s *Service) detachVolumes(ctx context.Context, v VM, found []string) error {
 	vols, err := s.VMVolumes(ctx, v.ID)
 	if err != nil {
 		return err
 	}
+	vols = slices.DeleteFunc(vols, func(vol Volume) bool { return vol.ProviderVolumeID == "" })
 	// What a create left without an id has nothing to detach from.
 	var ids []string
 	for _, id := range append([]string{v.InstanceID}, found...) {
@@ -771,11 +773,26 @@ func (s *Service) detachVolumes(ctx context.Context, v VM, found []string) error
 			ids = append(ids, id)
 		}
 	}
-	d := detaching{found: found, ended: map[string]endedState{}}
-	for _, vol := range vols {
-		if vol.ProviderVolumeID == "" {
-			continue
+	if len(vols) == 0 || len(ids) == 0 {
+		return nil
+	}
+	name, err := s.providerName(ctx, v)
+	if err != nil {
+		return err
+	}
+	known, err := s.volumeMode(ctx, s.st.ReadDB(), name, providers.ModeVolumeDetach)
+	if err != nil {
+		return err
+	}
+	d := detaching{provider: name, stops: known != modeUnsupported, gone: map[string]bool{}}
+	if d.stops {
+		for _, id := range ids {
+			if d.gone[id], err = s.stopToDetach(ctx, v, id, slices.Contains(found, id)); err != nil {
+				return err
+			}
 		}
+	}
+	for _, vol := range vols {
 		// A provider may refuse to detach a volume from an instance while it
 		// is attached to another: those that failed are tried again once
 		// another one worked.
@@ -790,65 +807,40 @@ func (s *Service) detachVolumes(ctx context.Context, v VM, found []string) error
 	return nil
 }
 
-// detaching is what an attempt to detach a server's volumes knows.
+// detaching is how an attempt detaches a server's volumes.
 type detaching struct {
-	// found are the instances list shows.
-	found []string
-	// ended are the instances a stop was asked for.
-	ended map[string]endedState
+	provider string
+	// stops is unset when the instances weren't stopped first, as the
+	// provider is thought not to detach volumes.
+	stops bool
+	// gone are the instances that are gone.
+	gone map[string]bool
 }
 
-// endedState is what became of an instance whose volume couldn't be
-// detached.
-type endedState int
-
-const (
-	// endedCant is one the provider can't stop.
-	endedCant endedState = iota + 1
-	endedStopped
-	endedGone
-)
-
 // detachFrom detaches the volume from each of the server's instances ids,
-// and returns those it failed for, all of them for an error that ends the
-// attempt, with the first error.
+// and returns those it failed for, all of them when the provider's calls
+// are held, with the first error. One that is gone never fails.
 func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string, d detaching) (failed []string, first error) {
 	for _, id := range ids {
-		detach := func() error {
-			req := providers.Request{Mode: providers.ModeVolumeDetach, Region: v.Region, InstanceID: id,
-				Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
-			if _, err := s.callOn(ctx, v, volumeResource(vol.ID), req, ""); err != nil && !errors.Is(err, providers.ErrUnsupported) {
-				return err
-			}
-			return nil
-		}
-		err := detach()
-		if err == nil {
-			continue
-		}
+		req := providers.Request{Mode: providers.ModeVolumeDetach, Region: v.Region, InstanceID: id,
+			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
+		_, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
 		if _, held := jobs.IsHold(err); held {
 			return ids, err
 		}
-		if d.ended[id] == 0 {
-			ended, serr := s.stopToDetach(ctx, v, id, vol, d.found)
-			if _, held := jobs.IsHold(serr); held || errors.Is(serr, errDetachGoneOnce) {
-				return ids, serr
-			}
-			switch d.ended[id] = ended; {
-			case serr != nil:
-				err = serr
-			case ended != endedCant:
-				err = detach()
-			}
-		}
-		if err != nil && d.ended[id] == endedGone {
+		// One that failed may have the mode: the next attempt stops first.
+		unsupported := errors.Is(err, providers.ErrUnsupported)
+		s.learnVolumeMode(ctx, d.provider, providers.ModeVolumeDetach, !unsupported)
+		switch {
+		case unsupported:
+		case err == nil:
+			s.detachedUnstopped(ctx, v, vol, id, d)
+		case d.gone[id]:
 			// It was asked all the same, so that the provider's own record
 			// doesn't keep the volume attached.
 			s.event(ctx, v.ID, "volumes", fmt.Sprintf("the provider couldn't detach the %s from %s, which is gone; going on",
 				volumeLabel(vol.Kind), instanceName(id)))
-			continue
-		}
-		if err != nil {
+		default:
 			failed = append(failed, id)
 			if first == nil {
 				first = err
@@ -858,9 +850,29 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 	return failed, first
 }
 
+// detachedUnstopped says in the progress log that the volume was detached
+// from the instance id while it ran, when the provider was thought not to
+// detach volumes and so wasn't asked to stop it.
+func (s *Service) detachedUnstopped(ctx context.Context, v VM, vol Volume, id string, d detaching) {
+	if d.stops {
+		return
+	}
+	v.InstanceID = id
+	if state, err := s.instanceState(ctx, v); err == nil && (state == providers.StateStopped || state == providers.StateGone) {
+		return
+	}
+	s.event(ctx, v.ID, "volumes", fmt.Sprintf("the %s was detached while %s ran, as the provider couldn't detach volumes before; "+
+		"what the server wrote last may be lost", volumeLabel(vol.Kind), instanceName(id)))
+}
+
 // errDetachGoneOnce has a terminate look again in a while, without
 // counting the attempt.
-var errDetachGoneOnce = jobs.Defer("the provider says the instance is gone, but its volume couldn't be detached; looking again")
+var errDetachGoneOnce = jobs.Defer("the provider says the instance is gone, but it had volumes attached; looking again")
+
+// errStillRuns is a terminate whose instance the provider doesn't report
+// as stopped yet, tried again later.
+var errStillRuns = jobs.Safe(errors.New("the provider doesn't report the instance as stopped, so its volumes stay attached; " +
+	"checking again later"))
 
 // goneKey is the key of a server's instance in goneDetach.
 func goneKey(v VM, id string) string { return v.ID + " " + id }
@@ -896,37 +908,63 @@ func (s *Service) forgetGone(v VM) {
 	})
 }
 
-// stopToDetach stops the server's instance id after the volume's detach
-// failed, or finds it gone, which leaves nothing to detach from. As a
-// status that is wrong would cost the volumes, one is gone only when two
-// attempts in a row find it so (goneTwice, errDetachGoneOnce), and list, where the
-// provider has it, doesn't show it.
-func (s *Service) stopToDetach(ctx context.Context, v VM, id string, vol Volume, found []string) (endedState, error) {
+// stopToDetach has the provider stop the server's instance id, unless
+// status says that it is stopped, and checks that it is: a stop may
+// return before the machine is off. With a provider that can't stop one
+// the volumes are detached while it runs, as the progress log says.
+//
+// It reports an instance that is gone, which leaves nothing to detach
+// from. As a status that is wrong would cost the volumes, one is gone only
+// when two attempts in a row find it so (goneTwice), and list, where the
+// provider has it, doesn't show it, which listed says.
+func (s *Service) stopToDetach(ctx context.Context, v VM, id string, listed bool) (gone bool, err error) {
 	in := v
 	in.InstanceID = id
-	left, gone, err := s.stopInstance(ctx, in)
-	if err != nil || !gone {
-		s.goneDetach.Delete(goneKey(v, id))
+	state, err := s.instanceState(ctx, in)
+	if err == nil && state != providers.StateStopped && state != providers.StateGone {
+		s.event(ctx, v.ID, "volumes", "stopping "+instanceName(id)+" before its volumes are detached")
+		var left State
+		if left, _, err = s.stopInstance(ctx, in); err == nil && left != StateStopped {
+			s.goneDetach.Delete(goneKey(v, id))
+			s.event(ctx, v.ID, "volumes", "the provider can't stop "+instanceName(id)+", so its volumes are detached while it runs; "+
+				"what the server wrote last may be lost")
+			return false, nil
+		}
+		if err == nil {
+			state, err = s.instanceState(ctx, in)
+		}
 	}
-	switch {
-	case err != nil:
-		return 0, err
-	case gone && slices.Contains(found, id):
-		s.event(ctx, v.ID, "volumes", "the provider says "+instanceName(id)+" is gone, but lists it; trying again later")
-		return endedCant, nil
-	case gone:
+	if err == nil && state == providers.StateGone && !listed {
 		if !s.goneTwice(v, id) {
-			return 0, errDetachGoneOnce
+			return false, errDetachGoneOnce
 		}
 		s.event(ctx, v.ID, "volumes", instanceName(id)+" is gone, so its volumes need no detach")
-		return endedGone, nil
-	case left != StateStopped:
-		s.event(ctx, v.ID, "volumes", fmt.Sprintf("the %s can't be detached and the provider can't stop the instance; trying again later",
-			volumeLabel(vol.Kind)))
-		return endedCant, nil
+		return true, nil
 	}
-	s.event(ctx, v.ID, "volumes", fmt.Sprintf("the instance is stopped, as the %s couldn't be detached; detaching it again", volumeLabel(vol.Kind)))
-	return endedStopped, nil
+	s.goneDetach.Delete(goneKey(v, id))
+	switch {
+	case err != nil:
+		return false, err
+	case state == providers.StateStopped:
+		return false, nil
+	case state == providers.StateGone:
+		state = "gone, but still lists it"
+	}
+	s.event(ctx, v.ID, "volumes", "the provider reports "+instanceName(id)+" as "+state+
+		"; its volumes are detached once it is stopped")
+	return false, errStillRuns
+}
+
+// instanceState asks the provider for the state of the server's
+// instance.
+func (s *Service) instanceState(ctx context.Context, v VM) (string, error) {
+	resp, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStatus, InstanceID: v.InstanceID, Region: v.Region}, "")
+	if err != nil {
+		return "", err
+	}
+	var st providers.StatusResult
+	_ = resp.Decode(&st)
+	return st.State, nil
 }
 
 // releaseVolumesTx records the server's volumes as no longer attached,

@@ -8304,8 +8304,8 @@ paths:
       description: >-
         Detaches a data volume from its server, which must be stopped, through the provider's `volume-detach`
         (PRD §7.9.4); the volume is kept. A provider that can't, such as the Docker example, answers
-        `409 unsupported`; a volume that isn't attached, or a server that isn't stopped, answers `409 conflict`.
-        Audited as `volume.detach`. Needs the `vm_control` scope.
+        `409 unsupported`; a volume that isn't attached, or a server that isn't stopped, also when
+        only the provider doesn't report it as stopped yet, answers `409 conflict`. Audited as `volume.detach`. Needs the `vm_control` scope.
       responses:
         "200":
           description: The detached volume.

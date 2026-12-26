@@ -12,7 +12,8 @@ import (
 // answers and kept in provider_volume_modes so it outlives a restart: a
 // provider that answered volume-create unsupported has no volumes, and
 // one that answered volume-attach unsupported can't attach a volume to a
-// running server. An unsupported answer is believed for volumeModeTTL,
+// running server. One that answered volume-detach unsupported needs no
+// stop before a terminate (§7.4.5). An unsupported answer is believed for volumeModeTTL,
 // then asked again, so a provider changed to support the mode is
 // noticed.
 

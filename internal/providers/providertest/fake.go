@@ -37,6 +37,9 @@ type Fake struct {
 	// InUse has volume-detach fail while the volume's instance runs, as a
 	// provider that refuses to detach a volume in use does.
 	InUse bool
+	// SlowStop is how many times status still says that an instance runs
+	// after a stop of it returned.
+	SlowStop int
 	// Snapshots makes it support snapshot-create, snapshot-delete and
 	// volume-from-snapshot (§7.29), with Volumes.
 	Snapshots bool
@@ -64,15 +67,20 @@ type Fake struct {
 }
 
 type fakeHang struct {
+	mode providers.Mode
+
 	started, expire, release chan struct{}
 }
 
 // HangNext makes the next call hold until its context ends, its Hang's
 // Expire runs out its timeout, or its Release lets it go on as usual.
-func (f *Fake) HangNext() Hang {
+func (f *Fake) HangNext() Hang { return f.HangOn("") }
+
+// HangOn is HangNext for the next call of mode, or of any for "".
+func (f *Fake) HangOn(mode providers.Mode) Hang {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	h := &fakeHang{started: make(chan struct{}), expire: make(chan struct{}), release: make(chan struct{})}
+	h := &fakeHang{mode: mode, started: make(chan struct{}), expire: make(chan struct{}), release: make(chan struct{})}
 	f.hang = h
 	return Hang{Started: h.started, Expire: func() { close(h.expire) }, Release: func() { close(h.release) }}
 }
@@ -96,6 +104,8 @@ func (f *Fake) hold(ctx context.Context, mode providers.Mode, h *fakeHang) error
 type fakeInstance struct {
 	state  string
 	labels map[string]string
+	// stopping is how many times status still says a stopped one runs.
+	stopping int
 }
 
 // FakeRegions and FakeSizes are what the Fake reports.
@@ -201,7 +211,7 @@ func (f *Fake) volumesCosted(resp providers.Response, vols []providers.Volume) p
 func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, req)
-	if h := f.hang; h != nil {
+	if h := f.hang; h != nil && (h.mode == "" || h.mode == req.Mode) {
 		f.hang = nil
 		f.mu.Unlock()
 		if err := f.hold(ctx, req.Mode, h); err != nil {
@@ -320,7 +330,7 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 		}
 		return f.costed(result(struct{}{}, nil)), nil
 	case providers.ModeStop:
-		in.state = providers.StateStopped
+		in.state, in.stopping = providers.StateStopped, f.SlowStop
 	case providers.ModeDestroy:
 		delete(f.instances, req.InstanceID)
 		// Its volumes are kept, no longer attached.
@@ -334,6 +344,10 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 	case providers.ModeStatus:
 		if f.Gone[req.InstanceID] {
 			return result(providers.StatusResult{State: providers.StateGone}, nil), nil
+		}
+		if in.state == providers.StateStopped && in.stopping > 0 {
+			in.stopping--
+			return result(providers.StatusResult{State: providers.StateRunning}, nil), nil
 		}
 		return result(providers.StatusResult{State: in.state}, nil), nil
 	}
