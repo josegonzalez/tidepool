@@ -516,6 +516,23 @@ func TestEnforcementStale(t *testing.T) {
 	}
 }
 
+func TestGatewaySSHD(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for id, spec := range map[string]string{"off": `{}`, "on": `{"gateway_sshd": true}`, "broken": `{"gateway_sshd": true}`} {
+		e.agentHost(id, id, e.profile(id, spec).ID, nil)
+	}
+	e.sql(`UPDATE host_profile_versions SET spec = '{"gateway_sshd": true, "login_mode": "x"}' WHERE profile_id = (SELECT profile_id FROM hosts WHERE id = 'broken')`)
+	for id, want := range map[string]bool{"off": false, "on": true, "broken": false} {
+		if got, err := e.svc.GatewaySSHD(t.Context(), id); got != want || err != nil {
+			t.Errorf("%s = %v, %v", id, got, err)
+		}
+	}
+	if _, err := e.svc.GatewaySSHD(t.Context(), "gone"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("gone = %v", err)
+	}
+}
+
 // The agent is told whose logins the gateway may use: those with an
 // account there first, then the admins', then whom a rule gives one.
 func TestOwnLogins(t *testing.T) {

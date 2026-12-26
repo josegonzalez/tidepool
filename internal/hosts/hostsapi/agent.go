@@ -44,9 +44,15 @@ func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []
 			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 			return
 		}
+		gatewaySSHD, err := svc.GatewaySSHD(r.Context(), id)
+		if err != nil {
+			log.Error("hosts: reading an agent's plan", slog.String("host", id), slog.String("error", err.Error()))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return
+		}
 		keys, bundle := trust()
 		server.WriteJSON(w, http.StatusOK, gen.AgentHostPlan{SshCaKeys: keys, CaBundle: string(bundle),
-			Enforcement: enforce, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own,
+			Enforcement: enforce, GatewaySshd: gatewaySSHD, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own,
 			Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: int(hosts.HeartbeatEvery / time.Second),
 				Signals: []gen.AgentHeartbeatPlanSignals{}, Processes: []string{}}})
 	}

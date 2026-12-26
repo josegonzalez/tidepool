@@ -584,8 +584,14 @@ func (h *host) own(t *testing.T, s *suite) {
 			return err == nil, string(out)
 		})
 	}
-	publish(map[string]any{"login_mode": "both"})
+	publish(map[string]any{"login_mode": "both", "gateway_sshd": true})
 	enforced(true, "")
+	// The agent starts the sshd of the gateway's logins then: the shell's
+	// parent is the user's sshd process, and that one's its monitor.
+	eventually(t, 30*time.Second, "a login past sshd's listener", func() (bool, string) {
+		out, stderr, err := s.ssh.run(target, `up() { sed -n 's/^PPid:[^0-9]*//p' /proc/$1/status; }; ps=$(up $PPID); cat /proc/$(up $ps)/comm`)
+		return err == nil && strings.TrimSpace(out) == "tidepool", fmt.Sprintf("%q, %v, %s", out, err, stderr)
+	})
 	h.sh(t, "! "+direct+" 2> /dev/null")
 	gone("the end of sudo", "test ! -e "+agent.SudoersFile+" && visudo -c")
 	if out, stderr, err := s.ssh.run(target, "sudo -n true 2> /dev/null || id -un"); err != nil || strings.TrimSpace(out) != login {

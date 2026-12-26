@@ -79,6 +79,16 @@ func TestAgentPlan(t *testing.T) {
 	if w := get("h1"); !strings.Contains(w.Body.String(), `"enforcement":"direct_allowed"`) {
 		t.Errorf("direct_allowed = %s", w.Body)
 	}
+	if w := get("h1"); !strings.Contains(w.Body.String(), `"gateway_sshd":false`) {
+		t.Errorf("without gateway_sshd = %s", w.Body)
+	}
+	h.expect("ada", http.MethodPost, "/api/admin/host-profiles/p-h1/versions", `{"spec":{"enforcement":"direct_allowed","gateway_sshd":true}}`, http.StatusCreated)
+	if w := get("h1"); !strings.Contains(w.Body.String(), `"gateway_sshd":true`) {
+		t.Errorf("gateway_sshd = %s", w.Body)
+	}
+	if _, err := h.svc.GatewaySSHD(t.Context(), "gone"); err == nil {
+		t.Error("a host that is gone has gateway_sshd")
+	}
 	if w := get("gone"); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "unknown_host") {
 		t.Errorf("no host = %d %s", w.Code, w.Body)
 	}

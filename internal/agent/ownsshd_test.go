@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
+	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/server"
 )
 
 // fakeHost is a machine's sshdHost. What start runs answers with greets.
@@ -63,6 +65,8 @@ type ownFixture struct {
 	// "systemctl show" prints.
 	reload error
 	shows  string
+	// stop is why stopping one does.
+	stop error
 }
 
 func newOwn(t *testing.T, args ...string) *ownFixture {
@@ -107,7 +111,14 @@ func (f *ownFixture) systemd(t *testing.T) {
 			_, _ = io.WriteString(out, "bad unit\n")
 			return f.restart
 		}
-		return nil
+		if args[0] == "stop" {
+			return f.stop
+		}
+		if args[0] == "is-active" && !slices.Contains(args, ownSocket) {
+			// sshd doesn't run as a unit.
+			return agenttest.ExitStatus(3)
+		}
+		return agenttest.ErrDefault
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -510,6 +521,114 @@ func TestOwnSSHDLog(t *testing.T) {
 	f.greet(t)
 	if got := f.host.started[0]; !slices.Equal(got[1:], []string{"-i", "-E", "/var/log/s"}) {
 		t.Errorf("with a log of its own started %q", got)
+	}
+}
+
+// TestOwnSSHDRemove: the socket goes, and the unit of the sessions there
+// are stays.
+func TestOwnSSHDRemove(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	if err := f.own.remove(t.Context()); err != nil {
+		t.Errorf("without systemd: %v", err)
+	}
+	f.systemd(t)
+	f.greet(t)
+	socket := ownUnitDir + "/" + ownSocket
+	f.stop = errors.New("exit status 1")
+	if err := f.own.remove(t.Context()); err == nil || f.Read(socket) == "" {
+		t.Errorf("a socket that doesn't stop: %v, file %q", err, f.Read(socket))
+	}
+	f.stop, f.reload = nil, errors.New("exit status 1")
+	if err := f.own.remove(t.Context()); err == nil || f.Read(socket) != "" {
+		t.Errorf("a failed reload: %v, file %q", err, f.Read(socket))
+	}
+	// The reload is still owed.
+	f.reload = nil
+	before := len(f.Ran())
+	if err := f.own.remove(t.Context()); err != nil || !slices.Equal(f.Ran()[before:], []string{"systemctl daemon-reload"}) {
+		t.Errorf("then ran %q, %v", f.Ran()[before:], err)
+	}
+	f.greet(t)
+	if err := f.own.remove(t.Context()); err != nil || f.Read(socket) != "" || f.Read(ownUnitDir+"/"+ownService) == "" {
+		t.Errorf("removing left %q, %v", f.Read(socket), err)
+	}
+	ran := len(f.Ran())
+	if err := f.own.remove(t.Context()); err != nil || len(f.Ran()) != ran {
+		t.Errorf("removing again ran %q, %v", f.Ran()[ran:], err)
+	}
+	f.greet(t)
+	f.RemoveAll(socket)
+	f.Write(socket+"/x", "")
+	if err := f.own.remove(t.Context()); err == nil {
+		t.Error("removed a folder")
+	}
+}
+
+// TestOwnSSHDTurnedOff: a login that waits while the setting is turned off
+// doesn't put the socket back.
+func TestOwnSSHDTurnedOff(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	f.systemd(t)
+	asked := 0
+	f.own.off = func() bool { asked++; return asked > 1 }
+	if _, err := f.own.dial(t.Context()); !errors.Is(err, errOwnOff) {
+		t.Errorf("failed with %v", err)
+	}
+	if asked != 2 || f.Read(ownUnitDir+"/"+ownSocket) != "" || f.warnings() != 0 {
+		t.Errorf("asked %d times, ran %q, logged %s", asked, f.Ran(), f.logs)
+	}
+}
+
+// TestHostSSHD: a registered host's connections go their own way only with
+// its profile's gateway_sshd, and admins see why when that has no effect.
+func TestHostSSHD(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	f.systemd(t)
+	connect := f.own.connect
+	e := newEnv(t, server.AgentLimits{})
+	a := e.newAgentOn(t, filepath.Join(t.TempDir(), "s"), f.own.steps.sys)
+	a.host.Store(true)
+	own := a.direct.gateway.own
+	own.host, own.connect = f.host, connect
+	socket := ownUnitDir + "/" + ownSocket
+	apply := func(on bool) {
+		a.applyHostPlan(t.Context(), Identity{}, gen.AgentHostPlan{SshCaKeys: []string{testCAKey}, GatewaySshd: on})
+	}
+	if _, err := own.dial(t.Context()); !errors.Is(err, errOwnOff) {
+		t.Errorf("before a plan: %v", err)
+	}
+	// What the agent says of sshd's penalties doesn't concern the gateway
+	// then.
+	f.Knows = "persourcepenaltyexemptlist none\n"
+	f.Write(SSHDConfig, "PerSourcePenaltyExemptList 10.0.0.1\n"+f.Read(SSHDConfig))
+	apply(false)
+	if a.warned == "" || f.Read(socket) != "" {
+		t.Errorf("off: warned %q, socket %q, logged %s", a.warned, f.Read(socket), e.agentLg)
+	}
+	apply(true)
+	if a.warned != "" || f.Read(socket) == "" {
+		t.Errorf("on: warned %q, socket %q", a.warned, f.Read(socket))
+	}
+	own.connect = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused") }
+	if why := a.hostSSHD(t.Context(), true); !strings.Contains(why, "gateway_sshd has no effect") || !strings.Contains(why, "refused") {
+		t.Errorf("without an effect: %q", why)
+	}
+	apply(true)
+	if a.warned == "" {
+		t.Error("the penalties matter again")
+	}
+	f.stop = errors.New("exit status 1")
+	apply(false)
+	if !strings.Contains(e.agentLg.String(), "taking away the listener") {
+		t.Errorf("logged %s", e.agentLg.String())
+	}
+	f.stop = nil
+	apply(false)
+	if _, err := own.dial(t.Context()); !errors.Is(err, errOwnOff) || f.Read(socket) != "" {
+		t.Errorf("off again: %v, socket %q", err, f.Read(socket))
 	}
 }
 
