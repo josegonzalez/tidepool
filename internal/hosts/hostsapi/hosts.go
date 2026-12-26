@@ -246,8 +246,12 @@ func (a *api) updateHost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) confirmEnforcement(w http.ResponseWriter, r *http.Request) {
+	var body gen.HostKeyAccept
+	if !server.DecodeJSON(w, r, MaxBody, &body) {
+		return
+	}
 	a.withCaller(w, r, func(c hosts.Caller) error {
-		h, err := a.svc.ConfirmEnforcement(r.Context(), c, chi.URLParam(r, "id"))
+		h, err := a.svc.ConfirmEnforcement(r.Context(), c, chi.URLParam(r, "id"), confirmOf(body))
 		if err != nil {
 			return err
 		}

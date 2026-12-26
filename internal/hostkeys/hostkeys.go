@@ -716,49 +716,81 @@ func (s *Service) Accept(ctx context.Context, kind, id, keyID string, c Confirm)
 		if err != nil {
 			return err
 		}
-		var also []Known
-		if kind == pki.KindHost {
-			confirmed := slices.Compact(slices.Sorted(slices.Values(c.Fingerprints)))
-			if !sameSet(set, confirmed) {
-				return ErrKeysChanged
-			}
-			if also, err = known(ctx, tx, kind, id, confirmed); err != nil {
-				return err
-			}
-			if code := sharing(also); code != c.Sharing {
-				return &SharedError{Known: also, Sharing: code}
-			}
+		return s.acceptTx(ctx, tx, m, k, set, replaced, c, by, now)
+	})
+}
+
+// AcceptReportedTx accepts, inside tx and as Accept does, the keys that a
+// live registered host's agent reported and no admin decided on. It reports
+// whether there were any; without, c must name none.
+func (s *Service) AcceptReportedTx(ctx context.Context, tx *sql.Tx, id string, c Confirm) (bool, error) {
+	set, err := reportedKeys(ctx, tx, pki.KindHost, id)
+	if err != nil {
+		return false, err
+	}
+	if len(set) == 0 {
+		if len(c.Fingerprints) > 0 {
+			return false, ErrKeysChanged
 		}
-		for _, r := range replaced {
-			if err := setState(ctx, tx, r.ID, StateRetired, by, now); err != nil {
-				return err
-			}
+		return false, nil
+	}
+	m, ok, err := live(ctx, tx, pki.Identity{Kind: pki.KindHost, ID: id})
+	if err == nil && !ok {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.acceptTx(ctx, tx, m, set[0], set, nil, c, audit.ActorFrom(ctx).ID, s.clock.Now().UTC())
+}
+
+// acceptTx pins the keys in set for m under the admin by, in place of
+// those replaced, once c confirms them for a host. k names the decision.
+func (s *Service) acceptTx(ctx context.Context, tx *sql.Tx, m machine, k Key, set, replaced []Key, c Confirm, by string, now time.Time) error {
+	kind, id := m.kind, m.id
+	var also []Known
+	if kind == pki.KindHost {
+		confirmed := slices.Compact(slices.Sorted(slices.Values(c.Fingerprints)))
+		if !sameSet(set, confirmed) {
+			return ErrKeysChanged
 		}
-		for _, a := range set {
-			if err := setState(ctx, tx, a.ID, StatePinned, by, now); err != nil {
-				return err
-			}
-		}
-		for _, a := range also {
-			if !a.agentPinned() {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET decided_by = ?, decided_at = ? WHERE target_kind = ? AND target_id = ?
-				AND fingerprint = ?`, by, now, a.Kind, a.ID, a.Fingerprint); err != nil {
-				return err
-			}
-		}
-		if err := relabel(ctx, tx, kind, id); err != nil {
+		var err error
+		if also, err = known(ctx, tx, kind, id, confirmed); err != nil {
 			return err
 		}
-		s.changed(tx, pki.Identity{Kind: kind, ID: id})
-		d := map[string]any{"fingerprint": k.Fingerprint, "algorithm": k.Algorithm, "was": k.State, "replaced": fingerprints(replaced)}
-		if len(set) > 1 {
-			d["accepted"] = fingerprints(set)
+		if code := sharing(also); code != c.Sharing {
+			return &SharedError{Known: also, Sharing: code}
 		}
-		SharedDetails(d, also)
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditAccept, Target: m.target(), Details: d})
-	})
+	}
+	for _, r := range replaced {
+		if err := setState(ctx, tx, r.ID, StateRetired, by, now); err != nil {
+			return err
+		}
+	}
+	for _, a := range set {
+		if err := setState(ctx, tx, a.ID, StatePinned, by, now); err != nil {
+			return err
+		}
+	}
+	for _, a := range also {
+		if !a.agentPinned() {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET decided_by = ?, decided_at = ? WHERE target_kind = ? AND target_id = ?
+			AND fingerprint = ?`, by, now, a.Kind, a.ID, a.Fingerprint); err != nil {
+			return err
+		}
+	}
+	if err := relabel(ctx, tx, kind, id); err != nil {
+		return err
+	}
+	s.changed(tx, pki.Identity{Kind: kind, ID: id})
+	d := map[string]any{"fingerprint": k.Fingerprint, "algorithm": k.Algorithm, "was": k.State, "replaced": fingerprints(replaced)}
+	if len(set) > 1 {
+		d["accepted"] = fingerprints(set)
+	}
+	SharedDetails(d, also)
+	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditAccept, Target: m.target(), Details: d})
 }
 
 // SharedDetails adds the other machines an admin confirmed to the details

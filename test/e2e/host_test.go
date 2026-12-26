@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -154,6 +153,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err == nil || !strings.Contains(stderr, "SSH host key") {
 		t.Errorf("ssh ada+e2e-host with a key another host has: %q, %v\n%s", out, err, stderr)
 	}
+	h.own(t, s)
 
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
@@ -362,8 +362,8 @@ func (h *host) own(t *testing.T, s *suite) {
 		t.Fatalf("ssh e2e-host: %s", stderr)
 	}
 	target := login + "+e2e-host"
-	// The host's key isn't pinned, so no account is made there.
-	if out, stderr, err := s.ssh.run(target, "true"); err == nil || !strings.Contains(stderr, "hasn't pinned") {
+	// The host's key waits for an admin, so no account is made there.
+	if out, stderr, err := s.ssh.run(target, "true"); err == nil || !strings.Contains(stderr, "SSH host key") {
 		t.Fatalf("ssh %s without a pinned key: %q, %v\n%s", target, out, err, stderr)
 	}
 	h.sh(t, "! id "+login+" 2> /dev/null")
@@ -387,25 +387,30 @@ func (h *host) own(t *testing.T, s *suite) {
 			return false, "no host"
 		})
 	}
-	// An admin confirms a host before it is closed the first time.
+	// An admin confirms a host before it is closed the first time, which
+	// also accepts its keys, although another registration has one.
 	enforced(false, gen.HostEnforcementProblemUnconfirmed)
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
 	for _, x := range hosts.Items {
-		if x.Name == "e2e-host" {
-			s.api.do(t, http.MethodPost, "/api/admin/hosts/"+x.Id+"/confirm-gateway-only", nil, http.StatusOK, nil)
+		if x.Name != "e2e-host" {
+			continue
 		}
+		var keys gen.HostKeyList
+		s.api.do(t, http.MethodGet, "/api/hosts/"+x.Id+"/host-keys", nil, http.StatusOK, &keys)
+		if keys.Decisions == nil || len(*keys.Decisions) != 1 || (*keys.Decisions)[0].Sharing == nil {
+			t.Fatalf("the host's keys = %+v", keys)
+		}
+		d := (*keys.Decisions)[0]
+		seen := gen.HostKeyAccept{Fingerprints: []string{}, Sharing: d.Sharing}
+		for _, k := range d.Keys {
+			seen.Fingerprints = append(seen.Fingerprints, k.Fingerprint)
+		}
+		s.api.do(t, http.MethodPost, "/api/admin/hosts/"+x.Id+"/confirm-gateway-only", seen, http.StatusOK, nil)
 	}
-	enforced(false, gen.HostEnforcementProblemNoHostKey)
-	// Nothing pins the key of a host with an agent yet.
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(s.srv.dataDir, "tidepool.db")+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(`UPDATE host_keys SET state = 'pinned' WHERE target_kind = 'host' AND state = 'pending'`); err != nil {
-		t.Fatal(err)
-	}
+	// The agent reads its plan again right away.
+	enforced(true, "")
+	h.keys(t, s, gen.HostHostKeyStatePinned)
 
 	out, stderr, err := s.ssh.run(target, `id -un; sudo -n id -u; (sleep 604 > /dev/null 2> /dev/null &)`)
 	if err != nil || strings.Join(strings.Fields(out), " ") != login+" 0" {

@@ -161,12 +161,14 @@ A host's profile has `enforcement: gateway_only` by default. The agent then turn
 So an admin confirms it for each host first. Until then the host's own ways in keep working, and `tidepool hosts list` and `tidepool hosts show` say that it waits for confirmation:
 
 ```bash
-tidepool hosts confirm-gateway-only web1 --yes
+tidepool hosts confirm-gateway-only web1
 ```
 
-For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
+The command shows that warning and the SSH host keys the host's agent reported, and asks. Compare the fingerprints with those on the host: confirming accepts these keys, so no other host's report can put the host on hold (see [Two machines with the same key](#two-machines-with-the-same-key)). In a script, pass `--yes` and `--fingerprint` for each key you checked. When the host gets new keys later, run the command again to accept those.
 
-After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1, and the profile has `standing_access`. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing. Today no host with an agent has a pinned key, so none is closed yet.
+For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. Nobody has seen the keys of such a host, so they are only pinned as its agent reports them, and another host that reports one can still put it on hold. While it is closed, nobody can log in to it then until an admin accepts its keys. Run `tidepool hosts confirm-gateway-only` for it once it has enrolled to prevent that. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
+
+After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1, and the profile has `standing_access`. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing.
 
 With `login_mode: created` the gateway uses only the accounts that Tidepool makes, so an `AllowUsers deploy` keeps it out and the host isn't closed. Add the users' logins to the list, or use `AllowGroups` with a group that new accounts get. In `AllowUsers` and `DenyUsers`, write addresses such as `*@127.0.0.1`; the agent doesn't look up host names. An `AllowUsers *@localhost` keeps the host from being closed even with `UseDNS yes`, where sshd would accept it, and so does a `DenyUsers` with a host name when `UseDNS` is on and it covers every login.
 

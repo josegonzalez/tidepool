@@ -568,6 +568,9 @@ func needsError(err error) (int, string) {
 	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound), errors.Is(err, hostkeys.ErrNotFound),
 		errors.Is(err, hosts.ErrNotFound), errors.Is(err, hosts.ErrDeregistered):
 		return http.StatusNotFound, "That item is no longer on the list: a check or another admin resolved it. Reload the page."
+	case errors.Is(err, hosts.ErrEnforced):
+		return http.StatusConflict, "The gateway is the only way in to this host, or is about to be, so nobody could log in once it is deregistered. " +
+			"Give it a profile with direct_allowed first, or, when it is gone, use `tidepool hosts deregister --force`."
 	case errors.Is(err, hostkeys.ErrKeysChanged):
 		return http.StatusConflict, "The host's keys changed since the page was loaded. Nothing was accepted. Look at the keys again, then decide."
 	case errors.Is(err, hostkeys.ErrState):

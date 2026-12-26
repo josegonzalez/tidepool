@@ -8696,6 +8696,9 @@ type PublishHostProfileJSONRequestBody = HostProfilePublish
 // UpdateHostJSONRequestBody defines body for UpdateHost for application/json ContentType.
 type UpdateHostJSONRequestBody = HostUpdate
 
+// ConfirmHostGatewayOnlyJSONRequestBody defines body for ConfirmHostGatewayOnly for application/json ContentType.
+type ConfirmHostGatewayOnlyJSONRequestBody = HostKeyAccept
+
 // AcceptHostHostKeyJSONRequestBody defines body for AcceptHostHostKey for application/json ContentType.
 type AcceptHostHostKeyJSONRequestBody = HostKeyAccept
 

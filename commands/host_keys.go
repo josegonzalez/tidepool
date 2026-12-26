@@ -162,23 +162,8 @@ func (c *HostKeysAcceptCommand) askToAccept(arguments map[string]command.Argumen
 		if !slices.ContainsFunc(d.Keys, func(k gen.HostKeyDecisionKey) bool { return k.Id == id }) {
 			continue
 		}
-		body.Sharing = d.Sharing
-		text := "Accepting this pins for " + m.name + ":\n"
-		for _, k := range d.Keys {
-			body.Fingerprints = append(body.Fingerprints, k.Fingerprint)
-			text += "\n  " + k.Fingerprint + " " + k.Algorithm + "\n"
-			for _, o := range k.Known {
-				text += "    also on " + knownText(o) + "\n"
-			}
-			if more := k.KnownTotal - len(k.Known); more > 0 {
-				text += fmt.Sprintf("    and on %d more\n", more)
-			}
-		}
-		if d.Sharing != nil {
-			text += "\nThe machines are copies of one another, or one passes itself off as another. Whoever is root on one of the hosts " +
-				"can then reach the others with the logins Tidepool grants on the first.\n"
-		}
-		c.Ui.Warn(text)
+		text, body := decisionText(d)
+		c.Ui.Warn(printable("Accepting this pins for " + m.name + ":\n" + text))
 		yes, err := c.Confirm("Accept these keys? Check them on the host first.")
 		if noInput, ok := errors.AsType[*command.UserError](err); ok {
 			noInput.Hint = "Pass --fingerprint for each of them"
@@ -196,6 +181,27 @@ func (c *HostKeysAcceptCommand) askToAccept(arguments map[string]command.Argumen
 		return body, nil
 	}
 	return body, command.NewUserError("the key isn't waiting for a decision", "List the host's keys with `tidepool host-keys list --registered-host`.")
+}
+
+// decisionText lists the keys that a decision accepts, with the other
+// machines that have them, and returns with it what accepting them sends.
+func decisionText(d gen.HostKeyDecision) (string, gen.HostKeyAccept) {
+	body, text := gen.HostKeyAccept{Sharing: d.Sharing}, ""
+	for _, k := range d.Keys {
+		body.Fingerprints = append(body.Fingerprints, k.Fingerprint)
+		text += "\n  " + k.Fingerprint + " " + k.Algorithm + "\n"
+		for _, o := range k.Known {
+			text += "    also on " + knownText(o) + "\n"
+		}
+		if more := k.KnownTotal - len(k.Known); more > 0 {
+			text += fmt.Sprintf("    and on %d more\n", more)
+		}
+	}
+	if d.Sharing != nil {
+		text += "\nThe machines are copies of one another, or one passes itself off as another. Whoever is root on one of the hosts " +
+			"can then reach the others with the logins Tidepool grants on the first.\n"
+	}
+	return text, body
 }
 
 // knownText describes another machine that has a key.

@@ -5768,9 +5768,16 @@ paths:
         **Warning:** once it is closed, every login to its sshd with a key or
         password stops working, also those of automation such as backups,
         deploys, Ansible and git over SSH. It lasts until the host is enrolled
-        again or deregistered, whatever its profile; confirming again changes
-        nothing. An agentless host answers `409 agentless_host`. Audited as
-        `host.enforcement_confirm`. Admins only.
+        again or deregistered, whatever its profile. It also accepts the SSH
+        host keys the host's agent reported, so another host that reports one
+        can't put them on hold (§7.11.7): `fingerprints` are all of those no
+        admin decided on yet, as in `decisions` of the host's keys, and empty
+        when there are none. `409 keys_changed` when they are others by now,
+        and `409 key_shared` when other machines have one, unless `sharing`
+        is the code of exactly these. Confirming again accepts the keys
+        reported since, and otherwise changes nothing. An agentless host
+        answers `409 agentless_host`. Audited as `host.enforcement_confirm`,
+        and the keys as `host_key.accept`. Admins only.
       parameters:
         - name: id
           in: path
@@ -5778,6 +5785,12 @@ paths:
           description: The host id.
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostKeyAccept"
       responses:
         "200":
           description: The host.
@@ -5788,6 +5801,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Host"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -5796,6 +5811,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/host-join-tokens:

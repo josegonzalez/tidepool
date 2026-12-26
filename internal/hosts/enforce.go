@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
@@ -268,9 +269,13 @@ func (s *Service) closedTx(ctx context.Context, tx *sql.Tx, h Host) (bool, error
 // ConfirmEnforcement records that an admin knows that logins with keys
 // and passwords stop working on an agent-enrolled host once the gateway
 // is the only way in, which it only then becomes. It lasts, whatever the
-// host's profile, until the host is enrolled again or deregistered. A
-// second one changes nothing.
-func (s *Service) ConfirmEnforcement(ctx context.Context, c Caller, id string) (Host, error) {
+// host's profile, until the host is enrolled again or deregistered.
+//
+// It also accepts the SSH host keys its agent reported, which keys names
+// (hostkeys.Service.Accept): only the gateway gets in to a closed host, so
+// no other host's report may put its keys on hold (§7.11.7). A second
+// confirmation accepts keys reported since, and otherwise changes nothing.
+func (s *Service) ConfirmEnforcement(ctx context.Context, c Caller, id string, keys hostkeys.Confirm) (Host, error) {
 	if !c.Admin {
 		return Host{}, ErrForbidden
 	}
@@ -283,7 +288,14 @@ func (s *Service) ConfirmEnforcement(ctx context.Context, c Caller, id string) (
 		if h.Mode != ModeAgent {
 			return ErrNoAgent
 		}
+		accepted, err := s.keys.AcceptReportedTx(ctx, tx, h.ID, keys)
+		if err != nil {
+			return err
+		}
 		if !h.ConfirmedAt.IsZero() {
+			if accepted {
+				return nil
+			}
 			return errUnchanged
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET enforce_confirmed_at = ?, enforce_confirmed_by = ? WHERE id = ?`,

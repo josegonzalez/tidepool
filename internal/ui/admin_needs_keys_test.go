@@ -140,6 +140,10 @@ func TestNeedsAttentionHostKeys(t *testing.T) {
 func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 	t.Parallel()
 	s := newVMSite(t)
+	if _, err := s.Store.DB().Exec(`INSERT INTO host_profiles (id, name, current_version, created_at, updated_at) VALUES ('p', 'web', 1, ?1, ?1);
+		INSERT INTO host_profile_versions (profile_id, version, spec, published_by, published_at) VALUES ('p', 1, '{}', 'u1', ?1)`, s.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
 	host := func(id, mode string) pki.Identity {
 		t.Helper()
 		if _, err := s.Store.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at,
@@ -258,6 +262,15 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectPage(t, post("u/host-keys/"+keyOf(u)+"/accept", form), http.StatusConflict, "The other machines that had these keys changed since the page was loaded.")
+
+	// Nobody could log in to a closed host that is deregistered.
+	if _, err := s.Store.DB().Exec(`UPDATE hosts SET gateway_only = 1 WHERE id = 'u'`); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, post("u/deregister", url.Values{}), http.StatusConflict, "The gateway is the only way in to this host")
+	if _, err := s.Store.DB().Exec(`UPDATE hosts SET gateway_only = 0 WHERE id = 'u'`); err != nil {
+		t.Fatal(err)
+	}
 
 	// Deregistering takes the host off the list.
 	expectRedirect(t, post("u/deregister", url.Values{}), "/admin/needs-attention?done=gone")

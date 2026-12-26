@@ -89,6 +89,10 @@ func TestHostKeysCLI(t *testing.T) {
 // a registered host's keys.
 func TestRegisteredHostKeysCLI(t *testing.T) {
 	s := newServersAPI(t)
+	if _, err := s.Store.DB().Exec(`INSERT INTO host_profiles (id, name, current_version, created_at, updated_at) VALUES ('p', 'web', 1, ?1, ?1);
+		INSERT INTO host_profile_versions (profile_id, version, spec, published_by, published_at) VALUES ('p', 1, '{}', 'u1', ?1)`, vmstest.Start); err != nil {
+		t.Fatal(err)
+	}
 	for _, h := range []struct{ id, mode, address string }{{"h1", "agentless", "10.0.0.5"}, {"h2", "agent", ""}} {
 		if _, err := s.Store.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, address, state, enrolled_by, enrolled_at, updated_at,
 			enrolled_by_admin) VALUES (?, 'db-' || ?, 'p', ?, ?, 'active', ?, ?, ?, 1)`, h.id, h.id, h.mode, h.address, vmstest.Ada,
@@ -169,6 +173,47 @@ func TestRegisteredHostKeysCLI(t *testing.T) {
 		t.Errorf("agreeing = %d, %q", code, out)
 	}
 
+	// Confirming a host accepts the keys reported since.
+	line3, key3 := hostKey(t)
+	s.Clock.Advance(hostkeys.ReportInterval)
+	if err := s.keys.Report(t.Context(), two, []string{line, line3}); err != nil {
+		t.Fatal(err)
+	}
+	fp3 := hostkeys.Fingerprint(key3)
+	fail(t, "hosts", "confirm-gateway-only", "db-h2", "--fingerprint", fp3)
+	for _, args := range [][]string{nil, {"--yes"}} {
+		out := fail(t, append([]string{"hosts", "confirm-gateway-only", "db-h2"}, args...)...)
+		if !strings.Contains(out, "backups, deploys") || !strings.Contains(out, "\n  "+fp3+" ") || !strings.Contains(out, "--yes --fingerprint "+fp3) {
+			t.Errorf("confirming %v without the keys = %q", args, out)
+		}
+	}
+	confirm := func(answer string) (int, string) {
+		ui := cli.NewMockUi()
+		ui.InputReader = strings.NewReader(answer + "\n")
+		meta := command.NewMeta(t.Context(), "tidepool", "dev")
+		meta.Ui = ui
+		c := &HostsConfirmCommand{apiCommand: apiCommand{Meta: *meta}}
+		code := c.Run([]string{"db-h2"})
+		return code, ui.OutputWriter.String() + ui.ErrorWriter.String()
+	}
+	if code, out := confirm("n"); code == 0 || !strings.Contains(out, "nothing was confirmed") {
+		t.Errorf("declining = %d, %q", code, out)
+	}
+	if code, out := confirm("y"); code != 0 || !strings.Contains(out, "Confirmed db-h2") {
+		t.Errorf("agreeing = %d, %q", code, out)
+	}
+	if out := ok(t, "hosts", "confirm-gateway-only", "db-h2", "--yes"); strings.Contains(out, "hasn't reported") {
+		t.Errorf("confirming again = %q", out)
+	}
+	fail(t, "hosts", "confirm-gateway-only", "db-h2", "--yes", "--fingerprint", fp3, "--sharing", "x")
+	if _, err := s.Store.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at)
+		VALUES ('h4', 'db-h4', 'p', 'agent', 'active', ?, ?, ?)`, vmstest.Ada, vmstest.Start, vmstest.Start); err != nil {
+		t.Fatal(err)
+	}
+	if r := runCLI(t, "hosts", "confirm-gateway-only", "db-h4", "--yes"); r.code != 0 || !strings.Contains(r.stderr, "hasn't reported an SSH host key yet") {
+		t.Errorf("confirming a host without a key = %+v", r)
+	}
+
 	// Registering or pinning a host with it takes the code too.
 	shared := filepath.Join(t.TempDir(), "shared.pub")
 	if err := os.WriteFile(shared, []byte(line+"\n"), 0o600); err != nil {
@@ -187,6 +232,7 @@ func TestRegisteredHostKeysCLI(t *testing.T) {
 	// Who can't decide isn't told who else has it.
 	s.useToken(t, "bob")
 	fail(t, "host-keys", "accept", "db-h2", id, "--registered-host")
+	fail(t, "hosts", "confirm-gateway-only", "db-h2", "--yes")
 	s.useToken(t, "ada")
 
 	next, _ := hostKey(t)

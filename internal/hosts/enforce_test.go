@@ -9,7 +9,9 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 func agentPolicyOK(e *env, id string) (bool, error) {
@@ -72,7 +74,7 @@ func TestEnforcement(t *testing.T) {
 	}
 	trust("", "")
 	step("unconfirmed", "", ProblemUnconfirmed, false)
-	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1"); err != nil {
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{}); err != nil {
 		t.Fatal(err)
 	}
 	step("no pinned key", "", ProblemHostKey, false)
@@ -236,19 +238,19 @@ func TestConfirmEnforcement(t *testing.T) {
 	ctx := t.Context()
 	web, open := e.profile("web", `{}`), e.profile("open", `{"enforcement": "direct_allowed"}`)
 	e.agentHost("h1", "web1", web.ID, nil)
-	if _, err := e.svc.ConfirmEnforcement(ctx, Caller{UserID: "u1"}, "h1"); !errors.Is(err, ErrForbidden) {
+	if _, err := e.svc.ConfirmEnforcement(ctx, Caller{UserID: "u1"}, "h1", hostkeys.Confirm{}); !errors.Is(err, ErrForbidden) {
 		t.Errorf("no admin = %v", err)
 	}
-	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "gone"); !errors.Is(err, ErrNotFound) {
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "gone", hostkeys.Confirm{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no host = %v", err)
 	}
-	h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1")
+	h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{})
 	if err != nil || h.ConfirmedAt.IsZero() || h.ConfirmedBy != "ada" {
 		t.Fatalf("= %+v, %v", h, err)
 	}
 	first := h.ConfirmedAt
 	e.clock.Advance(time.Hour)
-	if h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1"); err != nil || !h.ConfirmedAt.Equal(first) || h.ConfirmedBy != "ada" {
+	if h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{}); err != nil || !h.ConfirmedAt.Equal(first) || h.ConfirmedBy != "ada" {
 		t.Errorf("again = %+v, %v", h, err)
 	}
 	n := 0
@@ -269,13 +271,95 @@ func TestConfirmEnforcement(t *testing.T) {
 		t.Errorf("after direct_allowed and back: %+v", en)
 	}
 	e.sql(`UPDATE hosts SET mode = 'agentless' WHERE id = 'h1'`)
-	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1"); !errors.Is(err, ErrNoAgent) {
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{}); !errors.Is(err, ErrNoAgent) {
 		t.Errorf("agentless = %v", err)
 	}
 	e.agentHost("h2", "web2", web.ID, nil)
 	e.failOn("UPDATE", "hosts")
-	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h2"); !isBoom(err) {
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h2", hostkeys.Confirm{}); !isBoom(err) {
 		t.Errorf("a failed write = %v", err)
+	}
+}
+
+// TestConfirmAcceptsKeys: confirming a host accepts the keys its agent
+// reported, which the admin names, so another host's report no longer puts
+// them on hold.
+func TestConfirmAcceptsKeys(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	web := e.profile("web", `{}`)
+	e.agentHost("h1", "web1", web.ID, nil)
+	e.agentHost("h2", "web2", web.ID, nil)
+	one, two := hostKeyLine(t), hostKeyLine(t)
+	report := func(id string, lines ...string) {
+		t.Helper()
+		e.clock.Advance(hostkeys.ReportInterval)
+		if err := e.svc.keys.Report(ctx, pki.Identity{Kind: pki.KindHost, ID: id}, lines); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := func(id string) hostkeys.Confirm {
+		t.Helper()
+		ds, err := e.svc.keys.Decisions(ctx, id)
+		if err != nil || len(ds) != 1 {
+			t.Fatalf("decisions = %+v, %v", ds, err)
+		}
+		c := hostkeys.Confirm{Sharing: ds[0].Sharing}
+		for _, k := range ds[0].Keys {
+			c.Fingerprints = append(c.Fingerprints, k.Fingerprint)
+		}
+		return c
+	}
+	report("h1", one)
+	before := seen("h1")
+	report("h1", one, two)
+	for name, c := range map[string]hostkeys.Confirm{"none": {}, "those of before": before} {
+		if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", c); !errors.Is(err, hostkeys.ErrKeysChanged) {
+			t.Errorf("naming %s = %v", name, err)
+		}
+	}
+	if en := e.enforcement("h1"); en.Problem != ProblemUnconfirmed {
+		t.Errorf("after refusals = %+v", en)
+	}
+	if h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", seen("h1")); err != nil || h.ConfirmedAt.IsZero() {
+		t.Fatalf("= %+v, %v", h, err)
+	}
+	// Nothing is left to accept, and naming keys then is a mistake.
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{}); err != nil {
+		t.Errorf("again = %v", err)
+	}
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", before); !errors.Is(err, hostkeys.ErrKeysChanged) {
+		t.Errorf("again with keys accepted already = %v", err)
+	}
+	report("h2", one)
+	if en := e.enforcement("h1"); len(en.HostKeys) != 2 {
+		t.Errorf("after another host's report, pinned %q", en.HostKeys)
+	}
+	if en := e.enforcement("h2"); len(en.HostKeys) != 0 {
+		t.Errorf("the copy has pinned %q", en.HostKeys)
+	}
+	// The copy's takes the code for the other host.
+	c := seen("h2")
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h2", hostkeys.Confirm{Fingerprints: c.Fingerprints}); err == nil {
+		t.Error("a shared key was accepted without the code")
+	} else if _, ok := errors.AsType[*hostkeys.SharedError](err); !ok {
+		t.Errorf("without the code = %v", err)
+	}
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h2", c); err != nil {
+		t.Errorf("with it = %v", err)
+	}
+	// A key reported since is accepted by confirming again.
+	third := hostKeyLine(t)
+	report("h1", one, two, third)
+	if ds, err := e.svc.keys.Decisions(ctx, "h1"); err != nil || len(ds) != 1 {
+		t.Fatalf("after a new key: %+v, %v", ds, err)
+	}
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", seen("h1")); err != nil {
+		t.Error(err)
+	}
+	if ds, err := e.svc.keys.Decisions(ctx, "h1"); err != nil || len(ds) != 0 {
+		t.Errorf("after confirming again: %+v, %v", ds, err)
 	}
 }
 
@@ -301,7 +385,7 @@ func TestDeregisterEnforced(t *testing.T) {
 	if err := e.svc.TrustReported(ctx, "h1", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1"); err != nil {
+	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{}); err != nil {
 		t.Fatal(err)
 	}
 	refused("about to be closed", "h1")

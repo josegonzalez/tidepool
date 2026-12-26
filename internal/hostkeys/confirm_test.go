@@ -300,3 +300,62 @@ func TestAttentionOfManyHosts(t *testing.T) {
 		t.Errorf("audited %s", got)
 	}
 }
+
+// TestAcceptReportedTx: with the confirmation of a host, all its agent
+// reported is accepted at once, and nothing when a part of it fails.
+func TestAcceptReportedTx(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	x, y := e.host("x", true, false), e.host("y", true, false)
+	a, b := edKey(t), ecKey(t)
+	accept := func(id pki.Identity, c Confirm) (some bool, err error) {
+		err = e.st.Tx(e.admin, func(tx *sql.Tx) error {
+			some, err = e.svc.AcceptReportedTx(e.admin, tx, id.ID, c)
+			return err
+		})
+		return some, err
+	}
+	if some, err := accept(x, Confirm{}); some || err != nil {
+		t.Errorf("without keys = %v, %v", some, err)
+	}
+	if _, err := accept(x, Confirm{Fingerprints: []string{Fingerprint(a)}}); !errors.Is(err, ErrKeysChanged) {
+		t.Errorf("naming one without keys = %v", err)
+	}
+	e.report(x, a, b)
+	seen := e.seen(x, a)
+	e.exec(`CREATE TRIGGER boom BEFORE UPDATE ON host_keys BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	if _, err := accept(x, seen); err == nil {
+		t.Error("a failed write was accepted")
+	}
+	e.exec(`DROP TRIGGER boom`)
+	if some, err := accept(x, seen); !some || err != nil {
+		t.Fatalf("= %v, %v", some, err)
+	}
+	if got := strings.Join(e.audited(), "\n"); !strings.Contains(got, auditAccept) {
+		t.Errorf("audited %s", got)
+	}
+	// They are the admin's now, so another host's report waits alone.
+	e.report(y, a)
+	e.is(x, pinnedKey(a), pinnedKey(b))
+	e.is(y, pendingKey(a))
+	// Accepting takes a live host and the database.
+	c := e.seen(y, a)
+	e.exec(`UPDATE hosts SET deregistered_at = '2026-01-01T00:00:00Z' WHERE id = 'y'`)
+	if _, err := accept(y, c); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a deregistered host's = %v", err)
+	}
+	e.exec(`ALTER TABLE host_keys RENAME TO host_keys_gone`)
+	if _, err := accept(x, Confirm{}); err == nil {
+		t.Error("accepted without the table")
+	}
+	for name, err := range map[string]error{
+		"List":      func() error { _, err := e.svc.List(e.ctx, pki.KindHost, "x"); return err }(),
+		"Decisions": func() error { _, err := e.svc.Decisions(e.ctx, "x"); return err }(),
+		"Attention": func() error { _, _, err := e.svc.Attention(e.ctx); return err }(),
+		"Report":    e.svc.Report(e.ctx, x, []string{"ssh-ed25519 x"}),
+	} {
+		if err == nil {
+			t.Errorf("%s succeeded without the table", name)
+		}
+	}
+}

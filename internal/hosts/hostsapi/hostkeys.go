@@ -85,13 +85,19 @@ func (a *api) acceptHostKey(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, MaxBody, &body) {
 		return
 	}
+	c := confirmOf(body)
+	a.decideHostKey(func(ctx context.Context, kind, id, keyID string) (hostkeys.Key, error) {
+		return a.keys.Accept(ctx, kind, id, keyID, c)
+	})(w, r)
+}
+
+// confirmOf is what an admin saw of a host's keys.
+func confirmOf(body gen.HostKeyAccept) hostkeys.Confirm {
 	c := hostkeys.Confirm{Fingerprints: body.Fingerprints}
 	if body.Sharing != nil {
 		c.Sharing = *body.Sharing
 	}
-	a.decideHostKey(func(ctx context.Context, kind, id, keyID string) (hostkeys.Key, error) {
-		return a.keys.Accept(ctx, kind, id, keyID, c)
-	})(w, r)
+	return c
 }
 
 // decideHostKey runs an admin's decision on a live host's key.
