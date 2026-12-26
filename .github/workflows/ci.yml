@@ -120,14 +120,14 @@ jobs:
       # kernel's to say, and only root can start processes of other uids.
       # Entering another network namespace, as a forward into a
       # devcontainer does, needs root too.
-      # The build flags are the coverage run's, so only the link is new.
+      # The flags are the coverage run's, and go test links the test binary
+      # as it did there (go test -c doesn't), so nothing is compiled again.
       # A test that is renamed or skipped fails the step.
       - name: Agent tests that need root
         run: |
-          go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -covermode=atomic -c -o "$RUNNER_TEMP/agent.test" ./internal/agent
           tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling TestNetnsDial)
           status=0
-          sudo "$RUNNER_TEMP/agent.test" -test.run "^($(IFS='|'; echo "${tests[*]}"))\$" -test.v -test.timeout 1m > "$RUNNER_TEMP/agent.out" || status=$?
+          go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -covermode=atomic -count=1 -timeout 1m -v -exec sudo -run "^($(IFS='|'; echo "${tests[*]}"))\$" ./internal/agent > "$RUNNER_TEMP/agent.out" || status=$?
           cat "$RUNNER_TEMP/agent.out"
           for t in "${tests[@]}"; do
             grep -q "^--- PASS: $t " "$RUNNER_TEMP/agent.out" || { echo "$t didn't pass" >&2; status=1; }

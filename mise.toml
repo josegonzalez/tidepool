@@ -65,6 +65,9 @@ docker run --rm \
 
 [tasks.coverage]
 description = "Run unit tests and fail below 95% total coverage"
+# GOGC as for lint:go: compiling took an eighth less CPU time on CI. The
+# tests take the same time with it.
+env = { GOGC = "400" }
 run = "./scripts/coverage.sh"
 
 # GOGC=400 lets the linters use more memory and collect garbage less
@@ -116,20 +119,27 @@ else
 fi
 '''
 
+# The integration, Docker and end-to-end suites compile as `build` does,
+# without cgo, so that they and the binaries they build share the compiled
+# packages.
 [tasks.integration]
 description = "Run integration tests against a built binary"
+env = { CGO_ENABLED = "0" }
 run = "go test -count=1 -tags integration -timeout 30m ./test/integration/..."
 
 [tasks."test:docker"]
 description = "Run the Docker example provider against the local Docker (build tag dockere2e)"
+env = { CGO_ENABLED = "0" }
 run = "go test -count=1 -tags dockere2e -timeout 10m ./test/dockerprovider/..."
 
 [tasks."test:tofu-docker"]
 description = "Run the OpenTofu Docker example module through the OpenTofu runner against the local Docker (build tag tofudockere2e)"
+env = { CGO_ENABLED = "0" }
 run = "go test -count=1 -tags tofudockere2e -timeout 10m ./test/tofudocker/..."
 
 [tasks.e2e]
 description = "Run the end-to-end suite: the built server, the Docker example provider and OpenSSH against the local Docker (build tag e2e)"
+env = { CGO_ENABLED = "0" }
 run = "go test -count=1 -parallel 12 -tags e2e -timeout 15m ./test/e2e/..."
 
 [tasks."test:ui"]
