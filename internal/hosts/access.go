@@ -264,12 +264,9 @@ func (a *Access) addGrants(c Caller, grants []Grant, mapped, own bool, now time.
 		if _, taken := a.made[login]; self && !own || !self && (!mapped || taken || !permissions.ValidLogin(login)) {
 			continue
 		}
-		may, maySudo := c.mayRequest(a.Host, a.Settings, g.Login)
-		if g.Source != SourceJIT {
-			may, maySudo = true, true
-		}
+		may, maySudo := c.mayHave(g.Source, a.Host, a.Settings, g.Login)
 		if !may {
-			// The user may no longer ask for what they were given.
+			// The user may no longer have what they were given.
 			continue
 		}
 		if !g.active(a.Settings, now) {

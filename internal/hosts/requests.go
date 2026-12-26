@@ -245,7 +245,11 @@ func lapsed(c Caller, h hostRead, r Request) string {
 // validReason reports whether others can read a reason as it is: on one
 // line, and without the characters that change the order it is shown in.
 func validReason(s string) bool {
-	return utf8.RuneCountInString(s) <= MaxReason && utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+	return utf8.RuneCountInString(s) <= MaxReason && readable(s)
+}
+
+func readable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
 		return unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 	})
 }
