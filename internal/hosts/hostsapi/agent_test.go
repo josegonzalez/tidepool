@@ -95,7 +95,7 @@ func TestAgentPlan(t *testing.T) {
 	if w := get("gone"); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "unknown_host") {
 		t.Errorf("no host = %d %s", w.Code, w.Body)
 	}
-	if _, err := h.st.DB().Exec(`CREATE TRIGGER no BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'boom'); END;
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET names_applied = 1; CREATE TRIGGER no BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'boom'); END;
 		DELETE FROM host_keys`); err != nil {
 		t.Fatal(err)
 	}

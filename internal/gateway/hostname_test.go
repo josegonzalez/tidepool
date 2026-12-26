@@ -123,4 +123,13 @@ func TestRefusedNamesChecked(t *testing.T) {
 	h.refused("db-1", h.key)
 	only("the name refused", false)
 	h.as("db-1", h.key, "deploy")
+	// Where an admin said that it takes the name, the refusal has the way
+	// back.
+	host := hosts.CertNamesHost
+	if _, err := h.svc.Update(h.ctx, h.caller, h.host.ID, hosts.HostChange{CertNames: &host}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := h.refused("db-1", h.key); !strings.Contains(msg, "tidepool hosts edit db-1 --certificate-names login") {
+		t.Errorf("refused with %q", msg)
+	}
 }

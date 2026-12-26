@@ -201,6 +201,11 @@ func (s *Service) AgentCertPrefix(ctx context.Context, id string) (string, error
 	default:
 		return CertPrefix(id), nil
 	}
+	// Each plan comes here, so what is kept already isn't written again.
+	h, err := getHost(ctx, s.st.ReadDB(), id)
+	if err != nil || !h.NamesApplied && h.NamesError == reported(why) {
+		return "", err
+	}
 	return "", s.NamesLost(ctx, id, why)
 }
 

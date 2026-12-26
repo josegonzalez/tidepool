@@ -5718,7 +5718,7 @@ paths:
       summary: Change a host
       description: |
         Changes a live host's profile (id or name), or an agentless host's
-        address and port; an agent host's address answers `409 agent_host`.
+        address and port; an agent host's address answers `409 agent_host`, and `certificate_names` `host` for one whose agent has its sshd take only its own certificates already `409 names_applied`.
         Audited as `host.update`. Admins only. The body is JSON.
       parameters:
         - name: id

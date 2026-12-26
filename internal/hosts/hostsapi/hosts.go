@@ -421,6 +421,8 @@ var hostErrors = []struct {
 	{hosts.ErrRequestOver, http.StatusConflict, "request_over", "The access request was already decided or cancelled, or it expired."},
 	{hosts.ErrRequestChanged, http.StatusConflict, "request_changed", "You may approve for none of the hosts you named any more; read the request again."},
 	{hosts.ErrGrantOver, http.StatusConflict, "grant_over", "The grant has already ended."},
+	{hosts.ErrNamesApplied, http.StatusConflict, "names_applied", "The host's agent has its sshd take only certificates that name the host already. " +
+		"With `host` it would refuse every login if the agent ever has to take that setting out."},
 	{hosts.ErrMode, http.StatusConflict, "agent_host", "Only an agentless host has an address and port."},
 }
 

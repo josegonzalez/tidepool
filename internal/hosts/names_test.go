@@ -165,7 +165,7 @@ func TestCertNames(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	e.profile("web", `{}`)
+	web := e.profile("web", `{}`)
 	reg := func(name, names string) (Host, error) {
 		r, err := e.svc.Register(ctx, admin, NewHost{Name: name, Address: "10.0.0.5", Profile: "web", CertNames: names})
 		return r.Host, err
@@ -184,6 +184,22 @@ func TestCertNames(t *testing.T) {
 	for names, only := range map[string]bool{CertNamesLogin: false, CertNamesHost: true} {
 		if got, err := e.svc.Update(ctx, admin, h.ID, HostChange{CertNames: &names}); err != nil || got.NamedOnly() != only {
 			t.Errorf("%s = %+v, %v", names, got, err)
+		}
+	}
+	// It adds nothing where an agent has set the lines, which may go again.
+	e.agentHost("h1", "web1", web.ID, nil)
+	e.svc.tryName = func(context.Context, Host, string) (bool, error) { return true, nil }
+	host := CertNamesHost
+	for _, applied := range []bool{true, false} {
+		err := e.svc.NamesLost(ctx, "h1", "its own settings")
+		if applied {
+			_, err = e.svc.TryNames(ctx, "h1", "root")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Update(ctx, admin, "h1", HostChange{CertNames: &host}); errors.Is(err, ErrNamesApplied) != applied || !applied && err != nil {
+			t.Errorf("a host with an agent, applied %v = %v", applied, err)
 		}
 	}
 	bad := "x"
@@ -327,6 +343,10 @@ func TestAgentCertPrefix(t *testing.T) {
 		}
 	}
 	want("before its keys are known", "h1", "hasn't reported")
+	// What is kept already isn't written with each plan.
+	e.failOn("UPDATE", "hosts")
+	want("the next plan", "h1", "hasn't reported")
+	e.allow("UPDATE", "hosts")
 	key := hostKeyLine(t)
 	report("h1", key)
 	want("its keys known", "h1", "")

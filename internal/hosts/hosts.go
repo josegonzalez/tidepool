@@ -68,6 +68,10 @@ var (
 	ErrNoAgent = errors.New("hosts: the host has no agent")
 	// ErrMode means the change applies only to an agentless host.
 	ErrMode = errors.New("hosts: only an agentless host has an address")
+	// ErrNamesApplied means that the certificates for a host name it alone
+	// already, by the lines its agent set. Were its admin to say so too, the
+	// host would refuse every login once the agent takes these out.
+	ErrNamesApplied = errors.New("hosts: certificates for the host name it alone already")
 )
 
 // Label is one of a host's labels.
@@ -701,6 +705,9 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 			h.Port = *ch.Port
 		}
 		if ch.CertNames != nil {
+			if *ch.CertNames == CertNamesHost && h.CertNames != CertNamesHost && h.Mode == ModeAgent && h.NamesApplied {
+				return ErrNamesApplied
+			}
 			h.CertNames = *ch.CertNames
 		}
 		after := hostView(h)

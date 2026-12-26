@@ -143,6 +143,10 @@ func hostLoginRefusal(t Target, h hosts.Host) *Refusal {
 	if h.CertNames == hosts.CertNamesHost {
 		// Nobody but its admin knows whether these are there.
 		msg += ", with these lines: " + strings.Join(hosts.PrincipalsLines(h.ID), "; ")
+		if h.Mode == hosts.ModeAgent {
+			// The agent may have taken its own out.
+			msg += "; without them, tidepool hosts edit " + h.Name + " --certificate-names login lets the gateway in again"
+		}
 	} else if h.NamedOnly() {
 		msg += ", with the agent's AuthorizedPrincipalsCommand line, which has the certificate's name " + hosts.CertPrefix(h.ID) + "%u"
 	}

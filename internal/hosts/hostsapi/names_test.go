@@ -108,12 +108,21 @@ func TestHostNames(t *testing.T) {
 		}
 		post(`{"login":"root"}`, status, want)
 	}
-	for range 30 {
-		w := httptest.NewRecorder()
-		req, _ := enrollapi.Authenticator(joins)(httptest.NewRequest(http.MethodPost, "/agent/host-names", strings.NewReader("[]")), leaf)
-		r.ServeHTTP(w, req)
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET mode = 'agent' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
 	}
-	post(`{"login":"root"}`, http.StatusOK, "accepted")
+	// Names of its own add nothing to those the agent set.
+	ok = true
+	post(`{"login":"root"}`, http.StatusOK, `"accepted":true`)
+	if got := h.expect("ada", http.MethodPatch, "/api/admin/hosts/"+id, `{"certificate_names":"host"}`, http.StatusConflict); !strings.Contains(string(got.Body), "names_applied") {
+		t.Errorf("refused with %s", got.Body)
+	}
+	// An agent that asks without end is refused, but heard when its host
+	// stops taking the name.
+	for range 30 {
+		_, _, _ = h.svc.NamesCall(ctx, id, false)
+	}
+	post(`{"login":"root"}`, http.StatusTooManyRequests, "rate_limited")
 	if _, err := h.st.DB().Exec(`CREATE TRIGGER no BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
 		t.Fatal(err)
 	}
