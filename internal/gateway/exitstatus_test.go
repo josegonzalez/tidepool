@@ -106,17 +106,17 @@ func TestExitStatusAfterTheOutputsEnd(t *testing.T) {
 // after exitWait, and goes on taking input.
 func TestOutputEndsBeforeTheCommand(t *testing.T) {
 	t.Parallel()
-	closed := make(chan int, 1)
+	closed := make(chan struct{})
 	e, c, _ := commandEnv(t, func(e *env, ch ssh.Channel) uint32 {
-		before := e.clock.Waiters()
 		_, _ = io.WriteString(ch, "out\n")
 		_ = ch.CloseWrite()
-		closed <- before
+		close(closed)
 		in, _ := io.ReadAll(ch)
 		return uint32(len(in)) // #nosec G115 -- a few bytes.
 	})
 	s := shared(t, c)
-	e.waitTimers(<-closed, 1)
+	<-closed
+	e.waitTimers(exitWait)
 	e.clock.Advance(exitWait)
 	if out, err := io.ReadAll(s); err != nil || string(out) != "out\n" {
 		t.Fatalf("the output %q, %v", out, err)
