@@ -264,11 +264,13 @@ The agent then has a new sshd started for each login through the gateway, with t
 - On a host with systemd, the agent adds the units `tidepool-sshd.socket` and `tidepool-sshd@.service` in `/run/systemd/system`. They listen on no address that the rest of the machine can reach.
 - Changes to sshd's settings apply to logins through the gateway at once, before you reload sshd. With settings that sshd refuses, the gateway goes to the sshd that runs, which still has the old ones.
 - What you set on `ssh.service` itself, such as `LimitNPROC` or `ReadOnlyPaths` in a drop-in, doesn't apply to logins through the gateway. Put it in a drop-in in `/etc/systemd/system/tidepool-sshd@.service.d/` too, or set limits in `/etc/security/limits.conf`, which apply to both when sshd uses PAM. The agent's log names your files for `ssh.service`.
+- With systemd, the log of these logins is under a unit for each connection, `tidepool-sshd@...service`. `journalctl -u ssh` and tools that filter on `ssh.service` don't show them; `journalctl -u 'tidepool-sshd@*'` does.
+- Each time the agent reads its plan, about every 5 minutes, it tries the setting with a connection, which leaves a line in sshd's log.
 - The gateway still gets in while `ssh.service` is stopped. To keep it out, stop the agent.
 
 It has no effect with systemd before 242, or on a host without systemd where SELinux is enforcing, sshd was started with `-f`, or sshd's settings have a `Match LocalPort`. `tidepool hosts show` then has a `Warning` for admins with the reason, and the limit stays. An agent of an older version ignores the setting, without a warning.
 
-To take it back, set it to `false`. The agent stops and removes the socket unit, and open sessions go on. When you deregister a host, turn it off first, or run `systemctl stop tidepool-sshd.socket` there. What is left goes away when the machine restarts.
+To take it back, set it to `false`. The agent acts on that when it next reads its plan, up to 5 minutes later: it stops and removes the socket unit, and open sessions go on. Before you deregister a host or remove its agent, turn it off and wait 5 minutes, or the socket stays. If it did, run `systemctl stop tidepool-sshd.socket` there. What is left goes away when the machine restarts.
 
 ## Labels
 

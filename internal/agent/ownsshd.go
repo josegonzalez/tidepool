@@ -112,6 +112,9 @@ type ownSSHD struct {
 	swept    bool
 	// units is the service unit in place, "" for none by this agent.
 	units string
+	// owed is set while systemd hasn't read its units since the socket's
+	// file was removed.
+	owed bool
 	// failed is why the private listener isn't there, at the time tried.
 	failed error
 	tried  time.Time
@@ -178,7 +181,7 @@ func (o *ownSSHD) dial(ctx context.Context) (*ownConn, error) {
 	o.sayMu.Lock()
 	defer o.sayMu.Unlock()
 	if err != nil {
-		if o.said != err.Error() && !errors.Is(err, context.Canceled) {
+		if o.said != err.Error() && !errors.Is(err, context.Canceled) && !errors.Is(err, errOwnOff) {
 			o.said = err.Error()
 			o.log.Warn("agent: the gateway reaches sshd through its listener, where users of the machine can keep it out",
 				slog.String("reason", o.said))
@@ -266,6 +269,10 @@ func (o *ownSSHD) open(ctx context.Context) (*ownConn, error) {
 func (o *ownSSHD) prepare(ctx context.Context) (sshd string, opts []string, private bool, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.off() {
+		// Turned off meanwhile, which took away what this would put back.
+		return "", nil, false, errOwnOff
+	}
 	if sshd, err = o.steps.sys.LookPath("sshd"); err != nil {
 		return "", nil, false, err
 	}
@@ -722,8 +729,8 @@ func (o *ownSSHD) remove(ctx context.Context) error {
 	defer o.mu.Unlock()
 	o.units, o.failed = "", nil
 	systemctl := o.systemctl()
-	if _, err := o.steps.sys.Stat(filepath.Join(ownUnitDir, ownSocket)); err != nil || systemctl == "" {
-		return nil //nolint:nilerr // There is none.
+	if systemctl == "" {
+		return nil
 	}
 	run := func(args ...string) error {
 		out := newTail(maxStepOutput)
@@ -732,13 +739,24 @@ func (o *ownSSHD) remove(ctx context.Context) error {
 		}
 		return nil
 	}
-	if err := run("stop", ownSocket); err != nil {
+	file := filepath.Join(ownUnitDir, ownSocket)
+	if _, err := o.steps.sys.Stat(file); err == nil {
+		if err := run("stop", ownSocket); err != nil {
+			return err
+		}
+		if err := o.steps.sys.Remove(file); err != nil {
+			return err
+		}
+		o.owed = true
+	}
+	if !o.owed {
+		return nil
+	}
+	if err := run("daemon-reload"); err != nil {
 		return err
 	}
-	if err := o.steps.sys.Remove(filepath.Join(ownUnitDir, ownSocket)); err != nil {
-		return err
-	}
-	return run("daemon-reload")
+	o.owed = false
+	return nil
 }
 
 // kernel is the machine's own sshdHost.

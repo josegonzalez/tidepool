@@ -539,7 +539,17 @@ func TestOwnSSHDRemove(t *testing.T) {
 	if err := f.own.remove(t.Context()); err == nil || f.Read(socket) == "" {
 		t.Errorf("a socket that doesn't stop: %v, file %q", err, f.Read(socket))
 	}
-	f.stop = nil
+	f.stop, f.reload = nil, errors.New("exit status 1")
+	if err := f.own.remove(t.Context()); err == nil || f.Read(socket) != "" {
+		t.Errorf("a failed reload: %v, file %q", err, f.Read(socket))
+	}
+	// The reload is still owed.
+	f.reload = nil
+	before := len(f.Ran())
+	if err := f.own.remove(t.Context()); err != nil || !slices.Equal(f.Ran()[before:], []string{"systemctl daemon-reload"}) {
+		t.Errorf("then ran %q, %v", f.Ran()[before:], err)
+	}
+	f.greet(t)
 	if err := f.own.remove(t.Context()); err != nil || f.Read(socket) != "" || f.Read(ownUnitDir+"/"+ownService) == "" {
 		t.Errorf("removing left %q, %v", f.Read(socket), err)
 	}
@@ -552,6 +562,22 @@ func TestOwnSSHDRemove(t *testing.T) {
 	f.Write(socket+"/x", "")
 	if err := f.own.remove(t.Context()); err == nil {
 		t.Error("removed a folder")
+	}
+}
+
+// TestOwnSSHDTurnedOff: a login that waits while the setting is turned off
+// doesn't put the socket back.
+func TestOwnSSHDTurnedOff(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	f.systemd(t)
+	asked := 0
+	f.own.off = func() bool { asked++; return asked > 1 }
+	if _, err := f.own.dial(t.Context()); !errors.Is(err, errOwnOff) {
+		t.Errorf("failed with %v", err)
+	}
+	if asked != 2 || f.Read(ownUnitDir+"/"+ownSocket) != "" || f.warnings() != 0 {
+		t.Errorf("asked %d times, ran %q, logged %s", asked, f.Ran(), f.logs)
 	}
 }
 
