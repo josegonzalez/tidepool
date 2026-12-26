@@ -132,10 +132,14 @@ func newDirectSessions(sys System, stateDir, self, socket string, c clock.Clock,
 	return d
 }
 
+// heldBack starts the line of a key that the account keeps but that logs
+// nobody in for now (apply). sshd takes it for a comment.
+const heldBack = "#held back: "
+
 // written is each key's options in the keys an earlier agent wrote for
-// login, by fingerprint, so a key taken away while no agent ran ends the
-// sessions opened meanwhile once the plan is read. nil when there is no
-// file.
+// login, those held back included, by fingerprint, so a key taken away
+// while no agent ran ends the sessions opened meanwhile once the plan is
+// read. nil when there is no file.
 func (d *directSessions) written(login string) map[string]string {
 	if !loginRE.MatchString(login) {
 		return nil
@@ -146,7 +150,7 @@ func (d *directSessions) written(login string) map[string]string {
 	}
 	allowed := map[string]string{}
 	for line := range strings.Lines(string(b)) {
-		pub, _, opts, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		pub, _, opts, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimPrefix(line, heldBack)))
 		if err != nil {
 			continue
 		}
@@ -185,7 +189,16 @@ func (d *directSessions) changed() {
 // apply takes what a plan says for direct sessions: the recording policy
 // and the account, kept in the state directory, and the owner's keys,
 // written for sshd, none when the template doesn't allow direct access.
-func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
+//
+// When the account's login shell can't be made Tidepool's, access stays
+// as the last plan had it, less what this one takes away: the keys and
+// forwardings both have. Where the shell isn't Tidepool's by then, a
+// login could skip the recorder, so if the plan has sessions recorded
+// those keys are held back: they log nobody in, and end no session.
+//
+// It returns an error when the plan's keys aren't all in place and it
+// should be applied again.
+func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 	d.applying.Lock()
 	defer d.applying.Unlock()
 	policy := recording.PolicyOutput
@@ -205,18 +218,24 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	if p.DirectKeys != nil {
 		keys = *p.DirectKeys
 	}
+	var failed error
+	hold := false
 	if len(keys) > 0 {
 		// A key logs in only to an account whose login shell runs the
 		// recorder first; an account the account step hasn't made yet
 		// gets its keys once it has (steps.accountReady).
 		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
-		err := loginShell{sys: d.sys, self: d.self}.ensure(ctx, cfg.Login)
+		shell := loginShell{sys: d.sys, self: d.self}
+		err := shell.ensure(ctx, cfg.Login)
 		cancel()
-		if err != nil {
-			if !errors.Is(err, errNoAccount) {
-				d.log.Error("agent: setting the login shell for direct access; no key logs in", slog.String("error", err.Error()))
-			}
+		switch {
+		case errors.Is(err, errNoAccount):
 			keys = nil
+		case err != nil:
+			failed = fmt.Errorf("setting the login shell for direct access: %w", err)
+			hold = policy != recording.PolicyOff && !shell.set(cfg.Login)
+			d.log.Error("agent: setting the login shell for direct access failed; no key is added until it is set",
+				slog.String("error", err.Error()), slog.Bool("logins_refused", hold))
 		}
 	}
 	opts := "restrict,pty"
@@ -226,12 +245,23 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	if p.DirectAgentForwarding != nil && *p.DirectAgentForwarding {
 		opts += ",agent-forwarding"
 	}
-	allowed, file, err := d.keysFile(cfg.Login, keys, opts)
-	if err != nil {
-		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
-		return
-	}
 	who := revokee{Login: cfg.Login, UID: cfg.UID}
+	d.mu.Lock()
+	last := d.allowed
+	d.mu.Unlock()
+	granted := func(string) (string, bool) { return opts, true }
+	if failed != nil {
+		granted = func(fp string) (string, bool) {
+			had, ok := last[fp]
+			return common(opts, had), ok
+		}
+	}
+	allowed, file, err := d.keysFile(cfg.Login, keys, granted, hold)
+	if err != nil {
+		// The agent writes no keys for such an account at all.
+		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
+		return failed
+	}
 	d.mu.Lock()
 	revoke := d.allowed != nil && revoked(d.allowed, allowed)
 	d.mu.Unlock()
@@ -246,7 +276,7 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 			// The next plan finds the key taken away again.
 			d.noted(who)
 		}
-		return
+		return fmt.Errorf("writing the keys for direct access: %w", err)
 	}
 	d.mu.Lock()
 	d.allowed = allowed
@@ -254,6 +284,13 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	if revoke {
 		d.endAll(who, moment{})
 	}
+	return failed
+}
+
+// common are the options of a that b has too.
+func common(a, b string) string {
+	have := strings.Split(b, ",")
+	return strings.Join(slices.DeleteFunc(strings.Split(a, ","), func(o string) bool { return !slices.Contains(have, o) }), ",")
 }
 
 // settle has the plan being applied and the revocations under way end
@@ -535,10 +572,11 @@ func revoked(prev, now map[string]string) bool {
 // revokedMsg is what a direct session ended for a revocation sees.
 const revokedMsg = "access to this server was changed or taken away, so the session ended"
 
-// keysFile is an account's keys file for direct access, each key forced
-// through the session recorder with opts, and each key's options by
-// fingerprint.
-func (d *directSessions) keysFile(login string, keys []string, opts string) (map[string]string, string, error) {
+// keysFile is an account's keys file for direct access, each key that is
+// granted options, by its fingerprint, forced through the session
+// recorder with them, and each such key's options by fingerprint. With
+// hold no key logs in (heldBack).
+func (d *directSessions) keysFile(login string, keys []string, granted func(fp string) (string, bool), hold bool) (map[string]string, string, error) {
 	if !loginRE.MatchString(login) {
 		return nil, "", fmt.Errorf("the login %q isn't one the agent writes", login)
 	}
@@ -555,8 +593,12 @@ func (d *directSessions) keysFile(login string, keys []string, opts string) (map
 			continue
 		}
 		fp := ssh.FingerprintSHA256(pub)
-		if _, dup := allowed[fp]; dup {
+		opts, ok := granted(fp)
+		if _, dup := allowed[fp]; dup || !ok {
 			continue
+		}
+		if hold {
+			b.WriteString(heldBack)
 		}
 		fmt.Fprintf(&b, "%s,command=\"%s\" %s", opts, directsession.RecorderCommand(d.self), ssh.MarshalAuthorizedKey(pub))
 		allowed[fp] = opts
