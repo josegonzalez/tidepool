@@ -31,7 +31,8 @@ import (
 
 // hostAgentRules are the agent rules a registered host's certificate is
 // for. Every other one is a server's.
-var hostAgentRules = map[string]bool{"POST /agent/renew": true, "GET /agent/tunnel": true, "GET /agent/bootstrap": true, "GET /agent/binary": true}
+var hostAgentRules = map[string]bool{"POST /agent/renew": true, "GET /agent/tunnel": true, "GET /agent/bootstrap": true, "GET /agent/binary": true,
+	"POST /agent/host-names": true}
 
 // TestHostEnrolls runs `tidepool server` and `tidepool agent enroll`
 // together: the host joins the inventory, its sshd trusts the SSH CA and

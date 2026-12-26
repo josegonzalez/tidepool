@@ -543,6 +543,7 @@ var DefaultRules = map[string]Rule{
 	"GET /oidc/jwks":                        rulePublic,
 	"POST /agent/identity-token":            {Agent: true},
 	"POST /agent/store-session":             {Agent: true},
+	"POST /agent/host-names":                {Agent: true},
 	// The tunnel (§7.6.2, #37).
 	"GET /agent/tunnel": {Agent: true},
 	// Agent binaries (§7.6.4, #40): cloud-init downloads one without

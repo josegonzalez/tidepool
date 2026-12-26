@@ -6948,6 +6948,80 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /agent/host-names:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentHostNames
+      tags: [Agent]
+      summary: Say whether a host's sshd takes certificates that name the host
+      description: |
+        With its certificate as the TLS client certificate, a registered
+        host's agent says that it had sshd take certificates that name the
+        host (PRD §7.35.3), with a `login` that may log in there. The
+        control server then offers the host's sshd such a certificate for
+        that login, without logging in, and answers whether sshd takes it.
+        If it does, certificates for the host name it alone until the
+        agent's tunnel opens anew or the agent says otherwise; if not, they
+        name the plain login too. Without a `login` the agent says that sshd
+        doesn't take them, or is about to stop, and why (`problem`), and
+        `accepted` is false. A server's agent answers `403 not_a_host`, a
+        host that isn't registered any more `404 unknown_host`, a host that
+        is being asked already `409 busy`, and an sshd that didn't answer
+        `502 host_unanswered`, after which nothing has changed. An agent has
+        30 calls at once and one more every 10 seconds, then `429
+        rate_limited`, but one without a `login` always goes through while
+        certificates for the host name it alone. Certificate refusals are as
+        for `/agent/renew`. Served on the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentHostNames"
+      responses:
+        "200":
+          description: Whether certificates for the host name it alone now.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentHostNamesAnswer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: The host's sshd didn't answer (`host_unanswered`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /agent/store-session:
     servers:
       - url: "https://{host}"
@@ -12138,6 +12212,15 @@ components:
       required: [ssh_ca_keys, ca_bundle, heartbeat, enforcement, gateway_sshd, host_keys, login_mode, own_logins]
       additionalProperties: false
       properties:
+        certificate_name:
+          type: string
+          description: |
+            What the certificates for the host name before the login,
+            `tidepool:host:<id>:` (PRD §7.35.3): the agent has sshd take
+            that name alone. Absent when the control server is older than
+            that, when an agentless host has the same SSH host key, and until
+            the agent has reported the host's keys; the agent then takes its
+            setting out.
         login_mode:
           type: string
           enum: [mapped, created, both]
@@ -12178,6 +12261,24 @@ components:
           description: The TLS CA's certificates the agent trusts, PEM.
         heartbeat:
           $ref: "#/components/schemas/AgentHeartbeatPlan"
+    AgentHostNames:
+      type: object
+      additionalProperties: false
+      properties:
+        login:
+          type: string
+          maxLength: 256
+          description: An account of the host that may log in, to try the setting with. Absent when sshd doesn't take the host's name.
+        problem:
+          type: string
+          description: Why it doesn't, for admins.
+    AgentHostNamesAnswer:
+      type: object
+      additionalProperties: false
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean
     AgentHeartbeatPlan:
       type: object
       required: [interval_seconds, signals, cpu_percent, window_seconds, processes]
@@ -15395,6 +15496,25 @@ components:
         sshd_warning:
           type: string
           description: What in its sshd's settings may keep the gateway out for a while, as its agent last said while ca_trust was ok, with the line to add (PRD §7.35.1), or why its profile's `gateway_sshd` has no effect (§7.35.4). Absent for nothing. Admins only.
+        certificate_names:
+          type: string
+          enum: [host, login]
+          description: |
+            What the certificates for the host name, as an admin set it (PRD
+            §7.35.3): `host` for the host's own name alone, `login` for the
+            plain login too. Those for an agent-enrolled host with `login`
+            name the host alone while `certificate_names_applied` is true.
+        certificate_names_applied:
+          type: boolean
+          description: Whether an agent-enrolled host's sshd takes only certificates that name the host, as its agent said since its tunnel opened and the control server checked. Absent for other hosts.
+        certificate_names_error:
+          type: string
+          description: What keeps the agent from having sshd do so, as it last said. Admins only.
+        principals_lines:
+          type: array
+          items:
+            type: string
+          description: The lines of sshd_config that have the host's sshd take certificates that name the host and no others. Absent for a deregistered host.
         ca_trust_changed_at:
           type: string
           format: date-time
@@ -15543,6 +15663,16 @@ components:
         host_key_sharing:
           type: string
           description: The `sharing` code of a `409 key_shared` answer, to register the host though other machines have the key.
+        certificate_names:
+          type: string
+          enum: [host, login]
+          description: |
+            What the certificates for the host name (PRD §7.35.3), `host`
+            when absent. `host` is the host's own name alone, which its
+            sshd takes once it has the `principals_lines` of the answer;
+            until then it refuses every login. `login` is the plain login
+            too, which every host that trusts the SSH CA takes, so root on
+            another host may get in to this one.
     HostRegistered:
       type: object
       additionalProperties: false
@@ -15574,6 +15704,14 @@ components:
           type: string
         port:
           type: integer
+        certificate_names:
+          type: string
+          enum: [host, login]
+          description: |
+            What the certificates for the host name, as in `HostRegister`.
+            `host` on an agent-enrolled host is for one whose sshd has
+            principals settings or another CA of its own, once they take
+            the host's name; elsewhere the agent sees to it.
     HostDeregistered:
       type: object
       additionalProperties: false

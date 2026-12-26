@@ -105,6 +105,9 @@ type steps struct {
 	host bool
 	// logins are the ones the gateway may use on a registered host.
 	logins hostLogins
+	// names is the command that has a registered host's sshd take only
+	// certificates that name the host (hostNames).
+	names string
 	// unfinished is set on a registered host while the account is being
 	// made: only then does the account step give it its password field.
 	unfinished bool

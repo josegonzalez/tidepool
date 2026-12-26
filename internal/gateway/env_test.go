@@ -32,6 +32,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -487,8 +488,15 @@ type testSSHD struct {
 	// rejectSessions makes it refuse sessions.
 	rejectSessions bool
 	// plain makes it take a certificate whose principal is the login, as a
-	// registered host's sshd, which has no principals files, does.
+	// registered host's sshd without principals settings does, or one that
+	// names any host, since a test's hosts share it.
 	plain bool
+	// named makes it take only certificates that name the host with this
+	// id, as a registered host's sshd with principals settings does.
+	named string
+	// loginOnly makes it take only certificates that name the login, as one
+	// without principals settings does.
+	loginOnly bool
 	// refuseLogin is an account it lets nobody log in to.
 	refuseLogin string
 	// turnAway, when set, has it write that to a new connection, unless
@@ -540,8 +548,16 @@ func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
 		}
 		principal := vms.Principal(vmID, conn.User())
 		d.mu.Lock()
-		if d.plain && slices.Contains(cert.ValidPrincipals, conn.User()) {
+		if d.loginOnly {
 			principal = conn.User()
+		} else if d.named != "" {
+			principal = hosts.CertPrefix(d.named) + conn.User()
+		} else if d.plain {
+			for _, p := range cert.ValidPrincipals {
+				if p == conn.User() || strings.HasPrefix(p, "tidepool:host:") && strings.HasSuffix(p, ":"+conn.User()) {
+					principal = p
+				}
+			}
 		}
 		refused := conn.User() == d.refuseLogin
 		d.mu.Unlock()

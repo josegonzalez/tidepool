@@ -185,32 +185,10 @@ type hostLogins struct {
 // barred is what in sshd's settings leaves no login the gateway may use
 // that works from 127.0.0.1, "" when there is one.
 func (s steps) barred(ctx context.Context, conf map[string]string) (string, error) {
-	logins, err := s.gatewayLogins(ctx, conf)
-	if err != nil {
+	if login, err := s.usableLogin(ctx, conf, func(string) bool { return true }); err != nil || login != "" {
 		return "", err
 	}
-	allowed, denied := strings.Fields(conf["allowgroups"]), strings.Fields(conf["denygroups"])
-	users, refused, dns := strings.Fields(conf["allowusers"]), strings.Fields(conf["denyusers"]), strings.EqualFold(conf["usedns"], "yes")
-	for _, login := range logins {
-		if len(users) > 0 && !names(users, login, dns, false) || names(refused, login, dns, true) {
-			continue
-		}
-		if len(allowed) == 0 && len(denied) == 0 {
-			return "", nil
-		}
-		groups, err := s.groupsOf(ctx, login)
-		if err != nil {
-			return "", err
-		}
-		in := func(list []string) bool {
-			return slices.ContainsFunc(groups, func(g string) bool {
-				return slices.ContainsFunc(list, func(p string) bool { return globMatch(p, g) })
-			})
-		}
-		if (len(allowed) == 0 || in(allowed)) && !in(denied) {
-			return "", nil
-		}
-	}
+	users, refused := strings.Fields(conf["allowusers"]), strings.Fields(conf["denyusers"])
 	var why []string
 	for _, k := range loginLists {
 		if conf[k] != "" {
@@ -231,6 +209,38 @@ func (s steps) barred(ctx context.Context, conf map[string]string) (string, erro
 		out += "; the host's profile has login_mode created, so it takes the users' own logins"
 	}
 	return out, nil
+}
+
+// usableLogin is the first login of those that ok takes that the gateway may
+// use and that works from 127.0.0.1 with sshd's settings, "" for none.
+func (s steps) usableLogin(ctx context.Context, conf map[string]string, ok func(login string) bool) (string, error) {
+	logins, err := s.gatewayLogins(ctx, conf)
+	if err != nil {
+		return "", err
+	}
+	allowed, denied := strings.Fields(conf["allowgroups"]), strings.Fields(conf["denygroups"])
+	users, refused, dns := strings.Fields(conf["allowusers"]), strings.Fields(conf["denyusers"]), strings.EqualFold(conf["usedns"], "yes")
+	for _, login := range logins {
+		if !ok(login) || len(users) > 0 && !names(users, login, dns, false) || names(refused, login, dns, true) {
+			continue
+		}
+		if len(allowed) == 0 && len(denied) == 0 {
+			return login, nil
+		}
+		groups, err := s.groupsOf(ctx, login)
+		if err != nil {
+			return "", err
+		}
+		in := func(list []string) bool {
+			return slices.ContainsFunc(groups, func(g string) bool {
+				return slices.ContainsFunc(list, func(p string) bool { return globMatch(p, g) })
+			})
+		}
+		if (len(allowed) == 0 || in(allowed)) && !in(denied) {
+			return login, nil
+		}
+	}
+	return "", nil
 }
 
 // The values of hostLogins.mode the agent tells from others.
@@ -394,9 +404,10 @@ func open(conf map[string]string) string {
 }
 
 // certsRefused is what in sshd's settings keeps the gateway's
-// certificates, which the keys caKeys sign and whose principal is the
-// login, from logging in; nil for nothing.
-func certsRefused(conf map[string]string, caKeys []string) error {
+// certificates, which the keys caKeys sign, from logging in; nil for
+// nothing. They have the names that the agent's own command prints (names),
+// or the login.
+func certsRefused(conf map[string]string, caKeys []string, names string) error {
 	lists := func(k, algo string) bool {
 		return conf[k] == "" || slices.Contains(strings.Split(conf[k], ","), algo)
 	}
@@ -406,7 +417,7 @@ func certsRefused(conf map[string]string, caKeys []string) error {
 		return errors.New("sshd doesn't trust the CA keys in " + SSHCAFile)
 	case strings.EqualFold(conf["pubkeyauthentication"], "no"):
 		return errors.New("sshd's PubkeyAuthentication is no")
-	case !none("authorizedprincipalsfile") || !none("authorizedprincipalscommand"):
+	case !none("authorizedprincipalsfile") || !none("authorizedprincipalscommand") && conf["authorizedprincipalscommand"] != names:
 		return errors.New("sshd's AuthorizedPrincipalsFile or AuthorizedPrincipalsCommand decides which certificates log in, and Tidepool's may not")
 	case !lists("pubkeyacceptedalgorithms", ssh.CertAlgoED25519v01) || !lists("pubkeyacceptedkeytypes", ssh.CertAlgoED25519v01):
 		return errors.New("sshd's PubkeyAcceptedAlgorithms has no " + ssh.CertAlgoED25519v01)
@@ -528,8 +539,11 @@ func (s steps) closeEdit() (e sshdEdit, ok bool, err error) {
 	if err := s.scanSSHD(conf, &found, false, 0); err != nil {
 		return e, false, fmt.Errorf("reading sshd's settings: %w", err)
 	}
-	// The exemption from sshd's penalties stays as it is (hostExempt).
-	settings := func(old []byte) []byte { return []byte(hostDirective + onlyDirectives + exemptLine(old)) }
+	// The exemption from sshd's penalties stays as it is (hostExempt), and
+	// so do the names it takes (hostNames).
+	settings := func(old []byte) []byte {
+		return []byte(hostDirective + onlyDirectives + nameLines(old) + exemptLine(old))
+	}
 	if found.dropIn {
 		e = sshdEdit{Path: SSHDDropIn}
 		e.Old, err = s.sys.ReadFile(SSHDDropIn)
@@ -568,6 +582,13 @@ func withoutOwn(conf []byte) []byte {
 			break
 		}
 	}
+	for {
+		line, after, ok := bytes.Cut(rest, []byte("\n"))
+		if !ok || !isNameLine(string(line)) {
+			break
+		}
+		rest = after
+	}
 	rest = bytes.TrimPrefix(rest, []byte(exemption("")))
 	return slices.Concat(conf[:start], rest)
 }
@@ -588,7 +609,7 @@ func (s steps) openEdits() ([]sshdEdit, error) {
 			continue
 		}
 		f := ownFile{path: path, old: old}
-		b, err := f.withSettings(hostDirective + exemptLine(ownSettings(path, old)))
+		b, err := f.withSettings(hostDirective + nameLines(ownSettings(path, old)) + exemptLine(ownSettings(path, old)))
 		if err != nil {
 			return nil, err
 		}
@@ -766,7 +787,7 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	}
 	if at := strings.Fields(conf["listenaddress"]); len(at) > 0 && !slices.ContainsFunc(at, func(a string) bool { return strings.HasSuffix(a, fmt.Sprint(":", sshdPort)) }) {
 		gateway = fmt.Errorf("sshd's settings have it listen on %s, and the gateway's connections come to port %d", conf["listenaddress"], sshdPort)
-	} else if gateway = certsRefused(conf, caKeys); gateway == nil {
+	} else if gateway = certsRefused(conf, caKeys, s.names); gateway == nil {
 		in, err := s.barred(ctx, conf)
 		if err != nil {
 			return nil, err

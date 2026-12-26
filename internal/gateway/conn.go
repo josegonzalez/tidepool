@@ -813,6 +813,10 @@ func (s *Server) auditFrom(ctx context.Context, ip, via string, u *auth.User, ac
 	}
 }
 
+// tunnelSource holds a certificate to the connections an agent makes to its
+// own sshd.
+const tunnelSource = "127.0.0.1/32,::1/128"
+
 // hop opens the connection to t's sshd with a certificate for a key made
 // for this connection alone.
 func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.Client, *ssh.Certificate, error) {
@@ -851,17 +855,19 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	}
 	// sshd sees the tunnel's connections come from its own loopback: a
 	// server's certificate is good for nothing else, on the server alone.
-	// A registered host has no principals files, so its certificate names
-	// the login itself (§7.35.3).
-	principal, options := vms.Principal(t.Agent.ID, t.Login), map[string]string{"source-address": "127.0.0.1/32,::1/128"}
+	principals, options := []string{vms.Principal(t.Agent.ID, t.Login)}, map[string]string{"source-address": tunnelSource}
 	var nc net.Conn
 	if t.registered() {
-		principal = t.Login
 		nc, err = s.openHost(ctx, c, u, t)
-		if h, ok := c.hostOf(); ok && h.host.Mode == hosts.ModeAgentless {
-			// An agentless host sees the address the network gives the
-			// gateway, which it can't know behind NAT.
-			options = nil
+		if h, ok := c.hostOf(); ok {
+			// It names the host, and the login itself while the host's sshd
+			// takes no other name (§7.35.3).
+			principals = h.host.CertPrincipals(t.Login)
+			if h.host.Mode == hosts.ModeAgentless {
+				// An agentless host sees the address the network gives the
+				// gateway, which it can't know behind NAT.
+				options = nil
+			}
 		}
 	} else {
 		nc, err = s.o.Dial(ctx, t)
@@ -876,7 +882,8 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	key, _ := ssh.NewSignerFromSigner(priv)
 	cert, err := s.o.CA.SignUserCert(pki.UserCertRequest{
 		Key:       key.PublicKey(),
-		Principal: principal,
+		Principal: principals[0],
+		Also:      principals[1:],
 		KeyID:     "tidepool:" + u.Username + ":" + t.Agent.String(),
 		// The gateway proxies a session's pty request, and the
 		// forwarding the user may do (forward.go); nothing else of
@@ -925,7 +932,14 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		case t.registered() && refusedLogin(err):
 			s.log.Warn("gateway: a host didn't accept a login", slog.String("host", t.Agent.ID), slog.String("login", t.Login),
 				slog.String("error", err.Error()))
-			err = hostLoginRefusal(t)
+			h, _ := c.hostOf()
+			err = hostLoginRefusal(t, h.host)
+			if h.host.CertNames != hosts.CertNamesHost && h.host.NamedOnly() {
+				if err := s.o.Hosts.NamesRefused(ctx, t.Agent.ID); err != nil {
+					s.log.Warn("gateway: asking a host's sshd whether it still takes its own certificates",
+						slog.String("host", t.Agent.ID), slog.String("error", err.Error()))
+				}
+			}
 		default:
 			if said, away := greeted.turnedAway(); away {
 				s.log.Warn("gateway: sshd turned the gateway away", slog.String("server", t.Agent.String()),

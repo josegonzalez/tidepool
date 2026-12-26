@@ -44,7 +44,21 @@ func testHostsCLI(t *testing.T, veraFile string) {
 	if out := ok(t, "hosts", "add", "nas", "--address", "10.0.0.5", "--profile", "web-servers", "--label", "env=prod",
 		"--host-key-file", keyFile); !strings.Contains(out, "Registered nas") || !strings.Contains(out, "SHA256:") {
 		t.Errorf("hosts add = %q", out)
+	} else if !strings.Contains(out, "It refuses every login") || !strings.Contains(out, "\n  AuthorizedPrincipalsCommandUser nobody") {
+		t.Errorf("hosts add without the lines: %q", out)
 	}
+	if out := ok(t, "hosts", "edit", "nas", "--certificate-names", "login"); !strings.Contains(out, "Warning: also good for other hosts") {
+		t.Errorf("hosts edit = %q", out)
+	}
+	if out := ok(t, "hosts", "show", "nas"); !strings.Contains(out, "Warning: also good for other hosts") || !strings.Contains(out, "--certificate-names host") ||
+		!strings.Contains(out, "  AuthorizedPrincipalsCommand /bin/echo tidepool:host:") {
+		t.Errorf("hosts show = %q", out)
+	}
+	if out := ok(t, "hosts", "add", "tmp", "--address", "10.0.0.7", "--profile", "storage", "--certificate-names", "login"); !strings.Contains(out, "Warning: also good for other hosts") ||
+		!strings.Contains(out, "  AuthorizedPrincipalsCommandUser nobody") {
+		t.Errorf("hosts add with login = %q", out)
+	}
+	fail(t, "hosts", "add", "tmp2", "--address", "10.0.0.7", "--profile", "storage", "--certificate-names", "x")
 	ok(t, "hosts", "add", "vault", "--address", "10.0.0.6", "--port", "2222", "--profile", "storage", "--json")
 	fail(t, "hosts", "add", "x", "--address", "a.b")
 	fail(t, "hosts", "add", "x", "--address", "a.b", "--profile", "storage", "--label", "nokey")

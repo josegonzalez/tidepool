@@ -15,6 +15,7 @@ import (
 type HostsAddCommand struct {
 	apiCommand
 	address, profile, keyFile, sharing string
+	certNames                          string
 	port                               int
 	labels                             []string
 }
@@ -47,6 +48,7 @@ func (c *HostsAddCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.profile, "profile", "", "the host profile's name or id")
 	f.StringArrayVar(&c.labels, "label", nil, "a label, as key=value; repeat for more")
 	f.StringVar(&c.keyFile, "host-key-file", "", "a file holding the host's SSH public key or a known_hosts line for it; without it the key is accepted on first connection")
+	f.StringVar(&c.certNames, "certificate-names", "", "what certificates for the host name: host (default), which needs the lines this command prints in its sshd_config, or login, which needs none, but lets root on another host get in to this one")
 	sharingFlag(f, &c.sharing)
 	return f
 }
@@ -80,6 +82,10 @@ func (c *HostsAddCommand) Run(args []string) int {
 		if c.sharing != "" {
 			body.HostKeySharing = &c.sharing
 		}
+		if c.certNames != "" {
+			n := gen.HostRegisterCertificateNames(c.certNames)
+			body.CertificateNames = &n
+		}
 		var out gen.HostRegistered
 		if err := c.call(http.MethodPost, "/api/hosts", body, &out); err != nil {
 			return sharedHint(err)
@@ -92,6 +98,9 @@ func (c *HostsAddCommand) Run(args []string) int {
 			msg += "; pinned host key " + *out.HostKeyFingerprint
 		}
 		c.Success(msg)
+		if out.Host.PrincipalsLines != nil {
+			c.Ui.Output("\nCertificates: " + certNamesText(out.Host))
+		}
 		return nil
 	})
 }

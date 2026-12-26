@@ -267,8 +267,8 @@ func (g *GuestAccounts) failed(u auth.User, t Target, err error) error {
 }
 
 // request asks the agent for the account as it is to be. A server's sshd
-// takes the principal for that account alone; a registered host's takes
-// the login itself.
+// takes the principal for that account alone; a registered host's names
+// its accounts itself (hosts.CertPrefix) and uses none from here.
 func (g *GuestAccounts) request(a auth.Guest) tunnel.GuestRequest {
 	r := tunnel.GuestRequest{Login: a.Login, UID: a.UID, GID: a.GID, Principal: vms.Principal(a.VMID, a.Login), Sudo: a.Sudo}
 	if g.hosts() {

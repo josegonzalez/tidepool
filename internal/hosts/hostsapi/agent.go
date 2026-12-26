@@ -3,13 +3,21 @@ package hostsapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -50,12 +58,81 @@ func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []
 			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
 			return
 		}
+		var name *string
+		switch prefix, err := svc.AgentCertPrefix(r.Context(), id); {
+		case err != nil:
+			log.Error("hosts: reading an agent's plan", slog.String("host", id), slog.String("error", err.Error()))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return
+		case prefix != "":
+			name = &prefix
+		}
 		keys, bundle := trust()
 		server.WriteJSON(w, http.StatusOK, gen.AgentHostPlan{SshCaKeys: keys, CaBundle: string(bundle),
-			Enforcement: enforce, GatewaySshd: gatewaySSHD, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own,
+			Enforcement: enforce, GatewaySshd: gatewaySSHD, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own, CertificateName: name,
 			Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: int(hosts.HeartbeatEvery / time.Second),
 				Signals: []gen.AgentHeartbeatPlanSignals{}, Processes: []string{}}})
 	}
+}
+
+// MountAgent returns the function that adds POST /agent/host-names, which a
+// host's agent sends once it had sshd take certificates that name the host
+// (§7.35.3), or before it no longer does. Its access rule (an Agent rule) is
+// in internal/auth's route policy.
+func MountAgent(svc *hosts.Service, log *slog.Logger) func(chi.Router) {
+	return func(r chi.Router) {
+		r.Post("/agent/host-names", func(w http.ResponseWriter, r *http.Request) {
+			agent, _ := enrollapi.AgentFrom(r.Context())
+			if agent.Identity.Kind != pki.KindHost {
+				server.WriteError(w, http.StatusForbidden, "not_a_host", "Only registered hosts' agents say what their sshd takes.")
+				return
+			}
+			var body gen.AgentHostNames
+			if !server.DecodeJSON(w, r, MaxBody, &body) {
+				return
+			}
+			ok, wait, err := svc.NamesCall(r.Context(), agent.Identity.ID, body.Login == nil)
+			if err == nil && !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+				server.WriteError(w, http.StatusTooManyRequests, "rate_limited", "The agent calls this too often.")
+				return
+			}
+			ok = false
+			switch {
+			case err != nil:
+			case body.Login == nil:
+				problem := ""
+				if body.Problem != nil {
+					problem = *body.Problem
+				}
+				err = svc.NamesLost(r.Context(), agent.Identity.ID, problem)
+			case !validLogin(*body.Login):
+				server.WriteError(w, http.StatusBadRequest, "bad_request", "The login isn't valid.")
+				return
+			default:
+				ok, err = svc.TryNames(r.Context(), agent.Identity.ID, *body.Login)
+			}
+			switch {
+			case err == nil:
+				server.WriteJSON(w, http.StatusOK, gen.AgentHostNamesAnswer{Accepted: ok})
+			case errors.Is(err, hosts.ErrNotFound):
+				server.WriteError(w, http.StatusNotFound, "unknown_host", "No live host has this agent's id.")
+			case errors.Is(err, hosts.ErrNamesBusy):
+				server.WriteError(w, http.StatusConflict, "busy", "The host's sshd is being asked already.")
+			case errors.Is(err, hosts.ErrNamesTry):
+				log.Warn("hosts: asking a host's sshd about its certificates", slog.String("host", agent.Identity.ID), slog.String("error", err.Error()))
+				server.WriteError(w, http.StatusBadGateway, "host_unanswered", "The host's sshd didn't answer.")
+			default:
+				log.Error("hosts: keeping what a host's certificates name", slog.String("host", agent.Identity.ID), slog.String("error", err.Error()))
+				server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			}
+		})
+	}
+}
+
+// validLogin reports whether an account an agent names may be tried.
+func validLogin(login string) bool {
+	return login != "" && len(login) <= 256 && utf8.ValidString(login) && !strings.ContainsFunc(login, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 // AgentMessages are the servers' control messages with a host's

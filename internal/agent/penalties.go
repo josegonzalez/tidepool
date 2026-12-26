@@ -296,24 +296,9 @@ type ownFile struct {
 	mode     fs.FileMode
 }
 
-// exemptFiles are the files with an exemption of the agent's: its block in
-// sshd_config, which stays there when an Include of the drop-in is added
-// later, and the drop-in, whether sshd reads it or not.
+// exemptFiles are the files with an exemption of the agent's.
 func (s steps) exemptFiles() ([]ownFile, error) {
-	var out []ownFile
-	for _, path := range []string{SSHDConfig, SSHDDropIn} {
-		old, err := s.sys.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if own := ownSettings(path, old); exemptLine(own) != "" {
-			out = append(out, ownFile{path: path, old: old, settings: own, mode: s.modeOf(path, 0o644)})
-		}
-	}
-	return out, nil
+	return s.filesWith(func(own []byte) bool { return exemptLine(own) != "" })
 }
 
 // withSettings is the file with other settings of the agent's, in the
@@ -407,25 +392,11 @@ func (s steps) setExemption(ctx context.Context, sshd string) (string, error) {
 		if knows, older, _ := s.knowsPenalties(ctx); !knows {
 			return "", olderError(cmp.Or(older, sshd))
 		}
-		e := sshdEdit{Path: SSHDConfig, Existed: own}
-		if own {
-			e.Old = conf
+		e, err := s.settingsEdit(conf, own, found.dropIn && (len(files) == 0 || files[0].path == SSHDDropIn),
+			func(old []byte) string { return agentLines(old) + exemption("") })
+		if err != nil {
+			return "", err
 		}
-		if found.dropIn && (len(files) == 0 || files[0].path == SSHDDropIn) {
-			e.Path = SSHDDropIn
-			e.Old, err = s.sys.ReadFile(SSHDDropIn)
-			if e.Existed = err == nil; err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return "", err
-			}
-		}
-		settings := agentLines(ownSettings(e.Path, e.Old)) + exemption("")
-		if e.New = []byte(settings); e.Path == SSHDConfig {
-			if start, end := blockIn(conf); start >= 0 && end < 0 {
-				return "", fmt.Errorf("%s has Tidepool's settings, but not the line %q after them", SSHDConfig, sshdBlockEnd)
-			}
-			e.New = slices.Concat([]byte(sshdBlockBegin+"\n"+settings+sshdBlockEnd+"\n"), rest)
-		}
-		e.Mode = s.modeOf(e.Path, 0o644)
 		es = append(es, e)
 	}
 	if len(es) == 0 {
@@ -440,7 +411,7 @@ func (s steps) setExemption(ctx context.Context, sshd string) (string, error) {
 		return "", errors.New("the agent doesn't set " + exemptOption + ", since it can't have sshd reload safely: it isn't sure which sshd runs, or users may bind its port")
 	}
 	for _, e := range es {
-		d, err := s.editExemption(ctx, sshd, conf, e)
+		d, err := s.editOwn(ctx, sshd, conf, e, func(context.Context) error { return nil }, nil)
 		if err != nil {
 			return "", err
 		}
@@ -449,8 +420,9 @@ func (s steps) setExemption(ctx context.Context, sshd string) (string, error) {
 	return did, nil
 }
 
-// editExemption makes one change of setExemption's, given sshd_config.
-func (s steps) editExemption(ctx context.Context, sshd string, conf []byte, e sshdEdit) (string, error) {
+// editOwn makes a change of the agent's settings, given sshd_config, once
+// sshd takes them, with editSSHD's checks after and live.
+func (s steps) editOwn(ctx context.Context, sshd string, conf []byte, e sshdEdit, after, live func(context.Context) error) (string, error) {
 	candidate := e.New
 	if e.Path == SSHDConfig {
 		if to, err := s.sys.Readlink(SSHDConfig); err == nil {
@@ -465,7 +437,7 @@ func (s steps) editExemption(ctx context.Context, sshd string, conf []byte, e ss
 	if err := s.checkCandidate(ctx, sshd, candidate, s.modeOf(SSHDConfig, 0o644), s.runSSHD); err != nil {
 		return "", err
 	}
-	return s.editSSHD(ctx, sshd, e, func(context.Context) error { return nil }, nil)
+	return s.editSSHD(ctx, sshd, e, after, live)
 }
 
 // agentLines are the agent's settings but its exemption.

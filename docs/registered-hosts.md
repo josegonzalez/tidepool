@@ -16,7 +16,7 @@ If the host lost its state directory, enroll it again with a token from `tidepoo
 
 The agent refuses to run from a state directory copied from another machine, which it tells by `/etc/machine-id`. A clone that keeps the same machine id isn't detected.
 
-The agent sets `TrustedUserCAKeys` in the host's sshd, and exempts 127.0.0.1 from sshd's penalties for failed logins, which would otherwise keep the gateway out. That, and what it sets to close the host, is described in [Making the gateway the only way in](#making-the-gateway-the-only-way-in). sshd takes a single file of CA keys, so on a host that already has one the agent changes nothing, and logs and reports which file it found. `tidepool hosts show <host>` says whether the host's sshd follows Tidepool's CA, and tells admins what keeps it from doing so. To let Tidepool in, add the keys in `/etc/ssh/tidepool_user_ca.pub` to that file. The agent doesn't follow a rotation of Tidepool's CA in a file of yours, so update the keys there when you rotate it.
+The agent sets `TrustedUserCAKeys` in the host's sshd, has it take only certificates made for this host (see [Certificates for one host only](#certificates-for-one-host-only)), and exempts 127.0.0.1 from sshd's penalties for failed logins, which would otherwise keep the gateway out. That, and what it sets to close the host, is described in [Making the gateway the only way in](#making-the-gateway-the-only-way-in). sshd takes a single file of CA keys, so on a host that already has one the agent changes nothing, and logs and reports which file it found. `tidepool hosts show <host>` says whether the host's sshd follows Tidepool's CA, and tells admins what keeps it from doing so. To let Tidepool in, add the keys in `/etc/ssh/tidepool_user_ca.pub` to that file. The agent doesn't follow a rotation of Tidepool's CA in a file of yours, so update the keys there when you rotate it.
 
 After it sets `TrustedUserCAKeys`, the agent has the running sshd reload. If it can't be sure which process that is, it reloads nothing, and `tidepool hosts show` says that it didn't see an sshd it could be sure of. The setting stays in place, and the agent looks again every 5 minutes. Reloading sshd by hand doesn't clear this message, because the agent can't see that you did. It clears once sshd runs in a way the agent recognizes, which is one of these:
 
@@ -62,7 +62,7 @@ The host's profile sets how sessions are recorded (all output and input by defau
 
 The gateway connects only to a host whose SSH host key Tidepool has pinned, as described under [Host keys](#host-keys).
 
-An agentless host also needs the SSH CA's public keys, which `tidepool keys list` prints, in a file that `TrustedUserCAKeys` names in its `sshd_config`. When the gateway says that a host didn't accept a login, check that file and that the account exists and may log in. Its address can't be a loopback, link-local, multicast or cloud metadata address. The gateway checks the address a name resolves to each time it connects.
+An agentless host also needs the SSH CA's public keys, which `tidepool keys list` prints, in a file that `TrustedUserCAKeys` names in its `sshd_config`, and two lines that `tidepool hosts add` prints, see [Certificates for one host only](#certificates-for-one-host-only). When the gateway says that a host didn't accept a login, check that file, those lines, that there are none with the id of an earlier registration (sshd reads the first ones only), and that the account exists and may log in. Its address can't be a loopback, link-local, multicast or cloud metadata address. The gateway checks the address a name resolves to each time it connects.
 
 From OpenSSH 9.8 on, sshd turns an address away for a while after a few failed logins from it, or after connections that never log in. All users of an agentless host share the address the gateway comes from, so one user's failures can keep everyone out. When the gateway says that the host's sshd takes no new connections right now, exempt that address in the host's `sshd_config` and reload sshd:
 
@@ -73,6 +73,29 @@ PerSourcePenaltyExemptList 192.0.2.10/32
 Use the address the host sees, which sshd's log shows for the gateway's logins: the control server's, that of the NAT in front of it, or a relay's. Older versions of sshd don't know the option and refuse to start with it; `sshd -T -f /dev/null | grep -i persourcepenaltyexemptlist` prints a line when yours does. Logins from that address are then no longer slowed down, so list it only when nobody else can log in from there. `MaxStartups` and `PerSourceMaxStartups` limit how many connections may log in at once, and can turn the gateway away in the same way.
 
 A profile with `standing_access: false` lets nobody in by these rules alone, not even an admin: each login there needs a grant for a limited time. See [Asking for access](#asking-for-access) for how to get one. When a grant is about to end, its sessions are told 5 minutes and 1 minute before. The profile's `grant_expiry` then decides. With `end`, the default, the connection closes. With `continue`, what is open goes on, but nothing new can be opened, and the connection closes with the last session or forward on it. Connections to an account that had sudo close either way when the grant for it ends, also those opened before it got sudo, since a root shell would otherwise stay open.
+
+### Certificates for one host only
+
+All your hosts trust the same CA. The gateway's certificates therefore name the host they are for, and a host's sshd should take only its own. Otherwise someone who is root on one host may be able to pass a login of the gateway's on to another.
+
+A host with an agent is set up by the agent. The control server checks with the host's sshd that it works before it relies on it. `tidepool hosts show <host>` says under `Certificates` whether it does, and tells admins what is in the way. The agent leaves a host alone that has `AuthorizedPrincipalsFile` or `AuthorizedPrincipalsCommand` settings of its own, or another CA in a `Match` block. Add the names that start with `tidepool:host:<host id>:`, followed by the login, to those your sshd allows, and then run `tidepool hosts edit <host> --certificate-names host`.
+
+If you register a machine twice, with an agent and as an agentless host on the same sshd, the agent doesn't set the lines, or takes them out within 5 minutes, as they would refuse the users of the agentless one. It goes by the SSH host key you pasted or accepted for the agentless host.
+
+On an agentless host, add the lines that `tidepool hosts add` and `tidepool hosts show` print to `sshd_config`, above any `Match` block, and reload sshd:
+
+```text
+AuthorizedPrincipalsCommand /bin/echo tidepool:host:<host id>:%u
+AuthorizedPrincipalsCommandUser nobody
+```
+
+If the machine was registered before, remove the lines with its old id first, as sshd reads only the first ones. Until your lines are there the host refuses every login of the gateway's, and the refusal shows the lines. If you can't add them, `--certificate-names login` with `tidepool hosts add` or `tidepool hosts edit` has the certificates name the plain login too.
+
+> **Warning:** With `login`, root on another of your hosts may get in to this one.
+
+Hosts registered before Tidepool named the host in its certificates have `login`. Add the lines, check with `ssh`, and then run `tidepool hosts edit <host> --certificate-names host`. A certificate that names both works before and after you add the lines, so nobody is locked out meanwhile. Users of your own CA in the same file need the names the lines allow, too.
+
+> **Warning:** Before you go back to a version of Tidepool without this, take the lines out of your agentless hosts, or they refuse every login. Agents that are connected take theirs out before they are replaced by the older version, and one that is rolled back after a failed upgrade does when it next connects. An agent that isn't running then can't. If you put an older binary on such a host yourself, delete both lines from `/etc/ssh/sshd_config.d/10-tidepool.conf`, or from Tidepool's block at the top of `/etc/ssh/sshd_config`, on the host's console and reload sshd, or the gateway can't log in there.
 
 ## Asking for access
 

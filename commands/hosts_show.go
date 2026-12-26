@@ -51,6 +51,9 @@ func hostText(h gen.Host) string {
 			out += "\nWarning:      " + *h.SshdWarning
 		}
 	}
+	if h.PrincipalsLines != nil {
+		out += "\nCertificates: " + certNamesText(h)
+	}
 	if h.Enforcement != nil {
 		out += "\nLogins:       " + enforcementText(h.Mode, *h.Enforcement)
 		if at := h.Enforcement.ConfirmedAt; at != nil {
@@ -68,6 +71,35 @@ func hostText(h gen.Host) string {
 		out += "\nYou can use:  " + hostLoginsText(h.Access.Logins, h.Access.AnyLogin) + "\nYou can ask:  " + hostLoginsText(h.Access.CanRequest, h.Access.CanRequestAny)
 	}
 	return printable(out)
+}
+
+// certNamesText says what certificates for the host name.
+func certNamesText(h gen.Host) string {
+	why := "root on another host may get in to this one"
+	switch {
+	case h.CertificateNames != nil && *h.CertificateNames == gen.HostCertificateNamesHost:
+		return "for this host alone. " + principalsText(h)
+	case h.CertificateNamesApplied != nil && *h.CertificateNamesApplied:
+		return "for this host alone"
+	case h.CertificateNamesError != nil:
+		return "Warning: also good for other hosts, and theirs for this one, so " + why + ": " + *h.CertificateNamesError
+	case h.Mode == gen.HostModeAgent:
+		return "also good for other hosts, until its agent has had sshd take only its own"
+	}
+	return "Warning: also good for other hosts, and theirs for this one, so " + why + ". " + principalsText(h) +
+		"\nThen run: tidepool hosts edit " + h.Name + " --certificate-names host"
+}
+
+// principalsText says which lines the host's sshd needs for certificates
+// that name it.
+func principalsText(h gen.Host) string {
+	need := "Its sshd takes only its own"
+	if h.CertificateNames != nil && *h.CertificateNames == gen.HostCertificateNamesHost {
+		need = "It refuses every login of the gateway's until its sshd_config has"
+	} else {
+		need += " with"
+	}
+	return need + " these lines, above any Match block (reload sshd after):\n  " + strings.Join(*h.PrincipalsLines, "\n  ")
 }
 
 // hostLoginsText lists logins of the caller's, or that they may ask for.

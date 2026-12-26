@@ -308,7 +308,7 @@ func (a *Agent) forHost() bool {
 // takes none of a server's bootstrap steps. The users' own accounts are
 // made and ended as the control server asks (guest.go).
 func (a *Agent) hostWork(ctx context.Context, id Identity, keys bool) {
-	a.trustSaid, a.enforceSaid = "", ""
+	a.trustSaid, a.enforceSaid, a.namesRefused = "", "", time.Time{}
 	// The accounts ended before are swept again (§7.35.3).
 	swept := make(chan struct{})
 	go func() { a.sweepGuests(ctx); close(swept) }()
@@ -330,8 +330,8 @@ func (a *Agent) hostWork(ctx context.Context, id Identity, keys bool) {
 		switch {
 		case err == nil:
 			wait.Reset()
-			a.applyHostPlan(ctx, id, p)
-			if !a.reportHostKeys(ctx, keys) {
+			soon := a.applyHostPlan(ctx, id, p)
+			if !a.reportHostKeys(ctx, keys) || soon {
 				retry = a.clock.After(hostKeysRetry)
 			}
 			if p.Heartbeat.IntervalSeconds != interval {
@@ -382,14 +382,21 @@ func (a *Agent) reportHostKeys(ctx context.Context, takes bool) bool {
 
 // applyHostPlan takes the keys a host's plan names: the TLS CA bundle
 // the agent trusts, and the SSH CA's keys sshd does. What fails is tried
-// again with the next plan. Then it enforces how users log in (enforce).
-func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostPlan) {
+// again with the next plan. Then it has sshd take only certificates that name
+// the host (applyNames), and enforces how users log in (enforce). It is true
+// when the plan should be read again soon.
+func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostPlan) (soon bool) {
 	a.trust.save([]byte(p.CaBundle))
 	tctx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
 	// Without the sshd supervisor: on a registered host the agent never
 	// installs or starts sshd.
-	s := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock}
+	s := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock, logins: hostLogins{own: p.OwnLogins}}
+	if p.CertificateName != nil {
+		s.names = nameCommand(*p.CertificateName)
+	}
+	a.hostSettings.Lock()
+	defer a.hostSettings.Unlock()
 	dropped, err := s.dropUnknown(tctx)
 	if err != nil {
 		a.log.Error("agent: couldn't take a setting that an installed sshd doesn't know out of sshd's settings", slog.String("error", err.Error()))
@@ -410,7 +417,7 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	if ctx.Err() != nil {
 		// Cut short by the tunnel's end, which says nothing of sshd. The
 		// next tunnel starts over.
-		return
+		return false
 	}
 	if dropped != "" {
 		a.log.Warn("agent: " + dropped)
@@ -429,13 +436,14 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 		msg, output := details(err)
 		a.log.Error("agent: having sshd trust the SSH CA failed; trying again with the next plan", slog.String("error", msg),
 			slog.String("output", output))
-		return
+		return a.untrustedNames(ctx, s, id, err)
 	}
 	for _, d := range []string{did, exempted} {
 		if d != "" {
 			a.log.Info("agent: " + d)
 		}
 	}
+	return a.applyNames(tctx, s, id)
 }
 
 // maxWhy is the most that hostSSHD says of a reason.

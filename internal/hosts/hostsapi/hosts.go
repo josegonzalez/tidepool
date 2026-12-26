@@ -102,6 +102,18 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 	if h.Mode == hosts.ModeAgentless {
 		out.Address, out.Port = &h.Address, &h.Port
 	}
+	names := gen.HostCertificateNames(h.CertNames)
+	out.CertificateNames = &names
+	if h.State == hosts.StateActive {
+		lines := hosts.PrincipalsLines(h.ID)
+		out.PrincipalsLines = &lines
+		if h.Mode == hosts.ModeAgent {
+			out.CertificateNamesApplied = &h.NamesApplied
+			if admin {
+				out.CertificateNamesError = optional(h.NamesError)
+			}
+		}
+	}
 	if h.Trust != "" {
 		trust := gen.HostCaTrust(h.Trust)
 		out.CaTrust, out.CaTrustChangedAt = &trust, optTime(h.TrustChangedAt)
@@ -226,6 +238,9 @@ func (a *api) register(w http.ResponseWriter, r *http.Request) {
 		if body.HostKeySharing != nil {
 			n.HostKeySharing = *body.HostKeySharing
 		}
+		if body.CertificateNames != nil {
+			n.CertNames = string(*body.CertificateNames)
+		}
 		reg, err := a.svc.Register(r.Context(), c, n)
 		if err != nil {
 			return err
@@ -264,7 +279,7 @@ func (a *api) updateHost(w http.ResponseWriter, r *http.Request) {
 	}
 	a.withCaller(w, r, func(c hosts.Caller) error {
 		h, err := a.svc.Update(r.Context(), c, chi.URLParam(r, "id"),
-			hosts.HostChange{Profile: body.Profile, Address: body.Address, Port: body.Port})
+			hosts.HostChange{Profile: body.Profile, Address: body.Address, Port: body.Port, CertNames: (*string)(body.CertificateNames)})
 		if err != nil {
 			return err
 		}

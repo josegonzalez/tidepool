@@ -375,6 +375,13 @@ func (a *Agent) rollback(why error) {
 	u := a.up
 	p := u.pending
 	u.pending = nil
+	// The old binary may not know the setting that has a host's sshd take
+	// only certificates that name it. This comes before the rename: until
+	// that, the next start rolls back again.
+	if err := a.handOverNames(); err != nil {
+		a.log.Error("agent: couldn't have the old binary take the setting for certificates that name this host out; take "+nameSetting+
+			" and "+nameUserSetting+" out of sshd's settings before the control server is downgraded", slog.String("error", err.Error()))
+	}
 	if err := os.Rename(u.backup(), u.exe); err != nil {
 		a.log.Error("agent: rolling back the upgrade failed; keeping the new binary", slog.String("why", why.Error()),
 			slog.String("error", err.Error()))

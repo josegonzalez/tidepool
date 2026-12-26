@@ -35,6 +35,9 @@ type Hosts interface {
 	Access(ctx context.Context, userID, id string) (hosts.Access, error)
 	FindAccess(ctx context.Context, userID, ref string) (hosts.Access, error)
 	Reachable(ctx context.Context, userID string, limit int) ([]hosts.Access, error)
+	// NamesRefused hears of a login that a host's sshd refused to a
+	// certificate naming the host alone, on its agent's word.
+	NamesRefused(ctx context.Context, id string) error
 }
 
 // Refusal codes of registered hosts.
@@ -133,10 +136,20 @@ func ownHint(a hosts.Access) string {
 // for a server that accepted none of the client's keys.
 func refusedLogin(err error) bool { return strings.Contains(err.Error(), "unable to authenticate") }
 
-// hostLoginRefusal refuses a login the host's sshd didn't accept.
-func hostLoginRefusal(t Target) *Refusal {
-	return &Refusal{Code: CodeHostLogin, Message: withHint(t.SharedHint, fmt.Sprintf("host %q didn't accept the login %s; ask an admin to check that the "+
-		"account exists there and may log in, and that TrustedUserCAKeys in the host's sshd names Tidepool's SSH CA", t.Name, shown(t.Login)))}
+// hostLoginRefusal refuses a login the sshd of the host h didn't accept.
+func hostLoginRefusal(t Target, h hosts.Host) *Refusal {
+	msg := fmt.Sprintf("host %q didn't accept the login %s; ask an admin to check that the "+
+		"account exists there and may log in, and that TrustedUserCAKeys in the host's sshd names Tidepool's SSH CA", t.Name, shown(t.Login))
+	if h.CertNames == hosts.CertNamesHost {
+		// Nobody but its admin knows whether these are there.
+		msg += ", with these lines: " + strings.Join(hosts.PrincipalsLines(h.ID), "; ")
+	} else if h.NamedOnly() {
+		msg += ", with the agent's AuthorizedPrincipalsCommand line, which has the certificate's name " + hosts.CertPrefix(h.ID) + "%u"
+	}
+	if h.Mode == hosts.ModeAgentless {
+		msg += "; lines there with tidepool:host: and another id, from an earlier registration, have to go"
+	}
+	return &Refusal{Code: CodeHostLogin, Message: withHint(t.SharedHint, msg)}
 }
 
 // registeredHost is the route to the registered host an address names, as
