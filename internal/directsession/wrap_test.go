@@ -197,7 +197,7 @@ func TestWrapPTY(t *testing.T) {
 // it looks like as JSON, and a longer one is refused at once.
 func TestWrapLongCommand(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]string{"plain": "x", "escaped": ">", "control": "\x01"} {
+	for name, c := range map[string]string{"plain": "x", "escaped": ">", "control": "\x01", "not UTF-8": "\xff"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, 1000)
@@ -210,7 +210,8 @@ func TestWrapLongCommand(t *testing.T) {
 			}
 			tap := <-h.taps.taps
 			<-tap.closed
-			if tap.command != cmd {
+			// What isn't valid UTF-8 is recorded as U+FFFD, byte for byte.
+			if tap.command != string([]rune(cmd)) {
 				t.Errorf("the agent saw %d bytes of the command, want %d", len(tap.command), len(cmd))
 			}
 

@@ -58,7 +58,7 @@ const MaxCommand = 128 << 10
 // JSON escapes to six bytes each, and the rest.
 const maxHello = 6*MaxCommand + MaxFrame
 
-// maxPayload is the most a frame of the type carries.
+// maxPayload is the most a frame of the type carries when it's written.
 func maxPayload(typ byte) int {
 	if typ == FrameHello {
 		return maxHello
@@ -163,9 +163,10 @@ func WriteJSON(w io.Writer, typ byte, v any) error {
 	return WriteFrame(w, typ, b)
 }
 
-// ReadFrame reads one frame.
+// ReadFrame reads one frame, of at most MaxFrame bytes: only a
+// connection's first may be longer (Server.hello).
 func ReadFrame(r io.Reader) (byte, []byte, error) {
-	typ, n, err := readHeader(r)
+	typ, n, err := readHeader(r, MaxFrame)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -176,14 +177,19 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 	return typ, b, nil
 }
 
-// readHeader reads a frame's type and how much it carries.
-func readHeader(r io.Reader) (typ byte, n int, err error) {
+// readHeader reads a frame's type and how much it carries: at most hello
+// bytes for a Hello, and MaxFrame for any other.
+func readHeader(r io.Reader, hello int) (typ byte, n int, err error) {
 	var h [5]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return 0, 0, err
 	}
 	size := binary.BigEndian.Uint32(h[1:])
-	if int64(size) > int64(maxPayload(h[0])) {
+	most := MaxFrame
+	if h[0] == FrameHello {
+		most = hello
+	}
+	if int64(size) > int64(most) {
 		return 0, 0, fmt.Errorf("%w: %d bytes", ErrFrame, size)
 	}
 	return h[0], int(size), nil
