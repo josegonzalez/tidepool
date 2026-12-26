@@ -14,9 +14,9 @@ import (
 // HostsAddCommand registers an agentless host.
 type HostsAddCommand struct {
 	apiCommand
-	address, profile, keyFile string
-	port                      int
-	labels                    []string
+	address, profile, keyFile, sharing string
+	port                               int
+	labels                             []string
 }
 
 // Name returns the command's name.
@@ -47,6 +47,7 @@ func (c *HostsAddCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.profile, "profile", "", "the host profile's name or id")
 	f.StringArrayVar(&c.labels, "label", nil, "a label, as key=value; repeat for more")
 	f.StringVar(&c.keyFile, "host-key-file", "", "a file holding the host's SSH public key or a known_hosts line for it; without it the key is accepted on first connection")
+	sharingFlag(f, &c.sharing)
 	return f
 }
 
@@ -76,9 +77,12 @@ func (c *HostsAddCommand) Run(args []string) int {
 			key := string(b)
 			body.HostKey = &key
 		}
+		if c.sharing != "" {
+			body.HostKeySharing = &c.sharing
+		}
 		var out gen.HostRegistered
 		if err := c.call(http.MethodPost, "/api/hosts", body, &out); err != nil {
-			return err
+			return sharedHint(err)
 		}
 		if c.IsJSON() {
 			return c.OutputJSON(out)

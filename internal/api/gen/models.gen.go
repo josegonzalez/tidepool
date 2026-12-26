@@ -4775,9 +4775,43 @@ type HostKeySource string
 // them is known for another machine.
 type HostKeyState string
 
+// HostKeyAccept defines model for HostKeyAccept.
+type HostKeyAccept struct {
+	// Fingerprints The fingerprints of all the keys this accepts.
+	Fingerprints []string `json:"fingerprints"`
+
+	// Sharing The decision's `sharing` code, when other machines have one of the keys.
+	Sharing *string `json:"sharing,omitempty"`
+}
+
+// HostKeyDecision The keys of a registered host that are accepted at once, a key it presented or all that its agent reported, and who else has them.
+type HostKeyDecision struct {
+	// KeyId The key that names the decision; the id of any of its keys does.
+	KeyId string               `json:"key_id"`
+	Keys  []HostKeyDecisionKey `json:"keys"`
+
+	// Sharing Confirms the other machines that have one of the keys; absent when none has. It changes with them.
+	Sharing *string `json:"sharing,omitempty"`
+}
+
+// HostKeyDecisionKey defines model for HostKeyDecisionKey.
+type HostKeyDecisionKey struct {
+	Algorithm   string `json:"algorithm"`
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+
+	// Known The other machines that have the key, at most 5. They are copies of one another, or one passes itself off as another.
+	Known []KnownHostKey `json:"known"`
+
+	// KnownTotal How many other machines have the key.
+	KnownTotal int `json:"known_total"`
+}
+
 // HostKeyList defines model for HostKeyList.
 type HostKeyList struct {
-	Items []HostKey `json:"items"`
+	// Decisions What an admin can decide about a registered host's keys, those that wait and those pinned on its agent's word. Only admins get it.
+	Decisions *[]HostKeyDecision `json:"decisions,omitempty"`
+	Items     []HostKey          `json:"items"`
 }
 
 // HostKeyPin defines model for HostKeyPin.
@@ -4787,6 +4821,9 @@ type HostKeyPin struct {
 
 	// Replace Retire the keys pinned already.
 	Replace *bool `json:"replace,omitempty"`
+
+	// Sharing The `sharing` code of a `409 key_shared` answer, to pin the key though other machines have it.
+	Sharing *string `json:"sharing,omitempty"`
 }
 
 // HostLabel defines model for HostLabel.
@@ -5024,6 +5061,9 @@ type HostRegister struct {
 	// HostKey The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
 	HostKey *string `json:"host_key,omitempty"`
 
+	// HostKeySharing The `sharing` code of a `409 key_shared` answer, to register the host though other machines have the key.
+	HostKeySharing *string `json:"host_key_sharing,omitempty"`
+
 	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
 	Labels *HostLabels `json:"labels,omitempty"`
 
@@ -5216,11 +5256,14 @@ type KnownHostKey struct {
 	By string `json:"by"`
 
 	// ByAdmin Whether an admin registered the host or enrolled it last.
-	ByAdmin     bool             `json:"by_admin"`
-	Fingerprint string           `json:"fingerprint"`
-	Id          string           `json:"id"`
-	Kind        KnownHostKeyKind `json:"kind"`
-	Name        string           `json:"name"`
+	ByAdmin bool `json:"by_admin"`
+
+	// Deregistered Whether the host was deregistered. Its sshd may trust the SSH CA still.
+	Deregistered bool             `json:"deregistered"`
+	Fingerprint  string           `json:"fingerprint"`
+	Id           string           `json:"id"`
+	Kind         KnownHostKeyKind `json:"kind"`
+	Name         string           `json:"name"`
 
 	// State The key's state at the other machine.
 	State KnownHostKeyState `json:"state"`
@@ -5294,14 +5337,14 @@ type NeedsAttentionHeldServerReason string
 
 // NeedsAttentionHostKey A key of a server (`vm_id`, `vm_name`) or of a registered host (`host_id`, `host_name`).
 type NeedsAttentionHostKey struct {
+	// Decision The keys of a registered host that are accepted at once, a key it presented or all that its agent reported, and who else has them.
+	Decision *HostKeyDecision `json:"decision,omitempty"`
+
 	// EnrolledByAdmin Whether an admin registered the host or enrolled it last. Hosts only.
 	EnrolledByAdmin *bool   `json:"enrolled_by_admin,omitempty"`
 	HostId          *string `json:"host_id,omitempty"`
 	HostName        *string `json:"host_name,omitempty"`
 	Key             HostKey `json:"key"`
-
-	// Known Where else Tidepool knows the key, or for one the host's agent reported, any of those it reported. The machines are copies of one another, or one passes itself off as another. Hosts only.
-	Known *[]KnownHostKey `json:"known,omitempty"`
 
 	// Owner The username of the server's owner, or of who registered or enrolled the host.
 	Owner string `json:"owner"`
@@ -5363,12 +5406,13 @@ type NeedsAttentionList struct {
 	// loses the changes.
 	HeldServers []NeedsAttentionHeldServer `json:"held_servers"`
 
-	// HostKeys The SSH host keys servers presented that wait for an admin to
-	// accept or dismiss them (PRD §7.11.7), oldest first; at most
-	// 500.
+	// HostKeys The SSH host keys that wait for an admin to accept or dismiss
+	// them (PRD §7.11.7), one entry for each decision, of at most 100
+	// servers and hosts. Those whose key changed come first, and then
+	// each owner's oldest before anyone's second.
 	HostKeys []NeedsAttentionHostKey `json:"host_keys"`
 
-	// HostKeysTotal How many host keys wait; more than host_keys holds when the list is cut at 500.
+	// HostKeysTotal How many servers and hosts have keys that wait; more than host_keys has when the list is cut at 100.
 	HostKeysTotal int `json:"host_keys_total"`
 
 	// Items The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
@@ -8421,12 +8465,6 @@ type ExportAuditEventsParams struct {
 	To *AuditToParam `form:"to,omitempty" json:"to,omitempty"`
 }
 
-// AcceptHostHostKeyParams defines parameters for AcceptHostHostKey.
-type AcceptHostHostKeyParams struct {
-	// Shared Accept the key though another host has it pinned too.
-	Shared *bool `form:"shared,omitempty" json:"shared,omitempty"`
-}
-
 // ActivateKeyParamsName defines parameters for ActivateKey.
 type ActivateKeyParamsName string
 
@@ -8657,6 +8695,9 @@ type PublishHostProfileJSONRequestBody = HostProfilePublish
 
 // UpdateHostJSONRequestBody defines body for UpdateHost for application/json ContentType.
 type UpdateHostJSONRequestBody = HostUpdate
+
+// AcceptHostHostKeyJSONRequestBody defines body for AcceptHostHostKey for application/json ContentType.
+type AcceptHostHostKeyJSONRequestBody = HostKeyAccept
 
 // RotateKeyJSONRequestBody defines body for RotateKey for application/json ContentType.
 type RotateKeyJSONRequestBody = PKIKeyRotate

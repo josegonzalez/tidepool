@@ -106,16 +106,24 @@ func TestNeedsAttentionHostKeys(t *testing.T) {
 	expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/host-keys/"+one.ID+"/nope/dismiss", url.Values{},
 		"X-Test-User", "ada"), http.StatusNotFound, "That item is no longer on the list")
 
-	// The page shows the oldest keys when more wait.
+	// The page shows a part of the machines when more wait.
 	for i := range hostkeys.ListLimit + 1 {
+		id := fmt.Sprint("copy", i)
+		if _, err := s.Store.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at)
+			VALUES (?, ?, 'p', 'agentless', 'active', 'u', ?, ?)`, id, id, s.Clock.Now(), s.Clock.Now()); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := s.Store.DB().Exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint,
-			source, state, seen_at) VALUES (?, 'vm', ?, 'ssh-ed25519', ?, ?, 'first_use', 'pending', ?)`, fmt.Sprint("k", i), one.ID,
-			fmt.Sprint("key", i), fmt.Sprint("SHA256:k", i), s.Clock.Now()); err != nil {
+			source, state, seen_at) VALUES (?, 'host', ?, 'ssh-ed25519', 'key', 'SHA256:one-image', 'first_use', 'pending', ?)`, fmt.Sprint("k", i), id,
+			s.Clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK,
-		`data-keys-count>(501)</span>`, "Showing the oldest 500 of 501.")
+	w = s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada")
+	expectPage(t, w, http.StatusOK, `data-keys-count>(101)</span>`, "Showing 100 of 101 servers and hosts, changed keys first.", "; and 95 more.")
+	if n := w.Body.Len(); n > 600<<10 {
+		t.Errorf("the page has %d bytes", n)
+	}
 
 	// A page whose keys can't be read says so.
 	if _, err := s.Store.DB().Exec(`ALTER TABLE host_keys RENAME TO away`); err != nil {
@@ -169,7 +177,28 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 	if strings.Contains(body, "data-agent-behind") || strings.Contains(body, "data-known") {
 		t.Error("an agentless host's key has a hint about an agent or another machine")
 	}
-	expectRedirect(t, post("bare/host-keys/"+keyOf(bare)+"/accept", url.Values{}), "/admin/needs-attention?done=accepted")
+	expectPage(t, post("bare/host-keys/"+keyOf(bare)+"/accept", url.Values{}), http.StatusConflict, "The host&#39;s keys changed since the page was loaded. Nothing was accepted.")
+	// seen is the form the page has for the host's keys.
+	seen := func(who pki.Identity) url.Values {
+		t.Helper()
+		ds, err := s.keys.Decisions(s.Ctx, who.ID)
+		if err != nil || len(ds) != 1 {
+			t.Fatalf("decisions about %s = %+v, %v", who, ds, err)
+		}
+		form := url.Values{}
+		want := []string{}
+		for _, k := range ds[0].Keys {
+			form.Add("fingerprint", k.Fingerprint)
+			want = append(want, `<input type="hidden" name="fingerprint" value="`+strings.ReplaceAll(k.Fingerprint, "+", "&#43;")+`">`)
+		}
+		if ds[0].Sharing != "" {
+			form.Set("sharing", ds[0].Sharing)
+			want = append(want, `<input type="hidden" name="sharing" value="`+ds[0].Sharing+`">`)
+		}
+		page(want...)
+		return form
+	}
+	expectRedirect(t, post("bare/host-keys/"+keyOf(bare)+"/accept", seen(bare)), "/admin/needs-attention?done=accepted")
 
 	// Two hosts whose agents report one key: both wait and name the
 	// other, which either can be accepted for.
@@ -180,14 +209,15 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	page(`data-keys-count>(2)</span>`, "host key held back", "Its agent reported a key that Tidepool knows for another machine: host <strong>name-y</strong>, enrolled by bob (waits there too)",
-		"someone is passing one machine off as the other", "Accept for this host", "nothing is pinned, so nobody can connect")
-	expectRedirect(t, post("y/host-keys/"+keyOf(y)+"/accept", url.Values{}), "/admin/needs-attention?done=accepted")
-	page("name-y</strong>, enrolled by bob (pinned there)", "name-y has this key pinned. If you accept it here too, whoever is root on one of them can reach the other",
-		`name="shared" value="true"`)
-	// A form from before the other was accepted doesn't accept both.
-	expectPage(t, post("x/host-keys/"+keyOf(x)+"/accept", url.Values{}), http.StatusConflict, "That key was pinned for name-y meanwhile")
-	expectRedirect(t, post("x/host-keys/"+keyOf(x)+"/accept", url.Values{"shared": {"true"}}), "/admin/needs-attention?done=accepted")
+	page(`data-keys-count>(2)</span>`, "host key held back", "Its agent reported this key:", "Also on host <strong>name-y</strong>, enrolled by bob (waits there too)",
+		"someone is passing one machine off as the other", "Accept for this host", "nothing is pinned, so nobody can connect",
+		"the original still needs an accept", "name-y also has or had a key of these: whoever is root on one of the hosts can then reach the other")
+	form := seen(x)
+	expectPage(t, post("x/host-keys/"+keyOf(x)+"/accept", url.Values{"fingerprint": form["fingerprint"]}), http.StatusConflict,
+		"The other machines with these keys aren&#39;t those the page showed. They are now name-y. Nothing was accepted.")
+	expectRedirect(t, post("y/host-keys/"+keyOf(y)+"/accept", seen(y)), "/admin/needs-attention?done=accepted")
+	page("name-y</strong>, enrolled by bob (pinned there)")
+	expectRedirect(t, post("x/host-keys/"+keyOf(x)+"/accept", form), "/admin/needs-attention?done=accepted")
 
 	// A third, and a server's key that a user's host reports.
 	z := host("z", "agent")
@@ -220,14 +250,36 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 	if err := s.keys.Report(s.Ctx, u, []string{was}); err != nil {
 		t.Fatal(err)
 	}
-	page("(no longer used there)")
+	page("(replaced or dismissed there)")
+
+	// Without the server, what was confirmed no longer holds.
+	form = seen(u)
+	if _, err := s.Store.DB().Exec(`UPDATE vms SET terminated_at = ?`, s.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, post("u/host-keys/"+keyOf(u)+"/accept", form), http.StatusConflict, "The other machines that had these keys changed since the page was loaded.")
 
 	// Deregistering takes the host off the list.
 	expectRedirect(t, post("u/deregister", url.Values{}), "/admin/needs-attention?done=gone")
 	page(`data-keys-count>(0)</span>`)
 	expectPage(t, post("u/deregister", url.Values{}), http.StatusNotFound, "That item is no longer on the list")
 	expectPage(t, post("nope/deregister", url.Values{}), http.StatusNotFound, "That item is no longer on the list")
-	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention?done=gone", nil, "X-Test-User", "ada"), http.StatusOK, "The host is deregistered.")
+	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention?done=gone", nil, "X-Test-User", "ada"), http.StatusOK, "The host is deregistered,")
+
+	// Its key still waits when another host reports it. An admin who
+	// dismissed one before is told why others wait.
+	v := host("v", "agent")
+	if err := s.keys.Report(s.Ctx, v, []string{was}); err != nil {
+		t.Fatal(err)
+	}
+	page("Also on deregistered host <strong>name-u</strong>")
+	expectRedirect(t, post("v/host-keys/"+keyOf(v)+"/dismiss", url.Values{}), "/admin/needs-attention?done=dismissed")
+	s.Clock.Advance(2 * hostkeys.ReportInterval)
+	more, _ := uiHostKey(t)
+	if err := s.keys.Report(s.Ctx, v, []string{was, more}); err != nil {
+		t.Fatal(err)
+	}
+	page("An admin dismissed a key its agent reported before, so what the agent reports waits.")
 }
 
 // htmlFP is the key's fingerprint as the page escapes it.

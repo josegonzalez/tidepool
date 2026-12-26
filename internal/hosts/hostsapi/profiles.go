@@ -94,7 +94,7 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 			Details: &map[string]any{"field": ie.Field(), "problems": ie.Problems}}})
 		return
 	}
-	if writeSharedErr(w, err) || writeHostErr(w, err) {
+	if writeKeysErr(w, err) || writeHostErr(w, err) {
 		return
 	}
 	if se, ok := errors.AsType[*specError](err); ok {

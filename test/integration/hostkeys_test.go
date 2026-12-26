@@ -259,15 +259,23 @@ func TestCopiedHostKeyAttack(t *testing.T) {
 		}
 		return ks[0].ID
 	}
+	seen := func(id pki.Identity) hostkeys.Confirm {
+		t.Helper()
+		ds, err := hostKeys.Decisions(ctx, id.ID)
+		if err != nil || len(ds) != 1 || ds[0].Sharing == "" {
+			t.Fatalf("%s: decisions = %+v, %v", id, ds, err)
+		}
+		return hostkeys.Confirm{Fingerprints: []string{ds[0].Key.Fingerprint}, Sharing: ds[0].Sharing}
+	}
 	report(y)
 	report(x)
 	refused("with y's agent's word alone")
-	if _, err := hostKeys.Accept(ctx, y.Kind, y.ID, waiting(y)); err != nil {
+	if _, err := hostKeys.Accept(ctx, y.Kind, y.ID, waiting(y), seen(y)); err != nil {
 		t.Fatal(err)
 	}
 	report(x)
 	refused("with y's key accepted")
-	if _, err := hostKeys.AcceptShared(ctx, x.Kind, x.ID, waiting(x)); err != nil {
+	if _, err := hostKeys.Accept(ctx, x.Kind, x.ID, waiting(x), seen(x)); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := connect(); err != nil || !strings.Contains(out, me.Username) {

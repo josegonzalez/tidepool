@@ -406,6 +406,9 @@ type NewHost struct {
 	// HostKey is the host's SSH public key or a known_hosts line for it;
 	// empty leaves the key to be accepted on first connection.
 	HostKey string
+	// HostKeySharing confirms the other machines that have the key
+	// (hostkeys.SharedError).
+	HostKeySharing string
 }
 
 // Registered is a host just registered, with its pinned key's
@@ -471,11 +474,13 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		}
 		details := map[string]any{}
 		if pub != nil {
-			if out.Fingerprint, err = s.keys.PinTx(ctx, tx, h.ID, pub, c.UserID, false); err != nil {
+			var also []hostkeys.Known
+			if out.Fingerprint, also, err = s.keys.PinTx(ctx, tx, h.ID, pub, c.UserID, false, n.HostKeySharing); err != nil {
 				return err
 			}
 			h.KeyState = hostkeys.StatePinned
 			details["host_key"] = out.Fingerprint
+			hostkeys.SharedDetails(details, also)
 		}
 		out.Host = h
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host.register", Target: hostTarget(h), After: hostView(h), Details: details})

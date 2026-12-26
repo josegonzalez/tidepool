@@ -155,11 +155,17 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 	return h
 }
 
-// register registers the sshd as an agentless host.
+// register registers the sshd as an agentless host, confirming the others
+// that have its key, as the server brave-otter does.
 func (h *hostEnv) register(name string, labels map[string]string) hosts.Registered {
 	h.t.Helper()
-	r, err := h.svc.Register(h.ctx, h.caller, hosts.NewHost{Name: name, Address: "host.example.com", Port: 2222, Profile: "web",
-		Labels: labels, HostKey: h.sshd.authorizedHostKeys()[0]})
+	n := hosts.NewHost{Name: name, Address: "host.example.com", Port: 2222, Profile: "web", Labels: labels,
+		HostKey: h.sshd.authorizedHostKeys()[0]}
+	r, err := h.svc.Register(h.ctx, h.caller, n)
+	if se, ok := errors.AsType[*hostkeys.SharedError](err); ok {
+		n.HostKeySharing = se.Sharing
+		r, err = h.svc.Register(h.ctx, h.caller, n)
+	}
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -1145,10 +1151,30 @@ func TestHeldHostKeyCloses(t *testing.T) {
 	if err != nil || len(ks) != 1 {
 		t.Fatalf("keys = %+v, %v", ks, err)
 	}
-	if _, err := h.keys.Accept(h.ctx, pki.KindHost, h.host.ID, ks[0].ID); err != nil {
+	if _, err := h.keys.Accept(h.ctx, pki.KindHost, h.host.ID, ks[0].ID, h.seen(h.host.ID, ks[0])); err != nil {
 		t.Fatal(err)
 	}
 	h.as("db-1", h.key, "deploy")
+}
+
+// seen is what an admin sees and confirms before they accept the key.
+func (h *hostEnv) seen(host string, k hostkeys.Key) hostkeys.Confirm {
+	h.t.Helper()
+	ds, err := h.keys.Decisions(h.ctx, host)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, d := range ds {
+		if d.Key.ID == k.ID {
+			c := hostkeys.Confirm{Sharing: d.Sharing}
+			for _, k := range d.Keys {
+				c.Fingerprints = append(c.Fingerprints, k.Fingerprint)
+			}
+			return c
+		}
+	}
+	h.t.Fatalf("no decision about %s", k.Fingerprint)
+	return hostkeys.Confirm{}
 }
 
 // An agentless host registered without a key is reached only once an
@@ -1175,7 +1201,7 @@ func TestAgentlessHostKeys(t *testing.T) {
 	accept := func() {
 		t.Helper()
 		ks, _ := h.keys.List(h.ctx, pki.KindHost, r.ID)
-		if _, err := h.keys.AcceptShared(h.ctx, pki.KindHost, r.ID, ks[len(ks)-1].ID); err != nil {
+		if _, err := h.keys.Accept(h.ctx, pki.KindHost, r.ID, ks[len(ks)-1].ID, h.seen(r.ID, ks[len(ks)-1])); err != nil {
 			t.Fatal(err)
 		}
 		h.as("bare", h.key, "deploy")
@@ -1188,7 +1214,7 @@ func TestAgentlessHostKeys(t *testing.T) {
 	accept()
 	h.sshd.setHostKeys(ecdsaSigner(t))
 	refused("doesn't match")
-	if _, err := h.svc.PinKey(h.ctx, h.caller, r.ID, h.sshd.authorizedHostKeys()[0], true); err != nil {
+	if _, err := h.svc.PinKey(h.ctx, h.caller, r.ID, h.sshd.authorizedHostKeys()[0], true, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.as("bare", h.key, "deploy")

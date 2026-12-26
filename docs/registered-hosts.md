@@ -93,18 +93,31 @@ rm /etc/ssh/ssh_host_*
 ssh-keygen -A
 ```
 
-Then restart its sshd. To keep a key on both, accept it for each. Whoever is root on one of them can then reach the other with the logins Tidepool grants on the first.
+Then restart its sshd. The old key still counts as the copy's, since its sshd could use it again, so accept the original's keys afterwards. To keep a key on both, accept it for each. Whoever is root on one of them can then reach the other with the logins Tidepool grants on the first.
 
-> **Warning:** whoever is root on a host can have its agent report another host's key, which puts that host on hold until an admin decides. Accept the keys of the hosts that matter to you, which protects them from this, and accept them again when they change:
+Accepting covers all the keys the host's agent reported, and a host can report another machine's key beside its own. "Needs attention" and `tidepool host-keys accept` list them all, with the other machines that have each. Check every fingerprint on the host before you accept them:
 
 ```bash
 tidepool host-keys list --registered-host db-1
 tidepool host-keys accept --registered-host db-1 <key id>
 ```
 
-One accept covers all the keys the host's agent has reported. A key you pasted is protected already.
+In a script, name each fingerprint you checked with `--fingerprint`. When other machines have one of the keys, the command also needs the `--sharing` code it prints. `tidepool host-keys pin` needs it too, and `tidepool hosts add` takes it as `--sharing`. A key you paste is taken from the hosts whose agents reported it, which then wait.
 
-Tidepool can't compare a key it doesn't know. An agentless host that has no key pinned and was never connected to, or one with a key of a type you didn't paste, can have that key reported by another host. Paste all of an agentless host's keys when you register it.
+Dismissing keys keeps them from being pinned when the agent reports them again, and other keys it reports with them wait for you.
+
+> **Warning:** whoever is root on a host can have its agent report another host's key, which puts that host on hold until an admin decides. Root on a server can do the same to a host that a user other than an admin enrolled, and root on a host that an admin enrolled can get the key of a user's host pinned for theirs. Accept the keys of the hosts that matter to you, which protects them from this, and accept them again when they change. A key you pasted is protected already.
+
+Tidepool can't compare a key it doesn't know. Another host can report the key of:
+
+- an agentless host that has no key pinned and was never connected to, or whose key of that type you didn't paste. Paste all of an agentless host's keys when you register it.
+- a host with an agent that hasn't reported its keys yet, as right after it enrolled.
+
+After you upgrade to a version with host key checks, no host has reported its keys. Wait for the reports and accept them before you grant logins on the hosts.
+
+### Deregistered hosts
+
+Deregistering a host doesn't change its sshd, which goes on trusting Tidepool's SSH CA. Remove the CA from it: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or the `TrustedUserCAKeys` line in `sshd_config`, and reload sshd. Until then another host that shows its key could reach it, so Tidepool goes on comparing keys with those of deregistered hosts. When the same machine is enrolled again, its keys wait until an admin accepts them.
 
 ## Your own account on a host
 

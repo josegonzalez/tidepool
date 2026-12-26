@@ -5575,7 +5575,9 @@ paths:
         address and port, beside the keys pinned already, as for another key
         type or before the host's key changes, or in their place with
         `replace`. A host whose agent reported the same key as its own loses
-        it until an admin decides. A host with an agent answers `409
+        it until an admin decides. When another machine has the key at all,
+        it answers `409 key_shared`, as accepting one does, unless `sharing`
+        confirms these machines. A host with an agent answers `409
         agent_host`: its agent reports its keys. Audited as `host_key.pin`.
         Admins only. The body is JSON.
       requestBody:
@@ -5626,21 +5628,26 @@ paths:
       description: |
         Pins a key that waits for a decision (PRD §7.11.7). One the host
         presented to the gateway replaces every key pinned before. One its
-        agent reported is pinned with the others the agent reported. When
-        another host has one of them pinned, it answers `409 key_shared`
-        unless `shared` is true: whoever is root on one of the hosts can then
-        reach the others with the logins Tidepool grants on the first.
+        agent reported is pinned with the others the agent reported. The
+        body names all the keys this pins, as the host's key list or the
+        needs attention list shows them (`decision`), and when they are
+        others by now, it answers `409 keys_changed`. When other machines
+        have one of them, waiting, pinned or from before, it answers `409
+        key_shared`, with their list and a `sharing` code in the details,
+        unless the body has the code of exactly these machines: whoever is
+        root on one of the hosts can then reach the others with the logins
+        Tidepool grants on the first. The key then stays with the other
+        hosts that have it pinned as well.
         Audited as `host_key.accept`. A key pinned on the agent's word can be
         accepted too, with the others the agent reported, so that no other
         host's report puts them on hold. Any other key that isn't waiting
         answers `409 conflict`. Admins only.
-      parameters:
-        - name: shared
-          in: query
-          required: false
-          description: Accept the key though another host has it pinned too.
-          schema:
-            type: boolean
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostKeyAccept"
       responses:
         "200":
           description: The pinned key.
@@ -12137,16 +12144,16 @@ components:
         host_keys:
           type: array
           description: |
-            The SSH host keys servers presented that wait for an admin to
-            accept or dismiss them (PRD §7.11.7), oldest first; at most
-            500.
-          maxItems: 500
+            The SSH host keys that wait for an admin to accept or dismiss
+            them (PRD §7.11.7), one entry for each decision, of at most 100
+            servers and hosts. Those whose key changed come first, and then
+            each owner's oldest before anyone's second.
           items:
             $ref: "#/components/schemas/NeedsAttentionHostKey"
         host_keys_total:
           type: integer
           minimum: 0
-          description: How many host keys wait; more than host_keys holds when the list is cut at 500.
+          description: How many servers and hosts have keys that wait; more than host_keys has when the list is cut at 100.
     NeedsAttentionHeldServer:
       type: object
       required: [vm, reason, held_since]
@@ -12265,6 +12272,62 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HostKey"
+        decisions:
+          type: array
+          description: What an admin can decide about a registered host's keys, those that wait and those pinned on its agent's word. Only admins get it.
+          items:
+            $ref: "#/components/schemas/HostKeyDecision"
+    HostKeyDecision:
+      type: object
+      description: The keys of a registered host that are accepted at once, a key it presented or all that its agent reported, and who else has them.
+      required: [key_id, keys]
+      additionalProperties: false
+      properties:
+        key_id:
+          type: string
+          description: The key that names the decision; the id of any of its keys does.
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostKeyDecisionKey"
+        sharing:
+          type: string
+          description: Confirms the other machines that have one of the keys; absent when none has. It changes with them.
+    HostKeyDecisionKey:
+      type: object
+      required: [id, algorithm, fingerprint, known, known_total]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        algorithm:
+          type: string
+        fingerprint:
+          type: string
+        known:
+          type: array
+          description: The other machines that have the key, at most 5. They are copies of one another, or one passes itself off as another.
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/KnownHostKey"
+        known_total:
+          type: integer
+          minimum: 0
+          description: How many other machines have the key.
+    HostKeyAccept:
+      type: object
+      required: [fingerprints]
+      additionalProperties: false
+      properties:
+        fingerprints:
+          type: array
+          description: The fingerprints of all the keys this accepts.
+          maxItems: 64
+          items:
+            type: string
+        sharing:
+          type: string
+          description: The decision's `sharing` code, when other machines have one of the keys.
     NeedsAttentionHostKey:
       type: object
       description: A key of a server (`vm_id`, `vm_name`) or of a registered host (`host_id`, `host_name`).
@@ -12292,14 +12355,12 @@ components:
           description: The fingerprints pinned for the machine now.
           items:
             type: string
-        known:
-          type: array
-          description: Where else Tidepool knows the key, or for one the host's agent reported, any of those it reported. The machines are copies of one another, or one passes itself off as another. Hosts only.
-          items:
-            $ref: "#/components/schemas/KnownHostKey"
+        decision:
+          $ref: "#/components/schemas/HostKeyDecision"
+          description: What accepting the key pins. Hosts only.
     KnownHostKey:
       type: object
-      required: [fingerprint, state, kind, id, name, by, by_admin]
+      required: [fingerprint, state, kind, id, name, by, by_admin, deregistered]
       additionalProperties: false
       properties:
         fingerprint:
@@ -12321,6 +12382,9 @@ components:
         by_admin:
           type: boolean
           description: Whether an admin registered the host or enrolled it last.
+        deregistered:
+          type: boolean
+          description: Whether the host was deregistered. Its sshd may trust the SSH CA still.
     HostKeyPin:
       type: object
       required: [host_key]
@@ -12332,6 +12396,9 @@ components:
         replace:
           type: boolean
           description: Retire the keys pinned already.
+        sharing:
+          type: string
+          description: The `sharing` code of a `409 key_shared` answer, to pin the key though other machines have it.
     NeedsAttentionAdopt:
       type: object
       required: [owner, template, name]
@@ -14939,6 +15006,9 @@ components:
         host_key:
           type: string
           description: The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
+        host_key_sharing:
+          type: string
+          description: The `sharing` code of a `409 key_shared` answer, to register the host though other machines have the key.
     HostRegistered:
       type: object
       additionalProperties: false

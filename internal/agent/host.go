@@ -331,7 +331,9 @@ func (a *Agent) hostWork(ctx context.Context, id Identity, keys bool) {
 		case err == nil:
 			wait.Reset()
 			a.applyHostPlan(ctx, id, p)
-			a.reportHostKeys(ctx, keys)
+			if !a.reportHostKeys(ctx, keys) {
+				retry = a.clock.After(hostKeysRetry)
+			}
 			if p.Heartbeat.IntervalSeconds != interval {
 				interval = p.Heartbeat.IntervalSeconds
 				select {
@@ -354,18 +356,28 @@ func (a *Agent) hostWork(ctx context.Context, id Identity, keys bool) {
 	}
 }
 
+// hostKeysRetry is how long after sshd couldn't say which host keys it uses
+// the agent asks again.
+const hostKeysRetry = time.Minute
+
 // reportHostKeys reports the host keys that the host's sshd uses, when
-// the control server takes them.
-func (a *Agent) reportHostKeys(ctx context.Context, takes bool) {
+// the control server takes them. It is false when sshd can't say which.
+func (a *Agent) reportHostKeys(ctx context.Context, takes bool) bool {
 	if !takes {
-		return
+		return true
 	}
 	tctx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
-	files := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock}.sshdKeyFiles(tctx)
-	if ctx.Err() == nil {
-		a.keys.use(files)
+	files, err := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock}.sshdKeyFiles(tctx)
+	if ctx.Err() != nil {
+		return true
 	}
+	if err != nil {
+		// Reporting others than sshd uses would block the host.
+		a.log.Warn("agent: sshd can't say which host keys it uses; keeping those it said before", slog.String("error", err.Error()))
+	}
+	a.keys.use(files)
+	return err == nil
 }
 
 // applyHostPlan takes the keys a host's plan names: the TLS CA bundle

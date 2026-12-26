@@ -40,9 +40,33 @@ func (e *env) report(id pki.Identity, ks ...ssh.PublicKey) {
 
 func (e *env) pin(id pki.Identity, k ssh.PublicKey, replace bool) error {
 	return e.st.Tx(e.ctx, func(tx *sql.Tx) error {
-		_, err := e.svc.PinTx(e.ctx, tx, id.ID, k, "admin-id", replace)
+		_, _, err := e.svc.PinTx(e.ctx, tx, id.ID, k, "admin-id", replace, "")
+		if se, ok := errors.AsType[*SharedError](err); ok {
+			_, _, err = e.svc.PinTx(e.ctx, tx, id.ID, k, "admin-id", replace, se.Sharing)
+		}
 		return err
 	})
+}
+
+// seen is what an admin sees before they accept a host's key.
+func (e *env) seen(id pki.Identity, k ssh.PublicKey) Confirm {
+	e.t.Helper()
+	ds, err := e.svc.Decisions(e.ctx, id.ID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, d := range ds {
+		if fps := fingerprints(d.Keys); slices.Contains(fps, Fingerprint(k)) {
+			return Confirm{Fingerprints: fps, Sharing: d.Sharing}
+		}
+	}
+	return Confirm{Fingerprints: []string{Fingerprint(k)}}
+}
+
+// accept accepts a host's key as an admin who confirms all they see.
+func (e *env) accept(id pki.Identity, k ssh.PublicKey) (Key, error) {
+	e.t.Helper()
+	return e.svc.Accept(e.admin, pki.KindHost, id.ID, e.keyOf(id, k), e.seen(id, k))
 }
 
 // is checks the states of a machine's keys that aren't retired.
@@ -104,7 +128,7 @@ func TestCopiedHostKey(t *testing.T) {
 				e.report(y, k)
 			case "accepted":
 				_ = e.svc.Check(e.ctx, y, k)
-				if _, err := e.svc.Accept(e.admin, pki.KindHost, "y", e.keyOf(y, k)); err != nil {
+				if _, err := e.accept(y, k); err != nil {
 					t.Fatal(err)
 				}
 			case "pasted":
@@ -131,10 +155,12 @@ func TestCopiedHostKey(t *testing.T) {
 			}
 			told := map[string]bool{(<-changes).ID: true}
 			lost := c.y == "agent" && !c.yKeeps
-			if lost {
+			// So is y when a key waits there that x turns out to have.
+			yTold := lost || c.y == "presented"
+			if yTold {
 				told[(<-changes).ID] = true
 			}
-			if !told["x"] || told["y"] != lost {
+			if !told["x"] || told["y"] != yTold {
 				t.Errorf("told of %v", told)
 			}
 			// Connections that took the key close only where it is held.
@@ -173,7 +199,8 @@ func TestCopiedHostKey(t *testing.T) {
 				if w.TargetID == "x" {
 					other = "name-y"
 				}
-				if len(w.Known) != 1 || w.Known[0].Name != other || w.Known[0].By != "vera" || w.Name == other || w.Owner != "vera" {
+				if len(w.Decisions) != 1 || len(w.Decisions[0].Known) != 1 || w.Decisions[0].Known[0].Name != other ||
+					w.Decisions[0].Known[0].By != "vera" || w.Name == other || w.Owner != "vera" {
 					t.Errorf("waiting = %+v", w)
 				}
 			}
@@ -234,7 +261,7 @@ func TestHostKeyRotation(t *testing.T) {
 	if held, err := e.svc.Held(e.ctx, h, Fingerprint(one)); err != nil || held {
 		t.Errorf("Held(replaced) = %v, %v", held, err)
 	}
-	if _, err := e.svc.Accept(e.admin, pki.KindHost, "h", e.keyOf(h, three)); err != nil {
+	if _, err := e.accept(h, three); err != nil {
 		t.Fatal(err)
 	}
 	e.is(h, pinnedKey(three))
@@ -263,20 +290,20 @@ func TestAcceptHeldKeys(t *testing.T) {
 	k, own := edKey(t), ecKey(t)
 	e.report(y, k)
 	e.report(x, k, own)
-	if _, err := e.svc.Accept(e.admin, pki.KindHost, "x", e.keyOf(x, own)); err != nil {
+	if _, err := e.accept(x, own); err != nil {
 		t.Fatal(err)
 	}
 	e.is(x, pinnedKey(k), pinnedKey(own))
-	_, err := e.svc.Accept(e.admin, pki.KindHost, "y", e.keyOf(y, k))
+	_, err := e.svc.Accept(e.admin, pki.KindHost, "y", e.keyOf(y, k), Confirm{Fingerprints: []string{Fingerprint(k)}})
 	se, ok := errors.AsType[*SharedError](err)
-	if !ok || !slices.Equal(se.Names(), []string{"name-x"}) || !strings.Contains(se.Error(), "name-x") {
+	if !ok || !strings.Contains(se.Error(), "1 other machines have the key: name-x") {
 		t.Fatalf("Accept(shared) = %v", err)
 	}
 	waiting, _, _ := e.svc.Attention(e.ctx)
-	if len(waiting) != 1 || !slices.Equal(waiting[0].SharedWith(), []string{"name-x"}) || !waiting[0].ByAdmin || waiting[0].Agentless {
+	if len(waiting) != 1 || waiting[0].Decisions[0].Sharing != se.Sharing || !waiting[0].ByAdmin || waiting[0].Agentless {
 		t.Errorf("waiting = %+v", waiting)
 	}
-	if _, err := e.svc.AcceptShared(e.admin, pki.KindHost, "y", e.keyOf(y, k)); err != nil {
+	if _, err := e.accept(y, k); err != nil {
 		t.Fatal(err)
 	}
 	// Both keep it, whatever is reported after.
@@ -304,11 +331,11 @@ func TestConfirmHostKeys(t *testing.T) {
 	if _, err := e.svc.Dismiss(e.admin, pki.KindHost, "y", e.keyOf(y, k)); !errors.Is(err, ErrState) {
 		t.Errorf("Dismiss(pinned) = %v", err)
 	}
-	got, err := e.svc.Accept(e.admin, pki.KindHost, "y", e.keyOf(y, k))
+	got, err := e.accept(y, k)
 	if err != nil || got.DecidedBy != "admin-id" || got.State != StatePinned {
 		t.Fatalf("Accept(pinned) = %+v, %v", got, err)
 	}
-	if _, err := e.svc.Accept(e.admin, pki.KindHost, "y", e.keyOf(y, own)); !errors.Is(err, ErrState) {
+	if _, err := e.accept(y, own); !errors.Is(err, ErrState) {
 		t.Errorf("Accept(accepted) = %v", err)
 	}
 	e.report(x, own)
@@ -316,7 +343,7 @@ func TestConfirmHostKeys(t *testing.T) {
 	e.is(x, pendingKey(own))
 	// A server's keys are its agent's to report.
 	e.report(vm, rsaKey(t))
-	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, e.list()[0].ID); !errors.Is(err, ErrState) {
+	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, e.list()[0].ID, Confirm{}); !errors.Is(err, ErrState) {
 		t.Errorf("Accept(a server's pinned key) = %v", err)
 	}
 }
@@ -350,7 +377,15 @@ func TestDismissHeldKeys(t *testing.T) {
 	// A dismissed key the host presents waits, and accepting it clears
 	// what was dismissed.
 	_ = e.svc.Check(e.ctx, x, k)
-	if _, err := e.svc.Accept(e.admin, pki.KindHost, "x", e.keyOf(x, k)); err != nil {
+	if _, err := e.accept(x, k); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(ReportInterval)
+	e.report(x, k, own)
+	e.is(x, pinnedKey(k))
+	_ = e.svc.Check(e.ctx, x, own)
+	e.is(x, pinnedKey(k), changedKey(own))
+	if _, err := e.accept(x, own); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Advance(ReportInterval)
@@ -492,6 +527,7 @@ func TestHostKeyFaults(t *testing.T) {
 	k := edKey(t)
 	_ = e.svc.Check(e.ctx, bare, k)
 	e.report(x, ecKey(t))
+	barePending, seen := e.keyOf(bare, k), Confirm{Fingerprints: []string{Fingerprint(k)}}
 	e.exec(`ALTER TABLE vms RENAME TO vms_gone`)
 	e.clock.Advance(ReportInterval)
 	if err := e.svc.Report(e.ctx, x, []string{line(edKey(t))}); err == nil {
@@ -503,7 +539,7 @@ func TestHostKeyFaults(t *testing.T) {
 	if err := e.svc.Check(e.ctx, bare, edKey(t)); err == nil || errors.As(err, new(*Mismatch)) {
 		t.Errorf("Check without the servers = %v", err)
 	}
-	if _, err := e.svc.Accept(e.admin, pki.KindHost, "bare", e.keyOf(bare, k)); err == nil {
+	if _, err := e.svc.Accept(e.admin, pki.KindHost, "bare", barePending, seen); err == nil {
 		t.Error("Accept succeeded without the servers")
 	}
 	e.exec(`ALTER TABLE hosts RENAME TO hosts_gone`)
@@ -513,7 +549,7 @@ func TestHostKeyFaults(t *testing.T) {
 	if err := e.svc.Check(e.ctx, bare, edKey(t)); err == nil || errors.As(err, new(*Mismatch)) {
 		t.Errorf("Check without the hosts = %v", err)
 	}
-	if _, err := e.svc.Accept(e.admin, pki.KindHost, "bare", e.keyOf(bare, k)); err == nil {
+	if _, err := e.svc.Accept(e.admin, pki.KindHost, "bare", barePending, seen); err == nil {
 		t.Error("Accept succeeded without the hosts")
 	}
 	_ = e.st.Close()

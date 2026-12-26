@@ -196,6 +196,9 @@ func (a *api) register(w http.ResponseWriter, r *http.Request) {
 		if body.HostKey != nil {
 			n.HostKey = *body.HostKey
 		}
+		if body.HostKeySharing != nil {
+			n.HostKeySharing = *body.HostKeySharing
+		}
 		reg, err := a.svc.Register(r.Context(), c, n)
 		if err != nil {
 			return err

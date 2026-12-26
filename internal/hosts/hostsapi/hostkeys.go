@@ -3,6 +3,7 @@ package hostsapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -25,8 +26,9 @@ func (a *api) mountHostKeys(r chi.Router) {
 	r.With(auth.RequireAdmin).Post("/api/admin/hosts/{id}/host-keys/{key_id}/dismiss", a.decideHostKey(a.keys.Dismiss))
 }
 
-// writeHostKeys answers with the host's keys.
-func (a *api) writeHostKeys(w http.ResponseWriter, r *http.Request, id string) error {
+// writeHostKeys answers with the host's keys, and for an admin what they
+// can decide about them.
+func (a *api) writeHostKeys(w http.ResponseWriter, r *http.Request, c hosts.Caller, id string) error {
 	ks, err := a.keys.List(r.Context(), pki.KindHost, id)
 	if err != nil {
 		return err
@@ -34,6 +36,17 @@ func (a *api) writeHostKeys(w http.ResponseWriter, r *http.Request, id string) e
 	out := gen.HostKeyList{Items: make([]gen.HostKey, len(ks))}
 	for i, k := range ks {
 		out.Items[i] = hostkeysapi.KeyJSON(k)
+	}
+	if c.Admin {
+		ds, err := a.keys.Decisions(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		list := make([]gen.HostKeyDecision, len(ds))
+		for i, d := range ds {
+			list[i] = hostkeysapi.DecisionJSON(d)
+		}
+		out.Decisions = &list
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 	return nil
@@ -45,7 +58,7 @@ func (a *api) hostKeys(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return a.writeHostKeys(w, r, h.ID)
+		return a.writeHostKeys(w, r, c, h.ID)
 	})
 }
 
@@ -56,22 +69,29 @@ func (a *api) pinHostKey(w http.ResponseWriter, r *http.Request) {
 	}
 	a.withCaller(w, r, func(c hosts.Caller) error {
 		id := chi.URLParam(r, "id")
-		if _, err := a.svc.PinKey(r.Context(), c, id, body.HostKey, body.Replace != nil && *body.Replace); err != nil {
+		sharing := ""
+		if body.Sharing != nil {
+			sharing = *body.Sharing
+		}
+		if _, err := a.svc.PinKey(r.Context(), c, id, body.HostKey, body.Replace != nil && *body.Replace, sharing); err != nil {
 			return err
 		}
-		return a.writeHostKeys(w, r, id)
+		return a.writeHostKeys(w, r, c, id)
 	})
 }
 
 func (a *api) acceptHostKey(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Query().Get("shared") {
-	case "", "false":
-		a.decideHostKey(a.keys.Accept)(w, r)
-	case "true":
-		a.decideHostKey(a.keys.AcceptShared)(w, r)
-	default:
-		server.WriteError(w, http.StatusBadRequest, "bad_request", "The shared parameter must be true or false.")
+	var body gen.HostKeyAccept
+	if !server.DecodeJSON(w, r, MaxBody, &body) {
+		return
 	}
+	c := hostkeys.Confirm{Fingerprints: body.Fingerprints}
+	if body.Sharing != nil {
+		c.Sharing = *body.Sharing
+	}
+	a.decideHostKey(func(ctx context.Context, kind, id, keyID string) (hostkeys.Key, error) {
+		return a.keys.Accept(ctx, kind, id, keyID, c)
+	})(w, r)
 }
 
 // decideHostKey runs an admin's decision on a live host's key.
@@ -94,13 +114,31 @@ func (a *api) decideHostKey(fn func(ctx context.Context, kind, id, keyID string)
 	}
 }
 
-// writeSharedErr answers a key another host has pinned too.
-func writeSharedErr(w http.ResponseWriter, err error) bool {
-	se, ok := errors.AsType[*hostkeys.SharedError](err)
-	if ok {
-		server.WriteError(w, http.StatusConflict, "key_shared", "This SSH host key is pinned for "+strings.Join(se.Names(), ", ")+
-			" too. The machines are copies of one another, or one passes itself off as the other. If you accept it for both, whoever is root on one "+
-			"can reach the other with the logins Tidepool grants on the first. Accept it with shared=true if that is what you want.")
+// maxShared is the most machines a key_shared answer names.
+const maxShared = 20
+
+// writeKeysErr answers what keeps an admin's keys from being pinned: other
+// machines have one, or they aren't those the admin saw.
+func writeKeysErr(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, hostkeys.ErrKeysChanged) {
+		server.WriteError(w, http.StatusConflict, "keys_changed", "The keys this would accept aren't those the request names: the host reported or presented others since. Read them again, then decide.")
+		return true
 	}
-	return ok
+	se, ok := errors.AsType[*hostkeys.SharedError](err)
+	if !ok {
+		return false
+	}
+	names, n := se.Names()
+	msg := "The other machines that had these SSH host keys changed since. Read the keys again, then decide."
+	if n > 0 {
+		msg = "Other machines have or had one of these SSH host keys: " + strings.Join(names, ", ")
+		if n > len(names) {
+			msg += fmt.Sprintf(" and %d more", n-len(names))
+		}
+		msg += ". They are copies of one another, or one passes itself off as another. If you go on, whoever is root on one of the hosts " +
+			"can reach the others with the logins Tidepool grants on the first. Send the sharing code if that is what you want."
+	}
+	server.WriteJSON(w, http.StatusConflict, gen.Error{Error: gen.ErrorBody{Code: "key_shared", Message: msg, Details: &map[string]any{
+		"sharing": se.Sharing, "known": hostkeysapi.KnownJSON(se.Known[:min(len(se.Known), maxShared)]), "machines": n}}})
+	return true
 }

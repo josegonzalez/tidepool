@@ -142,9 +142,9 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	out.HostKeys, out.HostKeysTotal = make([]gen.NeedsAttentionHostKey, len(waiting)), keysTotal
-	for i, k := range waiting {
-		out.HostKeys[i] = hostkeysapi.WaitingJSON(k)
+	out.HostKeys, out.HostKeysTotal = []gen.NeedsAttentionHostKey{}, keysTotal
+	for _, w := range waiting {
+		out.HostKeys = append(out.HostKeys, hostkeysapi.WaitingJSON(w)...)
 	}
 	stuck, err := a.svc.StuckJobs(r.Context())
 	if err != nil {

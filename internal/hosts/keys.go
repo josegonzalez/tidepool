@@ -54,8 +54,9 @@ func keyStates(ctx context.Context, q querier, hs []Host) error {
 // PinKey pins a pasted SSH host key, or a known_hosts line, for a live
 // agentless host (§7.11.7), audited as host_key.pin: beside the keys
 // pinned already, or in their place with replace. It returns the key's
-// fingerprint. Only admins pin keys.
-func (s *Service) PinKey(ctx context.Context, c Caller, id, key string, replace bool) (string, error) {
+// fingerprint, or a *hostkeys.SharedError when other machines have the key
+// and sharing doesn't confirm them. Only admins pin keys.
+func (s *Service) PinKey(ctx context.Context, c Caller, id, key string, replace bool, sharing string) (string, error) {
 	if !c.Admin {
 		return "", ErrForbidden
 	}
@@ -72,11 +73,13 @@ func (s *Service) PinKey(ctx context.Context, c Caller, id, key string, replace 
 		if err != nil {
 			return invalid("host_key: " + strings.TrimPrefix(err.Error(), "hostkeys: "))
 		}
-		if fp, err = s.keys.PinTx(ctx, tx, h.ID, pub, c.UserID, replace); err != nil {
+		var also []hostkeys.Known
+		if fp, also, err = s.keys.PinTx(ctx, tx, h.ID, pub, c.UserID, replace, sharing); err != nil {
 			return err
 		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host_key.pin", Target: hostTarget(h),
-			Details: map[string]any{"fingerprint": fp, "algorithm": pub.Type(), "replace": replace}})
+		d := map[string]any{"fingerprint": fp, "algorithm": pub.Type(), "replace": replace}
+		hostkeys.SharedDetails(d, also)
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host_key.pin", Target: hostTarget(h), Details: d})
 	})
 	return fp, err
 }

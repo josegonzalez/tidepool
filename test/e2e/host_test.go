@@ -322,8 +322,16 @@ func (h *host) mapped(t *testing.T, s *suite) {
 		t.Fatal(err)
 	}
 	var made gen.HostRegistered
-	s.api.do(t, http.MethodPost, "/api/hosts", map[string]any{"name": "e2e-mapped", "address": address, "port": n, "profile": "e2e-hosts",
-		"host_key": h.sh(t, "cat /etc/ssh/ssh_host_ed25519_key.pub")}, http.StatusCreated, &made)
+	body := map[string]any{"name": "e2e-mapped", "address": address, "port": n, "profile": "e2e-hosts",
+		"host_key": h.sh(t, "cat /etc/ssh/ssh_host_ed25519_key.pub")}
+	// The first registration has the key, which the admin confirms.
+	var refused gen.Error
+	s.api.do(t, http.MethodPost, "/api/hosts", body, http.StatusConflict, &refused)
+	if refused.Error.Code != "key_shared" || refused.Error.Details == nil {
+		t.Fatalf("registering a host whose key another has: %+v", refused.Error)
+	}
+	body["host_key_sharing"] = (*refused.Error.Details)["sharing"]
+	s.api.do(t, http.MethodPost, "/api/hosts", body, http.StatusCreated, &made)
 	out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un")
 	if err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-mapped: %q, %v\n%s", out, err, stderr)

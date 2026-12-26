@@ -171,41 +171,46 @@ func wildcard(pattern, s string) bool {
 // another type or ahead of a change on the host, or in their place with
 // replace. by is the admin's user id. A host whose agent reported the key
 // as its own loses it (contest), whoever enrolled it: the admin says whose
-// key it is.
-func (s *Service) PinTx(ctx context.Context, tx *sql.Tx, id string, key ssh.PublicKey, by string, replace bool) (string, error) {
+// key it is. When other machines have the key, confirm must be the
+// SharedError's Sharing, which PinTx answers otherwise. It returns what is
+// known of the key at them.
+func (s *Service) PinTx(ctx context.Context, tx *sql.Tx, id string, key ssh.PublicKey, by string, replace bool, confirm string) (string, []Known, error) {
 	fp := Fingerprint(key)
 	now := s.clock.Now().UTC()
 	target := pki.Identity{Kind: pki.KindHost, ID: id}
 	m, _, err := live(ctx, tx, target)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	also, err := known(ctx, tx, pki.KindHost, id, []string{fp})
+	if err != nil {
+		return "", nil, err
+	}
+	if code := sharing(also); code != confirm {
+		return "", nil, &SharedError{Known: also, Sharing: code}
 	}
 	if replace {
 		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ? WHERE target_kind = ?
 			AND target_id = ? AND state = ? AND fingerprint <> ?`, StateRetired, by, now, pki.KindHost, id, StatePinned, fp); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint,
 		source, state, seen_at, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (target_kind, target_id, fingerprint) DO UPDATE SET source = excluded.source, state = excluded.state,
-		decided_by = excluded.decided_by, decided_at = excluded.decided_at, dismissed = 0`,
+		decided_by = excluded.decided_by, decided_at = excluded.decided_at, dismissed = 0, contested = 0`,
 		newID(), pki.KindHost, id, key.Type(), authorized(key), fp, SourcePasted, StatePinned, now, by, now); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := relabel(ctx, tx, pki.KindHost, id); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := pruneRetired(ctx, tx, pki.KindHost, id); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	others, err := known(ctx, tx, pki.KindHost, id, []string{fp})
-	if err != nil {
-		return "", err
-	}
-	if err := s.contest(ctx, tx, m, others, now); err != nil {
-		return "", err
+	if err := s.contest(ctx, tx, m, also, now); err != nil {
+		return "", nil, err
 	}
 	s.changed(tx, target)
-	return fp, nil
+	return fp, also, nil
 }

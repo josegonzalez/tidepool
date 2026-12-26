@@ -249,7 +249,8 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 			return err
 		}
 		if a(0) == "-T" {
-			text := "port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\n"
+			text := "port 22\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\n" +
+				"hostkey /etc/ssh/ssh_host_rsa_key\nhostkey /etc/ssh/ssh_host_ed25519_key\n"
 			set := m.sshdSettings(args[1:])
 			for _, d := range sshdDefaults {
 				// sshd leaves these out when they are none.

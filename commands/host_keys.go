@@ -1,10 +1,12 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,8 +79,9 @@ func (c *HostKeysListCommand) Run(args []string) int {
 // waits for an admin (§7.11.7).
 type HostKeysAcceptCommand struct {
 	apiCommand
-	host   bool
-	shared bool
+	host         bool
+	fingerprints []string
+	sharing      string
 }
 
 // Name returns the command's name.
@@ -95,7 +98,9 @@ func (c *HostKeysAcceptCommand) Help() string { return command.CommandHelp(c) }
 // Examples returns example invocations.
 func (c *HostKeysAcceptCommand) Examples() []command.Example {
 	return []command.Example{{Description: "Accept a key brave-otter presented",
-		Command: fmt.Sprintf("%s %s brave-otter 5uhuqndxbwq3beoladv5rgvml4", c.AppName(), c.Name())}}
+		Command: fmt.Sprintf("%s %s brave-otter 5uhuqndxbwq3beoladv5rgvml4", c.AppName(), c.Name())},
+		{Description: "See the keys the registered host db-1 has and who else has them, then accept them",
+			Command: fmt.Sprintf("%s %s --registered-host db-1 5uhuqndxbwq3beoladv5rgvml4", c.AppName(), c.Name())}}
 }
 
 // Arguments returns the command's positional arguments.
@@ -105,22 +110,119 @@ func (c *HostKeysAcceptCommand) Arguments() []command.Argument { return hostKeyA
 func (c *HostKeysAcceptCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	hostFlag(f, &c.host)
-	f.BoolVar(&c.shared, "shared", false, "accept a registered host's key though another host has it pinned: root on one can then reach the other with the logins granted on the first")
+	f.StringArrayVar(&c.fingerprints, "fingerprint", nil, "a fingerprint you checked, for a registered host, to accept without being asked; repeat for each key that is accepted")
+	sharingFlag(f, &c.sharing)
 	return f
 }
 
 // Run runs the command.
 func (c *HostKeysAcceptCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		query := ""
-		if c.shared {
-			if !c.host {
-				return command.NewUsageError("--shared is for a registered host's key; add --registered-host")
+		if !c.host {
+			if c.sharing != "" || len(c.fingerprints) > 0 {
+				return command.NewUsageError("--fingerprint and --sharing are for a registered host's keys; add --registered-host")
 			}
-			query = "?shared=true"
+			return c.decideHostKey(arguments, false, "accept", nil, "Pinned")
 		}
-		return c.decideHostKey(arguments, c.host, "accept", query, "Pinned")
+		if c.sharing != "" && len(c.fingerprints) == 0 {
+			return command.NewUsageError("--sharing needs a --fingerprint for each key that is accepted")
+		}
+		body := gen.HostKeyAccept{Fingerprints: c.fingerprints}
+		if c.sharing != "" {
+			body.Sharing = &c.sharing
+		}
+		if len(c.fingerprints) == 0 {
+			var err error
+			if body, err = c.askToAccept(arguments); err != nil {
+				return err
+			}
+		}
+		return c.decideHostKey(arguments, true, "accept", body, "Pinned")
 	})
+}
+
+// askToAccept shows all the keys that accepting the key pins, with the other
+// machines that have them, and asks. It returns what the user saw and
+// agreed to.
+func (c *HostKeysAcceptCommand) askToAccept(arguments map[string]command.Argument) (gen.HostKeyAccept, error) {
+	var body gen.HostKeyAccept
+	m, err := c.keyMachine(arguments, true)
+	if err != nil {
+		return body, err
+	}
+	var list gen.HostKeyList
+	if err := c.call(http.MethodGet, "/api/"+m.path+"/host-keys", nil, &list); err != nil {
+		return body, err
+	}
+	if list.Decisions == nil {
+		return body, command.NewUserError("only admins accept host keys", "")
+	}
+	id := strings.TrimSpace(arguments["key"].StringValue())
+	for _, d := range *list.Decisions {
+		if !slices.ContainsFunc(d.Keys, func(k gen.HostKeyDecisionKey) bool { return k.Id == id }) {
+			continue
+		}
+		body.Sharing = d.Sharing
+		text := "Accepting this pins for " + m.name + ":\n"
+		for _, k := range d.Keys {
+			body.Fingerprints = append(body.Fingerprints, k.Fingerprint)
+			text += "\n  " + k.Fingerprint + " " + k.Algorithm + "\n"
+			for _, o := range k.Known {
+				text += "    also on " + knownText(o) + "\n"
+			}
+			if more := k.KnownTotal - len(k.Known); more > 0 {
+				text += fmt.Sprintf("    and on %d more\n", more)
+			}
+		}
+		if d.Sharing != nil {
+			text += "\nThe machines are copies of one another, or one passes itself off as another. Whoever is root on one of the hosts " +
+				"can then reach the others with the logins Tidepool grants on the first.\n"
+		}
+		c.Ui.Warn(text)
+		yes, err := c.Confirm("Accept these keys? Check them on the host first.")
+		if noInput, ok := errors.AsType[*command.UserError](err); ok {
+			noInput.Hint = "Pass --fingerprint for each of them"
+			if d.Sharing != nil {
+				noInput.Hint += ", and --sharing " + *d.Sharing + " for the machines above"
+			}
+			noInput.Hint += "."
+		}
+		if err != nil {
+			return body, err
+		}
+		if !yes {
+			return body, command.NewUserError("nothing was accepted", "")
+		}
+		return body, nil
+	}
+	return body, command.NewUserError("the key isn't waiting for a decision", "List the host's keys with `tidepool host-keys list --registered-host`.")
+}
+
+// knownText describes another machine that has a key.
+func knownText(o gen.KnownHostKey) string {
+	what, by := "host ", "enrolled by "
+	switch {
+	case o.Kind == gen.KnownHostKeyKindVm:
+		what, by = "server ", "owned by "
+	case o.Deregistered:
+		what = "deregistered host "
+	}
+	return what + o.Name + ", " + by + o.By + " (" + string(o.State) + ")"
+}
+
+// sharingFlag adds --sharing.
+func sharingFlag(f *flag.FlagSet, to *string) {
+	f.StringVar(to, "sharing", "", "the code that a refusal gave, to pin a key other machines have too: root on one of the hosts can then reach the others with the logins granted on the first")
+}
+
+// sharedHint adds the code that confirms the other machines to a refusal.
+func sharedHint(err error) error {
+	ue, ok := errors.AsType[*command.UserError](err)
+	s, ok2 := errors.AsType[*apiStatus](err)
+	if ok && ok2 && s.Code == "key_shared" && s.Sharing != "" {
+		ue.Hint = "If you want that, run the command again with --sharing " + s.Sharing + "."
+	}
+	return err
 }
 
 // HostKeysDismissCommand drops a host key that waits for an admin without
@@ -160,7 +262,7 @@ func (c *HostKeysDismissCommand) FlagSet() *flag.FlagSet {
 // Run runs the command.
 func (c *HostKeysDismissCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		return c.decideHostKey(arguments, c.host, "dismiss", "", "Dismissed")
+		return c.decideHostKey(arguments, c.host, "dismiss", nil, "Dismissed")
 	})
 }
 
@@ -170,6 +272,7 @@ type HostKeysPinCommand struct {
 	apiCommand
 	keyFile string
 	replace bool
+	sharing string
 }
 
 // Name returns the command's name.
@@ -197,6 +300,7 @@ func (c *HostKeysPinCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	f.StringVar(&c.keyFile, "host-key-file", "", "a file holding the host's SSH public key or a known_hosts line for it")
 	f.BoolVar(&c.replace, "replace", false, "retire the keys pinned already")
+	sharingFlag(f, &c.sharing)
 	return f
 }
 
@@ -214,10 +318,13 @@ func (c *HostKeysPinCommand) Run(args []string) int {
 		if err != nil {
 			return err
 		}
+		body := gen.HostKeyPin{HostKey: string(b), Replace: &c.replace}
+		if c.sharing != "" {
+			body.Sharing = &c.sharing
+		}
 		var list gen.HostKeyList
-		if err := c.call(http.MethodPost, "/api/hosts/"+url.PathEscape(h.Id)+"/host-keys",
-			gen.HostKeyPin{HostKey: string(b), Replace: &c.replace}, &list); err != nil {
-			return err
+		if err := c.call(http.MethodPost, "/api/hosts/"+url.PathEscape(h.Id)+"/host-keys", body, &list); err != nil {
+			return sharedHint(err)
 		}
 		if c.IsJSON() {
 			return c.OutputJSON(list.Items)
@@ -257,16 +364,16 @@ func hostKeyArguments() []command.Argument {
 }
 
 // decideHostKey accepts or dismisses the named machine's key.
-func (c *apiCommand) decideHostKey(arguments map[string]command.Argument, host bool, action, query, verb string) error {
+func (c *apiCommand) decideHostKey(arguments map[string]command.Argument, host bool, action string, body any, verb string) error {
 	m, err := c.keyMachine(arguments, host)
 	if err != nil {
 		return err
 	}
 	var k gen.HostKey
 	key := strings.TrimSpace(arguments["key"].StringValue())
-	if err := c.call(http.MethodPost, "/api/admin/"+m.path+"/host-keys/"+url.PathEscape(key)+"/"+action+query,
-		nil, &k); err != nil {
-		return err
+	if err := c.call(http.MethodPost, "/api/admin/"+m.path+"/host-keys/"+url.PathEscape(key)+"/"+action,
+		body, &k); err != nil {
+		return sharedHint(err)
 	}
 	if c.IsJSON() {
 		return c.OutputJSON(k)

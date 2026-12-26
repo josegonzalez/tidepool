@@ -6,11 +6,11 @@
 
 ## What was done
 
-A certificate for a registered host names only the login, so someone who is root on one host and has an account on another could report the other's key and relay their tunnel there. A host's reported keys are therefore compared with every key known for another live machine. A key an admin accepted or pasted stays with its host, an admin-enrolled host takes a key from one another user enrolled, and any other two hosts both wait for an admin. One known key holds back everything the host reports. Hosts that wait lose their open connections. The same comparison runs when a key becomes known later, because a host presented it or an admin pasted it.
+A certificate for a registered host names only the login, so someone who is root on one host and has an account on another could report the other's key and relay their tunnel there. A host's reported keys are therefore compared with every key known for another machine, deregistered hosts' too. A key an admin accepted or pasted stays with its host, an admin-enrolled host takes a key from one another user enrolled, and any other two hosts both wait for an admin. One known key holds back everything the host reports. Hosts that wait lose their open connections. The same comparison runs when a key becomes known later, because a host presented it or an admin pasted it.
 
-Accepting a key for two hosts needs a second confirmation. An admin can also accept keys already pinned on an agent's word, which keeps other hosts' reports from holding them. Dismissed reported keys stay dismissed for later reports.
+Accepting names all the fingerprints it pins, and confirms the exact machines that have one of them by a code, a digest of which machine has which key, so a page with many machines stays small. Pasting a shared key needs the same code. Accepting makes the other hosts' pinned copies an admin's decision too, while a pasted key takes the key from hosts that only their agents vouch for. An admin can also accept keys already pinned on an agent's word, which keeps other hosts' reports from holding them. Dismissed reported keys stay dismissed for later reports.
 
-A host's agent asks sshd which host keys it uses rather than reading only `/etc/ssh`. Connections made with a replaced key go on. An agent reads its plan at once when the host's pinned keys change.
+A host's agent asks sshd which host keys it uses rather than reading `/etc/ssh`, and reports nothing new while sshd can't say. Connections made with a replaced key go on until another machine turns out to have it. An agent reads its plan at once when the host's pinned keys change.
 
 A name that both a server shared with the caller and a host a non-admin enrolled have is refused, naming both by id.
 
@@ -18,6 +18,6 @@ A name that both a server shared with the caller and a host a non-admin enrolled
 
 ## Why
 
-The lead decided the rules for copied keys and for names. Only an admin's decision holds against another host, since the first to report a key needn't own it. The cost is that root on a host can put another on hold until an admin decides, which is audited and named on the page. Naming the host in the certificate would remove the need for this, and is a separate issue.
+The lead decided the rules for copied keys and for names. A copy that gets new keys doesn't free the original, since the copy's root could go back to the old key. Only an admin's decision holds against another host, since the first to report a key needn't own it. The cost is that root on a host can put another on hold until an admin decides, which is audited and named on the page. Naming the host in the certificate would remove the need for this, and is a separate issue.
 
 Servers aren't affected: sshd on a server takes only a certificate naming that server, which an integration test checks against OpenSSH in both directions.

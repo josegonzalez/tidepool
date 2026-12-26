@@ -359,7 +359,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if err != nil || len(waiting) != 1 || waiting[0].State != hostkeys.StatePending || waiting[0].Fingerprint != ssh.FingerprintSHA256(hostPub) {
 		t.Fatalf("waiting = %+v, %v", waiting, err)
 	}
-	if _, err := hostKeys.Accept(ctx, pki.KindVM, gatewayVM, waiting[0].ID); err != nil {
+	if _, err := hostKeys.Accept(ctx, pki.KindVM, gatewayVM, waiting[0].ID, hostkeys.Confirm{}); err != nil {
 		t.Fatal(err)
 	}
 

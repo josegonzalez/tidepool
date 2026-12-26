@@ -141,11 +141,12 @@ func TestDecideWriteFaults(t *testing.T) {
 			_ = e.svc.Check(e.ctx, vm, edKey(t))
 			ks := e.list()
 			e.fault("f", c.fault)
-			decide := e.svc.Accept
+			var err error
 			if c.dismiss {
-				decide = e.svc.Dismiss
+				_, err = e.svc.Dismiss(e.admin, pki.KindVM, vmID, ks[1].ID)
+			} else {
+				_, err = e.svc.Accept(e.admin, pki.KindVM, vmID, ks[1].ID, Confirm{})
 			}
-			_, err := decide(e.admin, pki.KindVM, vmID, ks[1].ID)
 			injected(t, name, err)
 		})
 	}
@@ -166,7 +167,7 @@ func TestReadFaults(t *testing.T) {
 	if _, _, err := e.svc.Attention(e.ctx); err == nil {
 		t.Error("Attention scanned a bad row")
 	}
-	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, ks[1].ID); err == nil {
+	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, ks[1].ID, Confirm{}); err == nil {
 		t.Error("Accept scanned a bad row")
 	}
 	if err := e.svc.Check(e.ctx, vm, edKey(t)); err == nil {

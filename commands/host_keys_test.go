@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/mitchellh/cli"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -121,7 +123,17 @@ func TestRegisteredHostKeysCLI(t *testing.T) {
 		t.Errorf("hosts show = %q", out)
 	}
 	fail(t, "host-keys", "list", "nobody", "--registered-host")
-	if out := ok(t, "host-keys", "accept", "db-h1", idOf(one, key), "--registered-host"); !strings.Contains(out, "of host db-h1") {
+	fp := hostkeys.Fingerprint(key)
+	// Without a terminal to ask on, the checked fingerprints are named.
+	if out := fail(t, "host-keys", "accept", "db-h1", idOf(one, key), "--registered-host"); !strings.Contains(out, "Accepting this pins for host db-h1:") ||
+		!strings.Contains(out, fp) || !strings.Contains(out, "Pass --fingerprint for each of them.") {
+		t.Errorf("accepting without a terminal = %q", out)
+	}
+	fail(t, "host-keys", "accept", "db-h1", idOf(one, key), "--registered-host", "--fingerprint", hostkeys.Fingerprint(other))
+	fail(t, "host-keys", "accept", "db-h1", idOf(one, key), "--fingerprint", fp)
+	fail(t, "host-keys", "accept", "db-h1", "nope", "--registered-host")
+	fail(t, "host-keys", "accept", "nobody", "nope", "--registered-host")
+	if out := ok(t, "host-keys", "accept", "db-h1", idOf(one, key), "--registered-host", "--fingerprint", fp); !strings.Contains(out, "of host db-h1") {
 		t.Errorf("host-keys accept = %q", out)
 	}
 	ok(t, "host-keys", "dismiss", "db-h1", idOf(one, other), "--registered-host")
@@ -131,11 +143,51 @@ func TestRegisteredHostKeysCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := idOf(two, key)
-	if out := fail(t, "host-keys", "accept", "db-h2", id, "--registered-host"); !strings.Contains(out, "whoever is root on one") {
+	out := fail(t, "host-keys", "accept", "db-h2", id, "--registered-host")
+	if !strings.Contains(out, "also on host db-h1, enrolled by ada (pinned)") || !strings.Contains(out, "Whoever is root on one of the hosts") {
 		t.Errorf("accepting a shared key = %q", out)
 	}
-	fail(t, "host-keys", "accept", "db-h2", id, "--shared")
-	ok(t, "host-keys", "accept", "db-h2", id, "--registered-host", "--shared")
+	sharing := between(out, "--sharing ", " for")
+	fail(t, "host-keys", "accept", "db-h2", id, "--registered-host", "--sharing", sharing)
+	if out := fail(t, "host-keys", "accept", "db-h2", id, "--registered-host", "--fingerprint", fp); !strings.Contains(out, "--sharing "+sharing) {
+		t.Errorf("accepting it without the code = %q", out)
+	}
+	// Asked, the user's answer decides.
+	accept := func(answer string) (int, string) {
+		ui := cli.NewMockUi()
+		ui.InputReader = strings.NewReader(answer + "\n")
+		meta := command.NewMeta(t.Context(), "tidepool", "dev")
+		meta.Ui = ui
+		c := &HostKeysAcceptCommand{apiCommand: apiCommand{Meta: *meta}}
+		code := c.Run([]string{"db-h2", id, "--registered-host"})
+		return code, ui.OutputWriter.String() + ui.ErrorWriter.String()
+	}
+	if code, out := accept("n"); code == 0 || !strings.Contains(out, "nothing was accepted") {
+		t.Errorf("declining = %d, %q", code, out)
+	}
+	if code, out := accept("y"); code != 0 || !strings.Contains(out, "of host db-h2") {
+		t.Errorf("agreeing = %d, %q", code, out)
+	}
+
+	// Registering or pinning a host with it takes the code too.
+	shared := filepath.Join(t.TempDir(), "shared.pub")
+	if err := os.WriteFile(shared, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, address, state, enrolled_by, enrolled_at, updated_at,
+		enrolled_by_admin) VALUES ('h3', 'db-h3', 'p', 'agentless', '10.0.0.6', 'active', ?, ?, ?, 1)`, vmstest.Ada, vmstest.Start, vmstest.Start); err != nil {
+		t.Fatal(err)
+	}
+	out = fail(t, "host-keys", "pin", "db-h3", "--host-key-file", shared)
+	if !strings.Contains(out, "db-h1, db-h2") {
+		t.Errorf("pinning a shared key = %q", out)
+	}
+	ok(t, "host-keys", "pin", "db-h3", "--host-key-file", shared, "--sharing", between(out, "with --sharing ", "."))
+
+	// Who can't decide isn't told who else has it.
+	s.useToken(t, "bob")
+	fail(t, "host-keys", "accept", "db-h2", id, "--registered-host")
+	s.useToken(t, "ada")
 
 	next, _ := hostKey(t)
 	file := filepath.Join(t.TempDir(), "next.pub")
@@ -152,6 +204,18 @@ func TestRegisteredHostKeysCLI(t *testing.T) {
 	fail(t, "host-keys", "pin", "db-h1", "--host-key-file", file+".gone")
 	fail(t, "host-keys", "pin", "nobody", "--host-key-file", file)
 	fail(t, "host-keys", "pin", "db-h2", "--host-key-file", file)
+}
+
+func TestKnownText(t *testing.T) {
+	t.Parallel()
+	for want, k := range map[string]gen.KnownHostKey{
+		"server one, owned by bob (pinned)":                {Kind: gen.KnownHostKeyKindVm, Name: "one", By: "bob", State: "pinned"},
+		"deregistered host db, enrolled by vera (retired)": {Kind: gen.KnownHostKeyKindHost, Name: "db", By: "vera", State: "retired", Deregistered: true},
+	} {
+		if got := knownText(k); got != want {
+			t.Errorf("knownText = %q, want %q", got, want)
+		}
+	}
 }
 
 func TestHostKeyText(t *testing.T) {

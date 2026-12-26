@@ -47,7 +47,7 @@ func Mount(o Options) func(chi.Router) {
 		r.Get("/api/vms/{id}/host-keys", a.list)
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAdmin)
-			r.Post("/api/admin/vms/{id}/host-keys/{key_id}/accept", a.decide(a.svc.Accept))
+			r.Post("/api/admin/vms/{id}/host-keys/{key_id}/accept", a.decide(a.accept))
 			r.Post("/api/admin/vms/{id}/host-keys/{key_id}/dismiss", a.decide(a.svc.Dismiss))
 		})
 	}
@@ -86,25 +86,42 @@ func KnownJSON(ks []hostkeys.Known) []gen.KnownHostKey {
 	out := make([]gen.KnownHostKey, len(ks))
 	for i, k := range ks {
 		out[i] = gen.KnownHostKey{Fingerprint: k.Fingerprint, State: gen.KnownHostKeyState(k.State), Kind: gen.KnownHostKeyKind(k.Kind),
-			Id: k.ID, Name: k.Name, By: k.By, ByAdmin: k.ByAdmin}
+			Id: k.ID, Name: k.Name, By: k.By, ByAdmin: k.ByAdmin, Deregistered: k.Deregistered}
 	}
 	return out
 }
 
-// WaitingJSON is a key waiting for a decision as the needs attention
-// list shows it.
-func WaitingJSON(w hostkeys.Waiting) gen.NeedsAttentionHostKey {
+// DecisionJSON is a decision about a registered host's keys as the API
+// shows it.
+func DecisionJSON(d hostkeys.Decision) gen.HostKeyDecision {
+	out := gen.HostKeyDecision{KeyId: d.Key.ID, Keys: make([]gen.HostKeyDecisionKey, len(d.Keys))}
+	if d.Sharing != "" {
+		out.Sharing = &d.Sharing
+	}
+	for i, k := range d.Keys {
+		out.Keys[i] = gen.HostKeyDecisionKey{Id: k.ID, Algorithm: k.Algorithm, Fingerprint: k.Fingerprint,
+			Known: KnownJSON(d.At(k.Fingerprint)), KnownTotal: d.Totals[k.Fingerprint]}
+	}
+	return out
+}
+
+// WaitingJSON is a machine's keys waiting for a decision as the needs
+// attention list shows them, one entry for each decision.
+func WaitingJSON(w hostkeys.Waiting) []gen.NeedsAttentionHostKey {
 	pinned := w.Pinned
 	if pinned == nil {
 		pinned = []string{}
 	}
-	out := gen.NeedsAttentionHostKey{Key: KeyJSON(w.Key), Owner: w.Owner, Pinned: pinned}
-	if w.TargetKind != pki.KindHost {
-		out.VmId, out.VmName = &w.TargetID, &w.Name
-		return out
+	out := make([]gen.NeedsAttentionHostKey, len(w.Decisions))
+	for i, d := range w.Decisions {
+		out[i] = gen.NeedsAttentionHostKey{Key: KeyJSON(d.Key), Owner: w.Owner, Pinned: pinned}
+		if w.TargetKind != pki.KindHost {
+			out[i].VmId, out[i].VmName = &w.TargetID, &w.Name
+			continue
+		}
+		decision := DecisionJSON(d)
+		out[i].HostId, out[i].HostName, out[i].EnrolledByAdmin, out[i].Decision = &w.TargetID, &w.Name, &w.ByAdmin, &decision
 	}
-	known := KnownJSON(w.Known)
-	out.HostId, out.HostName, out.EnrolledByAdmin, out.Known = &w.TargetID, &w.Name, &w.ByAdmin, &known
 	return out
 }
 
@@ -124,6 +141,11 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		out.Items[i] = KeyJSON(k)
 	}
 	server.WriteJSON(w, http.StatusOK, out)
+}
+
+// accept pins a server's key, which no other machine's matter to.
+func (a *api) accept(ctx context.Context, kind, id, keyID string) (hostkeys.Key, error) {
+	return a.svc.Accept(ctx, kind, id, keyID, hostkeys.Confirm{})
 }
 
 // decide runs an admin's decision on a server's key.
