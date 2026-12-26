@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/tidepool/internal/exectest"
 )
 
 // version is the version the server and the agent are built with; they
@@ -139,9 +141,7 @@ func buildImage(t *testing.T, agent, arch string) {
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "tidepool"), b, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		exectest.Write(t, filepath.Join(dir, "tidepool"), string(b))
 	}
 	df, err := filepath.Abs(filepath.Join("..", "..", "images", "base", "Dockerfile"))
 	if err != nil {
@@ -176,9 +176,7 @@ func startServer(t *testing.T, bin, agentBin, arch string) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(providers, "docker.sh"), script, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(providers, "docker.sh"), string(script))
 	// The server hands this agent to servers of its platform (§7.6.4).
 	bins := filepath.Join(dir, "agent")
 	if err := os.MkdirAll(filepath.Join(bins, "linux", arch), 0o755); err != nil {

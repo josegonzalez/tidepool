@@ -104,21 +104,21 @@ func TestInstallScript(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	dir := t.TempDir()
-	write := func(name string, data []byte, mode os.FileMode) string {
+	write := func(name string, data []byte) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, data, mode); err != nil {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
-	script := write("install-agent.sh", []byte(vms.InstallScript), 0o700)
-	ca := write("ca.pem", caPEM, 0o644)
+	script := write("install-agent.sh", []byte(vms.InstallScript))
+	ca := write("ca.pem", caPEM)
 	// During a TLS CA rotation ca.pem holds two roots (§8.7.4): a binary
 	// signed by either installs, and one signed by neither doesn't.
-	caSecondSigns := write("ca-two.pem", append(append([]byte{}, otherPEM...), caPEM...), 0o644)
-	caNoneSigns := write("ca-none.pem", append(append([]byte{}, otherPEM...), thirdPEM...), 0o644)
-	trust := write("server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644)
+	caSecondSigns := write("ca-two.pem", append(append([]byte{}, otherPEM...), caPEM...))
+	caNoneSigns := write("ca-none.pem", append(append([]byte{}, otherPEM...), thirdPEM...))
+	trust := write("server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 	// systemctl records its calls instead of starting anything.
 	bin := filepath.Join(dir, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/devcontainer"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -68,7 +69,7 @@ func containerSetup(t *testing.T, rec *devcontainer.Record, env map[string]strin
 		_ = os.WriteFile(devcontainer.File(dir, rec.UID), b, 0o440)
 	}
 	docker := filepath.Join(t.TempDir(), "docker")
-	_ = os.WriteFile(docker, []byte(fakeDocker), 0o755)
+	exectest.Write(t, docker, fakeDocker)
 	secrets := t.TempDir()
 	_ = os.WriteFile(SecretEnvFile(secrets, os.Getuid()), EncodeSecretEnv(map[string]string{"NPM_TOKEN": "s"}), 0o640)
 	outFile, _ := os.Create(filepath.Join(t.TempDir(), "out"))
@@ -160,7 +161,7 @@ func TestShellEntersTheDevcontainer(t *testing.T) {
 	}
 	// docker that can't start.
 	o, output, _ = containerSetup(t, goodRecord(), ssh)
-	_ = os.WriteFile(o.DockerPaths[0], nil, 0o755)
+	exectest.Write(t, o.DockerPaths[0], "")
 	if _, code := shellRun(t, o, "-tidepool-shell"); code != 1 {
 		t.Errorf("code = %d", code)
 	}

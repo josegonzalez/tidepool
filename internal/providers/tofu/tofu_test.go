@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 	"github.com/josegonzalez/tidepool/internal/store"
@@ -215,9 +216,7 @@ func pluginModule(t *testing.T, stub []byte) string {
 	if err := os.MkdirAll(plat, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(plat, "terraform-provider-stub_v1.0.0"), stub, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(plat, "terraform-provider-stub_v1.0.0"), string(stub))
 	main := `terraform {
   required_providers {
     stub = { source = "example.com/test/stub" }

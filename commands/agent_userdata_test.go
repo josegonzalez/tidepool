@@ -25,6 +25,7 @@ func TestAgentUserData(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		//exectest:never-run user-data the command only reads.
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
