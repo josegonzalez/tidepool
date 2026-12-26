@@ -114,17 +114,24 @@ jobs:
         run: "mise run lint ::: test:bats"
       # go test starts each test binary through the program -exec names. This
       # one keeps a copy of the agent's for the next step, then becomes the
-      # test binary.
+      # test binary. That fails while a process that go test started at the
+      # same moment still has the new binary open ("text file busy"). go
+      # test tries again only without -exec, so this one does it itself.
       - name: Unit tests with the race detector and the coverage gate
         env:
           COVERAGE_THRESHOLD: "95.0"
         run: |
           cat > "$RUNNER_TEMP/keep-agent-test" <<'EOF'
-          #!/bin/sh
+          #!/bin/bash
           case "$1" in
             */agent.test) cp "$1" "$RUNNER_TEMP/agent.test" || exit 1 ;;
           esac
-          exec "$@"
+          shopt -s execfail
+          for wait in 0.1 0.2 0.4 0.8 1.6 0; do
+            exec "$@"
+            sleep "$wait"
+          done
+          exit 126
           EOF
           chmod +x "$RUNNER_TEMP/keep-agent-test"
           GOFLAGS="-exec=$RUNNER_TEMP/keep-agent-test" mise run coverage
