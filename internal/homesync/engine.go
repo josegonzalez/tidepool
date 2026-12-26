@@ -93,6 +93,12 @@ type Job struct {
 	// while it is sent fails the push, rather than being left out of it
 	// with a warning, so the server keeps what wasn't pushed.
 	Final bool `json:"final,omitempty"`
+	// Progress has the worker say that it gets on, about every
+	// progressEvery while it does. Drive sets it with OnProgress.
+	Progress bool `json:"progress,omitempty"`
+	// OnProgress, on the agent's side, is called each time the worker
+	// gets on.
+	OnProgress func() `json:"-"`
 }
 
 // Result is what a restore or push did.
@@ -126,6 +132,10 @@ type Engine struct {
 	// timeout when nil.
 	HTTP *http.Client
 	Now  func() time.Time
+	// Progress, when set, is called as a push gets on: for each piece of
+	// a file it reads, each piece of a request or an answer of object
+	// storage and each path it looks at. It can be called from several goroutines.
+	Progress func()
 
 	match Matcher
 }
@@ -149,6 +159,13 @@ func (e *Engine) Run(ctx context.Context) (Result, error) {
 		return e.push(ctx)
 	}
 	return Result{}, fmt.Errorf("homesync: unknown operation %q", e.Job.Op)
+}
+
+// progress calls Progress.
+func (e *Engine) progress() {
+	if e.Progress != nil {
+		e.Progress()
+	}
 }
 
 // presignOne presigns a single operation.
@@ -181,7 +198,8 @@ func (e *Engine) presignAll(ctx context.Context, ops []Op) ([]Signed, error) {
 }
 
 // do makes a presigned request, with body of length size when body
-// isn't nil, and returns the answer when it is a success.
+// isn't nil, and returns the answer when it is a success. What it sends,
+// and what is read of the answer, is progress.
 func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, s.Method, s.URL, body)
 	if err != nil {
@@ -189,6 +207,14 @@ func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (
 	}
 	if body != nil {
 		req.ContentLength = size
+		req.Body = e.moving(req.Body)
+		if again := req.GetBody; again != nil {
+			// What the client sends again on a new connection.
+			req.GetBody = func() (io.ReadCloser, error) {
+				b, err := again()
+				return e.moving(b), err
+			}
+		}
 		if size == 0 {
 			req.Body = http.NoBody
 		}
@@ -209,7 +235,17 @@ func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (
 		_ = resp.Body.Close()
 		return nil, &objstore.StatusError{Op: strings.ToLower(s.Method), Status: resp.StatusCode}
 	}
+	e.progress()
+	resp.Body = e.moving(resp.Body)
 	return resp, nil
+}
+
+// moving is a request's or an answer's body whose reads are progress.
+func (e *Engine) moving(b io.ReadCloser) io.ReadCloser {
+	return struct {
+		io.Reader
+		io.Closer
+	}{progressReader{r: b, on: e.progress}, b}
 }
 
 // remoteManifest reads the home's manifest, errNoManifest when it has
@@ -497,6 +533,7 @@ func removeIn(p string) error {
 func (e *Engine) scan(old map[string]Entry, warn func(string)) ([]Entry, error) {
 	var out []Entry
 	err := filepath.WalkDir(e.Job.Root, func(p string, d fs.DirEntry, err error) error {
+		e.progress()
 		if err != nil {
 			if p == e.Job.Root {
 				return err
@@ -573,15 +610,29 @@ func unwrapPath(err error) error {
 }
 
 // hashFile returns a file's SHA-256 and size.
-func hashFile(p string) (string, int64, error) {
+func (e *Engine) hashFile(p string) (string, int64, error) {
 	f, err := os.Open(p) //nolint:gosec // G304: a file under the home the worker syncs, as its owner
 	if err != nil {
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	n, err := io.Copy(h, progressReader{r: f, on: e.progress})
 	return hex.EncodeToString(h.Sum(nil)), n, err
+}
+
+// progressReader calls on for each read that returned something.
+type progressReader struct {
+	r  io.Reader
+	on func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.on()
+	}
+	return n, err
 }
 
 // listBlobs lists the blobs under the home's prefix.
@@ -641,7 +692,7 @@ func (e *Engine) push(ctx context.Context) (Result, error) {
 		if en.Type != TypeFile || en.Hash != "" {
 			continue
 		}
-		h, n, err := hashFile(e.abs(en.Path))
+		h, n, err := e.hashFile(e.abs(en.Path))
 		if err != nil || n != en.Size {
 			warn(fmt.Sprintf("%s changed or went while it was read; the next push takes it", en.Path))
 			en.Type = ""

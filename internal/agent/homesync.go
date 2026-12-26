@@ -152,6 +152,11 @@ type syncer struct {
 	loop context.CancelFunc
 	// push serializes restores and pushes.
 	push ctxLock
+	// intervals end the interval's pushes under way or waiting, and finals
+	// counts the final pushes under way, which let none begin (yielding).
+	intervals map[int]context.CancelCauseFunc
+	nextID    int
+	finals    int
 	// partial, with push held, is whether the last restore didn't
 	// finish, as one a stop ended: the home may hold only some of its
 	// files, so it isn't pushed over the stored ones.
@@ -184,10 +189,80 @@ type syncer struct {
 }
 
 // maxPushHold is how long an upgrade waits for an interval's push: one
-// that takes longer, as when its owner stopped the worker, is cut short,
-// and the next push goes on from the files it stored. A final push has its
-// own limit (finalPushLimit).
+// that takes longer is cut short, and the next push goes on from the files
+// it stored. A final push has its own limit (finalPushLimit).
 const maxPushHold = 10 * time.Minute
+
+// pushStall is how long an interval's push may get nowhere, as when its
+// owner stopped the worker or a connection hangs, before it is ended. It
+// has no other limit: the first push of a large home may take hours.
+const pushStall = 10 * time.Minute
+
+var (
+	// errFinalPush ended an interval's push for a final one.
+	errFinalPush = errors.New("ended for the push before a stop or terminate, which goes on from the files it stored")
+	// errPushStalled ended an interval's push that got nowhere.
+	errPushStalled = fmt.Errorf("ended, as it got nowhere for %s; the next push goes on from the files it stored", pushStall)
+)
+
+// yielding returns ctx for an interval's push, which a final push ends
+// (ending), and the func to call once the push is over.
+func (s *syncer) yielding(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.finals > 0 {
+		cancel(errFinalPush)
+	}
+	if s.intervals == nil {
+		s.intervals = map[int]context.CancelCauseFunc{}
+	}
+	id := s.nextID
+	s.nextID++
+	s.intervals[id] = cancel
+	return ctx, func() {
+		s.mu.Lock()
+		delete(s.intervals, id)
+		s.mu.Unlock()
+		cancel(nil)
+	}
+}
+
+// ending ends the interval's pushes for a final one, and lets none begin
+// until the func it returns is called.
+func (s *syncer) ending() func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finals++
+	for _, cancel := range s.intervals {
+		cancel(errFinalPush)
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.finals--
+	}
+}
+
+// whileMoving returns ctx for a push, which ends once the push got nowhere
+// for pushStall, the func to call as it gets on, and the one to call once
+// it is over.
+func (s *syncer) whileMoving(ctx context.Context) (context.Context, func(), func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	t := s.clock.AfterFunc(pushStall, func() { cancel(errPushStalled) })
+	return ctx, func() { t.Reset(pushStall) }, func() {
+		t.Stop()
+		cancel(nil)
+	}
+}
+
+// ended is err, or why the agent ended the push of ctx when it did.
+func ended(ctx context.Context, err error) error {
+	if c := context.Cause(ctx); err != nil && (errors.Is(c, errFinalPush) || errors.Is(c, errPushStalled)) {
+		return c
+	}
+	return err
+}
 
 // holdUpgrade is hold for an interval's push, for at most maxPushHold.
 func (s *syncer) holdUpgrade() (func(), bool) {
@@ -258,7 +333,12 @@ func (s *syncer) periodic(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C():
 		}
-		if _, err := s.pushIfHolder(ctx, false); err != nil && ctx.Err() == nil {
+		_, err := s.pushIfHolder(ctx, false)
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case errors.Is(err, errFinalPush):
+			s.log.Info("agent: the interval's push of the sync home ended for the one before a stop or terminate")
+		default:
 			s.log.Warn("agent: pushing the sync home failed", slog.String("error", err.Error()))
 		}
 	}
@@ -326,10 +406,20 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 // run runs one job and reports it to the control server. A restore whose
 // report the control server didn't take failed (reportRestored); any other
 // report is best effort. final is a push the control server asked for
-// before it stops or terminates the server.
+// before it stops or terminates the server; any other push is ended when it
+// gets nowhere (whileMoving), and one that a final push ended isn't
+// reported, as that push's outcome is what counts.
 func (s *syncer) run(ctx context.Context, op string, final bool, vmID string, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
 	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: vmID, Final: final}
+	if op == homesync.OpPush && !final {
+		mctx, gotOn, over := s.whileMoving(ctx)
+		defer over()
+		ctx, job.OnProgress = mctx, gotOn
+	}
 	res, err := s.work(ctx, job, uid, gid, s.broker(req))
+	if err = ended(ctx, err); errors.Is(err, errFinalPush) {
+		return res, err
+	}
 	rep := gen.AgentSyncReport{Kind: gen.AgentSyncReportKind(op), Ok: err == nil}
 	if err != nil {
 		msg := keepStart(err.Error(), 2048)
@@ -450,7 +540,9 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		// keeping them and the lease, and pushes again on its interval.
 		s.partial = false
 		s.note(false, true)
-		res, err := s.run(ctx, homesync.OpPush, false, s.id(), plan, uid, gid, req)
+		pctx, over := s.yielding(ctx)
+		defer over()
+		res, err := s.run(pctx, homesync.OpPush, false, s.id(), plan, uid, gid, req)
 		if err != nil {
 			return fmt.Sprintf("couldn't push the changes this server kept, so it keeps them and the write lease and tries again "+
 				"every %ds: %s", plan.PushIntervalSeconds, keepStart(err.Error(), 512)), nil
@@ -480,8 +572,22 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 // finished restore, reporting whether it pushed. final is the push
 // before a stop or terminate (homesync.Job.Final), which holds an upgrade
 // itself (serve). An upgrade waits for any other push, which waits for an
-// upgrade in turn: it is left to the next interval.
+// upgrade in turn: it is left to the next interval. A final push ends any
+// other (ending), rather than wait for it: one can take longer than a final
+// push has, or not end at all.
 func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
+	if final {
+		defer s.ending()()
+		return s.pushHeld(ctx, true)
+	}
+	ctx, over := s.yielding(ctx)
+	defer over()
+	pushed, err := s.pushHeld(ctx, false)
+	return pushed, ended(ctx, err)
+}
+
+// pushHeld is pushIfHolder's push.
+func (s *syncer) pushHeld(ctx context.Context, final bool) (bool, error) {
 	plan, uid, gid, req := s.state()
 	vmID := s.id()
 	if plan == nil && final && s.ask != nil {
@@ -553,12 +659,17 @@ func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 		release, _ := s.hold(true)
 		defer release()
 	}
+	// Before the writers end too, so that the wait for them doesn't leave
+	// the interval's push going.
+	over := s.ending()
 	pushed := func(error) {}
 	if s.quiesce != nil {
 		pushed = s.quiesce(ctx)
 	}
 	_, err := s.pushIfHolder(ctx, true)
 	pushed(err)
+	// Before the answer, after which other pushes go on.
+	over()
 	if err != nil {
 		s.log.Warn("agent: the control server's sync push failed", slog.String("error", err.Error()))
 	}
