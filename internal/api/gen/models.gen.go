@@ -841,6 +841,39 @@ func (e HostCleanupState) Valid() bool {
 	}
 }
 
+// Defines values for HostDirectReason.
+const (
+	HostDirectReasonAgentless   HostDirectReason = "agentless"
+	HostDirectReasonFailed      HostDirectReason = "failed"
+	HostDirectReasonGatewayOnly HostDirectReason = "gateway_only"
+	HostDirectReasonNoAddress   HostDirectReason = "no_address"
+	HostDirectReasonNoHostKey   HostDirectReason = "no_host_key"
+	HostDirectReasonOff         HostDirectReason = "off"
+	HostDirectReasonWaiting     HostDirectReason = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the HostDirectReason enum.
+func (e HostDirectReason) Valid() bool {
+	switch e {
+	case HostDirectReasonAgentless:
+		return true
+	case HostDirectReasonFailed:
+		return true
+	case HostDirectReasonGatewayOnly:
+		return true
+	case HostDirectReasonNoAddress:
+		return true
+	case HostDirectReasonNoHostKey:
+		return true
+	case HostDirectReasonOff:
+		return true
+	case HostDirectReasonWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostEnforcementPolicy.
 const (
 	HostEnforcementPolicyDirectAllowed HostEnforcementPolicy = "direct_allowed"
@@ -4070,6 +4103,34 @@ type AgentHomeSeedPlan struct {
 	OnlyIfNew *bool `json:"only_if_new,omitempty"`
 }
 
+// AgentHostDirect defines model for AgentHostDirect.
+type AgentHostDirect struct {
+	// Problem What keeps it from that, for admins.
+	Problem *string `json:"problem,omitempty"`
+
+	// Ready Whether sshd takes the certificates of direct logins.
+	Ready bool `json:"ready"`
+}
+
+// AgentHostDirectLogin defines model for AgentHostDirectLogin.
+type AgentHostDirectLogin struct {
+	AgentForwarding bool `json:"agent_forwarding"`
+
+	// Lease The id of the user's lease of the login, which their certificates name.
+	Lease string `json:"lease"`
+	Login string `json:"login"`
+}
+
+// AgentHostDirectPlan The logins that users may use directly on a host, past the gateway (PRD §7.35.4).
+type AgentHostDirectPlan struct {
+	// Enabled Whether the agent has sshd take the certificates of direct logins. No login is let in otherwise.
+	Enabled bool                   `json:"enabled"`
+	Logins  []AgentHostDirectLogin `json:"logins"`
+
+	// Revision Goes up with each change to the logins. The agent drops a set older than the one it has.
+	Revision int64 `json:"revision"`
+}
+
 // AgentHostEnforcementMessage The control stream's `host_enforcement` message (PRD §7.35.4):
 // whether the gateway is the only way in to a registered host, sent
 // once on each tunnel and when it changes. It is kept with the host
@@ -4120,6 +4181,9 @@ type AgentHostPlan struct {
 	// the agent has reported the host's keys; the agent then takes its
 	// setting out.
 	CertificateName *string `json:"certificate_name,omitempty"`
+
+	// Direct The logins that users may use directly on a host, past the gateway (PRD §7.35.4).
+	Direct *AgentHostDirectPlan `json:"direct,omitempty"`
 
 	// Enforcement How users log in to the host (PRD §7.35.4): `gateway_only`
 	// has sshd take only certificates of the SSH CA, `direct_allowed`
@@ -5296,6 +5360,9 @@ type Host struct {
 	Cleanup        *HostCleanup `json:"cleanup,omitempty"`
 	DeregisteredAt *time.Time   `json:"deregistered_at,omitempty"`
 
+	// Direct Whether users may log in to the host directly, past the gateway, with certificates from Tidepool (PRD §7.35.4), given for live hosts.
+	Direct *HostDirect `json:"direct,omitempty"`
+
 	// Enforcement How users log in to the host (PRD §7.35.4), given for live hosts.
 	Enforcement    *HostEnforcement `json:"enforcement,omitempty"`
 	EnrolledAt     time.Time        `json:"enrolled_at"`
@@ -5411,6 +5478,65 @@ type HostDeregistered struct {
 
 	// OtherHosts The names of the hosts without an agent that its machine is also registered as, where nobody can log in any more once its agent has cleaned up. Absent when there are none.
 	OtherHosts *[]string `json:"other_hosts,omitempty"`
+}
+
+// HostDirect Whether users may log in to the host directly, past the gateway, with certificates from Tidepool (PRD §7.35.4), given for live hosts.
+type HostDirect struct {
+	// Address Where users reach the host themselves, as an admin set it. Tidepool never connects to it.
+	Address *string `json:"address,omitempty"`
+
+	// Available Whether users can get such certificates now.
+	Available bool `json:"available"`
+
+	// Error What the agent said, for `failed`. Admins only.
+	Error *string `json:"error,omitempty"`
+
+	// Port The SSH port there, given with the address.
+	Port *int `json:"port,omitempty"`
+
+	// Reason Why they can't. `off`: this control server issues none.
+	// `agentless`: the host has no agent. `gateway_only`: its profile
+	// doesn't have `direct_allowed`, or has problems. `no_address`: no
+	// admin set an address. `no_host_key`: no pinned host key.
+	// `waiting`: its agent hasn't said that its sshd takes them, as
+	// while it isn't connected or is older than direct logins.
+	// `failed`: its agent couldn't have sshd take them.
+	Reason *HostDirectReason `json:"reason,omitempty"`
+}
+
+// HostDirectReason Why they can't. `off`: this control server issues none.
+// `agentless`: the host has no agent. `gateway_only`: its profile
+// doesn't have `direct_allowed`, or has problems. `no_address`: no
+// admin set an address. `no_host_key`: no pinned host key.
+// `waiting`: its agent hasn't said that its sshd takes them, as
+// while it isn't connected or is older than direct logins.
+// `failed`: its agent couldn't have sshd take them.
+type HostDirectReason string
+
+// HostDirectCertificate defines model for HostDirectCertificate.
+type HostDirectCertificate struct {
+	Address string `json:"address"`
+
+	// AgentForwarding Whether the caller may forward their SSH agent.
+	AgentForwarding bool `json:"agent_forwarding"`
+
+	// Certificate The certificate, in the form of a `-cert.pub` file.
+	Certificate string    `json:"certificate"`
+	ExpiresAt   time.Time `json:"expires_at"`
+
+	// HostKeys The host's pinned SSH host keys, in authorized_keys form; the host must present one of them.
+	HostKeys []string `json:"host_keys"`
+	Login    string   `json:"login"`
+	Port     int      `json:"port"`
+}
+
+// HostDirectCertificateRequest defines model for HostDirectCertificateRequest.
+type HostDirectCertificateRequest struct {
+	// Login The account to log in to on the host.
+	Login string `json:"login"`
+
+	// PublicKey One of the caller's registered SSH public keys, in authorized_keys form.
+	PublicKey string `json:"public_key"`
 }
 
 // HostEnforcement How users log in to the host (PRD §7.35.4), given for live hosts.
@@ -5944,7 +6070,13 @@ type HostUpdate struct {
 	// principals settings or another CA of its own, once they take
 	// the host's name; elsewhere the agent sees to it.
 	CertificateNames *HostUpdateCertificateNames `json:"certificate_names,omitempty"`
-	Port             *int                        `json:"port,omitempty"`
+
+	// DirectAddress Where users reach a host with an agent themselves, for direct logins (PRD §7.35.4), with the rules of an agentless host's address; empty takes it away. Tidepool never connects to it.
+	DirectAddress *string `json:"direct_address,omitempty"`
+
+	// DirectPort The SSH port there; 22 until it is set. A host without a direct address takes none.
+	DirectPort *int `json:"direct_port,omitempty"`
+	Port       *int `json:"port,omitempty"`
 
 	// Profile The profile's id or name.
 	Profile *string `json:"profile,omitempty"`
@@ -9618,6 +9750,9 @@ type AgentDeregisteredJSONRequestBody = AgentDeregisteredRequest
 // AgentEnrollJSONRequestBody defines body for AgentEnroll for application/json ContentType.
 type AgentEnrollJSONRequestBody = AgentEnrollRequest
 
+// AgentHostDirectJSONRequestBody defines body for AgentHostDirect for application/json ContentType.
+type AgentHostDirectJSONRequestBody = AgentHostDirect
+
 // AgentHostNamesJSONRequestBody defines body for AgentHostNames for application/json ContentType.
 type AgentHostNamesJSONRequestBody = AgentHostNames
 
@@ -9749,6 +9884,9 @@ type CreateHostJoinTokenJSONRequestBody = HostJoinTokenCreate
 
 // RegisterHostJSONRequestBody defines body for RegisterHost for application/json ContentType.
 type RegisterHostJSONRequestBody = HostRegister
+
+// CreateHostDirectCertificateJSONRequestBody defines body for CreateHostDirectCertificate for application/json ContentType.
+type CreateHostDirectCertificateJSONRequestBody = HostDirectCertificateRequest
 
 // PinHostHostKeyJSONRequestBody defines body for PinHostHostKey for application/json ContentType.
 type PinHostHostKeyJSONRequestBody = HostKeyPin

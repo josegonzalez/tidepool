@@ -156,6 +156,8 @@ type ServerCommand struct {
 	// sshPort is the port of servers' sshd the gateway dials through
 	// their agents; gateway.SSHPort when zero.
 	sshPort int
+	// hostDirect turns direct logins to registered hosts on (§7.35.4).
+	hostDirect bool
 	// hashParams are the password hashing costs; zero means the default.
 	hashParams auth.HashParams
 	// routesHook sees the main router and the agent listener's router
@@ -614,6 +616,12 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnAccessChanged(gw.AccessChanged)
 	hostSvc.OnAccess(gw.HostChanged)
 	hostSvc.OnAccess(hostAccounts.Check)
+	// Direct logins to registered hosts, past the gateway (§7.35.4), stay
+	// off until their sessions are recorded.
+	if c.hostDirect {
+		hostSvc.EnableDirect(hostDirectOptions(keyring, tunnels, authSvc.GetUser, hostAccounts.EnsureHost))
+		checkHostDirect(authSvc, hostSvc)
+	}
 	// A host's agent reads its plan again when how users log in to it may
 	// have changed (§7.35.4).
 	hostSvc.OnPolicy(hostRefresher(context.WithoutCancel(ctx), tunnels, c.clock, logger))
@@ -847,6 +855,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	go gw.RunHostSweep(runCtx)
 	go hostSvc.RunGrants(runCtx)
+	go hostSvc.RunDirect(runCtx)
 	go hostSvc.RunHealth(runCtx, gateway.ReadHostKey(hosts.Dialer{Timeout: hosts.CheckDialTimeout}.DialHost))
 	queueDone := make(chan error, 1)
 	go func() { queueDone <- queue.Run(runCtx) }()

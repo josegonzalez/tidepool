@@ -360,6 +360,8 @@ Open a closed host the same way before you deregister it. Tidepool refuses to de
 
 With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doesn't record logins that don't go through the gateway, and doesn't issue certificates for direct logins yet.
 
+An admin can already set where users will reach such a host themselves, with `tidepool hosts edit web1 --direct-address web1.example.com` and `--direct-port` for another port than 22. Tidepool never connects to that address. Nothing uses it yet.
+
 The sshd of an agentless host is yours to set up: Tidepool can't enforce anything there, and says so.
 
 ### An sshd for the gateway alone

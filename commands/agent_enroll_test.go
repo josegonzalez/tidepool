@@ -32,7 +32,7 @@ import (
 // hostAgentRules are the agent rules a registered host's certificate is
 // for. Every other one is a server's.
 var hostAgentRules = map[string]bool{"POST /agent/renew": true, "GET /agent/tunnel": true, "GET /agent/bootstrap": true, "GET /agent/binary": true,
-	"POST /agent/host-names": true}
+	"POST /agent/host-names": true, "POST /agent/host-direct": true}
 
 // TestHostEnrolls runs `tidepool server` and `tidepool agent enroll`
 // together: the host joins the inventory, its sshd trusts the SSH CA and
@@ -42,6 +42,7 @@ func TestHostEnrolls(t *testing.T) {
 	t.Parallel()
 	st := newServerTest(t, "server:\n  http_listen: \":8181\"\n  metrics_listen: \"off\"\n  agent_listen: \"127.0.0.1:8443\"\n")
 	st.cmd.Meta = *command.NewMeta(t.Context(), "tidepool", "1.0.0")
+	st.cmd.hostDirect = true
 	token := "tpj_" + strings.Repeat("ab", 32)
 	sum := sha256.Sum256([]byte(token))
 	now := st.cmd.clock.Now().UTC()

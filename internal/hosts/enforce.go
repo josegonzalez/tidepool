@@ -64,6 +64,8 @@ type Enforcement struct {
 	// KeysAccepted says that an admin accepted them all, so no other
 	// host's report can put them on hold.
 	KeysAccepted bool
+	// Direct is whether the host takes direct logins, while there are any.
+	Direct Direct
 }
 
 // ready reports whether nothing keeps the gateway from being the only way
@@ -92,6 +94,9 @@ func (s *Service) Enforcements(ctx context.Context, hs []Host) ([]Enforcement, e
 			}
 			out[i] = enforcementOf(h, p, keys, s.clock.Now())
 			out[i].KeysAccepted = accepted
+			if out[i].Direct = s.directOf(h, p, keys); s.direct == nil {
+				out[i].Direct = Direct{Reason: DirectOff}
+			}
 		}
 		return nil
 	})

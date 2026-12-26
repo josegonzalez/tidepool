@@ -28,6 +28,7 @@ type env struct {
 	rec   *audit.Recorder
 	svc   *Service
 	tok   *enroll.Service
+	pki   *pki.PKI
 	// creator is who made every join token; an admin at first.
 	creator CreatorFunc
 }
@@ -45,6 +46,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.pki = keys
 	e.svc = New(Options{Store: e.st, Recorder: e.rec, Config: e.cfg.Load, Clock: e.clock,
 		Creator: func(ctx context.Context, id string) (Caller, bool, error) { return e.creator(ctx, id) }})
 	e.madeBy(Caller{UserID: "u1", Admin: true}, true, nil)

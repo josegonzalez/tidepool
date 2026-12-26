@@ -197,8 +197,10 @@ type Agent struct {
 	// and namesRefused when sshd last refused one (applyNames).
 	namesSaid    string
 	namesRefused time.Time
-	dialSSHD     func(ctx context.Context, network, addr string) (net.Conn, error)
-	account      atomic.Pointer[gen.AgentAccount]
+	// logins are the direct logins of a registered host.
+	logins   hostDirectLogins
+	dialSSHD func(ctx context.Context, network, addr string) (net.Conn, error)
+	account  atomic.Pointer[gen.AgentAccount]
 	// life ends when Run does, which a run of the owner's dotfiles the
 	// control server asked for runs on (§7.20.1), dots waits for those
 	// runs, and dotEnd is the end of one no tunnel took yet.
@@ -256,7 +258,7 @@ func New(o Options) (*Agent, error) {
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, host: a.host.Load, notice: func(msg string) { a.direct.notice(msg) },
 		sync: func(ctx context.Context, st *tunnel.Stream) { a.sync.serve(ctx, st) }, unmount: a.unmountStream,
-		guest: a.guestStream, homeApply: a.homeApply, dotfiles: a.startDotfiles, secrets: a.startSecrets, next: a.streams}
+		guest: a.guestStream, direct: a.directStream, homeApply: a.homeApply, dotfiles: a.startDotfiles, secrets: a.startSecrets, next: a.streams}
 	if a.backoff.Min <= 0 || a.backoff.Max < a.backoff.Min {
 		a.backoff = DefaultBackoff
 	}

@@ -29,6 +29,7 @@ func (a *api) mountHosts(r chi.Router) {
 	r.Get("/api/hosts/{id}", a.getHost)
 	r.Patch("/api/hosts/{id}/labels", a.setLabels)
 	r.Post("/api/hosts/{id}/deregister", a.deregister)
+	r.With(refuseOthersToken).Post("/api/hosts/{id}/direct-certificates", a.directCertificate)
 	r.With(auth.RequireAdmin).Patch("/api/admin/hosts/{id}", a.updateHost)
 	r.With(auth.RequireAdmin).Post("/api/admin/hosts/{id}/confirm-gateway-only", a.confirmEnforcement)
 	r.Post("/api/host-join-tokens", a.createToken)
@@ -153,6 +154,7 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 			p := gen.HostEnforcementPolicy(e.Policy)
 			out.Enforcement.Policy = &p
 		}
+		out.Direct = directJSON(h, e.Direct, admin)
 		if e.Problem != "" {
 			p := gen.HostEnforcementProblem(e.Problem)
 			out.Enforcement.Problem = &p
@@ -307,7 +309,8 @@ func (a *api) updateHost(w http.ResponseWriter, r *http.Request) {
 	}
 	a.withCaller(w, r, func(c hosts.Caller) error {
 		h, err := a.svc.Update(r.Context(), c, chi.URLParam(r, "id"),
-			hosts.HostChange{Profile: body.Profile, Address: body.Address, Port: body.Port, CertNames: (*string)(body.CertificateNames)})
+			hosts.HostChange{Profile: body.Profile, Address: body.Address, Port: body.Port, CertNames: (*string)(body.CertificateNames),
+				DirectAddress: body.DirectAddress, DirectPort: body.DirectPort})
 		if err != nil {
 			return err
 		}
@@ -459,7 +462,7 @@ var hostErrors = []struct {
 	{hosts.ErrEnforced, http.StatusConflict, "host_enforced", "The gateway is the only way in to this host, or is about to be, so nobody could log in once it is deregistered. Move it to a profile with direct_allowed first and wait until its own ways in are open, or use force for a host that is gone."},
 	{hosts.ErrForceConnected, http.StatusForbidden, "forbidden", "The host's agent is connected, or was within the last 90 seconds, so only an admin can force this. Have the host moved to a profile with direct_allowed instead."},
 	{hosts.ErrConfirmAdmin, http.StatusForbidden, "forbidden", "Only an admin can create a join token that confirms in advance that the gateway becomes the only way in to a host."},
-	{hosts.ErrNoAgent, http.StatusConflict, "agentless_host", "The host has no agent, so nothing is enforced on it."},
+	{hosts.ErrNoAgent, http.StatusConflict, "agentless_host", "The host has no agent, so nothing is enforced on it and it takes no direct logins."},
 	{enroll.ErrTooManyTokens, http.StatusConflict, "too_many_tokens", "You have 100 host join tokens that can still be used, the most allowed; revoke one or wait for one to expire."},
 	{hosts.ErrAgentKeys, http.StatusConflict, "agent_host", "The host's agent reports its keys; accept or dismiss those instead."},
 	{hostkeys.ErrNotFound, http.StatusNotFound, "not_found", "No such object."},
@@ -478,6 +481,11 @@ var hostErrors = []struct {
 	{hosts.ErrGrantOver, http.StatusConflict, "grant_over", "The grant has already ended."},
 	{hosts.ErrNamesApplied, http.StatusConflict, "names_applied", "The host's agent has its sshd take only certificates that name the host already. " +
 		"With `host` it would refuse every login if the agent ever has to take that setting out."},
+	{hosts.ErrDirectLogin, http.StatusForbidden, "login_not_allowed", "You may not log in to this host directly as that, at least not now."},
+	{hosts.ErrDirectGlass, http.StatusConflict, "breakglass_login", "You have that login by break-glass access, which goes through the gateway and is always recorded."},
+	{hosts.ErrDirectKey, http.StatusForbidden, "unknown_key", "That isn't one of your registered SSH keys; add it first."},
+	{hosts.ErrDirectLimit, http.StatusConflict, "too_many_direct_logins", "Too many direct logins are in use on this host, 32 of yours or 256 of everybody's; each ends an hour after its last certificate."},
+	{hosts.ErrDirectAgent, http.StatusBadGateway, "host_unanswered", "The host's agent didn't put the login in place. Try again, or connect through the gateway."},
 	{hosts.ErrMode, http.StatusConflict, "agent_host", "Only an agentless host has an address and port."},
 }
 

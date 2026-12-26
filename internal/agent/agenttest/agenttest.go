@@ -311,7 +311,7 @@ func (m *Machine) groups(out io.Writer, login string) error {
 var sshdDefaults = [][2]string{{"trustedusercakeys", "none"}, {"passwordauthentication", "yes"}, {"kbdinteractiveauthentication", "yes"},
 	{"hostbasedauthentication", "no"}, {"gssapiauthentication", "no"}, {"authorizedkeysfile", ".ssh/authorized_keys .ssh/authorized_keys2"},
 	{"authorizedkeyscommand", "none"}, {"pubkeyauthentication", "yes"}, {"authorizedprincipalsfile", "none"},
-	{"authorizedprincipalscommand", "none"}, {"authenticationmethods", "any"},
+	{"permitrootlogin", "prohibit-password"}, {"forcecommand", "none"}, {"authorizedprincipalscommand", "none"}, {"authenticationmethods", "any"},
 	{"allowusers", ""}, {"denyusers", ""}, {"allowgroups", ""}, {"denygroups", ""},
 	{"casignaturealgorithms", "ssh-ed25519,rsa-sha2-512"}, {"pubkeyacceptedalgorithms", "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"}}
 

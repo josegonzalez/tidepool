@@ -177,6 +177,14 @@ type Service struct {
 	onBreakGlass []func(grantID string)
 	// probes is when agentless hosts are checked (RunHealth).
 	probes prober
+	// direct is set by EnableDirect. directCerts and directReports bound
+	// what users ask for and agents say of direct logins, directPushes are
+	// the lists given to agents, and directKick wakes RunDirect.
+	direct        *DirectOptions
+	directCerts   *agentlimit.Limits
+	directReports *agentlimit.Limits
+	directPushes  directPushes
+	directKick    chan struct{}
 }
 
 // New returns a Service.
@@ -186,8 +194,12 @@ func New(o Options) *Service {
 		enforceReports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents),
 		nameReports:    agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents), tryName: o.TryName,
 		namesOpened: map[string]int{}, namesTrying: map[string]bool{}, namesLogin: map[string]string{},
-		nameChecks: agentlimit.New(namesChecks, namesCheckEvery, agentlimit.MaxAgents),
-		nameCalls:  agentlimit.New(namesCalls, namesCallEvery, agentlimit.MaxAgents)}
+		nameChecks:    agentlimit.New(namesChecks, namesCheckEvery, agentlimit.MaxAgents),
+		nameCalls:     agentlimit.New(namesCalls, namesCallEvery, agentlimit.MaxAgents),
+		directCerts:   agentlimit.New(directCerts, directCertEvery, agentlimit.MaxAgents),
+		directReports: agentlimit.New(directReports, directReportEvery, agentlimit.MaxAgents),
+		directPushes:  directPushes{busy: map[string]chan struct{}{}, given: map[string]directGiven{}, opened: map[string]int{}},
+		directKick:    make(chan struct{}, 1)}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

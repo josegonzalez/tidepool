@@ -5605,6 +5605,78 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/hosts/{id}/direct-certificates:
+    post:
+      operationId: createHostDirectCertificate
+      tags: [Hosts]
+      summary: Get a certificate for direct logins to a host
+      description: |
+        Signs one of the caller's registered SSH keys for logins to a host
+        past the gateway (PRD §7.35.4), once the host's agent has its sshd
+        let them in. The certificate is good for this host and login alone,
+        for an hour or until the grant that gives the login ends, and for
+        terminals and commands, not port forwarding. Losing the access ends
+        it before. A host that takes no direct logins, which the `direct` of
+        the host tells, answers `409 direct_unavailable`, a login that
+        depends on break-glass access `409 breakglass_login`, a login the
+        caller may not use `403 login_not_allowed`, a key they haven't
+        registered `403 unknown_key`, their account that can't be made on
+        the host `409 account_failed`, an account with root's uid on a
+        host whose sshd lets that in for no shell (`PermitRootLogin`)
+        `409 root_login_refused`, too many logins and keys in use there
+        `409 too_many_direct_logins`, and a host whose agent doesn't put it
+        in place `502 host_unanswered`. An API token that someone else made
+        for the caller gets none. Audited as `host.direct.certificate`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The host id.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostDirectCertificateRequest"
+      responses:
+        "201":
+          description: The certificate.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDirectCertificate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: The host's agent didn't put the login in place (`host_unanswered`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/hosts/{id}/host-keys:
     parameters:
       - name: id
@@ -5791,7 +5863,7 @@ paths:
       summary: Change a host
       description: |
         Changes a live host's profile (id or name), or an agentless host's
-        address and port; an agent host's address answers `409 agent_host`, and `certificate_names` `host` for one whose agent has its sshd take only its own certificates already `409 names_applied`.
+        address and port, or the direct ones of a host with an agent; an agent host's address answers `409 agent_host`, an agentless one's direct address `409 agentless_host`, and `certificate_names` `host` for one whose agent has its sshd take only its own certificates already `409 names_applied`.
         Audited as `host.update`. Admins only. The body is JSON.
       parameters:
         - name: id
@@ -7423,6 +7495,58 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /agent/host-direct:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    post:
+      operationId: agentHostDirect
+      tags: [Agent]
+      summary: Say whether a host takes direct logins
+      description: |
+        With its certificate as the TLS client certificate, a registered
+        host's agent says whether its sshd takes the certificates of direct
+        logins (PRD §7.35.4), as its plan's `direct` asks for, and what
+        keeps it from that (`problem`). It says so once on each tunnel and
+        when that changes. Until it has, on the tunnel that is open, the
+        control server issues no such certificates. A server's agent answers
+        `403 not_a_host`, a host that isn't registered any more `404
+        unknown_host`, and an agent that says it too often `429
+        rate_limited`. Certificate refusals are as for `/agent/renew`.
+        Served on the agent listener.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentHostDirect"
+      responses:
+        "204":
+          description: Noted.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /agent/store-session:
     servers:
       - url: "https://{host}"
@@ -12657,6 +12781,8 @@ components:
             that, when an agentless host has the same SSH host key, and until
             the agent has reported the host's keys; the agent then takes its
             setting out.
+        direct:
+          $ref: "#/components/schemas/AgentHostDirectPlan"
         login_mode:
           type: string
           enum: [mapped, created, both]
@@ -12697,6 +12823,47 @@ components:
           description: The TLS CA's certificates the agent trusts, PEM.
         heartbeat:
           $ref: "#/components/schemas/AgentHeartbeatPlan"
+    AgentHostDirectPlan:
+      type: object
+      description: The logins that users may use directly on a host, past the gateway (PRD §7.35.4).
+      required: [enabled, revision, logins]
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the agent has sshd take the certificates of direct logins. No login is let in otherwise.
+        revision:
+          type: integer
+          format: int64
+          description: Goes up with each change to the logins. The agent drops a set older than the one it has.
+        logins:
+          type: array
+          maxItems: 256
+          items:
+            $ref: "#/components/schemas/AgentHostDirectLogin"
+    AgentHostDirectLogin:
+      type: object
+      required: [lease, login, agent_forwarding]
+      additionalProperties: false
+      properties:
+        lease:
+          type: string
+          description: The id of the user's lease of the login, which their certificates name.
+        login:
+          type: string
+        agent_forwarding:
+          type: boolean
+    AgentHostDirect:
+      type: object
+      additionalProperties: false
+      required: [ready]
+      properties:
+        ready:
+          type: boolean
+          description: Whether sshd takes the certificates of direct logins.
+        problem:
+          type: string
+          description: What keeps it from that, for admins.
     AgentHostNames:
       type: object
       additionalProperties: false
@@ -16001,6 +16168,8 @@ components:
           type: string
           enum: [pinned, pending, changed]
           description: The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
+        direct:
+          $ref: "#/components/schemas/HostDirect"
         access:
           $ref: "#/components/schemas/HostAccess"
         labels:
@@ -16008,6 +16177,71 @@ components:
           description: Ordered by key.
           items:
             $ref: "#/components/schemas/HostLabel"
+    HostDirect:
+      type: object
+      description: Whether users may log in to the host directly, past the gateway, with certificates from Tidepool (PRD §7.35.4), given for live hosts.
+      required: [available]
+      additionalProperties: false
+      properties:
+        address:
+          type: string
+          description: Where users reach the host themselves, as an admin set it. Tidepool never connects to it.
+        port:
+          type: integer
+          description: The SSH port there, given with the address.
+        available:
+          type: boolean
+          description: Whether users can get such certificates now.
+        reason:
+          type: string
+          enum: [off, agentless, gateway_only, no_address, no_host_key, waiting, failed]
+          description: |
+            Why they can't. `off`: this control server issues none.
+            `agentless`: the host has no agent. `gateway_only`: its profile
+            doesn't have `direct_allowed`, or has problems. `no_address`: no
+            admin set an address. `no_host_key`: no pinned host key.
+            `waiting`: its agent hasn't said that its sshd takes them, as
+            while it isn't connected or is older than direct logins.
+            `failed`: its agent couldn't have sshd take them.
+        error:
+          type: string
+          description: What the agent said, for `failed`. Admins only.
+    HostDirectCertificateRequest:
+      type: object
+      additionalProperties: false
+      required: [login, public_key]
+      properties:
+        login:
+          type: string
+          description: The account to log in to on the host.
+        public_key:
+          type: string
+          description: One of the caller's registered SSH public keys, in authorized_keys form.
+    HostDirectCertificate:
+      type: object
+      additionalProperties: false
+      required: [certificate, login, address, port, host_keys, expires_at, agent_forwarding]
+      properties:
+        certificate:
+          type: string
+          description: The certificate, in the form of a `-cert.pub` file.
+        login:
+          type: string
+        address:
+          type: string
+        port:
+          type: integer
+        host_keys:
+          type: array
+          description: The host's pinned SSH host keys, in authorized_keys form; the host must present one of them.
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        agent_forwarding:
+          type: boolean
+          description: Whether the caller may forward their SSH agent.
     HostAccess:
       type: object
       description: The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
@@ -16191,6 +16425,12 @@ components:
             `host` on an agent-enrolled host is for one whose sshd has
             principals settings or another CA of its own, once they take
             the host's name; elsewhere the agent sees to it.
+        direct_address:
+          type: string
+          description: Where users reach a host with an agent themselves, for direct logins (PRD §7.35.4), with the rules of an agentless host's address; empty takes it away. Tidepool never connects to it.
+        direct_port:
+          type: integer
+          description: The SSH port there; 22 until it is set. A host without a direct address takes none.
     HostDeregistered:
       type: object
       additionalProperties: false

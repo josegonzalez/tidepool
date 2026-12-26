@@ -269,8 +269,9 @@ func (s *Service) AgentConnected(ctx context.Context, id, version string) error 
 	defer s.namesMu.Unlock()
 	s.namesOpened[id]++
 	delete(s.namesLogin, id)
+	s.directPushes.forget(id)
 	if _, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET agent_last_seen_at = ?, agent_version = nullif(?, ''),
-		names_applied = 0, names_error = '', names_opened_at = ? WHERE id = ? AND state = ?`, now, version, now, id, StateActive); err != nil {
+		names_applied = 0, names_error = '', names_opened_at = ?, direct_ready = 0, direct_error = '' WHERE id = ? AND state = ?`, now, version, now, id, StateActive); err != nil {
 		return fmt.Errorf("hosts: recording the agent of %s: %w", id, err)
 	}
 	return nil

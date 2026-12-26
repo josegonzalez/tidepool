@@ -96,6 +96,11 @@ func testHostsCLI(t *testing.T, veraFile string) {
 		t.Errorf("hosts edit = %q", out)
 	}
 	ok(t, "hosts", "edit", "vault", "--profile", "web-servers", "--json")
+	for _, a := range [][]string{{"--direct-address", "vault.internal"}, {"--direct-port", "2222"}, {"--direct-address="}} {
+		if out := fail(t, append([]string{"hosts", "edit", "vault"}, a...)...); !strings.Contains(out, "no agent") {
+			t.Errorf("hosts edit vault %q = %q", a, out)
+		}
+	}
 	fail(t, "hosts", "edit", "vault")
 	fail(t, "hosts", "edit", "nothing", "--port", "22")
 	fail(t, "hosts", "edit", "nas", "--port", "22", "--token-file", veraFile)
