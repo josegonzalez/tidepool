@@ -77,7 +77,7 @@ var (
 	actionPattern    = regexp.MustCompile(`(?s)\{\{-?\s*(\w*).*?\}\}`)
 	attrPattern      = regexp.MustCompile(`\s:?([a-z][a-z0-9-]*)(?:="([^"]*)")?`)
 	tagPattern       = regexp.MustCompile(`<([a-z][a-z0-9]*)((?:[^>"']|"[^"]*"|'[^']*')*)>`)
-	linkPattern      = regexp.MustCompile(`(?:href|src)="(?:\{\{asset "([^"]+)"\}\}|/static/([^"]+)\.[0-9a-f]{12}(\.\w+))"`)
+	linkPattern      = regexp.MustCompile(`^(?:href|src)="(?:\{\{asset "([^"]+)"\}\}|/static/([^"]+)\.[0-9a-f]{12}(\.\w+))"`)
 	componentPattern = regexp.MustCompile(`Alpine\.data\("(\w+)"`)
 	notPattern       = regexp.MustCompile(`:not\([^)]*\)`)
 	selAttrPattern   = regexp.MustCompile(`\[([a-z-]+)(?:="([^"]*)")?\]`)
@@ -108,9 +108,7 @@ type markup struct {
 // an if is there.
 func readMarkup(src string) markup {
 	m := markup{attrs: map[string]bool{}}
-	for _, l := range linkPattern.FindAllStringSubmatch(src, -1) {
-		m.linked = append(m.linked, l[1]+l[2]+l[3])
-	}
+	m.linked = findLinks(src)
 	if strings.Contains(src, "{{") {
 		src = actionPattern.ReplaceAllStringFunc(src, func(a string) string {
 			switch actionPattern.FindStringSubmatch(a)[1] {
@@ -122,7 +120,7 @@ func readMarkup(src string) markup {
 			return dynamic
 		})
 	}
-	for _, t := range tagPattern.FindAllString(src, -1) {
+	for _, t := range findTags(src) {
 		r := readTag(t)
 		for _, a := range r.attrs {
 			m.attrs[a] = true
@@ -130,6 +128,108 @@ func readMarkup(src string) markup {
 		m.elements = append(m.elements, r.element)
 	}
 	return m
+}
+
+// findLinks returns the static files src links, in order. It matches
+// linkPattern only where a link can start, since running it, or
+// tagPattern, over every page the tests fetch took much of their CPU time.
+func findLinks(src string) []string {
+	var out []string
+	for at := 0; ; {
+		i := strings.Index(src[at:], `="`)
+		if i < 0 {
+			return out
+		}
+		i += at
+		at = i + 2
+		for _, name := range []string{"href", "src"} {
+			if !strings.HasSuffix(src[:i], name) {
+				continue
+			}
+			if l := linkPattern.FindStringSubmatch(src[i-len(name):]); l != nil {
+				out = append(out, l[1]+l[2]+l[3])
+				at = i - len(name) + len(l[0])
+			}
+		}
+	}
+}
+
+// findTags returns what tagPattern matches in src: each opening tag, up
+// to the first > outside quotes.
+func findTags(src string) []string {
+	var out []string
+	for at := 0; ; {
+		i := strings.IndexByte(src[at:], '<')
+		if i < 0 {
+			return out
+		}
+		at += i + 1
+		if at == len(src) || src[at] < 'a' || src[at] > 'z' {
+			continue
+		}
+		if end := tagEnd(src, at); end > 0 {
+			out = append(out, src[at-1:end])
+			at = end
+		}
+	}
+}
+
+// tagEnd returns where the tag that src has open at i ends, or 0 when it
+// doesn't.
+func tagEnd(src string, i int) int {
+	for ; i < len(src); i++ {
+		switch c := src[i]; c {
+		case '>':
+			return i + 1
+		case '"', '\'':
+			q := strings.IndexByte(src[i+1:], c)
+			if q < 0 {
+				return 0
+			}
+			i += q + 1
+		}
+	}
+	return 0
+}
+
+// The scanners find what the patterns do, in every template's source and
+// in markup that is cut short or oddly quoted.
+func TestFindMarkup(t *testing.T) {
+	t.Parallel()
+	anywhere := regexp.MustCompile(strings.TrimPrefix(linkPattern.String(), "^"))
+	srcs := []string{
+		"", "<", "<a", "<a>", "a<b>c</b><!-- <i> -->", `<a href="x>y">z`, `<a title='">'><b>`, `<a "<b>`, `<a '<b c="d">`,
+		`<A><a1 b><br/>`, `<x y="<z>">`, "<p\nq>", `href="/static/a.0123456789ab.css"src="/static/b/c.ba9876543210.js"`,
+		`xsrc="/static/a.0123456789ab.js" href="/static/a.css" ="" href="{{asset "d.css"}}"`, `="/static/a.0123456789ab.js"`,
+	}
+	err := fs.WalkDir(embedded, "templates", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(embedded, p)
+		srcs = append(srcs, string(data), actionPattern.ReplaceAllString(string(data), dynamic))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := 0
+	for _, src := range srcs {
+		if got, want := findTags(src), tagPattern.FindAllString(src, -1); !slices.Equal(got, want) {
+			t.Errorf("tags of %.80q: %q, want %q", src, got, want)
+		}
+		var want []string
+		for _, l := range anywhere.FindAllStringSubmatch(src, -1) {
+			want = append(want, l[1]+l[2]+l[3])
+		}
+		if got := findLinks(src); !slices.Equal(got, want) {
+			t.Errorf("links of %.80q: %q, want %q", src, got, want)
+		}
+		links += len(want)
+	}
+	if links < 10 {
+		t.Errorf("only %d links compared", links)
+	}
 }
 
 // tag is an opening tag as readTag reads it: its element, and its
