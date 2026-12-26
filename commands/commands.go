@@ -217,6 +217,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"recordings download": func() (cli.Command, error) {
 			return &RecordingsDownloadCommand{apiCommand: api()}, nil
 		},
+		"recordings play": func() (cli.Command, error) {
+			return &RecordingsPlayCommand{apiCommand: api()}, nil
+		},
 		"recordings hold": func() (cli.Command, error) {
 			return &RecordingsHoldCommand{apiCommand: api()}, nil
 		},

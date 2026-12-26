@@ -1,13 +1,13 @@
 package search
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/josegonzalez/tidepool/internal/recording/castfile"
 )
 
 // Caps on what one recording indexes (PRD §7.30.1): the first MaxOutput
@@ -28,10 +28,6 @@ const (
 	// maxChunks is how many chunks of a recording a rowid range holds.
 	maxChunks = 1 << 16
 )
-
-// maxEventLine is the longest event line read; a longer one, which the
-// recorder never writes but an agent could send, is skipped.
-const maxEventLine = 1 << 20
 
 // maxLine is the longest line kept; the rest of a longer line is
 // dropped, as a line that long is data, not something to search for.
@@ -68,67 +64,26 @@ func Extract(r io.Reader, input bool, command string) (Text, error) {
 	cmds.line(0, commandLine(command))
 	term := &screen{out: out}
 	keys := &keyboard{out: cmds}
-	br := bufio.NewReaderSize(r, 64<<10)
-	header := true
-	for {
-		line, err := readLine(br)
-		if len(line) > 0 && !header {
-			event(line, term, keys, input)
-		}
-		if len(line) > 0 {
-			header = false
-		}
-		if errors.Is(err, io.EOF) || (out.full && (cmds.full || !input)) {
+	events := castfile.NewReader(r)
+	for !out.full || input && !cmds.full {
+		ev, err := events.Next()
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return Text{}, err
+		}
+		switch {
+		case ev.Code == "o":
+			term.write(ev.At, ev.Data)
+		case ev.Code == "i" && input:
+			keys.write(ev.At, ev.Data)
 		}
 	}
 	term.flush()
 	keys.flush()
 	return Text{Output: out.done(), Commands: cmds.done(), OutputBytes: out.total, CommandsBytes: cmds.total,
 		Truncated: out.full || cmds.full}, nil
-}
-
-// readLine reads one line, without its line end. A line past
-// maxEventLine comes back empty, the rest of it read and dropped.
-func readLine(br *bufio.Reader) ([]byte, error) {
-	var buf []byte
-	long := false
-	for {
-		part, err := br.ReadSlice('\n')
-		if !long {
-			if len(buf)+len(part) > maxEventLine {
-				long, buf = true, nil
-			} else {
-				buf = append(buf, part...)
-			}
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		return []byte(strings.TrimRight(string(buf), "\r\n")), err
-	}
-}
-
-// event feeds one event line to the screen or the keyboard.
-func event(line []byte, term *screen, keys *keyboard, input bool) {
-	var ev []json.RawMessage
-	if json.Unmarshal(line, &ev) != nil || len(ev) != 3 {
-		return
-	}
-	var at float64
-	var code, data string
-	if json.Unmarshal(ev[0], &at) != nil || json.Unmarshal(ev[1], &code) != nil || json.Unmarshal(ev[2], &data) != nil {
-		return
-	}
-	switch {
-	case code == "o":
-		term.write(at, data)
-	case code == "i" && input:
-		keys.write(at, data)
-	}
 }
 
 // chunker gathers lines into chunks, collapsing a run of the same line
