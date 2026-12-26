@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -78,6 +79,13 @@ type directSessions struct {
 	applying sync.Mutex
 	// ending waits for the revocations under way.
 	ending sync.WaitGroup
+	// revoking are the accounts whose access was taken away and whose
+	// connections haven't all ended, and how many revocations of each are
+	// under way. noteMu guards it and the note of it on disk.
+	noteMu   sync.Mutex
+	revoking map[revokee]*underWay
+	// uptime is sinceBoot, or a test's.
+	uptime func() time.Duration
 	// homeNotice, when set, is the line written into each new direct
 	// session, "" for none, as a temporary home's warning (§7.9.6).
 	homeNotice func() string
@@ -88,6 +96,9 @@ type directSessions struct {
 	// written; srv serves the recorders.
 	allowed map[string]string
 	srv     *directsession.Server
+	// unheld are the revocations whose held sessions end once spool is
+	// open.
+	unheld []notedRevokee
 
 	spool *recording.Spool
 	// ready is closed once spool is open.
@@ -113,7 +124,7 @@ func newDirectSessions(sys System, stateDir, self, socket string, c clock.Clock,
 		self = DefaultExecutable
 	}
 	d := &directSessions{sys: sys, stateDir: stateDir, self: self, socket: socket, clock: c, log: log, backoff: b,
-		kick: make(chan struct{}, 1), ready: make(chan struct{}), sent: map[string]*sentState{}, gateway: newGatewayConns(sys, c, log)}
+		kick: make(chan struct{}, 1), ready: make(chan struct{}), sent: map[string]*sentState{}, revoking: map[revokee]*underWay{}, uptime: sinceBoot, gateway: newGatewayConns(sys, c, log)}
 	if b, err := os.ReadFile(filepath.Join(stateDir, directStateName)); err == nil { //nolint:gosec // G304: the agent's own state folder
 		_ = json.Unmarshal(b, &d.cfg)
 	}
@@ -198,7 +209,9 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 		// A key logs in only to an account whose login shell runs the
 		// recorder first; an account the account step hasn't made yet
 		// gets its keys once it has (steps.accountReady).
-		err := loginShell{sys: d.sys, self: d.self}.ensure(context.Background(), cfg.Login)
+		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
+		err := loginShell{sys: d.sys, self: d.self}.ensure(ctx, cfg.Login)
+		cancel()
 		if err != nil {
 			if !errors.Is(err, errNoAccount) {
 				d.log.Error("agent: setting the login shell for direct access; no key logs in", slog.String("error", err.Error()))
@@ -213,12 +226,34 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	if p.DirectAgentForwarding != nil && *p.DirectAgentForwarding {
 		opts += ",agent-forwarding"
 	}
-	allowed, err := d.writeKeys(cfg.Login, keys, opts)
+	allowed, file, err := d.keysFile(cfg.Login, keys, opts)
 	if err != nil {
 		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
 		return
 	}
-	d.endChanged(allowed, cfg.Login, cfg.UID)
+	who := revokee{Login: cfg.Login, UID: cfg.UID}
+	d.mu.Lock()
+	revoke := d.allowed != nil && revoked(d.allowed, allowed)
+	d.mu.Unlock()
+	if revoke {
+		// Once the keys are written nothing else tells an agent that takes
+		// this one's place that the connections have to end.
+		d.note(who, d.now())
+	}
+	if err := d.writeKeys(cfg.Login, file); err != nil {
+		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
+		if revoke {
+			// The next plan finds the key taken away again.
+			d.noted(who)
+		}
+		return
+	}
+	d.mu.Lock()
+	d.allowed = allowed
+	d.mu.Unlock()
+	if revoke {
+		d.endAll(who, moment{})
+	}
 }
 
 // settle has the plan being applied and the revocations under way end
@@ -242,37 +277,35 @@ func (d *directSessions) settle() (release func()) {
 	}
 }
 
-// endChanged ends every open direct session of the account when access
-// was taken away: a key deleted (the owner disabled or unlinked leaves
-// none) or a forwarding option lost, as the gateway closes a user's
+// endAll ends every open direct session of the account, whose access was
+// taken away: a key deleted (the owner disabled or unlinked leaves none)
+// or a forwarding option lost, as the gateway closes a user's
 // connections. Sessions are told apart only by the caller's uid, which
 // the user can't forge, so a deleted key ends the owner's other direct
-// sessions too. allowed is each key's options, by fingerprint.
-func (d *directSessions) endChanged(allowed map[string]string, login string, uid int) {
+// sessions too. Those begun after before, when it is set, are left alone.
+// The caller has noted who.
+func (d *directSessions) endAll(who revokee, before moment) {
 	d.mu.Lock()
-	prev, srv := d.allowed, d.srv
-	d.allowed = allowed
+	srv := d.srv
 	d.mu.Unlock()
-	if prev == nil || !revoked(prev, allowed) {
-		return
-	}
 	n := 0
 	if srv != nil {
-		n = srv.End(uid, revokedMsg)
-	}
-	// Sessions an earlier agent left for this one aren't resumed.
-	select {
-	case <-d.ready:
-		n += d.spool.EndHeld(login)
-	default:
+		// Before the connections, so that the user reads why. No recorder
+		// holds it up for long.
+		n = srv.End(who.UID, revokedMsg)
 	}
 	// A connection that only forwards, or the channels a recorder left,
 	// end with the account's sshd connections; the gateway's stay.
-	v := d.gateway.revoke(login, uid)
+	v := d.gateway.revokeBefore(who.Login, who.UID, before.Uptime)
+	held := d.endHeld(who, before)
 	// What sshd was still starting ends in the background: the plan, the
-	// heartbeats and the next revocation don't wait for it.
+	// heartbeats and the next revocation don't wait for it. So do the held
+	// sessions, whose recordings can be long, beside it.
 	d.ending.Go(func() {
+		saved := make(chan int, 1)
+		go func() { saved <- held() }()
 		r := v.finish()
+		n += <-saved
 		if n > 0 || r.ended > 0 {
 			d.log.Info("agent: ended direct sessions whose access was taken away", slog.Int("sessions", n),
 				slog.Int("processes", r.ended))
@@ -284,7 +317,201 @@ func (d *directSessions) endChanged(allowed map[string]string, login string, uid
 		if r.left > 0 {
 			d.log.Warn("agent: sshd processes whose access was taken away haven't ended yet", slog.Int("processes", r.left))
 		}
+		// Those left have been sent their signals: a later agent has
+		// nothing to add, and would end connections made since.
+		d.noted(who)
 	})
+}
+
+// endHeld ends the account's sessions that wait to be resumed, which none
+// is from then on. The caller calls finish to save their ends, which
+// returns how many it ended. A spool that isn't open yet ends them before
+// a recorder can resume one, and the account stays noted until then.
+func (d *directSessions) endHeld(who revokee, before moment) (finish func() int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	select {
+	case <-d.ready:
+		return d.spool.EndHeld(who.Login, before.heldBefore())
+	default:
+		at := before
+		if at.At.IsZero() {
+			at = d.now()
+		}
+		d.note(who, at)
+		d.unheld = append(d.unheld, notedRevokee{revokee: who, moment: before})
+		return func() int { return 0 }
+	}
+}
+
+// revokee is an account whose direct access was taken away.
+type revokee struct {
+	Login string `json:"login"`
+	UID   int    `json:"uid"`
+}
+
+// revokingName is the file in the state folder that names the accounts
+// whose access was taken away and whose connections, or sessions that
+// wait to be resumed, haven't all ended, so that an agent that takes over
+// from one that was killed, stopped or upgraded in between ends them.
+const revokingName = "revoking.json"
+
+// noteMargin is how long after a note's moment a connection may have
+// begun and still be ended for it: the keys are written after the note,
+// and sshd may have read them just before that.
+const noteMargin = 10 * time.Second
+
+// moment is when an account was noted. An agent from before there were
+// notes leaves one there: after a rollback to one, and an upgrade, it
+// says nothing of the connections made since.
+type moment struct {
+	// Uptime is the time since the machine started, which no change of the
+	// clock moves, 0 when it couldn't be told.
+	Uptime time.Duration `json:"uptime"`
+	At     time.Time     `json:"at"`
+}
+
+// now is the moment of a revocation that starts.
+func (d *directSessions) now() moment { return moment{Uptime: d.uptime(), At: d.clock.Now()} }
+
+// heldBefore is the time a held session of the moment may have started
+// by, zero for any. They are told apart by the clock, which may be wrong,
+// but one that is left has lost its connection all the same.
+func (m moment) heldBefore() time.Time {
+	if m.Uptime == 0 {
+		return time.Time{}
+	}
+	return m.At.Add(noteMargin)
+}
+
+// revokingNote is what the file holds.
+type revokingNote struct {
+	// Boot is the boot the note is of ("" when it can't be told), which
+	// no connection outlives.
+	Boot     string         `json:"boot"`
+	Accounts []notedRevokee `json:"accounts"`
+}
+
+// notedRevokee is an account in the note, and when it was noted.
+type notedRevokee struct {
+	revokee
+	moment
+}
+
+// underWay are an account's revocations that aren't over: how many, and
+// when the last was noted, which covers the connections of them all.
+type underWay struct {
+	n    int
+	last moment
+}
+
+// note says that a revocation of the account is under way, noted then.
+func (d *directSessions) note(who revokee, at moment) {
+	d.noteMu.Lock()
+	defer d.noteMu.Unlock()
+	u := d.revoking[who]
+	if u == nil {
+		u = &underWay{last: at}
+		d.revoking[who] = u
+	}
+	u.n++
+	// One whose uptime can't be told covers every connection.
+	if at.Uptime == 0 || (u.last.Uptime != 0 && at.Uptime > u.last.Uptime) {
+		u.last = at
+	}
+	d.saveRevoking()
+}
+
+// noted says that a revocation of the account is over.
+func (d *directSessions) noted(who revokee) {
+	d.noteMu.Lock()
+	defer d.noteMu.Unlock()
+	if d.revoking[who].n--; d.revoking[who].n > 0 {
+		return
+	}
+	delete(d.revoking, who)
+	d.saveRevoking()
+}
+
+// saveRevoking writes the note, or removes it when no revocation is under
+// way. noteMu is held. A revocation goes on without a note that can't be
+// written.
+func (d *directSessions) saveRevoking() {
+	var err error
+	if len(d.revoking) == 0 {
+		if err = os.Remove(filepath.Join(d.stateDir, revokingName)); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+	} else {
+		n := revokingNote{Boot: steps{sys: d.sys}.bootID()}
+		for who, u := range d.revoking {
+			n.Accounts = append(n.Accounts, notedRevokee{revokee: who, moment: u.last})
+		}
+		var b []byte
+		if b, err = json.Marshal(n); err == nil {
+			err = writeFile(d.stateDir, revokingName, b)
+		}
+	}
+	if err != nil {
+		d.log.Error("agent: noting which direct sessions are being ended", slog.String("error", err.Error()))
+	}
+}
+
+// finishRevoking ends the connections an earlier agent was ending when it
+// went away. It is called before the agent serves recorders and connects
+// to sshd for the gateway.
+func (d *directSessions) finishRevoking() {
+	b, err := os.ReadFile(filepath.Join(d.stateDir, revokingName)) //nolint:gosec // G304: the agent's own state folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	var n revokingNote
+	if err == nil {
+		err = json.Unmarshal(b, &n)
+	}
+	if err != nil {
+		// Its account is most likely the one of the last plan.
+		d.log.Error("agent: reading which direct sessions were being ended", slog.String("error", err.Error()))
+		c := d.config()
+		n = revokingNote{Accounts: []notedRevokee{{revokee: revokee{Login: c.Login, UID: c.UID}, moment: moment{At: d.clock.Now()}}}}
+	}
+	boot := steps{sys: d.sys}.bootID()
+	sameBoot := n.Boot != "" && n.Boot == boot
+	rebooted := n.Boot != "" && boot != "" && !sameBoot
+	var list []notedRevokee
+	for _, who := range n.Accounts {
+		why := ""
+		switch {
+		case !loginRE.MatchString(who.Login) || who.UID <= 0:
+			why = "it names no account of the agent's"
+		case rebooted:
+			why = "the machine has restarted since, which ended them"
+		}
+		if why != "" {
+			d.log.Warn("agent: not ending the direct sessions an earlier agent noted", slog.String("login", who.Login),
+				slog.Time("noted", who.At), slog.String("reason", why))
+			continue
+		}
+		if !sameBoot {
+			// The uptime may be another boot's.
+			who.Uptime = 0
+		}
+		list = append(list, who)
+	}
+	if len(list) == 0 {
+		d.noteMu.Lock()
+		defer d.noteMu.Unlock()
+		d.saveRevoking()
+		return
+	}
+	for _, who := range list {
+		d.note(who.revokee, who.moment)
+	}
+	for _, who := range list {
+		d.log.Info("agent: ending the direct sessions an earlier agent hadn't finished ending", slog.String("login", who.Login),
+			slog.Time("noted", who.At))
+		d.endAll(who.revokee, who.moment)
+	}
 }
 
 // revoked reports whether a key of prev is gone from now, or lost an
@@ -308,15 +535,15 @@ func revoked(prev, now map[string]string) bool {
 // revokedMsg is what a direct session ended for a revocation sees.
 const revokedMsg = "access to this server was changed or taken away, so the session ended"
 
-// writeKeys writes an account's keys for direct access, each forced
-// through the session recorder with opts, and returns each key's options
-// by fingerprint.
-func (d *directSessions) writeKeys(login string, keys []string, opts string) (map[string]string, error) {
+// keysFile is an account's keys file for direct access, each key forced
+// through the session recorder with opts, and each key's options by
+// fingerprint.
+func (d *directSessions) keysFile(login string, keys []string, opts string) (map[string]string, string, error) {
 	if !loginRE.MatchString(login) {
-		return nil, fmt.Errorf("the login %q isn't one the agent writes", login)
+		return nil, "", fmt.Errorf("the login %q isn't one the agent writes", login)
 	}
 	if strings.ContainsAny(d.self, "\" \t\n\\") {
-		return nil, fmt.Errorf("the agent's path %q can't be named in authorized_keys", d.self)
+		return nil, "", fmt.Errorf("the agent's path %q can't be named in authorized_keys", d.self)
 	}
 	allowed := map[string]string{}
 	var b strings.Builder
@@ -334,14 +561,19 @@ func (d *directSessions) writeKeys(login string, keys []string, opts string) (ma
 		fmt.Fprintf(&b, "%s,command=\"%s\" %s", opts, directsession.RecorderCommand(d.self), ssh.MarshalAuthorizedKey(pub))
 		allowed[fp] = opts
 	}
+	return allowed, b.String(), nil
+}
+
+// writeKeys writes an account's keys file, unless it is there already.
+func (d *directSessions) writeKeys(login, file string) error {
 	if err := d.sys.MkdirAll(AuthorizedKeysDir, 0o755); err != nil {
-		return nil, err
+		return err
 	}
 	path := AuthorizedKeysDir + "/" + login
-	if old, err := d.sys.ReadFile(path); err == nil && string(old) == b.String() {
-		return allowed, nil
+	if old, err := d.sys.ReadFile(path); err == nil && string(old) == file {
+		return nil
 	}
-	return allowed, d.sys.WriteFile(path, []byte(b.String()), 0o644)
+	return d.sys.WriteFile(path, []byte(file), 0o644)
 }
 
 // openSpool makes the spool and closes what an agent that stopped left
@@ -356,8 +588,15 @@ func (d *directSessions) openSpool() error {
 	if err := sp.Recover(); err != nil {
 		return err
 	}
+	d.mu.Lock()
 	d.spool = sp
+	unheld := d.unheld
 	close(d.ready)
+	d.mu.Unlock()
+	for _, who := range unheld {
+		sp.EndHeld(who.Login, who.heldBefore())()
+		d.noted(who.revokee)
+	}
 	return nil
 }
 

@@ -163,10 +163,11 @@ const maxResumeFails = 3
 
 // heldSession is a session waiting for its wrapper after a restart.
 type heldSession struct {
-	timer clock.Timer
-	login string
+	timer   clock.Timer
+	login   string
+	started time.Time
 	// fails counts failed attempts to resume it. busy is set while an
-	// attempt reads and reopens it; expired is set when its window ended
+	// attempt reads and reopens it, or its end is saved; expired is set when its window ended
 	// meanwhile, and gone when its account's access was taken away.
 	fails               int
 	busy, expired, gone bool
@@ -175,13 +176,13 @@ type heldSession struct {
 // hold keeps an open session of login for its wrapper for ResumeWindow,
 // then ends it. A failed attempt to resume it doesn't restart the
 // window.
-func (sp *Spool) hold(id, login string) {
+func (sp *Spool) hold(id, login string, started time.Time) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if _, ok := sp.held[id]; ok {
 		return
 	}
-	sp.held[id] = &heldSession{login: login, timer: sp.svc.clk.AfterFunc(sp.o.ResumeWindow, func() { sp.expire(id) })}
+	sp.held[id] = &heldSession{login: login, started: started, timer: sp.svc.clk.AfterFunc(sp.o.ResumeWindow, func() { sp.expire(id) })}
 }
 
 // expire ends a held session whose wrapper didn't come back; one an
@@ -268,27 +269,35 @@ func (sp *Spool) release(id string, resumed, failed bool, undo func()) bool {
 	return false
 }
 
-// EndHeld ends login's held sessions, as when its access is taken away:
-// none of them may be resumed.
-func (sp *Spool) EndHeld(login string) int {
+// EndHeld ends login's held sessions that started by before, or all when
+// it is zero, as when its access is taken away. Once it returns none of
+// them may be resumed. The caller calls finish to save their ends, which
+// reads their recordings and returns how many sessions it ended. They
+// stay held, and busy, until then, so nothing else ends them meanwhile.
+func (sp *Spool) EndHeld(login string, before time.Time) (finish func() int) {
 	sp.mu.Lock()
 	var ids []string
 	for id, h := range sp.held {
-		if h.login != login {
+		if h.login != login || (!before.IsZero() && h.started.After(before)) {
 			continue
 		}
 		h.gone = true
 		if !h.busy {
-			delete(sp.held, id)
+			h.busy = true
 			h.timer.Stop()
 			ids = append(ids, id)
 		}
 	}
 	sp.mu.Unlock()
-	for _, id := range ids {
-		sp.endID(id)
+	return func() int {
+		for _, id := range ids {
+			sp.endID(id)
+			sp.mu.Lock()
+			delete(sp.held, id)
+			sp.mu.Unlock()
+		}
+		return len(ids)
 	}
-	return len(ids)
 }
 
 // end ends a session no tap records: its recording is cut to its last
@@ -475,7 +484,7 @@ func (sp *Spool) Recover() error {
 			continue
 		}
 		if e.Resume != nil && sp.o.ResumeWindow > 0 && sp.cut(e) == nil {
-			sp.hold(e.ID, e.Login)
+			sp.hold(e.ID, e.Login, e.StartedAt)
 			continue
 		}
 		if err := sp.endEntry(e); err != nil {

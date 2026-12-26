@@ -64,6 +64,15 @@ const (
 	endFor = 5 * time.Second
 	endMin = 5 * time.Millisecond
 	endMax = 100 * time.Millisecond
+	// untitledWait is how long after a process of root's had no title it
+	// is looked at again, up to untitledTries times: one that is running a
+	// new program has none for a moment.
+	untitledWait  = 20 * time.Millisecond
+	untitledTries = 5
+	// killAfter is when a revocation kills the account's processes that
+	// are still there: a stopped one takes no other signal until its
+	// user has it go on.
+	killAfter = 2 * time.Second
 	// maxSSHDDepth is more than the processes between a connection's
 	// monitor and any other of its processes.
 	maxSSHDDepth = 8
@@ -298,6 +307,9 @@ type revocation struct {
 	g     *gatewayConns
 	login string
 	uid   int
+	// before leaves alone the connections whose sshd process started later
+	// than that after the machine did, 0 for none.
+	before time.Duration
 	// monitors are the connections to end, by their monitors, and served
 	// those that had a process of the account's: such a monitor ends by
 	// itself once that does.
@@ -310,7 +322,16 @@ type revocation struct {
 // revoke lists the account's connections and ends the direct ones. The
 // caller calls finish for what sshd was still starting.
 func (g *gatewayConns) revoke(login string, uid int) *revocation {
-	v := &revocation{g: g, login: login, uid: uid, monitors: map[procID]bool{}, served: map[procID]bool{}, told: map[procID]bool{}}
+	return g.revokeBefore(login, uid, 0)
+}
+
+// revokeBefore is revoke for the connections begun until noteMargin after
+// uptime, or all when it is 0.
+func (g *gatewayConns) revokeBefore(login string, uid int, uptime time.Duration) *revocation {
+	if uptime > 0 {
+		uptime += noteMargin
+	}
+	v := &revocation{g: g, login: login, uid: uid, before: uptime, monitors: map[procID]bool{}, served: map[procID]bool{}, told: map[procID]bool{}}
 	v.look(true)
 	return v
 }
@@ -319,10 +340,13 @@ func (g *gatewayConns) revoke(login string, uid int) *revocation {
 // ends what they left. A monitor that gets the signal while it forks the
 // user's process still finishes the fork, and the child, which doesn't
 // get the signal, can show only after the next listing. Once the monitor
-// is gone the child has to show, under pid 1. It waits at most endFor.
+// is gone the child has to show, under pid 1. The account's processes
+// that are still there after killAfter are killed. It waits at most
+// endFor.
 func (v *revocation) finish() endedConnections {
 	c := v.g.clock
-	until := c.Now().Add(endFor)
+	start := c.Now()
+	until, kill := start.Add(endFor), start.Add(killAfter)
 	for wait := endMin; ; wait = min(2*wait, endMax) {
 		// Looked at before the listing, so the listing shows what the
 		// last of them left.
@@ -334,7 +358,21 @@ func (v *revocation) finish() endedConnections {
 			v.r.left = v.left()
 			return v.r
 		}
+		if !c.Now().Before(kill) {
+			v.kill()
+		}
 		<-c.After(wait)
+	}
+}
+
+// kill kills the account's processes that were sent the signal and still
+// run. The monitors are root's, which the user can't stop, and end once
+// their user's process has.
+func (v *revocation) kill() {
+	for id := range v.told {
+		if p, ok := readSSHD(v.g.sys, id.pid); ok && p.procID == id && p.uid != 0 {
+			v.signal(p, syscall.SIGKILL)
+		}
 	}
 }
 
@@ -361,19 +399,31 @@ func (v *revocation) look(first bool) bool {
 		sshdProcess
 		alone bool
 	}
-	var users, monitors []found
+	var users, monitors, untitled []found
 	for _, p := range sshdProcesses(v.g.sys) {
 		user := p.uid == v.uid
-		if !user && (p.uid != 0 || !p.monitors(v.login)) {
+		if p.others(v.login, v.uid) {
 			continue
 		}
 		chain := v.g.chain(p)
+		// A process of root's whose title can't be read may be the
+		// account's monitor, unless no sshd is above it, as the listener.
+		unknownTitle := !user && p.title == ""
+		if unknownTitle && len(chain) == 1 {
+			continue
+		}
 		if v.g.serves(chain) {
 			continue
 		}
 		// The process of root's next above the account's is its monitor.
-		if i := slices.IndexFunc(chain, func(p sshdProcess) bool { return p.uid == 0 }); i >= 0 {
-			if first {
+		i := slices.IndexFunc(chain, func(p sshdProcess) bool { return p.uid == 0 })
+		// The connection began with its monitor, whose process can be much
+		// older than the account's.
+		if v.before > 0 && chain[max(i, 0)].startedAfter(v.before) {
+			continue
+		}
+		if i >= 0 {
+			if first && !unknownTitle {
 				v.monitors[chain[i].procID] = true
 			}
 			if user {
@@ -384,6 +434,10 @@ func (v *revocation) look(first bool) bool {
 		// Where a connection's monitor is itself right under pid 1 it may
 		// be a new connection, which is ended rather than let one through.
 		alone := len(chain) == 1
+		if unknownTitle && (first || v.monitors[p.procID]) {
+			untitled = append(untitled, found{p, false})
+			continue
+		}
 		if !first && !alone && !slices.ContainsFunc(chain, func(p sshdProcess) bool { return v.monitors[p.procID] }) {
 			continue
 		}
@@ -395,9 +449,9 @@ func (v *revocation) look(first bool) bool {
 		}
 	}
 	sent := false
-	for _, p := range append(users, monitors...) {
-		if v.told[p.procID] || (p.uid == 0 && v.served[p.procID]) || !v.tell(p.sshdProcess) {
-			continue
+	end := func(p found) {
+		if v.told[p.procID] || (p.uid == 0 && v.served[p.procID]) || !v.signal(p.sshdProcess, syscall.SIGTERM) {
+			return
 		}
 		sent = true
 		v.told[p.procID] = true
@@ -406,27 +460,70 @@ func (v *revocation) look(first bool) bool {
 			v.r.unsure++
 		}
 	}
+	for _, p := range append(users, monitors...) {
+		end(p)
+	}
+	for range untitledTries {
+		// Most have their title by now, which signal reads again.
+		if !slices.ContainsFunc(untitled, func(p found) bool {
+			now, ok := readSSHD(v.g.sys, p.pid)
+			return ok && now.procID == p.procID && now.uid == 0 && now.title == ""
+		}) {
+			break
+		}
+		<-v.g.clock.After(untitledWait)
+	}
+	for _, p := range untitled {
+		if now, ok := readSSHD(v.g.sys, p.pid); !ok || now.procID != p.procID || now.others(v.login, v.uid) {
+			continue
+		}
+		v.monitors[p.procID] = true
+		end(p)
+	}
 	return sent
 }
 
-// tell sends p the signal, unless it is gone or the gateway's by then.
-func (v *revocation) tell(p sshdProcess) bool {
+// others reports whether a process is neither the account's nor a
+// monitor of it: another user's, or root's with a title that doesn't name
+// login. One of root's whose title can't be read may be the account's.
+func (p sshdProcess) others(login string, uid int) bool {
+	if p.uid != 0 {
+		return p.uid != uid
+	}
+	return p.title != "" && !p.monitors(login)
+}
+
+// signal sends p the signal, unless it is gone or the gateway's by then.
+func (v *revocation) signal(p sshdProcess, sig syscall.Signal) bool {
 	sent := false
-	err := v.g.sys.SignalIf(p.pid, syscall.SIGTERM, func() bool {
+	err := v.g.sys.SignalIf(p.pid, sig, func() bool {
 		// The pid is held now, so what is read is of the process the
 		// signal goes to.
 		now, ok := readSSHD(v.g.sys, p.pid)
-		sent = ok && now.procID == p.procID && !v.g.serves(v.g.chain(now))
+		sent = ok && now.procID == p.procID && !now.others(v.login, v.uid) && !v.g.serves(v.g.chain(now))
 		return sent
 	})
 	return err == nil && sent
 }
 
+// clockTicks is how many units of a process's start time in /proc make a
+// second: Linux's USER_HZ, 100 on every architecture Go runs on.
+const clockTicks = 100
+
+// startedAfter reports whether the process started later than uptime
+// after the machine did, false when its start can't be read.
+func (id procID) startedAfter(uptime time.Duration) bool {
+	ticks, err := strconv.ParseInt(id.start, 10, 64)
+	return err == nil && ticks > int64(uptime/(time.Second/clockTicks))
+}
+
 // sshdProcess is a process named as one of sshd's.
 type sshdProcess struct {
 	procID
-	name, title string
-	ppid, uid   int
+	name string
+	// title is a process of root's.
+	title     string
+	ppid, uid int
 }
 
 // readSSHD reads the process pid, ok false when it is gone, dead or
@@ -450,13 +547,18 @@ func readSSHD(sys System, pid int) (p sshdProcess, ok bool) {
 	if p.ppid, err = strconv.Atoi(f[1]); err != nil {
 		return p, false
 	}
-	// The title before the uid: a child sshd forks for the user takes the
-	// user's uid first and changes the title it has from the monitor
-	// after, so what is read is the monitor's title, the user's uid, or
-	// both, but never neither.
+	// Only a process of root's has its title read: the kernel takes it from
+	// the process's memory, which its user could have the read wait for.
+	if p.uid = procUID(sys, pid); p.uid != 0 {
+		return p, p.uid > 0
+	}
 	if b, err := readProc(sys, strconv.Itoa(pid), "cmdline"); err == nil {
 		p.title = string(b)
 	}
+	// The uid again, after the title: a child sshd forks for the user takes
+	// the user's uid first and changes the title it has from the monitor
+	// after, so what is read is the monitor's title, the user's uid, or
+	// both, but never neither.
 	p.uid = procUID(sys, pid)
 	return p, p.uid >= 0
 }

@@ -93,7 +93,7 @@ func TestNoticeStalls(t *testing.T) {
 	taps := &tapper{taps: make(chan *fakeTap, 4)}
 	path := filepath.Join(socketDir(t), "run", "s.sock")
 	srv, _ := serve(t, path, taps, nil)
-	srv.noticeBy = func() time.Time {
+	srv.writeBy = func() time.Time {
 		if late.Load() {
 			return time.Unix(0, 0)
 		}

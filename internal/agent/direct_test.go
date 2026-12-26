@@ -122,11 +122,11 @@ func TestDirectApplyWritesKeys(t *testing.T) {
 		t.Errorf("policy = %q", e.d.config().Policy)
 	}
 	// Logins and paths the agent won't write.
-	if _, err := e.d.writeKeys("../root", nil, "restrict"); err == nil {
+	if _, _, err := e.d.keysFile("../root", nil, "restrict"); err == nil {
 		t.Error("wrote a bad login")
 	}
 	e.d.self = `/bin/a "b`
-	if _, err := e.d.writeKeys("ada", nil, "restrict"); err == nil {
+	if _, _, err := e.d.keysFile("ada", nil, "restrict"); err == nil {
 		t.Error("wrote a path with a quote")
 	}
 	e.d.self = DefaultExecutable

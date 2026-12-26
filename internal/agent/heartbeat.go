@@ -63,11 +63,17 @@ func heartbeatEvery(hp gen.AgentHeartbeatPlan) time.Duration {
 type probe struct {
 	sys System
 	now func() time.Time
+	// cmdlines reads the command lines of sshd's processes, within
+	// wait, or cmdlineWait when it is 0.
+	cmdlines cmdlines
+	wait     time.Duration
 
 	mu sync.Mutex
 	// cpu are the CPU's counters as they were read, oldest first, over
 	// the window.
 	cpu []cpuSample
+	// sessions is the last count of them all.
+	sessions int
 }
 
 type cpuSample struct {
@@ -78,8 +84,8 @@ type cpuSample struct {
 // beat is a heartbeat with the signals the plan enables.
 func (p *probe) beat(hp gen.AgentHeartbeatPlan) gen.AgentHeartbeatMessage {
 	m := gen.AgentHeartbeatMessage{}
-	pids := p.processes()
-	m.Sessions = sessions(pids)
+	pids, all := p.processes()
+	m.Sessions = p.count(sessions(pids), all)
 	for _, sig := range hp.Signals {
 		switch sig {
 		case gen.AgentHeartbeatPlanSignalsInput:
@@ -106,13 +112,34 @@ type process struct {
 	ssh  bool
 }
 
-// processes reads every process's name and the start of its command line.
-func (p *probe) processes() []process {
+// count is the sessions to report when n were counted. While some of
+// sshd's processes can't be read, that is no fewer than the last time all
+// could, and no fewer than one: someone may be logged in, and a server
+// without sessions is stopped as idle.
+func (p *probe) count(n int, all bool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if all {
+		p.sessions = n
+		return n
+	}
+	return max(n, p.sessions, 1)
+}
+
+// processes reads every process's name, and whether one named as sshd's
+// is a session's. all is false when that couldn't be told for some.
+func (p *probe) processes() (out []process, all bool) {
 	entries, err := p.sys.ReadDir(procDir)
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	var out []process
+	wait := p.wait
+	if wait == 0 {
+		wait = cmdlineWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	all = true
 	for _, e := range entries {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
@@ -121,10 +148,15 @@ func (p *probe) processes() []process {
 		if err != nil {
 			continue
 		}
-		cmdline, _ := readProc(p.sys, e.Name(), "cmdline")
-		out = append(out, process{comm: strings.TrimSpace(string(comm)), ssh: sshSession(cmdline)})
+		pr := process{comm: strings.TrimSpace(string(comm))}
+		if sshdNames[pr.comm] {
+			cmdline, ok := p.cmdlines.read(ctx, p.sys, e.Name())
+			pr.ssh = sshSession(cmdline)
+			all = all && ok
+		}
+		out = append(out, pr)
 	}
-	return out
+	return out, all
 }
 
 // sshSession reports whether a command line is of one of sshd's

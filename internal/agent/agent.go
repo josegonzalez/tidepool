@@ -351,9 +351,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	// A dotfiles run the owner asked for ends with the agent.
 	a.life.Store(&ctx)
 	defer a.dots.Wait()
-	// A revocation goes on to its end, a few seconds at most: the next
-	// agent wouldn't know of it.
+	// A revocation goes on to its end, a few seconds at most, so that it
+	// doesn't wait for the next agent, which finishes one cut short.
 	defer a.direct.ending.Wait()
+	a.direct.finishRevoking()
 	a.resumeUpgrade()
 	defer a.stopUpgrade()
 	sctx, stopSSHD := context.WithCancel(ctx)
