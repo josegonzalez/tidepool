@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -59,8 +60,16 @@ const (
 	// ownSystemd is the first systemd whose sockets can be in another network
 	// namespace. One before it would have the socket listen for everyone.
 	ownSystemd = 242
-	// ownMaxConns is more connections than a tunnel has.
-	ownMaxConns = 4 * 64
+	// ownMaxConns is far more than a tunnel's connections, and what users
+	// can have left of earlier ones within ownLeft: past it, systemd turns
+	// the gateway away.
+	ownMaxConns = 1 << 16
+	// ownLeft is what the processes of a connection have to end by
+	// themselves once it closed.
+	ownLeft = 10 * time.Second
+	// ownLogName is the log, in the agent's state folder, of the sshds that
+	// it starts, where the listener writes its own to stderr.
+	ownLogName = "sshd-gateway.log"
 )
 
 // sshdHost is what ownSSHD asks of the kernel.
@@ -89,6 +98,12 @@ type ownSSHD struct {
 	// from is the listener whose options opts are.
 	from *sshdListener
 	opts []string
+	// stderr is whether that listener logs to its stderr.
+	stderr bool
+	// limitsOf is the listener whose unit was looked at for limits, and
+	// swept is set once what earlier agents left was looked for.
+	limitsOf procID
+	swept    bool
 	// units is the service unit in place, "" for none by this agent.
 	units string
 	// failed is why the private listener isn't there, at the time tried.
@@ -96,6 +111,8 @@ type ownSSHD struct {
 	tried  time.Time
 	// gone is set when nothing answered on the private listener.
 	gone atomic.Bool
+	// leftFor is ownLeft, or less in a test.
+	leftFor time.Duration
 
 	sayMu sync.Mutex
 	// said is the last failure that was logged.
@@ -103,7 +120,7 @@ type ownSSHD struct {
 }
 
 func newOwnSSHD(sys System, dir string, c clock.Clock, log *slog.Logger, off func() bool) *ownSSHD {
-	return &ownSSHD{steps: steps{sys: sys, stateDir: dir, clock: c}, host: kernel{}, log: log, connect: (&net.Dialer{}).DialContext, off: off}
+	return &ownSSHD{steps: steps{sys: sys, stateDir: dir, clock: c}, host: kernel{}, log: log, connect: (&net.Dialer{}).DialContext, off: off, leftFor: ownLeft}
 }
 
 // ownConn is a connection to an sshd of the gateway's own.
@@ -246,9 +263,16 @@ func (o *ownSSHD) prepare(ctx context.Context) (sshd string, opts []string, priv
 	if err := o.readOptions(ctx, systemctl); err != nil {
 		return "", nil, false, err
 	}
+	if systemctl != "" && !o.swept {
+		// Before the first connection of this agent.
+		o.swept = true
+		o.sweep(ctx, systemctl)
+	}
 	// While no sshd is seen the unit in place is the one to use.
 	if systemctl != "" && o.from != nil {
-		err = o.setUp(ctx, systemctl, o.steps.runningSSHD(sshd))
+		if err = o.setUp(ctx, systemctl, o.steps.runningSSHD(sshd)); err == nil {
+			o.sayLimits(ctx, systemctl)
+		}
 	} else if systemctl == "" {
 		sshd = o.steps.runningSSHD(sshd)
 	}
@@ -289,6 +313,7 @@ func (o *ownSSHD) readOptions(ctx context.Context, systemctl string) error {
 		return fmt.Errorf("the agent sees no sshd that listens on port %d, whose options it could use", sshdPort)
 	}
 	var opts []string
+	stderr := false
 	for i, l := range ls {
 		b, err := readProc(o.steps.sys, strconv.Itoa(l.pid), "cmdline")
 		if err != nil {
@@ -299,8 +324,10 @@ func (o *ownSSHD) readOptions(ctx context.Context, systemctl string) error {
 			return fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
 		}
 		opts = got
+		e, _ := sshdOptions(string(b), "e")
+		stderr = len(e) > 0 && !slices.Contains(opts, "-E")
 	}
-	o.from, o.opts = &ls[0], opts
+	o.from, o.opts, o.stderr = &ls[0], opts, stderr
 	return nil
 }
 
@@ -332,7 +359,7 @@ func ownUnits(sshd string, opts []string) (socket, service string) {
 	}
 	socket = "# Made by the Tidepool agent.\n[Unit]\nDescription=Tidepool gateway's sshd\n\n" +
 		"[Socket]\nListenStream=" + sshdAddr + "\nNetworkNamespacePath=" + ownNet + "\nAccept=yes\n" +
-		// The tunnel and the gateway bound the connections. Past systemd's own
+		// The tunnel and the gateway bound the connections. Past systemd's
 		// limit on how often, the socket would close for good.
 		"MaxConnections=" + strconv.Itoa(ownMaxConns) + "\nMaxConnectionsPerSource=0\nTriggerLimitIntervalSec=0\n"
 	service = "# Made by the Tidepool agent.\n[Unit]\nDescription=Tidepool gateway's sshd\nCollectMode=inactive-or-failed\n\n" +
@@ -376,21 +403,15 @@ func (o *ownSSHD) setUp(ctx context.Context, systemctl, sshd string) error {
 		if err := o.host.makeNet(ownNet); err != nil {
 			return fmt.Errorf("making a network namespace: %w", err)
 		}
-		changed := false
 		for name, text := range map[string]string{ownSocket: socket, ownService: service} {
-			c, err := o.steps.writeIfChanged(filepath.Join(ownUnitDir, name), []byte(text), 0o644)
-			if err != nil {
+			if _, err := o.steps.writeIfChanged(filepath.Join(ownUnitDir, name), []byte(text), 0o644); err != nil {
 				return err
 			}
-			changed = changed || c
 		}
-		// Also when nothing changed: an earlier agent's may be in a namespace
-		// that is gone. Connections it took go on.
-		verbs := [][]string{{"restart", ownSocket}}
-		if changed {
-			verbs = [][]string{{"daemon-reload"}, {"restart", ownSocket}}
-		}
-		for _, args := range verbs {
+		// Also when nothing changed: systemd may not have read what an earlier
+		// try wrote, and an earlier agent's socket may be in a namespace that is
+		// gone. Connections it took go on.
+		for _, args := range [][]string{{"daemon-reload"}, {"restart", ownSocket}} {
 			out := newTail(maxStepOutput)
 			if err := sys.Run(ctx, out, systemctl, args...); err != nil {
 				return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(out.String()))
@@ -405,6 +426,92 @@ func (o *ownSSHD) setUp(ctx context.Context, systemctl, sshd string) error {
 	o.failed, o.units = nil, service
 	o.gone.Store(false)
 	return nil
+}
+
+// sayLimits logs that an admin's settings for the listener's service don't
+// reach the gateway's logins, once for each listener. o.mu is held.
+func (o *ownSSHD) sayLimits(ctx context.Context, systemctl string) {
+	id := procID{o.from.pid, o.from.start}
+	if o.limitsOf == id {
+		return
+	}
+	o.limitsOf = id
+	b, err := readProc(o.steps.sys, strconv.Itoa(id.pid), "cgroup")
+	if err != nil {
+		return
+	}
+	for line := range strings.Lines(string(b)) {
+		unit := path.Base(strings.TrimSpace(line))
+		if !strings.HasSuffix(unit, ".service") {
+			continue
+		}
+		out := newTail(maxStepOutput)
+		if o.steps.sys.Run(ctx, out, systemctl, "show", "--property=FragmentPath,DropInPaths", "--value", unit) != nil {
+			return
+		}
+		// Not those that the system came with, in /usr/lib.
+		files := slices.DeleteFunc(strings.Fields(out.String()), func(f string) bool {
+			return !strings.HasPrefix(f, "/etc/systemd/") && !strings.HasPrefix(f, ownUnitDir)
+		})
+		if len(files) > 0 {
+			o.log.Warn("agent: the settings of sshd's service don't apply to logins through the gateway; give "+ownService+" those that should",
+				slog.String("service", unit), slog.Any("files", files))
+		}
+		return
+	}
+}
+
+// A user can have root's sshd process of their connection, its monitor,
+// wait for ever, by stopping the process of their own that it waits for.
+// Nothing would end it once the connection closed, and systemd counts it.
+
+// left has a connection's monitor end that is still there a while after
+// the connection closed.
+func (o *ownSSHD) left(monitor procID) {
+	go func() {
+		<-o.steps.clock.After(o.leftFor)
+		// The monitor ends as it always does once the user's process has. What
+		// the session runs descends from that one, and goes on.
+		for _, p := range sshdProcesses(o.steps.sys) {
+			if p.ppid == monitor.pid && p.uid != 0 {
+				o.end(p.procID, func(now sshdProcess) bool {
+					up, ok := readSSHD(o.steps.sys, now.ppid)
+					return ok && up.procID == monitor && now.uid != 0
+				})
+			}
+		}
+		<-o.steps.clock.After(o.leftFor)
+		o.end(monitor, func(now sshdProcess) bool { return now.uid == 0 })
+	}()
+}
+
+// end kills the process, unless it is gone or not what ok wants.
+func (o *ownSSHD) end(id procID, ok func(now sshdProcess) bool) {
+	sent := false
+	err := o.steps.sys.SignalIf(id.pid, syscall.SIGKILL, func() bool {
+		now, there := readSSHD(o.steps.sys, id.pid)
+		sent = there && now.procID == id && ok(now)
+		return sent
+	})
+	if sent {
+		o.log.Info("agent: ended an sshd process that stayed after the gateway's connection closed", slog.Int("pid", id.pid), slog.Any("error", err))
+	}
+}
+
+// sweep has the monitors end that an earlier agent's connections left:
+// those closed with that agent.
+func (o *ownSSHD) sweep(ctx context.Context, systemctl string) {
+	out := newTail(maxStepOutput)
+	if o.steps.sys.Run(ctx, out, systemctl, "show", "--property=MainPID", "--value", strings.Replace(ownService, "@", "@*", 1)) != nil {
+		return
+	}
+	for _, f := range strings.Fields(out.String()) {
+		if pid, err := strconv.Atoi(f); err == nil && pid > 1 {
+			if p, ok := readSSHD(o.steps.sys, pid); ok && p.uid == 0 {
+				o.left(p.procID)
+			}
+		}
+	}
 }
 
 // private connects to the private listener.
@@ -435,6 +542,15 @@ func (o *ownSSHD) direct(sshd string, opts []string) (*ownConn, error) {
 	}
 	if err := o.steps.privsepDir(); err != nil {
 		return nil, err
+	}
+	if o.stderr {
+		// Its own stderr leads nowhere, and by default it logs to a syslog
+		// that nothing may read here.
+		name := filepath.Join(o.steps.stateDir, ownLogName)
+		if fi, err := os.Stat(name); err == nil && fi.Size() > maxSSHDLog {
+			_ = os.Truncate(name, 0)
+		}
+		opts = append(opts, "-E", name)
 	}
 	ours, theirs, err := tcpPair()
 	if err != nil {
@@ -526,8 +642,8 @@ func pairOn(l *net.TCPListener) (ours net.Conn, theirs *os.File, err error) {
 }
 
 // adopt waits for the sshds that this process started before it became
-// this agent by an upgrade, so they don't stay as zombies, and returns how
-// many there are.
+// this agent by an upgrade, so they don't stay as zombies, and has those
+// end that stay. It returns how many there are.
 func (o *ownSSHD) adopt() int {
 	n := 0
 	self := os.Getpid()
@@ -542,6 +658,9 @@ func (o *ownSSHD) adopt() int {
 		if p, err := os.FindProcess(pid); err == nil {
 			n++
 			go func() { _, _ = p.Wait() }()
+		}
+		if p, ok := readSSHD(o.steps.sys, pid); ok && p.uid == 0 {
+			o.left(p.procID)
 		}
 	}
 	return n

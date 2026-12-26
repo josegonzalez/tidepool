@@ -59,7 +59,7 @@ func (kernel) makeNet(path string) error {
 		return err
 	}
 	done := make(chan error, 1)
-	go func() { done <- newNet(path) }()
+	go func() { done <- offMain(func() error { return newNet(path) }) }()
 	return <-done
 }
 

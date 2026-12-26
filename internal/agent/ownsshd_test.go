@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -57,6 +59,10 @@ type ownFixture struct {
 	// version is systemd's, and restart why restarting a unit fails.
 	version string
 	restart error
+	// reload is why systemd doesn't read its units, and shows what
+	// "systemctl show" prints.
+	reload error
+	shows  string
 }
 
 func newOwn(t *testing.T, args ...string) *ownFixture {
@@ -77,7 +83,7 @@ func (f *ownFixture) child(pid int) {
 
 // next is a new agent on the machine.
 func (f *ownFixture) next(t *testing.T) {
-	f.own = newOwnSSHD(HostSystem{Root: f.Root, Command: f.Run}, t.TempDir(), f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), func() bool { return f.off })
+	f.own = newOwnSSHD(HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}, t.TempDir(), f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), func() bool { return f.off })
 	f.own.host = f.host
 }
 
@@ -89,6 +95,13 @@ func (f *ownFixture) systemd(t *testing.T) {
 	f.Handle("systemctl", func(_ context.Context, out io.Writer, args []string) error {
 		if args[0] == "--version" {
 			_, _ = io.WriteString(out, "systemd "+f.version+" (test)\n+PAM\n")
+		}
+		if args[0] == "show" {
+			_, _ = io.WriteString(out, f.shows)
+		}
+		if args[0] == "daemon-reload" && f.reload != nil {
+			_, _ = io.WriteString(out, "no reply\n")
+			return f.reload
 		}
 		if args[0] == "restart" && f.restart != nil {
 			_, _ = io.WriteString(out, "bad unit\n")
@@ -220,7 +233,9 @@ func TestOwnSSHDPrivate(t *testing.T) {
 	f.systemd(t)
 	ran := func(want ...string) {
 		t.Helper()
-		got := slices.DeleteFunc(f.Ran(), func(c string) bool { return !strings.HasPrefix(c, "systemctl") || c == "systemctl --version" })
+		got := slices.DeleteFunc(f.Ran(), func(c string) bool {
+			return !strings.HasPrefix(c, "systemctl") || c == "systemctl --version" || strings.HasPrefix(c, "systemctl show")
+		})
 		if !slices.Equal(got, want) {
 			t.Errorf("ran %q, want %q", got, want)
 		}
@@ -255,7 +270,7 @@ func TestOwnSSHDPrivate(t *testing.T) {
 	ran(reload, restart, active)
 	f.SSHD(sshdPort, args...)
 	f.greet(t)
-	ran(reload, restart, active, restart)
+	ran(reload, restart, active, reload, restart)
 
 	// One that nothing answers on is set up again.
 	f.own.connect = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused") }
@@ -264,7 +279,7 @@ func TestOwnSSHDPrivate(t *testing.T) {
 	}
 	f.own.connect = connect
 	f.greet(t)
-	ran(reload, restart, active, restart, restart)
+	ran(reload, restart, active, reload, restart, reload, restart)
 	if f.warnings() != 1 {
 		t.Errorf("logged %s", f.logs)
 	}
@@ -279,6 +294,7 @@ func TestOwnSSHDSetUpFails(t *testing.T) {
 	}{
 		"namespace": {func(f *ownFixture) { f.host.makes = errors.New("not permitted") }, func(f *ownFixture) { f.host.makes = nil }, "not permitted"},
 		"systemctl": {func(f *ownFixture) { f.restart = errors.New("exit status 1") }, func(f *ownFixture) { f.restart = nil }, "bad unit"},
+		"reload":    {func(f *ownFixture) { f.reload = errors.New("exit status 1") }, func(f *ownFixture) { f.reload = nil }, "no reply"},
 		"systemd":   {func(f *ownFixture) { f.version = "239" }, func(f *ownFixture) { f.version = "242" }, "this is 239"},
 		"a file":    {func(f *ownFixture) { f.Write(ownUnitDir+"/"+ownSocket+"/x", "") }, func(f *ownFixture) { f.RemoveAll(ownUnitDir + "/" + ownSocket) }, "setting up"},
 	} {
@@ -297,7 +313,13 @@ func TestOwnSSHDSetUpFails(t *testing.T) {
 			}
 			tc.mends(f)
 			f.clk.Advance(ownRetry)
+			before := len(f.Ran())
 			f.greet(t)
+			// Whatever failed, systemd reads the units before it starts one.
+			ran := f.Ran()[before:]
+			if i := slices.Index(ran, "systemctl daemon-reload"); i < 0 || i > slices.Index(ran, "systemctl restart "+ownSocket) {
+				t.Errorf("ran %q", ran)
+			}
 		})
 	}
 }
@@ -322,6 +344,148 @@ func TestOwnSSHDEnds(t *testing.T) {
 	f.own.mu.Unlock()
 	if f.warnings() != 0 {
 		t.Errorf("logged %s", f.logs)
+	}
+}
+
+// TestOwnSSHDLeft: what is left of a connection after it closed ends, first
+// the user's process, and the monitor when it stays all the same.
+func TestOwnSSHDLeft(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		// unknown is a connection whose monitor the search didn't find.
+		unknown, stays bool
+	}{"its user's process": {}, "unknown before": {unknown: true}, "the monitor": {stays: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeSSHD(t)
+			ended := make(chan int, 4)
+			ends := f.OnKill
+			f.OnKill = func(pid int, sig syscall.Signal) {
+				if tc.stays {
+					f.Exit(pid)
+				} else {
+					ends(pid, sig)
+				}
+				ended <- pid
+			}
+			other, otherUser, _ := f.gateway(5000)
+			monitor, user, c := f.gateway(4000)
+			// What the session runs has the name of sshd's too, for a moment.
+			f.process("sshd-session", user, fakeUID, "sshd-session: alice", -1)
+			c.own = newOwnSSHD(f.g.sys, t.TempDir(), f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), nil)
+			if tc.unknown {
+				f.g.mu.Lock()
+				f.g.unknown[c], c.monitor = true, procID{}
+				f.g.mu.Unlock()
+				f.put(monitor, "sshd-session", f.listener, 0, "1", "sshd-session: alice [priv]", monitor-1+100000)
+			}
+			_ = c.Close()
+			f.waiting()
+			f.clk.Advance(ownLeft)
+			if pid := <-ended; pid != user {
+				t.Errorf("ended %d first, not %d", pid, user)
+			}
+			f.waiting()
+			f.clk.Advance(ownLeft)
+			want := []string{fmt.Sprintf("kill killed %d", user)}
+			if tc.stays {
+				if pid := <-ended; pid != monitor {
+					t.Errorf("then ended %d, not %d", pid, monitor)
+				}
+				want = append(want, fmt.Sprintf("kill killed %d", monitor))
+			}
+			if got := f.Ran(); !slices.Equal(got, want) {
+				t.Errorf("sent %q, want %q", got, want)
+			}
+			for _, pid := range []int{other, otherUser} {
+				if _, ok := readSSHD(f.g.sys, pid); !ok {
+					t.Errorf("another connection's %d is gone", pid)
+				}
+			}
+		})
+	}
+}
+
+// TestOwnSSHDSweep: an agent has what the one before it left end, once.
+func TestOwnSSHDSweep(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	f.systemd(t)
+	proc := func(pid, uid int, name string) {
+		dir := "/proc/" + strconv.Itoa(pid)
+		f.Write(dir+"/stat", fmt.Sprintf("%d (%s) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 7 1 1\n", pid, name))
+		f.Write(dir+"/status", fmt.Sprintf("Uid:\t%d\t%d\n", uid, uid))
+	}
+	proc(3001, 0, "sshd-session")
+	proc(3002, 0, "bash")
+	proc(3003, 7, "sshd")
+	f.shows = "3001\n\n3002\n\n3003\n\n0\n\n3004\n"
+	ended := make(chan int, 4)
+	f.OnKill = func(pid int, _ syscall.Signal) { f.Exit(pid); ended <- pid }
+	f.greet(t)
+	f.greet(t)
+	for range 2 {
+		if err := f.clk.BlockUntil(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.clk.Waiters(); n != 1 {
+			t.Errorf("%d are to end", n)
+		}
+		f.clk.Advance(ownLeft)
+	}
+	if pid := <-ended; pid != 3001 {
+		t.Errorf("ended %d", pid)
+	}
+}
+
+// TestOwnSSHDLimits: the agent says once which settings of the listener's
+// service don't reach the gateway's logins.
+func TestOwnSSHDLimits(t *testing.T) {
+	t.Parallel()
+	const own = "/etc/systemd/system/ssh.service.d/limits.conf"
+	for name, tc := range map[string]struct {
+		cgroup, shows string
+		want          int
+	}{
+		"an admin's":   {"0::/system.slice/ssh.service\n", "/usr/lib/systemd/system/ssh.service\n/usr/lib/systemd/system/service.d/a.conf " + own + "\n", 1},
+		"the system's": {"0::/system.slice/ssh.service\n", "/usr/lib/systemd/system/ssh.service\n\n", 0},
+		"no service":   {"0::/user.slice\n", own + "\n", 0},
+		"unread":       {"", own + "\n", 0},
+	} {
+		f := newOwn(t)
+		f.systemd(t)
+		if tc.cgroup != "" {
+			f.Write("/proc/"+strconv.Itoa(f.pid)+"/cgroup", tc.cgroup)
+		}
+		f.shows = tc.shows
+		f.greet(t)
+		f.greet(t)
+		if n := strings.Count(f.logs.String(), own); n != tc.want || f.warnings() != tc.want {
+			t.Errorf("%s: logged %s", name, f.logs)
+		}
+	}
+}
+
+// TestOwnSSHDLog: an sshd that the agent starts logs to a file of the
+// agent's when the listener does to its stderr.
+func TestOwnSSHDLog(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t, "-D", "-e")
+	name := filepath.Join(f.own.steps.stateDir, ownLogName)
+	if err := os.WriteFile(name, make([]byte, maxSSHDLog+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.greet(t)
+	if got := f.host.started[0]; !slices.Equal(got[1:], []string{"-i", "-E", name}) {
+		t.Errorf("started %q", got)
+	}
+	if fi, err := os.Stat(name); err != nil || fi.Size() != 0 {
+		t.Errorf("a log that is too long is left: %v, %v", fi, err)
+	}
+	f = newOwn(t, "-D", "-e", "-E", "/var/log/s")
+	f.greet(t)
+	if got := f.host.started[0]; !slices.Equal(got[1:], []string{"-i", "-E", "/var/log/s"}) {
+		t.Errorf("with a log of its own started %q", got)
 	}
 }
 

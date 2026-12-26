@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -33,6 +34,19 @@ func TestGatewaySSHDWithSSHD(t *testing.T) { //nolint:paralleltest // one sshd, 
 	log := slog.New(slog.NewTextHandler(io.MultiWriter(logs, t.Output()), nil))
 	g := newGatewayConns(HostSystem{}, clock.New(), log)
 	g.own = newOwnSSHD(HostSystem{}, t.TempDir(), clock.New(), log, func() bool { return false })
+	g.own.leftFor = time.Second
+	_, err := os.Stat("/run/systemd/system")
+	systemd := err == nil
+	if systemd {
+		// An admin's own settings for the gateway's sshd.
+		if err := os.MkdirAll("/etc/systemd/system/"+ownService+".d", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile("/etc/systemd/system/"+ownService+".d/limits.conf", []byte("[Service]\nLimitNOFILE=777\n"), 0o644); err != nil { //nolint:gosec // G306: systemd's own mode
+			t.Fatal(err)
+		}
+	}
+	network, _ := os.Readlink("/proc/self/ns/net")
 	listener := dialFunc((&net.Dialer{}).DialContext)
 	direct := hold(t, listener, key, false)
 
@@ -72,6 +86,13 @@ func TestGatewaySSHDWithSSHD(t *testing.T) { //nolint:paralleltest // one sshd, 
 	if got := output(t, session.Client, "echo $SSH_CONNECTION"); !strings.HasPrefix(got, "127.0.0.1 ") {
 		t.Errorf("sshd sees the gateway come from %q", got)
 	}
+	if got := output(t, session.Client, "ulimit -n"); systemd && got != "777" {
+		t.Errorf("the limit of a drop-in is %q", got)
+	}
+	if now, _ := os.Readlink("/proc/self/ns/net"); now != network {
+		t.Errorf("the agent's network is %q, was %q", now, network)
+	}
+	endsLeft(t, g, key, systemd)
 	if n := own(logs.String()); n != 0 {
 		t.Fatalf("the gateway went to the listener:\n%s", logs)
 	}
@@ -132,7 +153,7 @@ func TestGatewaySSHDWithSSHD(t *testing.T) { //nolint:paralleltest // one sshd, 
 	}
 
 	// The next agent, and one that finds the namespace gone.
-	if _, err := os.Stat("/run/systemd/system"); err == nil {
+	if systemd {
 		next := newOwnSSHD(HostSystem{}, t.TempDir(), clock.New(), log, func() bool { return false })
 		for _, change := range []string{"none", "umount"} {
 			if change == "umount" {
@@ -153,6 +174,67 @@ func TestGatewaySSHDWithSSHD(t *testing.T) { //nolint:paralleltest // one sshd, 
 	}
 	if err := session.ping(); err != nil {
 		t.Errorf("the gateway's session ended: %v", err)
+	}
+}
+
+// endsLeft has users stop their own sshd process and disconnect, which has
+// root's wait for it for ever, and wants it to end all the same, while what
+// a session left running goes on.
+func endsLeft(t *testing.T, g *gatewayConns, key ssh.Signer, systemd bool) {
+	t.Helper()
+	count := func() int {
+		if systemd {
+			out, err := exec.Command("systemctl", "show", "--property=NConnections", "--value", ownSocket).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+			return n
+		}
+		n := 0
+		for _, p := range sshdProcesses(g.sys) {
+			if p.ppid == os.Getpid() {
+				n++
+			}
+		}
+		return n
+	}
+	// The session that the test holds is the one that stays.
+	eventually(t, "earlier logins to end", func() bool { return count() == 1 })
+	var running int
+	for i := range 5 {
+		c, err := login(g.dial, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Start("setsid sleep 600 > /dev/null 2>&1 < /dev/null & echo $PPID $!; sleep 0.1; kill -STOP $PPID"); err != nil {
+			t.Fatal(err)
+		}
+		var sshd int
+		if _, err := fmt.Fscan(out, &sshd, &running); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "a stopped sshd", func() bool {
+			_, state, _ := procStat(g.sys, sshd)
+			return state == "T"
+		})
+		// Without a word to sshd, as when the tunnel ends.
+		_ = c.Close()
+		if i == 0 && count() < 2 {
+			t.Error("a stopped sshd doesn't keep root's")
+		}
+	}
+	eventually(t, "what is left to end", func() bool { return count() == 1 })
+	if _, err := os.Stat(procPath(running, "stat")); err != nil {
+		t.Errorf("what a session left running is gone: %v", err)
 	}
 }
 

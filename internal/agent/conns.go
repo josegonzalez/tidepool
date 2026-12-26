@@ -122,6 +122,10 @@ type gatewayConn struct {
 	once     sync.Once
 	released sync.Once
 	g        *gatewayConns
+	// own is what made it when it is past sshd's listener, nil otherwise,
+	// and monitor its monitor once that is found, under g.mu.
+	own     *ownSSHD
+	monitor procID
 }
 
 // dial connects for a stream of the tunnel. A connection to sshd is the
@@ -129,7 +133,7 @@ type gatewayConn struct {
 func (g *gatewayConns) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	if g.own != nil && addr == sshdAddr {
 		if c, err := g.own.dial(ctx); err == nil {
-			return g.serve(c, c.sockets, c.monitor), nil
+			return g.serve(c, c.sockets, c.monitor, g.own), nil
 		} else if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -142,24 +146,26 @@ func (g *gatewayConns) dial(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	return g.serve(nc, readTables(g.sys), procID{}), nil
+	return g.serve(nc, readTables(g.sys), procID{}, nil), nil
 }
 
 // serve is a connection of the gateway's. That to an sshd it looks for the
-// monitor of, unless monitor is that.
-func (g *gatewayConns) serve(nc net.Conn, sockets readSockets, monitor procID) net.Conn {
+// monitor of, unless monitor is that. own is what made it, if that did.
+func (g *gatewayConns) serve(nc net.Conn, sockets readSockets, monitor procID, own *ownSSHD) net.Conn {
 	if monitor != (procID{}) {
+		c := &gatewayConn{Conn: nc, ready: make(chan struct{}), closed: make(chan struct{}), g: g, own: own, monitor: monitor}
+		c.release()
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.note(monitor)
-		return nc
+		return c
 	}
 	local, ok := nc.LocalAddr().(*net.TCPAddr)
 	remote, rok := nc.RemoteAddr().(*net.TCPAddr)
 	if !ok || !rok || remote.Port != sshdPort {
 		return nc
 	}
-	c := &gatewayConn{Conn: nc, local: local, remote: remote, sockets: sockets, ready: make(chan struct{}), closed: make(chan struct{}), g: g}
+	c := &gatewayConn{Conn: nc, local: local, remote: remote, sockets: sockets, ready: make(chan struct{}), closed: make(chan struct{}), g: g, own: own}
 	g.mu.Lock()
 	g.unknown[c] = true
 	g.mu.Unlock()
@@ -187,12 +193,33 @@ func (c *gatewayConn) Write(b []byte) (int, error) {
 
 func (c *gatewayConn) Close() error {
 	c.once.Do(func() {
+		if c.own != nil && c.unfound() {
+			// The last time its socket tells.
+			_ = c.g.find(c)
+		}
 		close(c.closed)
 		c.g.mu.Lock()
 		delete(c.g.unknown, c)
+		monitor := c.monitor
 		c.g.mu.Unlock()
+		if c.own != nil && monitor != (procID{}) {
+			c.own.left(monitor)
+		}
 	})
 	return c.Conn.Close()
+}
+
+// unfound reports whether sshd got the gateway's bytes without its monitor
+// being found.
+func (c *gatewayConn) unfound() bool {
+	select {
+	case <-c.ready:
+	default:
+		return false
+	}
+	c.g.mu.Lock()
+	defer c.g.mu.Unlock()
+	return c.g.unknown[c]
 }
 
 // search looks for the connection's monitor until it is found, the
@@ -258,6 +285,7 @@ func (g *gatewayConns) find(c *gatewayConn) error {
 	default:
 	}
 	g.note(id)
+	c.monitor = id
 	delete(g.unknown, c)
 	return nil
 }
