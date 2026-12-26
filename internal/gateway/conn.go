@@ -859,6 +859,7 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 	// sshd sees the tunnel's connections come from its own loopback: a
 	// server's certificate is good for nothing else, on the server alone.
 	principals, options := []string{vms.Principal(t.Agent.ID, t.Login)}, map[string]string{"source-address": tunnelSource}
+	ctx = context.WithValue(ctx, dialUser{}, u.ID)
 	var nc net.Conn
 	if t.registered() {
 		nc, err = s.openHost(ctx, c, u, t)

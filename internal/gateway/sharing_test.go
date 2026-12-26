@@ -441,12 +441,22 @@ func TestGuestAccountFailures(t *testing.T) {
 		{tunnel.ErrNoTunnel, "is not connected to Tidepool right now"},
 		{tunnel.ErrRefused, "runs an agent from before servers could be shared; ask olga to restart it"},
 		{tunnel.ErrGuestFailed, "couldn't make your account gus; ask olga"},
+		{tunnel.ErrTooManyStreams, `server "brave-otter" has too many connections open; close one of yours`},
+		{&tunnel.RefusedError{Reason: "busy", Full: true}, `server "brave-otter" has too many connections open; close one of yours`},
 		{errors.New("boom"), "the gateway"},
 	} {
 		s.guestAgent.fail(tc.err)
 		if msg := s.refused("olga+brave-otter", s.gusKey); !strings.Contains(msg, tc.want) {
 			t.Errorf("%v: %q", tc.err, msg)
 		}
+	}
+	// The request counts for the guest, and one that ends the account for
+	// nobody.
+	s.guestAgent.mu.Lock()
+	user := s.guestAgent.last.User
+	s.guestAgent.mu.Unlock()
+	if user != s.gus.ID {
+		t.Errorf("the account was asked for as %q", user)
 	}
 	if !strings.Contains(s.logs.String(), "couldn't make a user's account") {
 		t.Error("the failure wasn't logged")

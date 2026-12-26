@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"strconv"
 	"strings"
@@ -42,7 +43,7 @@ func bare(t *testing.T, o Options) (*Service, *config.Config) {
 func TestDialContext(t *testing.T) {
 	t.Parallel()
 	var dialed []string
-	s, _ := bare(t, Options{Dial: func(_ context.Context, vmID string, port int) (net.Conn, error) {
+	s, _ := bare(t, Options{Dial: func(_ context.Context, vmID string, port int, _ bool) (net.Conn, error) {
 		a, b := net.Pipe()
 		t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
 		dialed = append(dialed, vmID+":"+strconv.Itoa(port))
@@ -71,11 +72,92 @@ func TestDialContext(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
 		t.Errorf("a busy server = %d", rec.Code)
 	}
+	rec = httptest.NewRecorder()
+	x.upstreamError(rec, httptest.NewRequest(http.MethodGet, "/", nil), dialError(tunnel.ErrTooManyStreams))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(rec.Body.String(), "too many connections open; try again") {
+		t.Errorf("a crowded tunnel = %d, %q", rec.Code, rec.Body.String())
+	}
 
 	// Without a dialer every server is offline.
 	none, _ := bare(t, Options{})
 	if _, err := none.proxy.dialContext(t.Context(), "tcp", "vm1:3000"); !errors.Is(err, ErrOffline) {
 		t.Errorf("without a dialer = %v", err)
+	}
+}
+
+// TestWaitForAStream: a preview waits for a stream of a crowded tunnel, with
+// the idle connections closed, for as long as the request may still wait.
+func TestWaitForAStream(t *testing.T) {
+	t.Parallel()
+	fake := clock.NewFake(time.Unix(1_800_000_000, 0))
+	freed, public := make(chan struct{}), make(chan bool, 8)
+	a, b := net.Pipe()
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+	s, _ := bare(t, Options{Clock: fake, Dial: func(_ context.Context, _ string, _ int, p bool) (net.Conn, error) {
+		public <- p
+		select {
+		case <-freed:
+			return a, nil
+		default:
+			return nil, dialError(&tunnel.CrowdedError{Freed: freed})
+		}
+	}})
+	dial := func(ctx context.Context) chan error {
+		got := make(chan error, 1)
+		go func() {
+			_, err := s.proxy.dialContext(ctx, "tcp", "vm1:3000")
+			got <- err
+		}()
+		return got
+	}
+	// A request that waited for its place before has less time left.
+	pd := &proxied{until: fake.Now().Add(slotWait / 4), conn: t.Context()}
+	pd.rt.p.Effective = AccessPublic
+	got := dial(context.WithValue(t.Context(), routeKey{}, pd))
+	if err := fake.BlockUntilDue(t.Context(), slotWait/4); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(slotWait / 4)
+	if err := <-got; !errors.Is(err, errCrowded) || !<-public {
+		t.Errorf("a request that waited too long = %v", err)
+	}
+	// Neither does it wait for one that ended, or has another connection.
+	ctx, cancel := context.WithCancel(t.Context())
+	got = dial(ctx)
+	if err := fake.BlockUntilDue(t.Context(), slotWait); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-got; !errors.Is(err, errCrowded) {
+		t.Errorf("a request that ended = %v", err)
+	}
+	pd = &proxied{until: fake.Now().Add(slotWait)}
+	tr := httptrace.ContextClientTrace(pd.trace(t.Context()))
+	tr.GetConn("vm1:3000")
+	got = dial(context.WithValue(t.Context(), routeKey{}, pd))
+	if err := fake.BlockUntilDue(t.Context(), slotWait); err != nil {
+		t.Fatal(err)
+	}
+	tr.GotConn(httptrace.GotConnInfo{})
+	if err := <-got; !errors.Is(err, errCrowded) {
+		t.Errorf("a request that took another connection = %v", err)
+	}
+	got = dial(t.Context())
+	if err := fake.BlockUntilDue(t.Context(), slotWait); err != nil {
+		t.Fatal(err)
+	}
+	for len(public) > 0 {
+		<-public
+	}
+	fake.Advance(burstWait)
+	<-public
+	close(freed)
+	if err := <-got; err != nil {
+		t.Errorf("a request that waited = %v", err)
+	}
+	if n := fake.Waiters(); n != 0 {
+		t.Errorf("%d timers are left", n)
 	}
 }
 
@@ -305,6 +387,21 @@ func TestSlots(t *testing.T) {
 	if !<-got {
 		t.Fatal("a waiting request didn't get the place that came free")
 	}
+	// Those that wait get places in the order they came.
+	first, second := wait(true, ctx), wait(true, ctx)
+	x.release("vm1", true)
+	if !<-first {
+		t.Fatal("the first got no place")
+	}
+	select {
+	case ok := <-second:
+		t.Fatalf("the second got a place too: %v", ok)
+	default:
+	}
+	x.release("vm1", true)
+	if !<-second {
+		t.Fatal("the second got no place")
+	}
 	for range MaxPublicConns {
 		x.release("vm1", true)
 	}
@@ -409,12 +506,17 @@ func TestStripCookie(t *testing.T) {
 func TestTunnelDialer(t *testing.T) {
 	t.Parallel()
 	dial := TunnelDialer(tunnel.NewTunnelHub(tunnel.RegistryOptions{}))
-	if c, err := dial(t.Context(), "vm1", 3000); !errors.Is(err, ErrOffline) || c != nil {
+	if c, err := dial(t.Context(), "vm1", 3000, false); !errors.Is(err, ErrOffline) || c != nil {
 		t.Errorf("a server without a tunnel = %v, %v", c, err)
 	}
 	refused := dialError(fmt.Errorf("%w: connection refused", tunnel.ErrRefused))
 	if !errors.Is(refused, ErrRefused) || !strings.Contains(refused.Error(), "connection refused") {
 		t.Errorf("a refused dial = %v", refused)
+	}
+	for _, full := range []error{tunnel.ErrTooManyStreams, &tunnel.RefusedError{Full: true}} {
+		if err := dialError(full); !errors.Is(err, errCrowded) {
+			t.Errorf("a full tunnel = %v", err)
+		}
 	}
 	boom := errors.New("boom")
 	if dialError(boom) != boom || dialError(nil) != nil {

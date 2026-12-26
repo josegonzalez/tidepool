@@ -193,7 +193,9 @@ func (g *GuestAccounts) EnsureHost(ctx context.Context, u auth.User, t Target) (
 		return false, g.notAllowed(t)
 	}
 	a.Sudo = a.Sudo && acc.Sudo
-	r, err := g.o.Agent(ctx, t.Agent.ID, g.request(a))
+	req := g.request(a)
+	req.User = u.ID
+	r, err := g.o.Agent(ctx, t.Agent.ID, req)
 	switch {
 	case err == nil:
 		err = g.o.Store.GuestMade(ctx, a.VMID, a.UserID, r.Sudo)
@@ -221,8 +223,7 @@ func (g *GuestAccounts) EnsureHost(ctx context.Context, u auth.User, t Target) (
 // unserved reports whether err is that of an agent from before it could
 // make accounts. One that has as many streams open as it may is not.
 func unserved(err error) bool {
-	r, ok := errors.AsType[*tunnel.RefusedError](err)
-	return errors.Is(err, tunnel.ErrRefused) && (!ok || !r.Full)
+	return errors.Is(err, tunnel.ErrRefused) && !crowded(err)
 }
 
 // notAllowed refuses an account the user may not have.
@@ -241,6 +242,8 @@ func (g *GuestAccounts) failed(u auth.User, t Target, err error) error {
 	case errors.Is(err, tunnel.ErrNoTunnel):
 		return &Refusal{Code: CodeAgentOffline,
 			Message: fmt.Sprintf("%s %q is not connected to Tidepool right now; try again in a moment", t.kind(), t.Name)}
+	case crowded(err):
+		return tooCrowded(t)
 	case errors.Is(err, tunnel.ErrRefused) && t.registered():
 		return &Refusal{Code: CodeHopFailed, Message: fmt.Sprintf(
 			"host %q runs an agent from before it could make accounts; ask an admin to upgrade it", t.Name)}

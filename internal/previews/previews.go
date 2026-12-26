@@ -142,8 +142,10 @@ type Options struct {
 	Config func() *config.Config
 	// Dial connects to a port on a server's loopback, through its
 	// agent's tunnel. It answers ErrOffline for a server whose agent
-	// isn't connected and ErrRefused when nothing listens on the port.
-	Dial func(ctx context.Context, vmID string, port int) (net.Conn, error)
+	// isn't connected, ErrRefused when nothing listens on the port, and an
+	// error with a *tunnel.CrowdedError when the tunnel has no room for a
+	// preview, less of which a public one may take.
+	Dial func(ctx context.Context, vmID string, port int, public bool) (net.Conn, error)
 	// Traffic, when set, is told of each request through a server's
 	// preview, for its idle timer (§7.7.1), as vms.Service.PreviewTraffic.
 	Traffic func(vmID string)

@@ -136,7 +136,7 @@ func TestContainerForwarding(t *testing.T) {
 		{&tunnel.RefusedError{Reason: "nothing in the devcontainer listens on port 3000\x1b"},
 			"nothing in the devcontainer listens on port 3000?; a service on the server itself is reached through brave-otter~host"},
 		{tunnel.ErrTooManyForwards, "at most 16 forwarded connections into the devcontainer of server"},
-		{tunnel.ErrTooManyStreams, "has as many connections through its agent as it may"},
+		{tunnel.ErrTooManyStreams, "has too many connections open for another forward"},
 		{tunnel.ErrNoTunnel, "is not connected to Tidepool"},
 		{errors.New("boom"), "the other side refused the connection"},
 	} {
@@ -312,7 +312,7 @@ func TestForwardsLeaveRoom(t *testing.T) {
 		t.Errorf("a session = %q, %d", out, code)
 	}
 	tn := e.hub.All()[0]
-	preview, err := tn.DialPreview(t.Context(), 3000)
+	preview, err := tn.DialPreview(t.Context(), 3000, false)
 	if err != nil {
 		t.Errorf("a preview = %v", err)
 	} else {

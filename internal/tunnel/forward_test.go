@@ -202,7 +202,7 @@ func TestForwardsLeaveStreams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a session: %v", err)
 	}
-	preview, err := tn.DialPreview(t.Context(), 80)
+	preview, err := tn.DialPreview(t.Context(), 80, true)
 	if err != nil {
 		t.Fatalf("a preview: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestForwardsLeaveStreams(t *testing.T) {
 	eventuallyFree(t, tn)
 
 	// Streams of other kinds leave a forward none.
-	for range MaxStreams - keptStreams {
+	for range MaxStreams - keptFromOthers {
 		tn.slots <- struct{}{}
 	}
 	if _, err := tn.DialForward(t.Context(), "localhost", 80); !errors.Is(err, ErrTooManyStreams) {
@@ -291,7 +291,7 @@ func TestForwardThroughAnOldAgent(t *testing.T) {
 	if _, err := tn.DialForward(t.Context(), "localhost", 80); !errors.Is(err, ErrNoContainer) {
 		t.Errorf("DialForward = %v", err)
 	}
-	conn, err := tn.DialPreview(t.Context(), echoServer(t))
+	conn, err := tn.DialPreview(t.Context(), echoServer(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,15 +476,19 @@ func TestForwardOnAFullTunnel(t *testing.T) {
 	h := &toggled{in: containerHandler{addr: addr}}
 	go c.Serve(t.Context(), h)
 	tn := e.waitTunnel(t, "vm1")
+	clk := clock.NewFake(time.Now())
+	tn.clock = clk
+	taken := 0
 	fill := func() {
-		for tn.takeSlot(keptStreams) {
-			continue
+		for tn.takeSlot(keptFromOthers) {
+			taken++
 		}
 	}
 	empty := func() {
-		for len(tn.slots) > 0 {
-			tn.slots.give()
+		for ; taken > 0; taken-- {
+			tn.giveSlot()
 		}
+		eventuallyFree(t, tn)
 	}
 	forward := func(want error) {
 		t.Helper()
@@ -498,7 +502,7 @@ func TestForwardOnAFullTunnel(t *testing.T) {
 		}
 	}
 	fill()
-	if n := len(tn.slots); n != MaxStreams-keptStreams {
+	if n := len(tn.slots); n != MaxStreams-keptFromOthers {
 		t.Errorf("%d streams taken", n)
 	}
 	// Never asked.
@@ -507,7 +511,11 @@ func TestForwardOnAFullTunnel(t *testing.T) {
 	forward(ErrNoContainer)
 	fill()
 	forward(ErrNoContainer)
+	// The answer may be out of date after a while.
+	clk.Advance(containerAnswerFor)
+	forward(ErrTooManyStreams)
 	empty()
+	forward(ErrNoContainer)
 	h.on.Store(true)
 	forward(nil)
 	fill()
@@ -561,7 +569,7 @@ func TestTakeSlotKeeps(t *testing.T) {
 	for range 2 * MaxStreams {
 		wg.Go(func() {
 			for range 200 {
-				if tn.takeSlot(keptStreams) {
+				if tn.takeSlot(keptFromOthers) {
 					n := int64(len(tn.slots))
 					for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
 						continue
@@ -573,7 +581,7 @@ func TestTakeSlotKeeps(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := most.Load(); got > MaxStreams-keptStreams {
+	if got := most.Load(); got > MaxStreams-keptFromOthers {
 		t.Errorf("%d streams were taken at once", got)
 	}
 }

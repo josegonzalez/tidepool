@@ -620,8 +620,9 @@ func (s slots) give() { <-s }
 // drain starts once it has returned.
 type slotConn struct {
 	net.Conn
-	once  sync.Once
-	slots slots
+	once sync.Once
+	// give gives the slot back.
+	give func()
 	// also, when set, holds one more slot, given back with the stream's:
 	// that of a forward into the devcontainer.
 	also slots
@@ -635,8 +636,8 @@ type slotConn struct {
 	ended <-chan struct{}
 }
 
-func newSlotConn(c net.Conn, s slots) *slotConn {
-	return &slotConn{Conn: c, slots: s, reader: make(chan struct{}, 1), closed: make(chan struct{})}
+func newSlotConn(c net.Conn, give func()) *slotConn {
+	return &slotConn{Conn: c, give: give, reader: make(chan struct{}, 1), closed: make(chan struct{})}
 }
 
 // Read reads the stream until Close, one reader at a time.
@@ -717,7 +718,7 @@ func (c *slotConn) Close() error {
 				if c.also != nil {
 					c.also.give()
 				}
-				c.slots.give()
+				c.give()
 			}()
 			// The drain keeps the reader for good.
 			c.reader <- struct{}{}

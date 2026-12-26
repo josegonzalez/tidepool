@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -77,7 +79,8 @@ const (
 	// out of the private ones.
 	MaxConns       = 32
 	MaxPublicConns = 24
-	// slotWait is how long a request waits for one of them.
+	// slotWait is how long a request waits for one of them and then for a
+	// stream of the tunnel, in all.
 	slotWait = 2 * time.Second
 	// SweepInterval is how often Run checks the requests still open.
 	SweepInterval = time.Minute
@@ -95,6 +98,15 @@ const (
 	idleConnTimeout = 30 * time.Second
 	maxIdleConns    = 16
 	maxIdlePerPort  = 2
+	// burstIdleTimeout is idleConnTimeout for the connections made while a
+	// server has more than maxIdlePerPort requests in flight, as when a
+	// page loads: the next requests use them again, and the tunnel has
+	// their streams back soon after the last.
+	burstIdleTimeout = time.Second
+	// burstWait is how long a request waits for a stream before those are
+	// closed too. The next requests for the same port would use them, and
+	// closing them also ends the dials other requests began.
+	burstWait = slotWait / 8
 	// requestIDHeader is the control server's request ID
 	// (server.RequestIDHeader).
 	requestIDHeader = "X-Request-Id"
@@ -112,6 +124,9 @@ var (
 	ErrRefused = errors.New("previews: the server refused the connection")
 	// errBusy is a server with MaxConns preview requests in flight.
 	errBusy = errors.New("previews: too many connections to the server")
+	// errCrowded is a server whose agent's tunnel has no stream left for a
+	// preview.
+	errCrowded = errors.New("previews: the server's tunnel is crowded")
 )
 
 // Grant is the sign-in a private preview's cookie stands for.
@@ -160,7 +175,7 @@ type cachedRoute struct {
 // proxy serves previews.
 type proxy struct {
 	s        *Service
-	dial     func(ctx context.Context, vmID string, port int) (net.Conn, error)
+	dial     func(ctx context.Context, vmID string, port int, public bool) (net.Conn, error)
 	traffic  func(vmID string)
 	sessions Sessions
 	key      func() []byte
@@ -168,8 +183,10 @@ type proxy struct {
 	https    func(r *http.Request) bool
 	secure   func(r *http.Request) bool
 	rp       *httputil.ReverseProxy
-	tr       *http.Transport
-	limits   limiter
+	// tr makes the connections, and burst those made while the server has
+	// many requests in flight.
+	tr, burst *http.Transport
+	limits    limiter
 
 	mu      sync.Mutex
 	load    map[string]*load
@@ -181,9 +198,14 @@ type proxy struct {
 // load is the requests in flight to one server.
 type load struct {
 	total, public int
-	// wake is closed when one ends, for those waiting; nil when none
-	// waits.
-	wake chan struct{}
+	// waiting are those that wait for a place, the first first.
+	waiting []*waiter
+}
+
+// waiter is a request that waits for a place; got closes once it has one.
+type waiter struct {
+	public bool
+	got    chan struct{}
 }
 
 // stream is one request in flight through a preview.
@@ -200,6 +222,39 @@ type proxied struct {
 	rt route
 	// header is the response's, as the control server began it.
 	header http.Header
+	// until is how long the request may wait for a place and a stream.
+	until time.Time
+
+	// conn ends once the request has a connection or ended, and got ends
+	// it, both under mu: the transport goes on dialing for a request that
+	// took another's connection meanwhile.
+	mu   sync.Mutex
+	conn context.Context
+	got  context.CancelFunc
+}
+
+// trace returns ctx, of the request, with what keeps conn.
+func (pd *proxied) trace(ctx context.Context) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		// Again when a kept connection turned out to be closed.
+		GetConn: func(string) {
+			pd.mu.Lock()
+			defer pd.mu.Unlock()
+			pd.conn, pd.got = context.WithCancel(ctx)
+		},
+		GotConn: func(httptrace.GotConnInfo) {
+			pd.mu.Lock()
+			defer pd.mu.Unlock()
+			pd.got()
+		},
+	})
+}
+
+// wanted is the context of a connection the request waits for.
+func (pd *proxied) wanted() context.Context {
+	pd.mu.Lock()
+	defer pd.mu.Unlock()
+	return pd.conn
 }
 
 func newProxy(s *Service, o Options) *proxy {
@@ -228,9 +283,11 @@ func newProxy(s *Service, o Options) *proxy {
 		IdleConnTimeout:     idleConnTimeout,
 		DisableCompression:  true,
 	}
+	x.burst = x.tr.Clone()
+	x.burst.MaxIdleConns, x.burst.MaxIdleConnsPerHost, x.burst.IdleConnTimeout = 0, MaxConns, burstIdleTimeout
 	x.rp = &httputil.ReverseProxy{
 		Rewrite:   x.rewrite,
-		Transport: x.tr,
+		Transport: roundTripper(x.roundTrip),
 		// Responses are sent on as they come, for event streams.
 		FlushInterval:  -1,
 		ModifyResponse: modifyResponse,
@@ -373,7 +430,8 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 	// when the preview changes, and a private one when its viewer's
 	// sign-in or access does. It is noted before its viewer is checked,
 	// so a change that lands during the check ends it.
-	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), routeKey{}, &proxied{rt: rt, header: w.Header()}))
+	pd := &proxied{rt: rt, header: w.Header()}
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), routeKey{}, pd))
 	defer cancel()
 	st := stream{preview: rt.p.ID, sub: rt.p.Subdomain, started: x.s.clock.Now(), cancel: cancel}
 	public := rt.p.Effective == AccessPublic
@@ -410,6 +468,7 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 		page(w, http.StatusServiceUnavailable, fmt.Sprintf("The server %s is not running.", rt.v.Name))
 		return
 	}
+	pd.until = x.s.clock.Now().Add(slotWait)
 	if !x.acquire(ctx, rt.v.ID, public) {
 		x.upstreamError(w, r.WithContext(ctx), errBusy)
 		return
@@ -520,51 +579,59 @@ func (x *proxy) track(st stream) func() {
 	}
 }
 
-// acquire takes one of the server's MaxConns places for a request,
-// waiting up to slotWait for one, and reports whether it got it.
-func (x *proxy) acquire(ctx context.Context, vmID string, public bool) bool {
-	var timer clock.Timer
-	for {
-		x.mu.Lock()
-		l := x.load[vmID]
-		if l == nil {
-			l = &load{}
-			x.load[vmID] = l
-		}
-		if l.total < MaxConns && (!public || l.public < MaxPublicConns) {
-			l.total++
-			if public {
-				l.public++
-			}
-			x.mu.Unlock()
-			if timer != nil {
-				timer.Stop()
-			}
-			return true
-		}
-		if l.wake == nil {
-			l.wake = make(chan struct{})
-		}
-		wake := l.wake
-		x.mu.Unlock()
-		if timer == nil {
-			timer = x.s.clock.NewTimer(slotWait)
-			// A busy server's tunnel is better used by requests than
-			// by connections kept for later.
-			x.tr.CloseIdleConnections()
-		}
-		select {
-		case <-wake:
-		case <-timer.C():
-			return false
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		}
+// room reports whether the server has a place for one more request.
+func (l *load) room(public bool) bool {
+	return l.total < MaxConns && (!public || l.public < MaxPublicConns)
+}
+
+// take takes a place, which room said there is.
+func (l *load) take(public bool) {
+	l.total++
+	if public {
+		l.public++
 	}
 }
 
-// release gives a request's place back.
+// acquire takes one of the server's MaxConns places for a request,
+// waiting up to slotWait for one behind those that came before, and
+// reports whether it got it.
+func (x *proxy) acquire(ctx context.Context, vmID string, public bool) bool {
+	x.mu.Lock()
+	l := x.load[vmID]
+	if l == nil {
+		l = &load{}
+		x.load[vmID] = l
+	}
+	// There is none while another that could take it waits (release).
+	if l.room(public) {
+		l.take(public)
+		x.mu.Unlock()
+		return true
+	}
+	w := &waiter{public: public, got: make(chan struct{})}
+	l.waiting = append(l.waiting, w)
+	x.mu.Unlock()
+	late := x.s.clock.NewTimer(slotWait)
+	defer late.Stop()
+	select {
+	case <-w.got:
+		return true
+	case <-late.C():
+	case <-ctx.Done():
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	i := slices.Index(l.waiting, w)
+	if i < 0 {
+		// It got one just now.
+		return true
+	}
+	l.waiting = slices.Delete(l.waiting, i, i+1)
+	return false
+}
+
+// release gives a request's place back, to the first that waits for one it
+// may take.
 func (x *proxy) release(vmID string, public bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -573,9 +640,11 @@ func (x *proxy) release(vmID string, public bool) {
 	if public {
 		l.public--
 	}
-	if l.wake != nil {
-		close(l.wake)
-		l.wake = nil
+	if i := slices.IndexFunc(l.waiting, func(w *waiter) bool { return l.room(w.public) }); i >= 0 {
+		w := l.waiting[i]
+		l.take(w.public)
+		l.waiting = slices.Delete(l.waiting, i, i+1)
+		close(w.got)
 	}
 	if l.total == 0 {
 		delete(x.load, vmID)
@@ -926,9 +995,33 @@ func modifyResponse(resp *http.Response) error {
 	return nil
 }
 
+// roundTripper is a RoundTrip func as an http.RoundTripper.
+type roundTripper func(r *http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// roundTrip sends a request in flight to its server.
+func (x *proxy) roundTrip(r *http.Request) (*http.Response, error) {
+	many := false
+	if pd, _ := r.Context().Value(routeKey{}).(*proxied); pd != nil {
+		x.mu.Lock()
+		l := x.load[pd.rt.v.ID]
+		many = l != nil && l.total > maxIdlePerPort
+		x.mu.Unlock()
+		r = r.WithContext(pd.trace(r.Context()))
+	}
+	if many {
+		return x.burst.RoundTrip(r)
+	}
+	return x.tr.RoundTrip(r)
+}
+
 // dialContext connects to the server and port the address names. The
 // requests in flight are what is bounded (acquire), and so the
-// connections are: one each, and the few kept idle between them.
+// connections are: one each, and those kept idle between them. When the
+// tunnel has no stream for one, the idle ones are closed, as they are better
+// used by requests, and it waits for one while the request has no other
+// connection and may still wait.
 func (x *proxy) dialContext(ctx context.Context, _, addr string) (net.Conn, error) {
 	vmID, portText, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -941,7 +1034,34 @@ func (x *proxy) dialContext(ctx context.Context, _, addr string) (net.Conn, erro
 	if x.dial == nil {
 		return nil, ErrOffline
 	}
-	return x.dial(ctx, vmID, port)
+	pd, _ := ctx.Value(routeKey{}).(*proxied)
+	if pd == nil {
+		pd = &proxied{until: x.s.clock.Now().Add(slotWait), conn: ctx}
+	}
+	wanted := pd.wanted()
+	var soon, late clock.Timer
+	for {
+		c, err := x.dial(ctx, vmID, port, pd.rt.p.Effective == AccessPublic)
+		crowded, ok := errors.AsType[*tunnel.CrowdedError](err)
+		if !ok || wanted.Err() != nil {
+			return c, err
+		}
+		if late == nil {
+			x.tr.CloseIdleConnections()
+			soon, late = x.s.clock.NewTimer(burstWait), x.s.clock.NewTimer(x.s.clock.Until(pd.until))
+			defer soon.Stop()
+			defer late.Stop()
+		}
+		select {
+		case <-crowded.Freed:
+		case <-soon.C():
+			x.burst.CloseIdleConnections()
+		case <-late.C():
+			return nil, err
+		case <-wanted.Done():
+			return nil, err
+		}
+	}
 }
 
 // upstreamError answers a request whose server couldn't be reached.
@@ -953,6 +1073,9 @@ func (x *proxy) upstreamError(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, errBusy):
 		w.Header().Set("Retry-After", "1")
 		page(w, http.StatusServiceUnavailable, fmt.Sprintf("The server %s has too many preview connections open.", rt.v.Name))
+	case errors.Is(err, errCrowded):
+		w.Header().Set("Retry-After", "1")
+		page(w, http.StatusServiceUnavailable, fmt.Sprintf("The server %s has too many connections open; try again in a moment.", rt.v.Name))
 	case errors.Is(err, ErrRefused):
 		page(w, http.StatusBadGateway, fmt.Sprintf("Nothing answered on port %d of %s.", rt.p.Port, rt.v.Name))
 	default:

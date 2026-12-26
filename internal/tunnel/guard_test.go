@@ -411,7 +411,7 @@ func TestExpireAfterCloseKeepsTheDrain(t *testing.T) {
 	s := make(slots, 1)
 	s.take()
 	var expired atomic.Int32
-	c := newSlotConn(deadlineConn{Conn: a, expired: &expired}, s)
+	c := newSlotConn(deadlineConn{Conn: a, expired: &expired}, s.give)
 	_ = c.Close()
 	c.expire()
 	if expired.Load() != 0 {
