@@ -103,3 +103,31 @@ func TestCallerLogins(t *testing.T) {
 		t.Errorf("without users: %v", err)
 	}
 }
+
+// TestOwnAccountNeedsOne checks that somebody whose name is a mapped login
+// can't ask for an account of their own where the host has none.
+func TestOwnAccountNeedsOne(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	p := e.profile("mapped", `{"login_mode":"mapped","breakglass":true}`)
+	e.agentHost("h1", "h1", p.ID, map[string]string{"env": "prod"})
+	h, err := getHost(ctx, e.st.ReadDB(), "h1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := e.users["bob"]
+	named.Perms = grants("env", "prod", "bob")
+	named.Perms.RequestAccess = []permissions.HostLogin{{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"@self"}}}
+	e.users["bob"] = named
+	for who, want := range map[string]string{"bob": "bob | ", "u1": "* | "} {
+		got, err := e.svc.CallerLogins(ctx, e.users[who], []Host{h})
+		if err != nil || strings.TrimSpace(loginsString(got[0])) != strings.TrimSpace(want) && loginsString(got[0]) != " "+want {
+			t.Errorf("%s: %q, want %q (%v)", who, loginsString(got[0]), want, err)
+		}
+		n := NewRequest{Host: "h1", Login: "@self", Duration: time.Hour, Reason: "x"}
+		if _, err := e.svc.RequestAccess(ctx, e.users[who], n); !errors.Is(err, ErrCantRequest) {
+			t.Errorf("%s asked for an own account: %v", who, err)
+		}
+	}
+}

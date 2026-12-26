@@ -1,0 +1,112 @@
+{{/* Asking for access, and breaking the glass (accessforms.go, PRD §14.8).
+     Picking a host lists the logins that can be had there. A request for
+     labels shows the hosts it covers before it can be sent, and breaking
+     the glass goes on to access-glass.html, which asks again. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/access.css"}}">
+  <script src="{{asset "pages/access.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+{{- $path := "/access/request"}}{{if .Glass}}{{$path = "/access/break-glass"}}{{end}}
+<div class="account-panel">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/access">Access</a><span aria-hidden="true">/</span></nav>
+  <h1>{{if .Glass}}Break glass{{else}}Request access{{end}}</h1></div>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  <section class="card{{if .Glass}} card-danger{{end}}" aria-label="{{if .Glass}}Break glass{{else}}Request access{{end}}">
+    {{- if .Hosts}}
+    <form method="post" action="{{$path}}">
+      <input type="hidden" name="form_id" value="{{.FormID}}">
+      {{- if .Glass}}
+      <div class="card-body">{{template "glass-text"}}</div>
+      {{- end}}
+      <div class="form-row">
+        <span class="caption" id="target-caption">Hosts</span>
+        <div class="field access-target" role="group" aria-labelledby="target-caption">
+          <input type="radio" id="target-host" name="target" value="host"{{if not .ByLabels}} checked{{end}} hx-post="{{$path}}" hx-trigger="change" hx-vals='{"refresh":"1"}' hx-target="#access-logins" hx-select="#access-logins" hx-swap="outerHTML" hx-select-oob="#access-most,#access-needs">
+          <label for="target-host">One host</label>
+          <input type="radio" id="target-labels" name="target" value="labels"{{if .ByLabels}} checked{{end}} hx-post="{{$path}}" hx-trigger="change" hx-vals='{"refresh":"1"}' hx-target="#access-logins" hx-select="#access-logins" hx-swap="outerHTML" hx-select-oob="#access-most,#access-needs">
+          <label for="target-labels">All hosts with the labels</label>
+          <div class="access-pick-host">
+            <select id="host" name="host" aria-label="Host" hx-post="{{$path}}" hx-trigger="change" hx-vals='{"refresh":"1"}' hx-target="#access-logins" hx-select="#access-logins" hx-swap="outerHTML" hx-select-oob="#access-most,#access-needs">
+              {{- range .Hosts}}
+              <option value="{{.Value}}"{{if .Selected}} selected{{end}}{{if .Disabled}} disabled{{end}}>{{.Label}}</option>
+              {{- end}}
+            </select>
+            <noscript><button class="btn btn-small" type="submit" name="refresh" value="1" formnovalidate>Show its logins</button></noscript>
+          </div>
+          <div class="access-pick-labels"><input id="labels" class="mono" type="text" name="labels" value="{{.Labels}}" placeholder="env=prod team=api" aria-label="Labels" spellcheck="false" autocapitalize="none" autocomplete="off"></div>
+        </div>
+      </div>
+      <div class="form-row" id="access-logins" data-keep-login>
+        <span class="caption" id="login-caption">Login</span>
+        <div class="field choices" role="group" aria-labelledby="login-caption">
+          {{- range .Logins}}
+          <label class="choice"><input type="radio" name="login" value="{{.Value}}"{{if .Selected}} checked{{end}}> <span>{{.Label}}</span></label>
+          {{- else}}
+          <span class="muted">Pick a host first.</span>
+          {{- end}}
+          {{- if .Any}}
+          <input type="text" class="mono" name="other_login" value="{{.Other}}" maxlength="32" aria-label="Name of the other account" placeholder="postgres" spellcheck="false" autocapitalize="none" autocomplete="off">
+          {{- end}}
+          {{- if .CanSudo}}
+          <label class="choice"><input type="checkbox" name="sudo" value="1"{{if .Sudo}} checked{{end}}> <span>with sudo, for your own account</span></label>
+          {{- end}}
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="duration">For</label>
+        <div class="field">
+          <input id="duration" type="text" name="duration" value="{{.Duration}}" placeholder="2h" required autocomplete="off" autocapitalize="none" spellcheck="false">
+          <span id="access-most" class="muted small">{{if and .Most (not .ByLabels)}}At most {{.Most}} here.{{else}}A time such as 30m or 2h.{{end}}</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="reason">Reason</label>
+        <div class="field">
+          <input id="reason" type="text" name="reason" value="{{.Reason}}" maxlength="500" placeholder="INC-412, what you want to do" required autocomplete="off">
+          <span class="muted small">{{if .Glass}}Every admin sees it.{{else}}The approvers see it.{{end}}</span>
+        </div>
+      </div>
+      <div id="access-covered">
+      {{- if .Covered}}
+      <div class="form-row">
+        <span class="caption" id="covered-heading">It covers now</span>
+        <div class="field">
+          <input type="hidden" name="shown_for" value="{{.ShownFor}}">
+          <ul class="access-hosts" aria-labelledby="covered-heading" data-covered>
+            {{- range .Covered}}
+            <li><input type="hidden" name="host_id" value="{{.ID}}"><strong>{{.Name}}</strong><span class="grow"></span><span class="muted small">{{.Needs}} approval{{if ne .Needs 1}}s{{end}}</span></li>
+            {{- end}}
+            {{- with .LeftOut}}
+            <li class="muted">Left out: {{.}}. You can't ask for {{$.Page.What}} there.</li>
+            {{- end}}
+          </ul>
+        </div>
+      </div>
+      {{- end}}
+      </div>
+      <div class="form-actions access-send"><span id="access-needs" class="muted small">{{if .Glass}}{{.AnHour}} times an hour at most.{{else if and .Needs (not .ByLabels)}}{{.Needs}}{{end}}</span><span class="grow"></span><a class="btn" href="/access">Cancel</a>
+        {{- if .Glass}}<button class="btn btn-danger" type="submit">Break glass...</button>
+        {{- else}}<button id="access-submit" class="btn btn-primary" type="submit" data-plain="Send request">{{if .Covered}}Send request for {{.CoveredNames}}{{else}}Send request{{end}}</button>{{end}}</div>
+    </form>
+    {{- else}}
+    <div class="empty-state" data-empty="ask">
+      <p class="empty-title">{{if .Glass}}No host allows it{{else}}Nothing to ask for{{end}}</p>
+      <p class="muted">{{if .Glass}}The host's profile has to allow breaking the glass, and you need a permission set that does. Ask an admin.{{else}}No permission set lets you ask for a login on a host. Ask an admin.{{end}}</p>
+    </div>
+    {{- end}}
+  </section>
+  {{- if .Glass}}
+  <p class="muted">Not that urgent? <a href="/access/request">Request access</a> instead.</p>
+  {{- else if .CanGlass}}
+  <p class="muted">Can't wait for an approval? <a href="/access/break-glass">Break glass</a></p>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

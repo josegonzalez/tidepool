@@ -1,0 +1,100 @@
+{{/* A break-glass review (access.go, PRD §7.35.7, §14.8), for admins: who
+     had which access and why, the sessions made with it, and the verdict. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/access.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel" data-review="{{.ID}}">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/access?tab=reviews">Break-glass reviews</a><span aria-hidden="true">/</span></nav>
+  <h1>{{.User}} broke the glass</h1></div>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  <section class="card" aria-labelledby="review-state">
+    <div class="card-head"><h2 id="review-state"><span class="state state-{{.Dot}}">{{.State}}</span></h2></div>
+    <div class="card-body">
+      <dl class="summary access-facts">
+        <div><dt>Login</dt><dd>{{.Login}}</dd></div>
+        <div><dt>Hosts</dt><dd>{{range $i, $h := .Hosts}}{{if $i}}, {{end}}<a href="{{$h.Href}}">{{$h.Name}}</a>{{end}}</dd></div>
+        {{- with .Labels}}
+        <div><dt>Chosen by</dt><dd><code>{{.}}</code></dd></div>
+        {{- end}}
+        <div><dt>When</dt><dd><time datetime="{{.From.ISO}}" data-local>{{.From.Text}}</time> to <time datetime="{{.Until.ISO}}" data-local>{{.Until.Text}}</time>{{if .Early}}, ended early{{end}}</dd></div>
+        {{- with .Token}}
+        <div><dt>With</dt><dd>API token <q>{{.}}</q></dd></div>
+        {{- end}}
+        <div><dt>{{.User}}'s reason</dt><dd><blockquote class="access-quote" data-reason>{{.Reason}}</blockquote></dd></div>
+      </dl>
+      {{- range .Lost}}
+      <p class="notice notice-warn" data-admin-lost>{{.User}} stopped being an admin (<time datetime="{{.At.ISO}}" data-local>{{.At.Text}}</time>): {{.How}}{{with .By}} by {{.}}{{end}}.</p>
+      {{- end}}
+    </div>
+  </section>
+  <section class="card" aria-labelledby="review-sessions">
+    <div class="card-head"><h2 id="review-sessions">Sessions <span class="muted">({{.Count}})</span></h2></div>
+    {{- if .Sessions}}
+    <ul class="access-hosts access-sessions">
+      {{- range .Sessions}}
+      <li data-session="{{.ID}}"><span class="access-session"><strong>{{.Kind}}</strong> <span class="muted">as {{.Login}}{{with .Host}} on {{.}}{{end}}, <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time>, {{.Took}}{{with .Moved}}, {{.}}{{end}}</span>{{with .Command}} <code>{{.}}</code>{{end}}{{with .Cut}} <span class="muted small">({{.}})</span>{{end}}{{with .Vars}} <span class="muted small">{{.}}</span>{{end}}</span><span class="grow"></span>
+        {{- if .Recorded}}<a href="{{.Href}}">Watch<span class="visually-hidden"> the {{.Kind}} session</span></a>{{else}}<span class="muted small">not recorded</span>{{end}}</li>
+      {{- end}}
+    </ul>
+    {{- else}}
+    <div class="empty-state" data-empty="sessions"><p class="muted">{{if .FirstHref}}No more sessions.{{else}}No session was made with it.{{end}}</p></div>
+    {{- end}}
+    {{- if .Partly}}
+    <p class="access-note" data-not-shown>{{with .NotShown}}Not shown here: {{.}}. {{end}}{{with .FirstHref}}<a href="{{.}}">First sessions</a> {{end}}{{with .NextHref}}<a href="{{.}}">Next sessions</a>{{end}}</p>
+    {{- if or .Running .Open}}
+    <p class="access-note" data-may-miss>While its sessions run, one can be missing from these pages. Go through them again once all have ended.</p>
+    {{- end}}
+    {{- end}}
+  </section>
+  <section class="card" aria-labelledby="verdict-heading">
+    <div class="card-head"><h2 id="verdict-heading">Review</h2></div>
+    <div class="card-body">
+      {{- if .Done}}
+      <p>{{.Reviewer}} found it {{.State}} on <time datetime="{{.Completed.ISO}}" data-local>{{.Completed.Text}}</time>.{{if .OwnReview}} It was their own use, as there was no other admin.{{end}}</p>
+      {{- with .Notes}}
+      <blockquote class="access-quote access-lines" data-notes>{{.}}</blockquote>
+      {{- end}}
+      {{- with .Unsaved}}
+      <p>Your notes, not saved:</p>
+      <blockquote class="access-quote access-lines" data-unsaved>{{.}}</blockquote>
+      {{- end}}
+      {{- if .Open}}
+      {{template "review-open" .Open}}
+      {{- end}}
+      {{- else if .Running}}
+      <p class="muted">It can be reviewed once it is over.</p>
+      <form class="access-actions" method="post" action="/access/grants/{{.ID}}/end" data-confirm="End the access of {{.User}}? Its connections close."><button class="btn" type="submit">End it now</button></form>
+      {{- else if not .MayReview}}
+      <p class="muted">This was you, so another admin has to review it.</p>
+      {{- else}}
+      {{- if .Open}}
+      {{template "review-open" .Open}}
+      {{- end}}
+      {{- if .Partly}}
+      <p class="notice notice-warn">This page doesn't show all of its sessions.</p>
+      {{- end}}
+      {{- if .Own}}
+      <p class="notice notice-warn">This was you. You can review it as there is no other admin, and the audit log says so.</p>
+      {{- end}}
+      <form class="access-verdict" method="post" action="{{.Href}}">
+        <label for="review-notes">Notes for the other admins, needed for "not justified"</label>
+        <textarea id="review-notes" name="notes" rows="3" maxlength="2000">{{.Notes}}</textarea>
+        <div class="access-actions"><button class="btn btn-danger" type="submit" name="outcome" value="not_justified">Not justified</button><button class="btn" type="submit" name="outcome" value="justified">Justified</button></div>
+      </form>
+      {{- end}}
+    </div>
+  </section>
+</div>
+{{- end}}
+{{- end}}

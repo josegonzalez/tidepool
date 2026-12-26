@@ -362,6 +362,7 @@ func (u *UI) Mount(r chi.Router) {
 		}
 		if u.hostPages() {
 			u.mountHosts(r)
+			u.mountAccess(r)
 		}
 		if u.vms != nil {
 			r.Get(serversPage, u.serversList)

@@ -228,6 +228,11 @@ func TestOwnReview(t *testing.T) {
 	bob := e.users["bob"]
 	bob.Admin = true
 	e.users["bob"] = bob
+	for who, want := range map[string]bool{"bob": false, "ann": true} {
+		if may, err := e.svc.MayReview(ctx, bob, who); err != nil || may != want {
+			t.Errorf("may review %s's = %v, %v", who, may, err)
+		}
+	}
 	if _, err := e.svc.CompleteReview(ctx, bob, g.ID, OutcomeJustified, ""); !errors.Is(err, ErrOwnReview) {
 		t.Errorf("with another admin: %v", err)
 	}

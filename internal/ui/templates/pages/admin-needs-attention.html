@@ -4,6 +4,7 @@
 {{define "head" -}}
   <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
   <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/access.css"}}">
   <script src="{{asset "pages/admin.js"}}" defer></script>
 {{end}}
 
@@ -209,6 +210,17 @@
           {{- end}}
         </tbody>
       </table>
+    </section>
+    {{- end}}
+    {{- if .Reviews}}
+    <section class="card" aria-labelledby="glass-reviews-heading" data-glass-reviews>
+      <div class="card-head">
+        <h2 id="glass-reviews-heading">Break-glass to review <span class="muted">({{.ReviewsTotal}})</span></h2><span class="grow"></span><a class="small" href="/access?tab=reviews">All reviews</a>
+      </div>
+      {{template "review-table" .Reviews}}
+      {{- if lt (len .Reviews) .ReviewsTotal}}
+      <p class="access-note muted small">Showing {{len .Reviews}} of {{.ReviewsTotal}}.</p>
+      {{- end}}
     </section>
     {{- end}}
     {{- if .ShowKeys}}
