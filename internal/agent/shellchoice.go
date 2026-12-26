@@ -99,7 +99,7 @@ func (s steps) mayInstallShell(a gen.AgentAccount) bool {
 // isn't there, no file, so the server's default runs. It says what it
 // did, and fails only when the account's file can't be written or
 // removed, or ctx ended.
-func (s steps) chooseShell(ctx context.Context, a gen.AgentAccount) (string, error) {
+func (s steps) chooseShell(ctx context.Context, a gen.AgentAccount) (stepSaid, error) {
 	file := directsession.AccountShellFile(directsession.ShellsDir, a.Uid)
 	name := ""
 	if a.Shell != nil {
@@ -113,31 +113,27 @@ func (s steps) chooseShell(ctx context.Context, a gen.AgentAccount) (string, err
 		} else {
 			path, note, output = s.findShell(ctx, sh)
 			if err := ctx.Err(); err != nil {
-				return "", err
+				return stepSaid{}, err
 			}
 		}
 	}
 	if path == "" {
 		if err := s.sys.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+			return stepSaid{}, err
 		}
 		def := s.shell().named()
 		if note == "" {
-			return "login shell " + def + " (the default)", nil
+			return stepSaid{own: "login shell " + def + " (the default)"}, nil
 		}
-		note += "; using " + def
-		if output != "" {
-			note += "\n" + output
-		}
-		return note, nil
+		return stepSaid{own: note + "; using " + def, printed: output}, nil
 	}
 	if err := s.shellsDir(ctx); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	if _, err := s.writeIfChanged(file, []byte(path+"\n"), 0o644); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
-	return note, nil
+	return stepSaid{own: note}, nil
 }
 
 // shellsDir makes directsession.ShellsDir root's, mode 0755, also when

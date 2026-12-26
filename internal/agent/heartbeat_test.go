@@ -195,18 +195,18 @@ func TestRunCommand(t *testing.T) {
 	}
 	dir := t.TempDir()
 	full := newTail(100)
-	if err := runCommand(t.Context(), full, dir, nil, "/bin/sh", "-c", "pwd; echo $HOME"); err != nil || full.String() != "/\n/root\n" {
+	if err := runCommand(t.Context(), full, dir, nil, writersWait, "/bin/sh", "-c", "pwd; echo $HOME"); err != nil || full.String() != "/\n/root\n" {
 		t.Errorf("output = %q %v", full.String(), err)
 	}
 	// A canceled command is killed with its children.
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	err := runCommand(ctx, newTail(10), dir, nil, "/bin/sh", "-c", "sleep 30 & sleep 30; wait")
+	err := runCommand(ctx, newTail(10), dir, nil, writersWait, "/bin/sh", "-c", "sleep 30 & sleep 30; wait")
 	if err == nil || time.Since(start) > 4*time.Second {
 		t.Errorf("canceled = %v after %s", err, time.Since(start))
 	}
-	if err := runCommand(t.Context(), newTail(10), dir, nil, filepath.Join(t.TempDir(), "none")); err == nil {
+	if err := runCommand(t.Context(), newTail(10), dir, nil, writersWait, filepath.Join(t.TempDir(), "none")); err == nil {
 		t.Error("ran a missing command")
 	}
 	// A command that succeeds but leaves a child running, as a script
@@ -221,7 +221,7 @@ func TestRunCommand(t *testing.T) {
 	bg := newTail(100)
 	script := "(i=0; while [ ! -e " + gate + " ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done; echo late; touch " +
 		mark + ") & echo started"
-	if err := runCommand(t.Context(), bg, dir, nil, "/bin/sh", "-c", script); err != nil || bg.String() != "started\n" {
+	if err := runCommand(t.Context(), bg, dir, nil, writersWait, "/bin/sh", "-c", script); err != nil || bg.String() != "started\n" {
 		t.Errorf("a background child failed the command, or the command waited for it: %v %q", err, bg.String())
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -235,7 +235,7 @@ func TestRunCommand(t *testing.T) {
 	if _, err := os.Stat(mark); err != nil {
 		t.Errorf("the background child died after writing: %v", err)
 	}
-	if err := runCommand(t.Context(), newTail(100), dir, nil, "/bin/sh", "-c", "sleep 2 & exit 3"); err == nil {
+	if err := runCommand(t.Context(), newTail(100), dir, nil, writersWait, "/bin/sh", "-c", "sleep 2 & exit 3"); err == nil {
 		t.Error("a failed command with a background child succeeded")
 	}
 	// Output files are removed, and the copy keeps the end of a long
@@ -244,7 +244,7 @@ func TestRunCommand(t *testing.T) {
 		t.Errorf("left %d output files", len(left))
 	}
 	long := newTail(outputKeep * 2)
-	if err := runCommand(t.Context(), long, "", nil, "/bin/sh", "-c", "head -c 100000 /dev/zero; printf end"); err != nil ||
+	if err := runCommand(t.Context(), long, "", nil, writersWait, "/bin/sh", "-c", "head -c 100000 /dev/zero; printf end"); err != nil ||
 		len(long.String()) != outputKeep || !strings.HasSuffix(long.String(), "end") {
 		t.Errorf("long output: %d bytes, %v", len(long.String()), err)
 	}
@@ -254,14 +254,14 @@ func TestRunCommand(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t.Context(), newTail(10), filepath.Join(file, "sub"), nil, "/bin/true"); err == nil {
+	if err := runCommand(t.Context(), newTail(10), filepath.Join(file, "sub"), nil, writersWait, "/bin/true"); err == nil {
 		t.Error("ran without an output directory")
 	}
 	ro := t.TempDir()
 	if err := os.Chmod(ro, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t.Context(), newTail(10), ro, nil, "/bin/true"); err == nil && os.Geteuid() != 0 {
+	if err := runCommand(t.Context(), newTail(10), ro, nil, writersWait, "/bin/true"); err == nil && os.Geteuid() != 0 {
 		t.Error("ran without an output file")
 	}
 	copyTail(newTail(10), filepath.Join(t.TempDir(), "none"))

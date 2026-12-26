@@ -598,19 +598,19 @@ func (s steps) unitActive(ctx context.Context, systemctl, unit string) bool {
 // per server: a file in the state folder records that it ran. The
 // script is written to the state folder, private to the agent, with mode
 // 0700 and removed after it runs; its output's end is the step's detail.
-func (s steps) setupScript(ctx context.Context, script string) (string, error) {
+func (s steps) setupScript(ctx context.Context, script string) (stepSaid, error) {
 	done := filepath.Join(s.stateDir, setupScriptDone)
 	if _, err := os.Stat(done); err == nil {
-		return "the setup script already ran on this server", nil
+		return stepSaid{own: "the setup script already ran on this server"}, nil
 	}
 	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	path := filepath.Join(s.stateDir, setupScriptName)
 	_ = os.Remove(path)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700) // #nosec G302 G304 -- the agent's own script, private to it.
 	if err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	_, err = f.WriteString(script)
 	if cerr := f.Close(); err == nil {
@@ -618,22 +618,22 @@ func (s steps) setupScript(ctx context.Context, script string) (string, error) {
 	}
 	defer func() { _ = os.Remove(path) }()
 	if err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	out := newTail(maxStepOutput)
 	if err := s.sys.Run(ctx, out, "/bin/sh", path); err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("it ran out of time: %w", ctx.Err())
 		}
-		return "", &outputError{err: fmt.Errorf("the setup script failed: %w", err), output: out.String()}
+		return stepSaid{}, &outputError{err: fmt.Errorf("the setup script failed: %w", err), output: out.String()}
 	}
 	if err := os.WriteFile(done, nil, 0o600); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	if o := out.String(); o != "" {
-		return o, nil
+		return stepSaid{printed: o}, nil
 	}
-	return "the setup script ran", nil
+	return stepSaid{own: "the setup script ran"}, nil
 }
 
 // outputError is a failure with the output that explains it, which goes
@@ -663,83 +663,90 @@ func details(err error) (msg, output string) {
 	return err.Error(), ""
 }
 
-// account makes the owner's account (§7.9.2) with the uid and gid the
+// account is accountStep with what it says as one text.
+func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) {
+	said, err := s.accountStep(ctx, a)
+	return said.String(), err
+}
+
+// accountStep makes the owner's account (§7.9.2) with the uid and gid the
 // control server assigned, a group of its name, a home and a shell, its
 // principals file, and its sudoers line when it gets sudo. An account or
 // group of that name with other ids, or ids another name holds, fails
 // the step rather than share files with it.
-func (s steps) account(ctx context.Context, a gen.AgentAccount) (string, error) {
+func (s steps) accountStep(ctx context.Context, a gen.AgentAccount) (stepSaid, error) {
 	if !loginRE.MatchString(a.Login) || a.Uid <= 0 || a.Gid <= 0 || strings.ContainsAny(a.Principal, "\n\r") {
-		return "", fmt.Errorf("the account %q isn't one the agent makes", a.Login)
+		return stepSaid{}, fmt.Errorf("the account %q isn't one the agent makes", a.Login)
 	}
 	groups, err := s.readIDs(groupFile)
 	if err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	users, err := s.readIDs(passwdFile)
 	if err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	made := "exists"
 	if err := checkIDs("group", groups, a.Login, a.Gid); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	if _, ok := groups.byName[a.Login]; !ok {
 		if err := s.addGroup(ctx, a); err != nil {
-			return "", err
+			return stepSaid{}, err
 		}
 	}
 	if err := checkIDs("account", users, a.Login, a.Uid); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	if _, ok := users.byName[a.Login]; !ok {
 		_, herr := s.sys.Stat(homeOf(a.Login))
 		if err := s.addUser(ctx, a); err != nil {
-			return "", err
+			return stepSaid{}, err
 		}
 		made = "made"
 		// Only a home made with the account is made private: one that
 		// was there keeps the mode it was given.
 		if errors.Is(herr, fs.ErrNotExist) {
 			if err := s.privateHome(homeOf(a.Login)); err != nil {
-				return "", err
+				return stepSaid{}, err
 			}
 		}
 	}
 	if !s.host || s.unfinished {
 		if err := s.unlock(ctx, a.Login); err != nil {
-			return "", err
+			return stepSaid{}, err
 		}
 	}
 	if err := s.noAgeing(a.Login); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
-	shell := "its own login shell"
+	shell := stepSaid{own: "its own login shell"}
 	if !s.host {
 		if err := s.shell().ensure(ctx, a.Login); err != nil {
-			return "", fmt.Errorf("setting the account's login shell: %w", err)
+			return stepSaid{}, fmt.Errorf("setting the account's login shell: %w", err)
 		}
 		if shell, err = s.chooseShell(ctx, a); err != nil {
-			return "", fmt.Errorf("naming the account's own shell: %w", err)
+			return stepSaid{}, fmt.Errorf("naming the account's own shell: %w", err)
 		}
 	}
 	if err := s.sys.MkdirAll(PrincipalsDir, 0o755); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	if _, err := s.writeIfChanged(PrincipalsDir+"/"+a.Login, []byte(a.Principal+"\n"), 0o644); err != nil {
-		return "", err
+		return stepSaid{}, err
 	}
 	sudo := "no sudo"
 	if !s.host {
 		// A registered host's is given after this (hostGuest).
 		if sudo, err = s.sudoers(ctx, a.Login, a.Sudo); err != nil {
-			return "", err
+			return stepSaid{}, err
 		}
 	}
 	if s.accountReady != nil {
 		s.accountReady()
 	}
-	return fmt.Sprintf("account %s (uid %d, gid %d) %s; %s; %s", a.Login, a.Uid, a.Gid, made, sudo, shell), nil
+	return stepSaid{own: fmt.Sprintf("account %s (uid %d, gid %d) %s; %s; %s", a.Login, a.Uid, a.Gid, made, sudo, shell.own),
+		printed: shell.printed}, nil
 }
 
 // homeOf is the home of an account the agent makes.

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -51,6 +52,10 @@ type ExecSyncRunner struct {
 	// Credential is whether the worker gets the owner's uid and gid,
 	// which needs root; a test leaves it off.
 	Credential bool
+	// Log is told of a worker that doesn't end once it was killed.
+	Log *slog.Logger
+	// stays is how long such a one is waited for; writersWait when 0.
+	stays time.Duration
 }
 
 // Run implements HomeSyncRunner.
@@ -96,7 +101,11 @@ func (r ExecSyncRunner) Run(ctx context.Context, job homesync.Job, uid, gid int,
 	// It has nothing left to do.
 	late := time.AfterFunc(commandWait, cancel)
 	defer late.Stop()
-	werr := cmd.Wait()
+	werr := warnLeft(r.Log, HomeSyncCommand, runWithin(ctx, cmd.Wait, cmp.Or(r.stays, writersWait)))
+	if errors.Is(werr, errStays) {
+		// Its answer stands, and stderr may still change.
+		return res, derr
+	}
 	if derr != nil {
 		if stderr.Len() > 0 && werr != nil {
 			return homesync.Result{}, fmt.Errorf("%w (%s)", derr, bytes.TrimSpace(stderr.Bytes()))
@@ -333,7 +342,7 @@ func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.Agent
 // work runs the worker, with push held, and returns ctx's error when it
 // hasn't ended soon after ctx did, as a killed one that another process
 // of the owner's traces, which the agent can't collect: nothing waits for
-// it past its limit but the next worker (unlockPush).
+// it past its limit but the next worker, for a while (unlockPush).
 func (s *syncer) work(ctx context.Context, job homesync.Job, uid, gid int, broker homesync.Broker) (homesync.Result, error) {
 	var res homesync.Result
 	var err error
@@ -350,7 +359,8 @@ func (s *syncer) work(ctx context.Context, job homesync.Job, uid, gid int, broke
 }
 
 // unlockPush lets the next restore or push run, once a worker that was
-// given up on ended.
+// given up on ended, or writersWait after: it was killed, so it writes no
+// more, and a server whose home can't be pushed can't be terminated.
 func (s *syncer) unlockPush() {
 	left := s.left
 	s.left = nil
@@ -358,7 +368,16 @@ func (s *syncer) unlockPush() {
 		s.push.unlock()
 		return
 	}
-	go func() { <-left; s.push.unlock() }()
+	late := s.clock.NewTimer(writersWait)
+	go func() {
+		defer late.Stop()
+		select {
+		case <-left:
+		case <-late.C():
+			s.log.Warn("agent: the last sync worker doesn't end; going on without it", slog.String("waited", writersWait.String()))
+		}
+		s.push.unlock()
+	}()
 }
 
 // reportRestored reports a restore that succeeded, again until the control

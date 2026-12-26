@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -260,7 +262,7 @@ func New(o Options) (*Agent, error) {
 		o.Arch = runtime.GOARCH
 	}
 	if o.System == nil {
-		o.System = HostSystem{OutputDir: o.StateDir}
+		o.System = HostSystem{OutputDir: o.StateDir, Log: a.log}
 	}
 	a.out = &sender{}
 	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
@@ -275,14 +277,25 @@ func New(o Options) (*Agent, error) {
 	if a.boot.steps.owner.run == nil {
 		a.boot.steps.owner.run = execOwner(o.StateDir)
 	}
+	run, write, remove := a.boot.steps.owner.run, seeder.write, execRemover(o.Executable)
+	a.boot.steps.owner.run = func(ctx context.Context, acct gen.AgentAccount, c OwnerCommand, out io.Writer) error {
+		return warnLeft(a.log, c.Name, run(ctx, acct, c, out))
+	}
+	seeder.write = func(ctx context.Context, acct gen.AgentAccount, home string, dryRun bool, allow map[string]bool, r io.Reader) (homeseed.Result, error) {
+		res, err := write(ctx, acct, home, dryRun, allow, r)
+		return res, warnLeft(a.log, HomeWriteCommand, err)
+	}
+	a.boot.steps.owner.remove = func(ctx context.Context, acct gen.AgentAccount, home string, req homeseed.RemoveRequest) ([]homeseed.Removal, error) {
+		res, err := remove(ctx, acct, home, req)
+		return res, warnLeft(a.log, HomeWriteCommand, err)
+	}
 	seeder.held, seeder.wrote = a.boot.steps.owner.setSeedSecretFiles, a.boot.steps.owner.seedWrote
-	a.boot.steps.owner.remove = execRemover(o.Executable)
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
 	runner := o.HomeSync
 	if runner == nil {
-		runner = ExecSyncRunner{Executable: o.Executable, Credential: true}
+		runner = ExecSyncRunner{Executable: o.Executable, Credential: true, Log: a.log}
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
 	a.stop.clock = a.clock

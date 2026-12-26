@@ -287,33 +287,33 @@ func (s steps) mounted(p string) (bool, error) {
 // mounted already (as when the agent restarted during a run), and a
 // check that the home is then a mount point. It reports whether the
 // script said the home is new.
-func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome, serverID string) (string, bool, error) {
+func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome, serverID string) (stepSaid, bool, error) {
 	if err := checkNetworkHome(a, nh); err != nil {
-		return "", false, err
+		return stepSaid{}, false, err
 	}
 	if ok, err := s.mounted(nh.Home); err != nil || ok {
-		return "the network home is already mounted at " + nh.Home, false, err
+		return stepSaid{own: "the network home is already mounted at " + nh.Home}, false, err
 	}
 	if err := s.sys.MkdirAll(nh.Home, 0o700); err != nil {
-		return "", false, err
+		return stepSaid{}, false, err
 	}
 	credDir, err := s.writeCredentials(nh, true)
 	if err != nil {
-		return "", false, err
+		return stepSaid{}, false, err
 	}
 	defer s.removeCredentials()
 	newFile := filepath.Join(s.stateDir, homeNewName)
 	_ = os.Remove(newFile)
 	out, err := s.runScript(ctx, mountScriptName, "mount script", nh.MountScript, networkEnv(a, nh.Home, serverID, newFile, credDir))
 	if err != nil {
-		return "", false, err
+		return stepSaid{}, false, err
 	}
 	ok, err := s.mounted(nh.Home)
 	if err != nil {
-		return "", false, err
+		return stepSaid{}, false, err
 	}
 	if !ok {
-		return "", false, &outputError{err: fmt.Errorf("the mount script succeeded, but nothing is mounted at %s", nh.Home), output: out}
+		return stepSaid{}, false, &outputError{err: fmt.Errorf("the mount script succeeded, but nothing is mounted at %s", nh.Home), output: out}
 	}
 	_, serr := os.Stat(newFile)
 	isNew := serr == nil
@@ -322,10 +322,7 @@ func (s steps) networkMount(ctx context.Context, a gen.AgentAccount, nh *gen.Age
 	if isNew {
 		msg += "; the home is new"
 	}
-	if out != "" {
-		msg += "\n" + out
-	}
-	return msg, isNew, nil
+	return stepSaid{own: msg, printed: out}, isNew, nil
 }
 
 // localHome gives the server a temporary home on its own disk, as the
@@ -498,10 +495,10 @@ func errMountUnderWay(err error) error {
 }
 
 // networkMount is an attempt of the network_mount step.
-func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string, error) {
+func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (stepSaid, error) {
 	h := b.home()
 	if err := h.op.lock(ctx); err != nil {
-		return "", errMountUnderWay(err)
+		return stepSaid{}, errMountUnderWay(err)
 	}
 	defer h.op.unlock()
 	_, _, id := h.get()
@@ -511,6 +508,10 @@ func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string
 	}
 	return out, err
 }
+
+// umountTimeout bounds unmounting what a failed mount script left, which
+// holds up the bootstrap run and a stop's unmount.
+const umountTimeout = 30 * time.Second
 
 // unmountFailed unmounts what a failed attempt of the mount script left
 // mounted at home, as a script killed by its time limit may, when
@@ -526,7 +527,11 @@ func (b *booter) unmountFailed(ctx context.Context, home string, before bool) {
 	}
 	umount, err := b.steps.sys.LookPath("umount")
 	if err == nil {
-		err = b.steps.run(context.WithoutCancel(ctx), umount, home)
+		// On its own limit: also after the run was ended, and a mount whose
+		// server doesn't answer can hold it up.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), umountTimeout)
+		err = b.steps.run(uctx, umount, home)
+		cancel()
 	}
 	if err != nil {
 		b.log.Warn("agent: unmounting what a failed mount script left failed", slog.String("home", home), slog.String("error", err.Error()))
@@ -620,7 +625,7 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 	if ctx.Err() != nil {
 		return
 	}
-	mode, detail := gen.AgentHomeMessageHomeNetwork, out
+	mode, detail := gen.AgentHomeMessageHomeNetwork, out.String()
 	if err != nil {
 		b.unmountFailed(ctx, nh.Home, false)
 		msg, output := details(err)

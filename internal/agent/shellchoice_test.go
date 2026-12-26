@@ -238,8 +238,11 @@ func TestAccountStepShellFallback(t *testing.T) {
 	s.installs.startRun("run 2")
 	s.installs.startRun("run 2")
 	before = len(m.Ran())
-	if out, _ := s.account(t.Context(), adaWith("fish")); !strings.Contains(out, "installing fish with apk failed") {
-		t.Errorf("next run = %q", out)
+	// What the package manager printed is told apart from the agent's own
+	// words.
+	if said, _ := s.accountStep(t.Context(), adaWith("fish")); !strings.Contains(said.own, "installing fish with apk failed") ||
+		strings.Contains(said.own, "unable to select") || !strings.Contains(said.printed, "ERROR: unable to select packages") {
+		t.Errorf("next run = %+v", said)
 	}
 	if got := m.Ran()[before:]; !slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "apk") }) {
 		t.Errorf("didn't try again in the next run: %q", got)

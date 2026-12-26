@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -92,6 +94,10 @@ type HostSystem struct {
 	// Listen tries to listen on an address for CanListen; net.Listen when
 	// nil.
 	Listen func(addr string) error
+	// Log is told of a command that doesn't end once it was killed.
+	Log *slog.Logger
+	// stays is how long such a one is waited for; writersWait when 0.
+	stays time.Duration
 }
 
 // path is p under the root.
@@ -218,7 +224,7 @@ func (h HostSystem) Run(ctx context.Context, out io.Writer, name string, args ..
 	if h.Command != nil {
 		return h.Command(ctx, out, name, args...)
 	}
-	return runCommand(ctx, out, h.OutputDir, nil, name, args...)
+	return h.runCommand(ctx, out, nil, name, args...)
 }
 
 // RunTTY implements System.
@@ -233,8 +239,13 @@ func (h HostSystem) RunTTY(ctx context.Context, out io.Writer, name string, args
 	if err != nil {
 		return fmt.Errorf("opening a terminal: %w", err)
 	}
-	defer func() { _, _ = ptm.Close(), tty.Close() }()
-	return runCommand(ctx, out, h.OutputDir, tty, name, args...)
+	defer func() { _ = ptm.Close() }()
+	return h.runCommand(ctx, out, tty, name, args...)
+}
+
+// runCommand is runCommand with the machine's output folder and log.
+func (h HostSystem) runCommand(ctx context.Context, out io.Writer, tty *os.File, name string, args ...string) error {
+	return warnLeft(h.Log, name, runCommand(ctx, out, h.OutputDir, tty, cmp.Or(h.stays, writersWait), name, args...))
 }
 
 // Signal sends sig to pid with Kill.
@@ -483,21 +494,21 @@ const outputKeep = 64 << 10
 // up nor dies writing to a closed pipe; the end of the file is copied to
 // out once the command exits, and the file removed (the child keeps
 // writing to it unlinked). tty, when it isn't nil, is the command's
-// terminal, which it reads from.
-func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, name string, args ...string) error {
+// terminal, which it reads from, and which runCommand closes. A command that is still there stays
+// after ctx ended is left (runWithin).
+func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, stays time.Duration, name string, args ...string) error {
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
+			closeFiles(tty)
 			return err
 		}
 	}
 	f, err := os.CreateTemp(dir, "command-*.out")
 	if err != nil {
+		closeFiles(tty)
 		return err
 	}
-	defer func() {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-	}()
+	defer func() { _ = os.Remove(f.Name()) }()
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the agent's own commands, with arguments, no shell.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8"}
@@ -509,7 +520,7 @@ func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, na
 		cmd.Stdin = tty
 		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty = false, true, true
 	}
-	err = cmd.Run()
+	err = runWithin(ctx, runFiles(cmd, f, tty), stays)
 	copyTail(out, f.Name())
 	return err
 }

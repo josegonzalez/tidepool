@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -40,6 +44,69 @@ func askFirst(cmd *exec.Cmd, wait time.Duration) {
 		groupEnds(group, killedWait)
 		return err
 	}
+}
+
+// errStays is a command that hasn't ended long after its context did: it
+// was killed and can't be collected, as when another process of the
+// owner's traces it. It runs nothing any more, but one stuck in a system
+// call, as a write to a network filesystem, may still finish that call.
+var errStays = errors.New("the process was killed and can't be collected; another process may be tracing it")
+
+// staysError is errStays with why the command was killed, and what else
+// it counts as, which its message leaves out.
+type staysError struct{ also []error }
+
+func (e *staysError) Error() string   { return errStays.Error() }
+func (e *staysError) Unwrap() []error { return append([]error{errStays}, e.also...) }
+
+// runWithin runs a command, the Run or Wait of a Cmd whose Cancel ends it
+// with ctx, and returns errStays when it hasn't ended wait after ctx did:
+// whoever waited for it would keep what they hold for as long as its
+// tracer likes. Nothing that the command or its Cmd may still change is to
+// be looked at then.
+func runWithin(ctx context.Context, run func() error, wait time.Duration) error {
+	ended := make(chan error, 1)
+	go func() { ended <- run() }()
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+	}
+	late := time.NewTimer(wait)
+	defer late.Stop()
+	select {
+	case err := <-ended:
+		return err
+	case <-late.C:
+		return &staysError{also: []error{ctx.Err()}}
+	}
+}
+
+// runFiles is cmd's Run for runWithin, which closes the files the command
+// was given once it ended. A command that is left may still be starting
+// with them, so whoever started it doesn't close them.
+func runFiles(cmd *exec.Cmd, files ...*os.File) func() error {
+	return func() error {
+		defer closeFiles(files...)
+		return cmd.Run()
+	}
+}
+
+// closeFiles closes the files that aren't nil.
+func closeFiles(files ...*os.File) {
+	for _, f := range files {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+}
+
+// warnLeft logs a command, what, that was left (errStays), and returns err.
+func warnLeft(log *slog.Logger, what string, err error) error {
+	if log != nil && errors.Is(err, errStays) {
+		log.Warn("agent: went on without a process that doesn't end", slog.String("command", what), slog.String("error", err.Error()))
+	}
+	return err
 }
 
 // groupEnds waits until the process group has no process left, at most

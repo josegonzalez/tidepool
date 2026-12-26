@@ -363,11 +363,17 @@ func seedSummary(res homeseed.Result, dryRun bool) string {
 // uid and gid with no other groups, reading the seed on its stdin and
 // printing its result as JSON. An agent that isn't root writes only an
 // account of its own uid.
-func execWriter(self string) homeWriter { return execWriterWait(self, writersWait) }
+func execWriter(self string) homeWriter { return execWriterWait(self, homeWriteWaits) }
 
-// execWriterWait is execWriter with how long a home-write that was ended
-// is waited for (runHomeWrite).
-func execWriterWait(self string, wait time.Duration) homeWriter {
+// writeWaits are how long a home-write whose time is up has to end once it
+// was asked to, and after which it is left.
+type writeWaits struct{ asked, stays time.Duration }
+
+// homeWriteWaits are the agent's own.
+var homeWriteWaits = writeWaits{asked: askedWait, stays: writersWait}
+
+// execWriterWait is execWriter with its own waits.
+func execWriterWait(self string, w writeWaits) homeWriter {
 	return func(ctx context.Context, a gen.AgentAccount, home string, dryRun bool, allow map[string]bool, r io.Reader) (homeseed.Result, error) {
 		if self == "" {
 			self = DefaultExecutable
@@ -387,7 +393,6 @@ func execWriterWait(self string, wait time.Duration) homeWriter {
 			if err != nil {
 				return homeseed.Result{}, err
 			}
-			defer func() { _ = pr.Close() }()
 			go func() {
 				_ = json.NewEncoder(pw).Encode(paths)
 				_ = pw.Close()
@@ -396,7 +401,7 @@ func execWriterWait(self string, wait time.Duration) homeWriter {
 			args = append(args, "--allow-fd", "3")
 		}
 		var res homeseed.Result
-		err := runHomeWrite(ctx, wait, self, a, home, args, r, extra, &res)
+		err := runHomeWrite(ctx, w, "writing the home", self, a, home, args, r, extra, &res)
 		return res, err
 	}
 }
@@ -404,7 +409,10 @@ func execWriterWait(self string, wait time.Duration) homeWriter {
 // execRemover runs home-write as execWriter does, to remove files: the
 // request goes on its stdin, so neither it nor its key is among the
 // arguments.
-func execRemover(self string) homeRemover {
+func execRemover(self string) homeRemover { return execRemoverWait(self, homeWriteWaits) }
+
+// execRemoverWait is execRemover with its own waits.
+func execRemoverWait(self string, w writeWaits) homeRemover {
 	return func(ctx context.Context, a gen.AgentAccount, home string, req homeseed.RemoveRequest) ([]homeseed.Removal, error) {
 		if self == "" {
 			self = DefaultExecutable
@@ -414,7 +422,7 @@ func execRemover(self string) homeRemover {
 			return nil, err
 		}
 		var res []homeseed.Removal
-		err = runHomeWrite(ctx, writersWait, self, a, home, []string{HomeWriteCommand, "--into", home, "--remove"}, bytes.NewReader(b), nil, &res)
+		err = runHomeWrite(ctx, w, "removing files from the home", self, a, home, []string{HomeWriteCommand, "--into", home, "--remove"}, bytes.NewReader(b), nil, &res)
 		return res, err
 	}
 }
@@ -425,10 +433,9 @@ var errUnsaid = errors.New("the writer ended without saying what it wrote")
 
 // runHomeWrite runs home-write with the arguments and reads the JSON it
 // prints into res, also when it failed after it printed it. One that
-// hasn't ended wait after ctx did is left: it was killed and can't be
-// collected, as when another process of the owner's traces it, and
-// whoever waited for it would keep the lock on the secrets for as long.
-func runHomeWrite(ctx context.Context, wait time.Duration, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
+// hasn't ended w.stays after ctx did is left (runWithin). what is what it
+// does, for its errors. It closes extra, the files the writer gets.
+func runHomeWrite(ctx context.Context, w writeWaits, what, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
 	cmd := exec.CommandContext(ctx, self, args...) // #nosec G204 -- the agent's own binary, without a shell.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
@@ -440,31 +447,26 @@ func runHomeWrite(ctx context.Context, wait time.Duration, self string, a gen.Ag
 	cmd.WaitDelay = commandWait
 	setProcessGroup(cmd)
 	// It removes the file it was writing, and says what it wrote.
-	askFirst(cmd, askedWait)
+	askFirst(cmd, w.asked)
 	switch euid := os.Geteuid(); {
 	case euid == 0:
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: []uint32{}} // #nosec G115 -- checked above 0.
 	case euid != a.Uid:
+		closeFiles(extra...)
 		return fmt.Errorf("the agent runs as uid %d, so it can't write uid %d's home", euid, a.Uid)
 	}
-	var err error
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		err = cmd.Run()
-	}()
-	if waitDone(ctx, ended); !endsWithin(ended, wait) {
-		// Nothing it may still change is looked at.
-		return fmt.Errorf("writing the home: %w: it doesn't end: %w", errUnsaid, ctx.Err())
+	err := runWithin(ctx, runFiles(cmd, extra...), w.stays)
+	if errors.Is(err, errStays) {
+		return fmt.Errorf("%s: %w", what, &staysError{also: []error{errUnsaid, ctx.Err()}})
 	}
 	if err != nil {
 		if json.Unmarshal(out.Bytes(), res) != nil && cmd.Process != nil {
 			err = fmt.Errorf("%w: %w", errUnsaid, err)
 		}
-		return &outputError{err: fmt.Errorf("writing the home: %w", err), output: errOut.String()}
+		return &outputError{err: fmt.Errorf("%s: %w", what, err), output: errOut.String()}
 	}
 	if err := json.Unmarshal(out.Bytes(), res); err != nil {
-		return fmt.Errorf("reading what writing the home did: %w: %w", errUnsaid, err)
+		return fmt.Errorf("%s: reading what it did: %w: %w", what, errUnsaid, err)
 	}
 	return nil
 }

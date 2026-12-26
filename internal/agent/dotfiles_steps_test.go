@@ -222,6 +222,24 @@ func TestDevcontainerStep(t *testing.T) {
 		rec.Workspace != "/workspaces/api" || rec.LocalFolder != "/workspace/api" || len(rec.Env) != 0 {
 		t.Errorf("no remoteEnv = %q, %+v", out, rec)
 	}
+	// So is it while a secret file can't be read, which leaves out what up
+	// printed.
+	stateDir := o.stateDir
+	o.stateDir, o.files = t.TempDir(), nil
+	if err := o.saveSecretFiles(secretFilesState{UID: a.Uid, Paths: []string{"/home/ada/.npmrc"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.onProbe = func(line string) error {
+		if strings.HasSuffix(line, "/.npmrc") {
+			return exitStatus(1)
+		}
+		return nil
+	}
+	if out, unread := step(); unread.Container != id || unread.Error != "" || !strings.Contains(out, "what it printed is left out") ||
+		strings.Contains(out, "docker build") {
+		t.Errorf("with an unread secret file = %q, %+v", out, unread)
+	}
+	o.stateDir, o.files, f.onProbe = stateDir, nil, nil
 	// The remote user is checked, and docker talks to Tidepool's daemon.
 	check := "/usr/bin/docker --config " + devcontainer.DockerConfigDir + " --host " + devcontainer.DockerSocket +
 		" exec -u vscode -- " + id + " true"

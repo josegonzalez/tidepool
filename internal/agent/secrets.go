@@ -353,7 +353,9 @@ func (s steps) secrets(ctx context.Context, p gen.AgentBootstrap) (string, error
 // running server's secrets, in which one of the owner's refs that can't
 // be fetched keeps the value it last gave its variable or file, listed
 // as skipped, so a store that doesn't answer takes nothing from
-// sessions that worked. One Tidepool no longer allows is dropped.
+// sessions that worked. One Tidepool no longer allows is dropped. A
+// refresh that wrote the new values and couldn't remove the files of refs
+// no longer set returns its detail with the error.
 func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh bool) (string, error) {
 	a := p.Account
 	if !loginRE.MatchString(a.Login) || a.Uid <= 0 || a.Gid <= 0 {
@@ -365,7 +367,8 @@ func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh b
 		if err := s.writeSecretEnv(ctx, a, nil); err != nil {
 			return "", fmt.Errorf("removing the secret variables: %w", err)
 		}
-		return "the server has no secret refs" + s.owner.pruneSecretFiles(ctx, p, nil).text(), nil
+		pruned := s.owner.pruneSecretFiles(ctx, p, nil)
+		return "the server has no secret refs" + pruned.text(), pruned.failed(refresh)
 	}
 	ss := s.fetcher.sessions(p.Secrets.Stores)
 	var fetched, skipped []string
@@ -532,7 +535,17 @@ func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh b
 		})
 		res.skipped = append(res.skipped, more.skipped...)
 	}
-	return secretsSummary(fetched, skipped, len(vars), res, pruned), nil
+	return secretsSummary(fetched, skipped, len(vars), res, pruned), pruned.failed(refresh)
+}
+
+// failed is why a refresh that couldn't remove the files of refs no longer
+// set failed, as they may hold a secret that was taken away. A start goes
+// on, its detail naming them: they are no reason to keep the server down.
+func (p prunedFiles) failed(refresh bool) error {
+	if p.err == nil || !refresh {
+		return nil
+	}
+	return fmt.Errorf("the secrets were refreshed, but the files of refs no longer set couldn't be removed: %w", p.err)
 }
 
 // secretsSummary is the step's detail: which secrets were fetched and
