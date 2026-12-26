@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/josegonzalez/tidepool/internal/config"
 )
 
 // TestSecretStoreCredentialPages: a store made with a stored credential
@@ -41,6 +43,32 @@ func TestSecretStoreCredentialPages(t *testing.T) {
 		"Remove credential", `name="cred_role_id"`, `name="audience" value="" maxlength="256" spellcheck="false" autocapitalize="none">`)
 	if strings.Contains(w.Body.String(), "s3cret-id") || strings.Contains(w.Body.String(), `name="cred_client_secret"`) {
 		t.Errorf("the store's page: %s", w.Body)
+	}
+
+	// A template that refreshes its servers' secrets from it on an interval
+	// is named, as each uses up the secret id.
+	const refs = `{"provider":"docker","secret_refs":[{"name":"npm","store":"Legacy","path":"p","env":"NPM_TOKEN"}]`
+	var ids []string
+	for name, spec := range map[string]string{"often": refs + `,"secrets":{"refresh_interval":"1h"}}`, "never": refs + `}`} {
+		sp, err := config.ParseTemplateSpec([]byte(spec))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := s.tpl.Create(t.Context(), "u1", name, sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, tpl.ID)
+		got := admin.send(http.MethodGet, "/admin/templates/"+tpl.ID, nil).Body.String()
+		if strings.Contains(got, "data-secret-id-uses") != (name == "often") {
+			t.Errorf("the page of the template %s: %s", name, got)
+		}
+	}
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK, "data-secret-id-uses>Servers of often refresh")
+	for _, id := range ids {
+		if err := s.tpl.Delete(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Replacing it checks it, and removing it needs an audience.

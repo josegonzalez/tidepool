@@ -87,6 +87,11 @@ func (s *Service) RefreshSecrets(ctx context.Context, id string) (SecretsRefresh
 	if err := s.endLostSecrets(ctx, id, now); err != nil {
 		return SecretsRefresh{}, err
 	}
+	// The next scheduled one counts from this one.
+	interval, err := s.SecretsInterval(ctx, v)
+	if err != nil {
+		return SecretsRefresh{}, err
+	}
 	var run SecretsRefresh
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		run = SecretsRefresh{}
@@ -111,7 +116,8 @@ func (s *Service) RefreshSecrets(ctx context.Context, id string) (SecretsRefresh
 			return err
 		}
 		run.EventID = e.ID
-		_, err = tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = ?, secrets_refresh_id = ? WHERE id = ?`, now, e.ID, id)
+		_, err = tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = ?, secrets_refresh_id = ?, secrets_refresh_scheduled = 0,
+			secrets_refresh_due_at = ? WHERE id = ?`, now, e.ID, s.secretsDue(now, interval), id)
 		return err
 	})
 	if err != nil {
@@ -159,19 +165,10 @@ func (s *Service) endLostSecrets(ctx context.Context, id string, now time.Time) 
 	return s.endSecrets(ctx, id, run, status, detail)
 }
 
-// endSecrets ends the refresh with the id, which the agent never took
-// or no longer has, with a line of the status.
+// endSecrets ends the refresh with the id, if the server has it under way
+// (endSecretsTx).
 func (s *Service) endSecrets(ctx context.Context, id string, run int64, status, why string) error {
-	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = NULL WHERE id = ? AND secrets_refresh_at IS NOT NULL AND secrets_refresh_id = ?`, id, run)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: status, Detail: Printable(why, MaxDetail)})
-	})
+	return s.st.Tx(ctx, func(tx *sql.Tx) error { return s.endSecretsTx(ctx, tx, id, run, status, why) })
 }
 
 // SecretsReport is the agent's report of the end of a refresh of the
@@ -186,23 +183,13 @@ type SecretsReport struct {
 
 // ReportSecrets adds the report to the server's progress log as a
 // secrets step line, its detail made printable and cut to MaxDetail
-// bytes, and ends the refresh. A report for a server without a refresh
+// bytes, and ends the refresh. Of a scheduled one only what changed is
+// written (endSecretsTx). A report for a server without a refresh
 // under way, or of another refresh than the one it has, is dropped.
 // Another status than succeeded or failed is ErrBadReport.
 func (s *Service) ReportSecrets(ctx context.Context, id string, r SecretsReport) error {
 	if r.Status != StatusSucceeded && r.Status != StatusFailed {
 		return ErrBadReport
 	}
-	detail := Printable(r.Detail, MaxDetail)
-	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = NULL
-			WHERE id = ? AND secrets_refresh_at IS NOT NULL AND secrets_refresh_id = ?`, id, r.Run)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: r.Status, Detail: detail})
-	})
+	return s.endSecrets(ctx, id, r.Run, r.Status, Printable(r.Detail, MaxDetail))
 }

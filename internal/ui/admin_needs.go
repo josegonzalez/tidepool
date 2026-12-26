@@ -54,6 +54,9 @@ type needsView struct {
 	// Held are the stopped servers whose unpushed sync home changes held
 	// off a system terminate (§7.9.5).
 	Held []needsHeld
+	// Secrets are the running servers whose scheduled secrets refreshes
+	// keep failing (§7.19.2).
+	Secrets []needsSecrets
 	// Offboarding are the disabled users whose data is deleted within 7
 	// days, and OffboardHeld those an offboarding hold keeps (§7.26.2).
 	Offboarding  []needsOffboard
@@ -96,6 +99,13 @@ type needsOffboard struct {
 type needsHeld struct {
 	VMID, VMName, Owner, Reason string
 	Since                       timeText
+}
+
+// needsSecrets is a server whose secrets refreshes fail.
+type needsSecrets struct {
+	VMID, VMName, Owner, Error string
+	Failures                   int
+	Since                      timeText
 }
 
 // needsPool is a warm pool that can't fill.
@@ -387,6 +397,14 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 	for _, h := range held {
 		v.Held = append(v.Held, needsHeld{VMID: h.VM.ID, VMName: h.VM.Name, Owner: h.VM.OwnerName, Reason: h.Reason,
 			Since: timeOf(h.Since)})
+	}
+	stale, err := u.reconcile.FailingSecrets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range stale {
+		v.Secrets = append(v.Secrets, needsSecrets{VMID: s.ID, VMName: s.Name, Owner: s.OwnerName, Error: s.Secrets.Error,
+			Failures: s.Secrets.Failures, Since: timeOf(s.Secrets.Since)})
 	}
 	if u.offboard != nil {
 		soon, held, err := u.offboard.Attention(ctx)

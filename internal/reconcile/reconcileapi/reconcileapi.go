@@ -173,6 +173,15 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		out.HeldServers[i] = gen.NeedsAttentionHeldServer{Vm: vmsapi.VMJSON(h.VM), Reason: gen.NeedsAttentionHeldServerReason(h.Reason),
 			HeldSince: h.Since}
 	}
+	failingSecrets, err := a.svc.FailingSecrets(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out.FailingSecrets = make([]gen.NeedsAttentionFailingSecrets, len(failingSecrets))
+	for i, v := range failingSecrets {
+		out.FailingSecrets[i] = gen.NeedsAttentionFailingSecrets{Vm: vmsapi.VMJSON(v), Refresh: vmsapi.SecretsHealthJSON(v.Secrets)}
+	}
 	server.WriteJSON(w, http.StatusOK, out)
 }
 

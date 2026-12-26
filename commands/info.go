@@ -139,6 +139,18 @@ func vmText(v gen.VM) string {
 	if v.AgentMissing {
 		text += "\nAgent:        missing; the agent stopped sending heartbeats"
 	}
+	if h := v.SecretsRefresh; h != nil {
+		text += "\nSecrets:      last fetched " + timeValue(h.LastSuccessAt)
+		if h.Failures > 0 {
+			text += fmt.Sprintf("; the last %d scheduled refreshes failed", h.Failures)
+			if h.Failures == 1 {
+				text = strings.Replace(text, "the last 1 scheduled refreshes", "the last scheduled refresh", 1)
+			}
+			if h.Error != nil {
+				text += ": " + *h.Error
+			}
+		}
+	}
 	if v.WaitingForProvider {
 		text += "\nWaiting:      for the template's provider to recover"
 	}

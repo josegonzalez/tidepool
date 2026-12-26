@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -212,6 +213,10 @@ func (h *homeSeeder) writeSeed(ctx context.Context, a gen.AgentAccount, p *prepa
 		for _, s := range res.Skipped {
 			delete(added, s.Path)
 		}
+	} else {
+		// Only those the writer says it wrote are the seed's: the rest
+		// stay on the secrets step's record, which removals go by.
+		maps.DeleteFunc(added, func(p string, _ bool) bool { return !slices.Contains(res.Written, p) })
 	}
 	if !dryRun && h.wrote != nil {
 		h.wrote(a, added)

@@ -130,7 +130,8 @@ var editorRows = []rowDef{
 		choice("home_seed.mode", "Seed", "files", "volume"), {Key: "home_files", Label: "Home files", Input: inputHomeFiles},
 		text("home_seed.snapshot", "snapshot", widthMid), check("home_seed.user_snapshots", "users may seed from snapshots"),
 	}},
-	{Label: "Secrets", Fields: []fieldDef{{Key: "secret_refs", Label: "Secret refs", Input: inputSecretRefs}},
+	{Label: "Secrets", Fields: []fieldDef{{Key: "secret_refs", Label: "Secret refs", Input: inputSecretRefs},
+		text("secrets.refresh_interval", "refresh every", widthShort)},
 		Note: "fetched by each server from a secret store, and given to the owner's sessions as variables or files"},
 	{Label: "Network", Fields: []fieldDef{
 		choice("network.mode", "Mode", "private", "public"), check("network.direct_access", "direct access"),
@@ -272,6 +273,9 @@ type templateEditor struct {
 	// SecretRefs how many secret refs.
 	HomeFiles  int
 	SecretRefs int
+	// LimitedStores are the stores whose secret id each scheduled refresh
+	// uses once (limitedStores).
+	LimitedStores []string
 	// Error explains a failed save, and Problems lists what makes the
 	// template invalid.
 	Error    string
@@ -502,6 +506,7 @@ func (u *UI) templatePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e := u.editorFor(t, vs)
+	e.LimitedStores = u.limitedStores(r.Context(), t.Settings)
 	// The notices are fixed text, with only a version number checked
 	// against the template: the query string is anyone's to write.
 	q := r.URL.Query()
@@ -579,6 +584,7 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		vs, _ := u.templates.Versions(r.Context(), t.ID)
 		e := u.editorFor(t, vs)
+		e.LimitedStores = u.limitedStores(r.Context(), t.Settings)
 		e.BaseVersion = baseVersion
 		if change.Name != nil {
 			e.Name = *change.Name

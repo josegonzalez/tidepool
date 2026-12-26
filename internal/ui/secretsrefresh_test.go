@@ -75,3 +75,35 @@ func TestServerSecretsRefresh(t *testing.T) {
 		t.Errorf("broken = %d", w.Code)
 	}
 }
+
+// TestServerSecretsHealth: the server's page says when its secrets were last
+// fetched and how often they are, and warns after three failures in a row,
+// as "Needs attention" does.
+func TestServerSecretsHealth(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	v := s.create("bob", "stale")
+	s.running(v)
+	page := "/vms/" + v.ID
+	lacks(t, s.send(http.MethodGet, page, nil), "data-secrets-fetched")
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Store.DB().Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE template_versions SET spec = json_set(spec, '$.secrets', json('{"refresh_interval":"6h"}'))`)
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, "data-secrets-fetched>not yet<", "every 6h, while the server runs")
+	now := s.Clock.Now().UTC()
+	exec(`UPDATE vms SET secrets_refreshed_at = ?, secrets_failures = 2, secrets_failing_since = ?, secrets_error = 'HTTP 503' WHERE id = ?`, now, now, v.ID)
+	lacks(t, s.send(http.MethodGet, page, nil), "data-secrets-failing")
+	lacks(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), "data-failing-secrets")
+	exec(`UPDATE vms SET secrets_failures = 3 WHERE id = ?`, v.ID)
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, "data-secrets-failing", "The last 3 scheduled refreshes", "HTTP 503")
+	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK,
+		`data-failing-secrets-server="`+v.ID+`"`, "of bob", "HTTP 503", "3 in a row")
+	exec(`UPDATE vms SET template_version = 99 WHERE id = ?`, v.ID)
+	if w := s.send(http.MethodGet, page, nil); w.Code != http.StatusInternalServerError {
+		t.Errorf("without its template = %d", w.Code)
+	}
+}

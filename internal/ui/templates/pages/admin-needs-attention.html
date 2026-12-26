@@ -73,6 +73,26 @@
       </table>
     </section>
     {{- end}}
+    {{- if .Secrets}}
+    <section class="card" aria-labelledby="secrets-heading" data-failing-secrets>
+      <div class="card-head">
+        <h2 id="secrets-heading">Failing secrets refreshes <span class="muted">({{len .Secrets}})</span></h2>
+      </div>
+      <p class="muted small needs-note">The scheduled refresh of these running servers' secrets failed 3 times in a row or more. They keep the values they have, and try again at each interval.</p>
+      <table class="rows-table needs-table" role="table">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th><th scope="col" role="columnheader">Last error</th><th scope="col" role="columnheader">Failing since</th></tr></thead>
+        <tbody role="rowgroup">
+          {{- range .Secrets}}
+          <tr role="row" data-failing-secrets-server="{{.VMID}}">
+            <td role="cell" data-label="Server"><div class="needs-what"><a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .Owner}} <span class="muted small">of {{.}}</span>{{end}}</div></td>
+            <td role="cell" data-label="Last error"><div class="needs-error">{{.Error}}</div><div class="muted small">{{.Failures}} in a row</div></td>
+            <td role="cell" data-label="Failing since"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+    </section>
+    {{- end}}
     {{- if or .Offboarding .OffboardHeld}}
     <section class="card" aria-labelledby="offboarding-heading" data-offboarding-users>
       <div class="card-head">

@@ -14,6 +14,9 @@ var (
 	NameTries    = nameTries
 )
 
+// SetSecretsRandom sets what puts scheduled secrets refreshes off.
+func (s *Service) SetSecretsRandom(fn func() float64) { s.secretsRandom = fn }
+
 // SetMaxSyncObjects sets the most objects a sync home may hold, so a
 // test can pass it without storing 200,000.
 func (s *Service) SetMaxSyncObjects(n int) { s.syncObjects = n }

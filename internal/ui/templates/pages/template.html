@@ -54,6 +54,9 @@
     <ul>{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>
   </section>
   {{- end}}
+  {{- with .LimitedStores}}
+  <p class="notice notice-warn" role="status" data-secret-id-uses>This template refreshes its servers' secrets on an interval, and Tidepool logs in to {{range $i, $s := .}}{{if $i}}, {{end}}{{$s}}{{end}} with a stored secret id. Each refresh of each server uses one of its uses, so a secret id with a <code>secret_id_num_uses</code> limit may run out.</p>
+  {{- end}}
   <input type="hidden" name="inherit" value="" x-ref="inherit">
   {{- if not .New}}
   <input type="hidden" name="base_version" value="{{.BaseVersion}}">

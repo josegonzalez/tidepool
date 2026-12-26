@@ -443,6 +443,13 @@ func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error
 				return err
 			}
 		}
+		if r.Step == StepSecrets && r.Status == StatusSucceeded {
+			skipped, _ := skippedSecrets(r.Detail)
+			if _, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refreshed_at = ?, secrets_skipped = ? WHERE id = ?`,
+				s.clock.Now().UTC(), skipped, id); err != nil {
+				return err
+			}
+		}
 		if r.Status == StatusSucceeded {
 			if err := s.dotfilesPendingTx(ctx, tx, id, ru.steps, r); err != nil {
 				return err

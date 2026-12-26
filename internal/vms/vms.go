@@ -202,6 +202,8 @@ type VM struct {
 	// AgentMissing is set on a running server whose agent stopped
 	// sending heartbeats (§7.6.5).
 	AgentMissing bool
+	// Secrets is how the refreshes of the server's secrets go (§7.19.2).
+	Secrets SecretsHealth
 	// WaitingForProvider is set while one of the server's jobs waits for
 	// its provider, which is degraded (§7.34.4).
 	WaitingForProvider bool
@@ -384,8 +386,10 @@ type Service struct {
 	dotRun    DotfilesRunner
 	dotRuns   runLimiter
 	secRun    SecretsRefresher
-	secRuns   runLimiter
-	beats     heartbeats
+	// secretsRandom is rand.Float64 when nil (secretsDelay).
+	secretsRandom func() float64
+	secRuns       runLimiter
+	beats         heartbeats
 	// live is what the gateway saw of each server's sessions, for the
 	// idle timer (timers.go).
 	live liveSessions
@@ -535,7 +539,8 @@ const columns = `v.seq, v.id, v.owner_id, coalesce(u.username, ''), v.name, v.te
 	v.lifetime_extension_seconds,
 	v.agent_missing_at IS NOT NULL AND v.state = 'running',
 	EXISTS (SELECT 1 FROM jobs j WHERE j.vm_id = v.id AND j.state = 'pending' AND j.held_by IS NOT NULL),
-	coalesce(v.pool_state, ''), v.is_job, v.bare_home, v.repo, v.repo_branch`
+	coalesce(v.pool_state, ''), v.is_job, v.bare_home, v.repo, v.repo_branch,
+	v.secrets_refreshed_at, v.secrets_failures, v.secrets_failing_since, v.secrets_error`
 
 const from = ` FROM vms v LEFT JOIN users u ON u.id = v.owner_id LEFT JOIN templates t ON t.id = v.template_id`
 
@@ -544,13 +549,13 @@ type scanner interface{ Scan(dest ...any) error }
 func scanVM(r scanner) (VM, error) {
 	var v VM
 	var addrs string
-	var running, terminated, seen, active, lifetime sql.NullTime
+	var running, terminated, seen, active, lifetime, refreshed, failing sql.NullTime
 	var rate sql.NullFloat64
 	var extension int64
 	if err := r.Scan(&v.Seq, &v.ID, &v.OwnerID, &v.OwnerName, &v.Name, &v.TemplateID, &v.TemplateName, &v.TemplateVersion,
 		&v.ProviderID, &v.Region, &v.Arch, &v.State, &v.InstanceID, &addrs, &v.Error, &running, &v.CreatedAt,
 		&v.UpdatedAt, &terminated, &seen, &active, &v.AgentVersion, &lifetime, &rate, &extension, &v.AgentMissing,
-		&v.WaitingForProvider, &v.Pool, &v.Job, &v.Bare, &v.Repo, &v.Branch); err != nil {
+		&v.WaitingForProvider, &v.Pool, &v.Job, &v.Bare, &v.Repo, &v.Branch, &refreshed, &v.Secrets.Failures, &failing, &v.Secrets.Error); err != nil {
 		return VM{}, err
 	}
 	v.Cost = Cost{HourlyCents: rate.Float64, Known: rate.Valid}
@@ -561,6 +566,7 @@ func scanVM(r scanner) (VM, error) {
 	v.RunningSince, v.TerminatedAt = running.Time, terminated.Time
 	v.AgentLastSeenAt, v.LastActivityAt = seen.Time, active.Time
 	v.LifetimeStartedAt = lifetime.Time
+	v.Secrets.At, v.Secrets.Since = refreshed.Time, failing.Time
 	return v, nil
 }
 

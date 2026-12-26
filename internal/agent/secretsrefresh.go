@@ -80,8 +80,8 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 // as the answer to a probe: the secrets fetched and skipped, by name and
 // store, never a value. A failure to fetch changes nothing: the step
 // writes nothing until every ref it needs was fetched. One while it writes
-// leaves the variables as they were, and may leave some files with their
-// new values (fetchSecrets).
+// the files still sets the variables, and may leave some files with their
+// old values (fetchSecrets).
 func (a *Agent) secretsRefresh(ctx context.Context, run int64) ([]byte, tunnel.DotfilesAnswer) {
 	ctx, cancel := context.WithTimeout(ctx, secretsRefreshTimeout)
 	defer cancel()

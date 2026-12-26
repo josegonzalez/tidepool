@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,9 +11,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/secretstores"
 	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/templates"
 )
 
 // The secrets pages (PRD §7.19): the admins' secret stores, and the
@@ -60,7 +63,7 @@ type credField struct {
 func credFields(typ string) []credField {
 	all := map[string]credField{
 		"role_id":           {Name: "role_id", Label: "Role id", Help: "The AppRole's role id."},
-		"secret_id":         {Name: "secret_id", Label: "Secret id", Help: "The AppRole's secret id. Its tokens must last an hour or less (token_ttl and token_max_ttl). Each start of a server that uses the store, and each secrets refresh its owner asks for, is a login that uses one of its uses, so a secret_id_num_uses limit runs out."},
+		"secret_id":         {Name: "secret_id", Label: "Secret id", Help: "The AppRole's secret id. Its tokens must last an hour or less (token_ttl and token_max_ttl). Each start of a server that uses the store, and each secrets refresh, asked for or scheduled by a template, is a login that uses one of its uses, so a secret_id_num_uses limit runs out."},
 		"access_key_id":     {Name: "access_key_id", Label: "Access key id", Help: "An IAM user's access key id."},
 		"secret_access_key": {Name: "secret_access_key", Label: "Secret access key", Help: "The access key's secret."},
 		"key":               {Name: "key", Label: "Service account key", Help: "The service account's JSON key, as Google gives it.", Multiline: true},
@@ -96,6 +99,10 @@ type storeView struct {
 	CredentialSet dateText
 	CredentialBy  string
 	CredFields    []credField
+	// Refreshers are the templates that refresh their servers' secrets from
+	// a vault store with a stored credential on an interval, which uses up a
+	// secret id with limited uses.
+	Refreshers []string
 }
 
 // Vault, AWS, GCP and Azure say which fields a store's form shows.
@@ -272,11 +279,39 @@ func (u *UI) showStore(w http.ResponseWriter, r *http.Request, notice string, er
 			}
 		}
 	}
+	if u.templates != nil && !s.HiddenByConfig && limitedUses(s.Store) {
+		// As with the problems, a list that can't be read is left out.
+		by, _ := u.templates.SecretStoreRefreshers(r.Context())
+		v.Refreshers = by[strings.ToLower(s.Name)]
+	}
 	v.Notice = notice
 	if err != nil && form != nil && !v.ReadOnly {
 		form(&v.Store)
 	}
 	u.renderAdmin(w, r, http.StatusOK, "admin-secret-store", s.Name, v, err)
+}
+
+// limitedUses reports whether each login to the store may use up its
+// credential: an AppRole's secret id can have a secret_id_num_uses limit,
+// which Tidepool can't see.
+func limitedUses(s secrets.Store) bool { return s.Type == secrets.TypeVault && s.StoredCredential }
+
+// limitedStores are the names of the stores that the template's servers
+// log in to on its interval, and whose credential that may use up.
+func (u *UI) limitedStores(ctx context.Context, set config.TemplateSettings) []string {
+	names := templates.RefreshedStores(set)
+	if u.secrets == nil || len(names) == 0 {
+		return nil
+	}
+	// A list that can't be read leaves the page without the warning.
+	list, _ := u.secrets.List(ctx)
+	var out []string
+	for _, s := range list {
+		if !s.HiddenByConfig && limitedUses(s.Store) && names[strings.ToLower(s.Name)] {
+			out = append(out, s.Name)
+		}
+	}
+	return out
 }
 
 func (u *UI) storePage(w http.ResponseWriter, r *http.Request) {

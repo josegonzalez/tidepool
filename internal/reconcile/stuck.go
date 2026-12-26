@@ -74,6 +74,12 @@ func (s *Service) PoolProblems(ctx context.Context) (bool, []vms.PoolInfo, error
 	return s.vms.PoolProblems(ctx)
 }
 
+// FailingSecrets returns the running servers whose scheduled secrets
+// refreshes keep failing (§7.19.2).
+func (s *Service) FailingSecrets(ctx context.Context) ([]vms.VM, error) {
+	return s.vms.FailingSecrets(ctx)
+}
+
 // HeldServers returns the stopped servers held by unpushed sync home
 // changes whose system terminate was skipped (§7.9.5).
 func (s *Service) HeldServers(ctx context.Context) ([]vms.HeldServer, error) {

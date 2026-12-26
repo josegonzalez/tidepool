@@ -9543,6 +9543,8 @@ components:
         agent_missing:
           type: boolean
           description: Set on a running server whose agent stopped sending heartbeats for three intervals (PRD §7.6.5); its direct sessions may not be recorded.
+        secrets_refresh:
+          $ref: "#/components/schemas/SecretsRefreshHealth"
         waiting_for_provider:
           type: boolean
           description: Set while one of the server's jobs waits for its provider, which is degraded, to recover (PRD §7.34.4).
@@ -12486,9 +12488,18 @@ components:
     NeedsAttentionList:
       type: object
       required: [items, total, checks, host_keys, host_keys_total, stuck_jobs, degraded_providers, pool_budget_exhausted, failing_pools,
-        held_servers]
+        held_servers, failing_secrets]
       additionalProperties: false
       properties:
+        failing_secrets:
+          type: array
+          description: |
+            Running servers whose scheduled secrets refreshes (PRD §7.19.2)
+            failed 3 times in a row or more, the longest failing first; at
+            most 100. They keep the values they have.
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NeedsAttentionFailingSecrets"
         held_servers:
           type: array
           description: |
@@ -12548,6 +12559,37 @@ components:
           type: integer
           minimum: 0
           description: How many servers and hosts have keys that wait; more than host_keys has when the list is cut at 100.
+    SecretsRefreshHealth:
+      type: object
+      description: |
+        How the refreshes of the server's secrets go (PRD §7.19.2), on the
+        detail for its owner and admins only.
+      required: [failures]
+      additionalProperties: false
+      properties:
+        last_success_at:
+          type: string
+          format: date-time
+          description: When the server last fetched its secrets, at a start or a refresh; absent when it never did.
+        failures:
+          type: integer
+          description: How many scheduled refreshes failed in a row; the server keeps the values it has.
+        failing_since:
+          type: string
+          format: date-time
+          description: When the first of them failed.
+        error:
+          type: string
+          description: Why the last of them failed, without any secret's value.
+    NeedsAttentionFailingSecrets:
+      type: object
+      required: [vm, refresh]
+      additionalProperties: false
+      properties:
+        vm:
+          $ref: "#/components/schemas/VM"
+        refresh:
+          $ref: "#/components/schemas/SecretsRefreshHealth"
     NeedsAttentionHeldServer:
       type: object
       required: [vm, reason, held_since]
@@ -14298,6 +14340,15 @@ components:
           description: The template's secret refs (PRD §7.19.2), which every server made from it gets; each store must exist.
           items:
             $ref: "#/components/schemas/SecretRefSpec"
+        secrets:
+          type: object
+          additionalProperties: false
+          description: How running servers get changed secrets (PRD §7.19.2).
+          properties:
+            refresh_interval:
+              type: string
+              description: >-
+                How often each running server fetches its secrets again, from `15m` to `7d`, or `off` (the default).
         devcontainers:
           type: boolean
         sudo:
@@ -14545,7 +14596,7 @@ components:
         - $ref: "#/components/schemas/TemplateSpec"
         - type: object
           required: [description, provider, image, size, arch, regions, provider_options, agent_install, setup_script, home_network, home_seed,
-            home_files, data_seed, devcontainers, sudo, sharing, connect, recording_retention, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
+            home_files, secrets, data_seed, devcontainers, sudo, sharing, connect, recording_retention, idle_timeout, max_lifetime, idle_action, lifetime_action, warnings,
             activity_signals, agent_load, pause, extend, recording, sessions, home, data, snapshots, sync, network,
             previews, agent, pool, retries, jobs]
     Template:
