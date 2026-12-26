@@ -116,10 +116,16 @@ func TestForwardHalfClose(t *testing.T) {
 // eventuallyFree waits for every slot of tn to come back.
 func eventuallyFree(t *testing.T, tn *Tunnel) {
 	t.Helper()
+	eventuallyHeld(t, tn, 0)
+}
+
+// eventuallyHeld waits for every slot of tn but n to come back.
+func eventuallyHeld(t *testing.T, tn *Tunnel, n int) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for len(tn.slots)+len(tn.forwards)+len(tn.lookups) > 0 {
+	for len(tn.slots) != n || len(tn.forwards)+len(tn.lookups) > 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d streams and %d forwards are held", len(tn.slots), len(tn.forwards))
+			t.Fatalf("%d streams, not %d, and %d forwards are held", len(tn.slots), n, len(tn.forwards))
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -495,11 +501,13 @@ func TestForwardOnAFullTunnel(t *testing.T) {
 		conn, err := tn.DialForward(t.Context(), "localhost", 80)
 		if conn != nil {
 			_ = conn.Close()
-			eventuallyFree(t, tn)
 		}
 		if !errors.Is(err, want) {
 			t.Errorf("DialForward = %v, want %v", err, want)
 		}
+		// A refused stream holds its place too until it is gone, and
+		// would leave one free after fill.
+		eventuallyHeld(t, tn, taken)
 	}
 	fill()
 	if n := len(tn.slots); n != MaxStreams-keptFromOthers {
