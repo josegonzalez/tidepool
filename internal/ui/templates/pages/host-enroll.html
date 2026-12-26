@@ -1,0 +1,82 @@
+{{/* Enrolling a host (hostforms.go, PRD §7.35.1, §14.7): the profile and
+     labels it gets, then the join token, shown once, with the CA
+     certificate and the command to run on the host. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/hosts.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/hosts">Hosts</a><span aria-hidden="true">/</span></nav>
+  <h1>Enroll a host</h1></div>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- with .Token}}
+  <section class="card token-reveal" aria-labelledby="join-token-heading">
+    <div class="card-head"><h2 id="join-token-heading">On the host</h2><span class="grow"></span><span class="muted small">works once, until <time datetime="{{.Expires.ISO}}">{{.Expires.Text}}</time></span></div>
+    <div class="card-body">
+      <p>1. Save this as <code>tidepool-ca.pem</code>:</p>
+      <div class="reveal-value" x-data="copyValue" data-keep><pre id="join-ca" class="host-lines" x-ref="value">{{.CA}}</pre><button class="btn" type="button" @click="copy" x-text="label">Copy</button></div>
+      <p>2. Run this as root:</p>
+      <div class="reveal-value" x-data="copyValue" data-keep><code id="join-command" x-ref="value">{{.Command}}</code><button class="btn" type="button" @click="copy" x-text="label">Copy</button></div>
+      <p>3. Paste the join token when it asks. It is shown only this once:</p>
+      <div class="reveal-value" x-data="copyValue"><code id="join-token" x-ref="value">{{.Value}}</code><button class="btn" type="button" @click="copy" x-text="label">Copy</button></div>
+      <p class="muted small">The host enrolls with the profile {{.Profile}} and shows on the <a href="/hosts">Hosts page</a>.</p>
+      {{- if .Confirm}}
+      <p class="notice notice-warn">The gateway becomes the only way in once the host has enrolled: every login with a key or password stops working, also those of automation. No admin has accepted its SSH host keys then, so accept them on the host's page.</p>
+      {{- end}}
+    </div>
+  </section>
+  {{- else}}
+  {{- if .Allowed}}
+  <section class="card" aria-labelledby="allowed-heading">
+    <div class="card-head"><h2 id="allowed-heading">What you may enroll</h2></div>
+    <table class="rows-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Profile</th><th scope="col" role="columnheader">With exactly these labels</th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Allowed}}
+        <tr role="row" data-allowed><td role="cell" data-label="Profile">{{.Profiles}}</td><td role="cell" data-label="Labels">{{with .Labels}}<span class="mono">{{.}}</span>{{else}}none{{end}}</td></tr>
+        {{- end}}
+      </tbody>
+    </table>
+  </section>
+  {{- end}}
+  <section class="card" aria-label="Enroll a host">
+    {{- if .Profiles}}
+    <form method="post" action="/hosts/enroll">
+      <input type="hidden" name="form_id" value="{{.FormID}}">
+      {{template "host-profile-field" .}}
+      {{template "host-labels-field" .}}
+      {{- if .Admin}}
+      <div class="form-row">
+        <label class="caption" for="name">Name</label>
+        <div class="field">
+          <input id="name" type="text" name="name" value="{{.Name}}" maxlength="64" spellcheck="false" autocapitalize="none" autocomplete="off">
+          <span class="muted small">Optional. Its hostname otherwise.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <span class="caption">Gateway only</span>
+        <div class="field choices">
+          <label class="choice"><input type="checkbox" name="confirm" value="1"{{if .Confirm}} checked{{end}}><span>Confirm it in advance <span class="muted">where the profile makes the gateway the only way in, every login with a key or password stops working once the host has enrolled, also those of automation</span></span></label>
+        </div>
+      </div>
+      {{- end}}
+      <div class="form-actions"><a class="btn" href="/hosts">Cancel</a><button class="btn btn-primary" type="submit">Create a join token</button></div>
+    </form>
+    {{- else}}
+    <div class="empty-state" data-empty="profiles">
+      <p class="empty-title">No host profile to enroll with</p>
+      <p class="muted">{{if .Admin}}Make one with <code>tidepool host-profiles create</code> first.{{else}}Ask an admin.{{end}}</p>
+    </div>
+    {{- end}}
+  </section>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

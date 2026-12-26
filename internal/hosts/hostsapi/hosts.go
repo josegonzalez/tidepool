@@ -64,17 +64,21 @@ func refuseLimited(next http.Handler) http.Handler {
 	})
 }
 
-// caller is who asks, with their effective permissions. An admin's read
-// or vm_control token acts with the admin's own permission sets
-// (§7.26.3), and a token limited to certain servers with none.
 func (a *api) caller(r *http.Request) (hosts.Caller, error) {
-	p := auth.FromContext(r.Context())
+	return Caller(r.Context(), auth.FromContext(r.Context()), a.perms)
+}
+
+// Caller is the principal as who asks for hosts, with their effective
+// permissions. An admin's read or vm_control token acts with the admin's
+// own permission sets (§7.26.3), and a token limited to certain servers
+// with none.
+func Caller(ctx context.Context, p *auth.Principal, perms func(ctx context.Context, userID string) (permissions.Permissions, error)) (hosts.Caller, error) {
 	c := hosts.Caller{UserID: p.User.ID, Admin: p.ActsAsAdmin()}
 	if c.Admin || p.ServerLimited() {
 		return c, nil
 	}
 	var err error
-	c.Perms, err = a.perms(r.Context(), p.User.ID)
+	c.Perms, err = perms(ctx, p.User.ID)
 	return c, err
 }
 

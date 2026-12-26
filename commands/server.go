@@ -677,10 +677,17 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// open requests at once (§7.18.2).
 	authSvc.OnAccessChanged(func(ids []string) { previewSvc.AccessChanged(context.WithoutCancel(ctx), ids) })
 	authSvc.OnUserDisabled(func(id string) { previewSvc.AccessChanged(context.WithoutCancel(ctx), []string{id}) })
+	// Set once the gateway's port is open, before the pages are served.
+	var sshLn net.Listener
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
 		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Jobs: runSvc, Search: searchIndex, HostKeys: hostKeys, Hosts: hostSvc, HomeCredentials: homeCreds,
-		Homes: homeSvc, Secrets: secretSvc, Dotfiles: dotfilesSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
+		Homes: homeSvc, Secrets: secretSvc, Dotfiles: dotfilesSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc,
+		AgentURL: func() string { return mgr.Current().Server.AgentEndpoint().String() }, CAPEM: keyring.TLSCAPEM,
+		Gateway: func(requestHost string) (string, int, bool) {
+			gw, status := gatewayapi.Address(mgr.Current(), requestHost, func() int { return listenPort(sshLn) })
+			return gw.Host, gw.Port, status == http.StatusOK
+		}})
 	if err != nil {
 		return err
 	}
@@ -703,7 +710,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return fmt.Errorf("listening on server.agent_listen: %w", err)
 	}
 	ls.AgentTLS = agentTLS
-	sshLn, err := c.listen("tcp", cfg.Server.SSHListen)
+	sshLn, err = c.listen("tcp", cfg.Server.SSHListen)
 	if err != nil {
 		for _, l := range []net.Listener{ls.HTTP, ls.Metrics, ls.Agent} {
 			if l != nil {

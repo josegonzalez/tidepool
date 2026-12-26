@@ -1,0 +1,181 @@
+{{/* A registered host's page (hosts.go, PRD §14.7): its health, what an
+     admin has to decide (its SSH host keys, and that the gateway may become
+     the only way in), the viewer's logins with Connect and the ssh command,
+     and the sessions they may see; beside them its labels and details.
+     Deregistering joins the header's actions with #76, which says what the
+     clean-up removes. What a host's agent says is quoted, apart from
+     Tidepool's own words. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/servers.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/hosts.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/sessions.css"}}">
+  <script src="{{asset "pages/panel.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+{{- $host := .Name}}
+<div class="server-panel" data-host="{{.ID}}">
+  <section class="server-head" aria-labelledby="host-heading">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/hosts">Hosts</a><span aria-hidden="true">/</span></nav>
+    <div class="host-head">
+      <div class="server-title">
+        <h1 id="host-heading">{{.Name}}</h1>
+        {{if .Gone}}<span class="chip chip-danger">deregistered</span>{{else}}{{template "host-health" .Health}}{{end}}
+        {{- if .Agentless}} <span class="chip">agentless</span>{{end}}
+      </div>
+      {{- if or .TerminalHref .EditHref}}
+      <div class="server-actions">
+        {{- with .TerminalHref}}
+        <a id="host-connect" class="btn btn-primary" href="{{.}}">Connect</a>
+        {{- end}}
+        {{- with .EditHref}}
+        <a id="host-edit" class="btn" href="{{.}}">Edit</a>
+        {{- end}}
+      </div>
+      {{- end}}
+    </div>
+  </section>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- with .Gone}}
+  <p class="notice notice-warn">This host was deregistered on {{.}}. Nobody connects to it through Tidepool any more.</p>
+  {{- end}}
+  {{- range .Warnings}}
+  <div class="notice notice-warn" data-host-warning>{{.Text}}{{with .Said}} Reported: <q>{{.}}</q>{{end}}</div>
+  {{- end}}
+  {{- with .Key}}
+  <section class="card card-danger" aria-labelledby="host-key-heading" data-host-key="{{.MachineID}}">
+    <div class="card-head"><h2 id="host-key-heading">{{if .Pending}}SSH host key to accept{{else}}SSH host key changed{{end}}</h2></div>
+    <div class="card-body">
+      <p>The gateway refuses this host until you decide. Accept a key only once you know the host's sshd uses it, for example from its console with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>; a key accepted without checking can't be told from an attacker's.</p>
+      {{template "key-state" .}}
+      {{template "key-decisions" .}}
+    </div>
+  </section>
+  {{- end}}
+  {{- with .Confirm}}
+  <section class="card" aria-labelledby="host-confirm-heading" data-host-confirm>
+    <div class="card-head"><h2 id="host-confirm-heading">{{if .Again}}No admin has accepted its SSH host keys{{else if .Closed}}The gateway is the only way in without a confirmation{{else}}Other ways in are still open{{end}}</h2></div>
+    <div class="card-body">
+      {{- if .Again}}
+      <p>The gateway is to be the only way in to this host. Until you accept the keys its agent reported, another host can report one of them too and put this host on hold, and then nobody could log in.</p>
+      {{- else if .Closed}}
+      <p>The host was enrolled again since an admin confirmed that the gateway is the only way in. It stays closed until you confirm it, or give it a profile that allows direct logins.</p>
+      {{- else}}
+      <p>The profile makes the gateway the only way in. Once you confirm, every login to the host's sshd with a key or password stops working, also those of automation: backups, deploys, Ansible and git over SSH.</p>
+      {{- end}}
+      {{- if .Keys}}
+      <div class="host-confirm-keys"><p>This accepts the SSH host keys its agent reported. Check them on the host first:</p>
+      {{template "decision-keys" .Keys}}</div>
+      {{- else if not .Again}}
+      <p class="muted">Its agent has reported no SSH host key that still has to be accepted. The host is closed only once one is pinned.</p>
+      {{- end}}
+      <form method="post" action="{{.Path}}" data-confirm="{{if .Again}}Accept these SSH host keys for {{$host}}?{{else}}Make the gateway the only way in to {{$host}}? Every login with a key or password stops working, also those of automation.{{end}}{{with .Keys}}{{if .Sharing}} {{.With}} also has or had a key of these: whoever is root on one of the hosts can then reach the other with the logins Tidepool grants on the first.{{end}}{{end}}">
+        {{- with .Keys}}{{range .Keys}}<input type="hidden" name="fingerprint" value="{{.Fingerprint}}">{{end}}
+        {{- with .Sharing}}<input type="hidden" name="sharing" value="{{.}}">{{end}}{{end}}
+        <button class="btn btn-small" type="submit">{{if .Again}}Accept the keys{{else}}Confirm gateway only{{end}}</button>
+      </form>
+    </div>
+  </section>
+  {{- end}}
+  <div class="server-columns">
+    <div class="server-main">
+      {{- if not .Gone}}
+      <section class="card" aria-labelledby="access-heading" data-host-access>
+        <div class="card-head"><h2 id="access-heading">Your access</h2></div>
+        {{- if .KeyWaits}}
+        <p class="host-note muted">Nobody can use a login here until {{if .Admin}}you decide{{else}}an admin decides{{end}} on the key.</p>
+        {{- else if or .Logins .Any}}
+        <table class="rows-table host-logins" role="table">
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Login</th><th scope="col" role="columnheader">Until</th><th scope="col" role="columnheader">With ssh</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody role="rowgroup">
+            {{- range .Logins}}
+            <tr role="row" data-login="{{.Login}}">
+              <td role="cell" data-label="Login"><span><span class="mono">{{.Login}}</span>{{if .Own}} <span class="muted small">your account{{if .Sudo}}, with sudo{{end}}</span>{{end}}</span></td>
+              <td role="cell" data-label="Until">{{if .Left}}<span class="chip chip-warn">{{.Left}} left</span>{{else}}standing{{end}}</td>
+              <td role="cell" data-label="With ssh">{{with .Command}}{{template "ssh-command" .}}{{end}}</td>
+              <td role="cell" class="row-actions">{{with .Href}}<a class="btn btn-small" href="{{.}}">Connect</a>{{end}}</td>
+            </tr>
+            {{- end}}
+            {{- if .Any}}
+            <tr role="row" data-login-any>
+              <td role="cell" data-label="Login">any{{if .Logins}} other{{end}} account</td>
+              <td role="cell" data-label="Until">standing</td>
+              <td role="cell" data-label="With ssh">{{with .AnyCommand}}{{template "ssh-command" .}}{{end}}</td>
+              <td role="cell" class="row-actions">{{with .TerminalHref}}<a class="btn btn-small" href="{{.}}">Connect</a>{{end}}</td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- if .Any}}
+        <p class="host-note muted small">Put the account's name in place of LOGIN. Accounts Tidepool made for other users are theirs alone.</p>
+        {{- end}}
+        {{- else}}
+        <p class="host-note muted" data-host-refused>{{.Refused}}</p>
+        {{- end}}
+        {{- if .Asks}}
+        <p class="host-note" data-host-asks>You can ask for {{range $i, $l := .Asks}}{{if $i}}, {{end}}<span class="mono">{{$l}}</span>{{end}} with <code>{{.Command}}</code>.</p>
+        {{- end}}
+      </section>
+      {{- end}}
+      {{- if .ShowSessions}}
+      {{template "sessions-card" .Sessions}}
+      {{- end}}
+    </div>
+    <div class="server-side">
+      <section class="card side-card" aria-labelledby="labels-heading">
+        <h2 id="labels-heading" class="caption">Labels</h2>
+        {{- if .Labels}}
+        <span class="host-labels">{{range .Labels}}{{template "host-label" .}}{{end}}</span>
+        <p class="muted small host-side-note">Dashed labels are reported, by the host itself or by discovery.</p>
+        {{- else}}
+        <p class="muted small host-side-note">None. Permission sets give access by label.</p>
+        {{- end}}
+      </section>
+      <section class="card side-card" aria-labelledby="details-heading">
+        <h2 id="details-heading" class="caption">Details</h2>
+        <dl class="details">
+          <dt class="muted">Profile</dt><dd>{{.Profile}}</dd>
+          <dt class="muted">Mode</dt><dd>{{.Mode}}</dd>
+          {{- with .Address}}
+          <dt class="muted">Address</dt><dd class="wrap">{{.}}</dd>
+          {{- end}}
+          {{- with .Seen}}
+          <dt class="muted">Agent seen</dt><dd>{{.}}</dd>
+          {{- end}}
+          {{- with .WaysIn}}
+          <dt class="muted">Ways in</dt><dd>{{.}}</dd>
+          {{- end}}
+          {{- with .Recording}}
+          <dt class="muted">Recording</dt><dd>{{.}}</dd>
+          {{- end}}
+          {{- with .Certificates}}
+          <dt class="muted">Certificates</dt><dd>{{.}}</dd>
+          {{- end}}
+        </dl>
+      </section>
+      {{- with .SSHD}}
+      <section class="card side-card" aria-labelledby="sshd-heading">
+        <h2 id="sshd-heading" class="caption">Its sshd</h2>
+        <p class="muted small host-side-note">Without an agent, its <code>sshd_config</code> needs a <code>TrustedUserCAKeys</code> file with the keys <code>tidepool keys list</code> prints, and these lines above any Match block. Reload sshd after.</p>
+        <pre class="host-lines">{{range .}}{{.}}
+{{end}}</pre>
+      </section>
+      {{- end}}
+    </div>
+  </div>
+</div>
+{{- end}}
+{{- end}}
+
+{{define "ssh-command" -}}
+<span class="host-ssh" x-data="copyValue" data-keep><code x-ref="value">{{.}}</code><button class="btn btn-small" type="button" @click="copy" x-text="label">Copy</button></span>
+{{- end}}

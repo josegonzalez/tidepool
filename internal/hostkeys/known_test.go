@@ -357,7 +357,14 @@ func TestDismissHeldKeys(t *testing.T) {
 	k, own := edKey(t), ecKey(t)
 	e.report(y, k)
 	e.report(x, k, own)
-	if _, err := e.svc.Dismiss(e.admin, pki.KindHost, "x", e.keyOf(x, k)); err != nil {
+	// Not when the admin saw only one of them.
+	if _, err := e.svc.DismissShown(e.admin, pki.KindHost, "x", e.keyOf(x, k), []string{Fingerprint(k)}); !errors.Is(err, ErrKeysChanged) {
+		t.Errorf("DismissShown(one of two) = %v", err)
+	}
+	if _, err := e.svc.DismissShown(e.admin, pki.KindHost, "x", e.keyOf(x, k), nil); !errors.Is(err, ErrKeysChanged) {
+		t.Errorf("DismissShown(none) = %v", err)
+	}
+	if _, err := e.svc.DismissShown(e.admin, pki.KindHost, "x", e.keyOf(x, k), []string{Fingerprint(own), Fingerprint(k)}); err != nil {
 		t.Fatal(err)
 	}
 	e.is(x)
@@ -555,5 +562,40 @@ func TestHostKeyFaults(t *testing.T) {
 	_ = e.st.Close()
 	if _, err := e.svc.Held(e.ctx, x, "x"); err == nil {
 		t.Error("Held succeeded on a closed store")
+	}
+}
+
+// TestOfHost checks one host's keys and every decision an admin can make
+// about them, also when none waits.
+func TestOfHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	h := e.host("h", false, false)
+	a, b := edKey(t), edKey(t)
+	w, err := e.svc.OfHost(e.ctx, "h")
+	if err != nil || w.Name != "name-h" || w.Owner != "vera" || w.Agentless || w.ByAdmin || len(w.Pinned)+len(w.Decisions) != 0 {
+		t.Fatalf("without keys = %+v, %v", w, err)
+	}
+	// Pinned on the agent's word, an admin can still accept it.
+	e.report(h, a)
+	w, err = e.svc.OfHost(e.ctx, "h")
+	if err != nil || len(w.Pinned) != 1 || len(w.Decisions) != 1 || w.Decisions[0].Waits() {
+		t.Fatalf("a reported key = %+v, %v", w, err)
+	}
+	// Another key it presents waits.
+	_ = e.svc.Check(e.ctx, h, b)
+	w, err = e.svc.OfHost(e.ctx, "h")
+	if err != nil || len(w.Decisions) != 2 || w.Decisions[0].Waits() || !w.Decisions[1].Waits() {
+		t.Fatalf("a presented key = %+v, %v", w, err)
+	}
+	e.exec(`UPDATE hosts SET deregistered_at = '2026-01-01T00:00:00Z'`)
+	for _, id := range []string{"h", "none"} {
+		if _, err := e.svc.OfHost(e.ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("OfHost(%s) = %v", id, err)
+		}
+	}
+	e.exec(`ALTER TABLE hosts RENAME TO hosts_gone`)
+	if _, err := e.svc.OfHost(e.ctx, "h"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("OfHost without the table = %v", err)
 	}
 }

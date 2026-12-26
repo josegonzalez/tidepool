@@ -81,8 +81,8 @@ func TestNeedsAttentionHostKeys(t *testing.T) {
 		"Its agent hasn't connected yet, so it can't report its keys.")
 
 	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK,
-		`data-keys-count>(2)</span>`, "host key to accept", "its agent hasn't reported its keys", "host key changed",
-		`pinned: <code class="fingerprint">`+htmlFP(pinnedKey)+`</code>`,
+		`data-keys-count>(2)</span>`, "host key to accept", "Its agent hasn't reported its keys", "host key changed",
+		`Pinned: <code class="fingerprint">`+htmlFP(pinnedKey)+`</code>`,
 		`<code class="fingerprint" data-fingerprint>`+htmlFP(changed)+`</code> <span class="muted small">ssh-ed25519</span>`,
 		`<a href="/vms/`+one.ID+`">one</a> <span class="muted small">bob</span>`, "ssh-keygen -lf",
 		`action="/admin/needs-attention/host-keys/`+two.ID+`/`+changedID+`/accept"`,
@@ -95,7 +95,9 @@ func TestNeedsAttentionHostKeys(t *testing.T) {
 	if err := s.keys.Check(s.Ctx, pki.Identity{Kind: pki.KindVM, ID: two.ID}, changed); err != nil {
 		t.Errorf("the accepted key = %v", err)
 	}
-	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/host-keys/"+one.ID+"/"+unreportedID+"/dismiss", url.Values{},
+	expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/host-keys/"+one.ID+"/"+unreportedID+"/dismiss", url.Values{},
+		"X-Test-User", "ada"), http.StatusConflict, "form-error")
+	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/host-keys/"+one.ID+"/"+unreportedID+"/dismiss", url.Values{"fingerprint": {hostkeys.Fingerprint(unreported)}},
 		"X-Test-User", "ada"), "/admin/needs-attention?done=dismissed")
 	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention?done=dismissed", nil, "X-Test-User", "ada"), http.StatusOK,
 		"The host key is dismissed.", `data-keys-count>(0)</span>`)
@@ -175,8 +177,8 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 	bare := host("bare", "agentless")
 	_, shown := uiHostKey(t)
 	_ = s.keys.Check(s.Ctx, bare, shown)
-	body := page("host key to accept", "<strong>name-bare</strong>", "registered host, registered by bob",
-		"no key was pasted for it, so nobody can connect until you accept one", ">Accept</button>",
+	body := page("host key to accept", `<a href="/hosts/bare">name-bare</a>`, "registered host, registered by bob",
+		"No key was pasted for it, so nobody can connect until you accept one", ">Accept</button>",
 		`action="/admin/needs-attention/hosts/bare/host-keys/`+keyOf(bare)+`/accept"`, `action="/admin/needs-attention/hosts/bare/deregister"`)
 	if strings.Contains(body, "data-agent-behind") || strings.Contains(body, "data-known") {
 		t.Error("an agentless host's key has a hint about an agent or another machine")
@@ -214,7 +216,7 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 		}
 	}
 	page(`data-keys-count>(2)</span>`, "host key held back", "Its agent reported this key:", "Also on host <strong>name-y</strong>, enrolled by bob (waits there too)",
-		"someone is passing one machine off as the other", "Accept for this host", "nothing is pinned, so nobody can connect",
+		"someone is passing one machine off as the other", "Accept for this host", "Nothing is pinned, so nobody can connect",
 		"the original still needs an accept", "name-y also has or had a key of these: whoever is root on one of the hosts can then reach the other")
 	form := seen(x)
 	expectPage(t, post("x/host-keys/"+keyOf(x)+"/accept", url.Values{"fingerprint": form["fingerprint"]}), http.StatusConflict,
@@ -228,7 +230,7 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 	if err := s.keys.Report(s.Ctx, z, []string{line}); err != nil {
 		t.Fatal(err)
 	}
-	expectRedirect(t, post("z/host-keys/"+keyOf(z)+"/dismiss", url.Values{}), "/admin/needs-attention?done=dismissed")
+	expectRedirect(t, post("z/host-keys/"+keyOf(z)+"/dismiss", seen(z)), "/admin/needs-attention?done=dismissed")
 	vm := s.create("bob", "one")
 	s.running(vm)
 	was, _ := uiHostKey(t)
@@ -289,7 +291,7 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	page("Also on deregistered host <strong>name-u</strong>")
-	expectRedirect(t, post("v/host-keys/"+keyOf(v)+"/dismiss", url.Values{}), "/admin/needs-attention?done=dismissed")
+	expectRedirect(t, post("v/host-keys/"+keyOf(v)+"/dismiss", seen(v)), "/admin/needs-attention?done=dismissed")
 	s.Clock.Advance(2 * hostkeys.ReportInterval)
 	more, _ := uiHostKey(t)
 	if err := s.keys.Report(s.Ctx, v, []string{was, more}); err != nil {

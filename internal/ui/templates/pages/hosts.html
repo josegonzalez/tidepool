@@ -1,0 +1,88 @@
+{{/* The registered hosts (hosts.go, PRD §14.7): those the caller can see in
+     one table, with a search over names and labels, labels picked from the
+     rows, and a health filter, which reload the table and the labels picked
+     but not the field that is typed in. "Show more" lists
+     the rest. Connect opens the web terminal; the ssh commands are on the
+     host's page. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/hosts.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div id="hosts-panel" class="account-panel" data-panel>
+  <div class="section-head">
+    <h1>Hosts</h1>
+    <span class="grow"></span>
+    {{- if .Admin}}
+    <a id="hosts-register" class="btn" href="/hosts/register">Register host</a>
+    {{- end}}
+    {{- if .CanEnroll}}
+    <a id="hosts-enroll" class="btn" href="/hosts/enroll">Enroll host</a>
+    {{- end}}
+  </div>
+  {{- if .Failed}}
+  <p class="form-error" role="alert">The hosts can't be read right now. The server log has the reason under request {{.RequestID}}. <a href="{{.Failed}}">Try again</a></p>
+  {{- else if .None}}
+  <section id="hosts-results" class="card">
+    <div class="empty-state" data-empty="hosts">
+      <p class="empty-title">No hosts</p>
+      <p class="muted">{{if .Admin}}Enroll a machine with Tidepool's agent, or register one that stays without it.{{else if .CanEnroll}}Enroll a machine with Tidepool's agent.{{else}}No permission set gives you a host yet. Ask an admin.{{end}}</p>
+    </div>
+  </section>
+  {{- else}}
+  {{- if or .KeysWait .Unconfirmed}}
+  <p class="notice notice-warn" data-attention>{{if .KeysWait}}{{.KeysWait}} {{if eq .KeysWait 1}}host waits for a decision on its{{else}}hosts wait for a decision on their{{end}} SSH key{{if .Unconfirmed}} and {{.Unconfirmed}}{{end}}{{else}}{{.Unconfirmed}} {{if eq .Unconfirmed 1}}host waits{{else}}hosts wait{{end}}{{end}}{{if .Unconfirmed}} for {{if eq .Unconfirmed 1}}its{{else}}their{{end}} gateway-only confirmation{{end}}. <a href="{{.AttentionHref}}">Show them</a></p>
+  {{- end}}
+  <form class="hosts-filter" role="search" action="/hosts" method="get" hx-get="/hosts" hx-trigger="submit, change from:#hosts-health, input changed delay:300ms from:#hosts-q" hx-target="#hosts-results" hx-select="#hosts-results" hx-select-oob="#hosts-labels" hx-swap="outerHTML" hx-replace-url="true" hx-sync="this:replace">
+    <input id="hosts-q" type="search" name="q" value="{{.Query}}" placeholder="Name or label, such as env=prod" aria-label="Search" autocomplete="off" spellcheck="false" autocapitalize="none">
+    <span id="hosts-labels" class="host-labels">
+    {{- range .Labels}}
+    <span class="chip">{{.Text}}<a class="host-label-remove" href="{{.Href}}" aria-label="Remove {{.Text}}">&times;</a></span><input type="hidden" name="label" value="{{.Text}}">
+    {{- end}}</span>
+    <select id="hosts-health" name="health" aria-label="Health">
+      {{- range .Healths}}
+      <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+      {{- end}}
+    </select>
+    <noscript><button class="btn" type="submit">Filter</button></noscript>
+  </form>
+  <section id="hosts-results" class="card" aria-labelledby="hosts-count">
+    <div class="card-head"><h2 id="hosts-count">{{.Count}} host{{if ne .Count 1}}s{{end}}</h2></div>
+    {{- if .Hosts}}
+    <table class="rows-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Host</th><th scope="col" role="columnheader">Labels</th><th scope="col" role="columnheader">Profile</th><th scope="col" role="columnheader">Mode</th><th scope="col" role="columnheader">Health</th><th scope="col" role="columnheader">Access</th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Hosts}}
+        <tr role="row" data-host="{{.ID}}">
+          <td role="cell" data-label="Host"><a class="host-name" href="{{.Href}}">{{.Name}}</a></td>
+          <td role="cell" data-label="Labels"><span class="host-labels">{{range .Shown}}{{template "host-label" .}}{{end}}{{with .Folded}}<details class="host-more"><summary class="chip">+{{len .}}<span class="visually-hidden"> more labels</span></summary><span class="host-labels">{{range .}}{{template "host-label" .}}{{end}}</span></details>{{end}}</span></td>
+          <td role="cell" data-label="Profile">{{.Profile}}</td>
+          <td role="cell" data-label="Mode">{{if .Agentless}}<span class="chip">agentless</span>{{else}}agent{{end}}</td>
+          <td role="cell" data-label="Health"><span>{{template "host-health" .Health}}</span></td>
+          <td role="cell" data-label="Access"><span class="host-access">
+            {{- if .KeyWaits}}<span class="muted">waits for {{if $.Page.Admin}}you{{else}}an admin{{end}}</span>
+            {{- else if .TerminalHref}}
+            {{- range .Logins}}<span class="chip{{if .Left}} chip-warn{{end}}">{{if .Own}}your account{{else}}{{.Login}}{{end}}{{with .Left}} {{.}}{{end}}</span>{{end}}
+            {{- if .Any}}<span class="chip">any login</span>{{end}}<a class="btn btn-small" href="{{.TerminalHref}}">Connect<span class="visually-hidden"> to {{.Name}}</span></a>
+            {{- else if .CanAsk}}<a href="{{.Href}}">you can ask</a>
+            {{- else}}<span class="muted">-</span>{{end}}</span></td>
+        </tr>
+        {{- end}}
+        {{- with .MoreHref}}
+        <tr role="row" class="rows-more"><td role="cell" colspan="6"><a id="hosts-more" class="btn" href="{{.}}">Show {{$.Page.More}} more</a></td></tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="hosts">
+      <p class="empty-title">No host matches</p>
+      <p class="muted"><a href="/hosts">Clear the filters</a></p>
+    </div>
+    {{- end}}
+  </section>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

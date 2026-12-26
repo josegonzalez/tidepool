@@ -173,9 +173,9 @@ func TestViewSession(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	zero := 0
-	v := viewSession(recording.Session{ID: "s", TargetKind: "host", TargetName: "db1", Kind: recording.KindExec, Path: "gateway",
+	v := viewSession(recording.Session{ID: "s", TargetKind: "host", TargetID: "h1", TargetName: "db1", Kind: recording.KindExec, Path: "gateway",
 		StartedAt: now, EndedAt: now.Add(time.Second), EndReason: recording.EndExit, ExitStatus: &zero}, now)
-	if v.User != "a deleted user" || v.TargetHref != "" || v.End != "exited" || v.Kind != "exec via gateway" ||
+	if v.User != "a deleted user" || v.TargetHref != "/hosts/h1" || v.End != "exited" || v.Kind != "exec via gateway" ||
 		v.Started.Text != "Jan 2 03:04:05" {
 		t.Errorf("view %+v", v)
 	}

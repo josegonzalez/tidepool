@@ -31,7 +31,7 @@ type Options struct {
 func Mount(o Options) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Get("/api/gateway", func(w http.ResponseWriter, r *http.Request) {
-			gw, status := gateway(o.Config(), r.Host, o.Port)
+			gw, status := Address(o.Config(), r.Host, o.Port)
 			switch status {
 			case http.StatusBadRequest:
 				server.WriteError(w, status, "bad_request",
@@ -46,13 +46,13 @@ func Mount(o Options) func(chi.Router) {
 	}
 }
 
-// gateway is where users reach the gateway: gateway.advertise_addr, or
+// Address is where users reach the gateway: gateway.advertise_addr, or
 // else public_url's host, or the request's when public_url names none,
 // on the port the gateway listens on. The host is written into users'
 // ssh_config, so it must be a hostname or an IP address
 // (config.ValidHost): a public_url host that isn't fails the request
 // with 500, and a request host that isn't with 400.
-func gateway(cfg *config.Config, requestHost string, listenPort func() int) (gen.Gateway, int) {
+func Address(cfg *config.Config, requestHost string, listenPort func() int) (gen.Gateway, int) {
 	if h, p, err := net.SplitHostPort(cfg.Gateway.AdvertiseAddr); err == nil {
 		// Validated: a valid host, and a port from 1 to 65535.
 		n, _ := strconv.Atoi(p)

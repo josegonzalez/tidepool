@@ -833,6 +833,18 @@ func setState(ctx context.Context, tx *sql.Tx, keyID, state, by string, now time
 // agent reported is dismissed with the others it reported, and its reports
 // don't pin them again.
 func (s *Service) Dismiss(ctx context.Context, kind, id, keyID string) (Key, error) {
+	return s.dismiss(ctx, kind, id, keyID, nil)
+}
+
+// DismissShown is Dismiss for an admin who saw the keys with the
+// fingerprints: ErrKeysChanged when it would dismiss another, as one the
+// agent reported meanwhile.
+func (s *Service) DismissShown(ctx context.Context, kind, id, keyID string, fingerprints []string) (Key, error) {
+	return s.dismiss(ctx, kind, id, keyID, append([]string{}, fingerprints...))
+}
+
+// dismiss is Dismiss, for the keys in shown alone unless it is nil.
+func (s *Service) dismiss(ctx context.Context, kind, id, keyID string, shown []string) (Key, error) {
 	return s.decide(ctx, kind, id, keyID, false, func(tx *sql.Tx, m machine, k Key, by string, now time.Time) error {
 		set := []Key{k}
 		if k.Source == SourceAgent {
@@ -840,6 +852,9 @@ func (s *Service) Dismiss(ctx context.Context, kind, id, keyID string) (Key, err
 			if set, err = heldKeys(ctx, tx, kind, id); err != nil {
 				return err
 			}
+		}
+		if shown != nil && slices.ContainsFunc(set, func(a Key) bool { return !slices.Contains(shown, a.Fingerprint) }) {
+			return ErrKeysChanged
 		}
 		for _, a := range set {
 			if err := setState(ctx, tx, a.ID, StateRetired, by, now); err != nil {
@@ -882,6 +897,12 @@ type Decision struct {
 // At are the other machines in Known that have the key.
 func (d Decision) At(fingerprint string) []Known {
 	return slices.DeleteFunc(slices.Clone(d.Known), func(k Known) bool { return k.Fingerprint != fingerprint })
+}
+
+// Waits reports whether one of the keys waits for the decision, rather than
+// all being pinned on the agent's word.
+func (d Decision) Waits() bool {
+	return slices.ContainsFunc(d.Keys, func(k Key) bool { return k.State != StatePinned })
 }
 
 // decisions are the decisions about a machine's keys ks, those pinned and
@@ -1020,15 +1041,45 @@ func (s *Service) Attention(ctx context.Context) ([]Waiting, int, error) {
 	}
 	for i := range out {
 		w := &out[i]
-		for _, k := range ks[i] {
-			if k.State == StatePinned {
-				w.Pinned = append(w.Pinned, k.Fingerprint)
-			}
-		}
-		w.Decisions = slices.DeleteFunc(decisions(w.TargetKind, w.TargetID, ks[i], byFP), func(d Decision) bool {
-			// Pinned keys an admin could accept don't need attention.
-			return !slices.ContainsFunc(d.Keys, func(k Key) bool { return k.State != StatePinned })
-		})
+		w.Pinned = pinned(ks[i])
+		// Pinned keys an admin could accept don't need attention.
+		w.Decisions = slices.DeleteFunc(decisions(w.TargetKind, w.TargetID, ks[i], byFP), func(d Decision) bool { return !d.Waits() })
 	}
 	return out, total, nil
+}
+
+// OfHost is a live registered host's keys as Attention has them, whether
+// or not one waits, with every decision an admin can make (Decisions).
+func (s *Service) OfHost(ctx context.Context, id string) (Waiting, error) {
+	w := Waiting{TargetKind: pki.KindHost, TargetID: id}
+	q := s.st.ReadDB()
+	err := q.QueryRowContext(ctx, `SELECT h.name, coalesce(u.username, ''), h.enrolled_by_admin, h.mode = 'agentless', coalesce(h.agent_version, ''),
+		EXISTS (SELECT 1 FROM host_keys WHERE target_kind = ? AND target_id = h.id AND dismissed)
+		FROM hosts h LEFT JOIN users u ON u.id = coalesce(h.agent_enrolled_by, h.enrolled_by) WHERE h.id = ? AND h.deregistered_at IS NULL`,
+		pki.KindHost, id).Scan(&w.Name, &w.Owner, &w.ByAdmin, &w.Agentless, &w.AgentVersion, &w.Dismissed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Waiting{}, ErrNotFound
+	}
+	if err != nil {
+		return Waiting{}, err
+	}
+	w.AgentCurrent = w.AgentVersion != "" && w.AgentVersion == s.version
+	ks, err := keys(ctx, q, pki.KindHost, id, StatePinned, StatePending, StateChanged)
+	if err != nil {
+		return Waiting{}, err
+	}
+	byFP, err := knownKeys(ctx, q, fingerprints(ks))
+	w.Pinned, w.Decisions = pinned(ks), decisions(pki.KindHost, id, ks, byFP)
+	return w, err
+}
+
+// pinned are the fingerprints of the pinned keys in ks.
+func pinned(ks []Key) []string {
+	var out []string
+	for _, k := range ks {
+		if k.State == StatePinned {
+			out = append(out, k.Fingerprint)
+		}
+	}
+	return out
 }

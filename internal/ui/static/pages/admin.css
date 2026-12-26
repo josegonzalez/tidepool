@@ -32,6 +32,8 @@
 .admin-main { min-width: 0; }
 .admin-heading { display: flex; flex-direction: column; gap: var(--space-1); }
 .crumbs { display: flex; gap: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
+.crumbs a { min-width: 0; overflow-wrap: anywhere; }
+.crumbs a:first-child { flex: none; }
 
 .inline-row { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .inline-row > input, .inline-row > select { flex: 1; min-width: 12em; }

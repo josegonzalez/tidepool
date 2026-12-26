@@ -81,9 +81,9 @@ type Label struct {
 	Source string
 }
 
-// reported reports whether the label comes from the host's agent or
+// Reported reports whether the label comes from the host's agent or
 // discovery rather than from people, who then can't change it.
-func (l Label) reported() bool { return l.Source == LabelAgent || l.Source == LabelDiscovery }
+func (l Label) Reported() bool { return l.Source == LabelAgent || l.Source == LabelDiscovery }
 
 // The values of Host.Trust.
 const (
@@ -591,7 +591,7 @@ func (s *Service) SetLabels(ctx context.Context, c Caller, id string, ch LabelCh
 		after := maps.Clone(before)
 		for _, l := range h.Labels {
 			_, set := ch.Set[l.Key]
-			if (set || slices.Contains(ch.Remove, l.Key)) && l.reported() {
+			if (set || slices.Contains(ch.Remove, l.Key)) && l.Reported() {
 				return invalid(fmt.Sprintf("labels.%s: is set by the host's %s and can't be changed", l.Key, l.Source))
 			}
 		}
@@ -603,7 +603,7 @@ func (s *Service) SetLabels(ctx context.Context, c Caller, id string, ch LabelCh
 		// can still lose or change them.
 		had, has := 0, len(after)
 		for _, l := range h.Labels {
-			if l.reported() {
+			if l.Reported() {
 				has--
 			} else {
 				had++

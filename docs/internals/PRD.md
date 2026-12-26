@@ -2683,22 +2683,29 @@ The needs attention list is also a page of its own, `GET /admin/needs-attention`
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ Hosts   [env=prod ×] [+ filter]                 [Enroll host] [Requests] │
+│ Hosts                                    [Register host] [Enroll host]   │
+│ ⚠ 1 host waits for a decision on its SSH key. Show them                  │
+│ [Name or label, such as env=prod] [env=prod ×] [Any health ▾]            │
 ├──────────────────────────────────────────────────────────────────────────┤
-│ Host     Labels                    Profile    Mode       Health  Access   │
-│ db-1     env=prod team=api os=deb  prod-strict agent     ✓       [Request]│
-│ api-3    env=prod team=api         prod-strict agent     ✓       deploy 2h│
-│                                                                  [Connect ▾]│
-│ legacy-9 env=prod team=billing     legacy     agentless  ✓       [Request]│
-│ ci-2     env=ci                    default    agent      ⚠ unreachable    │
-│ edge-1   env=prod site=dc1         dc-legacy  agentless  ⚠ key changed     │
-│ edge-2   env=prod site=dc1         dc-legacy  agentless  ⚠ relay down      │
-│                                    ↳ via dc1-relay (⚠ injected credentials) │
-│ dc1-relay site=dc1                 default    agent ⇄ relay  ✓  2 hosts   │
+│ 24 hosts                                                                 │
+│ Host     Labels                    Profile     Mode      Health     Access│
+│ api-3    env=prod team=api +1      prod-strict agent     ● ok       deploy 2h [Connect]│
+│ ci-2     env=ci                    default     agent     ● unreachable for 41m  any login [Connect]│
+│ db-1     env=prod team=api         prod-strict agent     ● ok       you can ask│
+│ edge-1   env=prod site=dc1         dc-legacy   agentless ● key changed waits for you│
+│ [Show 4 more]                                                            │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Agentless hosts are marked as such everywhere they appear, with the relay they use and its health, a mark for hosts that use injected credentials (as stores with a stored credential are marked, §7.19.4), and "discovered" and "gone" for hosts of a discovery source. A relay shows how many hosts are assigned to it. "Register host" (agentless) asks for the address, the profile and the host key to paste, and recommends pasting over accepting the key on first connection. "Enroll host" shows a join token and the one-line install command for the profiles and labels the user may enroll.
+The list shows the hosts the caller can see (§7.35.3). The search matches each word against names and `key=value` labels, a label in a row adds it to the filter, and the health filter also offers "Needs attention": hosts that are unreachable or wait for an admin. Labels people set come first; those the host or discovery reports are drawn dashed. Admins are told how many hosts wait for a decision on their SSH key or for their gateway-only confirmation.
+
+A host's page (`GET /hosts/{id}`) has its health, the caller's logins with the time left on each, Connect, which opens the web terminal (§7.14), the `ssh` command to copy beside it, the sessions the caller may see (§14.4), its labels and its details. Everyone who sees the host sees there whether its sessions are recorded, and with input or not, so that nobody is recorded unaware. The command names the host by its id where its name could reach something else (§7.11.2). Without a login the page says why, and what the caller may ask for. Admins also see the address, the errors the agent and the gateway reported, quoted, and the lines an agentless host's sshd needs. They accept or dismiss waiting SSH host keys there, as on "Needs attention" (§14.6), and confirm that the gateway may become the only way in (§7.35.4) with the keys that accepts; both take only the keys the page showed. A deregistered host's page is for admins and offers nothing.
+
+"Edit" (`GET /hosts/{id}/edit`) changes the labels people set, for admins and whoever may enroll the host with its labels, and for admins the profile, what certificates name, and an agentless host's address. Only what was changed on the form is saved.
+
+Agentless hosts are marked as such everywhere they appear, with the relay they use and its health, a mark for hosts that use injected credentials (as stores with a stored credential are marked, §7.19.4), and "discovered" and "gone" for hosts of a discovery source. A relay shows how many hosts are assigned to it.
+
+"Register host" (`GET /hosts/register`, admins, agentless) asks for the address, the profile, the labels and the host key to paste, and recommends pasting over accepting the key on first connection. A key another machine has takes a confirmation that names it (§7.11.7). "Enroll host" (`GET /hosts/enroll`) is offered to admins and users with `enroll_hosts`, and shows a join token once, the CA certificate and the install command for the profiles and labels the user may enroll. Only admins can name the host or confirm in advance that the gateway becomes the only way in.
 
 ### 14.8 Access requests (`GET /access`)
 

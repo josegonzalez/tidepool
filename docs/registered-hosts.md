@@ -8,7 +8,9 @@
 tidepool agent enroll --agent-url https://tidepool.example.com:8443 --ca-file tidepool-ca.pem
 ```
 
-It asks for the token, enrolls the host and then runs as its agent. Run the same command from a service unit afterwards: an enrolled host needs no token. To enroll without a terminal, put the token in a file that only root can read and pass `--token-file`.
+"Enroll host" on the web UI's Hosts page makes a token too, and shows the certificate and the command. Users whose permission sets have `enroll_hosts` see there which profiles and labels they may use.
+
+The command asks for the token, enrolls the host and then runs as its agent. Run the same command from a service unit afterwards: an enrolled host needs no token. To enroll without a terminal, put the token in a file that only root can read and pass `--token-file`.
 
 A host's name can't be shaped like an id, 26 of `a-z` and `2-7`. If a machine's hostname is, give another with `--name`.
 
@@ -44,7 +46,7 @@ Then reload sshd. The agent keeps `/etc/ssh/tidepool_user_ca.pub` up to date, an
 
 `ssh deploy+db-1@<gateway>` connects to the host `db-1` as its account `deploy`. `ssh db-1@<gateway>` uses the only login you have there, or asks which when you have several. scp, sftp, mosh, `ssh -J <gateway> deploy@db-1` and `tidepool connect deploy+db-1` work too, and `ssh <gateway>` lists the hosts you have a login on. A server of yours with the same name comes first; the form with a login, or the host's id, then names the host. A server that someone shares with you never takes the name of a host an admin named: `db-1` and `<owner>+db-1` reach the host while you can see it, and the server's id reaches the server. When a user other than an admin enrolled the host, and so named it, the gateway refuses a name that both have and says how to reach each by its id. The menu shows the id when that is the case, and `tidepool connect <owner>+db-1` uses it.
 
-The web UI opens a terminal on a host at `https://<tidepool>/hosts/<host id>/terminal`. It connects as your only login there, or asks which when you have several, and admins can name any account but one Tidepool made for someone else. `?login=deploy` picks the login, so you can bookmark it. When you don't come from the Hosts pages, such as from a bookmark or right after signing in, the page shows the host and the login first and connects once you click Connect. Such a session is recorded and ends like one over SSH.
+The web UI's Hosts page lists the hosts you can see, with your logins on each. Search it by name or label. A host's page has the `ssh` command for each of your logins, and Connect opens a terminal, at `https://<tidepool>/hosts/<host id>/terminal`. It connects as your only login there, or asks which when you have several, and admins can name any account but one Tidepool made for someone else. `?login=deploy` picks the login, so you can bookmark it. When you don't come from the Hosts pages, such as from a bookmark or right after signing in, the page shows the host and the login first and connects once you click Connect. Such a session is recorded and ends like one over SSH.
 
 WinSCP, FileZilla and PuTTY's `psftp` and `pscp` need the host's sshd to have the `sftp` subsystem. Without it they try a shell or another command on the same session, which the gateway refuses.
 
@@ -197,7 +199,7 @@ tidepool access complete-review <grant> --outcome not_justified --notes "use the
 - `key changed` or `key pending`: an SSH host key waits for an admin. See [Host keys](#host-keys).
 - `unknown`: it wasn't checked yet, or checks are off.
 
-You can still try to connect to an unreachable host. The activity feed and the audit log record when a host becomes unreachable and when it can be reached again.
+The Hosts page shows the same, and filters by it. You can still try to connect to an unreachable host. The activity feed and the audit log record when a host becomes unreachable and when it can be reached again.
 
 The gateway checks an agentless host every 5 minutes: it connects to the host's sshd, reads its host key and leaves without logging in. Set another interval in the configuration file, at least `3m`, or `off` to check none:
 
@@ -212,7 +214,7 @@ sshd logs each check as `Connection closed by <address> [preauth]`. With the def
 
 A host with an agent reports the keys its sshd uses, and Tidepool pins them. When the host gets new keys, the agent reports those and connections go on.
 
-For an agentless host, give the key when you register it (`tidepool hosts add --host-key-file`), or later with `tidepool host-keys pin <host> --host-key-file <file>`. Without one, the first connection is refused, and the key it saw waits for an admin under "Needs attention" and in `tidepool host-keys list --registered-host <host>`. A key that doesn't match the pinned ones blocks the host the same way. Check the fingerprint on the host before you accept a key:
+For an agentless host, give the key when you register it (`tidepool hosts add --host-key-file`, or "Register host" on the Hosts page), or later with `tidepool host-keys pin <host> --host-key-file <file>`. Without one, the first connection is refused, and the key it saw waits for an admin on the host's page, under "Needs attention" and in `tidepool host-keys list --registered-host <host>`. A key that doesn't match the pinned ones blocks the host the same way. Check the fingerprint on the host before you accept a key:
 
 ```bash
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -304,7 +306,7 @@ So an admin confirms it for each host first. Until then the host's own ways in k
 tidepool hosts confirm-gateway-only web1
 ```
 
-The command shows that warning and the SSH host keys the host's agent reported, and asks. Compare the fingerprints with those on the host: confirming accepts these keys, so no other host's report can put the host on hold (see [Two machines with the same key](#two-machines-with-the-same-key)). In a script, pass `--yes` and `--fingerprint` for each key you checked. When the host gets new keys later, run the command again to accept those.
+You can confirm it on the host's page too, which shows the same. The command shows that warning and the SSH host keys the host's agent reported, and asks. Compare the fingerprints with those on the host: confirming accepts these keys, so no other host's report can put the host on hold (see [Two machines with the same key](#two-machines-with-the-same-key)). In a script, pass `--yes` and `--fingerprint` for each key you checked. When the host gets new keys later, run the command again to accept those.
 
 For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. Nobody has seen the keys of such a host, so they are only pinned as its agent reports them, and another host that reports one can still put it on hold. While it is closed, nobody can log in to it then until an admin accepts its keys. Run `tidepool hosts confirm-gateway-only` for it once it has enrolled to prevent that. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
 
@@ -364,7 +366,7 @@ To take it back, set it to `false`. The agent acts on that when it next reads it
 Permission sets match registered hosts by their labels. A label comes from one of four places, its source, which `tidepool hosts list` and `tidepool hosts show` print after it:
 
 - `enrollment` - the host's registration or its join token.
-- `ui` - an edit with `tidepool hosts labels` or the API.
+- `ui` - an edit on the host's page, with `tidepool hosts labels` or the API.
 - `agent` - the host's agent, which reports `os`, `arch` and `hostname`.
 - `discovery` - the tags of a cloud instance.
 

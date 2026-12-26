@@ -1,0 +1,45 @@
+/* The registered hosts' pages (PRD §14.7, ui-layout.md): the list with its
+ * search and filters, and what a host's page adds to a server's layout
+ * (servers.css). */
+.host-labels { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
+.host-labels .chip { padding: 1px 6px; font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
+.host-label { color: var(--text-body); }
+.host-label-reported { color: var(--text-muted); border-style: dashed; }
+#hosts-labels { display: contents; }
+.host-more { display: contents; }
+.host-more summary { color: var(--text-muted); display: inline-flex; align-items: center; cursor: pointer; list-style: none; }
+.host-more[open] summary { border-style: dashed; }
+.host-access { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.host-name { overflow-wrap: anywhere; }
+
+.hosts-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.hosts-filter input[type="search"] { flex: 1 1 220px; min-width: 0; max-width: 360px; }
+.host-label-remove { padding-left: 6px; color: inherit; }
+
+.host-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.host-note { margin: 0; padding: var(--space-3) var(--space-4); font-size: var(--text-sm); }
+.host-side-note { margin: 0; }
+.host-ssh { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.host-ssh code { font-size: var(--text-xs); overflow-wrap: anywhere; user-select: all; }
+.host-confirm-keys { display: flex; flex-direction: column; gap: var(--space-2); }
+.host-lines {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 16em;
+  overflow: auto;
+  padding: var(--space-2);
+  background: var(--bg-panel);
+  border-radius: var(--radius-control);
+  font: var(--text-xs) var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .host-head .server-actions { flex-basis: 100%; }
+  .hosts-filter input[type="search"] { max-width: none; flex-basis: 100%; min-height: var(--touch-target); }
+  .hosts-filter select { flex: 1; min-height: var(--touch-target); }
+  .host-access .btn-small, .host-ssh .btn-small, .host-logins .btn-small, .host-more summary { min-height: var(--touch-target); }
+  .host-label-remove { padding: var(--space-2); }
+}

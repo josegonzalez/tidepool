@@ -23,8 +23,9 @@ const hostsPage = "/hosts"
 // §7.35.9): the terminal as Login, or the choice of a login when there is
 // none.
 type hostTerminalView struct {
-	// Name is the host's, and Href the page without a login.
-	Name, Href string
+	// Name is the host's, HostHref its page, and Href this page without a
+	// login.
+	Name, HostHref, Href string
 	// Login is the login the terminal opens as, and SocketPath the
 	// WebSocket's path.
 	Login, SocketPath string
@@ -100,7 +101,7 @@ func (u *UI) hostTerminalPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The page could not be rendered.", http.StatusInternalServerError)
 		return
 	}
-	d := &hostTerminalView{Name: a.Host.Name, Href: hostsPage + "/" + url.PathEscape(a.Host.ID) + "/terminal", Logins: a.Logins,
+	d := &hostTerminalView{Name: a.Host.Name, HostHref: hostsPage + "/" + url.PathEscape(a.Host.ID), Href: hostsPage + "/" + url.PathEscape(a.Host.ID) + "/terminal", Logins: a.Logins,
 		Any: a.AnyLogin, Refused: hostRefused(a)}
 	if a.Own != "" && !slices.Contains(a.Logins, a.Own) {
 		// An admin's own account isn't among their logins.

@@ -163,6 +163,8 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 	}
 	if s.TargetKind == pki.KindVM && s.OwnerID != "" {
 		v.TargetHref = serversPage + "/" + s.TargetID
+	} else if s.TargetKind == pki.KindHost {
+		v.TargetHref = hostsPage + "/" + s.TargetID
 	}
 	end := now
 	if !v.Live {
@@ -236,13 +238,14 @@ func size(n int64) string {
 	return itoa(whole) + "." + itoa(tenth) + " " + units[i]
 }
 
-// recentSessions are a server's latest sessions the caller sees, or none
-// when sessions aren't served.
-func (u *UI) recentSessions(r *http.Request, serverID string) ([]sessionView, error) {
+// recentSessions are the latest sessions the caller sees on a server or a
+// registered host, by its kind (pki.KindVM or pki.KindHost), or none when
+// sessions aren't served.
+func (u *UI) recentSessions(r *http.Request, kind, id string) ([]sessionView, error) {
 	if u.sessions == nil {
 		return nil, nil
 	}
-	f := recording.Filter{TargetKind: pki.KindVM, TargetID: serverID, Limit: serverSessions}
+	f := recording.Filter{TargetKind: kind, TargetID: id, Limit: serverSessions}
 	if err := recordingapi.NarrowShared(r.Context(), auth.FromContext(r.Context()), false, recordingapi.LevelSee, &f); err != nil {
 		return nil, err
 	}
@@ -276,6 +279,9 @@ func (u *UI) sessionPage(w http.ResponseWriter, r *http.Request) {
 		if t, err := strconv.ParseFloat(r.URL.Query().Get("t"), 64); err == nil && t >= 0 {
 			v.StartAt = strconv.FormatFloat(t, 'f', -1, 64)
 		}
+	}
+	if s.TargetKind == pki.KindHost && !u.seesHost(r, s.TargetID) {
+		v.TargetHref = ""
 	}
 	v.Archive = u.archiveOf(r, s)
 	u.liveLinks(r, &v)
