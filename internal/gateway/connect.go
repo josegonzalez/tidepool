@@ -806,11 +806,13 @@ func (c *connector) create(ctx context.Context, term *Term, u auth.User, name st
 func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.VM, action string,
 	act func(context.Context) (vms.VM, error)) (Target, error) {
 	hub := c.o.Fleet.Hub()
-	var id atomic.Pointer[string]
-	id.Store(&v.ID)
+	// The filter runs as events are published, beside this, so it reads a
+	// copy of the ID: v is assigned again below.
+	var id atomic.Value
+	id.Store(v.ID)
 	opts := events.SubscribeOptions{Filter: func(ev events.Event) bool {
 		vm, ok := vms.StreamVM(ev)
-		return ok && vm == *id.Load()
+		return ok && vm == id.Load()
 	}}
 	sub, err := hub.Subscribe(opts)
 	if err != nil {
@@ -836,7 +838,7 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 		if v, err = act(context.WithoutCancel(ctx)); err != nil {
 			return Target{}, err
 		}
-		id.Store(&v.ID)
+		id.Store(v.ID)
 		for _, w := range v.Warnings {
 			term.Line("tidepool: quota warning: %s.", w)
 		}
