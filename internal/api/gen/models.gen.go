@@ -4735,10 +4735,20 @@ type BreakGlassReview struct {
 	// SessionCount How many sessions the user had on the hosts while the grant ran, also those that didn't depend on it, as sudo reaches those that were open before. Only when a single review is read.
 	SessionCount *int `json:"session_count,omitempty"`
 
-	// Sessions The first 100 of them, when a single review is read.
+	// Sessions The first 100 of them, when a single review is read: first shells,
+	// commands and all else with a recording, then file transfers
+	// without one, then forwards, each in the order they started.
 	Sessions *[]BreakGlassSession `json:"sessions,omitempty"`
-	StartsAt time.Time            `json:"starts_at"`
-	Sudo     bool                 `json:"sudo"`
+
+	// SessionsNextCursor The `cursor` with which
+	// `GET /api/admin/breakglass-reviews/{id}/sessions` goes on after
+	// `sessions`; absent when these are all.
+	SessionsNextCursor *string `json:"sessions_next_cursor,omitempty"`
+
+	// SessionsNotShown How many sessions come after the review's `sessions`, by kind. Only when a single review is read.
+	SessionsNotShown *BreakGlassSessionCounts `json:"sessions_not_shown,omitempty"`
+	StartsAt         time.Time                `json:"starts_at"`
+	Sudo             bool                     `json:"sudo"`
 
 	// TokenName The API token the glass was broken with; absent for a browser session.
 	TokenName *string `json:"token_name,omitempty"`
@@ -4790,6 +4800,26 @@ type BreakGlassSession struct {
 
 	// Transfer The protocol of a file transfer, `scp`, `sftp` or `rsync`, of which nothing else is recorded. Absent for any other session.
 	Transfer *string `json:"transfer,omitempty"`
+}
+
+// BreakGlassSessionCounts How many sessions come after the review's `sessions`, by kind. Only when a single review is read.
+type BreakGlassSessionCounts struct {
+	// FileTransfers File transfers without a recording.
+	FileTransfers int `json:"file_transfers"`
+
+	// Forwards Forwards of ports (`kind` `forward`), also remote ones asked for and those the host refused, and of the user's SSH agent (`agent`).
+	Forwards int `json:"forwards"`
+
+	// Sessions Shells, commands and all else with a recording.
+	Sessions int `json:"sessions"`
+}
+
+// BreakGlassSessionPage defines model for BreakGlassSessionPage.
+type BreakGlassSessionPage struct {
+	Items []BreakGlassSession `json:"items"`
+
+	// NextCursor The cursor of the next page; absent on the last page.
+	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
 // BreakGlassUse A break-glass grant as its user sees it (PRD §7.35.7).
@@ -9295,6 +9325,15 @@ type ListBreakGlassReviewsParams struct {
 
 // ListBreakGlassReviewsParamsState defines parameters for ListBreakGlassReviews.
 type ListBreakGlassReviewsParamsState string
+
+// ListBreakGlassReviewSessionsParams defines parameters for ListBreakGlassReviewSessions.
+type ListBreakGlassReviewSessionsParams struct {
+	// Cursor The `next_cursor` of the previous page. Omit it for the first page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit The most items to return.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+}
 
 // ActivateKeyParamsName defines parameters for ActivateKey.
 type ActivateKeyParamsName string

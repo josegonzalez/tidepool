@@ -48,6 +48,7 @@ func (a *api) mountHosts(r chi.Router) {
 	r.With(refuseOthersToken).Post("/api/breakglass/check", a.checkGlass)
 	r.With(auth.RequireAdmin).Get("/api/admin/breakglass-reviews", a.listReviews)
 	r.With(auth.RequireAdmin).Get("/api/admin/breakglass-reviews/{id}", a.getReview)
+	r.With(auth.RequireAdmin).Get("/api/admin/breakglass-reviews/{id}/sessions", a.listReviewSessions)
 	r.With(auth.RequireAdmin, refuseOthersToken).Post("/api/admin/breakglass-reviews/{id}", a.completeReview)
 }
 

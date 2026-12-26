@@ -6402,6 +6402,49 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/admin/breakglass-reviews/{id}/sessions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The id of the grant it reviews.
+        schema:
+          type: string
+    get:
+      operationId: listBreakGlassReviewSessions
+      tags: [Hosts]
+      summary: List the sessions of a break-glass review
+      description: |
+        The sessions that the user of a break-glass grant had on its hosts
+        while it ran (PRD §7.35.7): first shells, commands and all else with
+        a recording, then file transfers without one, then forwards, each in
+        the order they started. While sessions still run, one can be missed:
+        a file transfer that gets a recording between two pages moves to
+        the first kind, whose pages may have been read already. Read them
+        again from the start to find it. Admins only.
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of the sessions.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassSessionPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/breakglass-reviews/{id}:
     parameters:
       - name: id
@@ -6414,7 +6457,7 @@ paths:
       operationId: getBreakGlassReview
       tags: [Hosts]
       summary: Show a break-glass review
-      description: The review of a break-glass grant (PRD §7.35.7), with the sessions its user had on the hosts while it ran. Admins only.
+      description: The review of a break-glass grant (PRD §7.35.7), with the first 100 sessions its user had on the hosts while it ran, and how many there are besides. Admins only.
       responses:
         "200":
           description: The review.
@@ -16425,10 +16468,21 @@ components:
           description: How many of them still run, as they can with the profile's `grant_expiry` `continue`. Only when a single review is read.
         sessions:
           type: array
-          description: The first 100 of them, when a single review is read.
+          description: |
+            The first 100 of them, when a single review is read: first shells,
+            commands and all else with a recording, then file transfers
+            without one, then forwards, each in the order they started.
           maxItems: 100
           items:
             $ref: "#/components/schemas/BreakGlassSession"
+        sessions_not_shown:
+          $ref: "#/components/schemas/BreakGlassSessionCounts"
+        sessions_next_cursor:
+          type: string
+          description: |
+            The `cursor` with which
+            `GET /api/admin/breakglass-reviews/{id}/sessions` goes on after
+            `sessions`; absent when these are all.
         outcome:
           $ref: "#/components/schemas/BreakGlassOutcome"
         completed_at:
@@ -16471,6 +16525,37 @@ components:
           type: string
         by_name:
           type: string
+    BreakGlassSessionCounts:
+      type: object
+      description: How many sessions come after the review's `sessions`, by kind. Only when a single review is read.
+      additionalProperties: false
+      required: [sessions, file_transfers, forwards]
+      properties:
+        sessions:
+          type: integer
+          minimum: 0
+          description: Shells, commands and all else with a recording.
+        file_transfers:
+          type: integer
+          minimum: 0
+          description: File transfers without a recording.
+        forwards:
+          type: integer
+          minimum: 0
+          description: Forwards of ports (`kind` `forward`), also remote ones asked for and those the host refused, and of the user's SSH agent (`agent`).
+    BreakGlassSessionPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/BreakGlassSession"
+        next_cursor:
+          type: string
+          description: The cursor of the next page; absent on the last page.
     BreakGlassSession:
       type: object
       additionalProperties: false

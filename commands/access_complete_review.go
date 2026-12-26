@@ -63,8 +63,8 @@ func (c *AccessCompleteReviewCommand) Run(args []string) int {
 			return command.NewUsageError("--notes is required with not_justified")
 		}
 		path := reviewPath(arguments)
-		var r gen.BreakGlassReview
-		if err := c.call(http.MethodGet, path, nil, &r); err != nil {
+		r, err := c.review(path, false)
+		if err != nil {
 			return err
 		}
 		// With --json, standard output is for the answer alone.
@@ -72,7 +72,7 @@ func (c *AccessCompleteReviewCommand) Run(args []string) int {
 		if c.IsJSON() {
 			show = c.Ui.Error
 		}
-		show(reviewText(r, time.Now()))
+		show(reviewText(r, time.Now(), false))
 		what := strings.ReplaceAll(c.outcome, "_", " ")
 		if !c.yes {
 			yes, err := c.Confirm(printable(fmt.Sprintf("Complete the review for good: was what %s did %s?", r.Username, what)))
@@ -86,11 +86,12 @@ func (c *AccessCompleteReviewCommand) Run(args []string) int {
 				return command.NewUserError("the review is still open", "")
 			}
 		}
-		if err := c.call(http.MethodPost, path, gen.BreakGlassReviewComplete{Outcome: outcome, Notes: &c.notes}, &r); err != nil {
+		var done gen.BreakGlassReview
+		if err := c.call(http.MethodPost, path, gen.BreakGlassReviewComplete{Outcome: outcome, Notes: &c.notes}, &done); err != nil {
 			return err
 		}
 		if c.IsJSON() {
-			return c.OutputJSON(r)
+			return c.OutputJSON(done)
 		}
 		c.Success(printable(fmt.Sprintf("Completed the review: what %s did was %s", r.Username, what)))
 		return nil
