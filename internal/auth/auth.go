@@ -112,8 +112,10 @@ func (p *Principal) AllowsServer(id string) bool {
 }
 
 // ServerLimited reports whether the principal came with an API token
-// limited to certain servers, which reaches nothing else, registered
-// hosts included.
+// limited to certain servers. Of servers, and of what belongs to them, it
+// reaches only those, and it reaches no registered hosts. What belongs to
+// the account itself, such as the user's profile and the list of their SSH
+// keys, it reads as any other token does (PRD §7.26.3).
 func (p *Principal) ServerLimited() bool {
 	return p != nil && p.Method == MethodToken && len(p.Servers) > 0
 }

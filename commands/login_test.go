@@ -222,13 +222,13 @@ type loginRun struct {
 	polled pollSignal
 }
 
-// pollSignal is a transport that says when a request for a token was
-// answered.
+// pollSignal is a transport that says when a request for a token, or for
+// the user's SSH keys, was answered.
 type pollSignal chan struct{}
 
 func (p pollSignal) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
-	if strings.HasSuffix(r.URL.Path, "/token") {
+	if strings.HasSuffix(r.URL.Path, "/token") || r.URL.Path == "/api/me/keys" {
 		p <- struct{}{}
 	}
 	return resp, err
@@ -580,16 +580,18 @@ func TestLoginDeviceOffline(t *testing.T) {
 	drops := 0
 	f.collectReply = func(w http.ResponseWriter) {
 		drops++
-		if drops > 1 {
+		if drops > 2 {
 			f.collectReply = nil
+			answer(http.StatusBadGateway, "<html>")(w)
+			return
 		}
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err == nil {
 			_ = conn.Close()
 		}
 	}
-	if code, out := e.pollUntilDone(e.start(t.Context(), "--server", f.URL, "--device")); code != 0 {
-		t.Errorf("login = %d %q", code, out)
+	if code, out := e.pollUntilDone(e.start(t.Context(), "--server", f.URL, "--device")); code != 0 || drops != 3 {
+		t.Errorf("login = %d %q after %d", code, out, drops)
 	}
 }
 

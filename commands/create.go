@@ -338,9 +338,9 @@ func isEventStream(ct string) bool {
 	return err == nil && mt == eventStream
 }
 
-// retryable reports whether a failure to follow a stream may pass: the
-// server can't be reached or its answer was cut off, or it refused the
-// stream as busy (429) or unavailable (502, 503, 504). Others, such as
+// retryable reports whether a failure to follow a stream, or to ask again
+// for what the command waits for, may pass: the server can't be reached or
+// its answer was cut off, or it refused as busy (429) or unavailable (502, 503, 504). Others, such as
 // 401, 403 and 404, end the wait.
 func retryable(err error) bool {
 	if _, ok := errors.AsType[*netError](err); ok {
