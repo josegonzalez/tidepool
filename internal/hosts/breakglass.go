@@ -3,6 +3,7 @@ package hosts
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,9 +29,11 @@ const (
 	// MaxNotes is the longest notes of a review, in characters.
 	MaxNotes = 2000
 	// maxReviews is how many Reviews lists at most, and maxReviewSessions
-	// how many sessions one names.
+	// how many sessions one names; ReviewSessions reads the others, at most
+	// MaxSessionsPage at once.
 	maxReviews        = 200
 	maxReviewSessions = 100
+	MaxSessionsPage   = 200
 	// MaxBreakGlassAnHour is how often a user may break glass in an hour.
 	MaxBreakGlassAnHour = 10
 	// maxUses is how many BreakGlassUses lists at most.
@@ -66,13 +69,17 @@ type Review struct {
 	// SessionCount is how many sessions the user had on the hosts while
 	// the grant ran, also those that didn't need it: sudo is the
 	// account's, so a session that was open before could use it. Sessions
-	// are the first 100 of them, and OpenSessions how many still run, as
+	// are the first 100 of them, in ReviewSessions' order, NotShown how many
+	// come after those, and NextSessions the cursor to read them with, ""
+	// for none. OpenSessions is how many of all still run, as
 	// they can with the profile's grant_expiry continue. AdminsLost are the
 	// other admins who were made none in the 30 days before the grant and
 	// since, until the review was completed. All are set only when a single review is read.
 	SessionCount int
 	OpenSessions int
 	Sessions     []ReviewSession
+	NotShown     SessionCounts
+	NextSessions string
 	AdminsLost   []AdminLost
 	// Outcome is "" until an admin, the reviewer, completed it.
 	Outcome      string
@@ -501,31 +508,144 @@ func (r *Review) during(now time.Time) (from string, args []any) {
 		[]any{r.ID, pki.KindHost, r.UserID, until, r.StartsAt}
 }
 
+// SessionCounts are how many sessions there are of each kind a review
+// tells apart: shells, commands and all else with a recording, file
+// transfers without one, and forwards, of ports or of the user's SSH agent.
+type SessionCounts struct{ Sessions, Transfers, Forwards int }
+
+// What tells the kinds apart. The kinds of forwards are recording.KindForward
+// and KindAgent, which this package can't import.
+const (
+	isForward  = `s.kind IN ('forward', 'agent')`
+	isTransfer = `(NOT ` + isForward + ` AND s.transfer IS NOT NULL AND NOT EXISTS (SELECT 1 FROM recordings e WHERE e.session_id = s.id))`
+)
+
+// sessionKinds selects each kind, in the order a review lists them, so that
+// neither forwards nor transfers, however many, push a recording off the
+// first page.
+var sessionKinds = []string{`NOT ` + isForward + ` AND NOT ` + isTransfer, isTransfer, isForward}
+
+// sessionsAfter is the place in a review's sessions a page starts after:
+// a session's kind, as an index of sessionKinds, and its seq.
+type sessionsAfter struct {
+	kind int
+	seq  int64
+}
+
+func (a sessionsAfter) String() string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d.%d", a.kind, a.seq))
+}
+
+func parseSessionsAfter(cursor string) (a sessionsAfter, err error) {
+	if cursor == "" {
+		return a, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err == nil {
+		_, err = fmt.Sscanf(string(b), "%d.%d", &a.kind, &a.seq)
+	}
+	// Another spelling of it isn't one this server returned.
+	if err != nil || a.String() != cursor || a.kind < 0 || a.kind >= len(sessionKinds) || a.seq < 1 {
+		return a, invalid("cursor: is not one this server returned")
+	}
+	return a, nil
+}
+
+// ReviewSessions returns a page of the sessions of the grant's review, for
+// admins, and the cursor of the next, "" on the last: first the shells,
+// commands and all else with a recording, then file transfers without one,
+// then forwards, each in the order they started. While sessions run, a
+// transfer that gets a recording between two pages can be missed, as it
+// moves to those read before; reading them again finds it.
+func (s *Service) ReviewSessions(ctx context.Context, grantID, cursor string, limit int) (list []ReviewSession, next string, err error) {
+	after, err := parseSessionsAfter(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	if limit < 1 || limit > MaxSessionsPage {
+		return nil, "", invalid(fmt.Sprintf("limit: must be a number from 1 to %d", MaxSessionsPage))
+	}
+	err = s.st.ReadTx(ctx, func(tx *sql.Tx) error {
+		found, err := s.reviews(ctx, tx, `b.grant_id = ?`, grantID)
+		if err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return ErrNotFound
+		}
+		list, _, next, err = sessionsPage(ctx, tx, s.clock.Now().UTC(), &found[0], after, limit)
+		return err
+	})
+	return list, next, err
+}
+
 // reviewSessions counts those sessions and reads the first.
 func reviewSessions(ctx context.Context, q querier, now time.Time, r *Review) error {
 	from, args := r.during(now)
-	if err := q.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE s.ended_at IS NULL)`+from, args...).
-		Scan(&r.SessionCount, &r.OpenSessions); err != nil {
+	all := &r.NotShown
+	if err := q.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE s.ended_at IS NULL), count(*) FILTER (WHERE `+isTransfer+`), count(*) FILTER (WHERE `+isForward+`)`+
+		from, args...).Scan(&r.SessionCount, &r.OpenSessions, &all.Transfers, &all.Forwards); err != nil {
 		return err
 	}
-	found, err := q.QueryContext(ctx, `SELECT s.id, s.target_id, COALESCE(s.login, ''), s.kind, COALESCE(s.command, ''),
-		COALESCE((SELECT e.id FROM recordings e WHERE e.session_id = s.id), ''), COALESCE(s.transfer, ''), COALESCE(s.command_bytes, 0),
-		COALESCE(s.env_vars, 0), s.bytes_in, s.bytes_out, s.started_at, s.ended_at`+
-		from+` ORDER BY s.seq LIMIT ?`, append(args, maxReviewSessions)...)
+	all.Sessions = r.SessionCount - all.Transfers - all.Forwards
+	list, shown, next, err := sessionsPage(ctx, q, now, r, sessionsAfter{}, maxReviewSessions)
 	if err != nil {
 		return err
+	}
+	r.Sessions, r.NextSessions = list, next
+	all.Sessions, all.Transfers, all.Forwards = all.Sessions-shown[0], all.Transfers-shown[1], all.Forwards-shown[2]
+	return nil
+}
+
+// sessionsPage reads at most limit of those sessions, those after the given
+// place. It returns how many are of each of sessionKinds, and the cursor of
+// the next page.
+func sessionsPage(ctx context.Context, q querier, now time.Time, r *Review, after sessionsAfter, limit int) (list []ReviewSession, shown []int, next string, err error) {
+	list, shown = []ReviewSession{}, make([]int, len(sessionKinds))
+	last := after
+	for kind := after.kind; kind < len(sessionKinds); kind++ {
+		if kind > after.kind {
+			after.seq = 0
+		}
+		// One more than fits says whether there is a next page.
+		some, seqs, err := sessionsOf(ctx, q, now, r, sessionKinds[kind], after.seq, limit-len(list)+1)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		for i, x := range some {
+			if len(list) == limit {
+				return list, shown, last.String(), nil
+			}
+			list, last = append(list, x), sessionsAfter{kind, seqs[i]}
+			shown[kind]++
+		}
+	}
+	return list, shown, "", nil
+}
+
+// sessionsOf reads the first limit of those sessions that kind selects,
+// after the one with the seq, and their seqs.
+func sessionsOf(ctx context.Context, q querier, now time.Time, r *Review, kind string, after int64, limit int) (list []ReviewSession, seqs []int64, err error) {
+	from, args := r.during(now)
+	found, err := q.QueryContext(ctx, `SELECT s.id, s.target_id, COALESCE(s.login, ''), s.kind, COALESCE(s.command, ''),
+		COALESCE((SELECT e.id FROM recordings e WHERE e.session_id = s.id), ''), COALESCE(s.transfer, ''), COALESCE(s.command_bytes, 0),
+		COALESCE(s.env_vars, 0), s.bytes_in, s.bytes_out, s.started_at, s.ended_at, s.seq`+
+		from+` AND s.seq > ? AND `+kind+` ORDER BY s.seq LIMIT ?`, append(args, after, limit)...)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer func() { _ = found.Close() }()
 	for found.Next() {
 		var x ReviewSession
 		var ended sql.NullTime
-		if err := found.Scan(&x.ID, &x.HostID, &x.Login, &x.Kind, &x.Command, &x.RecordingID, &x.Transfer, &x.CommandBytes, &x.EnvVars, &x.BytesIn, &x.BytesOut, &x.StartedAt, &ended); err != nil {
-			return err
+		var seq int64
+		if err := found.Scan(&x.ID, &x.HostID, &x.Login, &x.Kind, &x.Command, &x.RecordingID, &x.Transfer, &x.CommandBytes, &x.EnvVars, &x.BytesIn, &x.BytesOut, &x.StartedAt, &ended, &seq); err != nil {
+			return nil, nil, err
 		}
 		x.EndedAt = ended.Time
-		r.Sessions = append(r.Sessions, x)
+		list, seqs = append(list, x), append(seqs, seq)
 	}
-	return found.Err()
+	return list, seqs, found.Err()
 }
 
 // adminsLostBefore is how long before a grant its review looks for admins
@@ -600,6 +720,7 @@ func (s *Service) CompleteReview(ctx context.Context, by Caller, grantID, outcom
 		}
 		r = list[0]
 		r.Sessions, r.SessionCount, r.OpenSessions = seen.Sessions, seen.SessionCount, seen.OpenSessions
+		r.NotShown, r.NextSessions = seen.NotShown, seen.NextSessions
 		return adminsLost(ctx, tx, &r)
 	}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {

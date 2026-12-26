@@ -3,8 +3,10 @@ package hosts
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -565,5 +567,105 @@ func TestBreakGlassFailures(t *testing.T) {
 	}
 	if _, err := e.svc.BreakGlassUses(ctx, e.users["bob"]); !isBoom(err) {
 		t.Errorf("uses without users: %v", err)
+	}
+}
+
+// TestReviewSessions: however many forwards and file transfers a user made
+// first, their review begins with what was recorded, says how many of each
+// kind it leaves out, and pages through all of them.
+func TestReviewSessions(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := t.Context()
+	p := e.profile("web", glass)
+	e.agentHost("h1", "h1", p.ID, map[string]string{"env": "prod"})
+	g := e.breaks(Grant{Login: "root"}, "h1")
+	var want []string
+	seq := 0
+	add := func(n int, kind string, transfer any, recorded bool) (ids []string) {
+		t.Helper()
+		err := e.st.Tx(ctx, func(tx *sql.Tx) error {
+			for range n {
+				seq++
+				id := fmt.Sprintf("s%d", seq)
+				if _, err := tx.Exec(`INSERT INTO sessions (id, seq, target_kind, target_id, user_id, login, kind, path, started_at, ended_at, transfer) VALUES (?, ?, 'host', 'h1', 'bob', 'root', ?, 'gateway', ?, ?, ?)`,
+					id, seq, kind, g.StartsAt, g.StartsAt.Add(time.Second), transfer); err != nil {
+					return err
+				}
+				if recorded {
+					if _, err := tx.Exec(`INSERT INTO recordings (id, session_id, policy, state) VALUES (?, ?, 'output_input', 'local')`, "r"+id, id); err != nil {
+						return err
+					}
+				}
+				ids = append(ids, id)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	forwards := append(add(120, "forward", nil, false), add(5, "agent", nil, false)...)
+	transfers := append(add(110, "exec", "scp", false), add(1, "sftp", "sftp", false)...)
+	want = append(want, add(1, "ssh", nil, true)...)
+	want = append(want, add(1, "exec", "rsync", true)...)
+	want = append(want, add(1, "exec", nil, false)...)
+	want = append(append(want, transfers...), forwards...)
+	ids := func(list []ReviewSession) (out []string) {
+		for _, x := range list {
+			out = append(out, x.ID)
+		}
+		return out
+	}
+
+	r, err := e.svc.Review(ctx, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(r.Sessions); !slices.Equal(got, want[:100]) || r.SessionCount != len(want) || r.NotShown != (SessionCounts{Transfers: 14, Forwards: 125}) {
+		t.Errorf("%d sessions, %+v not shown: %v", r.SessionCount, r.NotShown, got)
+	}
+	rest, next, err := e.svc.ReviewSessions(ctx, g.ID, r.NextSessions, MaxSessionsPage)
+	if got := ids(rest); err != nil || next != "" || !slices.Equal(got, want[100:]) {
+		t.Errorf("the others = %v, %q, %v", got, next, err)
+	}
+	// Pages end within a kind and between two of them.
+	for _, limit := range []int{1, 3, 57, 114, 200} {
+		var got []string
+		cursor, pages := "", 0
+		for {
+			list, next, err := e.svc.ReviewSessions(ctx, g.ID, cursor, limit)
+			if err != nil || len(list) == 0 || len(list) > limit {
+				t.Fatalf("a page of %d has %d: %v", limit, len(list), err)
+			}
+			got, pages, cursor = append(got, ids(list)...), pages+1, next
+			if next == "" {
+				break
+			}
+		}
+		if !slices.Equal(got, want) || pages != (len(want)+limit-1)/limit {
+			t.Errorf("%d pages of %d = %v", pages, limit, got)
+		}
+	}
+
+	bad := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	for _, cursor := range []string{"!", bad("x"), bad("3.1"), bad("-1.1"), bad("0.0"), bad("0.01"), bad("0.1 ")} {
+		if _, _, err := e.svc.ReviewSessions(ctx, g.ID, cursor, 1); err == nil || !strings.Contains(err.Error(), "cursor: ") {
+			t.Errorf("the cursor %q: %v", cursor, err)
+		}
+	}
+	for _, limit := range []int{0, MaxSessionsPage + 1} {
+		if _, _, err := e.svc.ReviewSessions(ctx, g.ID, "", limit); err == nil || !strings.Contains(err.Error(), "limit: ") {
+			t.Errorf("a limit of %d: %v", limit, err)
+		}
+	}
+	if _, _, err := e.svc.ReviewSessions(ctx, "gone", "", 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no review: %v", err)
+	}
+	e.clock.Advance(24 * time.Hour)
+	done, err := e.svc.CompleteReview(ctx, e.users["u1"], g.ID, OutcomeJustified, "")
+	if err != nil || done.NotShown != r.NotShown || done.NextSessions != r.NextSessions || len(done.Sessions) != 100 {
+		t.Errorf("completed = %+v, %v", done.NotShown, err)
 	}
 }

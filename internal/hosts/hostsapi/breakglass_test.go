@@ -1,6 +1,7 @@
 package hostsapi
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/recording"
 )
 
 // TestBreakGlass breaks glass and has it reviewed.
@@ -100,13 +102,47 @@ func TestBreakGlass(t *testing.T) {
 		len(*r.AdminsLost) != 1 || (*r.AdminsLost)[0].How != "disabled" || (*r.AdminsLost)[0].ByName != "ada" {
 		t.Errorf("review = %+v", r)
 	}
-	if x := (*r.Sessions)[0]; *x.Transfer != "rsync" || *x.CommandBytes != 5000 || *x.BytesIn != 7 || *x.BytesOut != 8 || *x.EnvVars != 2 {
+	if x := (*r.Sessions)[1]; *x.Transfer != "rsync" || *x.CommandBytes != 5000 || *x.BytesIn != 7 || *x.BytesOut != 8 || *x.EnvVars != 2 {
 		t.Errorf("a file transfer = %+v", x)
 	}
-	if x := (*r.Sessions)[1]; x.Transfer != nil || x.CommandBytes != nil || x.BytesIn != nil || x.BytesOut != nil || x.EnvVars != nil {
+	if x := (*r.Sessions)[0]; x.Transfer != nil || x.CommandBytes != nil || x.BytesIn != nil || x.BytesOut != nil || x.EnvVars != nil {
 		t.Errorf("a shell that runs = %+v", x)
 	}
-	h.expect("ada", http.MethodGet, one, "", http.StatusOK)
+	if n := r.SessionsNotShown; r.SessionsNextCursor != nil || n == nil || *n != (gen.BreakGlassSessionCounts{}) {
+		t.Errorf("not shown = %+v", n)
+	}
+	// Forwards made first don't hide the shell.
+	if _, err := h.st.DB().Exec(`UPDATE sessions SET seq = seq + 1000`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 101 {
+		if _, err := h.st.DB().Exec(`INSERT INTO sessions (id, seq, target_kind, target_id, user_id, login, kind, path, started_at) VALUES (?, ?, 'host', ?, 'bob', 'root', ?, 'gateway', ?)`,
+			fmt.Sprintf("f%d", i), i+1, u.Hosts[0].Id, []string{recording.KindForward, recording.KindAgent}[i%2], start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.expect("ada", http.MethodGet, one, "", http.StatusOK).JSON(t, &r)
+	if x := *r.Sessions; len(x) != 100 || x[0].Id != "s2" || x[1].Id != "s1" || *r.SessionCount != 103 || r.SessionsNextCursor == nil ||
+		*r.SessionsNotShown != (gen.BreakGlassSessionCounts{Forwards: 3}) {
+		t.Fatalf("with forwards = %+v", r)
+	}
+	var page gen.BreakGlassSessionPage
+	h.expect("ada", http.MethodGet, one+"/sessions?limit=2&cursor="+*r.SessionsNextCursor, "", http.StatusOK).JSON(t, &page)
+	if len(page.Items) != 2 || page.NextCursor == nil || page.Items[0].Kind != recording.KindForward {
+		t.Fatalf("a page = %+v", page)
+	}
+	page = gen.BreakGlassSessionPage{}
+	h.expect("ada", http.MethodGet, one+"/sessions", "", http.StatusOK).JSON(t, &page)
+	if len(page.Items) != 50 || page.Items[0].Id != "s2" {
+		t.Errorf("the first page = %+v", page)
+	}
+	h.expect("bob", http.MethodGet, one+"/sessions", "", http.StatusForbidden)
+	h.expect("ada", http.MethodGet, reviews+"/gone/sessions", "", http.StatusNotFound)
+	for _, q := range []string{"limit=0", "limit=201", "limit=x", "cursor=x"} {
+		if c := code(t, h.expect("ada", http.MethodGet, one+"/sessions?"+q, "", http.StatusBadRequest)); c != "bad_request" {
+			t.Errorf("%s = %s", q, c)
+		}
+	}
 	if c := code(t, h.expect("ada", http.MethodPost, one, fine, http.StatusConflict)); c != "review_completed" {
 		t.Errorf("again = %s", c)
 	}

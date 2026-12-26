@@ -240,6 +240,7 @@ var DefaultRules = map[string]Rule{
 	"POST /api/breakglass/check":                            {Scope: ScopeVMControl},
 	"GET /api/admin/breakglass-reviews":                     ruleAdmin,
 	"GET /api/admin/breakglass-reviews/{id}":                ruleAdmin,
+	"GET /api/admin/breakglass-reviews/{id}/sessions":       ruleAdmin,
 	"POST /api/admin/breakglass-reviews/{id}":               ruleAdmin,
 
 	// Templates (PRD §7.2, §7.28): developers read the ones their

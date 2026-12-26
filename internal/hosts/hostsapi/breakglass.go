@@ -2,6 +2,7 @@ package hostsapi
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
@@ -55,11 +56,10 @@ func reviewJSON(r hosts.Review) gen.BreakGlassReview {
 	return out
 }
 
-// oneReview is a single review, with its sessions and the admins lost.
-func oneReview(r hosts.Review) gen.BreakGlassReview {
-	out := reviewJSON(r)
-	sessions := make([]gen.BreakGlassSession, len(r.Sessions))
-	for i, s := range r.Sessions {
+// sessionsJSON are sessions of a review.
+func sessionsJSON(list []hosts.ReviewSession) []gen.BreakGlassSession {
+	sessions := make([]gen.BreakGlassSession, len(list))
+	for i, s := range list {
 		sessions[i] = gen.BreakGlassSession{Id: s.ID, HostId: s.HostID, Login: s.Login, Kind: s.Kind, Command: optional(s.Command),
 			RecordingId: optional(s.RecordingID), Transfer: optional(s.Transfer), StartedAt: s.StartedAt, EndedAt: optTime(s.EndedAt)}
 		if s.CommandBytes > 0 {
@@ -72,12 +72,20 @@ func oneReview(r hosts.Review) gen.BreakGlassReview {
 			sessions[i].BytesIn, sessions[i].BytesOut = &s.BytesIn, &s.BytesOut
 		}
 	}
+	return sessions
+}
+
+// oneReview is a single review, with its sessions and the admins lost.
+func oneReview(r hosts.Review) gen.BreakGlassReview {
+	out, sessions := reviewJSON(r), sessionsJSON(r.Sessions)
 	lost := make([]gen.BreakGlassAdminLost, len(r.AdminsLost))
 	for i, a := range r.AdminsLost {
 		lost[i] = gen.BreakGlassAdminLost{At: a.At, How: gen.BreakGlassAdminLostHow(a.How), UserId: a.UserID, Username: a.Username,
 			ById: optional(a.ByID), ByName: a.ByName}
 	}
 	out.Sessions, out.SessionCount, out.OpenSessions, out.AdminsLost = &sessions, &r.SessionCount, &r.OpenSessions, &lost
+	out.SessionsNotShown = &gen.BreakGlassSessionCounts{Sessions: r.NotShown.Sessions, FileTransfers: r.NotShown.Transfers, Forwards: r.NotShown.Forwards}
+	out.SessionsNextCursor = optional(r.NextSessions)
 	return out
 }
 
@@ -153,6 +161,20 @@ func (a *api) getReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server.WriteJSON(w, http.StatusOK, oneReview(v))
+}
+
+func (a *api) listReviewSessions(w http.ResponseWriter, r *http.Request) {
+	q, limit := r.URL.Query(), 50
+	if v := q.Get("limit"); v != "" {
+		// What isn't a number is 0, which is refused.
+		limit, _ = strconv.Atoi(v)
+	}
+	list, next, err := a.svc.ReviewSessions(r.Context(), chi.URLParam(r, "id"), q.Get("cursor"), limit)
+	if err != nil {
+		a.writeErr(w, r, err)
+		return
+	}
+	server.WriteJSON(w, http.StatusOK, gen.BreakGlassSessionPage{Items: sessionsJSON(list), NextCursor: optional(next)})
 }
 
 func (a *api) completeReview(w http.ResponseWriter, r *http.Request) {
