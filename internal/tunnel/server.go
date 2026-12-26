@@ -163,7 +163,8 @@ func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
 // more in the tunnel, fewer than keptForFew besides. A connection counts as
 // its user's until its stream is gone. With account, the connection keeps a
 // second stream free for the request for its user's account
-// (GuestRequest.Conn) until that is made or the connection closes.
+// (GuestRequest.Conn) until that is made or the connection closes, which
+// counts as its user's too.
 func (t *Tunnel) DialUser(ctx context.Context, user string, port int, account bool) (net.Conn, error) {
 	n := 1
 	if account {
@@ -173,10 +174,10 @@ func (t *Tunnel) DialUser(ctx context.Context, user string, port int, account bo
 	switch {
 	case !account || errors.Is(err, ErrTooManyStreams):
 	case err != nil:
-		t.giveSlot()
+		t.giveUserSlot(user)
 	default:
 		sc := c.(*slotConn)
-		sc.spareOf = t
+		sc.spareOf, sc.spareFor = t, user
 		sc.spare.Store(true)
 	}
 	return c, err
@@ -440,8 +441,9 @@ func (t *Tunnel) takeSlot(kept int) bool {
 	return len(t.slots) < cap(t.slots)-kept && t.slots.take()
 }
 
-// takeUserSlots takes n slots for a connection of the user's (DialUser),
-// which counts once.
+// takeUserSlots takes n slots for a connection of the user's (DialUser).
+// What it takes counts for the user only after the limit was checked, so a
+// user with fewer than fewConns gets one more connection with its account.
 func (t *Tunnel) takeUserSlots(user string, n int) bool {
 	t.taking.Lock()
 	defer t.taking.Unlock()
@@ -455,16 +457,11 @@ func (t *Tunnel) takeUserSlots(user string, n int) bool {
 	for range n {
 		t.slots.take()
 	}
-	t.count(user)
-	return true
-}
-
-// count counts one more stream of the user's, with taking held.
-func (t *Tunnel) count(user string) {
 	if t.users == nil {
 		t.users = map[string]int{}
 	}
-	t.users[user]++
+	t.users[user] += n
+	return true
 }
 
 // giveUserSlot gives back a slot that counts for the user.
@@ -509,15 +506,8 @@ func (t *Tunnel) nextFreed() <-chan struct{} {
 // kept for it, and otherwise one of its own, as when the agent opened
 // another tunnel since.
 func (t *Tunnel) openAccount(ctx context.Context, user string, conn net.Conn) (net.Conn, error) {
-	var taken bool
-	if sc, ok := conn.(*slotConn); ok && sc.spareOf == t && sc.spare.CompareAndSwap(true, false) {
-		t.taking.Lock()
-		t.count(user)
-		t.taking.Unlock()
-		taken = true
-	} else {
-		taken = t.takeUserSlots(user, 1)
-	}
+	sc, ok := conn.(*slotConn)
+	taken := ok && sc.spareOf == t && sc.spareFor == user && sc.spare.CompareAndSwap(true, false) || t.takeUserSlots(user, 1)
 	return t.openTaken(ctx, Header{Type: TypeGuest}, taken, func() { t.giveUserSlot(user) })
 }
 

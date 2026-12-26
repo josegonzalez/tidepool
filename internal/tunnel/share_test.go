@@ -336,3 +336,51 @@ func TestAccountOfAnOpenConnection(t *testing.T) {
 		return tn.users["ivy"] == fewConns-1 && tn.users["kim"] == 0 && tn.users["lou"] == 0
 	})
 }
+
+// TestKeptStreamsCount: the stream a connection keeps for its user's account
+// counts for the user, so two of them can't fill what is left for users with
+// few connections.
+func TestKeptStreamsCount(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	go c.Serve(t.Context(), LoopbackDialer{})
+	tn := e.waitTunnel(t, "vm1")
+	port := echoServer(t)
+	for tn.takeSlot(keptFromOthers) {
+		continue
+	}
+	var conns []net.Conn
+	// Jan's first is without an account, so Jan has three streams when the
+	// last one is let in.
+	for user, want := range map[string]int{"ivy": fewConns / 2, "jan": fewConns/2 + 1} {
+		got := 0
+		for {
+			conn, err := tn.DialUser(t.Context(), user, port, user == "ivy" || got > 0)
+			if errors.Is(err, ErrTooManyStreams) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			conns = append(conns, conn)
+			got++
+		}
+		if got != want {
+			t.Errorf("%s got %d connections, want %d", user, got, want)
+		}
+	}
+	if conn, err := tn.DialUser(t.Context(), "owner", port, false); err != nil {
+		t.Errorf("the owner's connection = %v", err)
+	} else {
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+	eventually(t, func() bool {
+		tn.taking.Lock()
+		defer tn.taking.Unlock()
+		return len(tn.users) == 0 && len(tn.slots) == MaxStreams-keptFromOthers
+	})
+}

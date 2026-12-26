@@ -628,9 +628,11 @@ type slotConn struct {
 	// that of a forward into the devcontainer.
 	also slots
 	// spare is set while the connection keeps one more slot for the request
-	// for its user's account, one of spareOf's (DialUser).
-	spare   atomic.Bool
-	spareOf *Tunnel
+	// for its user's account, one of spareOf's that counts for the user
+	// spareFor (DialUser).
+	spare    atomic.Bool
+	spareOf  *Tunnel
+	spareFor string
 	// reader is held by the stream's one reader: a Read while it reads,
 	// then the drain, which keeps it for good.
 	reader chan struct{}
@@ -716,7 +718,7 @@ func (c *slotConn) Close() error {
 	err := c.Conn.Close()
 	if first {
 		if c.spare.CompareAndSwap(true, false) {
-			c.spareOf.giveSlot()
+			c.spareOf.giveUserSlot(c.spareFor)
 		}
 		// yamux's own close timer started in Close above, so the drain
 		// doesn't end before yamux drops the stream.
