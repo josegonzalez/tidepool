@@ -837,7 +837,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.account.Store(&p.Account)
 			a.off.set(p.Offline)
 			a.homes.set(p, serverID(id))
-			unapplied := a.direct.apply(p, serverID(id))
+			a.direct.follow(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p, seen)
 			// The end of a dotfiles run or a secrets refresh the last
@@ -856,7 +856,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			followed := make(chan struct{})
 			go func() { a.watchDevcontainer(ctx); close(followed) }()
 			defer func() { <-followed }()
-			a.refreshes(ctx, runCtx, id, unapplied)
+			a.refreshes(ctx, runCtx, id)
 			return
 		}
 		if ctx.Err() != nil {
@@ -886,22 +886,12 @@ func (a *Agent) replan() {
 // bootstrap run goes to the booter, which starts it when it is new, as
 // when a create claimed the agent's warm pool server (§7.5): its run
 // makes the owner's account. A read that fails is logged and tried
-// again with the agent's backoff, and so is a plan whose keys weren't all
-// put in place, as the last one, which left the error unapplied.
-func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity, unapplied error) {
+// again with the agent's backoff.
+func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 	every := a.clock.NewTicker(planEvery)
 	defer every.Stop()
 	wait := Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand}
 	var retry <-chan time.Time
-	again := func(msg string, err error) {
-		d := wait.Next()
-		a.log.Warn(msg, slog.String("error", err.Error()), slog.String("wait", d.String()))
-		retry = a.clock.After(d)
-	}
-	const notApplied = "agent: direct access isn't as the plan says yet; reading the plan again"
-	if unapplied != nil {
-		again(notApplied, unapplied)
-	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -917,18 +907,18 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity, unapplied er
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
-				again("agent: reading the plan again failed; trying again", err)
+				d := wait.Next()
+				a.log.Warn("agent: reading the plan again failed; trying again", slog.String("error", err.Error()),
+					slog.String("wait", d.String()))
+				retry = a.clock.After(d)
 			}
 			continue
 		}
+		wait.Reset()
 		a.applyTrust(p)
 		a.homes.set(p, serverID(id))
 		a.account.Store(&p.Account)
-		if err := a.direct.apply(p, serverID(id)); err != nil {
-			again(notApplied, err)
-		} else {
-			wait.Reset()
-		}
+		a.direct.follow(p, serverID(id))
 		a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 		if p.Bootstrap {
 			a.boot.plan(runCtx, p, seen)

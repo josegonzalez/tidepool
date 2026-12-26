@@ -365,6 +365,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	recorded := make(chan struct{})
 	go func() { a.direct.run(sctx); close(recorded) }()
 	defer func() { stopSSHD(); <-recorded }()
+	placed := make(chan struct{})
+	go func() { a.direct.keepPlacing(sctx); close(placed) }()
+	defer func() { stopSSHD(); <-placed }()
 	defer a.boot.stop()
 	defer a.sync.stop()
 	for ctx.Err() == nil {
