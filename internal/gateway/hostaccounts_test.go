@@ -618,6 +618,8 @@ func TestSweepsWaitForNoHost(t *testing.T) {
 	})
 	g := NewGuestAccounts(GuestOptions{Store: stuckStore{}, Agent: agent.do, Timeout: time.Hour})
 	g.sweep(due("h1/u1", "h1/u2"))
+	// A sweep works in the background, so h2 could be asked before h1.
+	eventually(t, "the hanging host", func() bool { return slices.Contains(agent.asked(), "end u1 on h1") })
 	g.sweep(due("h1/u1", "h1/u2", "h2/u1"))
 	eventually(t, "the other host", func() bool { return slices.Contains(agent.asked(), "end u1 on h2") })
 	if got := agent.asked(); len(got) != 2 {

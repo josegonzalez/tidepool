@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"testing"
 	"time"
@@ -63,26 +64,20 @@ func commandEnv(t *testing.T, run func(e *env, ch ssh.Channel) uint32, mods ...f
 // that comes later than the output's end is waited for.
 func TestExitStatusAfterTheOutputsEnd(t *testing.T) {
 	t.Parallel()
-	ended := make(chan struct{})
+	waiting, ended := context.WithTimeout(t.Context(), 10*time.Second)
+	defer ended()
 	e, c, vera := commandEnv(t, func(e *env, ch ssh.Channel) uint32 {
-		before := e.clock.Waiters()
 		_, _ = io.WriteString(ch, "out\n")
 		_ = ch.CloseWrite()
 		// The status comes once the gateway waits for it, or passed the
 		// end on without.
-		for deadline := time.Now().Add(10 * time.Second); e.clock.Waiters() <= before && time.Now().Before(deadline); {
-			select {
-			case <-ended:
-				return 5
-			case <-time.After(time.Millisecond):
-			}
-		}
+		_ = e.clock.BlockUntilDue(waiting, exitWait)
 		return 5
 	})
 	s := shared(t, c)
 	_ = s.CloseWrite()
 	out, err := io.ReadAll(s)
-	close(ended)
+	ended()
 	_ = s.Close()
 	if status := s.status(); err != nil || string(out) != "out\n" || status != 5 {
 		t.Errorf("the output %q, %v and status %d", out, err, status)

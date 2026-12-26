@@ -374,7 +374,7 @@ func TestAgentRunsAClaimedPlan(t *testing.T) {
 	b, _ = json.Marshal(testPlan("r2", gen.Sshd, gen.Account))
 	e.setPlan(http.StatusOK, string(b))
 	tunnel.RefreshAll(t.Context(), e.hub, e.clock, slog.Default())
-	e.advanceUntil(t, "the claim's bootstrap", time.Second, func() bool { return e.ended(t, "r2") != nil })
+	eventually(t, "the claim's bootstrap", func() bool { return e.ended(t, "r2") != nil })
 	if r := e.ended(t, "r2"); !r.Ok {
 		t.Errorf("result = %+v", r)
 	}
