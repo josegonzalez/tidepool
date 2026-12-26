@@ -188,6 +188,8 @@ type syncer struct {
 	// the func it returns is called. It reports false when a push should
 	// wait for the upgrade instead (booter.holdPush).
 	hold func(final bool) (func(), bool)
+	// stopped, when set, gives what closes once the agent stops.
+	stopped func() <-chan struct{}
 }
 
 // maxPushHold is how long an upgrade waits for an interval's push: one
@@ -212,14 +214,10 @@ var (
 	errPushStalled = fmt.Errorf("ended, as it got nowhere for %s; the next push goes on from the files it stored", pushStall)
 )
 
-// pushParent is the key of the context an interval's push began on, which
-// ends when the agent stops.
-type pushParent struct{}
-
 // yielding returns ctx for an interval's push, which a final push ends
 // (ending), and the func to call once the push is over.
 func (s *syncer) yielding(ctx context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, pushParent{}, ctx))
+	ctx, cancel := context.WithCancelCause(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finals > 0 {
@@ -468,11 +466,10 @@ func (s *syncer) run(ctx context.Context, op string, final bool, vmID string, pl
 	return res, err
 }
 
-// work runs the worker, with push held, and kills it once ctx ends, or
-// at most finishWait later when the agent ended the push (endedPush) while
-// the worker was storing its manifest or deleting files. An agent that stops
-// kills it at once, or it could outlive the agent. It gets no URL after ctx
-// ended.
+// work runs the worker, with push held, and kills it once ctx ends, or at
+// most finishWait later while it was storing its manifest or deleting
+// files, unless its push is a final one. An agent that stops kills it at
+// once, or it could outlive the agent. It gets no URL after ctx ended.
 // work returns ctx's error when the worker hasn't ended soon after it was
 // killed, as one that another process of the owner's traces, which the
 // agent can't collect: nothing waits for it past its limit but the next
@@ -497,13 +494,17 @@ func (s *syncer) work(ctx context.Context, job homesync.Job, uid, gid int, broke
 		res, err = s.runner.Run(wctx, job, uid, gid, asked)
 	}()
 	waitDone(ctx, ended)
-	if parent, ok := ctx.Value(pushParent{}).(context.Context); ok && finishing.Load() && endedPush(ctx) {
+	if !job.Final && finishing.Load() {
+		var stopped <-chan struct{}
+		if s.stopped != nil {
+			stopped = s.stopped()
+		}
 		late := s.clock.NewTimer(finishWait)
 		defer late.Stop()
 		select {
 		case <-ended:
 		case <-late.C():
-		case <-parent.Done():
+		case <-stopped:
 		}
 	}
 	kill()

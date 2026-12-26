@@ -6,7 +6,7 @@
 
 ## What was done
 
-A worker that asked for the URL of its manifest or of a file to delete, and so may be using it, gets 5 seconds to finish before it is killed. Any other is killed at once, and none gets another URL once its push was ended. The same goes for a push that got nowhere for 10 minutes, but not for a final push that ran out of its own time, nor when the agent itself stops, as the worker could outlive it. A worker that finishes in those seconds has pushed the home, and that push is reported.
+A worker that asked for the URL of its manifest or of a file to delete, and so may be using it, gets 5 seconds to finish before it is killed. Any other is killed at once, and none gets another URL once its push was ended. The same goes for a push that got nowhere for 10 minutes, a push of kept changes whose bootstrap the final push ends, and one whose interval a new plan changes, but not for a final push that ran out of its own time, nor when the agent itself stops, as the worker could outlive it. A worker that finishes in those seconds has pushed the home, and that push is reported.
 
 A push also ends when its worker says too often that it gets on: more than 100 times at once and then once a second. The agent's own worker says it every 10 seconds.
 

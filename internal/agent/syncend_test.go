@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +21,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/objstore"
 	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
 // stoppedWorker is a syncer whose real workers push a home with one file
@@ -348,6 +351,7 @@ func TestStoppingAgentKillsAFinishingWorker(t *testing.T) {
 			s.stop()
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
+			s.stopped = ctx.Done
 			interval := make(chan error, 1)
 			go func() {
 				_, err := s.pushIfHolder(ctx, false)
@@ -360,6 +364,83 @@ func TestStoppingAgentKillsAFinishingWorker(t *testing.T) {
 			stop()
 			if err := within(t, "the killed worker", interval); err == nil {
 				t.Error("the push succeeded")
+			}
+		})
+	}
+}
+
+// TestFinishingWorkerOutlastsItsContext: a worker that is storing its
+// manifest gets its moment also when what its push began on ends: the
+// bootstrap, which a final push ends for a push of kept changes, or the
+// loop, which a plan with another interval replaces.
+func TestFinishingWorkerOutlastsItsContext(t *testing.T) {
+	t.Parallel()
+	for name, kept := range map[string]bool{"kept changes": true, "another interval": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clk := clock.NewFake(time.Now())
+			r := finishingRunner{op: homesync.Op{Op: objstore.OpPut, Key: homesync.ManifestKey},
+				asked: make(chan struct{}), finish: make(chan struct{}), refused: make(chan error, 1)}
+			s, _ := newSyncer(r, clk)
+			c := writerLease()
+			c.lease.Unpushed = kept
+			c.presign = func(gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+				return gen.AgentSyncPresign{}, nil
+			}
+			req := func(ctx context.Context, method, path string, body, out any) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return c.req(ctx, method, path, body, out)
+			}
+			plan := testSyncPlan("/home/ada")
+			s.configure(t.Context(), plan, req, "vm-1")
+			defer s.stop()
+			detail, final := make(chan string, 1), make(chan struct{})
+			if kept {
+				s.stop()
+				boot, end := context.WithCancel(t.Context())
+				defer end()
+				s.quiesce = func(context.Context) func(error) {
+					end()
+					return func(error) {}
+				}
+				go func() {
+					d, err := s.restore(boot)
+					detail <- fmt.Sprint(d, err)
+				}()
+				within(t, "the worker's question", r.asked)
+				here, there := net.Pipe()
+				go func() { _, _ = io.Copy(io.Discard, there) }()
+				go func() {
+					defer close(final)
+					s.serve(t.Context(), &tunnel.Stream{Conn: here})
+					_ = here.Close()
+				}()
+			} else {
+				close(final)
+				if err := clk.BlockUntil(t.Context(), 1); err != nil {
+					t.Fatal(err)
+				}
+				clk.Advance(time.Minute)
+				within(t, "the worker's question", r.asked)
+				plan.Sync = &gen.AgentSyncPlan{Home: "/home/ada", PushIntervalSeconds: 120}
+				s.configure(t.Context(), plan, req, "vm-1")
+			}
+			ctx, over := context.WithTimeout(t.Context(), 10*time.Second)
+			defer over()
+			if err := clk.BlockUntilDue(ctx, finishWait); err != nil {
+				t.Fatalf("the worker gets no moment: %v", err)
+			}
+			close(r.finish)
+			if err := within(t, "the URL after the end", r.refused); err == nil {
+				t.Error("the worker got another URL")
+			}
+			within(t, "the final push", final)
+			if kept {
+				if d := within(t, "the step", detail); !strings.HasPrefix(d, "pushed the changes") {
+					t.Errorf("the step = %q", d)
+				}
 			}
 		})
 	}

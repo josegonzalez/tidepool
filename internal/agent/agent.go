@@ -186,7 +186,7 @@ type Agent struct {
 	warned   string
 	dialSSHD func(ctx context.Context, network, addr string) (net.Conn, error)
 	account  atomic.Pointer[gen.AgentAccount]
-	// life is Run's context, which a run of the owner's dotfiles the
+	// life ends when Run does, which a run of the owner's dotfiles the
 	// control server asked for runs on (§7.20.1), dots waits for those
 	// runs, and dotEnd is the end of one no tunnel took yet.
 	life   atomic.Pointer[context.Context]
@@ -302,6 +302,12 @@ func New(o Options) (*Agent, error) {
 	a.sync.quiesce, a.sync.ask, a.sync.current = a.beginFinalPush, a.askSyncPush, a.tunnelRequester
 	a.boot.replan = a.replan
 	a.sync.hold = a.boot.holdPush
+	a.sync.stopped = func() <-chan struct{} {
+		if life := a.life.Load(); life != nil {
+			return (*life).Done()
+		}
+		return nil
+	}
 	a.boot.syncRestore = a.sync.restore
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
@@ -364,7 +370,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.forHost() {
 		a.forgetServer()
 	}
-	// A dotfiles run the owner asked for ends with the agent.
+	// A dotfiles run the owner asked for ends with the agent, also when
+	// Run returns by itself.
+	ctx, end := context.WithCancel(ctx)
+	defer end()
 	a.life.Store(&ctx)
 	defer a.dots.Wait()
 	// A revocation goes on to its end, a few seconds at most, so that it
@@ -385,6 +394,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer func() { stopSSHD(); <-placed }()
 	defer a.boot.stop()
 	defer a.sync.stop()
+	defer end()
 	for ctx.Err() == nil {
 		id, err := a.identity(ctx)
 		if err == nil {
