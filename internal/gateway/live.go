@@ -869,11 +869,12 @@ func (ls *liveSession) filter(p []byte) []byte {
 
 // input sends a read-write joiner's input to the server, seen by the
 // session's watch as the session user's is; io.ErrClosedPipe once the
-// session user's input ended, which ends the server's.
+// session user's input ended, which ends the server's, or the gateway cut
+// their connection off.
 func (ls *liveSession) input(p []byte) error {
 	t := ls.t
 	t.upMu.Lock()
-	if t.upEOF {
+	if t.upEOF || t.cut() {
 		t.upMu.Unlock()
 		return io.ErrClosedPipe
 	}

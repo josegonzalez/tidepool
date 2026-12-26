@@ -153,6 +153,10 @@ type tapped struct {
 	// the user's was open (targetEnded); byTap when the watch ended the
 	// session.
 	userGone, targetFirst, byTap atomic.Bool
+	// short is set once the cut-off of the connection dropped some of the
+	// session's output or input, after which it has no exit status: the
+	// command's would vouch for data that never arrived.
+	short atomic.Bool
 	// turn orders the requests and answers relayed on the user's
 	// channel (bridge).
 	turn sync.Mutex
@@ -319,6 +323,12 @@ func (t *tapped) tell(err error) {
 	t.noticeWait(msg)
 }
 
+// cut reports whether the gateway cut the session's connection off.
+func (t *tapped) cut() bool {
+	ct, ok := t.tap.(connTap)
+	return ok && ct.ss.c.cut.Load()
+}
+
 // finish sends exit status 1 and closes both channels.
 func (t *tapped) finish() {
 	_, _ = t.down.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
@@ -335,6 +345,10 @@ type tapWriter struct {
 }
 
 func (w tapWriter) Write(p []byte) (int, error) {
+	if w.t.cut() {
+		w.t.short.Store(true)
+		return 0, io.EOF
+	}
 	if err := w.see(p); err != nil {
 		w.t.end(err)
 		return 0, err
@@ -342,7 +356,11 @@ func (w tapWriter) Write(p []byte) (int, error) {
 	if ls := w.t.live.Load(); ls != nil {
 		ls.output(p)
 	}
-	return w.dst.Write(p)
+	n, err := w.dst.Write(p)
+	if err != nil && w.t.cut() {
+		w.t.short.Store(true)
+	}
+	return n, err
 }
 
 // tapReader is the user's channel as it is read: what the watch sees on
@@ -369,6 +387,12 @@ func (r tapReader) Read(p []byte) (int, error) {
 				t.carry = append(t.carry, q[n:]...)
 			}
 		}
+		if t.cut() {
+			if n > 0 {
+				t.short.Store(true)
+			}
+			return 0, io.EOF
+		}
 		if n > 0 {
 			if terr := t.tap.Input(p[:n]); terr != nil {
 				t.end(terr)
@@ -387,9 +411,9 @@ func (r tapReader) Read(p []byte) (int, error) {
 func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 	return func(req *ssh.Request) bool {
 		if fromUser {
-			if t.moshed {
-				// The channel was a mosh bootstrap's, which is over:
-				// nothing else starts on it.
+			if t.moshed || t.cut() {
+				// The channel was a mosh bootstrap's, which is over, or
+				// the connection is cut off: nothing else starts on it.
 				if req.WantReply {
 					_ = req.Reply(false, nil)
 				}
@@ -405,6 +429,12 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 					t.quiet.Store(true)
 				}
 			}
+		} else if t.cut() && (!isExit(req.Type) || t.short.Load()) {
+			// Only how a session ended that passed in full still goes on.
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			return false
 		}
 		if err := t.tap.Request(fromUser, req.Type, req.Payload); err != nil && fromUser {
 			// The request isn't passed on; the user reads why on

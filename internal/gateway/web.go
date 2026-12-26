@@ -188,7 +188,7 @@ func (s *Server) serveMem(ctx context.Context, c *conn, r memRequest) {
 	defer c.close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c.onClose(cancel)
+	c.cancelOnClose(cancel)
 	// The page going away, or the user's web session ending, closes the
 	// connection; the client's own close came first when it left.
 	stop := context.AfterFunc(ctx, func() { c.closeBy(byGateway) })
