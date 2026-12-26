@@ -41,8 +41,9 @@ const (
 	// such as VS Code's Remote-SSH or Ansible.
 	helloBurst = 64
 	helloEvery = 100 * time.Millisecond
-	// endIncomplete ends a session whose agent stopped and that can't be
-	// resumed: its recording is incomplete (recording.EndRecordingFailed).
+	// endIncomplete ends a session that can't be recorded any more, or whose
+	// agent stopped and that can't be resumed: its recording is incomplete
+	// (recording.EndRecordingFailed).
 	endIncomplete = "recording_failed"
 )
 
@@ -706,7 +707,9 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 			l.mu.Lock()
 			_ = s.send(c, l, FrameEnd, Message{Message: refusalMessage(terr)})
 			l.mu.Unlock()
-			return gateway.EndGateway, true
+			// Not gateway.EndGateway, which the control server takes for no
+			// direct session: the end would be dropped.
+			return endIncomplete, true
 		}
 		return "", false
 	}

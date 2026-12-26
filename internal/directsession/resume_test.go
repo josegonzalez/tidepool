@@ -434,7 +434,7 @@ func TestServerAcksAndResumes(t *testing.T) {
 		_ = WriteFrame(c, FrameOutput, chunk)
 	}
 	expect(t, c, FrameEnd)
-	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndGateway {
+	if r := recv(t, tap.closed, "the session's end"); r != endIncomplete {
 		t.Errorf("reason = %q", r)
 	}
 
