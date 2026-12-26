@@ -163,7 +163,9 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	}
 	// The same command again, as after a restart, whose standard input is
 	// empty by then. The agent finds a running sshd without a pid file, one
-	// that started before the setting was there.
+	// that started before the setting was there. The first agent, which may
+	// still be working on a plan, is gone by then.
+	h.stop(t)
 	h.sh(t, "mv "+agent.SSHDDropIn+" /tmp/dropin; "+startSSHD+"none; mv /tmp/dropin "+agent.SSHDDropIn)
 	h.agent(t, "", "sshd trusts the SSH CA; reloaded sshd")
 	h.trust(t, s, gen.HostCaTrustOk, "")
