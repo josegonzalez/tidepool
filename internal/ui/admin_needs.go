@@ -42,6 +42,10 @@ type needsView struct {
 	ShowKeys  bool
 	Keys      []needsKey
 	KeysTotal int
+	// Reviews are the open reviews of break-glass (§7.35.7), of
+	// ReviewsTotal.
+	Reviews      []reviewRow
+	ReviewsTotal int
 	// Stuck are the cleanup jobs that keep failing (§7.34.3), and
 	// Degraded the providers whose jobs wait for them to recover
 	// (§7.3.4).
@@ -360,6 +364,13 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 			row.CanDeregister = row.Host && u.hosts != nil
 			v.Keys = append(v.Keys, row)
 		}
+	}
+	if u.hosts != nil {
+		open, n, err := u.hosts.Reviews(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		v.Reviews, v.ReviewsTotal = reviewRows(open, u.clock.Now()), n
 	}
 	stuck, err := u.reconcile.StuckJobs(ctx)
 	if err != nil {

@@ -30,6 +30,7 @@ var sheetOrder = []string{
 	"pages/admin.css",
 	"pages/servers.css",
 	"pages/hosts.css",
+	"pages/access.css",
 	"pages/sessions.css",
 	"jobs/jobs.css",
 	"terminal/terminal.css",
@@ -42,6 +43,7 @@ var scriptOrder = []string{
 	"pages/panel.js",
 	"pages/templates.js",
 	"pages/admin.js",
+	"pages/access.js",
 	"pages/servers.js",
 	"pages/server.js",
 }
@@ -53,6 +55,7 @@ var scriptOrder = []string{
 var scriptMarkers = map[string][]string{
 	"pages/panel.js":                 {"data-swap-errors"},
 	"pages/admin.js":                 {"data-confirm"},
+	"pages/access.js":                {"data-show-tab", "data-keep-login"},
 	"pages/servers.js":               {"data-reload-rows"},
 	"pages/server.js":                {`id="vm-live"`, `id="vm-panel"`},
 	"jobs/jobs.js":                   {"data-job-stream"},

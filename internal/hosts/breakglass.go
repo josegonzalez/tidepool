@@ -36,8 +36,8 @@ const (
 	MaxSessionsPage   = 200
 	// MaxBreakGlassAnHour is how often a user may break glass in an hour.
 	MaxBreakGlassAnHour = 10
-	// maxUses is how many BreakGlassUses lists at most.
-	maxUses = 100
+	// MaxUses is how many BreakGlassUses lists at most.
+	MaxUses = 100
 )
 
 var (
@@ -350,7 +350,7 @@ func (s *Service) BreakGlassUses(ctx context.Context, by Caller) ([]Use, error) 
 	if err != nil {
 		return nil, err
 	}
-	return s.uses(ctx, c, `g.user_id = ? ORDER BY g.starts_at DESC, g.id LIMIT ?`, c.UserID, maxUses)
+	return s.uses(ctx, c, `g.user_id = ? ORDER BY g.starts_at DESC, g.id LIMIT ?`, c.UserID, MaxUses)
 }
 
 func (s *Service) uses(ctx context.Context, c Caller, where string, args ...any) ([]Use, error) {
@@ -756,6 +756,17 @@ func (s *Service) CompleteReview(ctx context.Context, by Caller, grantID, outcom
 		return Review{}, err
 	}
 	return r, nil
+}
+
+// MayReview reports whether the admin may complete the review of the user's
+// break-glass grants: anyone's but their own, and that only while no other
+// admin can (ErrOwnReview).
+func (s *Service) MayReview(ctx context.Context, by Caller, userID string) (bool, error) {
+	if by.UserID != userID {
+		return by.Admin, nil
+	}
+	other, err := s.otherAdmin(ctx, userID)
+	return by.Admin && !other, err
 }
 
 // validNotes reports whether notes can be read as they are, on several

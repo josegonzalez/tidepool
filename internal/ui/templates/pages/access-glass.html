@@ -1,0 +1,43 @@
+{{/* The question before breaking the glass (accessforms.go, PRD §14.8): it
+     names the hosts, and only those are sent. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/access.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/access">Access</a><span aria-hidden="true">/</span></nav>
+  <h1>Break the glass?</h1></div>
+  <form class="card card-danger" method="post" action="/access/break-glass">
+    <input type="hidden" name="form_id" value="{{.FormID}}">
+    <input type="hidden" name="shown_for" value="{{.ShownFor}}">
+    <input type="hidden" name="target" value="{{if .ByLabels}}labels{{else}}host{{end}}">
+    <input type="hidden" name="host" value="{{.Host}}">
+    <input type="hidden" name="labels" value="{{.Labels}}">
+    <input type="hidden" name="login" value="{{.Login}}">
+    <input type="hidden" name="other_login" value="{{.Other}}">
+    {{- if .Sudo}}<input type="hidden" name="sudo" value="1">{{end}}
+    <input type="hidden" name="duration" value="{{.Duration}}">
+    <input type="hidden" name="reason" value="{{.Reason}}">
+    <div class="card-body">
+      <p><strong>{{.What}}</strong> for {{.Duration}}, now, on:</p>
+      <ul class="access-hosts" aria-label="Hosts" data-covered>
+        {{- range .Covered}}
+        <li><input type="hidden" name="host_id" value="{{.ID}}"><strong>{{.Name}}</strong>{{if .Has}}<span class="grow"></span><span class="muted small">you have it there already</span>{{end}}</li>
+        {{- end}}
+        {{- with .LeftOut}}
+        <li class="muted">Left out: {{.}}. You can't break the glass for {{$.Page.What}} there.</li>
+        {{- end}}
+      </ul>
+      <p>Your reason: <q data-reason>{{.Reason}}</q></p>
+      {{template "glass-text"}}
+      <p>Your open connections to {{.What}} there close if they have sessions.</p>
+    </div>
+    <div class="form-actions access-send"><button class="btn" type="submit" name="refresh" value="1">Change it</button><button class="btn btn-danger" type="submit">Break glass on {{.CoveredNames}}</button></div>
+  </form>
+</div>
+{{- end}}
+{{- end}}

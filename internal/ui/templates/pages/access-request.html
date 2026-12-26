@@ -1,0 +1,33 @@
+{{/* An access request (access.go, PRD §14.8), whose address its requester
+     can send to an approver. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/access.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel" data-request="{{.ID}}">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/access">Access</a><span aria-hidden="true">/</span></nav>
+  <h1>{{if .Own}}Your request{{else}}{{.User}} asks{{end}} for access to {{.Count}} host{{if ne .Count 1}}s{{end}}</h1></div>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  <section class="card" aria-labelledby="request-state">
+    <div class="card-head"><h2 id="request-state"><span class="state state-{{.Dot}}">{{.State}}</span></h2></div>
+    <div class="card-body">
+      {{template "request-facts" .}}
+      {{- if .CanDecide}}
+      {{template "request-decide" .}}
+      {{- else if and .Own .Pending}}
+      <form class="access-actions" method="post" action="{{.Href}}/cancel"><button class="btn" type="submit">Cancel the request</button></form>
+      {{- end}}
+    </div>
+  </section>
+</div>
+{{- end}}
+{{- end}}

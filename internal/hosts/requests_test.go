@@ -3,6 +3,7 @@ package hosts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -655,4 +656,83 @@ func TestDecidableHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("denied", "u1", "")
+}
+
+// TestCheckRequest checks that it returns what a request would be for, and
+// makes none.
+func TestCheckRequest(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	e.jitHosts("web", `,"approvals_required":2`, "h1", "h2")
+	bob := e.users["bob"]
+	n := NewRequest{Labels: map[string]string{"env": "prod"}, Login: "@self", Duration: time.Hour}
+	hs, err := e.svc.CheckRequest(ctx, bob, n)
+	if err != nil || len(hs) != 2 || hs[0].Host.Name != "h1" || hs[0].Needs != 2 {
+		t.Fatalf("hosts = %+v, %v", hs, err)
+	}
+	if list, err := e.svc.Requests(ctx, bob); err != nil || len(list) != 0 {
+		t.Errorf("made %v, %v", list, err)
+	}
+	for name, c := range map[string]struct {
+		change func(*NewRequest)
+		want   error
+	}{
+		"a login they can't ask for": {func(n *NewRequest) { n.Login = "postgres" }, ErrCantRequest},
+		"no host":                    {func(n *NewRequest) { n.Labels = nil }, nil},
+	} {
+		m := n
+		c.change(&m)
+		if _, err := e.svc.CheckRequest(ctx, bob, m); err == nil || c.want != nil && !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	e.creator = func(context.Context, string) (Caller, bool, error) { return Caller{}, false, errors.New("boom") }
+	if _, err := e.svc.CheckRequest(ctx, bob, n); err == nil {
+		t.Error("without users it went on")
+	}
+}
+
+// TestRequestLists checks that others' requests don't push out one's own,
+// nor those already approved the ones that wait, and that all are counted.
+func TestRequestLists(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	e.jitHosts("web", `,"approvals_required":2,"approvers":["admins","label_approvers"]`, "h1")
+	mine := e.ask(NewRequest{Host: "h1", Login: "deploy"})
+	const more = MaxRequests + 90
+	for i := range more {
+		id := fmt.Sprintf("r%03d", i)
+		at := start.Add(time.Duration(i+1) * time.Second)
+		for q, args := range map[string][]any{
+			`INSERT INTO access_requests (id, user_id, login, reason, duration_seconds, state, created_at, expires_at) VALUES (?, 'dev', 'root', 'x', 3600, 'pending', ?, ?)`: {id, at, at.Add(time.Hour)},
+		} {
+			if _, err := e.st.DB().Exec(q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := e.st.DB().Exec(`INSERT INTO access_request_hosts (request_id, host_id) VALUES (?, 'h1')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dev := e.users["dev"]
+	dev.Perms = asks("env", "prod")
+	e.users["dev"] = dev
+	if _, err := e.decide("ann", "r289", DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	own, err := e.svc.OwnRequests(ctx, e.users["bob"])
+	if err != nil || len(own) != 1 || own[0].ID != mine.ID {
+		t.Errorf("own = %v, %v", own, err)
+	}
+	for who, want := range map[string]Decidable{"ann": {Total: more + 1, Waiting: more}, "u1": {Total: more + 1, Waiting: more + 1}, "bob": {}} {
+		got, err := e.svc.ToDecide(ctx, e.users[who])
+		if err != nil || got.Total != want.Total || got.Waiting != want.Waiting || len(got.List) != min(MaxRequests, want.Total) {
+			t.Errorf("%s decides on %d of %d, %d waiting (%v)", who, len(got.List), got.Total, got.Waiting, err)
+		}
+		if slices.ContainsFunc(got.List, func(r Request) bool { return r.ApprovedBy(who) }) {
+			t.Errorf("%s: one approved takes the place of one that waits", who)
+		}
+	}
 }

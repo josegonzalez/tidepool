@@ -20,7 +20,6 @@ A join token is shown once and a page sent again makes no other. The CA certific
 
 Not there yet:
 
-- Asking for access, approving and breaking the glass come with the access pages. Until then a host's page names the logins to ask for and the command.
 - Deregistering waits for #76, which decides what it removes from the host.
 - A token to enroll a host again, the list of join tokens, and pasting another key for a host that is registered are in the CLI and the API only.
 - Relays, stored credentials and discovery sources have no marks, since the features don't exist yet.

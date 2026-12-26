@@ -1,0 +1,10 @@
+{{/* An access request, grant or review that doesn't exist or that the caller
+     can't see: the same page for both, as the API answers 404 for both. */}}
+{{define "content" -}}
+<section class="card">
+  <div class="empty-state" data-empty="access">
+    <h1 class="empty-title">Nothing here</h1>
+    <p class="muted">It doesn't exist, or you can't see it. <a href="/access">Access</a></p>
+  </div>
+</section>
+{{- end}}

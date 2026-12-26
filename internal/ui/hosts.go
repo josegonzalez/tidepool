@@ -79,8 +79,9 @@ type hostView struct {
 	Logins      []hostLogin
 	// Any says the viewer may use any account of the host.
 	Any bool
-	// CanAsk says they may ask for a login they don't have.
-	CanAsk bool
+	// AskHref is the form to ask for a login they don't have, and GlassHref
+	// the one to break the glass for it, "" when they can't.
+	AskHref, GlassHref string
 	// TerminalHref is the web terminal, "" when they have no login.
 	TerminalHref string
 }
@@ -144,6 +145,16 @@ func plainLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// plainLines is plainLine for text that may have several lines.
+func plainLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = plainLine(l)
+	}
+	// At most one empty line in a row.
+	return strings.TrimSpace(strings.Join(slices.CompactFunc(lines, func(a, b string) bool { return a == "" && b == "" }), "\n"))
+}
+
 // viewLabels are the host's labels, those people set first.
 func viewLabels(h hosts.Host) []hostLabel {
 	var set, reported []hostLabel
@@ -199,7 +210,13 @@ func (u *UI) viewHosts(r *http.Request, c hosts.Caller, hs []hosts.Host) ([]host
 			Agentless: h.Mode == hosts.ModeAgentless, Health: viewHealth(h, now), Labels: viewLabels(h),
 			KeyWaits:    h.KeyState == hostkeys.StatePending || h.KeyState == hostkeys.StateChanged,
 			Unconfirmed: c.Admin && es[i].Problem == hosts.ProblemUnconfirmed,
-			Any:         ls[i].Any, CanAsk: ls[i].AnyRequest || len(ls[i].Requests) > 0}
+			Any:         ls[i].Any}
+		if canAsk(ls[i]) {
+			q := "?" + url.Values{"host": {h.ID}}.Encode()
+			if v.AskHref = accessRequestPage + q; ls[i].BreakGlass {
+				v.GlassHref = breakGlassPage + q
+			}
+		}
 		if u.terminal && !v.KeyWaits && (v.Any || len(ls[i].Logins) > 0) {
 			v.TerminalHref = v.Href + "/terminal"
 		}
@@ -473,10 +490,9 @@ type hostPageView struct {
 	Key     *needsKey
 	Confirm *hostConfirm
 	// Refused says why the viewer has no login, Asks are the logins they
-	// may ask for, and Command is the command that asks.
+	// may ask for.
 	Refused string
 	Asks    []string
-	Command string
 	// AnyCommand is the ssh command with a login to fill in.
 	AnyCommand   string
 	ShowSessions bool
@@ -590,8 +606,6 @@ func (u *UI) loadHost(r *http.Request, c hosts.Caller, id string) (*hostPageView
 func (u *UI) hostAccess(ctx context.Context, c hosts.Caller, h hosts.Host, l hosts.CallerLogins, d *hostPageView) error {
 	for _, a := range l.Requests {
 		switch {
-		case l.Any && a.Own && !a.Sudo:
-			// Someone who may use any account has it already.
 		case a.Login != permissions.Self:
 			d.Asks = append(d.Asks, a.Login)
 		case a.Sudo:
@@ -602,9 +616,6 @@ func (u *UI) hostAccess(ctx context.Context, c hosts.Caller, h hosts.Host, l hos
 	}
 	if l.AnyRequest {
 		d.Asks = append(d.Asks, "any account of the host")
-	}
-	if len(d.Asks) > 0 {
-		d.Command = "tidepool access request " + h.Name + " " + askFlags(l) + " --duration 1h --reason REASON"
 	}
 	if d.Any || len(d.Logins) > 0 {
 		return nil
@@ -619,21 +630,6 @@ func (u *UI) hostAccess(ctx context.Context, c hosts.Caller, h hosts.Host, l hos
 		d.Refused = "You have no login on this host right now."
 	}
 	return err
-}
-
-// askFlags name the first of the logins that can be asked for, or one to
-// fill in, as tidepool access request takes it.
-func askFlags(l hosts.CallerLogins) string {
-	for _, a := range l.Requests {
-		switch {
-		case l.Any && a.Own && !a.Sudo:
-		case a.Own && a.Sudo:
-			return "--sudo"
-		default:
-			return "--login " + a.Login
-		}
-	}
-	return "--login " + anyLogin
 }
 
 // hostKeyCards are the cards an admin decides about the host's keys in: the
@@ -828,6 +824,9 @@ func hostError(err error) (int, string) {
 	}
 	if fp, ok := errors.AsType[*formProblem](err); ok {
 		return fp.status, fp.msg
+	}
+	if status, msg := accessError(err); status != 0 {
+		return status, msg
 	}
 	switch {
 	case errors.Is(err, hosts.ErrForbidden), errors.Is(err, hosts.ErrConfirmAdmin):

@@ -121,13 +121,13 @@ func TestHostsList(t *testing.T) {
 	// What they may only ask for has no Connect.
 	s.setPerms(permissions.Permissions{RequestAccess: onProd("deploy").HostLogins}, nil)
 	w = s.send(http.MethodGet, "/hosts", nil)
-	expectPage(t, w, http.StatusOK, "you can ask")
+	expectPage(t, w, http.StatusOK, `href="/access/request?host=`+db+`">Request<`)
 	lacks(t, w, "/terminal")
 	// And a host they only approve for says neither.
 	s.setPerms(permissions.Permissions{ApproveAccess: []permissions.ApproveAccess{{Labels: permissions.Labels{"env": "prod"}}}}, nil)
 	w = s.send(http.MethodGet, "/hosts", nil)
 	expectPage(t, w, http.StatusOK, `<span class="muted">-</span>`)
-	lacks(t, w, "/terminal", "you can ask")
+	lacks(t, w, "/terminal", "/access/request")
 
 	// Unhealthy hosts, and those whose key waits.
 	s.exec(`UPDATE hosts SET health = 'unreachable', health_error = 'dial tcp: refused', health_changed_at = ? WHERE id = ?`, s.Clock.Now().Add(-41*time.Minute), web)
@@ -195,7 +195,7 @@ func TestHostPage(t *testing.T) {
 	// What they may ask for, and why they have no login.
 	s.setPerms(permissions.Permissions{RequestAccess: append(onProd("deploy").HostLogins, onProd(permissions.Self).HostLogins...)}, nil)
 	w = s.send(http.MethodGet, page, nil)
-	expectPage(t, w, http.StatusOK, "You have no login on this host right now.", "You can ask for", "tidepool access request db-1", ">deploy</span>")
+	expectPage(t, w, http.StatusOK, "You have no login on this host right now.", "You can ask for", "Request access</a>", ">deploy</span>")
 	lacks(t, w, "/terminal")
 
 	// Unreachable: the reason is the admins', on one line and quoted.
@@ -637,19 +637,6 @@ func TestHostsNeedsABrowser(t *testing.T) {
 	for route, r := range auth.DefaultRules {
 		if strings.HasPrefix(route, "POST /hosts") && !r.Session {
 			t.Errorf("%s takes a token: %+v", route, r)
-		}
-	}
-}
-
-func TestAskFlags(t *testing.T) {
-	t.Parallel()
-	for want, l := range map[string]hosts.CallerLogins{
-		"--login deploy": {Requests: []hosts.CallerLogin{{Login: "deploy"}, {Own: true, Sudo: true}}},
-		"--sudo":         {Any: true, Requests: []hosts.CallerLogin{{Own: true}, {Own: true, Sudo: true}}},
-		"--login LOGIN":  {},
-	} {
-		if got := askFlags(l); got != want {
-			t.Errorf("askFlags(%+v) = %q, want %q", l, got, want)
 		}
 	}
 }

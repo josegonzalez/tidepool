@@ -66,7 +66,7 @@
             {{- else if .TerminalHref}}
             {{- range .Logins}}<span class="chip{{if .Left}} chip-warn{{end}}">{{if .Own}}your account{{else}}{{.Login}}{{end}}{{with .Left}} {{.}}{{end}}</span>{{end}}
             {{- if .Any}}<span class="chip">any login</span>{{end}}<a class="btn btn-small" href="{{.TerminalHref}}">Connect<span class="visually-hidden"> to {{.Name}}</span></a>
-            {{- else if .CanAsk}}<a href="{{.Href}}">you can ask</a>
+            {{- else if .AskHref}}<a class="btn btn-small" href="{{.AskHref}}">Request<span class="visually-hidden"> access to {{.Name}}</span></a>
             {{- else}}<span class="muted">-</span>{{end}}</span></td>
         </tr>
         {{- end}}

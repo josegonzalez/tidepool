@@ -258,6 +258,13 @@ func (s *Service) RevokeGrant(ctx context.Context, c Caller, id string) (Grant, 
 	return g, nil
 }
 
+// EndedBy reports whether the caller ended the grant with the id early.
+func (s *Service) EndedBy(ctx context.Context, c Caller, id string) (bool, error) {
+	var ended bool
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM access_grants WHERE id = ? AND revoked_by = ?)`, id, c.UserID).Scan(&ended)
+	return ended, err
+}
+
 // GrantView is a grant that runs, as its reader sees it.
 type GrantView struct {
 	Grant

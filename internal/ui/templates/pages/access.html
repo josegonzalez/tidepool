@@ -1,0 +1,126 @@
+{{/* The access page (access.go, PRD §14.8): a tab each for the user's own
+     access, the requests they decide on, the grants of others they may end
+     and, for admins, the reviews of break-glass. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/account.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/access.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+  <script src="{{asset "pages/access.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel">
+  <div class="section-head">
+    <h1>Access</h1>
+    <span class="grow"></span>
+    {{- if .CanGlass}}
+    <a id="break-glass" class="btn btn-danger" href="/access/break-glass">Break glass</a>
+    {{- end}}
+    {{- if .CanAsk}}
+    <a id="request-access" class="btn btn-primary" href="/access/request">Request access</a>
+    {{- end}}
+  </div>
+  <nav class="tabs" aria-label="Access" data-show-tab>
+    {{- range .Tabs}}
+    <a href="{{.Href}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}{{if .Count}} <span class="chip{{if .Waiting}} chip-warn{{end}}">{{.Count}}</span>{{end}}</a>
+    {{- end}}
+  </nav>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if eq .Tab "mine"}}
+  <section class="card" aria-label="My access">
+    {{- if .Mine}}
+    <table class="rows-table access-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Access</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader">Asked</th><th scope="col" role="columnheader">Left</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Mine}}
+        <tr role="row" data-access="{{.State}}">
+          <td role="cell" data-label="Access"><span>{{if .Href}}<a href="{{.Href}}">{{.What}}</a>{{else}}<strong>{{.What}}</strong>{{end}}{{if .Glass}} <span class="chip chip-danger">break-glass</span>{{end}}{{with .Reply}}<blockquote class="access-quote">{{.}}</blockquote>{{end}}</span></td>
+          <td role="cell" data-label="State"><span><span class="state state-{{.Dot}}">{{.State}}</span>{{with .Note}} <span class="muted small">{{.}}</span>{{end}}</span></td>
+          <td role="cell" data-label="Asked"><time datetime="{{.At.ISO}}" data-local>{{.At.Text}}</time></td>
+          <td role="cell" data-label="Left">{{with .Left}}<span class="chip">{{.}}</span>{{else}}-{{end}}</td>
+          <td role="cell" class="row-actions">{{if .Action}}<form method="post" action="{{.Action}}"{{with .Confirm}} data-confirm="{{.}}"{{end}}><input type="hidden" name="tab" value="mine"><button class="btn btn-small" type="submit">{{.Button}}<span class="visually-hidden"> {{.What}}</span></button></form>{{end}}</td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- if .MineCut}}
+    <p class="access-note muted small">Only the newest requests and uses of break-glass show here, and all that run.</p>
+    {{- end}}
+    {{- else}}
+    <div class="empty-state" data-empty="mine">
+      <p class="empty-title">Nothing yet</p>
+      <p class="muted">Your requests and the access they gave show here.</p>
+    </div>
+    {{- end}}
+  </section>
+  {{- else if eq .Tab "decide"}}
+  {{- range .Decide}}
+  <section class="card" aria-labelledby="request-{{.ID}}" data-request="{{.ID}}">
+    <div class="card-head"><h2 id="request-{{.ID}}">{{.User}} asks for access to {{.Count}} host{{if ne .Count 1}}s{{end}}</h2>{{if .Approved}} <span class="chip">you approved it</span>{{end}}<span class="grow"></span><a class="small" href="{{.Href}}">Link to this request</a></div>
+    <div class="card-body">
+      {{- if .OnPage}}
+      <p>{{.User}} asks for {{.Login}} for {{.For}}. <a href="{{.Href}}">See its hosts and reason to decide</a>.</p>
+      {{- else}}
+      {{template "request-facts" .}}
+      {{template "request-decide" .}}
+      {{- end}}
+    </div>
+  </section>
+  {{- else}}
+  <section class="card">
+    <div class="empty-state" data-empty="decide">
+      <p class="empty-title">Nobody waits for you</p>
+      <p class="muted">Requests you can decide on show here.</p>
+    </div>
+  </section>
+  {{- end}}
+  {{- if gt .DecideMore 0}}
+  <p class="muted small">{{.DecideMore}} more aren't shown; decide on these to see them.</p>
+  {{- end}}
+  {{- else if eq .Tab "running"}}
+  <section class="card" aria-label="Running for others">
+    {{- if .Running}}
+    <table class="rows-table access-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Who</th><th scope="col" role="columnheader">Access</th><th scope="col" role="columnheader">How</th><th scope="col" role="columnheader">Left</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody role="rowgroup">
+        {{- range .Running}}
+        <tr role="row" data-grant="{{.ID}}">
+          <td role="cell" data-label="Who"><strong>{{.User}}</strong></td>
+          <td role="cell" data-label="Access">{{.What}}</td>
+          <td role="cell" data-label="How">{{if .Glass}}<span class="chip chip-danger">break-glass</span>{{else if .Href}}<a href="{{.Href}}">approved request</a>{{else}}approved{{end}}</td>
+          <td role="cell" data-label="Left"><span class="chip">{{.Left}}</span></td>
+          <td role="cell" class="row-actions"><form method="post" action="/access/grants/{{.ID}}/end" data-confirm="End {{.What}} for {{.User}}? Its connections close."><input type="hidden" name="tab" value="running"><button class="btn btn-small" type="submit">End it<span class="visually-hidden">, {{.What}} for {{.User}}</span></button></form></td>
+        </tr>
+        {{- end}}
+      </tbody>
+    </table>
+    {{- else}}
+    <div class="empty-state" data-empty="running"><p class="muted">No grant runs.</p></div>
+    {{- end}}
+  </section>
+  {{- else}}
+  <section class="card" aria-labelledby="reviews-heading">
+    <div class="card-head"><h2 id="reviews-heading">{{if .Completed}}Completed reviews{{else}}Open reviews{{end}}</h2><span class="grow"></span><a class="small" href="/access?tab=reviews{{if not .Completed}}&amp;completed=1{{end}}">{{if .Completed}}Open ones{{else}}Completed ones{{end}}</a></div>
+    {{- if .Reviews}}
+    {{template "review-table" .Reviews}}
+    {{- if gt .ReviewsMore 0}}
+    <p class="access-note muted small">{{.ReviewsMore}} more aren't shown{{if not .Completed}}; complete these to see them{{end}}.</p>
+    {{- end}}
+    {{- else}}
+    <div class="empty-state" data-empty="reviews">
+      <p class="empty-title">No {{if .Completed}}completed{{else}}open{{end}} reviews</p>
+      <p class="muted">Each use of break-glass is listed here until an admin reviewed it.</p>
+    </div>
+    {{- end}}
+  </section>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

@@ -122,7 +122,7 @@
         <p class="host-note muted" data-host-refused>{{.Refused}}</p>
         {{- end}}
         {{- if .Asks}}
-        <p class="host-note" data-host-asks>You can ask for {{range $i, $l := .Asks}}{{if $i}}, {{end}}<span class="mono">{{$l}}</span>{{end}} with <code>{{.Command}}</code>.</p>
+        <p class="host-note" data-host-asks>You can ask for {{range $i, $l := .Asks}}{{if $i}}, {{end}}<span class="mono">{{$l}}</span>{{end}}. <a href="{{.AskHref}}">Request access</a>{{with .GlassHref}} or, in an emergency, <a href="{{.}}">break the glass</a>{{end}}.</p>
         {{- end}}
       </section>
       {{- end}}

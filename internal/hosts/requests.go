@@ -48,9 +48,9 @@ const (
 	// MaxRequestsAnHour is how many a user may make in an hour, whatever
 	// became of them.
 	MaxRequestsAnHour = 30
-	// maxRequests is how many Requests lists at most, and maxCandidates
-	// how many it reads to find them.
-	maxRequests   = 200
+	// MaxRequests is how many requests a list has at most, and
+	// maxCandidates how many are read to find them.
+	MaxRequests   = 200
 	maxCandidates = 1000
 )
 
@@ -242,7 +242,9 @@ func lapsed(c Caller, h hostRead, r Request, source string) string {
 	if login == permissions.Self {
 		login = c.Login
 	}
-	if !a.Allows(login) {
+	// Their own account is the one the host's agent makes for them, not one
+	// somebody mapped that has their name.
+	if !a.Allows(login) || r.Login == permissions.Self && !a.IsOwn(login) {
 		return "the host's profile doesn't allow it, or the account there is someone else's"
 	}
 	return ""
@@ -332,6 +334,41 @@ func (s *Service) RequestAccess(ctx context.Context, by Caller, n NewRequest) (R
 	}
 	s.requestChanged(r.ID)
 	return s.AccessRequest(ctx, by, r.ID)
+}
+
+// CheckRequest returns the hosts that RequestAccess would ask for with n
+// now, with the approvals each needs, or the error it would return for
+// them, and changes nothing. It doesn't look at the reason, nor at how many
+// requests the caller has.
+func (s *Service) CheckRequest(ctx context.Context, by Caller, n NewRequest) ([]RequestHost, error) {
+	n.Reason = "-"
+	if err := n.check(); err != nil {
+		return nil, err
+	}
+	c, err := s.whole(ctx, by)
+	if err != nil {
+		return nil, err
+	}
+	r := Request{UserID: c.UserID, Login: n.Login, Sudo: n.Sudo, Duration: n.Duration}
+	if n.Host == "" {
+		r.Selector = maps.Clone(n.Labels)
+	}
+	var out []RequestHost
+	err = s.st.ReadTx(ctx, func(tx *sql.Tx) error {
+		hs, err := s.requestable(ctx, tx, c, n, r, SourceJIT)
+		if err != nil {
+			return err
+		}
+		for _, h := range hs {
+			p, err := s.hostProfile(ctx, tx, h)
+			if err != nil {
+				return err
+			}
+			out = append(out, RequestHost{Host: h, Needs: max(p.Settings.ApprovalsRequired, 1)})
+		}
+		return nil
+	})
+	return out, err
 }
 
 // requestable are the hosts of a new request, or of a grant from the
@@ -598,7 +635,7 @@ func (s *Service) view(ctx context.Context, q querier, c Caller, r Request, rd r
 // AccessRequest returns the request with the id as the caller may see it,
 // or ErrNotFound.
 func (s *Service) AccessRequest(ctx context.Context, c Caller, id string) (Request, error) {
-	list, err := s.requests(ctx, c, `WHERE r.id = ?`, id)
+	list, err := s.requests(ctx, c, 1, `WHERE r.id = ?`, id)
 	if err == nil && len(list) == 0 {
 		err = ErrNotFound
 	}
@@ -613,11 +650,56 @@ func (s *Service) AccessRequest(ctx context.Context, c Caller, id string) (Reque
 // theirs to see.
 func (s *Service) Requests(ctx context.Context, c Caller) ([]Request, error) {
 	now := s.clock.Now().UTC()
-	return s.requests(ctx, c, `WHERE ? OR r.user_id = ? OR r.state = 'pending' AND r.expires_at > ? OR EXISTS (SELECT 1 FROM access_approvals a WHERE a.request_id = r.id AND a.approver_id = ?)
+	return s.requests(ctx, c, MaxRequests, `WHERE ? OR r.user_id = ? OR r.state = 'pending' AND r.expires_at > ? OR EXISTS (SELECT 1 FROM access_approvals a WHERE a.request_id = r.id AND a.approver_id = ?)
 		ORDER BY r.state = 'pending' AND r.expires_at > ? DESC, r.created_at DESC, r.id LIMIT ?`, c.Admin, c.UserID, now, c.UserID, now, maxCandidates)
 }
 
-func (s *Service) requests(ctx context.Context, c Caller, where string, args ...any) ([]Request, error) {
+// OwnRequests lists the caller's own requests, the pending ones first and
+// then the newest, at most MaxRequests, whatever others asked for since.
+func (s *Service) OwnRequests(ctx context.Context, c Caller) ([]Request, error) {
+	return s.requests(ctx, c, MaxRequests, `WHERE r.user_id = ? ORDER BY r.state = 'pending' AND r.expires_at > ? DESC, r.created_at DESC, r.id LIMIT ?`,
+		c.UserID, s.clock.Now().UTC(), MaxRequests)
+}
+
+// Decidable are the requests somebody may decide on: List has at most
+// MaxRequests of the Total, and Waiting is how many of all they didn't
+// approve yet.
+type Decidable struct {
+	List           []Request
+	Total, Waiting int
+}
+
+// ToDecide returns the pending requests the caller may decide on, those they
+// didn't approve yet first and then the newest, among the first 1,000 that
+// may be theirs to decide.
+func (s *Service) ToDecide(ctx context.Context, c Caller) (Decidable, error) {
+	var out Decidable
+	list, err := s.requests(ctx, c, maxCandidates, `WHERE r.state = 'pending' AND r.expires_at > ? AND r.user_id != ?
+		ORDER BY EXISTS (SELECT 1 FROM access_approvals a WHERE a.request_id = r.id AND a.approver_id = ?), r.created_at DESC, r.id LIMIT ?`,
+		s.clock.Now().UTC(), c.UserID, c.UserID, maxCandidates)
+	for _, r := range list {
+		if !r.CanDecide {
+			continue
+		}
+		if out.Total++; !r.ApprovedBy(c.UserID) {
+			out.Waiting++
+		}
+		if len(out.List) < MaxRequests {
+			out.List = append(out.List, r)
+		}
+	}
+	return out, err
+}
+
+// ApprovedBy reports whether the user approved the request and it counts.
+func (r Request) ApprovedBy(userID string) bool {
+	return slices.ContainsFunc(r.Decisions, func(d Decision) bool {
+		return d.UserID == userID && d.Decision == DecisionApprove && d.Counts
+	})
+}
+
+// requests lists at most most of the requests, those the caller may see.
+func (s *Service) requests(ctx context.Context, c Caller, most int, where string, args ...any) ([]Request, error) {
 	out := []Request{}
 	c, err := s.whole(ctx, c)
 	if err != nil {
@@ -657,7 +739,7 @@ func (s *Service) requests(ctx context.Context, c Caller, where string, args ...
 			if !ok {
 				continue
 			}
-			if out = append(out, v); len(out) == maxRequests {
+			if out = append(out, v); len(out) == most {
 				break
 			}
 		}

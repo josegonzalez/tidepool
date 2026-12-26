@@ -116,7 +116,9 @@ request_access:
 
 On a host whose profile has `standing_access: false`, they can also ask for the logins that `host_logins` names. Anything else is refused at once. `sudo` is for `"@self"`, the user's own account, only.
 
-`tidepool hosts show <host>` says what you can use on a host and what you can ask for. This asks for `root` on every host labelled `env=prod` for two hours, and for your own account with sudo on one host:
+On the web, "Request access" is on the Access page and beside each host that you can ask for something on. For labels it shows the hosts it covers before you send it. Send an approver the address of the request's page, since Tidepool tells nobody yet. Approvers decide there or under "To decide" on the Access page.
+
+With the CLI, `tidepool hosts show <host>` says what you can use on a host and what you can ask for. This asks for `root` on every host labelled `env=prod` for two hours, and for your own account with sudo on one host:
 
 ```bash
 tidepool access request --label env=prod --login root --duration 2h --reason INC-412
@@ -154,7 +156,9 @@ A grant stops giving a login when its user may no longer ask for it, for instanc
 
 ## Breaking glass
 
-In an emergency a user can give themselves access without waiting for an approval, where the host's profile has `breakglass: true` and their permission sets have `break_glass: true`. Admins don't need the permission. It gives only a login they could [ask for](#asking-for-access), for a limited time and with a reason, and at most 10 times in an hour:
+In an emergency a user can give themselves access without waiting for an approval, where the host's profile has `breakglass: true` and their permission sets have `break_glass: true`. Admins don't need the permission. It gives only a login they could [ask for](#asking-for-access), for a limited time and with a reason, and at most 10 times in an hour.
+
+On the web, "Break glass" is on the Access page while a host that you can see allows it. It names the hosts and asks once more. With the CLI:
 
 ```bash
 tidepool breakglass db-1 --login root --duration 1h --reason "INC-412: the disk is full"
@@ -185,6 +189,8 @@ tidepool access reviews
 tidepool access show-review <grant>
 tidepool access complete-review <grant> --outcome not_justified --notes "use the runbook"
 ```
+
+On the web, the reviews are on the Access page under "Break-glass reviews", and the open ones on "Needs attention" too.
 
 `access reviews` lists the open reviews, the oldest first, and with `--completed` the others. Completing one is for good and takes an `admin` token that the admin made themselves. Nobody reviews their own use, except an admin while they are the only one; the review then says so. Each review also names the other admins who were disabled, demoted or unlinked from their proxy identity in the 30 days before the grant and since, and who did it, and says how many of the sessions still run, which `access complete-review` shows before it asks. Both list what was recorded first, then file transfers, then forwards. They leave out forwards after the first 100 sessions, and say how many; `access show-review --all` shows them too. With `grant_expiry: continue`, sessions can go on after the review is completed. The user sees the outcome in `GET /api/breakglass`, but not the notes.
 

@@ -1,0 +1,72 @@
+/* The access pages (PRD §14.8, ui-layout.md): requests, grants and
+ * break-glass reviews, and the forms that ask for them. */
+.access-quote {
+  margin: 0;
+  padding: 2px var(--space-3);
+  border-left: 3px solid var(--border-subtle);
+  color: var(--text-body);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.access-lines { white-space: pre-line; }
+.access-table td { overflow-wrap: anywhere; }
+.access-facts { padding-top: 0; }
+.access-hosts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+}
+.access-hosts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+.access-hosts li:last-child { border-bottom: 0; }
+.access-sessions { border: 0; border-radius: 0; }
+.access-session { flex: 1 1 260px; min-width: 0; }
+.access-note { margin: 0; padding: var(--space-3) var(--space-4); font-size: var(--text-sm); }
+.access-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.access-verdict { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.access-verdict textarea { padding: var(--space-2); resize: vertical; }
+
+.access-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(420px, calc(100vw - 2 * var(--space-4)));
+  height: fit-content;
+  padding: var(--space-4);
+  color: var(--text-body);
+}
+.access-dialog::backdrop { background: var(--scrim); }
+.access-dialog form { display: flex; flex-direction: column; gap: 10px; font-size: var(--text-sm); }
+.access-dialog h2 { margin: 0; font-size: var(--text-md); }
+.access-dialog p { margin: 0; }
+
+/* The radio buttons and what each picks are siblings, so that only the one
+ * picked shows without a script. */
+.access-target { min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.access-pick-host, .access-pick-labels { flex: 1 0 100%; }
+.access-pick-host { min-width: 0; }
+.access-pick-labels input { width: 100%; }
+#target-labels:checked ~ .access-pick-host { display: none; }
+#target-host:checked ~ .access-pick-labels { display: none; }
+.access-send { flex-wrap: wrap; align-items: center; }
+/* Buttons that name hosts wrap rather than leave the page. */
+.access-actions form { max-width: 100%; }
+.access-actions .btn, .access-send .btn { max-width: 100%; padding-block: 6px; white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .access-send .btn { flex: 1 1 auto; }
+  .access-actions .btn, .access-table .btn-small { min-height: var(--touch-target); }
+  /* Each choice on a line of its own, beside its radio button. */
+  .access-target > label { flex: 1 0 calc(100% - 32px); max-width: calc(100% - 32px); }
+  .access-target select, .access-dialog input { min-height: var(--touch-target); }
+}

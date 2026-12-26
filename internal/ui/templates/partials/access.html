@@ -1,0 +1,85 @@
+{{/* The access pages' shared parts (access.go, PRD §14.8). What others
+     wrote is quoted, apart from Tidepool's own words. */}}
+
+{{/* What a request (requestView) asks for, on which hosts, and what was
+     decided so far. */}}
+{{define "request-facts" -}}
+<dl class="summary access-facts">
+  <div><dt>Login</dt><dd>{{.Login}}</dd></div>
+  <div><dt>For</dt><dd>{{.For}}, from the last approval</dd></div>
+  <div><dt>Asked</dt><dd>{{.Asked}}{{with .Expires}}, expires in {{.}}{{end}}</dd></div>
+  {{- with .Labels}}
+  <div><dt>Hosts matching</dt><dd><code>{{.}}</code></dd></div>
+  {{- end}}
+  <div><dt>{{if .Own}}Your{{else}}{{.User}}'s{{end}} reason</dt><dd><blockquote class="access-quote" data-reason>{{.Reason}}</blockquote></dd></div>
+</dl>
+<ul class="access-hosts" aria-label="Hosts">
+  {{- range .Hosts}}
+  <li data-request-host="{{.Name}}"><strong>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</strong>{{with .Labels}} <span class="muted small">{{.}}</span>{{end}}<span class="grow"></span>
+    {{- if .Lapsed}}<span class="muted small">left out: {{.Lapsed}}</span>
+    {{- else}}{{if .NotYours}}<span class="muted small">others decide</span> {{end}}<span class="chip">{{.Has}} of {{.Needs}}<span class="visually-hidden"> approvals</span></span>{{end}}</li>
+  {{- end}}
+  {{- with .Hidden}}
+  <li class="muted">and {{.}} more host{{if ne . 1}}s{{end}} that {{if $.Own}}you can't see{{else}}others decide on{{end}}</li>
+  {{- end}}
+</ul>
+{{- range .Decisions}}
+<div class="small" data-decision><span class="muted">{{.User}} {{.Did}}, {{.Ago}}.</span>{{with .Reason}} <blockquote class="access-quote">{{.}}</blockquote>{{end}}</div>
+{{- end}}
+{{- end}}
+
+{{/* Deciding on a request: the approval names the hosts it is for, and is
+     sent with them; denying asks for a reason. */}}
+{{define "request-decide" -}}
+<div class="access-actions">
+  <button class="btn" type="button" popovertarget="deny-{{.ID}}">Deny<span class="visually-hidden"> {{.User}}'s request</span></button>
+  {{- if .On}}
+  <form method="post" action="{{.Href}}/approve">
+    {{- range .On}}<input type="hidden" name="host_id" value="{{.}}">{{end}}
+    <button class="btn{{if not .Approved}} btn-primary{{end}}" type="submit">Approve{{if .Approved}} again{{end}} for {{.OnNames}}</button>
+  </form>
+  {{- end}}
+</div>
+<dialog class="card access-dialog" id="deny-{{.ID}}" popover aria-labelledby="deny-{{.ID}}-heading">
+  <form method="post" action="{{.Href}}/deny">
+    <h2 id="deny-{{.ID}}-heading">Deny this request?</h2>
+    <p>It ends for all its hosts.</p>
+    <label for="deny-{{.ID}}-reason">Reason, which the requester sees</label>
+    <input id="deny-{{.ID}}-reason" type="text" name="reason" maxlength="500" required autocomplete="off" autofocus>
+    <div class="access-actions"><button class="btn" type="button" popovertarget="deny-{{.ID}}" popovertargetaction="hide">Keep it</button><button class="btn btn-danger" type="submit">Deny</button></div>
+  </form>
+</dialog>
+{{- end}}
+
+{{/* A break-glass review (reviewRow) in a list. */}}
+{{define "review-row" -}}
+<tr role="row" data-review>
+  <td role="cell" data-label="Who"><strong>{{.User}}</strong></td>
+  <td role="cell" data-label="Access"><span>{{.What}}<blockquote class="access-quote">{{.Reason}}</blockquote></span></td>
+  <td role="cell" data-label="From"><time datetime="{{.From.ISO}}" data-local>{{.From.Text}}</time></td>
+  <td role="cell" data-label="State"><span class="state state-{{.Dot}}">{{.State}}</span></td>
+  <td role="cell" class="row-actions"><a class="btn btn-small" href="{{.Href}}">Open<span class="visually-hidden"> the review of {{.User}}, {{.What}}</span></a></td>
+</tr>
+{{- end}}
+
+{{/* How many sessions of a reviewed access still run. */}}
+{{define "review-open" -}}
+<p class="notice notice-warn" data-open-sessions>{{.}} of its sessions still {{if eq . 1}}runs{{else}}run{{end}}.</p>
+{{- end}}
+
+{{define "review-table" -}}
+<table class="rows-table access-table" role="table">
+  <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Who</th><th scope="col" role="columnheader">Access and reason</th><th scope="col" role="columnheader">From</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+  <tbody role="rowgroup">
+    {{- range .}}
+    {{template "review-row" .}}
+    {{- end}}
+  </tbody>
+</table>
+{{- end}}
+
+{{/* What breaking the glass means. */}}
+{{define "glass-text" -}}
+<p>You get the access at once, without approval. Admins see it in their activity feed and must review it. Tidepool messages nobody yet, so tell one yourself.</p>
+<p>Everything is recorded with what you type and pipe in, secrets included.</p>
+{{- end}}
