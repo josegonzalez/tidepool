@@ -200,6 +200,8 @@ func TestViewSession(t *testing.T) {
 		"agent channels are never":             {Kind: recording.KindAgent},
 		"its template records no sessions":     {Kind: recording.KindExec, Command: "ls"},
 		"its template records no sessions.":    {Kind: recording.KindExec, Command: "scp -t /tmp", PTY: true},
+		"which its cut command doesn't show":   {Kind: recording.KindExec, Path: recording.PathDirect, Command: "rsync --server", CommandBytes: 5000},
+		"its template records no session":      {Kind: recording.KindExec, Path: recording.PathGateway, Command: "ls", CommandBytes: 5000},
 		"template records no sessions.":        {Kind: recording.KindWeb, PTY: true},
 		"its files are listed, never their co": {Kind: recording.KindExec, Command: "scp -t /tmp", Transfer: "scp"},
 	} {

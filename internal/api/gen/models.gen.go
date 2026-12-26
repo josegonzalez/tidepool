@@ -346,6 +346,27 @@ func (e AgentSessionStartKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentSessionStartTransfer.
+const (
+	AgentSessionStartTransferRsync AgentSessionStartTransfer = "rsync"
+	AgentSessionStartTransferSCP   AgentSessionStartTransfer = "scp"
+	AgentSessionStartTransferSFTP  AgentSessionStartTransfer = "sftp"
+)
+
+// Valid indicates whether the value is a known member of the AgentSessionStartTransfer enum.
+func (e AgentSessionStartTransfer) Valid() bool {
+	switch e {
+	case AgentSessionStartTransferRsync:
+		return true
+	case AgentSessionStartTransferSCP:
+		return true
+	case AgentSessionStartTransferSFTP:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentStepMessageHome.
 const (
 	AgentStepMessageHomeLocal   AgentStepMessageHome = "local"
@@ -4150,10 +4171,16 @@ type AgentSessionStart struct {
 	// Ref The agent's own name for the session, unique on its server.
 	Ref       string    `json:"ref"`
 	StartedAt time.Time `json:"started_at"`
+
+	// Transfer The protocol of a file transfer, as the agent told it from the whole command, only when `command` holds its start.
+	Transfer *AgentSessionStartTransfer `json:"transfer,omitempty"`
 }
 
 // AgentSessionStartKind defines model for AgentSessionStart.Kind.
 type AgentSessionStartKind string
+
+// AgentSessionStartTransfer The protocol of a file transfer, as the agent told it from the whole command, only when `command` holds its start.
+type AgentSessionStartTransfer string
 
 // AgentStepMessage The control stream's `step` message (PRD §7.6.2): a step's progress, for the progress log. At most 8 KiB.
 type AgentStepMessage struct {

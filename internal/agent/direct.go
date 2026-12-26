@@ -955,13 +955,16 @@ func (d *directSessions) uploadEntry(ctx context.Context, send requester, e reco
 			KeyFingerprint: optional(e.KeyFingerprint)}
 		if e.CommandBytes > 0 {
 			in.CommandBytes = &e.CommandBytes
+			if e.Transfer != "" {
+				in.Transfer = new(gen.AgentSessionStartTransfer(e.Transfer))
+			}
 		}
 		b, _ := json.Marshal(in)
 		err := send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
 		if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusBadRequest && in.CommandBytes != nil {
-			// A control server that was rolled back doesn't know the field,
-			// and refuses a report with it.
-			in.CommandBytes = nil
+			// A control server that was rolled back doesn't know the
+			// fields, and refuses a report with them.
+			in.CommandBytes, in.Transfer = nil, nil
 			b, _ = json.Marshal(in)
 			err = send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
 		}

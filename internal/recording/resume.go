@@ -249,7 +249,7 @@ func (sp *Spool) resume(ctx context.Context, id, token, login string) (*tap, uin
 		pty: e.PTY, started: true, input: r.Input, bytesIn: r.BytesIn, bytesOut: r.BytesOut, exit: r.Exit, signal: r.Signal,
 		token: token, resume: r, uptime: e.Uptime,
 		sess: Session{ID: e.ID, Kind: e.Kind, Login: e.Login, Command: e.Command,
-			CommandBytes: e.CommandBytes, PTY: e.PTY, StartedAt: e.StartedAt,
+			CommandBytes: e.CommandBytes, Transfer: e.Transfer, PTY: e.PTY, StartedAt: e.StartedAt,
 			ClientAddr: e.ClientAddr, Path: PathDirect}}
 	if e.Recorded {
 		c, err := sp.reopen(e, r)

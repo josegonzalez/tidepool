@@ -54,8 +54,9 @@ type Text struct {
 // Extract reads an asciicast v2 recording and returns its text: output
 // with terminal escapes removed, and, when input is set, the command
 // lines typed, rebuilt from the keystrokes. command, an exec session's
-// command line, is the first command line when set, with its escapes
-// and control characters dropped as output's are. Lines that don't
+// command line, is the first command line when set, as it was written,
+// with each control character as a space, so an escape sequence hides
+// none of it. Lines that don't
 // parse as events are skipped, so a damaged recording indexes what it
 // can, and reading stops once the caps are full.
 func Extract(r io.Reader, input bool, command string) (Text, error) {

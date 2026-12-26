@@ -335,8 +335,8 @@ func TestDirectUploadRetries(t *testing.T) {
 }
 
 // TestDirectUploadOfACutCommand: a session whose command was cut is
-// reported with its length, and without it to a control server that was
-// rolled back and refuses the field, instead of being dropped.
+// reported with its length and its transfer, and without them to a control server that was
+// rolled back and refuses the fields, instead of being dropped.
 func TestDirectUploadOfACutCommand(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -351,7 +351,7 @@ func TestDirectUploadOfACutCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, _ := json.Marshal(recording.SpoolEntry{ID: "cut", Kind: recording.KindExec, Login: "ada", StartedAt: time.Now().UTC(),
-			Command: "true", CommandBytes: 5000, End: &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit}})
+			Command: "scp -v", CommandBytes: 5000, Transfer: "scp", End: &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit}})
 		if err := os.WriteFile(filepath.Join(e.d.stateDir, spoolDirName, "cut.json"), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +359,8 @@ func TestDirectUploadOfACutCommand(t *testing.T) {
 		if _, err := e.d.uploadOnce(t.Context(), fc.send); err != nil {
 			t.Fatal(err)
 		}
-		if len(fc.starts) != 1 || len(fc.ends) != 1 || *fc.starts[0].Command != "true" ||
+		if len(fc.starts) != 1 || len(fc.ends) != 1 || *fc.starts[0].Command != "scp -v" ||
+			(fc.starts[0].Transfer == nil) != (tc.want == nil) || tc.want != nil && *fc.starts[0].Transfer != "scp" ||
 			(fc.starts[0].CommandBytes == nil) != (tc.want == nil) || tc.want != nil && *fc.starts[0].CommandBytes != *tc.want {
 			t.Errorf("%s: starts %+v, %d ends", name, fc.starts, len(fc.ends))
 		}

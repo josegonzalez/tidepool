@@ -12011,6 +12011,11 @@ components:
           type: integer
           format: int64
           description: The command line's full length in bytes, only when `command` holds its start.
+        transfer:
+          type: string
+          enum: [scp, sftp, rsync]
+          x-enum-varnames: [AgentSessionStartTransferSCP, AgentSessionStartTransferSFTP, AgentSessionStartTransferRsync]
+          description: The protocol of a file transfer, as the agent told it from the whole command, only when `command` holds its start.
         pty:
           type: boolean
         started_at:

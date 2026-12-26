@@ -16,15 +16,15 @@ The same goes for the text index: it takes the command as it was written, with c
 
 A byte that isn't UTF-8 is kept as U+FFFD. Such bytes were left out before, which could leave nothing of a command.
 
-A session whose command was cut is never listed as a file transfer from the kept start alone, as `scp -f <a long path>; something else` looks like one. The recorder itself still decides from the whole command.
+A session whose command was cut is never listed as a file transfer from the kept start alone, as `scp -f <a long path>; something else` looks like one. The recorder itself still decides from the whole command, and the agent sends what it decided with a direct session whose command was cut, so an scp made long with repeated options keeps its file list. For an agent that lists files without saying so, the session becomes an scp when it ends, as that is the only command whose files are listed. A direct session with a cut command and no recording says that it may have been a transfer.
 
 The audit entry of a mosh command the gateway refused keeps 128 bytes of it, and now has the full length too (`command_bytes`) when that isn't all.
 
-A control server that was rolled back refuses a direct session's report with the length, so the agent sends it once more without.
+A control server that was rolled back refuses a direct session's report with the length or the protocol, so the agent sends it once more without them.
 
 Sessions from before this have no length, so one whose command was cut isn't marked. Neither is one of an agent that hasn't upgraded yet, which cuts the command without saying so.
 
-PRD sections updated: §7.13.2, §7.15.2, §7.30.1, §10.1.
+PRD sections updated: §7.12, §7.13.2, §7.15.2, §7.30.1, §10.1, §13.12.
 
 ## Why
 

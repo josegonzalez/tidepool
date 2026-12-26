@@ -239,13 +239,15 @@ func TestAgentDirectSessionRoutes(t *testing.T) {
 	e.mu.Lock()
 	e.policy = recording.PolicyOff
 	e.mu.Unlock()
-	ls, full := "ls", int64(5000)
+	ls, full, scp := "ls", int64(5000), gen.AgentSessionStartTransferSCP
 	r = e.postJSON(t, c, "/agent/sessions", gen.AgentSessionStart{Ref: "r2", Kind: "exec", Login: "ada", StartedAt: e.Clock.Now(),
-		Command: &ls, CommandBytes: &full})
+		Command: &ls, CommandBytes: &full, Transfer: &scp})
 	_ = json.Unmarshal(r.Body, &s)
 	var kept int64
-	if err := e.Store.DB().QueryRow(`SELECT command_bytes FROM sessions WHERE id = ?`, s.Id).Scan(&kept); err != nil || kept != full {
-		t.Errorf("the cut command's length is %d, %v", kept, err)
+	var transfer string
+	if err := e.Store.DB().QueryRow(`SELECT command_bytes, transfer FROM sessions WHERE id = ?`, s.Id).Scan(&kept, &transfer); err != nil ||
+		kept != full || transfer != "scp" {
+		t.Errorf("the cut command's length is %d, its transfer %q, %v", kept, transfer, err)
 	}
 	if r := e.post(t, c, "/agent/recordings/"+s.Id+"?offset=0", "application/octet-stream", cast); code(r) != "409 not_recorded" {
 		t.Errorf("off = %s", code(r))

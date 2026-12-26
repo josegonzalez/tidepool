@@ -120,6 +120,9 @@ func (a *agentAPI) start(w http.ResponseWriter, r *http.Request) {
 	if in.CommandBytes != nil {
 		d.CommandBytes = *in.CommandBytes
 	}
+	if in.Transfer != nil {
+		d.Transfer = string(*in.Transfer)
+	}
 	s, err := a.svc.StartDirect(r.Context(), id.ID, d)
 	if err != nil {
 		a.writeErr(w, id, err)

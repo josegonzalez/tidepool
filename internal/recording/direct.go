@@ -112,9 +112,12 @@ type DirectStart struct {
 	Command string
 	// CommandBytes is its full length when the agent sent only its start.
 	CommandBytes int64
-	PTY          bool
-	StartedAt    time.Time
-	ClientAddr   string
+	// Transfer is the protocol of a file transfer (scp, sftp or rsync),
+	// used only when the command was cut: a whole one says it itself.
+	Transfer   string
+	PTY        bool
+	StartedAt  time.Time
+	ClientAddr string
 	// KeyFingerprint is the key the session logged in with as the
 	// server's wrapper read it, kept in the audit entry marked
 	// unverified: the user can change what the wrapper reads.
@@ -181,7 +184,8 @@ func (s *Service) directServer(ctx context.Context, id string) (directServer, er
 // the same Ref is returned as it is, so a report sent again doesn't make
 // another. A start time outside the server's life is taken as now.
 func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStart) (Session, error) {
-	if !refRE.MatchString(d.Ref) || !slices.Contains(directKinds, d.Kind) {
+	if !refRE.MatchString(d.Ref) || !slices.Contains(directKinds, d.Kind) ||
+		!slices.Contains([]string{"", transferSCP, transferSFTP, transferRsync}, d.Transfer) {
 		return Session{}, ErrDirectInvalid
 	}
 	if sess, err := s.directByRef(ctx, serverID, d.Ref); !errors.Is(err, ErrNotFound) {
@@ -205,8 +209,11 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 	sess.Command, sess.CommandBytes = cutCommand(d.Command)
 	sess.CommandBytes = max(sess.CommandBytes, d.CommandBytes)
 	if sess.CommandBytes == 0 {
-		// What was cut off can make it something else than a transfer.
 		sess.Transfer = fileTransfer(d.Kind, sess.Command, d.PTY)
+	} else {
+		// What was cut off can make it something else than its start
+		// looks like; the agent saw all of it.
+		sess.Transfer = d.Transfer
 	}
 	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var open int
@@ -427,6 +434,12 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 			incomplete = e.Recording == nil || e.Recording.Incomplete || e.Recording.Size != out.Size || e.Recording.SHA256 != out.SHA256
 		}
 	}
+	// An agent that lists files saw a transfer, also when the command it
+	// sent, cut, didn't show one. Of the commands only scp lists files.
+	unnamed := sess.Transfer == "" && sess.Kind == KindExec && (len(e.Files) > 0 || e.FilesIncomplete || e.FilesOmitted > 0)
+	if unnamed {
+		sess.Transfer = transferSCP
+	}
 	var files *fileLog
 	if sess.ListsFiles() {
 		files = &fileLog{incomplete: e.FilesIncomplete, omitted: e.FilesOmitted}
@@ -447,6 +460,11 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 		}
 		if n, _ := r.RowsAffected(); n == 0 {
 			return ErrDirectEnded
+		}
+		if unnamed {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET transfer = ? WHERE id = ?`, sess.Transfer, sess.ID); err != nil {
+				return err
+			}
 		}
 		if files != nil {
 			if err := saveFiles(ctx, tx, sess.ID, files); err != nil {
