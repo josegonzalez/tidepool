@@ -67,6 +67,12 @@ const (
 	// ownLeft is what the processes of a connection have to end by
 	// themselves once it closed.
 	ownLeft = 10 * time.Second
+	// ownCloses is how many times that root's has when it isn't the user's
+	// that keeps it, as while PAM closes a session slowly: 5 minutes.
+	ownCloses = 30
+	// ownStartedName lists, in the agent's state folder, the sshds that the
+	// agent started, a pid and a start time each.
+	ownStartedName = "sshd-started"
 	// ownLogName is the log, in the agent's state folder, of the sshds that
 	// it starts, where the listener writes its own to stderr.
 	ownLogName = "sshd-gateway.log"
@@ -114,13 +120,17 @@ type ownSSHD struct {
 	// leftFor is ownLeft, or less in a test.
 	leftFor time.Duration
 
+	startMu sync.Mutex
+	// started are the sshds of ownStartedName.
+	started map[procID]bool
+
 	sayMu sync.Mutex
 	// said is the last failure that was logged.
 	said string
 }
 
 func newOwnSSHD(sys System, dir string, c clock.Clock, log *slog.Logger, off func() bool) *ownSSHD {
-	return &ownSSHD{steps: steps{sys: sys, stateDir: dir, clock: c}, host: kernel{}, log: log, connect: (&net.Dialer{}).DialContext, off: off, leftFor: ownLeft}
+	return &ownSSHD{steps: steps{sys: sys, stateDir: dir, clock: c}, host: kernel{}, log: log, connect: (&net.Dialer{}).DialContext, off: off, leftFor: ownLeft, started: map[procID]bool{}}
 }
 
 // ownConn is a connection to an sshd of the gateway's own.
@@ -470,17 +480,19 @@ func (o *ownSSHD) sayLimits(ctx context.Context, systemctl string) {
 func (o *ownSSHD) left(monitor procID) {
 	go func() {
 		<-o.steps.clock.After(o.leftFor)
+		wait := ownCloses * o.leftFor
 		// The monitor ends as it always does once the user's process has. What
 		// the session runs descends from that one, and goes on.
 		for _, p := range sshdProcesses(o.steps.sys) {
 			if p.ppid == monitor.pid && p.uid != 0 {
+				wait = o.leftFor
 				o.end(p.procID, func(now sshdProcess) bool {
 					up, ok := readSSHD(o.steps.sys, now.ppid)
 					return ok && up.procID == monitor && now.uid != 0
 				})
 			}
 		}
-		<-o.steps.clock.After(o.leftFor)
+		<-o.steps.clock.After(wait)
 		o.end(monitor, func(now sshdProcess) bool { return now.uid == 0 })
 	}()
 }
@@ -567,8 +579,41 @@ func (o *ownSSHD) direct(sshd string, opts []string) (*ownConn, error) {
 	// but not this process as its parent.
 	if p, ok := readSSHD(o.steps.sys, pid); ok && p.ppid == os.Getpid() {
 		c.monitor = p.procID
+		o.noteStarted(p.procID)
 	}
 	return c, nil
+}
+
+// noteStarted keeps the sshd for the agent that an upgrade makes of this
+// process, and drops those that are gone.
+func (o *ownSSHD) noteStarted(id procID) {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
+	o.started[id] = true
+	var b strings.Builder
+	for id := range o.started {
+		if p, ok := readSSHD(o.steps.sys, id.pid); !ok || p.procID != id {
+			delete(o.started, id)
+			continue
+		}
+		fmt.Fprintln(&b, id.pid, id.start)
+	}
+	if err := writeFile(o.steps.stateDir, ownStartedName, []byte(b.String())); err != nil {
+		o.log.Warn("agent: can't note which sshds it started, so it won't end what they leave after an upgrade", slog.String("error", err.Error()))
+	}
+}
+
+// readStarted reads the list that noteStarted writes.
+func (o *ownSSHD) readStarted() {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
+	b, _ := os.ReadFile(filepath.Join(o.steps.stateDir, ownStartedName))
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Fields(line); len(f) == 2 {
+			pid, _ := strconv.Atoi(f[0])
+			o.started[procID{pid, f[1]}] = true
+		}
+	}
 }
 
 // directWorks is nil unless an sshd that the agent starts would treat
@@ -643,10 +688,13 @@ func pairOn(l *net.TCPListener) (ours net.Conn, theirs *os.File, err error) {
 
 // adopt waits for the sshds that this process started before it became
 // this agent by an upgrade, so they don't stay as zombies, and has those
-// end that stay. It returns how many there are.
+// end that stay. Where the agent is PID 1, others are its children too, as
+// the listener and the monitors of direct logins, so only those it noted
+// end. It returns how many it waits for.
 func (o *ownSSHD) adopt() int {
 	n := 0
 	self := os.Getpid()
+	o.readStarted()
 	for _, pid := range o.steps.pids() {
 		stat, err := o.steps.sys.ReadFile(procPath(pid, "stat"))
 		if err != nil || parentOf(stat) != self {
@@ -659,7 +707,7 @@ func (o *ownSSHD) adopt() int {
 			n++
 			go func() { _, _ = p.Wait() }()
 		}
-		if p, ok := readSSHD(o.steps.sys, pid); ok && p.uid == 0 {
+		if p, ok := readSSHD(o.steps.sys, pid); ok && p.uid == 0 && o.started[p.procID] {
 			o.left(p.procID)
 		}
 	}

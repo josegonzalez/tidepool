@@ -406,6 +406,30 @@ func TestOwnSSHDLeft(t *testing.T) {
 	}
 }
 
+// TestOwnSSHDCloses: root's sshd that no user's process keeps, as while PAM
+// closes a session slowly, has minutes to end.
+func TestOwnSSHDCloses(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	monitor, user, c := f.gateway(4000)
+	c.own = newOwnSSHD(f.g.sys, t.TempDir(), f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), nil)
+	ended := make(chan int, 1)
+	f.OnKill = func(pid int, _ syscall.Signal) { ended <- pid }
+	f.Exit(user)
+	_ = c.Close()
+	f.waiting()
+	f.clk.Advance(ownLeft)
+	f.waiting()
+	f.clk.Advance((ownCloses - 1) * ownLeft)
+	if got := f.Ran(); len(got) > 0 || f.clk.Waiters() != 1 {
+		t.Errorf("sent %q", got)
+	}
+	f.clk.Advance(ownLeft)
+	if pid := <-ended; pid != monitor {
+		t.Errorf("ended %d, not %d", pid, monitor)
+	}
+}
+
 // TestOwnSSHDSweep: an agent has what the one before it left end, once.
 func TestOwnSSHDSweep(t *testing.T) {
 	t.Parallel()
@@ -431,7 +455,7 @@ func TestOwnSSHDSweep(t *testing.T) {
 		if n := f.clk.Waiters(); n != 1 {
 			t.Errorf("%d are to end", n)
 		}
-		f.clk.Advance(ownLeft)
+		f.clk.Advance(ownCloses * ownLeft)
 	}
 	if pid := <-ended; pid != 3001 {
 		t.Errorf("ended %d", pid)
@@ -603,5 +627,71 @@ func TestAdopt(t *testing.T) {
 	stat(1<<30+2, 1, "sshd")
 	if n := f.own.adopt(); n != 1 {
 		t.Errorf("waits for %d", n)
+	}
+}
+
+// TestAdoptPID1: an agent that is PID 1 is the parent of the listener and
+// of the monitors whose listener is gone, and ends only the sshd that it
+// started before an upgrade.
+func TestAdoptPID1(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	ended := make(chan int, 4)
+	f.OnKill = func(pid int, _ syscall.Signal) { f.Exit(pid); ended <- pid }
+	proc := func(start string) int {
+		pid := f.Process("sshd-session", "S")
+		dir := "/proc/" + strconv.Itoa(pid)
+		// Beyond any real pid, as adopt waits for it.
+		f.RemoveAll(dir)
+		pid += 1 << 30
+		dir = "/proc/" + strconv.Itoa(pid)
+		f.Write(dir+"/stat", fmt.Sprintf("%d (sshd-session) S %d 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 %s 1 1\n", pid, os.Getpid(), start))
+		f.Write(dir+"/status", "Uid:\t0\t0\n")
+		return pid
+	}
+	started, login, gone := proc("7"), proc("8"), proc("9")
+	for _, pid := range []int{gone, started} {
+		f.host.pid = pid
+		f.greet(t)
+		f.Exit(gone)
+	}
+	dir := f.own.steps.stateDir
+	if b, err := os.ReadFile(filepath.Join(dir, ownStartedName)); err != nil || string(b) != fmt.Sprintf("%d 7\n", started) {
+		t.Errorf("noted %q, %v", b, err)
+	}
+	f.next(t)
+	f.own.steps.stateDir = dir
+	if n := f.own.adopt(); n != 3 {
+		t.Errorf("waits for %d", n)
+	}
+	if err := f.clk.BlockUntil(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.clk.Waiters(); n != 1 {
+		t.Errorf("%d are to end", n)
+	}
+	f.clk.Advance(ownLeft)
+	if err := f.clk.BlockUntil(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.Advance(ownCloses * ownLeft)
+	if pid := <-ended; pid != started {
+		t.Errorf("ended %d, not %d", pid, started)
+	}
+	for _, pid := range []int{f.pid, login} {
+		if _, ok := readSSHD(f.own.steps.sys, pid); !ok {
+			t.Errorf("%d is gone", pid)
+		}
+	}
+}
+
+// TestOwnSSHDNoteFails: without the note the connection goes on.
+func TestOwnSSHDNoteFails(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	f.own.steps.stateDir = filepath.Join(t.TempDir(), "gone")
+	f.greet(t)
+	if !strings.Contains(f.logs.String(), "can't note") {
+		t.Errorf("logged %s", f.logs)
 	}
 }
