@@ -120,6 +120,8 @@ var (
 const (
 	msgNoAgent = "direct sessions to this server are recorded, and the Tidepool agent that records them isn't running; " +
 		"connect through the Tidepool gateway instead"
+	msgTooLong = "the command is too long: a direct session to this server takes at most 128 KiB; " +
+		"put it in a file on the server and run that"
 	msgAgentGone = "the Tidepool agent that records this session stopped, so the session ended"
 )
 
@@ -357,6 +359,9 @@ func without(env []string, name string) []string {
 // connect opens the agent's socket and starts the session, returning the
 // refusal's message when it can't.
 func (w *wrapper) connect(h Hello) (net.Conn, Accepted, string) {
+	if len(h.Command) > MaxCommand {
+		return nil, Accepted{}, msgTooLong
+	}
 	c, err := net.DialTimeout("unix", w.o.Socket, 5*time.Second)
 	if err != nil {
 		return nil, Accepted{}, msgNoAgent

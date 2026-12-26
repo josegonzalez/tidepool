@@ -25,9 +25,11 @@ type fakeTap struct {
 	mu       sync.Mutex
 	info     gateway.TapInfo
 	requests []string
-	out, in  bytes.Buffer
-	stderr   bytes.Buffer
-	closed   chan string
+	// command is what an exec request ran.
+	command string
+	out, in bytes.Buffer
+	stderr  bytes.Buffer
+	closed  chan string
 	// fail makes the named call fail: "start", "output" or "input".
 	fail string
 }
@@ -36,6 +38,11 @@ func (f *fakeTap) Request(fromUser bool, typ string, payload []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, typ)
+	if typ == "exec" {
+		var m struct{ Command string }
+		_ = ssh.Unmarshal(payload, &m)
+		f.command = m.Command
+	}
 	if f.fail == "start" && (typ == "shell" || typ == "exec" || typ == "subsystem") {
 		return &gateway.Refusal{Code: "x", Message: "no recording today"}
 	}
@@ -389,6 +396,10 @@ func TestFrames(t *testing.T) {
 	}
 	if err := WriteJSON(&b, FrameOutput, func() {}); err == nil {
 		t.Error("wrote a func")
+	}
+	// A Hello carries more, but not without end.
+	if err := WriteFrame(&b, FrameHello, make([]byte, maxHello+1)); !errors.Is(err, ErrFrame) {
+		t.Errorf("big hello = %v", err)
 	}
 	b.Write([]byte{'o', 0xff, 0, 0, 0})
 	if _, _, err := ReadFrame(&b); !errors.Is(err, ErrFrame) {

@@ -88,10 +88,12 @@ func newSCPParser(command string) *scpParser {
 			p.dirTarget = true
 		}
 	}
-	p.target = f[len(f)-1]
-	if p.target == "." || strings.HasSuffix(p.target, "/") {
+	target := f[len(f)-1]
+	if target == "." || strings.HasSuffix(target, "/") {
 		p.dirTarget = true
 	}
+	// A copy, which doesn't keep the whole command in memory.
+	p.target = strings.Clone(cut(target, maxCommand))
 	return p
 }
 

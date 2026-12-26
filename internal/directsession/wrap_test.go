@@ -193,6 +193,36 @@ func TestWrapPTY(t *testing.T) {
 	}
 }
 
+// TestWrapLongCommand: a command as long as sshd passes on runs, whatever
+// it looks like as JSON, and a longer one is refused at once.
+func TestWrapLongCommand(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]string{"plain": "x", "escaped": ">", "control": "\x01", "not UTF-8": "\xff"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, 1000)
+			// As long as it gets with the variable's name on Linux.
+			cmd := "echo ran #"
+			cmd += strings.Repeat(c, MaxCommand-len("SSH_ORIGINAL_COMMAND=")-1-len(cmd))
+			s := newSession(t, h.path, map[string]string{"SSH_ORIGINAL_COMMAND": cmd})
+			if code := s.run(); code != 0 || s.stdout.String() != "ran\n" {
+				t.Fatalf("code = %d, stdout %q, stderr %.200q", code, s.stdout.String(), s.stderr.String())
+			}
+			tap := <-h.taps.taps
+			<-tap.closed
+			// What isn't valid UTF-8 is recorded as U+FFFD, byte for byte.
+			if tap.command != string([]rune(cmd)) {
+				t.Errorf("the agent saw %d bytes of the command, want %d", len(tap.command), len(cmd))
+			}
+
+			s = newSession(t, h.path, map[string]string{"SSH_ORIGINAL_COMMAND": "echo ran #" + strings.Repeat(c, MaxCommand)})
+			if code := s.run(); code != 1 || !strings.Contains(s.stderr.String(), "at most 128 KiB") || s.stdout.String() != "" {
+				t.Errorf("too long: code = %d, stdout %q, stderr %.200q", code, s.stdout.String(), s.stderr.String())
+			}
+		})
+	}
+}
+
 func TestWrapRefused(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, filepath.Join(socketDir(t), "none.sock"), map[string]string{})

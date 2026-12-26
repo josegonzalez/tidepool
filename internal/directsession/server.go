@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +28,9 @@ import (
 const (
 	// helloTimeout is how long a wrapper has to send its Hello.
 	helloTimeout = 10 * time.Second
+	// longHellos is how many Hellos longer than MaxFrame the agent reads at
+	// once for an account; the others wait.
+	longHellos = 4
 	// MaxSessions is the most sessions the agent serves at once.
 	MaxSessions = 256
 	// maxTerm is the most bytes of a terminal type kept.
@@ -125,6 +130,8 @@ type Server struct {
 type bucket struct {
 	tokens float64
 	at     time.Time
+	// long holds a value for each long Hello being read.
+	long chan struct{}
 }
 
 // allow takes a session from uid's bucket, and reports whether there was
@@ -135,7 +142,7 @@ func (s *Server) allow(uid int) bool {
 	now := s.o.Clock.Now()
 	b := s.starts[uid]
 	if b == nil {
-		b = &bucket{tokens: helloBurst, at: now}
+		b = &bucket{tokens: helloBurst, at: now, long: make(chan struct{}, longHellos)}
 		s.starts[uid] = b
 	}
 	b.tokens = min(helloBurst, b.tokens+float64(now.Sub(b.at))/float64(helloEvery))
@@ -474,6 +481,43 @@ func (s *Server) account(uid int) (Account, bool) {
 	return Account{}, false
 }
 
+// msgBadStart refuses a connection whose first message isn't a wrapper's.
+const msgBadStart = "the session didn't start as Tidepool's wrapper starts it"
+
+// hello reads the n bytes of uid's Hello, after allow. A long one waits
+// until few enough others are read, so an account can't have the agent hold
+// many. What it returns is cut to what the agent takes. msg is why it's
+// refused, "" when it isn't.
+func (s *Server) hello(ctx context.Context, c io.Reader, uid, n int) (h Hello, msg string) {
+	if n > MaxFrame {
+		s.mu.Lock()
+		long := s.starts[uid].long
+		s.mu.Unlock()
+		select {
+		case long <- struct{}{}:
+			defer func() { <-long }()
+		case <-ctx.Done():
+			return Hello{}, "too many long commands started at once; try again in a moment"
+		}
+	}
+	b, err := readPayload(c, n)
+	if err != nil || json.Unmarshal(b, &h) != nil {
+		return Hello{}, msgBadStart
+	}
+	if commandLen(h.Command) > MaxCommand {
+		return Hello{}, msgTooLong
+	}
+	h.Request, h.Term = cutString(h.Request, 16), cutString(h.Term, maxTerm)
+	h.ClientAddr, h.Key = cutString(h.ClientAddr, 64), cutString(h.Key, 128)
+	return h, ""
+}
+
+// commandLen is how long a Hello's command was before JSON made each byte
+// that isn't valid UTF-8 the three of U+FFFD.
+func commandLen(s string) int {
+	return len(s) - 2*strings.Count(s, "\uFFFD")
+}
+
 // serve serves one wrapper.
 func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 	uid, err := s.o.peer(c)
@@ -488,30 +532,40 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		s.refuse(c, "this account has no direct access through Tidepool")
 		return
 	}
-	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
-	typ, b, err := ReadFrame(c)
+	by := time.Now().Add(helloTimeout)
+	_ = c.SetReadDeadline(by)
+	typ, n, err := readHeader(c, maxHello)
 	if err == nil && typ == FrameResume {
-		_ = c.SetReadDeadline(time.Time{})
-		s.resume(ctx, c, acct, b)
+		var b []byte
+		if b, err = readPayload(c, n); err == nil {
+			_ = c.SetReadDeadline(time.Time{})
+			s.resume(ctx, c, acct, b)
+			return
+		}
+	}
+	if err != nil || typ != FrameHello {
+		s.refuse(c, msgBadStart)
 		return
 	}
-	var h Hello
-	if err == nil && (typ != FrameHello || json.Unmarshal(b, &h) != nil) {
-		err = ErrFrame
-	}
-	if err != nil {
-		s.refuse(c, "the session didn't start as Tidepool's wrapper starts it")
-		return
-	}
-	_ = c.SetReadDeadline(time.Time{})
+	// Before the rest is read, as a Hello may be long.
 	if !s.allow(acct.UID) {
 		s.log.Warn("agent: refused a direct session: too many started at once", slog.String("login", acct.Login))
 		s.refuse(c, "too many direct sessions started at once; try again in a moment")
 		return
 	}
+	// Its turn comes in half the time, so the wrapper, which waits as long,
+	// still reads the refusal.
+	hctx, cancel := context.WithDeadline(ctx, by.Add(-helloTimeout/2))
+	h, msg := s.hello(hctx, c, acct.UID, n)
+	cancel()
+	if msg != "" {
+		s.refuse(c, msg)
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
 	info := gateway.TapInfo{User: auth.User{Username: acct.Login, UID: acct.UID},
 		Target:   gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: s.o.ServerID()}, Name: s.o.ServerName(), Login: acct.Login},
-		ClientIP: cutString(h.ClientAddr, 64), Mosh: h.Mosh, Key: cutString(h.Key, 128)}
+		ClientIP: h.ClientAddr, Mosh: h.Mosh, Key: h.Key}
 	t := s.o.Taps.Open(ctx, info)
 	if err := start(t, h); err != nil {
 		s.refuse(c, refusalMessage(err))
@@ -576,7 +630,7 @@ func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, t g
 // start passes a Hello to the tap as the requests that start a session.
 func start(t gateway.SessionTap, h Hello) error {
 	if h.PTY {
-		if err := t.Request(true, "pty-req", ssh.Marshal(ptyReq{Term: cutString(h.Term, maxTerm),
+		if err := t.Request(true, "pty-req", ssh.Marshal(ptyReq{Term: h.Term,
 			Columns: dim(h.Cols), Rows: dim(h.Rows)})); err != nil {
 			return err
 		}
@@ -741,10 +795,10 @@ func dim(n int) uint32 {
 	return uint32(min(n, 10000))
 }
 
-// cutString cuts s to n bytes.
+// cutString cuts s to n bytes, which don't keep the rest in memory.
 func cutString(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	return strings.Clone(s[:n])
 }

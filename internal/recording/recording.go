@@ -393,12 +393,13 @@ func (s *Service) abs(rel string) (string, error) {
 	return filepath.Join(s.o.DataDir(), clean), nil
 }
 
-// cut shortens s to at most n bytes of valid UTF-8.
+// cut shortens s to at most n bytes of valid UTF-8, which don't keep the
+// rest of s in memory.
 func cut(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return strings.ToValidUTF8(s[:n], "")
+	return strings.Clone(strings.ToValidUTF8(s[:n], ""))
 }
 
 // Short is a duration as the activity feed says it: 1h2m, 4m12s, 9s.
