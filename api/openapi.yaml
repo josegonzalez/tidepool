@@ -5947,7 +5947,8 @@ paths:
       summary: List access requests
       description: |
         The access requests the caller may see (PRD §7.35.6), the pending ones
-        first and then the newest, at most 200: their own, those they may
+        first and then the newest, at most 200, looked for among the first
+        1,000 that are pending or could be theirs to see: their own, those they may
         decide on now, those they decided on, and for an admin everyone's. An
         admin's `read` or `vm_control` token goes by the admin's own
         permission sets, and an API token limited to certain servers sees
@@ -5980,7 +5981,8 @@ paths:
         caller can't see too). The duration is at most the shortest maximum
         of the hosts' profiles. A user has at most 10 requests pending (`409
         too_many_requests`), none of them the same as another (`409
-        same_request`), and one covers at most 200 hosts. A request nobody
+        same_request`), makes at most 30 in an hour, whatever became of them
+        (`429 rate_limited`), and one covers at most 200 hosts. A request nobody
         decided on expires after 24 hours. An API token that someone else
         made for the caller can't be used (`403`). The body is JSON.
       requestBody:
@@ -6011,6 +6013,8 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/access-requests/{id}:
@@ -6019,7 +6023,9 @@ paths:
       tags: [Hosts]
       summary: Show an access request
       description: |
-        One access request the caller may see, as in the list.
+        One access request the caller may see, as in the list. An approver who
+        didn't decide on it no longer sees it once it isn't pending, so it
+        then answers `404`, also when others decided in the meantime.
       parameters:
         - name: id
           in: path
@@ -6050,13 +6056,18 @@ paths:
       summary: Approve an access request
       description: |
         Approves a pending request for the hosts the caller may approve for,
-        as each host's profile says (§7.35.6). Once every host that can still
+        as each host's profile says (§7.35.6), and that `host_ids` names when
+        it is given (`409 request_changed` when none is left). It counts for
+        those hosts only; approving again adds others. Once every host that can still
         be had has the distinct approvers its profile requires, who must all
         still be allowed to approve, the request is `approved` and its grant
         runs from then. A host that no longer matches the request's labels,
         or where the user can no longer have the login, drops out; when none
         is left the answer is `409 request_lapsed` with the reason. Nobody
-        approves their own request (`403 own_request`). Approving as an admin
+        approves their own request (`403 own_request`). When others decided
+        first, a caller who hadn't decided yet gets `404`, as they no longer
+        see the request, and one who had gets `409 request_over`. Approving as
+        an admin
         takes a browser session or an `admin` token, and an API token that
         someone else made for the caller can't be used (`403`). The body is
         JSON.
@@ -15584,7 +15595,20 @@ components:
       properties:
         reason:
           type: string
-          description: Why, for the requester, at most 500 characters on one line; required to deny.
+          description: |
+            Why, for the requester, at most 500 characters on one line and
+            without characters that change the text's direction; required to
+            deny.
+        host_ids:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+          description: |
+            To approve, the hosts of the request that the approver was shown.
+            The approval is for those of them they may approve for, and never
+            for one that turned up since. Without it, it is for every host
+            they may approve for now. Ignored to deny.
     AccessRequestState:
       type: string
       enum: [pending, approved, denied, cancelled, expired]
@@ -15635,7 +15659,9 @@ components:
             $ref: "#/components/schemas/AccessRequestHost"
         hidden_hosts:
           type: integer
-          description: How many more hosts it is for.
+          description: |
+            How many more hosts it is for: those an approver may not approve
+            for, and those its requester can no longer see.
         decisions:
           type: array
           items:
@@ -15683,7 +15709,7 @@ components:
           format: date-time
         counts:
           type: boolean
-          description: Whether it is an approval that counts now, because its approver may still approve.
+          description: Whether it is an approval that counts now for some host it was for, because its approver may still approve there.
     AccessRequestList:
       type: object
       additionalProperties: false

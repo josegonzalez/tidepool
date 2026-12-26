@@ -121,8 +121,12 @@ func (a *api) decide(w http.ResponseWriter, r *http.Request, decision string) {
 	if body.Reason != nil {
 		reason = *body.Reason
 	}
+	var shown []string
+	if body.HostIds != nil {
+		shown = append([]string{}, *body.HostIds...)
+	}
 	a.answerRequest(w, r, http.StatusOK, func(c hosts.Caller) (hosts.Request, error) {
-		return a.svc.Decide(r.Context(), c, chi.URLParam(r, "id"), decision, reason)
+		return a.svc.Decide(r.Context(), c, chi.URLParam(r, "id"), decision, reason, shown)
 	})
 }
 

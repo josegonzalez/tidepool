@@ -10,11 +10,15 @@ A new permission entry, `request_access`, names the logins a user may ask for. O
 
 A request keeps the hosts that matched when it was made, in `access_request_hosts`, instead of a `host_id`. At each decision everything is read again: the hosts, their labels and profiles, what the requester may ask for, and which of the approvers may still approve. A grant is checked against what its user may ask for as long as it runs, so removing the entry ends it.
 
-`access_approvals` notes whether an approver acted as an admin. An admin's `vm_control` token goes by their permission sets, and its approval mustn't count as an admin's later.
+`access_approval_hosts` keeps the hosts each approval was for, so that a host its approver was never shown isn't covered, and whether they acted as an admin. An admin's `vm_control` token goes by their permission sets, and its approval mustn't count as an admin's later.
 
 An API token that someone else made for the user can't ask or decide. `Principal.TokenBy` is new for that.
 
 A host with `gateway_only` whose profile has no standing access is now closed like any other. It wasn't while there were no grants (`no_standing_access`, which is gone from a host's `enforcement`). The agent's plan also names users who may only ask for their own account.
+
+Asking is limited to 30 requests an hour besides the 10 pending ones, as every request will tell its approvers once there are notices.
+
+Users are read outside the transaction that reads requests and hosts. Both come from the same four connections, so a reader that held one while waiting for a second could block all others.
 
 `hosts.Service.OnRequest` is where the notices to approvers (§7.22) will start; nothing uses it yet. The pages are #77's, and until they exist requests need the API.
 

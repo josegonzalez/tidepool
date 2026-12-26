@@ -25,15 +25,23 @@ CREATE TABLE access_request_hosts (
   host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
   PRIMARY KEY (request_id, host_id)
 );
--- What each approver last said: decision is 'approve' or 'deny'. An
--- approval counts only while its approver may still approve. as_admin is
--- set when they acted as an admin, not by their permission sets alone.
+-- What each approver last said: decision is 'approve' or 'deny'.
 CREATE TABLE access_approvals (
   request_id TEXT NOT NULL REFERENCES access_requests(id) ON DELETE CASCADE,
   approver_id TEXT NOT NULL,
   decision TEXT NOT NULL,
   reason TEXT NOT NULL DEFAULT '',
   at TIMESTAMP NOT NULL,
-  as_admin INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (request_id, approver_id)
+);
+-- The hosts each approver approved for, which are those they were shown:
+-- an approval counts only there, and only while its approver may still
+-- approve. as_admin is set when they acted as an admin, not by their
+-- permission sets alone.
+CREATE TABLE access_approval_hosts (
+  request_id TEXT NOT NULL REFERENCES access_requests(id) ON DELETE CASCADE,
+  approver_id TEXT NOT NULL,
+  host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  as_admin INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (request_id, approver_id, host_id)
 );

@@ -45,8 +45,13 @@ const (
 	RequestLasts = 24 * time.Hour
 	// MinGrant is the shortest time to ask for.
 	MinGrant = time.Minute
-	// maxRequests is how many Requests lists at most.
-	maxRequests = 200
+	// MaxRequestsAnHour is how many a user may make in an hour, whatever
+	// became of them.
+	MaxRequestsAnHour = 30
+	// maxRequests is how many Requests lists at most, and maxCandidates
+	// how many it reads to find them.
+	maxRequests   = 200
+	maxCandidates = 1000
 )
 
 var (
@@ -64,7 +69,18 @@ var (
 	// ErrRequestLapsed means the login can't be had on any of the
 	// request's hosts any more.
 	ErrRequestLapsed = errors.New("hosts: the login can't be had any more")
+	// ErrRequestChanged means the approver may approve for none of the
+	// hosts they were shown any more.
+	ErrRequestChanged = errors.New("hosts: none of the hosts can be approved any more")
 )
+
+// TooOftenError means the user made MaxRequestsAnHour in the last hour,
+// and may make another after Wait.
+type TooOftenError struct{ Wait time.Duration }
+
+func (e *TooOftenError) Error() string {
+	return "hosts: too many access requests in the last hour"
+}
 
 // NewRequest is an access request to make: for the login on the host
 // with the id or name Host, or on every host matching Labels.
@@ -122,9 +138,10 @@ type Decision struct {
 	At       time.Time
 	// Counts is set for an approval that counts for some host now.
 	Counts bool
-	// asAdmin is set when they acted as an admin, not by their
-	// permission sets alone, as with a token that isn't an admin's.
-	asAdmin bool
+	// on are the ids of the hosts an approval was for. The value is set
+	// when they acted as an admin, not by their permission sets alone, as
+	// with a token that isn't an admin's.
+	on map[string]bool
 }
 
 // reads are the users and hosts of several requests, each read once.
@@ -222,6 +239,14 @@ func lapsed(c Caller, h hostRead, r Request) string {
 	return ""
 }
 
+// validReason reports whether others can read a reason as it is: on one
+// line, and without the characters that change the order it is shown in.
+func validReason(s string) bool {
+	return utf8.RuneCountInString(s) <= MaxReason && utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
+	})
+}
+
 func (n *NewRequest) check() error {
 	n.Reason = strings.TrimSpace(n.Reason)
 	switch {
@@ -231,7 +256,7 @@ func (n *NewRequest) check() error {
 		return invalid("login: must be a login name such as deploy, or @self for your own account")
 	case n.Sudo && n.Login != permissions.Self:
 		return invalid("sudo: is for your own account only")
-	case n.Reason == "" || utf8.RuneCountInString(n.Reason) > MaxReason || !utf8.ValidString(n.Reason) || strings.ContainsFunc(n.Reason, unicode.IsControl):
+	case n.Reason == "" || !validReason(n.Reason):
 		return invalid(fmt.Sprintf("reason: must be 1 to %d characters on one line", MaxReason))
 	case n.Duration < MinGrant || n.Duration%time.Second != 0:
 		return invalid("duration: must be at least 1m, in whole seconds")
@@ -352,9 +377,18 @@ func (s *Service) requestable(ctx context.Context, tx *sql.Tx, c Caller, n NewRe
 	return out, nil
 }
 
-// roomForRequest refuses a request beyond those its user may have
-// pending, or the same as one of them.
+// roomForRequest refuses a request beyond those its user may make in an
+// hour or have pending, or the same as one of them.
 func (s *Service) roomForRequest(ctx context.Context, tx *sql.Tx, r Request, ids []string) error {
+	var nth time.Time
+	err := tx.QueryRowContext(ctx, `SELECT created_at FROM access_requests WHERE user_id = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1 OFFSET ?`,
+		r.UserID, r.CreatedAt.Add(-time.Hour), MaxRequestsAnHour-1).Scan(&nth)
+	switch {
+	case err == nil:
+		return &TooOftenError{Wait: min(max(nth.Add(time.Hour).Sub(r.CreatedAt), time.Second), time.Hour)}
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
 	pending, err := readRequests(ctx, tx, `WHERE r.user_id = ? AND r.state = ? AND r.expires_at > ?`, r.UserID, RequestPending, r.CreatedAt)
 	if err != nil {
 		return err
@@ -425,7 +459,7 @@ func stringsOf(ctx context.Context, q querier, query string, args ...any) ([]str
 }
 
 func readDecisions(ctx context.Context, q querier, id string) ([]Decision, error) {
-	rows, err := q.QueryContext(ctx, `SELECT a.approver_id, COALESCE(u.username, ''), a.decision, a.reason, a.at, a.as_admin FROM access_approvals a
+	rows, err := q.QueryContext(ctx, `SELECT a.approver_id, COALESCE(u.username, ''), a.decision, a.reason, a.at FROM access_approvals a
 		LEFT JOIN users u ON u.id = a.approver_id WHERE a.request_id = ? ORDER BY a.at, a.approver_id`, id)
 	if err != nil {
 		return nil, err
@@ -434,21 +468,44 @@ func readDecisions(ctx context.Context, q querier, id string) ([]Decision, error
 	var out []Decision
 	for rows.Next() {
 		var d Decision
-		if err := rows.Scan(&d.UserID, &d.Username, &d.Decision, &d.Reason, &d.At, &d.asAdmin); err != nil {
+		if err := rows.Scan(&d.UserID, &d.Username, &d.Decision, &d.Reason, &d.At); err != nil {
 			return nil, err
 		}
+		d.on = map[string]bool{}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	on, err := q.QueryContext(ctx, `SELECT approver_id, host_id, as_admin FROM access_approval_hosts WHERE request_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = on.Close() }()
+	for on.Next() {
+		var by, host string
+		var asAdmin bool
+		if err := on.Scan(&by, &host, &asAdmin); err != nil {
+			return nil, err
+		}
+		for _, d := range out {
+			if d.UserID == by {
+				d.on[host] = asAdmin
+			}
+		}
+	}
+	return out, on.Err()
 }
 
 // weigh fills in the request's hosts as they are now, and which of its
-// approvals count on each: those of people who may still approve there.
+// approvals count on each: those that were for the host, of people who may
+// still approve there.
 func (s *Service) weigh(ctx context.Context, q querier, r *Request, rd reads) error {
 	ids, err := requestHosts(ctx, q, r.ID)
 	if err != nil {
 		return err
 	}
+	r.Hosts = nil
 	for _, id := range ids {
 		h, err := s.readHost(ctx, q, rd, id)
 		if err != nil {
@@ -457,8 +514,9 @@ func (s *Service) weigh(ctx context.Context, q querier, r *Request, rd reads) er
 		rh := RequestHost{Host: h.Host, Lapsed: lapsed(rd.users[r.UserID], h, *r), Needs: max(h.profile.Settings.ApprovalsRequired, 1)}
 		for i, d := range r.Decisions {
 			by := rd.users[d.UserID]
-			by.Admin = by.Admin && d.asAdmin
-			if d.Decision == DecisionApprove && d.UserID != r.UserID && mayApprove(by, h.Host, h.profile) {
+			asAdmin, was := d.on[id]
+			by.Admin = by.Admin && asAdmin
+			if was && d.Decision == DecisionApprove && d.UserID != r.UserID && mayApprove(by, h.Host, h.profile) {
 				rh.Has++
 				r.Decisions[i].Counts = true
 			}
@@ -482,19 +540,10 @@ func decidable(c Caller, r Request, rd reads) map[string]bool {
 
 // view is the request as the caller may see it, false for one they may
 // not: its requester sees it, an admin, whoever may decide on it now, and
-// whoever did.
+// whoever did. rd has its people already: they are read from the same
+// connections as q, of which there are few, so reading them here could wait
+// for one while holding another, as could every other reader.
 func (s *Service) view(ctx context.Context, q querier, c Caller, r Request, rd reads) (Request, bool, error) {
-	var err error
-	if r.Decisions, err = readDecisions(ctx, q, r.ID); err != nil {
-		return Request{}, false, err
-	}
-	ids := []string{r.UserID}
-	for _, d := range r.Decisions {
-		ids = append(ids, d.UserID)
-	}
-	if err := s.people(ctx, rd, ids...); err != nil {
-		return Request{}, false, err
-	}
 	if err := s.weigh(ctx, q, &r, rd); err != nil {
 		return Request{}, false, err
 	}
@@ -503,14 +552,18 @@ func (s *Service) view(ctx context.Context, q querier, c Caller, r Request, rd r
 		r.State, r.DecidedAt = RequestExpired, r.ExpiresAt
 	}
 	r.CanDecide = r.State == RequestPending && len(may) > 0
-	if c.Admin || c.UserID == r.UserID {
+	if c.Admin {
 		return r, true, nil
 	}
-	if !r.CanDecide && !slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.UserID == c.UserID }) {
+	// Its requester reads of hosts only what they may see otherwise.
+	shows := func(h Host) bool { return may[h.ID] }
+	if c.UserID == r.UserID {
+		shows = c.sees
+	} else if !r.CanDecide && !slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.UserID == c.UserID }) {
 		return Request{}, false, nil
 	}
 	all := len(r.Hosts)
-	r.Hosts = slices.DeleteFunc(r.Hosts, func(h RequestHost) bool { return !may[h.Host.ID] })
+	r.Hosts = slices.DeleteFunc(r.Hosts, func(h RequestHost) bool { return !shows(h.Host) })
 	r.Hidden = all - len(r.Hosts)
 	return r, true, nil
 }
@@ -529,10 +582,12 @@ func (s *Service) AccessRequest(ctx context.Context, c Caller, id string) (Reque
 }
 
 // Requests lists the requests the caller may see, the pending ones first
-// and then the newest, at most 200.
+// and then the newest, at most 200, among the first 1,000 that may be
+// theirs to see.
 func (s *Service) Requests(ctx context.Context, c Caller) ([]Request, error) {
-	return s.requests(ctx, c, `WHERE ? OR r.user_id = ? OR r.state = 'pending' OR EXISTS (SELECT 1 FROM access_approvals a WHERE a.request_id = r.id AND a.approver_id = ?)
-		ORDER BY r.state = 'pending' AND r.expires_at > ? DESC, r.created_at DESC, r.id`, c.Admin, c.UserID, c.UserID, s.clock.Now().UTC())
+	now := s.clock.Now().UTC()
+	return s.requests(ctx, c, `WHERE ? OR r.user_id = ? OR r.state = 'pending' AND r.expires_at > ? OR EXISTS (SELECT 1 FROM access_approvals a WHERE a.request_id = r.id AND a.approver_id = ?)
+		ORDER BY r.state = 'pending' AND r.expires_at > ? DESC, r.created_at DESC, r.id LIMIT ?`, c.Admin, c.UserID, now, c.UserID, now, maxCandidates)
 }
 
 func (s *Service) requests(ctx context.Context, c Caller, where string, args ...any) ([]Request, error) {
@@ -545,12 +600,28 @@ func (s *Service) requests(ctx context.Context, c Caller, where string, args ...
 		// Gone or disabled.
 		return out, nil
 	}
-	rd := newReads()
-	err = s.st.ReadTx(ctx, func(tx *sql.Tx) error {
-		all, err := readRequests(ctx, tx, where, args...)
-		if err != nil {
+	var all []Request
+	err = s.st.ReadTx(ctx, func(tx *sql.Tx) (err error) {
+		if all, err = readRequests(ctx, tx, where, args...); err != nil {
 			return err
 		}
+		for i := range all {
+			if all[i].Decisions, err = readDecisions(ctx, tx, all[i].ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	rd := newReads()
+	for _, r := range all {
+		if err := s.people(ctx, rd, involved(r)...); err != nil {
+			return nil, err
+		}
+	}
+	err = s.st.ReadTx(ctx, func(tx *sql.Tx) error {
 		for _, r := range all {
 			v, ok, err := s.view(ctx, tx, c, r, rd)
 			if err != nil {
@@ -568,6 +639,15 @@ func (s *Service) requests(ctx context.Context, c Caller, where string, args ...
 	return out, err
 }
 
+// involved are the ids of the request's user and of those who decided.
+func involved(r Request) []string {
+	ids := []string{r.UserID}
+	for _, d := range r.Decisions {
+		ids = append(ids, d.UserID)
+	}
+	return ids
+}
+
 // errMeanwhile is that someone decided while a decision was worked out.
 var errMeanwhile = errors.New("hosts: the request changed meanwhile")
 
@@ -578,10 +658,13 @@ const maxDecides = 5
 // Decide approves or denies the pending request as the caller. A denial
 // ends it. An approval grants it once every host it can still be had on
 // has the distinct approvers its profile requires, counting only those who
-// may still approve; the grant covers those hosts, from now on.
-func (s *Service) Decide(ctx context.Context, c Caller, id, decision, reason string) (Request, error) {
+// may still approve; the grant covers those hosts, from now on. An approval
+// is for the hosts the caller may approve for, of those with the ids shown
+// unless it is nil, and adds to those they approved before: one that they
+// come to decide on later isn't approved unseen.
+func (s *Service) Decide(ctx context.Context, c Caller, id, decision, reason string, shown []string) (Request, error) {
 	reason = strings.TrimSpace(reason)
-	if utf8.RuneCountInString(reason) > MaxReason || !utf8.ValidString(reason) || strings.ContainsFunc(reason, unicode.IsControl) {
+	if !validReason(reason) {
 		return Request{}, invalid(fmt.Sprintf("reason: must be at most %d characters on one line", MaxReason))
 	}
 	if decision == DecisionDeny && reason == "" {
@@ -602,15 +685,11 @@ func (s *Service) Decide(ctx context.Context, c Caller, id, decision, reason str
 		rd := newReads()
 		// The caller as they act now.
 		rd.users[c.UserID] = c
-		ids := []string{seen.UserID}
-		for _, d := range seen.Decisions {
-			ids = append(ids, d.UserID)
-		}
-		if err = s.people(ctx, rd, ids...); err != nil {
+		if err = s.people(ctx, rd, involved(seen)...); err != nil {
 			return Request{}, err
 		}
 		err = s.st.Tx(ctx, func(tx *sql.Tx) (err error) {
-			changed, err = s.decideTx(ctx, tx, c, id, decision, reason, rd)
+			changed, err = s.decideTx(ctx, tx, c, id, decision, reason, shown, rd)
 			return err
 		})
 	}
@@ -638,7 +717,7 @@ func (s *Service) pendingTx(ctx context.Context, tx *sql.Tx, id string) (Request
 	return list[0], nil
 }
 
-func (s *Service) decideTx(ctx context.Context, tx *sql.Tx, c Caller, id, decision, reason string, rd reads) ([]string, error) {
+func (s *Service) decideTx(ctx context.Context, tx *sql.Tx, c Caller, id, decision, reason string, shown []string, rd reads) ([]string, error) {
 	r, err := s.pendingTx(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -646,11 +725,38 @@ func (s *Service) decideTx(ctx context.Context, tx *sql.Tx, c Caller, id, decisi
 	if c.UserID == r.UserID {
 		return nil, ErrOwnRequest
 	}
-	now := s.clock.Now().UTC()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO access_approvals (request_id, approver_id, decision, reason, at, as_admin) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (request_id, approver_id) DO UPDATE SET decision = excluded.decision, reason = excluded.reason, at = excluded.at, as_admin = excluded.as_admin`,
-		id, c.UserID, decision, reason, now, c.Admin); err != nil {
+	if err := s.weigh(ctx, tx, &r, rd); err != nil {
 		return nil, err
+	}
+	may := decidable(c, r, rd)
+	if len(may) == 0 {
+		// They decided before, and may no longer.
+		return nil, ErrForbidden
+	}
+	now := s.clock.Now().UTC()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO access_approvals (request_id, approver_id, decision, reason, at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (request_id, approver_id) DO UPDATE SET decision = excluded.decision, reason = excluded.reason, at = excluded.at`,
+		id, c.UserID, decision, reason, now); err != nil {
+		return nil, err
+	}
+	details := map[string]any{}
+	if decision == DecisionApprove {
+		for h := range may {
+			if shown != nil && !slices.Contains(shown, h) {
+				delete(may, h)
+			}
+		}
+		if len(may) == 0 {
+			return nil, ErrRequestChanged
+		}
+		approved := slices.Sorted(maps.Keys(may))
+		for _, h := range approved {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO access_approval_hosts (request_id, approver_id, host_id, as_admin) VALUES (?, ?, ?, ?)
+				ON CONFLICT DO UPDATE SET as_admin = max(as_admin, excluded.as_admin)`, id, c.UserID, h, c.Admin); err != nil {
+				return nil, err
+			}
+		}
+		details["approved_hosts"] = approved
 	}
 	if r.Decisions, err = readDecisions(ctx, tx, id); err != nil {
 		return nil, err
@@ -663,15 +769,10 @@ func (s *Service) decideTx(ctx context.Context, tx *sql.Tx, c Caller, id, decisi
 	if err := s.weigh(ctx, tx, &r, rd); err != nil {
 		return nil, err
 	}
-	if len(decidable(c, r, rd)) == 0 {
-		// They decided before, and may no longer.
-		return nil, ErrForbidden
-	}
 	ids := make([]string, len(r.Hosts))
 	for i, h := range r.Hosts {
 		ids[i] = h.Host.ID
 	}
-	details := map[string]any{}
 	if reason != "" {
 		details["decision_reason"] = reason
 	}
@@ -782,7 +883,11 @@ func (s *Service) recordRequest(ctx context.Context, tx *sql.Tx, r Request, ids 
 	if r.Selector != nil {
 		after["labels"] = r.Selector
 	}
-	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: audit.Target{Type: "access_request", ID: r.ID}, After: after, Details: details}); err != nil || s.feed == nil {
+	var actor *audit.Actor
+	if by.UserID == "" {
+		actor = &audit.System
+	}
+	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Actor: actor, Action: action, Target: audit.Target{Type: "access_request", ID: r.ID}, After: after, Details: details}); err != nil || s.feed == nil {
 		return err
 	}
 	name := ""

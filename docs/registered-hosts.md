@@ -104,7 +104,7 @@ approve_access:
   - labels: { env: prod }
 ```
 
-`approvals_required` is how many different people must approve, 1 or 2, and `jit_max_duration` the longest time to ask for. Nobody approves their own request, not even an admin. With several hosts, each needs the approvals of its own profile. One denial ends the request, and so does 24 hours without a decision.
+`approvals_required` is how many different people must approve, 1 or 2, and `jit_max_duration` the longest time to ask for. Nobody approves their own request, not even an admin. With several hosts, each needs the approvals of its own profile. An approval is for the hosts the approver sees when they give it; if they may approve for more of the request's hosts later, they approve again to add them. One denial ends the request, and so does 24 hours without a decision. A user can have 10 requests waiting and make 30 in an hour.
 
 An approver decides with `POST /api/access-requests/<id>/approve` or `/deny`, with a body such as `{"reason": "ok"}`; a denial needs a reason. The API token must be one they made themselves, with the scope `vm_control`, or `admin` to approve as an admin.
 

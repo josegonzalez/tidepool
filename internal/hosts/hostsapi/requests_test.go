@@ -62,7 +62,10 @@ func TestAccessRequests(t *testing.T) {
 		t.Errorf("approving one's own = %s", c)
 	}
 	h.expect("ann", http.MethodPost, one+"/deny", `{}`, http.StatusBadRequest)
-	h.expect("ann", http.MethodPost, one+"/approve", `{"reason":"ok"}`, http.StatusOK).JSON(t, &q)
+	if c := code(t, h.expect("ann", http.MethodPost, one+"/approve", `{"host_ids":["other"]}`, http.StatusConflict)); c != "request_changed" {
+		t.Errorf("approving for another host = %s", c)
+	}
+	h.expect("ann", http.MethodPost, one+"/approve", `{"reason":"ok","host_ids":["`+q.Hosts[0].Id+`"]}`, http.StatusOK).JSON(t, &q)
 	if q.State != "approved" || q.GrantId == nil || q.DecidedAt == nil || len(q.Decisions) != 1 || !q.Decisions[0].Counts || *q.Decisions[0].Reason != "ok" {
 		t.Fatalf("approved = %+v", q)
 	}
@@ -98,6 +101,22 @@ func TestAccessRequests(t *testing.T) {
 	h.perms["bob"] = permissions.Permissions{}
 	if c := code(t, h.expect("ann", http.MethodPost, all+"/"+q.Id+"/approve", `{}`, http.StatusConflict)); c != "request_lapsed" {
 		t.Errorf("approving what can't be had = %s", c)
+	}
+	// Asking without end.
+	h.perms["bob"] = permissions.Permissions{RequestAccess: []permissions.HostLogin{{Labels: prod, Logins: []string{"deploy"}}}}
+	for asked := 0; ; asked++ {
+		res := h.do("bob", http.MethodPost, all, ask)
+		if res.StatusCode == http.StatusTooManyRequests {
+			if wait := res.Header.Get("Retry-After"); wait == "" || wait == "0" || code(t, res) != "rate_limited" {
+				t.Errorf("Retry-After = %q", wait)
+			}
+			break
+		}
+		if asked > 30 {
+			t.Fatal("no limit on asking")
+		}
+		res.JSON(t, &q)
+		h.expect("bob", http.MethodPost, all+"/"+q.Id+"/cancel", "", http.StatusOK)
 	}
 	h.expect("broken", http.MethodGet, all, "", http.StatusInternalServerError)
 	h.expect("broken", http.MethodGet, "/api/access-grants", "", http.StatusInternalServerError)

@@ -386,6 +386,7 @@ var hostErrors = []struct {
 	{hosts.ErrTooManyRequests, http.StatusConflict, "too_many_requests", "You have 10 access requests waiting, the most allowed; cancel one or wait for a decision."},
 	{hosts.ErrSameRequest, http.StatusConflict, "same_request", "You have the same access request waiting already."},
 	{hosts.ErrRequestOver, http.StatusConflict, "request_over", "The access request was already decided or cancelled, or it expired."},
+	{hosts.ErrRequestChanged, http.StatusConflict, "request_changed", "You may approve for none of the hosts you named any more; read the request again."},
 	{hosts.ErrGrantOver, http.StatusConflict, "grant_over", "The grant has already ended."},
 	{hosts.ErrMode, http.StatusConflict, "agent_host", "Only an agentless host has an address and port."},
 }

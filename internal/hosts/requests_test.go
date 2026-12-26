@@ -3,7 +3,9 @@ package hosts
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,7 +62,7 @@ func (e *requestEnv) ask(n NewRequest) Request {
 
 func (e *requestEnv) decide(who, id, decision string) (Request, error) {
 	e.t.Helper()
-	return e.svc.Decide(context.Background(), e.users[who], id, decision, "because")
+	return e.svc.Decide(context.Background(), e.users[who], id, decision, "because", nil)
 }
 
 func (e *requestEnv) allows(host, login string) bool {
@@ -177,7 +179,7 @@ func TestRequestForLabels(t *testing.T) {
 	// An admin's token that isn't one's doesn't approve as an admin.
 	plain := e.users["u1"]
 	plain.Admin = false
-	if _, err := e.svc.Decide(ctx, plain, r.ID, DecisionApprove, ""); !errors.Is(err, ErrNotFound) {
+	if _, err := e.svc.Decide(ctx, plain, r.ID, DecisionApprove, "", nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an admin's plain token = %v", err)
 	}
 	if got, err = e.decide("u1", r.ID, DecisionApprove); err != nil || got.State != RequestApproved || len(got.Hosts) != 3 || got.Hosts[1].Lapsed == "" {
@@ -200,7 +202,7 @@ func TestRequestEnds(t *testing.T) {
 	if _, err := e.decide("ann", r.ID, DecisionApprove); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Decide(ctx, e.users["ann"], r.ID, DecisionDeny, " "); err == nil {
+	if _, err := e.svc.Decide(ctx, e.users["ann"], r.ID, DecisionDeny, " ", nil); err == nil {
 		t.Error("denied without a reason")
 	}
 	if got, err := e.decide("ann", r.ID, DecisionDeny); err != nil || got.State != RequestDenied || got.Decisions[0].Reason != "because" || len(got.Decisions) != 1 {
@@ -229,8 +231,9 @@ func TestRequestEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := strings.Count(strings.Join(e.actions(), " "), "access.request_expire"); n != 1 {
-		t.Errorf("%d expiries audited", n)
+	var by string
+	if err := e.st.DB().QueryRow(`SELECT group_concat(actor_kind) FROM audit_events WHERE action = 'access.request_expire'`).Scan(&by); err != nil || by != "system" {
+		t.Errorf("expiries audited by %q, %v", by, err)
 	}
 	// The login can't be had any more.
 	r = e.ask(NewRequest{Host: "h1", Login: "root"})
@@ -278,7 +281,7 @@ func TestRequestRefused(t *testing.T) {
 			t.Errorf("%s = %v", name, err)
 		}
 	}
-	for _, reason := range []string{"", "  ", "a\nb", strings.Repeat("x", MaxReason+1)} {
+	for _, reason := range []string{"", "  ", "a\nb", strings.Repeat("x", MaxReason+1), "a\u202eb", "a\u2066b"} {
 		if _, err := e.svc.RequestAccess(ctx, e.users["bob"], NewRequest{Host: "h1", Login: "deploy", Duration: time.Hour, Reason: reason}); err == nil {
 			t.Errorf("the reason %q was taken", reason)
 		}
@@ -424,6 +427,7 @@ func TestRequestFailures(t *testing.T) {
 		{"INSERT", "access_request_hosts", "ask"},
 		{"INSERT", "audit_events", "ask approve deny cancel expire"},
 		{"INSERT", "access_approvals", "approve deny"},
+		{"INSERT", "access_approval_hosts", "approve"},
 		{"INSERT", "access_grants", "approve"},
 		{"UPDATE", "access_requests", "approve deny cancel expire"},
 	} {
@@ -446,6 +450,7 @@ func TestRequestFailures(t *testing.T) {
 		{"access_requests", "ask approve deny cancel expire list"},
 		{"access_request_hosts", "ask approve deny cancel expire list"},
 		{"access_approvals", "approve deny cancel list"},
+		{"access_approval_hosts", "approve deny cancel list"},
 		{"access_grants", "grants"},
 		{"access_grant_hosts", "grants"},
 		{"host_labels", "ask approve deny cancel list grants"},
@@ -486,4 +491,134 @@ func TestRequestFailures(t *testing.T) {
 	if r, err := e.svc.AccessRequest(ctx, e.users["bob"], pending.ID); err != nil || r.State != RequestPending || len(r.Decisions) != 0 {
 		t.Errorf("after the failures: %+v, %v", r, err)
 	}
+}
+
+// TestApprovalCoversShownHosts checks that an approval counts on the hosts
+// its approver could see then, and on others only once they approve again.
+func TestApprovalCoversShownHosts(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	web := e.jitHosts("web", ``, "h1")
+	e.agentHost("h2", "h2", web.ID, map[string]string{"env": "prod", "team": "db"})
+	// Ann and al may approve for the web team only.
+	label := func(host, team string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec(`INSERT INTO host_labels (host_id, key, value, source) VALUES (?, 'team', ?, 'ui')
+			ON CONFLICT DO UPDATE SET value = excluded.value`, host, team); err != nil {
+			t.Fatal(err)
+		}
+	}
+	label("h1", "web")
+	for _, who := range []string{"ann", "al"} {
+		e.users[who] = Caller{UserID: who, Perms: permissions.Permissions{ApproveAccess: []permissions.ApproveAccess{{Labels: permissions.Labels{"team": "web"}}}}}
+	}
+	r := e.ask(NewRequest{Labels: map[string]string{"env": "prod"}, Login: "deploy"})
+	got, err := e.decide("ann", r.ID, DecisionApprove)
+	if err != nil || len(got.Hosts) != 1 || got.Hidden != 1 || got.State != RequestPending {
+		t.Fatalf("ann's approval = %+v, %v", got, err)
+	}
+	label("h2", "web")
+	// Al was shown h1 alone, before h2 turned up.
+	got, err = e.svc.Decide(ctx, e.users["al"], r.ID, DecisionApprove, "", []string{"h1"})
+	if err != nil || got.State != RequestPending || len(got.Hosts) != 2 || got.Hosts[0].Has != 2 || got.Hosts[1].Has != 0 {
+		t.Fatalf("al's approval = %+v, %v", got, err)
+	}
+	if e.allows("h2", "deploy") || e.allows("h1", "deploy") {
+		t.Error("a grant for a host nobody was shown")
+	}
+	if _, err := e.svc.Decide(ctx, e.users["al"], r.ID, DecisionApprove, "", []string{"h9"}); !errors.Is(err, ErrRequestChanged) {
+		t.Errorf("approving for none of its hosts = %v", err)
+	}
+	// Approving again adds h2 and keeps h1.
+	got, err = e.svc.Decide(ctx, e.users["al"], r.ID, DecisionApprove, "", []string{"h2"})
+	if err != nil || got.State != RequestApproved || got.Hosts[0].Has != 2 || got.Hosts[1].Has != 1 || !e.allows("h1", "deploy") || !e.allows("h2", "deploy") {
+		t.Fatalf("al's second approval = %+v, %v", got, err)
+	}
+}
+
+// TestRequesterLosesSightOfHosts checks that an old request shows its
+// requester no host they may no longer see.
+func TestRequesterLosesSightOfHosts(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	e.jitHosts("web", ``, "h1", "h2")
+	r := e.ask(NewRequest{Labels: map[string]string{"env": "prod"}, Login: "deploy"})
+	if _, err := e.st.DB().Exec(`UPDATE host_labels SET value = 'dev' WHERE host_id = 'h2'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.AccessRequest(ctx, e.users["bob"], r.ID); err != nil || len(got.Hosts) != 1 || got.Hosts[0].Host.ID != "h1" || got.Hidden != 1 {
+		t.Errorf("bob sees %+v, %v", got, err)
+	}
+	if got, err := e.svc.AccessRequest(ctx, e.users["u1"], r.ID); err != nil || len(got.Hosts) != 2 || got.Hidden != 0 {
+		t.Errorf("an admin sees %+v, %v", got, err)
+	}
+}
+
+// TestRequestsAnHour checks that asking and cancelling in a loop ends.
+func TestRequestsAnHour(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	e.jitHosts("web", ``, "h1")
+	n := NewRequest{Host: "h1", Login: "deploy", Reason: "x", Duration: time.Hour}
+	for i := range MaxRequestsAnHour {
+		r := e.ask(n)
+		if _, err := e.svc.CancelRequest(ctx, e.users["bob"], r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			e.clock.Advance(10 * time.Minute)
+		}
+	}
+	_, err := e.svc.RequestAccess(ctx, e.users["bob"], n)
+	if often, ok := errors.AsType[*TooOftenError](err); !ok || often.Wait != 50*time.Minute || often.Error() == "" {
+		t.Fatalf("one more = %v", err)
+	}
+	e.clock.Advance(50 * time.Minute)
+	e.ask(n)
+}
+
+// TestRequestReaders checks that more readers at once than the store has
+// read connections don't wait for each other: users are read from the
+// same connections, so never while one is held.
+func TestRequestReaders(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	e.jitHosts("web", `,"approvals_required":2`, "h1", "h2")
+	r := e.ask(NewRequest{Host: "h1", Login: "deploy"})
+	if _, err := e.decide("ann", r.ID, DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	users := e.creator
+	e.creator = func(ctx context.Context, id string) (Caller, bool, error) {
+		var n int
+		if err := e.st.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&n); err != nil {
+			return Caller{}, false, err
+		}
+		return users(ctx, id)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, who := range slices.Repeat([]string{"bob", "ann", "al", "u1"}, 5) {
+		wg.Go(func() {
+			for range 10 {
+				if list, err := e.svc.Requests(ctx, e.users[who]); err != nil || len(list) != 1 {
+					t.Errorf("%s lists %d, %v", who, len(list), err)
+					return
+				}
+				if _, err := e.svc.AccessRequest(ctx, e.users[who], r.ID); err != nil {
+					t.Errorf("%s reads one: %v", who, err)
+					return
+				}
+				if _, err := e.svc.Grants(ctx, e.users[who]); err != nil {
+					t.Errorf("%s lists grants: %v", who, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

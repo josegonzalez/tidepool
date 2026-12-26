@@ -3396,7 +3396,15 @@ type AccessPermissionSetsVia string
 
 // AccessDecision defines model for AccessDecision.
 type AccessDecision struct {
-	// Reason Why, for the requester, at most 500 characters on one line; required to deny.
+	// HostIds To approve, the hosts of the request that the approver was shown.
+	// The approval is for those of them they may approve for, and never
+	// for one that turned up since. Without it, it is for every host
+	// they may approve for now. Ignored to deny.
+	HostIds *[]string `json:"host_ids,omitempty"`
+
+	// Reason Why, for the requester, at most 500 characters on one line and
+	// without characters that change the text's direction; required to
+	// deny.
 	Reason *string `json:"reason,omitempty"`
 }
 
@@ -3457,7 +3465,8 @@ type AccessRequest struct {
 	// GrantId The grant an approved request gave.
 	GrantId *string `json:"grant_id,omitempty"`
 
-	// HiddenHosts How many more hosts it is for.
+	// HiddenHosts How many more hosts it is for: those an approver may not approve
+	// for, and those its requester can no longer see.
 	HiddenHosts int `json:"hidden_hosts"`
 
 	// Hosts The hosts it is for that the caller may know of. An approver sees those they may approve for.
@@ -3509,7 +3518,7 @@ type AccessRequestCreate struct {
 type AccessRequestDecision struct {
 	At time.Time `json:"at"`
 
-	// Counts Whether it is an approval that counts now, because its approver may still approve.
+	// Counts Whether it is an approval that counts now for some host it was for, because its approver may still approve there.
 	Counts   bool                          `json:"counts"`
 	Decision AccessRequestDecisionDecision `json:"decision"`
 	Reason   *string                       `json:"reason,omitempty"`

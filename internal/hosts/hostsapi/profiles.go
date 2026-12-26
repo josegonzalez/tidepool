@@ -10,7 +10,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -98,6 +100,12 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, hosts.ErrRequestLapsed) {
 		_, why, _ := strings.Cut(err.Error(), "any more: ")
 		server.WriteError(w, http.StatusConflict, "request_lapsed", "The login can't be had on any of the request's hosts any more: "+why+".")
+		return
+	}
+	if often, ok := errors.AsType[*hosts.TooOftenError](err); ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(often.Wait.Seconds()))))
+		server.WriteError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf(
+			"You asked for access %d times in the last hour, the most allowed; try again later.", hosts.MaxRequestsAnHour))
 		return
 	}
 	if writeKeysErr(w, err) || writeHostErr(w, err) {
