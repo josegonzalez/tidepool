@@ -8,6 +8,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -187,5 +188,68 @@ func TestTheSideThatClosedFirst(t *testing.T) {
 				t.Errorf("closed %q, want %q", r, c.want)
 			}
 		})
+	}
+}
+
+// endedChannel is a session channel on which nothing more arrives and
+// where, once left, nothing more can be sent, as the ssh package leaves
+// one its peer closed.
+type endedChannel struct {
+	ssh.Channel
+	left bool
+	// eof, when set, is told that the end of the input was passed on.
+	eof func()
+}
+
+func (c endedChannel) send() error {
+	if c.left {
+		return io.EOF
+	}
+	return nil
+}
+
+func (c endedChannel) Stderr() io.ReadWriter       { return c }
+func (c endedChannel) Read([]byte) (int, error)    { return 0, io.EOF }
+func (c endedChannel) Write(p []byte) (int, error) { return len(p), c.send() }
+func (c endedChannel) CloseWrite() error {
+	if c.eof != nil {
+		c.eof()
+	}
+	return c.send()
+}
+
+func (c endedChannel) Close() error { return c.send() }
+func (c endedChannel) SendRequest(string, bool, []byte) (bool, error) {
+	return false, c.send()
+}
+
+// The end of the user's input reaches the server, and ends its command,
+// before the gateway heard whether the user closed the channel or only
+// has no more to send. What can still be sent to them tells.
+func TestTheEndOfTheInputIsNotAClose(t *testing.T) {
+	t.Parallel()
+	for name, left := range map[string]bool{"the input ended": false, "the channel closed": true} {
+		for how, status := range map[string]bool{"with a status": true, "without one": false} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				t.Parallel()
+				tap := newFakeTap()
+				fromServer, fromUser := make(chan *ssh.Request, 1), make(chan *ssh.Request)
+				defer close(fromUser)
+				ends := func() {
+					if status {
+						fromServer <- &ssh.Request{Type: "exit-status", Payload: ssh.Marshal(struct{ Status uint32 }{0})}
+					}
+					close(fromServer)
+				}
+				bridge(endedChannel{eof: ends}, fromServer, endedChannel{left: left}, fromUser, tap.Open(t.Context(), TapInfo{}), clock.Real{}, true, nil)
+				want := EndTarget
+				if left {
+					want = EndClient
+				}
+				if r := tap.waitClosed(t); r != want {
+					t.Errorf("closed %q, want %q", r, want)
+				}
+			})
+		}
 	}
 }

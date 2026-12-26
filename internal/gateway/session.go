@@ -455,10 +455,7 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 		holdEnd(exited, exitWait, clk)
 		close(held)
 		t.waitTold()
-		t.eofMu.Lock()
-		t.eof = true
-		_ = down.CloseWrite()
-		t.eofMu.Unlock()
+		_, _ = t.endOutput()
 	}()
 	// The user's input, its end above all, waits until the server started
 	// the shell, command or subsystem, or the user's requests ended: sshd
@@ -505,17 +502,33 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// from the server that waits for the user's answer, such as a
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
+	open := false
 	forward(upReqs, down, toUser, func() {
 		data.Wait()
-		// Noted before the user hears of it and closes their side.
-		t.targetEnded()
-	}, t.request(false), func(req *ssh.Request, _ bool) {
+		open = t.connOpen()
+	}, t.request(false), func(req *ssh.Request, sent bool) {
 		if isExit(req.Type) {
+			if open {
+				t.targetEnded(sent)
+			}
 			exit()
 		}
 	}, &t.turn, false)
-	t.targetEnded()
 	// The server's side closed: no status follows.
+	undecided := false
+	if t.connOpen() && !t.targetFirst.Load() && !t.userGone.Load() {
+		if t.inputEnded() {
+			data.Wait()
+			t.waitTold()
+			sent, now := t.endOutput()
+			if undecided = !now; now {
+				t.targetEnded(sent)
+			}
+		} else {
+			// Nothing of the user's ended it.
+			t.targetEnded(true)
+		}
+	}
 	exit()
 	<-held
 	t.waitTold()
@@ -523,8 +536,11 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// none starts after.
 	t.ended.Do(func() {})
 	t.turn.Lock()
-	_ = down.Close()
+	err := down.Close()
 	t.turn.Unlock()
+	if undecided {
+		t.targetEnded(err == nil)
+	}
 }
 
 // exitWait is how long the end of a session's output waits for the exit

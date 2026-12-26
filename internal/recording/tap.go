@@ -593,19 +593,23 @@ func (t *tap) Close(reason string) {
 		files = t.files.log()
 	}
 	var label string
+	_, spooled := s.sink.(*spoolSink)
 	switch {
 	case t.failed:
 		reason, label = EndRecordingFailed, "recording failed; session ended"
 	case t.diskFull:
 		reason, label = EndDiskFull, "session ended: the control server's disk is almost full"
+	case reason == gateway.EndGateway && (!spooled || t.exit == nil && t.signal == ""):
+		// Before the exit status, which is recorded as well: a server can
+		// send one while its session goes on, and Tidepool ended that. A
+		// direct session's status comes from its wrapper, once it ended.
+		label = "session ended: Tidepool closed the connection"
 	case t.exit != nil:
 		reason, label = EndExit, fmt.Sprintf("session ended: exit %d", *t.exit)
 	case t.signal != "":
 		reason, label = EndSignal, "session ended: signal "+t.signal
 	case reason == gateway.EndClient:
 		label = "session ended: the client disconnected"
-	case reason == gateway.EndGateway:
-		label = "session ended: Tidepool closed the connection"
 	case reason == EndRecordingFailed:
 		label = "recording stopped: the agent that records the session stopped"
 	case reason == EndAccessRevoked:

@@ -354,7 +354,8 @@ func (c testCA) SignUserCert(r pki.UserCertRequest) (*ssh.Certificate, error) {
 //     as their protocols do, then copy their input until EOF; with swap
 //     set, they are a shell instead, which prompts and copies its input,
 //     and an scp path ending in /partial writes half a line and exits;
-//   - "hang" waits until the session or connection closes;
+//   - "hang" waits until the session or connection closes, and
+//     "exit-hang" does after sending exit status 0;
 //   - "signal" ends with signal KILL;
 //   - "bytes <hex>" writes the bytes.
 type testSSHD struct {
@@ -507,6 +508,11 @@ func (d *testSSHD) exec(sc *ssh.ServerConn, ch ssh.Channel, command string) {
 			Lang       string
 		}{"KILL", false, "", ""}))
 		_ = ch.Close()
+	case "exit-hang":
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		d.hung <- struct{}{}
+		_, _ = io.Copy(io.Discard, ch)
+		_ = sc.Wait()
 	case "hang":
 		d.hung <- struct{}{}
 		_, _ = io.Copy(io.Discard, ch)

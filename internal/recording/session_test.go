@@ -287,26 +287,36 @@ func TestServerGoingAwayClosesTheRecording(t *testing.T) {
 	}
 }
 
+// The server can say that a command ended while its session goes on; one
+// that Tidepool closes says so, next to the status.
 func TestGatewayClosingClosesTheRecording(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	ana := e.user("ana")
-	e.server(ana, "dev", PolicyOutput)
-	c := e.dial(ana, "dev")
-	s, _ := c.NewSession()
-	if err := s.Start("hang"); err != nil {
-		t.Fatal(err)
-	}
-	<-e.sshd.hung
-	e.gw.ProxyUnlinked(ana.ID)
-	_ = s.Wait()
-	sess := e.session(e.waitEnded(1)[0])
-	if sess.EndReason != gateway.EndGateway || sess.Recording.State != StateLocal {
-		t.Errorf("ended %q, recording %+v", sess.EndReason, sess.Recording)
-	}
-	_, evs := e.cast(sess.Recording)
-	if got := lastMarker(evs); got != "session ended: Tidepool closed the connection" {
-		t.Errorf("marker %q", got)
+	for cmd, exited := range map[string]bool{"hang": false, "exit-hang": true} {
+		t.Run(cmd, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			ana := e.user("ana")
+			e.server(ana, "dev", PolicyOutput)
+			c := e.dial(ana, "dev")
+			s, _ := c.NewSession()
+			if err := s.Start(cmd); err != nil {
+				t.Fatal(err)
+			}
+			<-e.sshd.hung
+			e.gw.ProxyUnlinked(ana.ID)
+			_ = s.Wait()
+			sess := e.session(e.waitEnded(1)[0])
+			if sess.EndReason != gateway.EndGateway || sess.Recording.State != StateLocal {
+				t.Errorf("ended %q, recording %+v", sess.EndReason, sess.Recording)
+			}
+			if got := sess.ExitStatus != nil && *sess.ExitStatus == 0; got != exited {
+				t.Errorf("exit status %v", sess.ExitStatus)
+			}
+			_, evs := e.cast(sess.Recording)
+			if got := lastMarker(evs); got != "session ended: Tidepool closed the connection" {
+				t.Errorf("marker %q", got)
+			}
+		})
 	}
 }
 
