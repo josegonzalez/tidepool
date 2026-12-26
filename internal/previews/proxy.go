@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -84,6 +85,8 @@ const (
 	slotWait = 2 * time.Second
 	// SweepInterval is how often Run checks the requests still open.
 	SweepInterval = time.Minute
+	// LeftInterval is how often Run looks for requests whose clients left.
+	LeftInterval = 15 * time.Second
 
 	// routeTTL is how long a host's preview, server and policy are
 	// remembered between reads.
@@ -182,6 +185,7 @@ type proxy struct {
 	clientIP func(r *http.Request) string
 	https    func(r *http.Request) bool
 	secure   func(r *http.Request) bool
+	left     func(r *http.Request) bool
 	rp       *httputil.ReverseProxy
 	// tr makes the connections, and burst those made while the server has
 	// many requests in flight.
@@ -215,6 +219,8 @@ type stream struct {
 	grant   *Grant
 	started time.Time
 	cancel  context.CancelFunc
+	// left reports whether the client is gone.
+	left func() bool
 }
 
 // proxied is what a request in flight carries in its context.
@@ -259,7 +265,7 @@ func (pd *proxied) wanted() context.Context {
 
 func newProxy(s *Service, o Options) *proxy {
 	x := &proxy{s: s, dial: o.Dial, traffic: o.Traffic, sessions: o.Sessions, key: o.Key, clientIP: o.ClientIP, https: o.HTTPS,
-		secure: o.Secure, load: map[string]*load{}, nonces: map[string]time.Time{},
+		secure: o.Secure, left: o.Left, load: map[string]*load{}, nonces: map[string]time.Time{},
 		streams: map[uint64]stream{}}
 	if x.traffic == nil {
 		x.traffic = func(string) {}
@@ -272,6 +278,9 @@ func newProxy(s *Service, o Options) *proxy {
 	}
 	if x.https == nil {
 		x.https = func(r *http.Request) bool { return r.TLS != nil }
+	}
+	if x.left == nil {
+		x.left = func(*http.Request) bool { return false }
 	}
 	if x.secure == nil {
 		x.secure = x.https
@@ -433,7 +442,8 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 	pd := &proxied{rt: rt, header: w.Header()}
 	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), routeKey{}, pd))
 	defer cancel()
-	st := stream{preview: rt.p.ID, sub: rt.p.Subdomain, started: x.s.clock.Now(), cancel: cancel}
+	st := stream{preview: rt.p.ID, sub: rt.p.Subdomain, started: x.s.clock.Now(), cancel: cancel,
+		left: func() bool { return x.left(r) }}
 	public := rt.p.Effective == AccessPublic
 	if public {
 		defer x.track(st)()
@@ -651,16 +661,35 @@ func (x *proxy) release(vmID string, public bool) {
 	}
 }
 
-// Run checks the requests in flight every SweepInterval until ctx ends.
+// Run checks the requests in flight every SweepInterval, and every
+// LeftInterval whether their clients are still there, until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	t := s.clock.NewTicker(SweepInterval)
 	defer t.Stop()
+	left := s.clock.NewTicker(LeftInterval)
+	defer left.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-left.C():
+			s.proxy.endLeft()
 		case <-t.C():
 			s.Sweep(ctx)
+		}
+	}
+}
+
+// endLeft ends the requests whose clients are gone. The context of most
+// ends by itself; that of one with an upload its app doesn't read doesn't,
+// as nothing reads its connection then.
+func (x *proxy) endLeft() {
+	x.mu.Lock()
+	open := slices.Collect(maps.Values(x.streams))
+	x.mu.Unlock()
+	for _, st := range open {
+		if st.left() {
+			st.cancel()
 		}
 	}
 }

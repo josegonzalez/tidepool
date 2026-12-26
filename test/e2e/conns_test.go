@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,7 +18,8 @@ import (
 // Docker's default capabilities, as the Docker example provider's
 // servers have, and with SYS_PTRACE too, as root on a virtual machine
 // has. In others it runs TestPenaltiesWithSSHD, TestHostPenaltiesWithSSHD
-// and TestGatewaySSHDWithSSHD, the last also with systemd as PID 1.
+// and TestGatewaySSHDWithSSHD, the last also with systemd as PID 1, and
+// the control server's TestClientLeftUnreachable, which needs root too.
 func stepConnections(t *testing.T) {
 	// In a folder of the module's, which a Docker in a virtual machine
 	// can mount, as it may not the system's temporary one.
@@ -32,13 +34,16 @@ func stepConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	bin := filepath.Join(dir, "agent.test")
-	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + dockerArch(t)}, "go", "test", "-c", "-o", bin, "../../internal/agent")
+	bin, serverBin := filepath.Join(dir, "agent.test"), filepath.Join(dir, "server.test")
+	for out, pkg := range map[string]string{bin: "../../internal/agent", serverBin: "../../internal/server"} {
+		runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + dockerArch(t)}, "go", "test", "-c", "-o", out, pkg)
+	}
 	const ends, penalties = "TestEndConnectionsWithSSHD", "TestPenaltiesWithSSHD"
 	const own = "TestGatewaySSHDWithSSHD"
 	for name, c := range map[string]struct {
 		test, env string
 		args      []string
+		bin       string // agent.test when empty
 	}{
 		"default":   {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1"},
 		"ptrace":    {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--cap-add", "SYS_PTRACE"}},
@@ -47,6 +52,7 @@ func stepConnections(t *testing.T) {
 		// Docker lets every user bind every port, which a host doesn't.
 		"host_penalties": {test: "TestHostPenaltiesWithSSHD", env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1",
 			args: []string{"--sysctl", "net.ipv4.ip_unprivileged_port_start=1024"}},
+		"unreachable": {test: "TestClientLeftUnreachable", env: "TIDEPOOL_TEST_UNREACHABLE=1", bin: serverBin},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -55,7 +61,7 @@ func stepConnections(t *testing.T) {
 			args := append([]string{"run", "--rm", "--init", "--name", container, "--pids-limit", "512",
 				// The test connects from ::1 too, which Docker can turn off.
 				"--sysctl", "net.ipv6.conf.lo.disable_ipv6=0"}, c.args...)
-			args = append(args, "--env", c.env, "--volume", bin+":/agent.test:ro", "--entrypoint", "/agent.test", image,
+			args = append(args, "--env", c.env, "--volume", cmp.Or(c.bin, bin)+":/unit.test:ro", "--entrypoint", "/unit.test", image,
 				"-test.run", "^"+c.test+"$", "-test.v", "-test.timeout", "2m")
 			out, err := exec.Command("docker", args...).CombinedOutput()
 			if err != nil {

@@ -164,6 +164,9 @@ type Options struct {
 	// peer and the connection's TLS when nil.
 	ClientIP func(r *http.Request) string
 	HTTPS    func(r *http.Request) bool
+	// Left reports whether a request's client is gone though its context
+	// goes on, as server.ClientLeft does; never when nil.
+	Left func(r *http.Request) bool
 	// Secure decides the Secure flag of a preview's cookie, as
 	// auth.session.secure_cookie does the session's; HTTPS when nil.
 	Secure func(r *http.Request) bool

@@ -665,7 +665,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			a, err := authSvc.ServerAccess(ctx, userID, vmID)
 			return a.Shared, err
 		},
-		Key: authSvc.PreviewKey, ClientIP: clientIP, Secure: authSvc.SecureCookies,
+		Key: authSvc.PreviewKey, ClientIP: clientIP, Left: server.ClientLeft, Secure: authSvc.SecureCookies,
 		HTTPS: func(r *http.Request) bool { return server.RequestHTTPS(r, mgr.Current().Auth.Proxy) }, Clock: c.clock, Logger: logger})
 	jobRoutes := runsapi.New(runsapi.Options{Service: runSvc, Permissions: authSvc.Permissions, ClientIP: clientIP, Clock: c.clock})
 	// A user who lost access to a server loses its private previews'

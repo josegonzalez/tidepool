@@ -44,6 +44,7 @@ func (s *Server) Serve(ctx context.Context, ls Listeners, shutdownTimeout time.D
 		ln   net.Listener
 	}
 	all := []served{{name: "http", srv: s.httpServer(s.Handler()), ln: ls.HTTP}}
+	all[0].srv.ConnContext = ConnContext
 	if ls.Metrics != nil {
 		all = append(all, served{name: "metrics", srv: s.httpServer(s.MetricsHandler()), ln: ls.Metrics})
 	}
