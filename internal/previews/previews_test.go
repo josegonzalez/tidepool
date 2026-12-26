@@ -117,7 +117,7 @@ func newEnv(t *testing.T) *env {
 	e.appPort = app.Listener.Addr().(*net.TCPAddr).Port
 	cfg := func() *config.Config { return e.Config }
 	e.svc = previews.New(previews.Options{Store: e.Store, Recorder: e.Recorder, Feed: e.Feed, Servers: e.Service.Get,
-		Versions: e.Templates.Version, Config: cfg, Clock: e.Clock, Sessions: e.sessions, Key: func() []byte { return []byte("key") },
+		Versions: e.Templates.Version, Config: cfg, Clock: e.Clock, Left: server.ClientLeft, Sessions: e.sessions, Key: func() []byte { return []byte("key") },
 		Traffic: func(string) { e.mu.Lock(); e.traffic++; e.mu.Unlock() },
 		Shared: func(_ context.Context, userID, vmID string) (bool, error) {
 			e.mu.Lock()
@@ -150,7 +150,7 @@ func newEnv(t *testing.T) *env {
 		Middleware: []func(http.Handler) http.Handler{refuse},
 		Hosts:      []server.Host{{Label: "preview", Match: e.svc.Claims, Handler: e.svc.Handler()}}})
 	site := srv.Handler()
-	e.site = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e.site = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
 		e.serving++
 		e.mu.Unlock()
@@ -162,6 +162,8 @@ func newEnv(t *testing.T) *env {
 		}()
 		site.ServeHTTP(w, r)
 	}))
+	e.site.Config.ConnContext = server.ConnContext
+	e.site.Start()
 	t.Cleanup(e.site.Close)
 	return e
 }
@@ -1190,7 +1192,7 @@ func TestOpenRequestsEnd(t *testing.T) {
 	n := e.Clock.Waiters()
 	done := make(chan struct{})
 	go func() { e.svc.Run(ctx); close(done) }()
-	if err := e.Clock.BlockUntil(ctx, n+1); err != nil {
+	if err := e.Clock.BlockUntil(ctx, n+2); err != nil {
 		t.Fatal(err)
 	}
 	e.Clock.Advance(previews.SweepInterval)
@@ -1256,5 +1258,128 @@ func TestSubdomainsAcrossOwners(t *testing.T) {
 	demo := "demo"
 	if got, err := e.svc.Update(e.Ctx, theirs.ID, previews.Change{Subdomain: &demo}); err != nil || got.Subdomain != held.Subdomain {
 		t.Errorf("taking a terminated server's subdomain = %+v, %v", got, err)
+	}
+}
+
+// TestClientThatLeft: a request ends once its client is gone, also when its
+// app reads nothing of what the client sent and stays silent, so that
+// nothing reads the connection. One whose client is there goes on, also
+// when that has finished sending.
+func TestClientThatLeft(t *testing.T) {
+	t.Parallel()
+	upload := "POST / HTTP/1.1\r\nHost: %s\r\nTransfer-Encoding: chunked\r\n\r\n"
+	upgrade := "GET / HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+	for name, tc := range map[string]struct {
+		head string
+		// short is a client that ends what it sends, and stays one that
+		// doesn't leave.
+		short, stays bool
+	}{
+		"an upload":                        {upload, false, false},
+		"an upgraded connection":           {upgrade, false, false},
+		"an upload, there":                 {upload, false, true},
+		"an upgraded connection, there":    {upgrade, false, true},
+		"an upgraded connection, all sent": {upgrade, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			p := e.add(e.running("brave-otter"), previews.AddRequest{Port: 3000, Access: previews.AccessPublic})
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			over := make(chan struct{})
+			t.Cleanup(sync.OnceFunc(func() { close(over) }))
+			say := make(chan struct{})
+			e.serve(func(w http.ResponseWriter, r *http.Request) {
+				var to io.Writer = w
+				flush := http.NewResponseController(w).Flush
+				if r.Header.Get("Upgrade") != "" {
+					w.Header().Set("Connection", "Upgrade")
+					w.Header().Set("Upgrade", "websocket")
+					w.WriteHeader(http.StatusSwitchingProtocols)
+					c, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer func() { _ = c.Close() }()
+					to, flush = c, func() error { return nil }
+				} else {
+					_ = http.NewResponseController(w).EnableFullDuplex()
+				}
+				_ = flush()
+				select {
+				case <-say:
+					_, _ = io.WriteString(to, "still here")
+					_ = flush()
+				case <-over:
+				}
+				<-over
+			})
+			waiters := e.Clock.Waiters()
+			go e.svc.Run(ctx)
+			if err := e.Clock.BlockUntil(ctx, waiters+2); err != nil {
+				t.Fatal(err)
+			}
+
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", e.site.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := conn.(*net.TCPConn)
+			defer func() { _ = c.Close() }()
+			if _, err := fmt.Fprintf(c, tc.head, host(p)); err != nil {
+				t.Fatal(err)
+			}
+			answer := bufio.NewReader(c)
+			for line := ""; line != "\r\n"; {
+				if line, err = answer.ReadString('\n'); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Until nothing on the way to the app takes any more, so nothing
+			// reads the connection.
+			piece := []byte("8000\r\n" + strings.Repeat("x", 0x8000) + "\r\n")
+			for err == nil && !tc.short {
+				_ = c.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+				_, err = c.Write(piece)
+			}
+			if tc.short {
+				_ = c.CloseWrite()
+			}
+			if tc.stays {
+				for range 5 {
+					e.Clock.Advance(previews.LeftInterval)
+				}
+				close(say)
+				_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+				var got strings.Builder
+				for !strings.Contains(got.String(), "still here") {
+					line := make([]byte, 64)
+					n, err := answer.Read(line)
+					if err != nil {
+						t.Fatalf("the answer ended after %q: %v", got.String(), err)
+					}
+					got.Write(line[:n])
+				}
+				return
+			}
+			// As the system does for a client that is gone.
+			_ = c.SetLinger(0)
+			_ = c.Close()
+			for {
+				e.mu.Lock()
+				serving := e.serving
+				e.mu.Unlock()
+				if serving == 0 {
+					return
+				}
+				if ctx.Err() != nil {
+					t.Fatal("the request outlives its client")
+				}
+				e.Clock.Advance(previews.LeftInterval)
+				time.Sleep(time.Millisecond)
+			}
+		})
 	}
 }
