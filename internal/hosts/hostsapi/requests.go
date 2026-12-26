@@ -102,6 +102,9 @@ func newRequest(w http.ResponseWriter, r *http.Request) (hosts.NewRequest, bool)
 	if body.Labels != nil {
 		n.Labels = *body.Labels
 	}
+	if body.HostIds != nil {
+		n.HostIDs = *body.HostIds
+	}
 	if body.Sudo != nil {
 		n.Sudo = *body.Sudo
 	}

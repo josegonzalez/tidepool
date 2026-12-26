@@ -138,7 +138,9 @@ var (
 	refuseRecording = &gateway.Refusal{Code: EndRecordingFailed,
 		Message: "the session can't be recorded right now, and this server's template requires it; try again later"}
 	refuseEnv = &gateway.Refusal{Code: EndRecordingFailed,
-		Message: "this session sets more environment variables than can be recorded, and your access needs them recorded; send fewer (SendEnv and SetEnv in your SSH config)"}
+		Message: "this session sends more environment variables, or a longer terminal name (TERM), than can be recorded, and your access needs them recorded; send less (SendEnv and SetEnv in your SSH config)"}
+	refuseUnfit = &gateway.Refusal{Code: EndRecordingFailed,
+		Message: "session ended: your client sent a signal, a break or a change of the terminal's size that can't be recorded, and your access needs them recorded"}
 	refuseStart = &gateway.Refusal{Code: "session_failed",
 		Message: "the gateway couldn't start the session; try again in a moment"}
 )
@@ -308,15 +310,19 @@ type Session struct {
 	// CommandBytes is the command line's full length when Command holds
 	// only its start, 0 when it is whole.
 	CommandBytes int64
-	PTY          bool
-	StartedAt    time.Time
-	EndedAt      time.Time
-	EndReason    string
-	ExitStatus   *int
-	ClientAddr   string
-	BytesIn      int64
-	BytesOut     int64
-	Recording    *Recording
+	// EnvVars is how many environment variables the client of a file
+	// transfer set whose input is recorded otherwise (TargetInfo.AllInput):
+	// only their number is kept. It is 0 for any other session.
+	EnvVars    int
+	PTY        bool
+	StartedAt  time.Time
+	EndedAt    time.Time
+	EndReason  string
+	ExitStatus *int
+	ClientAddr string
+	BytesIn    int64
+	BytesOut   int64
+	Recording  *Recording
 	// Transfer is the protocol of a file transfer (scp, sftp or rsync),
 	// "" for any other session. Its files are read with Files; an rsync
 	// session lists none (§7.11.4).

@@ -374,3 +374,29 @@ func TestForwardAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestForwardOrigin(t *testing.T) {
+	t.Parallel()
+	type stream struct {
+		Path, From string
+		Port       uint32
+	}
+	for name, tc := range map[string]struct {
+		typ   string
+		extra []byte
+		want  string
+	}{
+		"a socket's":     {chanDirectStream, ssh.Marshal(stream{"/x", "id;", 7}), "id;:7"},
+		"none":           {chanDirectStream, ssh.Marshal(stream{"/x", "", 0}), ""},
+		"unreadable":     {chanDirectStream, []byte{1}, "?"},
+		"unreadable too": {chanDirectTCPIP, []byte{1}, "?"},
+		"a request":      {reqStreamForward, []byte{1}, ""},
+	} {
+		if got := forwardOrigin(tc.typ, tc.extra); got != tc.want {
+			t.Errorf("%s = %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := forwardCommand(reqTCPIPForward, []byte{1}); got != reqTCPIPForward+" ?" {
+		t.Errorf("an unreadable request = %q", got)
+	}
+}

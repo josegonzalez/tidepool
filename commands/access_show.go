@@ -105,7 +105,7 @@ func requestText(r gen.AccessRequest) string {
 		out += "\nGrant:     " + *r.GrantId
 	}
 	if r.Labels != nil {
-		out += "\nAsked for: every host with the labels " + labelList(*r.Labels) + " then"
+		out += "\nAsked for: hosts with the labels " + labelList(*r.Labels) + " then"
 	}
 	for _, h := range r.Hosts {
 		out += fmt.Sprintf("\nHost:      %s, profile %s, labels %s: %d of %d approvals", h.Name, h.ProfileName,

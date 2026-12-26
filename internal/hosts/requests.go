@@ -87,10 +87,12 @@ func (e *TooOftenError) Error() string {
 }
 
 // NewRequest is an access request to make: for the login on the host
-// with the id or name Host, or on every host matching Labels.
+// with the id or name Host, or on every host matching Labels. HostIDs,
+// unless nil, are the hosts its user was shown: it is for no other.
 type NewRequest struct {
 	Host     string
 	Labels   map[string]string
+	HostIDs  []string
 	Login    string
 	Sudo     bool
 	Duration time.Duration
@@ -269,6 +271,8 @@ func (n *NewRequest) check() error {
 		return invalid("sudo: is for your own account only")
 	case n.Reason == "" || !validReason(n.Reason):
 		return invalid(fmt.Sprintf("reason: must be 1 to %d characters on one line", MaxReason))
+	case len(n.HostIDs) > MaxRequestHosts:
+		return invalid(fmt.Sprintf("host_ids: at most %d", MaxRequestHosts))
 	case n.Duration < MinGrant || n.Duration%time.Second != 0:
 		return invalid("duration: must be at least 1m, in whole seconds")
 	}
@@ -361,7 +365,7 @@ func (s *Service) requestable(ctx context.Context, tx *sql.Tx, c Caller, n NewRe
 	}
 	var out []Host
 	for _, h := range all {
-		if !c.sees(h) || r.Selector != nil && !r.Selector.Matches(h.LabelMap()) {
+		if n.HostIDs != nil && !slices.Contains(n.HostIDs, h.ID) || !c.sees(h) || r.Selector != nil && !r.Selector.Matches(h.LabelMap()) {
 			continue
 		}
 		p, err := s.hostProfile(ctx, tx, h)
