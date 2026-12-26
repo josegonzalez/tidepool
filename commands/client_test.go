@@ -542,3 +542,44 @@ func TestCallBodyErrors(t *testing.T) {
 		t.Error("autocomplete")
 	}
 }
+
+// TestTableCellsAreClean: what a server lists can't act on the terminal or
+// reorder the text around it, but a program reading JSON gets it as it is.
+func TestTableCellsAreClean(t *testing.T) {
+	const name = "lap\x1b]0;owned\x07\u202etop\nnext\trow"
+	key := `{"items":[{"id":"K1","name":"lap\u001b]0;owned\u0007\u202etop\nnext\trow","type":"ssh-ed25519","fingerprint":"SHA256:A","created_at":"2026-01-01T00:00:00Z"}]}`
+	hs := httptest.NewServer(answerAll(key))
+	t.Cleanup(hs.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("bob"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TIDEPOOL_SERVER", hs.URL)
+	t.Setenv("TIDEPOOL_TOKEN_FILE", token)
+	for _, args := range [][]string{{"ssh-keys", "list"}, {"ssh-keys", "list", "--plain"}, {"tokens", "list"}} {
+		out := ok(t, args...)
+		if !strings.Contains(out, "lap]0;ownedtop next row") || strings.ContainsAny(out, "\x1b\x07\u202e") {
+			t.Errorf("%v = %q", args, out)
+		}
+	}
+	var keys []gen.SSHKey
+	if err := json.Unmarshal([]byte(ok(t, "ssh-keys", "list", "--json")), &keys); err != nil || len(keys) != 1 || stringValue(keys[0].Name) != name {
+		t.Errorf("--json = %+v, %v", keys, err)
+	}
+	var c apiCommand
+	c.Meta = *command.NewMeta(t.Context(), "tidepool", "dev")
+	if err := c.flagSet("x", true).Parse([]string{"--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := stdoutOf(t, func() {
+		if err := c.OutputTable([]string{"Name"}, [][]string{{name}}); err != nil {
+			t.Error(err)
+		}
+	}); !strings.Contains(out, "\u202e") {
+		t.Errorf("a table as JSON = %q", out)
+	}
+}
+
+func answerAll(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { answer(http.StatusOK, body)(w) }
+}

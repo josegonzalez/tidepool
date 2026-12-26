@@ -2,18 +2,30 @@ package commands
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/posener/complete"
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/auth"
 )
 
 // SSHKeysAddCommand checks an SSH public key and has the user add it on
 // their Account page (PRD §7.23).
 type SSHKeysAddCommand struct {
 	sshKeysCommand
+	// stdinTerminal replaces the check for a terminal in tests.
+	stdinTerminal func() bool
+}
+
+// typed reports whether standard input is a person at a terminal.
+func (c *SSHKeysAddCommand) typed() bool {
+	if c.stdinTerminal != nil {
+		return c.stdinTerminal()
+	}
+	return command.IsTerminal(os.Stdin)
 }
 
 // Name returns the command's name.
@@ -51,8 +63,15 @@ func (c *SSHKeysAddCommand) FlagSet() *flag.FlagSet { return c.flagSet(c.Name(),
 
 // Run runs the command.
 func (c *SSHKeysAddCommand) Run(args []string) int {
+	if c.privateKeyArgument(args) {
+		return command.ExitCodeUsage
+	}
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		key, err := c.readPublicKey(arguments["file"].StringValue())
+		path := arguments["file"].StringValue()
+		if path == "-" && c.tokenFile != "-" && c.typed() {
+			c.Ui.Info("Paste the public key, then press Ctrl-D")
+		}
+		key, err := c.readPublicKey(path)
 		if err != nil {
 			return err
 		}
@@ -86,7 +105,7 @@ func (c *SSHKeysAddCommand) Run(args []string) int {
 			return err
 		}
 		line := key.Line
-		if comment := shown(key.Comment); comment != "" {
+		if comment := auth.CleanText(key.Comment, auth.MaxKeyName); comment != "" {
 			line += " " + comment
 		}
 		c.say(fmt.Sprintf("Paste this key on the SSH keys page, signed in as %s, and choose \"Add key\":\n\n%s\n\nIf the page doesn't open, go to:\n\n  %s\n\nIts fingerprint is %s. Waiting for the key to be added...",

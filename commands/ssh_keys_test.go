@@ -8,16 +8,21 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
+	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/mitchellh/cli"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/auth"
 )
 
 // testSSHKeysCLI runs ssh-keys list against TestCLI's server with vera's
@@ -101,10 +106,24 @@ func TestParsePublicKey(t *testing.T) {
 		}
 	}
 
+	for name, order := range map[string]binary.AppendByteOrder{"\xff\xfe": binary.LittleEndian, "\xfe\xff": binary.BigEndian} {
+		in := []byte(name)
+		for _, u := range utf16.Encode([]rune(line + " vera's läptop\r\n")) {
+			in = order.AppendUint16(in, u)
+		}
+		if k, err := parsePublicKey("k.pub", in); err != nil || k.Line != line || k.Comment != "vera's läptop" {
+			t.Errorf("in UTF-16 (%v) = %+v, %v", order, k, err)
+		}
+		if _, err := parsePublicKey("k.pub", append(in, 'x')); err == nil || !strings.Contains(err.Error(), "isn't plain text") {
+			t.Errorf("in UTF-16 with half a character: %v", err)
+		}
+	}
+
 	other, _ := testKeyPair(t)
 	for name, tc := range map[string]struct{ in, want string }{
 		"empty":     {" \n", "holds no key"},
 		"two keys":  {line + "\n" + other, "a single SSH public key"},
+		"binary":    {"s3cret\x00", "isn't plain text"},
 		"junk":      {"s3cret-junk", "must be one SSH public key"},
 		"options":   {`command="s3cret" ` + line, "options"},
 		"DSA":       {"ssh-dss s3cret", "must be"},
@@ -143,13 +162,13 @@ func TestParsePublicKeyRefusesPrivateKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	block, _ := pem.Decode(openssh)
-	utf16 := []byte{0xff, 0xfe}
+	wide := []byte{0xff, 0xfe}
 	for _, b := range openssh {
-		utf16 = append(utf16, b, 0)
+		wide = append(wide, b, 0)
 	}
 	for name, in := range map[string][]byte{
 		"OpenSSH":               openssh,
-		"OpenSSH in UTF-16":     utf16,
+		"OpenSSH in UTF-16":     wide,
 		"OpenSSH, no armor":     []byte(base64.StdEncoding.EncodeToString(block.Bytes)),
 		"OpenSSH, one line":     []byte(strings.ReplaceAll(string(openssh), "\n", " ")),
 		"RSA":                   pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}),
@@ -213,6 +232,19 @@ func TestReadPublicKey(t *testing.T) {
 			t.Errorf("reading %s: %v", p, err)
 		}
 	}
+	// What may be a key itself isn't repeated.
+	long := filepath.Join(dir, strings.Repeat("s3cret", 30))
+	for _, p := range []string{long, "s3cret\ns3cret", long + strings.Repeat("s3cret", 100)} {
+		if _, err := c.readPublicKey(p); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("reading %s: %v", p, err)
+		}
+	}
+	if err := os.Mkdir(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.readPublicKey(long); err == nil || !strings.Contains(err.Error(), "can't read the key from the file") {
+		t.Errorf("reading a folder with a long name: %v", err)
+	}
 	c.tokenFile = "-"
 	if _, err := c.readPublicKey("-"); err == nil || !strings.Contains(err.Error(), "can't both come from standard input") {
 		t.Errorf("the key and the token on stdin: %v", err)
@@ -241,7 +273,78 @@ func TestFindSSHKey(t *testing.T) {
 			t.Errorf("%q: %v, want %q", arg, err, want)
 		}
 	}
+	for _, arg := range []string{strings.Repeat("s3cret", 30), "s3cret\ns3cret"} {
+		if _, err := findSSHKey(keys, arg); err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "no such SSH key") {
+			t.Errorf("%q: %v", arg, err)
+		}
+	}
 	if _, err := findSSHKey(keys, "phone"); !strings.Contains(err.Error(), "b2  SHA256:BBB") || !strings.Contains(err.Error(), "c3  SHA256:CCC") {
 		t.Errorf("an ambiguous name doesn't list its keys: %v", err)
+	}
+}
+
+// TestSSHKeysPrivateArgument gives a private key as the argument itself, as
+// "$(cat id_ed25519)" does, whole and split by the shell. No output repeats
+// any of it.
+func TestSSHKeysPrivateArgument(t *testing.T) {
+	_, private := testKeyPair(t)
+	key := strings.TrimSpace(string(private))
+	for _, cmd := range []string{"add", "rm"} {
+		for name, args := range map[string][]string{
+			"whole":            {key},
+			"split":            strings.Fields(key),
+			"after --":         {"--", key},
+			"without its ends": {strings.Join(strings.Split(key, "\n")[1:3], "\n")},
+			"in a flag":        {"--" + key},
+		} {
+			r := runCLIInput(t, "", append([]string{"ssh-keys", cmd}, args...)...)
+			out := r.stdout + r.stderr
+			if r.code != command.ExitCodeUsage || !strings.Contains(out, "the arguments hold a private key") {
+				t.Errorf("%s, %s = %+v", cmd, name, r)
+			}
+			for _, part := range append(strings.Split(key, "\n"), "BEGIN") {
+				if strings.Contains(out, part) {
+					t.Errorf("%s, %s: the output repeats %q: %q", cmd, name, part, out)
+				}
+			}
+		}
+	}
+}
+
+// TestSSHKeysAddTyped: a person at a terminal is told what to do, and the
+// comment that is printed fits the server's limit for a name.
+func TestSSHKeysAddTyped(t *testing.T) {
+	e := newLoginEnv(t)
+	path, key := testKeyFile(t)
+	f := newFakeKeysServer(t)
+	f.set(key)
+	stdin, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	old := os.Stdin
+	os.Stdin = stdin
+	defer func() { os.Stdin = old }()
+	token := filepath.Join(e.tmp, "token")
+	if err := os.WriteFile(token, []byte(testToken(1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ui := cli.NewMockUi()
+	meta := command.NewMeta(t.Context(), "tidepool", "dev")
+	meta.Ui = ui
+	c := &SSHKeysAddCommand{sshKeysCommand: sshKeysCommand{apiCommand: apiCommand{Meta: *meta}}, stdinTerminal: func() bool { return true }}
+	if code := c.Run([]string{"-", "--server", f.URL, "--token-file", token}); code != 0 || !strings.Contains(ui.OutputWriter.String()+ui.ErrorWriter.String(), "Paste the public key, then press Ctrl-D") {
+		t.Errorf("add - = %d %q %q", code, ui.OutputWriter, ui.ErrorWriter)
+	}
+
+	// A comment longer than the server takes.
+	if err := os.WriteFile(path, []byte(key.PublicKey+" "+strings.Repeat("é", auth.MaxKeyName+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.reply = []func(http.ResponseWriter){answer(http.StatusOK, `{"items":[]}`)}
+	code, out := e.tick(e.keysRun(t.Context(), f, "add", path), sshKeysPoll)
+	if code != 0 || !strings.Contains(out, " "+strings.Repeat("é", auth.MaxKeyName)+"\n") {
+		t.Errorf("add with a long comment = %d %q", code, out)
 	}
 }

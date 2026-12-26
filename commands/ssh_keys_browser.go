@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -92,8 +91,9 @@ func (c *sshKeysCommand) inBrowser(done func([]gen.SSHKey) bool, late string) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if _, offline := errors.AsType[*netError](err); offline {
-			// A laptop between networks asks again.
+		if err != nil && retryable(err) {
+			// A laptop between networks asks again, as does one whose
+			// server is restarting behind a proxy.
 			continue
 		}
 		if err != nil {

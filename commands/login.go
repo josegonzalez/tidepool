@@ -368,8 +368,9 @@ func (c *LoginCommand) withCode(ctx context.Context, base string) (gen.CLILoginT
 		case <-every.C():
 		}
 		got, ready, err := c.collect(ctx, req.Id, gen.CLILoginCollect{CodeVerifier: verifier})
-		if _, offline := errors.AsType[*netError](err); offline && ctx.Err() == nil {
-			// A laptop between networks asks again.
+		if err != nil && ctx.Err() == nil && retryable(err) {
+			// A laptop between networks asks again, as does one whose
+			// server is restarting behind a proxy.
 			continue
 		}
 		if err != nil || ready {

@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,9 @@ type fakeKeysServer struct {
 	requests []string
 	// reply answers the lists of keys instead, once each.
 	reply []func(http.ResponseWriter)
+	// offline is whether each request for the keys, before it is sent,
+	// finds no network.
+	offline []bool
 }
 
 func newFakeKeysServer(t *testing.T, keys ...gen.SSHKey) *fakeKeysServer {
@@ -64,6 +68,26 @@ func (f *fakeKeysServer) set(keys ...gen.SSHKey) {
 	f.keys = keys
 }
 
+// unplugged is pollSignal on a machine without a network for each true in
+// offline, a request for the keys at a time. A server that closes the
+// connection wouldn't do, as Go's client sends a GET again by itself.
+type unplugged struct {
+	pollSignal
+	offline *[]bool
+}
+
+func (u *unplugged) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/api/me/keys" && len(*u.offline) > 0 {
+		off := (*u.offline)[0]
+		*u.offline = (*u.offline)[1:]
+		if off {
+			u.pollSignal <- struct{}{}
+			return nil, errors.New("network is unreachable")
+		}
+	}
+	return u.pollSignal.RoundTrip(r)
+}
+
 // keysRun runs ssh-keys add or rm in the background with e's clock and
 // browser.
 func (e *loginEnv) keysRun(ctx context.Context, f *fakeKeysServer, args ...string) *loginRun {
@@ -75,7 +99,7 @@ func (e *loginEnv) keysRun(ctx context.Context, f *fakeKeysServer, args ...strin
 	r := &loginRun{ui: cli.NewMockUi(), done: make(chan int, 1), polled: make(pollSignal, 100)}
 	meta := command.NewMeta(ctx, "tidepool", "dev")
 	meta.Ui = r.ui
-	base := sshKeysCommand{apiCommand: apiCommand{Meta: *meta, httpClient: &http.Client{Transport: r.polled}}, clock: e.clk}
+	base := sshKeysCommand{apiCommand: apiCommand{Meta: *meta, httpClient: &http.Client{Transport: &unplugged{r.polled, &f.offline}}}, clock: e.clk}
 	var c cli.Command = &SSHKeysAddCommand{sshKeysCommand: base}
 	if args[0] == "rm" {
 		c = &SSHKeysRmCommand{sshKeysCommand: base}
@@ -150,18 +174,15 @@ func testKeyFile(t *testing.T) (string, gen.SSHKey) {
 	return path, gen.SSHKey{Id: "K1", Name: &name, Type: "ssh-ed25519", Fingerprint: fingerprint, PublicKey: line}
 }
 
-func drop(w http.ResponseWriter) {
-	if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-		_ = conn.Close()
-	}
-}
-
 func TestSSHKeysAdd(t *testing.T) {
 	e := newLoginEnv(t)
 	path, key := testKeyFile(t)
 	f := newFakeKeysServer(t)
-	// The first list, then a network that goes away for a while.
-	f.reply = []func(http.ResponseWriter){nil, drop}
+	// The first list, then a network that goes away for a while, and a
+	// proxy whose server does.
+	f.offline = []bool{false, true, true}
+	f.reply = []func(http.ResponseWriter){nil, answer(http.StatusBadGateway, "<html>"), answer(http.StatusServiceUnavailable, ""),
+		answer(http.StatusTooManyRequests, `{"error":{"code":"rate_limited","message":"slow down"}}`), answer(http.StatusGatewayTimeout, "")}
 	r := e.keysRun(t.Context(), f, "add", path)
 	if page := e.page(); page != f.URL+"/account/keys" {
 		t.Errorf("opened %q", page)
@@ -170,6 +191,9 @@ func TestSSHKeysAdd(t *testing.T) {
 	code, out := e.tick(r, sshKeysPoll)
 	if code != 0 {
 		t.Fatalf("add = %d %q", code, out)
+	}
+	if len(f.offline) != 0 || len(f.reply) != 0 {
+		t.Errorf("the wait ended before %v and %d answers", f.offline, len(f.reply))
 	}
 	for _, want := range []string{key.PublicKey, key.Fingerprint, "signed in as ve", f.URL + "/account/keys", "Added the SSH key laptop"} {
 		if !strings.Contains(out, want) {

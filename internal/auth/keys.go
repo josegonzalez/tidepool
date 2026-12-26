@@ -23,7 +23,8 @@ const (
 	MaxKeysPerUser = 100
 	// MinRSABits is the smallest RSA key accepted.
 	MinRSABits = 2048
-	maxKeyName = 128
+	// MaxKeyName is the longest name of an SSH key, in characters.
+	MaxKeyName = 128
 )
 
 var (
@@ -99,7 +100,7 @@ func ParsePublicKey(text string) (ssh.PublicKey, string, string, error) {
 }
 
 func checkKeyName(v string) error {
-	if utf8.RuneCountInString(v) > maxKeyName || !utf8.ValidString(v) || strings.IndexFunc(v, unicode.IsControl) >= 0 {
+	if utf8.RuneCountInString(v) > MaxKeyName || !utf8.ValidString(v) || strings.IndexFunc(v, unicode.IsControl) >= 0 {
 		return &InputError{Field: "name", Msg: "must be at most 128 characters, without control characters"}
 	}
 	return nil

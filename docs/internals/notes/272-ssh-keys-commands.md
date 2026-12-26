@@ -6,7 +6,9 @@
 
 ## What was done
 
-The user's commands are `ssh-keys list`, `ssh-keys add` and `ssh-keys rm`, and the admins' `keys` commands stay as they are. `add` and `rm` finish on the Account page's SSH keys tab: they check the key or find it, open the page, and wait until the list of keys shows the change. `add` refuses a private key, and no request of either command carries a key. §7.23 and §7.26.2 are updated.
+The user's commands are `ssh-keys list`, `ssh-keys add` and `ssh-keys rm`, and the admins' `keys` commands stay as they are. `add` and `rm` finish on the Account page's SSH keys tab: they check the key or find it, open the page, and wait until the list of keys shows the change. `add` refuses a private key, and no request of either command carries a key. A private key given as the argument itself is refused by a look at the raw arguments in `Run`, before the flags are parsed, as the parser's errors repeat what it can't read. §7.23 and §7.26.2 are updated.
+
+A token limited to certain servers lists the account's keys, as `GET /api/me/keys` already allowed. §7.26.3 limits such a token's servers and registered hosts and said nothing of the account's own data, which it now does.
 
 ## Why
 

@@ -45,6 +45,9 @@ func (c *SSHKeysRmCommand) FlagSet() *flag.FlagSet { return c.flagSet(c.Name(), 
 
 // Run runs the command.
 func (c *SSHKeysRmCommand) Run(args []string) int {
+	if c.privateKeyArgument(args) {
+		return command.ExitCodeUsage
+	}
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
 		username, err := c.account()
 		if err != nil {

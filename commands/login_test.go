@@ -580,16 +580,18 @@ func TestLoginDeviceOffline(t *testing.T) {
 	drops := 0
 	f.collectReply = func(w http.ResponseWriter) {
 		drops++
-		if drops > 1 {
+		if drops > 2 {
 			f.collectReply = nil
+			answer(http.StatusBadGateway, "<html>")(w)
+			return
 		}
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err == nil {
 			_ = conn.Close()
 		}
 	}
-	if code, out := e.pollUntilDone(e.start(t.Context(), "--server", f.URL, "--device")); code != 0 {
-		t.Errorf("login = %d %q", code, out)
+	if code, out := e.pollUntilDone(e.start(t.Context(), "--server", f.URL, "--device")); code != 0 || drops != 3 {
+		t.Errorf("login = %d %q after %d", code, out, drops)
 	}
 }
 

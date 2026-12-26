@@ -2,13 +2,17 @@ package commands
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"golang.org/x/crypto/ssh"
@@ -44,6 +48,35 @@ func (c *apiCommand) sshKeys() ([]gen.SSHKey, error) {
 	return list.Items, nil
 }
 
+// holdsPrivateKey reports whether data has a private key in it. Windows
+// tools may write UTF-16, whose text has NULs between the characters.
+func holdsPrivateKey(data []byte) bool {
+	return privateKey.Match(bytes.ReplaceAll(data, []byte{0}, nil))
+}
+
+// privateKeyArgument refuses a private key given as arguments themselves,
+// as with "$(cat id_ed25519)", without repeating it. It looks at them
+// before the flags are parsed, since a flag that isn't one is repeated in
+// the parser's error, and at all of them together, since the shell may have
+// split the key.
+func (c *apiCommand) privateKeyArgument(args []string) bool {
+	if !holdsPrivateKey([]byte(strings.Join(args, " "))) {
+		return false
+	}
+	c.Ui.Error("the arguments hold a private key, which was not sent anywhere")
+	c.Ui.Info("It may now be in your shell's history. Pass the name of the public key's file, usually ending in .pub.")
+	return true
+}
+
+// maxShownArgument is the longest argument an error repeats.
+const maxShownArgument = 128
+
+// showable reports whether an error can repeat an argument: one that is
+// long or has several lines may be a key rather than the name of one.
+func showable(arg string) bool {
+	return utf8.RuneCountInString(arg) <= maxShownArgument && !strings.ContainsAny(arg, "\r\n")
+}
+
 // readPublicKey reads one SSH public key from the file at path, or from
 // stdin for -. A private key is refused, and no error repeats what was
 // read, since it may be one.
@@ -56,8 +89,14 @@ func (c *apiCommand) readPublicKey(path string) (sshPublicKey, error) {
 		}
 	} else {
 		from = path
+		if !showable(path) {
+			from = "the file"
+		}
 		f, err := os.Open(path) //nolint:gosec // G304: the user names the file
 		if err != nil {
+			if pe, ok := errors.AsType[*os.PathError](err); ok && !showable(path) {
+				return sshPublicKey{}, command.NewUserError("can't read the key: "+pe.Err.Error(), "Pass the name of the key's file, not the key itself.")
+			}
 			return sshPublicKey{}, command.NewUserError("can't read the key: "+err.Error(), "")
 		}
 		defer func() { _ = f.Close() }()
@@ -65,23 +104,27 @@ func (c *apiCommand) readPublicKey(path string) (sshPublicKey, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(in, maxKeyFile+1))
 	if err != nil {
-		return sshPublicKey{}, command.NewUserError("can't read the key: "+err.Error(), "")
+		if pe, ok := errors.AsType[*os.PathError](err); ok {
+			err = pe.Err
+		}
+		return sshPublicKey{}, command.NewUserError("can't read the key from "+from+": "+err.Error(), "")
 	}
 	return parsePublicKey(from, data)
 }
 
 // parsePublicKey returns the one public key data, read from from, holds.
 func parsePublicKey(from string, data []byte) (sshPublicKey, error) {
-	// Windows tools may write UTF-16, whose text has NULs between the
-	// characters.
-	if privateKey.Match(bytes.ReplaceAll(data, []byte{0}, nil)) {
+	if holdsPrivateKey(data) {
 		return sshPublicKey{}, command.NewUserError(from+" holds a private key, which was not sent anywhere",
 			"Pass the public key, usually the file of the same name ending in .pub. `ssh-keygen -y -f <private key>` prints it.")
 	}
 	if len(data) > maxKeyFile {
 		return sshPublicKey{}, command.NewUserError(from+" is too large to be an SSH public key", "Pass a file such as ~/.ssh/id_ed25519.pub.")
 	}
-	text := strings.TrimPrefix(string(data), "\ufeff")
+	text, ok := plainText(data)
+	if !ok {
+		return sshPublicKey{}, command.NewUserError(from+" isn't plain text", "Pass a file such as ~/.ssh/id_ed25519.pub.")
+	}
 	if strings.Contains(text, "BEGIN SSH2 PUBLIC KEY") {
 		return sshPublicKey{}, command.NewUserError(from+" holds a public key in the SSH2 format, not OpenSSH's",
 			"Convert it with `ssh-keygen -i -f <file>`.")
@@ -109,6 +152,28 @@ func parsePublicKey(from string, data []byte) (sshPublicKey, error) {
 	return sshPublicKey{Line: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), Fingerprint: fingerprint, Comment: strings.TrimSpace(comment)}, nil
 }
 
+// plainText returns data as text, without a byte order mark. Text in
+// UTF-16 has to start with one, as Windows PowerShell writes it.
+func plainText(data []byte) (string, bool) {
+	var order binary.ByteOrder
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		order = binary.LittleEndian
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		order = binary.BigEndian
+	default:
+		return strings.TrimPrefix(string(data), "\ufeff"), !bytes.Contains(data, []byte{0})
+	}
+	units := make([]uint16, 0, len(data)/2)
+	for unit := range slices.Chunk(data[2:], 2) {
+		if len(unit) < 2 {
+			return "", false
+		}
+		units = append(units, order.Uint16(unit))
+	}
+	return string(utf16.Decode(units)), true
+}
+
 // findSSHKey returns the key of keys that arg names: by its id, then by
 // its fingerprint, with or without SHA256:, then by its name. Names
 // aren't unique, so one that several keys have is refused.
@@ -133,6 +198,9 @@ func findSSHKey(keys []gen.SSHKey, arg string) (gen.SSHKey, error) {
 	}
 	switch len(named) {
 	case 0:
+		if !showable(arg) {
+			return gen.SSHKey{}, command.NewUserError("you have no such SSH key", hint)
+		}
 		return gen.SSHKey{}, command.NewUserError(fmt.Sprintf("you have no SSH key %q", arg), hint)
 	case 1:
 		return named[0], nil
