@@ -54,6 +54,36 @@ func TestRunWithin(t *testing.T) {
 	}
 }
 
+// TestRunFilesClosesAtTheEnd: the files of a command that was left stay open
+// until it ends.
+func TestRunFilesClosesAtTheEnd(t *testing.T) {
+	t.Parallel()
+	f, err := os.Create(filepath.Join(t.TempDir(), "out")) // #nosec G304 -- the test's own file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := exec.Command("/bin/sh", "-c", "read line")
+	stuck.Stdout = f
+	in, err := stuck.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := runWithin(ctx, runFiles(stuck, f, nil), time.Millisecond); !errors.Is(err, errStays) {
+		t.Fatalf("the command = %v", err)
+	}
+	if _, err := f.Stat(); err != nil {
+		t.Errorf("the file of a command that still runs: %v", err)
+	}
+	_ = in.Close()
+	eventually(t, "the file's close", func() bool {
+		_, err := f.Stat()
+		return errors.Is(err, os.ErrClosed)
+	})
+}
+
 // TestStuckDotfilesRunLetsGo: a dotfiles run whose command doesn't end once
 // a stop ended it lets go of what it holds: the next run starts, and an
 // upgrade may.
