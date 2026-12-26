@@ -268,10 +268,20 @@ func TestSuperviseCleansUpAfterDocker(t *testing.T) {
 	if hungUp(wr, nil) {
 		t.Error("an open pipe is hung up")
 	}
+	gone, stop := watchGone(wr)
 	_ = r.Close()
-	if runtime.GOOS == "linux" && !hungUp(wr) {
-		t.Error("a pipe whose reader went isn't hung up")
+	if runtime.GOOS == "linux" {
+		// A process that another test starts has the pipe's reading end
+		// too, until it runs its program.
+		select {
+		case <-gone:
+		case <-time.After(20 * time.Second):
+		}
+		if !hungUp(wr) {
+			t.Error("a pipe whose reader went isn't hung up")
+		}
 	}
+	stop()
 	_ = wr.Close()
 }
 
