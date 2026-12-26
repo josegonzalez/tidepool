@@ -202,7 +202,17 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		return "sshd isn't installed; wrote the SSH CA's key only", nil
 	}
 	mode := s.modeOf(SSHDConfig, 0o644)
-	block := []byte(sshdBlockBegin + "\n" + SSHDDirectives + sshdBlockEnd + "\n")
+	directives := SSHDDirectives
+	sshd, serr := s.sys.LookPath("sshd")
+	if serr == nil {
+		if err := s.readySSHD(ctx); err != nil {
+			return "", err
+		}
+		if s.knowsPenalties(ctx, sshd) {
+			directives += penaltyExemption
+		}
+	}
+	block := []byte(sshdBlockBegin + "\n" + directives + sshdBlockEnd + "\n")
 	where, conf := SSHDDropIn, withoutBlock(orig)
 	dropIn := includeRE.Match(orig)
 	if !dropIn {
@@ -210,10 +220,10 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		// before any Match.
 		where, conf = SSHDConfig, append(append([]byte{}, block...), conf...)
 	}
-	if sshd, err := s.sys.LookPath("sshd"); err == nil {
+	if serr == nil {
 		// The candidate is sshd_config with the settings at its top, as
 		// the drop-in, which its include reads first, puts them.
-		if err := s.checkSSHD(ctx, sshd, append(append([]byte{}, block...), withoutBlock(orig)...), mode); err != nil {
+		if err := s.checkCandidate(ctx, sshd, append(append([]byte{}, block...), withoutBlock(orig)...), mode, s.sys.Run); err != nil {
 			return "", err
 		}
 	}
@@ -225,7 +235,7 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		}
 		old, oerr := s.sys.ReadFile(SSHDDropIn)
 		oldMode := s.modeOf(SSHDDropIn, 0o644)
-		changed, err := s.writeSetting(SSHDDropIn, []byte(SSHDDirectives), oldMode)
+		changed, err := s.writeSetting(SSHDDropIn, []byte(directives), oldMode)
 		if err != nil {
 			return "", err
 		}
@@ -326,9 +336,9 @@ func (s steps) installIfMissing(ctx context.Context) (string, error) {
 // checks.
 const sshdCandidate = "/etc/ssh/.sshd_config.tidepool"
 
-// checkSSHD has sshd check the candidate configuration conf, written
-// beside sshd_config and removed after, once the machine has host keys.
-func (s steps) checkSSHD(ctx context.Context, sshd string, conf []byte, mode fs.FileMode) error {
+// readySSHD makes the machine's host keys when it has none, which sshd
+// needs to check its settings.
+func (s steps) readySSHD(ctx context.Context) error {
 	out := newTail(maxStepOutput)
 	if s.sup != nil {
 		// Not at once with the supervisor's start, which makes them too.
@@ -341,10 +351,11 @@ func (s steps) checkSSHD(ctx context.Context, sshd string, conf []byte, mode fs.
 	if err != nil {
 		return &outputError{err: err, output: out.String()}
 	}
-	return s.checkCandidate(ctx, sshd, conf, mode, s.sys.Run)
+	return nil
 }
 
-// checkCandidate is checkSSHD's check, with run to run sshd.
+// checkCandidate has sshd check the candidate configuration conf, written
+// beside sshd_config and removed after, with run to run sshd.
 func (s steps) checkCandidate(ctx context.Context, sshd string, conf []byte, mode fs.FileMode,
 	run func(ctx context.Context, out io.Writer, name string, args ...string) error) error {
 	if err := s.sys.WriteFile(sshdCandidate, conf, mode); err != nil {

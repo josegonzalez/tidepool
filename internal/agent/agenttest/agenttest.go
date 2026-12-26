@@ -4,7 +4,7 @@
 // commands: groupadd and useradd add their lines to /etc/group and
 // /etc/passwd and make the home, usermod sets a shell, a password, a
 // lock or an expiry date, sshd -T says which CA keys the settings
-// trust, ssh-keygen -A
+// trust and with -f /dev/null which options it knows, ssh-keygen -A
 // makes a host key, groupdel removes a group, getent reads the files
 // alone, id prints the groups, sudo -l knows no rule, sshd -t -f checks
 // its file exists, sshd -o PidFile=FILE starts a fake sshd daemon (its pid
@@ -49,6 +49,9 @@ type Machine struct {
 	// OnKill, when set before the machine is used, is called for each
 	// signal Kill sends.
 	OnKill func(pid int, sig syscall.Signal)
+	// Knows are lines sshd -T -f /dev/null prints, for the options the
+	// machine's sshd knows besides the usual ones.
+	Knows string
 	// handlers fake commands as tests say (Handle).
 	handlers map[string]func(ctx context.Context, out io.Writer, args []string) error
 }
@@ -236,6 +239,11 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		_ = os.WriteFile(m.Path(HostKeyPub), []byte(PublicHostKey+" root@machine\n"), 0o600)
 		return os.WriteFile(m.Path(HostKey), []byte("key\n"), 0o600)
 	case "sshd":
+		if a(0) == "-T" && a(1) == "-f" && a(2) == "/dev/null" {
+			// The options it knows, at their defaults.
+			_, err := io.WriteString(out, "port 22\n"+m.Knows)
+			return err
+		}
 		if i := slices.Index(args, "-f"); i >= 0 {
 			_, err := os.Stat(m.Path(a(i + 1)))
 			return err

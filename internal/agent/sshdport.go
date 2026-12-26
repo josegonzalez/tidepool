@@ -405,21 +405,30 @@ func blocks(a, b netip.AddrPort) bool {
 // blockers reports whether sshd's own sockets keep it from the address,
 // as when its settings name 0.0.0.0 and 127.0.0.1, whether one of them has
 // the address in it, and whether another process's listener keeps it from
-// it. sshd's IPv6 sockets never have the IPv4 addresses.
+// it. sshd's IPv6 sockets never have the IPv4 addresses, and nor does
+// another's when sshd listens on an IPv4 one: the kernel allows only one of
+// the two.
 func (s steps) blockers(addr string, sockets map[string]int) (own, has, other bool) {
 	a, err := netip.ParseAddrPort(addr)
 	if err != nil {
 		return false, false, false
 	}
+	otherFamily := false
 	for inode, l := range s.listeners() {
-		if _, ok := sockets[inode]; !ok {
-			other = other || blocks(l, a)
-		} else if l.Addr().Is4() == a.Addr().Is4() && blocks(l, a) {
+		_, ours := sockets[inode]
+		same := l.Addr().Unmap().Is4() == a.Addr().Is4()
+		switch {
+		case !blocks(l, a):
+		case ours && same:
 			own = true
 			has = has || l.Addr() == a.Addr() || l.Addr().IsUnspecified()
+		case !ours && same:
+			other = true
+		case !ours:
+			otherFamily = true
 		}
 	}
-	return own, has, other
+	return own, has, other || otherFamily && !own
 }
 
 // ownDoing reports whether only sshd's own sockets keep it from the

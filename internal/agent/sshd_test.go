@@ -119,7 +119,7 @@ func TestSSHDStepMakesHostKeys(t *testing.T) {
 	if _, err := s.sshd(t.Context(), []string{testCAKey}); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.Ran(); len(got) < 2 || got[0] != "ssh-keygen -A" || got[1] != "sshd -t -f "+sshdCandidate {
+	if got := m.Ran(); len(got) < 3 || got[0] != "ssh-keygen -A" || got[1] != "sshd -T -f /dev/null" || got[2] != "sshd -t -f "+sshdCandidate {
 		t.Errorf("ran %q", got)
 	}
 	// With keys, none are made.

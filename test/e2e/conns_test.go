@@ -14,7 +14,7 @@ import (
 // and beside a real sshd, in containers of the servers' image: with
 // Docker's default capabilities, as the Docker example provider's
 // servers have, and with SYS_PTRACE too, as root on a virtual machine
-// has.
+// has. In another it runs TestPenaltiesWithSSHD.
 func stepConnections(t *testing.T, _ *suite, placed func()) {
 	placed()
 	// In a folder of the module's, which a Docker in a virtual machine
@@ -32,16 +32,24 @@ func stepConnections(t *testing.T, _ *suite, placed func()) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	bin := filepath.Join(dir, "agent.test")
 	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + dockerArch(t)}, "go", "test", "-c", "-trimpath", "-o", bin, "../../internal/agent")
-	for name, args := range map[string][]string{"default": nil, "ptrace": {"--cap-add", "SYS_PTRACE"}} {
+	const ends, penalties = "TestEndConnectionsWithSSHD", "TestPenaltiesWithSSHD"
+	for name, c := range map[string]struct {
+		test, env string
+		args      []string
+	}{
+		"default":   {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1"},
+		"ptrace":    {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--cap-add", "SYS_PTRACE"}},
+		"penalties": {test: penalties, env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			container := fmt.Sprintf("tidepool-e2e-conns-%s-%d", name, os.Getpid())
 			t.Cleanup(func() { _ = exec.Command("docker", "container", "rm", "--force", container).Run() })
 			args := append([]string{"run", "--rm", "--init", "--name", container, "--pids-limit", "512",
 				// The test connects from ::1 too, which Docker can turn off.
-				"--sysctl", "net.ipv6.conf.lo.disable_ipv6=0"}, args...)
-			args = append(args, "--env", "TIDEPOOL_TEST_REAL_SSHD=1", "--volume", bin+":/agent.test:ro", "--entrypoint", "/agent.test", image,
-				"-test.run", "^TestEndConnectionsWithSSHD$", "-test.v", "-test.timeout", "2m")
+				"--sysctl", "net.ipv6.conf.lo.disable_ipv6=0"}, c.args...)
+			args = append(args, "--env", c.env, "--volume", bin+":/agent.test:ro", "--entrypoint", "/agent.test", image,
+				"-test.run", "^"+c.test+"$", "-test.v", "-test.timeout", "2m")
 			out, err := exec.Command("docker", args...).CombinedOutput()
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)

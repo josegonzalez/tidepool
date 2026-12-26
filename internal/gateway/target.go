@@ -89,11 +89,14 @@ func (r *Refusal) Error() string { return "gateway: " + r.Message }
 
 // Refusal codes.
 const (
-	CodeNoServer      = "no_server"
-	CodeNotRunning    = "not_running"
-	CodeAgentOffline  = "agent_offline"
-	CodeTooMany       = "too_many_connections"
-	CodeHopFailed     = "hop_failed"
+	CodeNoServer     = "no_server"
+	CodeNotRunning   = "not_running"
+	CodeAgentOffline = "agent_offline"
+	CodeTooMany      = "too_many_connections"
+	CodeHopFailed    = "hop_failed"
+	// CodeTurnedAway is an sshd that closed the connection before SSH
+	// started, as it does for a while after failed logins.
+	CodeTurnedAway    = "sshd_turned_away"
 	CodeUserDisabled  = "user_disabled"
 	CodeNotAllowed    = "not_allowed"
 	CodeAuthFailed    = "auth_failed"
