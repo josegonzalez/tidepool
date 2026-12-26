@@ -21,6 +21,10 @@ env:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
     runs-on: ubuntu-latest
     steps:
       # GitHub's runners have CPUs of different speeds, so a job's time is
@@ -49,6 +53,8 @@ jobs:
           version: 2026.12.2
           sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
           install_args: go golangci-lint shellcheck bats
+      - name: Measure
+        run: bash .github/measure.sh
       # The Go and golangci-lint caches are keyed by commit and restored by
       # prefix, newest first, so each run on main saves the packages it
       # compiled. Only runs on main save them; pull requests restore main's
@@ -136,6 +142,12 @@ jobs:
 
       # Builds use the unpacked module sources; leaving the zips out of the
       # saved Go cache makes it smaller.
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-test-${{ matrix.copy }}
+          path: ~/measure/
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
@@ -222,6 +234,8 @@ jobs:
           version: 2026.12.2
           sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
           install_args: go
+      - name: Measure
+        run: bash .github/measure.sh
       - name: Restore Go modules and build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -261,6 +275,12 @@ jobs:
       # them fails, and prints each suite's output under its task's name.
       - name: Docker provider, OpenTofu Docker module and end-to-end suite against real containers
         run: "mise run test:docker ::: test:tofu-docker ::: e2e"
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-docker-provider
+          path: ~/measure/
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
@@ -303,6 +323,8 @@ jobs:
           version: 2026.12.2
           sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
           install_args: go node
+      - name: Measure
+        run: bash .github/measure.sh
       - name: Restore Go modules and build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -355,6 +377,12 @@ jobs:
             test/ui/playwright-report/
           if-no-files-found: ignore
 
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-ui
+          path: ~/measure/
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
