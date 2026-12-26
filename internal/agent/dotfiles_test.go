@@ -310,7 +310,7 @@ func TestMaskSecrets(t *testing.T) {
 		t.Errorf("a value that overlaps itself = %q", got)
 	}
 	// Text known to be cut at its start.
-	if got := maskText("2 and a hunter2", values, true); got != "*** ***" {
+	if got := maskText("2 and a hunter2", values, true, ""); got != "*** ***" {
 		t.Errorf("cut text = %q", got)
 	}
 	// A short guess of a value's end says nothing, right or wrong.

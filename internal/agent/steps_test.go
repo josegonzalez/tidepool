@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -265,6 +266,12 @@ func TestSetupScriptStepOutput(t *testing.T) {
 	}
 	if detail(errors.New("plain")) != "plain" {
 		t.Error("a plain error's detail")
+	}
+	// What was said around a command's failure is said, and its output once.
+	err = fmt.Errorf("the step ran out of time after 2m0s: %w", fmt.Errorf("setting the account's login shell: %w",
+		&outputError{err: errors.New("usermod failed: exit status 1"), output: "locked"}))
+	if msg, output := details(err); msg != "the step ran out of time after 2m0s: setting the account's login shell: usermod failed: exit status 1" || output != "locked" {
+		t.Errorf("details = %q, %q", msg, output)
 	}
 }
 
