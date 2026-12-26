@@ -353,7 +353,7 @@ func TestHomeSeederFetchesSecrets(t *testing.T) {
 		t.Fatalf("a preview kept %q, %v", o.secretFiles(ada(false)), err)
 	}
 	res, err := h.apply(t.Context(), ada(false), false, nil)
-	if got := o.secretFiles(ada(false)); !slices.Equal(got, []string{"machine x password pw", secretValue, secretValue}) {
+	if got := o.secretFiles(ada(false)); !slices.Equal(got, []string{"machine x password pw", secretValue}) {
 		t.Errorf("the secret files kept = %d values", len(got))
 	}
 	if state, _ := os.ReadFile(filepath.Join(o.stateDir, secretFilesName)); !strings.Contains(string(state), `"seed_paths":["/home/ada/.cert","/home/ada/.npmrc"]`) ||
@@ -363,7 +363,7 @@ func TestHomeSeederFetchesSecrets(t *testing.T) {
 	// The secrets step's next run replaces its own, and leaves the
 	// seed's.
 	o.setSecretFiles(ada(false), nil)
-	if got := o.secretFiles(ada(false)); !slices.Equal(got, []string{secretValue, secretValue}) {
+	if got := o.secretFiles(ada(false)); !slices.Equal(got, []string{secretValue}) {
 		t.Errorf("after a run without secret refs, kept %d values", len(got))
 	}
 	if err != nil || res.WrittenCount != 3 || res.SkippedCount != 1 || res.Skipped[0].Path != ".mine" ||

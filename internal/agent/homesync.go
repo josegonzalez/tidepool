@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -51,6 +52,10 @@ type ExecSyncRunner struct {
 	// Credential is whether the worker gets the owner's uid and gid,
 	// which needs root; a test leaves it off.
 	Credential bool
+	// Log is told of a worker that doesn't end once it was killed.
+	Log *slog.Logger
+	// stays is how long such a one is waited for; writersWait when 0.
+	stays time.Duration
 }
 
 // Run implements HomeSyncRunner.
@@ -96,7 +101,7 @@ func (r ExecSyncRunner) Run(ctx context.Context, job homesync.Job, uid, gid int,
 	// It has nothing left to do.
 	late := time.AfterFunc(commandWait, cancel)
 	defer late.Stop()
-	werr := runWithin(ctx, cmd.Wait, writersWait)
+	werr := warnLeft(r.Log, HomeSyncCommand, runWithin(ctx, cmd.Wait, cmp.Or(r.stays, writersWait)))
 	if errors.Is(werr, errStays) {
 		// Its answer stands, and stderr may still change.
 		return res, derr

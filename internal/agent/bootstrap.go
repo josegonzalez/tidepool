@@ -523,8 +523,14 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	report := func(status gen.BootstrapStatus, head, tail string) {
 		// The owner's secrets never leave in a step's line (§7.19),
 		// whichever step printed them: masked before anything is cut.
-		secrets := b.steps.owner.secretValues(p.Account)
+		secrets, unread := b.steps.owner.maskValues(p.Account)
 		head, tail = maskSecrets(head, secrets), maskSecrets(tail, secrets)
+		// The owner's own steps left out what their commands printed, and
+		// the secrets step's success is the agent's own words.
+		if unread != nil && tail != "" && !slices.Contains(ownerStepNames, step) &&
+			(step != gen.Secrets || status != gen.BootstrapStatusSucceeded) {
+			tail = leftOut(unread)
+		}
 		head, tail = keepStart(head, maxReportedError), keepEnd(tail, maxStepOutput)
 		b.out.sendRaw(tunnel.MessageStep, fit(tunnel.MaxStepBody, head, tail, func(d string) any {
 			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home, DotfilesPending: pending}

@@ -193,13 +193,11 @@ func (o *ownerSteps) noteSecretFiles(a gen.AgentAccount, values, written, holdin
 	if o == nil {
 		return nil
 	}
-	o.secretFiles(a)
 	o.fileMu.Lock()
 	defer o.fileMu.Unlock()
+	h := o.held(a, fromSecrets)
 	for _, v := range holding {
-		if maskable(v) && !slices.Contains(o.files[fromSecrets], string(v)) {
-			o.files[fromSecrets] = append(o.files[fromSecrets], string(v))
-		}
+		h.add(v)
 	}
 	if o.stateDir == "" || !said {
 		return nil
@@ -471,15 +469,16 @@ func (o *ownerSteps) seenValues(uid int) []string {
 }
 
 // valuesSince are the account's secrets now and those a command started
-// with, which it may print either of.
-func (o *ownerSteps) valuesSince(a gen.AgentAccount, start []string) []string {
+// with, which it may print either of, with maskValues' error.
+func (o *ownerSteps) valuesSince(a gen.AgentAccount, start []string) ([]string, error) {
 	out := slices.Clone(start)
-	for _, v := range o.secretValues(a) {
+	values, unread := o.maskValues(a)
+	for _, v := range values {
 		if !slices.Contains(out, v) {
 			out = append(out, v)
 		}
 	}
-	return out
+	return out, unread
 }
 
 // secretFilesResult is what writing the secret files did.

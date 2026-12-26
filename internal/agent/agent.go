@@ -262,7 +262,7 @@ func New(o Options) (*Agent, error) {
 		o.Arch = runtime.GOARCH
 	}
 	if o.System == nil {
-		o.System = HostSystem{OutputDir: o.StateDir}
+		o.System = HostSystem{OutputDir: o.StateDir, Log: a.log}
 	}
 	a.out = &sender{}
 	a.sshd = newSSHDSupervisor(o.System, o.StateDir, a.clock, a.log, Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
@@ -279,15 +279,15 @@ func New(o Options) (*Agent, error) {
 	}
 	run, write, remove := a.boot.steps.owner.run, seeder.write, execRemover(o.Executable)
 	a.boot.steps.owner.run = func(ctx context.Context, acct gen.AgentAccount, c OwnerCommand, out io.Writer) error {
-		return a.warnStays(run(ctx, acct, c, out))
+		return warnLeft(a.log, c.Name, run(ctx, acct, c, out))
 	}
 	seeder.write = func(ctx context.Context, acct gen.AgentAccount, home string, dryRun bool, allow map[string]bool, r io.Reader) (homeseed.Result, error) {
 		res, err := write(ctx, acct, home, dryRun, allow, r)
-		return res, a.warnStays(err)
+		return res, warnLeft(a.log, HomeWriteCommand, err)
 	}
 	a.boot.steps.owner.remove = func(ctx context.Context, acct gen.AgentAccount, home string, req homeseed.RemoveRequest) ([]homeseed.Removal, error) {
 		res, err := remove(ctx, acct, home, req)
-		return res, a.warnStays(err)
+		return res, warnLeft(a.log, HomeWriteCommand, err)
 	}
 	seeder.held, seeder.wrote = a.boot.steps.owner.setSeedSecretFiles, a.boot.steps.owner.seedWrote
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
@@ -295,7 +295,7 @@ func New(o Options) (*Agent, error) {
 	a.boot.sshdDone = a.keys.report
 	runner := o.HomeSync
 	if runner == nil {
-		runner = ExecSyncRunner{Executable: o.Executable, Credential: true}
+		runner = ExecSyncRunner{Executable: o.Executable, Credential: true, Log: a.log}
 	}
 	a.sync = &syncer{runner: runner, clock: a.clock, log: a.log}
 	a.stop.clock = a.clock
@@ -345,15 +345,6 @@ func (a *Agent) checkStateDir() error {
 	a.log.Warn("agent: the state directory was open to other users; made it private", slog.String("dir", a.dir),
 		slog.String("was", fi.Mode().Perm().String()))
 	return nil
-}
-
-// warnStays logs a process of the owner's that was left, as it can't be
-// collected (errStays), and returns err.
-func (a *Agent) warnStays(err error) error {
-	if errors.Is(err, errStays) {
-		a.log.Warn("agent: went on without a process of the owner's", slog.String("error", err.Error()))
-	}
-	return err
 }
 
 // removeOutputs removes the command output files an earlier agent left

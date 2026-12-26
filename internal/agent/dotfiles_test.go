@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -111,12 +112,13 @@ func (f *ownerFake) probe(c OwnerCommand, out io.Writer) error {
 			return errors.New("exit status 1")
 		}
 		return os.Rename(f.m.Path(paths[0]), f.m.Path(paths[1]))
-	case `test -f "$1" && test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`:
-		b, rerr := os.ReadFile(f.m.Path(paths[0]))
-		if rerr != nil || len(b) > 65536 {
-			return errors.New("exit status 1")
+	case printFile:
+		if err != nil {
+			return exitStatus(goneStatus)
 		}
-		_, _ = out.Write(b)
+		if b, rerr := os.ReadFile(f.m.Path(paths[0])); rerr == nil && len(b) <= 65536 {
+			_, _ = out.Write(b)
+		}
 		return nil
 	case `"$1" read-configuration --workspace-folder "$2" --container-id "$3" --include-merged-configuration 2>/dev/null`:
 		if f.config == "" {
@@ -132,6 +134,12 @@ func (f *ownerFake) probe(c OwnerCommand, out io.Writer) error {
 	}
 	return nil
 }
+
+// exitStatus is a command that exited with that status.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e exitStatus) ExitCode() int { return int(e) }
 
 func (f *ownerFake) lines() []string {
 	f.mu.Lock()
@@ -640,9 +648,15 @@ func TestSecretFilesAreMasked(t *testing.T) {
 	if got := again.secretValues(a); !slices.Equal(got, []string{"//registry/:_authToken=tok_new\n", "//registry/:_authToken=tok_new"}) {
 		t.Errorf("values read again = %q", got)
 	}
+	// Only those that are gone are looked for again, as their home may
+	// not have been mounted yet.
 	probes := len(f.probed())
-	if again.secretValues(a); len(f.probed()) != probes || probes != 6 {
-		t.Errorf("the files were read %d times, then again", probes)
+	if again.secretValues(a); len(f.probed()) != probes+3 || probes != 6 {
+		t.Errorf("the files were read %d times, then %d", probes, len(f.probed())-probes)
+	}
+	m.Write("/home/ada/tiny", "not-tiny")
+	if got := again.secretValues(a); !slices.Contains(got, "not-tiny") {
+		t.Errorf("values with a file that came back = %q", got)
 	}
 	// A home seed's secret files are kept beside them, and read again
 	// by an agent that started since, though its secrets step wrote its

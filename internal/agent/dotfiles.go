@@ -50,10 +50,18 @@ const (
 	devcontainerTimeout = 30 * time.Minute
 	// cleanTimeout bounds removing what a failed clone left.
 	cleanTimeout = time.Minute
-	// readSecretsTimeout bounds reading what the secret files hold. It
-	// comes on top of a refresh's own limit, which must end before the
-	// control server takes it for lost.
+	// readSecretTimeout bounds reading one secret file, and
+	// readSecretsTimeout all that are read at once, which comes on top of
+	// a refresh's own limit, and that must end before the control server
+	// takes the refresh for lost. What was read by then is kept.
+	readSecretTimeout  = 5 * time.Second
 	readSecretsTimeout = 20 * time.Second
+	// readAgainWait is how long after a read that took too long the next
+	// may start: each step's line asks for the values.
+	readAgainWait = 30 * time.Second
+	// readStays is how long a killed read is waited for: nothing depends
+	// on its end.
+	readStays = 2 * time.Second
 	// maxDotfiles bounds GET /agent/dotfiles's answer: a 64 KiB script,
 	// more once escaped.
 	maxDotfiles = 1 << 20
@@ -77,6 +85,9 @@ type OwnerCommand struct {
 	Env []string
 	// Groups are the account's other groups.
 	Groups []uint32
+	// Reads is whether the command only reads: it is killed at once when
+	// its context ends, and waited for only readStays then.
+	Reads bool
 	// Stdin is what the command reads; nothing when empty.
 	Stdin string
 }
@@ -136,14 +147,19 @@ func execOwnerWait(dir string, asked, stays time.Duration) OwnerRunner {
 		}
 		cmd.WaitDelay = commandWait
 		setProcessGroup(cmd)
-		askFirst(cmd, asked)
+		wait := stays
+		if c.Reads {
+			wait = min(stays, readStays)
+		} else {
+			askFirst(cmd, asked)
+		}
 		switch euid := os.Geteuid(); {
 		case euid == 0:
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: c.Groups} // #nosec G115 -- checked above 0.
 		case euid != a.Uid:
 			return fmt.Errorf("the agent runs as uid %d, so it can't run commands as uid %d", euid, a.Uid)
 		}
-		err = runWithin(ctx, cmd.Run, stays)
+		err = runWithin(ctx, cmd.Run, wait)
 		copyTail(out, f.Name())
 		return err
 	}
@@ -169,10 +185,10 @@ type ownerSteps struct {
 	stateDir string
 	// now names a folder moved aside; the real time when nil.
 	now func() time.Time
-	// fileMu guards files: what each account's secret files hold, for
-	// masking, nil until the secrets step set it or it was read.
+	// fileMu guards files: what the account's secret files hold, for
+	// masking, by the step that keeps them.
 	fileMu   sync.Mutex
-	files    map[string][]string
+	files    map[string]*heldFiles
 	filesUID int
 	// seen are the values kept for masking after others took their
 	// place (remember), oldest first, of the account seenUID.
@@ -239,27 +255,24 @@ func (o *ownerSteps) setSeedSecretFiles(a gen.AgentAccount, files map[string][]b
 // keepSecretFiles replaces the secret files a step keeps for masking
 // for the account: what they hold, for this process, and where they
 // are, in the state folder, for the next. kept are the paths of files
-// an earlier step wrote that are still there, which are read as the
-// account for what they hold.
+// an earlier step wrote that are still there, which are read later, as
+// the account, for what they hold (heldValues).
 func (o *ownerSteps) keepSecretFiles(a gen.AgentAccount, from string, files map[string][]byte, kept []string) error {
 	if o == nil {
 		return nil
 	}
-	paths, values := slices.Clone(kept), o.readSecretFiles(a, kept)
+	h := &heldFiles{unread: slices.Clone(kept)}
+	paths := slices.Clone(kept)
 	for rel, v := range files {
 		paths = append(paths, path.Join("/home/"+a.Login, rel))
-		if maskable(v) {
-			values = append(values, string(v))
-		}
+		h.add(v)
 	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	o.fileMu.Lock()
 	defer o.fileMu.Unlock()
-	if o.files == nil || o.filesUID != a.Uid {
-		o.files, o.filesUID = map[string][]string{}, a.Uid
-	}
-	o.files[from] = values
+	o.held(a, from)
+	o.files[from] = h
 	st := o.secretFilesState(a)
 	*st.of(from) = paths
 	return o.saveSecretFiles(st)
@@ -276,61 +289,163 @@ func (o *ownerSteps) secretFilesState(a gen.AgentAccount) secretFilesState {
 	return st
 }
 
-// secretFiles is what the account's secret files hold: what the secrets
-// step and the home seed wrote, or, for those an agent that started
-// since didn't write, what the files hold now, read as the account.
-func (o *ownerSteps) secretFiles(a gen.AgentAccount) []string {
-	out := []string{}
-	for _, from := range []string{fromSecrets, fromSeed} {
-		// held is what is kept of the step's files, with fileMu held.
-		held := func() ([]string, bool) {
-			if o.files == nil || o.filesUID != a.Uid {
-				o.files, o.filesUID = map[string][]string{}, a.Uid
-			}
-			values, ok := o.files[from]
-			return values, ok
-		}
-		o.fileMu.Lock()
-		values, ok := held()
-		if !ok {
-			st := o.secretFilesState(a)
-			// Without the lock: the owner's files are read by a process of
-			// theirs, which they can hold up.
-			o.fileMu.Unlock()
-			read := o.readSecretFiles(a, *st.of(from))
-			o.fileMu.Lock()
-			// What a step wrote meanwhile is newer.
-			if values, ok = held(); !ok {
-				values = read
-				o.files[from] = values
-			}
-		}
-		out = append(out, values...)
-		o.fileMu.Unlock()
-	}
-	return out
+// heldFiles is what is known of the secret files one step keeps.
+type heldFiles struct {
+	// values is what those written or read since the agent started hold,
+	// when it is text worth masking.
+	values []string
+	// unread are the paths of those still to read. A file that is gone
+	// stays among them, as its home may only not be mounted yet.
+	unread []string
+	// late is why the last read was cut short, and again when the next
+	// may start.
+	late  error
+	again time.Time
 }
 
-// readSecretFiles reads the files as the account, within
-// readSecretsTimeout, and returns what those that are text worth masking
-// hold.
-func (o *ownerSteps) readSecretFiles(a gen.AgentAccount, paths []string) []string {
-	values := []string{}
-	if o.run == nil || len(paths) == 0 {
-		return values
+// held is what is kept of the step's files for the account, at first the
+// paths in the state folder, with fileMu held.
+func (o *ownerSteps) held(a gen.AgentAccount, from string) *heldFiles {
+	if o.files == nil || o.filesUID != a.Uid {
+		o.files, o.filesUID = map[string]*heldFiles{}, a.Uid
 	}
+	h := o.files[from]
+	if h == nil {
+		st := o.secretFilesState(a)
+		h = &heldFiles{unread: slices.Clone(*st.of(from))}
+		o.files[from] = h
+	}
+	return h
+}
+
+// heldValues is what the account's secret files hold: what the secrets
+// step and the home seed wrote, and what those they wrote before the agent
+// started hold now, read as the account. The error says which file is
+// there and couldn't be read, so its values aren't among them: the next
+// call reads it again, one that took too long after readAgainWait.
+func (o *ownerSteps) heldValues(a gen.AgentAccount) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readSecretsTimeout)
 	defer cancel()
-	for _, p := range paths {
-		var out bytes.Buffer
-		err := o.run(ctx, a, OwnerCommand{Dir: "/", Name: "/bin/sh", Args: []string{"-c", `test -f "$1" && test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`, "sh", p},
-			Env: []string{"PATH=" + ownerPath}, Groups: o.groups(a.Login)}, &out)
-		if err == nil && maskable(out.Bytes()) {
-			values = append(values, out.String())
+	out := []string{}
+	var unread error
+	for _, from := range []string{fromSecrets, fromSeed} {
+		values, err := o.heldOf(ctx, a, from)
+		out = append(out, values...)
+		if unread == nil {
+			unread = err
 		}
 	}
-	return values
+	return out, unread
 }
+
+// heldOf is heldValues of the files one step keeps.
+func (o *ownerSteps) heldOf(ctx context.Context, a gen.AgentAccount, from string) ([]string, error) {
+	o.fileMu.Lock()
+	defer o.fileMu.Unlock()
+	for {
+		h := o.held(a, from)
+		if len(h.unread) == 0 {
+			return h.values, nil
+		}
+		if h.late != nil && o.time().Before(h.again) {
+			return h.values, h.late
+		}
+		paths := slices.Clone(h.unread)
+		// Without the lock: the owner's files are read by a process of
+		// theirs, which they can hold up.
+		o.fileMu.Unlock()
+		read, late, err := o.readSecretFiles(ctx, a, paths)
+		o.fileMu.Lock()
+		if o.held(a, from) != h {
+			// The step wrote its files anew meanwhile.
+			continue
+		}
+		for p, v := range read {
+			h.unread = slices.DeleteFunc(h.unread, func(u string) bool { return u == p })
+			h.add([]byte(v))
+		}
+		h.late = nil
+		if late {
+			h.late, h.again = err, o.time().Add(readAgainWait)
+		}
+		return h.values, err
+	}
+}
+
+// add takes what a file holds, if it is worth masking.
+func (h *heldFiles) add(v []byte) {
+	if maskable(v) && !slices.Contains(h.values, string(v)) {
+		h.values = append(h.values, string(v))
+	}
+}
+
+// time is the time now.
+func (o *ownerSteps) time() time.Time {
+	if o.now != nil {
+		return o.now()
+	}
+	return time.Now()
+}
+
+// printFile prints the file at "$1", nothing for one that can't hold text
+// worth masking, and exits with goneStatus when there is none. It fails
+// when it can't tell.
+const printFile = `if test -f "$1"; then
+  n=$(wc -c < "$1") || exit 1
+  test "$n" -le 65536 || exit 0
+  exec cat -- "$1"
+fi
+test ! -e "$1" || exit 0
+test ! -L "$1" || exit 3
+case $(ls -d -- "$1" 2>&1) in
+*"No such file"* | *"Not a directory"*) exit 3 ;;
+esac
+exit 1`
+
+// goneStatus is printFile's exit status for a file that isn't there.
+const goneStatus = 3
+
+// readSecretFiles reads the files as the account, each within
+// readSecretTimeout, and returns what those hold that it could read, by
+// path. A file that is gone is left out. The error is of the first that is
+// there and couldn't be read, and late is whether one took too long, after
+// which no more are read.
+func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, paths []string) (read map[string]string, late bool, err error) {
+	if o.run == nil {
+		return nil, false, nil
+	}
+	read = map[string]string{}
+	for _, p := range paths {
+		fctx, cancel := context.WithTimeout(ctx, readSecretTimeout)
+		var out bytes.Buffer
+		rerr := o.run(fctx, a, OwnerCommand{Dir: "/", Name: "/bin/sh", Args: []string{"-c", printFile, "sh", p},
+			Env: []string{"PATH=" + ownerPath, "LC_ALL=C"}, Groups: o.groups(a.Login), Reads: true}, &out)
+		late = rerr != nil && (fctx.Err() != nil || errors.Is(rerr, errStays))
+		cancel()
+		var exit interface{ ExitCode() int }
+		switch {
+		case rerr == nil:
+			read[p] = out.String()
+			continue
+		case errors.As(rerr, &exit) && exit.ExitCode() == goneStatus:
+			continue
+		case errors.Is(rerr, errStays):
+		case late:
+			rerr = errors.New("reading it took too long")
+		}
+		if err == nil || late {
+			err = fmt.Errorf("the agent couldn't read the secret file %s to mask what it holds: %w", p, rerr)
+		}
+		if late {
+			return read, true, err
+		}
+	}
+	return read, false, err
+}
+
+// leftOut stands for what a command printed when not all of the owner's
+// secrets are known, so it can't be masked.
+func leftOut(unread error) string { return "what it printed is left out: " + unread.Error() }
 
 // secretValues are the account's secrets worth masking, longest first:
 // the values of its secret variables and what its secret files hold,
@@ -338,8 +453,16 @@ func (o *ownerSteps) readSecretFiles(a gen.AgentAccount, paths []string) []strin
 // is and without the space around it, as a command that
 // prints one often leaves it.
 func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
+	values, _ := o.maskValues(a)
+	return values
+}
+
+// maskValues are secretValues, with why they aren't all of them when a
+// secret file couldn't be read: what a command printed must not leave the
+// agent then.
+func (o *ownerSteps) maskValues(a gen.AgentAccount) ([]string, error) {
 	if o == nil {
-		return nil
+		return nil, nil
 	}
 	var out []string
 	add := func(v string) {
@@ -353,14 +476,15 @@ func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
 		_, v, _ := strings.Cut(kv, "=")
 		add(v)
 	}
-	for _, v := range o.secretFiles(a) {
+	files, unread := o.heldValues(a)
+	for _, v := range files {
 		add(v)
 	}
 	for _, v := range o.seenValues(a.Uid) {
 		add(v)
 	}
 	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
-	return out
+	return out, unread
 }
 
 // maskSecrets replaces each of values in text with "***", values that
@@ -544,6 +668,8 @@ type ownerRun struct {
 	// the longest's length.
 	secrets []string
 	longest int
+	// unread is why the secrets aren't all known, nil when they are.
+	unread error
 	// note is told each command before it runs, when set.
 	note func(what string)
 	res  ownerResult
@@ -551,12 +677,18 @@ type ownerRun struct {
 }
 
 func (o *ownerSteps) begin(a gen.AgentAccount, home string) *ownerRun {
-	r := &ownerRun{o: o, a: a, home: home, env: o.env(a, home), groups: o.groups(a.Login), secrets: o.secretValues(a),
-		out: newTail(maxStepOutput)}
+	r := &ownerRun{o: o, a: a, home: home, env: o.env(a, home), groups: o.groups(a.Login), out: newTail(maxStepOutput)}
+	r.learn()
+	return r
+}
+
+// learn takes the account's secrets as they are now beside those the run
+// knows.
+func (r *ownerRun) learn() {
+	r.secrets, r.unread = r.o.valuesSince(r.a, r.secrets)
 	for _, v := range r.secrets {
 		r.longest = max(r.longest, len(v))
 	}
-	return r
 }
 
 // cmd is a command of the owner's.
@@ -597,7 +729,8 @@ func (r *ownerRun) script(ctx context.Context, what, dir, text string) bool {
 }
 
 // exec is do for a command made already. What the command prints is
-// masked whole, before the run's output keeps its end.
+// masked whole, before the run's output keeps its end, or left out when
+// not all secrets are known.
 func (r *ownerRun) exec(ctx context.Context, what string, c OwnerCommand) bool {
 	if ctx.Err() != nil {
 		r.res.failed = append(r.res.failed, what+" didn't run: the time ran out")
@@ -606,10 +739,23 @@ func (r *ownerRun) exec(ctx context.Context, what string, c OwnerCommand) bool {
 	if r.note != nil {
 		r.note(what)
 	}
+	// The secrets it starts with and those it ends with, which a refresh
+	// may have put in their place, must all be known.
+	if r.unread != nil {
+		r.learn()
+	}
+	unread := r.unread
 	raw := newTail(maxStepOutput + r.longest)
 	err := r.o.run(ctx, r.a, c, raw)
-	r.secrets = r.o.valuesSince(r.a, r.secrets)
-	_, _ = io.WriteString(r.out, maskOutput(raw, r.secrets))
+	r.learn()
+	if unread == nil {
+		unread = r.unread
+	}
+	text := maskOutput(raw, r.secrets)
+	if unread != nil && text != "" {
+		text = maskSecrets(what, r.secrets) + ": " + leftOut(unread) + "\n"
+	}
+	_, _ = io.WriteString(r.out, text)
 	switch {
 	case err == nil:
 		r.res.done = append(r.res.done, what)
@@ -628,7 +774,7 @@ func (r *ownerRun) end(ctx context.Context) (ownerResult, error) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ownerResult{}, ctx.Err()
 	}
-	r.secrets = r.o.valuesSince(r.a, r.secrets)
+	r.learn()
 	// Each command's output was masked as it came, untrimmed.
 	r.res.output = strings.TrimSpace(r.out.String())
 	for _, list := range [][]string{r.res.done, r.res.failed} {
@@ -1123,7 +1269,7 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 	// The output is masked already, and what heads it is masked here,
 	// the run's own error among it, before either is cut.
 	message := func(status gen.BootstrapStatus, head, tail string) []byte {
-		secrets = o.valuesSince(acct, secrets)
+		secrets, _ = o.valuesSince(acct, secrets)
 		head, tail = keepStart(maskSecrets(head, secrets), maxReportedError), keepEnd(tail, maxStepOutput)
 		return fit(tunnel.MaxDotfilesBody, head, tail, func(d string) any {
 			return gen.AgentDotfilesMessage{Run: run, Status: status, Detail: &d}

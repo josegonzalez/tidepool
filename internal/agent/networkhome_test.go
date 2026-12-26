@@ -592,7 +592,10 @@ func TestBooterUnmountsWhatAFailedAttemptLeft(t *testing.T) {
 		b.m.Write(mountInfo, homeMountInfo)
 		return errors.New("signal: killed")
 	})
-	b.m.Handle("umount", func(context.Context, io.Writer, []string) error {
+	b.m.Handle("umount", func(ctx context.Context, _ io.Writer, _ []string) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("the unmount has no limit")
+		}
 		b.m.Write(mountInfo, rootMountInfo)
 		return nil
 	})

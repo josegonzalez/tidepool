@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -131,12 +132,6 @@ func TestStuckHomeWriteFreesTheSecrets(t *testing.T) {
 	eventually(t, "the refresh's end", func() bool { return len(e.sent(tunnel.MessageSecrets)) == 1 })
 	start(2)
 	stillRuns(t, first)
-	if err := a.warnStays(&staysError{}); !errors.Is(err, errStays) {
-		t.Errorf("the error = %v", err)
-	}
-	if !strings.Contains(e.agentLg.String(), "went on without a process of the owner's") {
-		t.Error("nothing was logged")
-	}
 }
 
 // TestStuckRemovalFailsTheRefresh: a refresh that can't remove the files of
@@ -202,21 +197,120 @@ func TestStuckReadOfSecretFiles(t *testing.T) {
 	}
 }
 
-// TestSecretFileThatIsAPipe: a named pipe in a secret file's place isn't
-// read, which would wait for a writer.
-func TestSecretFileThatIsAPipe(t *testing.T) {
+// TestReadSecretFiles: what isn't a file with text worth masking holds
+// nothing to mask, a named pipe among them, which would wait for a writer;
+// a file that is gone is left out; and one that can't be read is an error
+// and keeps no other from being read.
+func TestReadSecretFiles(t *testing.T) {
 	t.Parallel()
 	me := gen.AgentAccount{Login: "ada", Uid: os.Geteuid(), Gid: os.Getegid()}
 	dir := t.TempDir()
-	pipe, file := filepath.Join(dir, "pipe"), filepath.Join(dir, "file")
-	if err := errors.Join(syscall.Mkfifo(pipe, 0o600), os.WriteFile(file, []byte("its-value"), 0o600)); err != nil {
+	in := func(name string) string { return filepath.Join(dir, name) }
+	if err := errors.Join(syscall.Mkfifo(in("pipe"), 0o600), os.WriteFile(in("file"), []byte("its-value"), 0o600),
+		os.WriteFile(in("big"), make([]byte, 65537), 0o600), os.Mkdir(in("dir"), 0o700), os.Symlink("none", in("link")),
+		os.WriteFile(in("closed"), []byte("closed-value"), 0), os.Mkdir(in("hidden"), 0)); err != nil {
 		t.Fatal(err)
 	}
 	o := &ownerSteps{sys: HostSystem{Root: agenttest.New(t).Root}, run: execOwner(t.TempDir())}
-	got := make(chan []string, 1)
-	go func() { got <- o.readSecretFiles(me, []string{pipe, file}) }()
-	if v := within(t, "the values", got); !slices.Equal(v, []string{"its-value"}) {
-		t.Errorf("values = %q", v)
+	read, late, err := o.readSecretFiles(t.Context(), me, []string{in("pipe"), in("big"), in("dir"), in("link"), in("none"), in("file/none"), in("file")})
+	if want := map[string]string{in("pipe"): "", in("big"): "", in("dir"): "", in("file"): "its-value"}; !maps.Equal(read, want) || late || err != nil {
+		t.Errorf("read %q, %v, %v; want %q", read, late, err, want)
+	}
+	if os.Geteuid() == 0 {
+		return // root reads everything
+	}
+	for _, name := range []string{"closed", "hidden/file"} {
+		read, late, err := o.readSecretFiles(t.Context(), me, []string{in(name), in("file")})
+		if want := map[string]string{in("file"): "its-value"}; !maps.Equal(read, want) || late || err == nil || !strings.Contains(err.Error(), in(name)) {
+			t.Errorf("%s: read %q, %v, %v; want %q", name, read, late, err, want)
+		}
+	}
+}
+
+// TestUnreadSecretFileLeavesTheOutputOut: while a secret file can't be
+// read, what the owner's commands and a step print is left out and the
+// reason said, and once it can be, it is masked.
+func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
+	t.Parallel()
+	o, m, f := newOwner(t, &gen.AgentDotfiles{Script: "cat ~/.npmrc\n"})
+	o.stateDir = t.TempDir()
+	at := time.Unix(1000, 0)
+	o.now = func() time.Time { return at }
+	a := ada(false)
+	if err := o.saveSecretFiles(secretFilesState{UID: a.Uid, Paths: []string{"/home/ada/.a", "/home/ada/.npmrc"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.Write("/home/ada/.a", "first-value")
+	m.Write("/home/ada/.npmrc", "tok_abc")
+	f.on = func(_ context.Context, _ string, _ OwnerCommand, out io.Writer) error {
+		_, _ = io.WriteString(out, "first-value and tok_abc")
+		return nil
+	}
+	b := newBooter(t)
+	b.steps.owner = o
+	b.m.Handle(setupScriptName, func(_ context.Context, out io.Writer, _ []string) error {
+		_, _ = io.WriteString(out, "first-value and tok_abc")
+		return errors.New("exit status 1")
+	})
+	stops := func(why error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.onProbe = func(line string) error {
+			if strings.HasSuffix(line, "/.npmrc") {
+				return why
+			}
+			return nil
+		}
+	}
+	try := func(want ...string) {
+		t.Helper()
+		res, err := o.runDotfiles(t.Context(), a, nil)
+		if err != nil || !res.ok() || strings.Contains(res.output, "value") || strings.Contains(res.output, "tok_abc") {
+			t.Errorf("the run = %+v, %v", res, err)
+		}
+		for _, w := range want {
+			if !strings.Contains(res.output, w) {
+				t.Errorf("the output %q doesn't say %q", res.output, w)
+			}
+		}
+	}
+	const out = "what it printed is left out: the agent couldn't read the secret file /home/ada/.npmrc"
+	stops(errors.New("exit status 1"))
+	try(out, "exit status 1")
+	stops(nil)
+	try("*** and ***")
+
+	// One that took too long isn't read again at once.
+	o.files = nil
+	stops(&staysError{})
+	try(out, errStays.Error())
+	stops(nil)
+	f.reset()
+	try(out)
+	if n := len(f.probed()); slices.ContainsFunc(f.probed(), func(l string) bool { return strings.HasSuffix(l, ".npmrc") }) {
+		t.Errorf("read again at once, %d probes", n)
+	}
+	if got := o.secretValues(a); !slices.Contains(got, "first-value") {
+		t.Errorf("the values read before = %q", got)
+	}
+	at = at.Add(readAgainWait)
+	try("*** and ***")
+	at = at.Add(-readAgainWait)
+
+	// A bootstrap step's output is left out too.
+	o.files = nil
+	stops(errors.New("exit status 1"))
+	b.plan(t.Context(), testPlan("r1", gen.SetupScript))
+	b.wire.waitFor(t, tunnel.MessageBootstrap, 1)
+	said := false
+	for _, s := range b.wire.waitFor(t, tunnel.MessageStep, 2) {
+		if strings.Contains(s, "tok_abc") {
+			t.Errorf("a step's line = %s", s)
+		}
+		said = said || strings.Contains(s, "what it printed is left out")
+	}
+	if !said {
+		t.Error("the step doesn't say its output is left out")
 	}
 }
 

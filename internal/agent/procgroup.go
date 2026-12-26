@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os/exec"
 	"syscall"
 	"time"
@@ -46,7 +47,8 @@ func askFirst(cmd *exec.Cmd, wait time.Duration) {
 
 // errStays is a command that hasn't ended long after its context did: it
 // was killed and can't be collected, as when another process of the
-// owner's traces it. It runs nothing any more.
+// owner's traces it. It runs nothing any more, but one stuck in a system
+// call, as a write to a network filesystem, may still finish that call.
 var errStays = errors.New("the process was killed and can't be collected; another process may be tracing it")
 
 // staysError is errStays with why the command was killed, and what else
@@ -77,6 +79,14 @@ func runWithin(ctx context.Context, run func() error, wait time.Duration) error 
 	case <-late.C:
 		return &staysError{also: []error{ctx.Err()}}
 	}
+}
+
+// warnLeft logs a command, what, that was left (errStays), and returns err.
+func warnLeft(log *slog.Logger, what string, err error) error {
+	if log != nil && errors.Is(err, errStays) {
+		log.Warn("agent: went on without a process that doesn't end", slog.String("command", what), slog.String("error", err.Error()))
+	}
+	return err
 }
 
 // groupEnds waits until the process group has no process left, at most

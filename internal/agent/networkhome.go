@@ -512,6 +512,10 @@ func (b *booter) networkMount(ctx context.Context, p gen.AgentBootstrap) (string
 	return out, err
 }
 
+// umountTimeout bounds unmounting what a failed mount script left, which
+// holds up the bootstrap run and a stop's unmount.
+const umountTimeout = 30 * time.Second
+
 // unmountFailed unmounts what a failed attempt of the mount script left
 // mounted at home, as a script killed by its time limit may, when
 // nothing was mounted there before the step began, so neither the next
@@ -526,7 +530,11 @@ func (b *booter) unmountFailed(ctx context.Context, home string, before bool) {
 	}
 	umount, err := b.steps.sys.LookPath("umount")
 	if err == nil {
-		err = b.steps.run(context.WithoutCancel(ctx), umount, home)
+		// On its own limit: also after the run was ended, and a mount whose
+		// server doesn't answer can hold it up.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), umountTimeout)
+		err = b.steps.run(uctx, umount, home)
+		cancel()
 	}
 	if err != nil {
 		b.log.Warn("agent: unmounting what a failed mount script left failed", slog.String("home", home), slog.String("error", err.Error()))

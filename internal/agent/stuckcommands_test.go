@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,9 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/exectest"
+	"github.com/josegonzalez/tidepool/internal/homesync"
+	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -126,5 +130,102 @@ func TestDotfilesStepWaitsWithinItsLimit(t *testing.T) {
 	end()
 	if got := try(ended); !errors.Is(got.err, context.Canceled) {
 		t.Errorf("ended = %+v", got)
+	}
+}
+
+// strayProcess has TestStrayProcess be a command that leaves its process
+// group, so its killing misses it, and writes its pid to that file.
+const strayProcess = "TIDEPOOL_TEST_STRAY"
+
+// TestStrayProcess is the command of TestLeftCommands.
+func TestStrayProcess(t *testing.T) { //nolint:paralleltest // a process of its own
+	file := os.Getenv(strayProcess)
+	if file == "" {
+		t.Skip("started by TestLeftCommands")
+	}
+	group, err := syscall.Getpgid(os.Getppid())
+	if err == nil {
+		err = syscall.Setpgid(0, group)
+	}
+	if err == nil {
+		err = os.WriteFile(file+".new", []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}
+	if err == nil {
+		err = os.Rename(file+".new", file)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Minute)
+}
+
+// TestLeftCommands: a command of the agent's own and a sync worker that
+// don't end once they were killed are left, with a warning.
+func TestLeftCommands(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func(ctx context.Context, log *slog.Logger, command string) error{
+		"command": func(ctx context.Context, log *slog.Logger, command string) error {
+			err := HostSystem{OutputDir: t.TempDir(), Log: log, stays: time.Millisecond}.Run(ctx, io.Discard, command)
+			if !errors.Is(err, errStays) || !errors.Is(err, context.Canceled) {
+				t.Errorf("the command = %v", err)
+			}
+			return err
+		},
+		"worker": func(ctx context.Context, log *slog.Logger, command string) error {
+			_, err := ExecSyncRunner{Executable: command, Log: log, stays: time.Millisecond}.Run(ctx, homesync.Job{Root: "/"}, 0, 0, nil)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			command, file := filepath.Join(dir, "command"), filepath.Join(dir, "pid")
+			exectest.Write(t, command, "#!/bin/sh\n"+strayProcess+"='"+file+"' exec '"+exe+"' -test.run '^TestStrayProcess$'\n")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			logs := &logtest.Buffer{}
+			done := make(chan error, 1)
+			go func() { done <- run(ctx, slog.New(slog.NewTextHandler(logs, nil)), command) }()
+			pid := 0
+			eventually(t, "the process", func() bool {
+				b, _ := os.ReadFile(file) // #nosec G304 -- the test's own file.
+				pid, _ = strconv.Atoi(string(b))
+				return pid > 0
+			})
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+			cancel()
+			if err := within(t, "the end", done); err == nil {
+				t.Error("it succeeded")
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Errorf("the process was waited for: %v", err)
+			}
+			if !strings.Contains(logs.String(), "went on without a process that doesn't end") {
+				t.Errorf("logged %q", logs.String())
+			}
+		})
+	}
+}
+
+// TestAgentLogsWhatItLeaves: the agent logs a process of the owner's that
+// it goes on without, whichever of its runners left it.
+func TestAgentLogsWhatItLeaves(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	a, err := New(Options{URL: e.url + "/", CAPEM: e.pki.TLSCAPEM(), StateDir: t.TempDir(), JoinToken: e.joinToken, Clock: e.clock,
+		Logger:   slog.New(slog.NewJSONHandler(e.agentLg, nil)),
+		OwnerRun: func(context.Context, gen.AgentAccount, OwnerCommand, io.Writer) error { return &staysError{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.boot.steps.owner.run(t.Context(), ada(false), OwnerCommand{Name: "git"}, io.Discard); !errors.Is(err, errStays) {
+		t.Errorf("the command = %v", err)
+	}
+	if got := e.agentLg.String(); !strings.Contains(got, "went on without a process that doesn't end") || !strings.Contains(got, `"git"`) {
+		t.Errorf("logged %q", got)
 	}
 }
