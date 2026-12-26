@@ -756,6 +756,13 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 			return err
 		}
 	}
+	// Nothing is left to push: what the provider takes from here isn't the
+	// owner's to pay.
+	if err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		return s.accrueTx(ctx, tx, v.ID, StateTerminated, s.clock.Now().UTC())
+	}); err != nil {
+		return err
+	}
 	// The volumes are detached first, where the provider can, and kept.
 	if err := s.detachVolumes(ctx, v); err != nil {
 		return err

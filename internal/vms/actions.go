@@ -678,7 +678,8 @@ func (s *Service) Terminate(ctx context.Context, id string) (VM, jobs.Job, error
 
 // ForceTerminate is Terminate that doesn't push a sync home: the
 // server's write lease is dropped, audited as home.lease_force, and
-// changes it didn't push are lost. For admins.
+// changes it didn't push are lost. One that is terminating already, and
+// has yet to push, goes on without the push. For admins.
 func (s *Service) ForceTerminate(ctx context.Context, id string) (VM, jobs.Job, error) {
 	return s.terminate(ctx, id, true)
 }
@@ -686,13 +687,31 @@ func (s *Service) ForceTerminate(ctx context.Context, id string) (VM, jobs.Job, 
 func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, jobs.Job, error) {
 	from := []State{StatePending, StateProvisioning, StateBootstrapping, StateRunning, StateStopping, StateStopped, StateFailed}
 	var job jobs.Job
-	before := func(tx *sql.Tx, prev VM) error { return s.syncTerminateTx(ctx, tx, prev, force, false) }
+	if force {
+		from = append(from, StateTerminating)
+	}
+	before := func(tx *sql.Tx, prev VM) error {
+		if prev.State == StateTerminating {
+			if due, err := finalPushDueTx(ctx, tx, prev.ID); err != nil {
+				return err
+			} else if !due {
+				return ErrState
+			}
+		}
+		return s.syncTerminateTx(ctx, tx, prev, force, false)
+	}
 	v, err := s.transitionChecked(ctx, id, from, StateTerminating, "vm.terminate", before,
 		s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever()))
 	if err != nil {
 		return VM{}, jobs.Job{}, err
 	}
 	s.terminated(ctx, v, job)
+	if force {
+		// The job may wait to try the push again.
+		if _, err := s.queue.Wake(ctx, job.ID); err != nil {
+			s.log.Error("vms: waking a forced terminate's job", "vm", v.ID, "error", err.Error())
+		}
+	}
 	return v, job, nil
 }
 
@@ -746,10 +765,48 @@ func (s *Service) cancelPending(ctx context.Context, id, keep string) error {
 
 // StopFor stops a running or bootstrapping server for the system, for
 // reason, as its idle or lifetime timer (§7.7.2) or a quota says.
-// Audited as vm.stop with the system as actor and the reason.
+// Audited as vm.stop with the system as actor and the reason. A server
+// whose terminate is trying to push its sync home goes on with that, and
+// stops instead of running again should the push keep failing; there is no
+// job for it.
 func (s *Service) StopFor(ctx context.Context, id, reason string) (VM, jobs.Job, error) {
 	v, job, _, err := s.actFor(ctx, id, StateStopping, sysAction{reason: reason})
+	if errors.Is(err, ErrState) {
+		if ok, serr := s.stopInstead(ctx, id, reason); ok || serr != nil {
+			return v, jobs.Job{}, serr
+		}
+	}
 	return v, job, err
+}
+
+// stopInstead has the server's terminate under way stop it, as a system
+// terminate does, when its home can't be pushed. Audited as vm.stop by
+// the system with the reason and what it depends on. It reports false for a
+// terminate that has nothing to push, or does so already.
+func (s *Service) stopInstead(ctx context.Context, id, reason string) (bool, error) {
+	ok := false
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		ok = false
+		res, err := tx.ExecContext(ctx, `UPDATE vms SET sync_system = 1 WHERE id = ? AND state = ? AND sync_system = 0
+			AND accrued_at IS NOT NULL`, id, StateTerminating)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		ok = true
+		v, err := get(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.rec.RecordTx(audit.WithActor(ctx, audit.System), tx, audit.Entry{Action: "vm.stop", Target: target(v),
+			Details: map[string]any{"reason": reason, "if": "sync_unpushed"}}); err != nil {
+			return err
+		}
+		return s.eventTx(ctx, tx, id, "sync", "the server stops ("+reason+") if its terminate can't push the home")
+	})
+	return ok && err == nil, err
 }
 
 // TerminateFor terminates a server for the system, for reason, as

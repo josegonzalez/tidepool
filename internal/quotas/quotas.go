@@ -123,7 +123,8 @@ const (
 var LiveStates = []string{"pending", "provisioning", "bootstrapping", "running", "stopping"}
 
 // AccruingStates are the server states in which a server's instance
-// accrues hours and its hourly cost.
+// accrues hours and its hourly cost. One that is terminating does too
+// while its sync home is still to be pushed: its cost period is open.
 var AccruingStates = []string{"bootstrapping", "running", "stopping"}
 
 // Quota is a quota in effect for a user.

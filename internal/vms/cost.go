@@ -11,8 +11,12 @@ import (
 )
 
 // The cost ledger (§7.21.2): a server accrues its instance's hours, and
-// the hourly rate its provider last reported, while it has a live
-// instance (quotas.AccruingStates). accrued_at marks when its open
+// the hourly rate its provider last reported, while it has a
+// live instance: in quotas.AccruingStates, and while a terminate tries to
+// push its sync home, as the owner's programs run on meanwhile
+// (finalPushDueTx). A terminate with nothing to push ends the period at
+// once, so an owner doesn't pay for a provider that is slow to destroy
+// the instance. accrued_at marks when its open
 // period started; the period is closed into cost_ledger rows, one per
 // UTC month it spans, when the server leaves those states and when its
 // rate changes. Volumes accrue their monthly rates once they arrive
@@ -28,18 +32,33 @@ func (s *Service) accrueTx(ctx context.Context, tx *sql.Tx, id string, to State,
 	if err := tx.QueryRowContext(ctx, `SELECT accrued_at FROM vms WHERE id = ?`, id).Scan(&open); err != nil {
 		return err
 	}
+	on := accrues(to)
+	if to == StateTerminating {
+		var err error
+		if on, err = finalPushDueTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
 	switch {
-	case open.Valid && !accrues(to):
+	case open.Valid && !on:
 		if err := s.closePeriodTx(ctx, tx, id, now); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE vms SET accrued_at = NULL WHERE id = ?`, id)
 		return err
-	case !open.Valid && accrues(to):
+	case !open.Valid && on:
 		_, err := tx.ExecContext(ctx, `UPDATE vms SET accrued_at = ? WHERE id = ?`, now, id)
 		return err
 	}
 	return nil
+}
+
+// finalPushDueTx reports whether the server holds its sync home's write
+// lease with a finished restore, so its terminate pushes the home first.
+func finalPushDueTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var due bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_homes WHERE lease_vm_id = ? AND lease_ready = 1)`, id).Scan(&due)
+	return due, err
 }
 
 // closePeriodTx writes the server's open period, from accrued_at to now,
