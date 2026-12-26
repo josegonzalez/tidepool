@@ -34,10 +34,6 @@ const maxID = 1<<32 - 2
 // idsScript prints the uid and gid it runs as, with nothing but the shell.
 const idsScript = `while read -r k r e x; do case "$k" in Uid:) u=$e;; Gid:) echo "$u $e"; exit 0;; esac; done < /proc/self/status; exit 1`
 
-// removeSocketScript removes the socket $1 and its folder, which holds
-// nothing else.
-const removeSocketScript = `PATH=/usr/sbin:/usr/bin:/sbin:/bin; rm -f -- "$1" && rmdir -- "${1%/*}"`
-
 // errIDs means the container didn't say who its remote user is.
 var errIDs = errors.New("the devcontainer didn't say which uid its remote user has")
 
@@ -85,18 +81,6 @@ func (p Plan) SetsAgent() bool {
 // container, whatever its containerEnv says.
 func (p *Plan) UseAgent(socket string) {
 	p.EnvFile = append(slices.Clip(p.EnvFile), agentVar+"="+socket+"\n"...)
-}
-
-// RemoveSocket removes the agent socket at the path in the container, and
-// its folder, as the remote user, in at most dockerTimeout, even once ctx
-// is done.
-func (p Plan) RemoveSocket(ctx context.Context, socket string, run func(ctx context.Context, docker string, args ...string) ([]byte, error)) {
-	if run == nil {
-		run = RunDocker
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dockerTimeout)
-	defer cancel()
-	_, _ = run(ctx, p.Path, p.scriptArgs(removeSocketScript, socket)...)
 }
 
 // errCgroup means a container's processes can't be told from others.

@@ -10,15 +10,19 @@ A session with a forwarded agent gets a socket in the container. Tidepool's agen
 
 "For that session alone" isn't kept between sessions of the same user: they run as one uid, and nothing on Linux keeps the programs of one uid from each other's sockets. The PRD and the user docs say so.
 
-Agents reach the container on every server. `containerSockets.off` is where a setting would turn that off, and sessions then say what they said before.
+`ssh -A` is all it takes, on every server.
 
 ## Why
+
+The user decided that `ssh -A` is enough, as on any other server, though the repository's code runs as the remote user and can use the agent while such a session is open. The docs explain that, and how to reach the server itself instead.
 
 The lead chose this over the two other ways, that `remoteEnv` wins, and that no path stays the same for old `tmux` panes, since every session would then share the agent.
 
 - `sh` can't listen on a socket, so a relay started with `docker exec` needs a binary of ours in every container, which fails on one that is read-only or `noexec`.
 - A mounted folder is fixed when a container is made, so one that is there, or that the owner rebuilds by hand, wouldn't have it.
 - An agent that kept the listener would end every session's agent when it restarts.
+
+The agent removes the socket, once the session's connection to it is closed, rather than the session with a `docker exec` at its end. Every command with `ssh -A` waited for that one, up to 10 seconds when Docker hangs, and a session that was killed left its folder.
 
 The helper is a process of its own since the container decides what its paths lead to, and may hold up whoever opens them. It is closed to tracing before it enters, because a container that shares the server's process ids and runs as its root has the helper's uid, and could otherwise take over the threads that are still root's.
 

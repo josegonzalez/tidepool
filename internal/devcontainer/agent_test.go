@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -59,19 +58,6 @@ func TestUseAgent(t *testing.T) {
 	if string(p.EnvFile) != "A=1\nSSH_AUTH_SOCK=/tmp/tidepool-agent-0a/agent.sock\n" || !p.SetsAgent() {
 		t.Errorf("env file = %q", p.EnvFile)
 	}
-	// It is removed though the session's context ended.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var ran []string
-	p.RemoveSocket(ctx, socket, func(ctx context.Context, _ string, args ...string) ([]byte, error) {
-		ran = args
-		return nil, ctx.Err()
-	})
-	if !slices.Equal(ran[len(ran)-3:], []string{removeSocketScript, "sh", socket}) {
-		t.Errorf("ran %q", ran)
-	}
-	p.Path = filepath.Join(t.TempDir(), "none")
-	p.RemoveSocket(ctx, socket, nil)
 }
 
 func TestCgroups(t *testing.T) {

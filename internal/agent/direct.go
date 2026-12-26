@@ -98,7 +98,7 @@ type directSessions struct {
 	homeNotice func() string
 	// agentSocket makes a socket for the owner's SSH agent in their
 	// devcontainer (containerSockets.open).
-	agentSocket func(ctx context.Context, uid int, r directsession.AgentRequest) (directsession.AgentAccepted, *os.File, error)
+	agentSocket func(ctx context.Context, uid int, r directsession.AgentRequest) (*directsession.AgentSocket, error)
 	// shellOutput, when set, keeps what a usermod that failed printed, and
 	// drops it for "".
 	shellOutput func(a gen.AgentAccount, printed string)

@@ -67,12 +67,12 @@ func TestMountHelper(t *testing.T) {
 // TestSocketHelper is the helper in the tests.
 func TestSocketHelper(t *testing.T) {
 	f := strings.Fields(os.Getenv(socketHelper))
-	if len(f) != 3 {
+	if len(f) < 3 {
 		t.Skip("run by TestContainerSocket")
 	}
 	uid, _ := strconv.Atoi(f[0])
 	gid, _ := strconv.Atoi(f[1])
-	_ = ServeContainerSocket(uid, gid, f[2])
+	_ = ServeContainerSocket(uid, gid, f[2], len(f) == 4)
 }
 
 // TestRootGiver gives up root for its uid and shows what it has left.
@@ -160,12 +160,15 @@ func TestContainerSocket(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ln, dir, err := runSocketHelper(ns, uid, gid, name, func(args ...string) *exec.Cmd {
-			c := exec.Command("/proc/self/exe", "-test.run=^TestSocketHelper$") // #nosec G204 -- the test's own binary.
-			c.Env = []string{socketHelper + "=" + args[2] + " " + args[4] + " " + args[6], noRaceSleep}
-			return c
-		})
-		_ = ns.Close()
+		t.Cleanup(func() { _ = ns.Close() })
+		help := func(j socketJob) (*os.File, string, error) {
+			return runSocketHelper(ns, j, func(args ...string) *exec.Cmd {
+				c := exec.Command("/proc/self/exe", "-test.run=^TestSocketHelper$") // #nosec G204 -- the test's own binary.
+				c.Env = []string{socketHelper + "=" + strings.Join(append([]string{args[2], args[4], args[6]}, args[7:]...), " "), noRaceSleep}
+				return c
+			})
+		}
+		ln, dir, err := help(socketJob{uid: uid, gid: gid, name: name})
 		if wantErr != "" {
 			if err == nil || !strings.Contains(err.Error(), wantErr) {
 				t.Errorf("%s: %v", how, err)
@@ -215,6 +218,14 @@ func TestContainerSocket(t *testing.T) {
 		<-accepted
 		_ = c.Close()
 		_ = l.Close()
+		// Another user's stays, the user's own goes, and then there is none.
+		for _, u := range []int{uid + 5, uid, uid} {
+			_, _, err := help(socketJob{uid: u, gid: gid, name: name, remove: true})
+			_, serr := os.Lstat(filepath.Dir(inside))
+			if err != nil || errors.Is(serr, fs.ErrNotExist) != (u == uid) {
+				t.Errorf("%s: removed as %d: %v, %v", how, u, err, serr)
+			}
+		}
 	}
 }
 

@@ -57,7 +57,7 @@ var containerGroup = "0::/docker/" + containerID
 // agentSetup is a Server whose AgentSocket is open, and options of a
 // session with a forwarded agent that asks it: the container's inspect
 // answers for it, and its ids are 1000 and 1001.
-func agentSetup(t *testing.T, open func(ctx context.Context, uid int, r AgentRequest) (AgentAccepted, *os.File, error)) (WrapOptions, func() (string, string), *dockerCalls, *Server) {
+func agentSetup(t *testing.T, open func(ctx context.Context, uid int, r AgentRequest) (*AgentSocket, error)) (WrapOptions, func() (string, string), *dockerCalls, *Server) {
 	t.Helper()
 	o, output, calls := containerSetup(t, goodRecord(), map[string]string{"SSH_CONNECTION": "127.0.0.1 1 127.0.0.1 22", "SSH_AUTH_SOCK": echoAgent(t)})
 	inspect := o.Inspect
@@ -103,15 +103,29 @@ func needsLinux(t *testing.T) {
 }
 
 // socketAt has the agent make a socket at path.
-func socketAt(path string) (AgentAccepted, *os.File, error) {
+func socketAt(path string) (*AgentSocket, error) {
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
-		return AgentAccepted{}, nil, err
+		return nil, err
 	}
 	ln.SetUnlinkOnClose(false)
 	defer func() { _ = ln.Close() }()
 	f, err := ln.File()
-	return AgentAccepted{Path: path, PID: 42, Cgroups: []string{containerGroup}}, f, err
+	return &AgentSocket{Listener: f, Remove: func(context.Context) { _ = os.Remove(path) },
+		AgentAccepted: AgentAccepted{Path: path, PID: 42, Cgroups: []string{containerGroup}}}, err
+}
+
+// removed waits until the socket at path was removed.
+func removed(t *testing.T, path string) {
+	t.Helper()
+	for by := time.Now().Add(20 * time.Second); ; runtime.Gosched() {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(by) {
+			t.Fatal("the socket wasn't removed")
+		}
+	}
 }
 
 // planned is a session of the options in the container.
@@ -147,10 +161,10 @@ func TestAgentReachesTheContainer(t *testing.T) {
 	needsLinux(t)
 	path := filepath.Join(shortDir(t), "in")
 	var asked atomic.Value
-	o, output, calls, _ := agentSetup(t, func(_ context.Context, uid int, r AgentRequest) (AgentAccepted, *os.File, error) {
+	o, output, calls, _ := agentSetup(t, func(_ context.Context, uid int, r AgentRequest) (*AgentSocket, error) {
 		asked.Store(r)
 		if uid != os.Getuid() {
-			return AgentAccepted{}, nil, errors.New("another's")
+			return nil, errors.New("another's")
 		}
 		return socketAt(path)
 	})
@@ -185,7 +199,7 @@ func TestAgentReachesTheContainer(t *testing.T) {
 	if _, err := io.ReadFull(c, one); err != nil {
 		t.Fatal(err)
 	}
-	w.endAgent(t.Context())
+	w.agent.close()
 	if _, err := c.Read(one); err != io.EOF {
 		t.Errorf("an open connection after the session: %v", err)
 	}
@@ -193,7 +207,9 @@ func TestAgentReachesTheContainer(t *testing.T) {
 	if got, _ := ask(path, "keys?"); got != "" {
 		t.Errorf("the socket still answers %q", got)
 	}
-	if seen := calls.seen(); !strings.HasSuffix(seen[len(seen)-1], " sh "+path) {
+	removed(t, path)
+	// The session's end asks docker for nothing.
+	if seen := calls.seen(); len(seen) != 2 {
 		t.Errorf("docker ran %q", seen)
 	}
 	if w.agent.keep(c) {
@@ -209,9 +225,9 @@ func TestAgentConnectionsAreBounded(t *testing.T) {
 	t.Parallel()
 	needsLinux(t)
 	path := filepath.Join(shortDir(t), "in")
-	o, _, _, _ := agentSetup(t, func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) { return socketAt(path) })
+	o, _, _, _ := agentSetup(t, func(context.Context, int, AgentRequest) (*AgentSocket, error) { return socketAt(path) })
 	w, _ := planned(t, o, devcontainer.KindShell)
-	defer w.endAgent(t.Context())
+	defer w.agent.close()
 	one := make([]byte, 1)
 	for i := range maxAgentConns + 1 {
 		c, err := net.Dial("unix", path)
@@ -231,32 +247,32 @@ func TestAgentConnectionsAreBounded(t *testing.T) {
 // starts without it, and says why.
 func TestAgentStaysOut(t *testing.T) {
 	t.Parallel()
-	made := func(path string) func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
-		return func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) { return socketAt(path) }
+	made := func(path string) func(context.Context, int, AgentRequest) (*AgentSocket, error) {
+		return func(context.Context, int, AgentRequest) (*AgentSocket, error) { return socketAt(path) }
+	}
+	// ownAgent has the devcontainer name an agent of its own.
+	ownAgent := func(o *WrapOptions) {
+		rec := goodRecord()
+		rec.UID, rec.Env = os.Getuid(), []string{"SSH_AUTH_SOCK=/their/own"}
+		b, _ := devcontainer.Marshal(*rec)
+		file := devcontainer.File(o.DevcontainerDir, rec.UID)
+		_ = os.Remove(file)
+		_ = os.WriteFile(file, b, 0o440)
 	}
 	failed := func(why string) string { return strings.Replace(devcontainer.NoticeAgentFailed, "%s", why, 1) }
 	for name, tc := range map[string]struct {
-		open   func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error)
+		open   func(context.Context, int, AgentRequest) (*AgentSocket, error)
 		change func(*WrapOptions)
 		kind   devcontainer.Kind
 		// notice is what a session says, "" for nothing.
 		notice string
 	}{
-		"off": {open: func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
-			return AgentAccepted{Off: true}, nil, nil
-		}, notice: devcontainer.NoticeAgent},
-		"off, a command": {open: func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
-			return AgentAccepted{Off: true}, nil, nil
-		}, kind: devcontainer.KindCommand},
-		"refused, a command": {open: func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
-			return AgentAccepted{}, nil, errors.New("it stopped")
+		"refused, a command": {open: func(context.Context, int, AgentRequest) (*AgentSocket, error) {
+			return nil, errors.New("it stopped")
 		}, kind: devcontainer.KindCommand, notice: failed("it stopped")},
-		"no socket": {open: func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
-			return AgentAccepted{Path: "/x"}, nil, nil
-		}, notice: failed(errNoSocket.Error())},
-		"not a socket": {open: func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
+		"not a socket": {open: func(context.Context, int, AgentRequest) (*AgentSocket, error) {
 			f, err := os.Open(os.DevNull)
-			return AgentAccepted{Path: "/x"}, f, err
+			return &AgentSocket{Listener: f, Remove: func(context.Context) {}}, err
 		}, notice: "its socket can't be used"},
 		"no devcontainers": {notice: failed("this server has no devcontainers")},
 		"no agent":         {change: func(o *WrapOptions) { o.Socket += "-none" }, notice: failed(errNoSocket.Error())},
@@ -272,26 +288,20 @@ func TestAgentStaysOut(t *testing.T) {
 		"unseen processes": {open: made(filepath.Join(shortDir(t), "a")), change: func(o *WrapOptions) {
 			o.procCgroup = func(int) ([]byte, error) { return nil, os.ErrPermission }
 		}, notice: "can't see which processes"},
-		"remoteEnv": {change: func(o *WrapOptions) {
-			rec := goodRecord()
-			rec.UID, rec.Env = os.Getuid(), []string{"SSH_AUTH_SOCK=/their/own"}
-			b, _ := devcontainer.Marshal(*rec)
-			file := devcontainer.File(o.DevcontainerDir, rec.UID)
-			_ = os.Remove(file)
-			_ = os.WriteFile(file, b, 0o440)
-		}, notice: devcontainer.NoticeAgentEnv},
-		"mosh": {change: func(o *WrapOptions) { o.Mosh = true }},
-		"sftp": {kind: devcontainer.KindSFTP},
+		"remoteEnv, a command": {kind: devcontainer.KindCommand, change: ownAgent},
+		"remoteEnv":            {change: ownAgent, notice: devcontainer.NoticeAgentEnv},
+		"mosh":                 {change: func(o *WrapOptions) { o.Mosh = true }},
+		"sftp":                 {kind: devcontainer.KindSFTP},
 	} {
 		o, output, _, _ := agentSetup(t, tc.open)
 		if tc.change != nil {
 			tc.change(&o)
 		}
 		w, p := planned(t, o, tc.kind)
-		if w.agent != nil || (p.SetsAgent() && name != "remoteEnv") {
+		if w.agent != nil || (p.SetsAgent() && !strings.HasPrefix(name, "remoteEnv")) {
 			t.Errorf("%s: the agent reaches the container: %q", name, p.EnvFile)
 		}
-		w.endAgent(t.Context())
+		w.agent.close()
 		if _, errOut := output(); (tc.notice == "") != (errOut == "") || !strings.Contains(errOut, tc.notice) {
 			t.Errorf("%s: stderr %q", name, errOut)
 		}
@@ -303,15 +313,15 @@ func TestAgentStaysOut(t *testing.T) {
 func TestAgentSocketsAreBounded(t *testing.T) {
 	t.Parallel()
 	var opened atomic.Int32
-	o, _, _, srv := agentSetup(t, func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) {
+	o, _, _, srv := agentSetup(t, func(context.Context, int, AgentRequest) (*AgentSocket, error) {
 		opened.Add(1)
-		return AgentAccepted{Off: true}, nil, nil
+		return nil, errors.New("asked")
 	})
 	w := &wrapper{o: o}
 	r := AgentRequest{Container: containerID, UID: 1, GID: 1}
 	for i := range socketBurst + 1 {
-		_, _, err := w.askSocket(t.Context(), r)
-		if (i < socketBurst) != errors.Is(err, errAgentOff) {
+		_, _, _, err := w.askSocket(t.Context(), r)
+		if (i < socketBurst) != (err != nil && err.Error() == "asked") {
 			t.Errorf("socket %d: %v", i, err)
 		}
 	}
@@ -321,7 +331,7 @@ func TestAgentSocketsAreBounded(t *testing.T) {
 	srv.o.Clock.(*clock.Fake).Advance(time.Minute)
 	// Ids no process has, and what isn't a request.
 	r.UID = -1
-	if _, _, err := w.askSocket(t.Context(), r); err == nil || err.Error() != msgBadStart {
+	if _, _, _, err := w.askSocket(t.Context(), r); err == nil || !strings.Contains(err.Error(), "can't be read") {
 		t.Errorf("no uid: %v", err)
 	}
 	c, err := net.Dial("unix", o.Socket)
@@ -333,7 +343,7 @@ func TestAgentSocketsAreBounded(t *testing.T) {
 	_ = WriteFrame(c, FrameAgent, []byte("{"))
 	typ, b, err := ReadFrame(c)
 	var m Message
-	if _ = json.Unmarshal(b, &m); err != nil || typ != FrameRefuse || m.Message != msgBadStart {
+	if _ = json.Unmarshal(b, &m); err != nil || typ != FrameRefuse || !strings.Contains(m.Message, "can't be read") {
 		t.Errorf("answered %c %q, %v", typ, b, err)
 	}
 }
@@ -343,7 +353,7 @@ func TestAgentSocketsAreBounded(t *testing.T) {
 func TestShellRunsWithTheAgent(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(shortDir(t), "in")
-	o, output, calls, _ := agentSetup(t, func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) { return socketAt(path) })
+	o, output, calls, _ := agentSetup(t, func(context.Context, int, AgentRequest) (*AgentSocket, error) { return socketAt(path) })
 	if _, code := shellRun(t, o, "tidepool-shell", "-c", "git push"); code != 7 {
 		t.Errorf("code = %d", code)
 	}
@@ -354,7 +364,8 @@ func TestShellRunsWithTheAgent(t *testing.T) {
 	if got, _ := ask(path, "keys?"); got != "" {
 		t.Errorf("the socket still answers %q", got)
 	}
-	if seen := calls.seen(); len(seen) != 3 || !strings.HasSuffix(seen[2], " sh "+path) {
+	removed(t, path)
+	if seen := calls.seen(); len(seen) != 2 {
 		t.Errorf("docker ran %q", seen)
 	}
 }
@@ -372,10 +383,11 @@ func TestAgentAnswersOddly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tcpFile.Close() }()
-	_, unixFile, err := socketAt(filepath.Join(shortDir(t), "a"))
+	made, err := socketAt(filepath.Join(shortDir(t), "a"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	unixFile := made.Listener
 	defer func() { _ = unixFile.Close() }()
 	frame := func(typ byte, payload string) []byte {
 		var b strings.Builder
@@ -390,6 +402,7 @@ func TestAgentAnswersOddly(t *testing.T) {
 		"nothing":            {},
 		"another frame":      {answer: frame(FrameAck, "{}")},
 		"a refusal unsaid":   {answer: frame(FrameRefuse, "{}")},
+		"no socket":          {answer: frame(FrameAccept, `{"path":"/x"}`)},
 		"not JSON":           {answer: frame(FrameAccept, "{"), files: []*os.File{unixFile}},
 		"another's listener": {answer: frame(FrameAccept, "{}"), files: []*os.File{tcpFile}},
 		"two":                {answer: frame(FrameAccept, `{"path":"/x"}`), files: []*os.File{unixFile, tcpFile}, ok: true},
@@ -417,12 +430,13 @@ func TestAgentAnswersOddly(t *testing.T) {
 			}
 		}()
 		w := &wrapper{o: WrapOptions{Socket: path}}
-		acc, got, err := w.askSocket(t.Context(), AgentRequest{})
+		acc, got, held, err := w.askSocket(t.Context(), AgentRequest{})
 		if (err == nil) != tc.ok || (tc.ok && acc.Path != "/x") {
 			t.Errorf("%s: %+v, %v", name, acc, err)
 		}
 		if got != nil {
 			_ = got.Close()
+			_ = held.Close()
 		}
 		_ = ln.Close()
 		<-done
@@ -434,7 +448,7 @@ func TestAgentAnswersOddly(t *testing.T) {
 func TestAgentThatWentAway(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(shortDir(t), "in")
-	o, _, _, _ := agentSetup(t, func(context.Context, int, AgentRequest) (AgentAccepted, *os.File, error) { return socketAt(path) })
+	o, _, _, _ := agentSetup(t, func(context.Context, int, AgentRequest) (*AgentSocket, error) { return socketAt(path) })
 	getenv := o.Getenv
 	o.Getenv = func(name string) string {
 		if name == "SSH_AUTH_SOCK" {
@@ -443,8 +457,134 @@ func TestAgentThatWentAway(t *testing.T) {
 		return getenv(name)
 	}
 	w, _ := planned(t, o, devcontainer.KindShell)
-	defer w.endAgent(t.Context())
+	defer w.agent.close()
 	if got, _ := ask(path, "keys?"); got != "" {
 		t.Errorf("answered %q", got)
 	}
+}
+
+// TestAgentOfAnOlderVersion: one that knows no sockets answers what isn't a
+// Hello so, and the user is told.
+func TestAgentOfAnOlderVersion(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortDir(t), "s")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			_, _, _ = ReadFrame(c)
+			_ = WriteJSON(c, FrameRefuse, Message{Message: msgBadStart})
+			_ = c.Close()
+		}
+	}()
+	w := &wrapper{o: WrapOptions{Socket: path}}
+	if _, _, _, err := w.askSocket(t.Context(), AgentRequest{}); !errors.Is(err, errOldAgent) {
+		t.Errorf("an older agent = %v", err)
+	}
+}
+
+// TestAgentSocketIsRemoved: a socket whose session went while it was made,
+// or was killed since, is removed, and one of an agent that stops stays,
+// since its session goes on.
+func TestAgentSocketIsRemoved(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(shortDir(t), "in")
+	asked, gone, took := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+	o, _, _, _ := agentSetup(t, func(context.Context, int, AgentRequest) (*AgentSocket, error) {
+		asked <- struct{}{}
+		<-gone
+		made, err := socketAt(path)
+		if err == nil {
+			made.Remove = func(context.Context) { _ = os.Remove(path); took <- struct{}{} }
+		}
+		return made, err
+	})
+	request := func() *net.UnixConn {
+		t.Helper()
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: o.Socket, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+		if err := WriteJSON(c, FrameAgent, AgentRequest{Container: containerID}); err != nil {
+			t.Fatal(err)
+		}
+		<-asked
+		return c
+	}
+	removed := func() {
+		t.Helper()
+		select {
+		case <-took:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the socket wasn't removed")
+		}
+	}
+	c := request()
+	_ = c.Close()
+	gone <- struct{}{}
+	removed()
+
+	c = request()
+	gone <- struct{}{}
+	if typ, _, err := ReadFrame(c); err != nil || typ != FrameAccept {
+		t.Fatalf("answered %c, %v", typ, err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("the session's socket: %v", err)
+	}
+	_ = c.Close()
+	removed()
+}
+
+// TestStoppedAgentLeavesTheSocket: the session goes on when Tidepool's
+// agent restarts, and its SSH agent with it.
+func TestStoppedAgentLeavesTheSocket(t *testing.T) {
+	t.Parallel()
+	server, client := unixPair(t)
+	ctx, stop := context.WithCancel(t.Context())
+	var took atomic.Bool
+	made, err := socketAt(filepath.Join(shortDir(t), "in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made.Remove = func(context.Context) { took.Store(true) }
+	s, err := NewServer(ServerOptions{Taps: &tapper{}, ServerID: func() string { return "vm" }, Accounts: func() []Account { return nil },
+		AgentSocket: func(context.Context, int, AgentRequest) (*AgentSocket, error) { return made, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); s.agentSocket(ctx, server, Account{UID: 1}, 2) }()
+	_, _ = client.Write([]byte("{}"))
+	if typ, _, err := ReadFrame(client); err != nil || typ != FrameAccept {
+		t.Fatalf("answered %c, %v", typ, err)
+	}
+	stop()
+	_ = server.Close()
+	<-done
+	if took.Load() {
+		t.Error("the socket was removed")
+	}
+}
+
+// unixPair is the two ends of a connection.
+func unixPair(t *testing.T) (a, b *net.UnixConn) {
+	t.Helper()
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(shortDir(t), "s"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	if b, err = net.DialUnix("unix", nil, ln.Addr().(*net.UnixAddr)); err != nil {
+		t.Fatal(err)
+	}
+	if a, err = ln.AcceptUnix(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+	return a, b
 }

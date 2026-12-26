@@ -105,10 +105,9 @@ type ServerOptions struct {
 	// temporary home's warning (§7.9.6). It isn't recorded.
 	Notice func() string
 	// AgentSocket makes a socket for a forwarded SSH agent in the
-	// devcontainer of the account with the uid, and returns its listener,
-	// which the caller closes. What its error says reaches the user. None
-	// is made when it is nil.
-	AgentSocket func(ctx context.Context, uid int, r AgentRequest) (AgentAccepted, *os.File, error)
+	// devcontainer of the account with the uid. What its error says reaches
+	// the user. None is made when it is nil.
+	AgentSocket func(ctx context.Context, uid int, r AgentRequest) (*AgentSocket, error)
 	Logger      *slog.Logger
 	Clock       clock.Clock
 	// peer reads the user at the other end of a connection; peerUID

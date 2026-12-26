@@ -3,9 +3,9 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -30,8 +30,11 @@ func socketFixture(t *testing.T, answers ...string) (*containerSockets, *[]strin
 		}
 	}
 	made := &[]string{}
-	s.make = func(ns *os.File, uid, gid int, name string) (*os.File, string, error) {
-		*made = append(*made, strconv.Itoa(uid)+" "+strconv.Itoa(gid)+" "+name)
+	s.help = func(_ *os.File, j socketJob) (*os.File, string, error) {
+		*made = append(*made, strings.TrimSuffix(fmt.Sprint(j.uid, j.gid, " ", j.name, " ", j.remove), " false"))
+		if j.remove {
+			return nil, "", nil
+		}
 		ln, err := os.Open(os.DevNull)
 		return ln, "/dev/shm", err
 	}
@@ -44,28 +47,37 @@ func TestContainerSocketIsOpened(t *testing.T) {
 	t.Parallel()
 	s, made := socketFixture(t, dialContainerID+running42)
 	r := directsession.AgentRequest{Container: dialContainerID, UID: 1000, GID: 1001}
-	acc, ln, err := s.open(t.Context(), 1000, r)
+	acc, err := s.open(t.Context(), 1000, r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = ln.Close()
+	_ = acc.Listener.Close()
 	if len(*made) != 1 || !strings.HasPrefix((*made)[0], "101000 201001 "+devcontainer.AgentSocketPrefix) {
 		t.Fatalf("made %q", *made)
 	}
 	name := strings.Fields((*made)[0])[2]
 	if len(name) != len(devcontainer.AgentSocketPrefix)+32 || acc.Path != "/dev/shm/"+name+"/agent.sock" || acc.PID != 42 ||
 		len(acc.Cgroups) != 1 || acc.Cgroups[0] != "0::/docker/"+dialContainerID {
-		t.Errorf("accepted %+v", acc)
+		t.Errorf("accepted %+v", acc.AgentAccepted)
 	}
 	// The next one has a name of its own.
-	if _, ln, err = s.open(t.Context(), 1000, r); err != nil || (*made)[0] == (*made)[1] {
-		t.Errorf("made %q, %v", *made, err)
+	next, err := s.open(t.Context(), 1000, r)
+	if err != nil || (*made)[0] == (*made)[1] {
+		t.Fatalf("made %q, %v", *made, err)
 	}
-	_ = ln.Close()
-	// Turned off, nothing is made.
-	s.off = func() bool { return true }
-	if acc, ln, err := s.open(t.Context(), 1000, r); err != nil || ln != nil || !acc.Off || len(*made) != 2 {
-		t.Errorf("off = %+v, %v, %v", acc, ln, err)
+	_ = next.Listener.Close()
+	// It is removed as the same user, though its session's context ended,
+	// and not once the container is gone.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	acc.Remove(ctx)
+	if len(*made) != 3 || (*made)[2] != (*made)[0]+" true" {
+		t.Errorf("removed %q", *made)
+	}
+	_ = os.Remove(filepath.Join(s.proc, "42/ns/mnt"))
+	acc.Remove(t.Context())
+	if len(*made) != 3 {
+		t.Errorf("removed %q", *made)
 	}
 }
 
@@ -85,7 +97,7 @@ func TestContainerSocketIsRefused(t *testing.T) {
 		"another account": {uid: 1001, want: "only the server's owner"},
 		"no plan yet": {change: func(s *containerSockets, _ *directsession.AgentRequest) {
 			s.c.account = func() *gen.AgentAccount { return nil }
-		}, want: "only the server's owner"},
+		}, want: "hasn't read its plan yet"},
 		"stopped":             {answers: []string{"gone"}, want: "no devcontainer running"},
 		"another container":   {change: func(_ *containerSockets, r *directsession.AgentRequest) { r.Container = strings.Repeat("e2", 32) }, want: "changed as the session started"},
 		"another process":     {answers: []string{run, dialContainerID + " true false false 43\n"}, want: "changed as the session started"},
@@ -114,29 +126,28 @@ func TestContainerSocketIsRefused(t *testing.T) {
 		if tc.change != nil {
 			tc.change(s, &r)
 		}
-		if _, ln, err := s.open(t.Context(), tc.uid, r); err == nil || ln != nil || !strings.Contains(err.Error(), tc.want) || len(*made) != 0 {
+		if acc, err := s.open(t.Context(), tc.uid, r); err == nil || acc != nil || !strings.Contains(err.Error(), tc.want) || len(*made) != 0 {
 			t.Errorf("%s: %v, made %q", name, err, *made)
 		}
 	}
 	s, _ := socketFixture(t, run)
-	s.make = func(*os.File, int, int, string) (*os.File, string, error) { return nil, "", errors.New("read-only") }
-	if _, _, err := s.open(t.Context(), 1000, good); err == nil || err.Error() != "read-only" {
+	s.help = func(*os.File, socketJob) (*os.File, string, error) { return nil, "", errors.New("read-only") }
+	if _, err := s.open(t.Context(), 1000, good); err == nil || err.Error() != "read-only" {
 		t.Errorf("a failed helper = %v", err)
 	}
 }
 
 // TestSocketHelpersAreBounded: helpers a filesystem holds up don't hold up
-// the session, and no more than maxSocketHelpers are there.
+// the session. Once all there may be are, others fail at once, and what they
+// still make is removed.
 func TestSocketHelpersAreBounded(t *testing.T) {
 	t.Parallel()
 	s, _ := socketFixture(t)
 	held, started := make(chan struct{}), make(chan struct{}, maxSocketHelpers+1)
-	late := make(chan *os.File, maxSocketHelpers)
-	s.make = func(*os.File, int, int, string) (*os.File, string, error) {
+	s.help = func(*os.File, socketJob) (*os.File, string, error) {
 		started <- struct{}{}
 		<-held
 		ln, err := os.Open(os.DevNull)
-		late <- ln
 		return ln, "/tmp", err
 	}
 	ns, err := os.Open(os.DevNull)
@@ -144,24 +155,36 @@ func TestSocketHelpersAreBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ns.Close() }()
-	for range maxSocketHelpers {
+	took := make(chan struct{}, maxSocketHelpers)
+	remove := func(context.Context) { took <- struct{}{} }
+	for i := range maxSocketHelpers {
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() { <-started; cancel() }()
-		if _, _, err := s.run(ctx, ns, 1, 1, "x"); !errors.Is(err, errSocketTime) {
+		if _, _, err := s.run(ctx, ns, socketJob{}, remove); !errors.Is(err, errSocketTime) {
 			t.Errorf("a held up helper = %v", err)
 		}
+		if i == 0 {
+			// One that can't have a place in time.
+			for range maxSocketHelpers - 1 {
+				s.helpers <- struct{}{}
+			}
+			if _, _, err := s.run(ctx, ns, socketJob{}, remove); !errors.Is(err, errSocketTime) {
+				t.Errorf("no place = %v", err)
+			}
+			for range maxSocketHelpers - 1 {
+				<-s.helpers
+			}
+		}
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, _, err := s.run(ctx, ns, 1, 1, "x"); !errors.Is(err, errSocketTime) || len(started) != 0 {
+	if _, _, err := s.run(t.Context(), ns, socketJob{}, remove); !errors.Is(err, errSocketStuck) || len(started) != 0 {
 		t.Errorf("one too many = %v", err)
 	}
 	// They end, and there is room again.
 	close(held)
 	for range maxSocketHelpers {
-		<-late
+		<-took
 	}
-	ln, _, err := s.run(t.Context(), ns, 1, 1, "x")
+	ln, _, err := s.run(t.Context(), ns, socketJob{}, remove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,11 +195,11 @@ func TestSocketHelpersAreBounded(t *testing.T) {
 func TestServeContainerSocketAlone(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"", "x", devcontainer.AgentSocketPrefix + "/../x"} {
-		if err := ServeContainerSocket(1000, 1000, name); err == nil {
+		if err := ServeContainerSocket(1000, 1000, name, false); err == nil {
 			t.Errorf("%q worked", name)
 		}
 	}
-	if err := ServeContainerSocket(-1, 1000, devcontainer.AgentSocketPrefix+"x"); err == nil {
+	if err := ServeContainerSocket(-1, 1000, devcontainer.AgentSocketPrefix+"x", false); err == nil {
 		t.Error("no uid worked")
 	}
 }

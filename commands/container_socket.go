@@ -13,15 +13,16 @@ import (
 // ContainerSocketCommand makes a socket for the owner's SSH agent in their
 // devcontainer (PRD §7.20.3): it enters the container's files, gives up
 // root for the remote user's ids and then makes the socket, whose listener
-// it answers with. The agent runs it as root. It is hidden: only the agent
+// it answers with, or removes one. The agent runs it as root. It is hidden: only the agent
 // runs it.
 type ContainerSocketCommand struct {
 	command.Meta
 
 	uid, gid int
 	name     string
+	remove   bool
 	// serve is agent.ServeContainerSocket but in tests.
-	serve func(uid, gid int, name string) error
+	serve func(uid, gid int, name string, remove bool) error
 }
 
 // Name returns the command's name.
@@ -60,13 +61,14 @@ func (c *ContainerSocketCommand) FlagSet() *flag.FlagSet {
 	f.IntVar(&c.uid, "as-uid", -1, "the uid the socket is for, which the process takes")
 	f.IntVar(&c.gid, "as-gid", -1, "the gid the socket is for, which the process takes")
 	f.StringVar(&c.name, "name", "", "the name of the socket's folder")
+	f.BoolVar(&c.remove, "remove", false, "remove the socket and its folder")
 	return f
 }
 
 // AutocompleteFlags completes the command's flags.
 func (c *ContainerSocketCommand) AutocompleteFlags() complete.Flags {
 	return command.MergeAutocompleteFlags(c.Meta.AutocompleteFlags(command.FlagSetClient),
-		complete.Flags{"--as-uid": complete.PredictAnything, "--as-gid": complete.PredictAnything, "--name": complete.PredictAnything})
+		complete.Flags{"--as-uid": complete.PredictAnything, "--as-gid": complete.PredictAnything, "--name": complete.PredictAnything, "--remove": complete.PredictNothing})
 }
 
 // Run runs the command.
@@ -76,6 +78,6 @@ func (c *ContainerSocketCommand) Run(args []string) int {
 		if serve == nil {
 			serve = agent.ServeContainerSocket
 		}
-		return serve(c.uid, c.gid, c.name)
+		return serve(c.uid, c.gid, c.name, c.remove)
 	})
 }

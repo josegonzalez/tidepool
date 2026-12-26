@@ -24,7 +24,9 @@ import (
 // which only the remote user and root there may use. The session's login
 // shell or recorder holds the socket's listener itself, so it ends with
 // the session however that ends, and relays each connection to the
-// session's own SSH_AUTH_SOCK, as the account.
+// session's own SSH_AUTH_SOCK, as the account. It keeps its connection to
+// Tidepool's agent, which removes the socket once that is closed: the
+// session's end waits for nothing, and one that was killed leaves nothing.
 
 const (
 	// agentSocketTime bounds making the socket, which the session waits
@@ -35,8 +37,17 @@ const (
 	maxAgentConns = 16
 )
 
+// AgentSocket is a socket made for an SSH agent: what the session is told
+// of it, its listener, and what removes it.
+type AgentSocket struct {
+	AgentAccepted
+	Listener *os.File
+	Remove   func(ctx context.Context)
+}
+
 // agentSocket answers acct's request, of n bytes, for a socket for an SSH
-// agent.
+// agent, and removes it once the session closed c. An agent that stops leaves
+// it, since the session goes on.
 func (s *Server) agentSocket(ctx context.Context, c *net.UnixConn, acct Account, n int) {
 	if !s.take(s.sockets, acct.UID, socketBurst, socketEvery) {
 		s.log.Warn("agent: refused a socket for an SSH agent: too many asked for at once", slog.String("login", acct.Login))
@@ -46,31 +57,35 @@ func (s *Server) agentSocket(ctx context.Context, c *net.UnixConn, acct Account,
 	var r AgentRequest
 	b, err := readPayload(c, n)
 	if err != nil || json.Unmarshal(b, &r) != nil || !devcontainer.ValidIDs(r.UID, r.GID) {
-		s.refuse(c, msgBadStart)
+		s.refuse(c, "the request for a socket can't be read")
 		return
 	}
 	if s.o.AgentSocket == nil {
 		s.refuse(c, "this server has no devcontainers")
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, agentSocketTime)
-	defer cancel()
-	acc, ln, err := s.o.AgentSocket(ctx, acct.UID, r)
+	mctx, cancel := context.WithTimeout(ctx, agentSocketTime)
+	made, err := s.o.AgentSocket(mctx, acct.UID, r)
+	cancel()
 	if err != nil {
 		s.log.Warn("agent: a forwarded SSH agent doesn't reach the devcontainer", slog.String("login", acct.Login),
 			slog.String("error", err.Error()))
 		s.refuse(c, err.Error())
 		return
 	}
-	var rights []byte
-	if ln != nil {
-		defer func() { _ = ln.Close() }()
-		rights = syscall.UnixRights(int(ln.Fd()))
-	}
-	b, _ = json.Marshal(acc)
+	b, _ = json.Marshal(made.AgentAccepted)
 	frame := binary.BigEndian.AppendUint32([]byte{FrameAccept}, uint32(len(b))) //nolint:gosec // G115: a short path and some groups
 	_ = c.SetWriteDeadline(s.writeDeadline())
-	_, _, _ = c.WriteMsgUnix(append(frame, b...), rights, nil)
+	_, _, err = c.WriteMsgUnix(append(frame, b...), syscall.UnixRights(int(made.Listener.Fd())), nil)
+	_ = made.Listener.Close()
+	if err == nil {
+		// Nothing more comes of it but its end.
+		_ = c.SetReadDeadline(time.Time{})
+		_, _ = c.Read(make([]byte, 1))
+	}
+	if ctx.Err() == nil {
+		made.Remove(ctx)
+	}
 }
 
 // forwardAgent has the session r of the plan reach the user's forwarded
@@ -82,31 +97,22 @@ func (w *wrapper) forwardAgent(ctx context.Context, r devcontainer.Request, p *d
 	if own == "" || w.o.Mosh || r.Kind == devcontainer.KindSFTP {
 		return
 	}
-	// What a user can expect of their setup is said in a shell alone, not
-	// to each command's stderr.
-	shell := func(msg string) {
-		if r.Kind == devcontainer.KindShell {
-			w.notice(msg)
-		}
-	}
 	if p.SetsAgent() {
-		shell(devcontainer.NoticeAgentEnv)
+		// The devcontainer is set up so: a shell is told, not each
+		// command's stderr.
+		if r.Kind == devcontainer.KindShell {
+			w.notice(devcontainer.NoticeAgentEnv)
+		}
 		return
 	}
 	relay, err := w.agentIn(ctx, own, p)
-	switch {
-	case errors.Is(err, errAgentOff):
-		shell(devcontainer.NoticeAgent)
-	case err != nil:
+	if err != nil {
 		w.notice(strings.Replace(devcontainer.NoticeAgentFailed, "%s", err.Error(), 1))
-	default:
-		p.UseAgent(relay.path)
-		w.agent = relay
+		return
 	}
+	p.UseAgent(relay.path)
+	w.agent = relay
 }
-
-// errAgentOff means that agents don't reach devcontainers on this server.
-var errAgentOff = errors.New("directsession: SSH agents don't reach devcontainers here")
 
 // agentIn has a socket made in the plan's container, and relays what
 // connects to it to own.
@@ -117,11 +123,11 @@ func (w *wrapper) agentIn(ctx context.Context, own string, p *devcontainer.Plan)
 	if err != nil {
 		return nil, err
 	}
-	acc, ln, err := w.askSocket(ctx, AgentRequest{Container: p.Container, UID: uid, GID: gid})
+	acc, ln, held, err := w.askSocket(ctx, AgentRequest{Container: p.Container, UID: uid, GID: gid})
 	if err != nil {
 		return nil, err
 	}
-	a := &agentRelay{ln: ln, path: acc.Path, own: own, groups: acc.Cgroups, inside: w.o.agentPeer, plan: *p, run: w.o.Inspect,
+	a := &agentRelay{ln: ln, held: held, path: acc.Path, own: own, groups: acc.Cgroups, inside: w.o.agentPeer,
 		conns: map[net.Conn]bool{}}
 	if a.inside == nil {
 		a.inside = peerInCgroups
@@ -133,7 +139,7 @@ func (w *wrapper) agentIn(ctx context.Context, own string, p *devcontainer.Plan)
 	// What can't be read of the container can't be read of what connects
 	// either, which would be refused each time.
 	if b, err := read(acc.PID); err != nil || !devcontainer.InCgroups(b, acc.Cgroups) {
-		a.end(ctx)
+		a.close()
 		return nil, errors.New("this account can't see which processes are the devcontainer's")
 	}
 	go a.serve()
@@ -150,21 +156,31 @@ func readCgroup(pid int) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
-// errNoSocket means the agent gave no socket, as one of an older version.
-var errNoSocket = errors.New("the Tidepool agent on the server didn't answer")
+var (
+	// errNoSocket means the agent gave no socket.
+	errNoSocket = errors.New("the Tidepool agent on the server didn't answer")
+	// errOldAgent means the agent that runs doesn't know of sockets, as
+	// right before it restarts as the version this binary is of.
+	errOldAgent = errors.New("the Tidepool agent running on the server is of an older version that can't do that; try again once it was upgraded")
+)
 
-// askSocket asks the agent for a socket in the container.
-func (w *wrapper) askSocket(ctx context.Context, r AgentRequest) (AgentAccepted, *net.UnixListener, error) {
+// askSocket asks the agent for a socket in the container. It is there until
+// the connection it returns with it is closed.
+func (w *wrapper) askSocket(ctx context.Context, r AgentRequest) (_ AgentAccepted, _ *net.UnixListener, held net.Conn, err error) {
 	socket := w.o.Socket
 	if socket == "" {
 		socket = SocketPath
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	if err != nil {
-		return AgentAccepted{}, nil, errNoSocket
+		return AgentAccepted{}, nil, nil, errNoSocket
 	}
 	c := conn.(*net.UnixConn)
-	defer func() { _ = c.Close() }()
+	defer func() {
+		if err != nil {
+			_ = c.Close()
+		}
+	}()
 	if by, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(by)
 	}
@@ -173,35 +189,35 @@ func (w *wrapper) askSocket(ctx context.Context, r AgentRequest) (AgentAccepted,
 	defer in.close()
 	typ, b, err := ReadFrame(in)
 	if err != nil {
-		return AgentAccepted{}, nil, errNoSocket
+		return AgentAccepted{}, nil, nil, errNoSocket
 	}
 	if typ != FrameAccept {
 		var m Message
 		if typ != FrameRefuse || json.Unmarshal(b, &m) != nil || m.Message == "" {
-			return AgentAccepted{}, nil, errNoSocket
+			return AgentAccepted{}, nil, nil, errNoSocket
 		}
-		return AgentAccepted{}, nil, errors.New(m.Message)
+		if m.Message == msgBadStart {
+			return AgentAccepted{}, nil, nil, errOldAgent
+		}
+		return AgentAccepted{}, nil, nil, errors.New(m.Message)
 	}
 	var acc AgentAccepted
 	if err := json.Unmarshal(b, &acc); err != nil {
-		return AgentAccepted{}, nil, errNoSocket
-	}
-	if acc.Off {
-		return AgentAccepted{}, nil, errAgentOff
+		return AgentAccepted{}, nil, nil, errNoSocket
 	}
 	if in.file == nil {
-		return AgentAccepted{}, nil, errNoSocket
+		return AgentAccepted{}, nil, nil, errNoSocket
 	}
 	ln, err := net.FileListener(in.file)
 	if err != nil {
-		return AgentAccepted{}, nil, fmt.Errorf("its socket can't be used: %w", err)
+		return AgentAccepted{}, nil, nil, fmt.Errorf("its socket can't be used: %w", err)
 	}
 	ul, ok := ln.(*net.UnixListener)
 	if !ok {
 		_ = ln.Close()
-		return AgentAccepted{}, nil, errNoSocket
+		return AgentAccepted{}, nil, nil, errNoSocket
 	}
-	return acc, ul, nil
+	return acc, ul, c, nil
 }
 
 // rightsReader reads a connection and keeps the first descriptor that
@@ -243,6 +259,8 @@ func (r *rightsReader) close() {
 // container to the session's agent. A nil one does nothing.
 type agentRelay struct {
 	ln *net.UnixListener
+	// held is the connection to Tidepool's agent that keeps the socket.
+	held net.Conn
 	// path is the socket in the container, and own the agent's on the
 	// server.
 	path, own string
@@ -252,8 +270,6 @@ type agentRelay struct {
 	// account can have the remote user's uid.
 	groups []string
 	inside func(*net.UnixConn, []string) bool
-	plan   devcontainer.Plan
-	run    func(ctx context.Context, docker string, args ...string) ([]byte, error)
 
 	mu     sync.Mutex
 	closed bool
@@ -330,7 +346,8 @@ func (a *agentRelay) relay(c *net.UnixConn) {
 	<-done
 }
 
-// close ends the relay and what it relays.
+// close ends the relay and what it relays, and lets Tidepool's agent remove
+// the socket.
 func (a *agentRelay) close() {
 	if a == nil {
 		return
@@ -338,21 +355,10 @@ func (a *agentRelay) close() {
 	a.mu.Lock()
 	a.closed = true
 	_ = a.ln.Close()
+	_ = a.held.Close()
 	for c := range a.conns {
 		_ = c.Close()
 	}
 	a.mu.Unlock()
 	a.wg.Wait()
 }
-
-// end is close that also removes the socket.
-func (a *agentRelay) end(ctx context.Context) {
-	if a == nil {
-		return
-	}
-	a.close()
-	a.plan.RemoveSocket(ctx, a.path, a.run)
-}
-
-// endAgent ends the relay of the session's agent.
-func (w *wrapper) endAgent(ctx context.Context) { w.agent.end(ctx) }

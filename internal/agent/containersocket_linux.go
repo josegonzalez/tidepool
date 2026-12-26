@@ -28,9 +28,9 @@ const (
 const socketHelperTime = 5 * time.Second
 
 // The helper's answer starts with one of these, and then has the folder
-// the socket's own is in, or why there is none.
+// the socket's own is in, or why the helper failed.
 const (
-	replyMade   = '+'
+	replyDone   = '+'
 	replyFailed = '-'
 )
 
@@ -45,14 +45,18 @@ func dupFile(f *os.File) (*os.File, error) {
 
 // runSocketHelper runs the helper command makes with ns, and returns what
 // it answered.
-func runSocketHelper(ns *os.File, uid, gid int, name string, command func(args ...string) *exec.Cmd) (*os.File, string, error) {
+func runSocketHelper(ns *os.File, j socketJob, command func(args ...string) *exec.Cmd) (*os.File, string, error) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, "", err
 	}
 	defer func() { _ = unix.Close(fds[0]) }()
 	theirs := os.NewFile(uintptr(fds[1]), "reply") //nolint:gosec // G115: a descriptor
-	cmd := command(ContainerSocketCommand, "--as-uid", strconv.Itoa(uid), "--as-gid", strconv.Itoa(gid), "--name", name)
+	args := []string{ContainerSocketCommand, "--as-uid", strconv.Itoa(j.uid), "--as-gid", strconv.Itoa(j.gid), "--name", j.name}
+	if j.remove {
+		args = append(args, "--remove")
+	}
+	cmd := command(args...)
 	// Nothing of the agent's environment: it holds the join token.
 	if cmd.Env == nil {
 		cmd.Env = []string{}
@@ -78,7 +82,7 @@ func runSocketHelper(ns *os.File, uid, gid int, name string, command func(args .
 			ln = os.NewFile(uintptr(got[0]), "agent socket") //nolint:gosec // G115: a descriptor
 		}
 	}
-	if buf[0] != replyMade || ln == nil {
+	if buf[0] != replyDone || (ln == nil) != j.remove {
 		if ln != nil {
 			_ = ln.Close()
 		}
@@ -91,12 +95,12 @@ func runSocketHelper(ns *os.File, uid, gid int, name string, command func(args .
 // anyone but the agent, which starts it as root with the mount namespace
 // of a container on one descriptor and a socket for its answer on the
 // next. It enters the namespace, gives up root for uid and gid, and makes a
-// socket in a new folder with the name.
+// socket in a new folder with the name, or removes them.
 //
 // Once it is in the namespace it opens nothing there but the folders the
 // socket may go to: it is one static binary, its standard library reads no
 // file for what it does, and it looks up no name.
-func ServeContainerSocket(uid, gid int, name string) error {
+func ServeContainerSocket(uid, gid int, name string, remove bool) error {
 	if !devcontainer.ValidIDs(uid, gid) || !strings.HasPrefix(name, devcontainer.AgentSocketPrefix) || strings.Contains(name, "/") {
 		return errors.New("only the agent runs this")
 	}
@@ -107,34 +111,76 @@ func ServeContainerSocket(uid, gid int, name string) error {
 	}
 	// It is never unlocked: the process ends with what it did here.
 	runtime.LockOSThread()
-	reply, rights := []byte{replyMade}, []byte(nil)
-	fd, dir, err := socketInside(uid, gid, name)
+	reply, rights := []byte{replyDone}, []byte(nil)
+	err := enterAs(uid, gid)
+	switch {
+	case err != nil:
+	case remove:
+		err = removeInside(name, uid)
+	default:
+		var fd int
+		var dir string
+		if fd, dir, err = listenInside(name, uid); err == nil {
+			reply, rights = append(reply, dir...), unix.UnixRights(fd)
+		}
+	}
 	if err != nil {
 		reply = append([]byte{replyFailed}, err.Error()...)
-	} else {
-		reply, rights = append(reply, dir...), unix.UnixRights(fd)
 	}
 	return errors.Join(err, unix.Sendmsg(helperReply, reply, rights, nil, 0))
 }
 
-func socketInside(uid, gid int, name string) (int, string, error) {
+// enterAs enters the namespace and gives up root.
+func enterAs(uid, gid int) error {
 	// No process of the container's may trace this one, whose other threads
 	// are root until all of them gave it up.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
-		return -1, "", fmt.Errorf("closing itself to others: %w", err)
+		return fmt.Errorf("closing itself to others: %w", err)
 	}
 	// Only a thread with a root and working folder of its own may enter
 	// another mount namespace, and is the one that does.
 	if err := unix.Unshare(unix.CLONE_FS); err != nil {
-		return -1, "", fmt.Errorf("parting from its other threads: %w", err)
+		return fmt.Errorf("parting from its other threads: %w", err)
 	}
 	if err := unix.Setns(helperNS, unix.CLONE_NEWNS); err != nil {
-		return -1, "", fmt.Errorf("its files can't be entered: %w", err)
+		return fmt.Errorf("its files can't be entered: %w", err)
 	}
 	_ = unix.Close(helperNS)
 	if err := giveUpRoot(uid, gid); err != nil {
-		return -1, "", fmt.Errorf("giving up root: %w", err)
+		return fmt.Errorf("giving up root: %w", err)
 	}
+	return nil
+}
+
+// folderFlags open a folder itself, not where a link points.
+const folderFlags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+// removeInside removes the socket and its folder with the name, uid's, from
+// the one of socketDirs it is in.
+func removeInside(name string, uid int) error {
+	for _, dir := range socketDirs() {
+		in, err := unix.Open(dir, folderFlags, 0)
+		if err != nil {
+			continue
+		}
+		own, err := unix.Openat(in, name, folderFlags, 0)
+		if err != nil {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(own, &st); err != nil || int(st.Uid) != uid {
+			continue
+		}
+		if err := unix.Unlinkat(own, devcontainer.AgentSocketFile, 0); err != nil && err != unix.ENOENT {
+			return err
+		}
+		return unix.Unlinkat(in, name, unix.AT_REMOVEDIR)
+	}
+	return nil
+}
+
+// listenInside makes the socket in the first of socketDirs that takes it.
+func listenInside(name string, uid int) (int, string, error) {
 	var errs []error
 	for _, dir := range socketDirs() {
 		fd, err := listenIn(dir, name, uid)
@@ -207,8 +253,7 @@ func socketDirs() []string {
 // and listens on a socket in it. It leaves the folder this thread's working
 // one, so the socket's path is short and no part of it is looked up twice.
 func listenIn(dir, name string, uid int) (_ int, err error) {
-	const folder = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	in, err := unix.Open(dir, folder, 0)
+	in, err := unix.Open(dir, folderFlags, 0)
 	if err != nil {
 		return -1, err
 	}
@@ -222,7 +267,7 @@ func listenIn(dir, name string, uid int) (_ int, err error) {
 			_ = unix.Unlinkat(in, name, unix.AT_REMOVEDIR)
 		}
 	}()
-	own, err := unix.Openat(in, name, folder, 0)
+	own, err := unix.Openat(in, name, folderFlags, 0)
 	if err != nil {
 		return -1, err
 	}

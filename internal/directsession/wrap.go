@@ -440,7 +440,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	env := w.o.secretEnv(w.o.Environ)
 	var extra []*os.File
 	plan := w.enterDirect(ctx, h)
-	defer w.endAgent(ctx)
+	defer w.agent.close()
 	if plan != nil {
 		argv, env = append([]string{plan.Path}, plan.Argv...), plan.Env
 		envFile, err := envPipe(plan)

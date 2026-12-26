@@ -31,7 +31,8 @@ const (
 	FrameHello byte = 'H'
 	// FrameAgent, in place of a Hello, asks for a socket in the owner's
 	// devcontainer for the session's SSH agent (AgentRequest). An Accept
-	// answers it with an AgentAccepted, and the socket's listener.
+	// answers it with an AgentAccepted, and the socket's listener. The
+	// socket is there until the connection is closed.
 	FrameAgent  byte = 'G'
 	FrameResume byte = 'U'
 	FrameInput  byte = 'i'
@@ -126,10 +127,8 @@ type AgentRequest struct {
 
 // AgentAccepted is the socket the agent made: its path in the container,
 // and a process of the container with the container's control groups, by
-// which its processes are told from others (devcontainer.InCgroups). Off
-// says that agents don't reach devcontainers here, and there is no socket.
+// which its processes are told from others (devcontainer.InCgroups).
 type AgentAccepted struct {
-	Off     bool     `json:"off,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	PID     int      `json:"pid,omitempty"`
 	Cgroups []string `json:"cgroups,omitempty"`

@@ -13,12 +13,12 @@ func TestContainerSocket(t *testing.T) {
 	t.Parallel()
 	var got string
 	var fail error
-	c := &ContainerSocketCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev"), serve: func(uid, gid int, name string) error {
-		got = fmt.Sprint(uid, gid, " ", name)
+	c := &ContainerSocketCommand{Meta: *command.NewMeta(t.Context(), "tidepool", "dev"), serve: func(uid, gid int, name string, remove bool) error {
+		got = fmt.Sprint(uid, gid, " ", name, remove)
 		return fail
 	}}
-	args := []string{"--as-uid", "1000", "--as-gid", "1001", "--name", "tidepool-agent-0a"}
-	if code := c.Run(args); code != 0 || got != "1000 1001 tidepool-agent-0a" {
+	args := []string{"--as-uid", "1000", "--as-gid", "1001", "--name", "tidepool-agent-0a", "--remove"}
+	if code := c.Run(args); code != 0 || got != "1000 1001 tidepool-agent-0atrue" {
 		t.Errorf("run = %d, made %q", code, got)
 	}
 	fail = errors.New("no")
