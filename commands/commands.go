@@ -40,6 +40,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"home-write": func() (cli.Command, error) {
 			return &HomeWriteCommand{Meta: meta}, nil
 		},
+		"container-socket": func() (cli.Command, error) {
+			return &ContainerSocketCommand{Meta: meta}, nil
+		},
 		"guest-kill": func() (cli.Command, error) {
 			return &GuestKillCommand{Meta: meta}, nil
 		},

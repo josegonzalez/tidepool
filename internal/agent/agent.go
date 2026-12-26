@@ -243,9 +243,10 @@ func New(o Options) (*Agent, error) {
 	}
 	// The gateway's sessions reach sshd from the agent's loopback
 	// connections, which a revocation of direct access leaves (conns.go).
-	a.streams = newStreams(a.streams, func(ctx context.Context, network, addr string) (net.Conn, error) {
+	containers := newStreams(a.streams, func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return a.direct.gateway.dial(ctx, network, addr)
 	}, a.account.Load)
+	a.streams = containers
 	a.refresh = make(chan struct{}, 1)
 	a.homes = &homeState{}
 	a.streams = refreshStreams{refresh: a.refresh, host: a.host.Load, notice: func(msg string) { a.direct.notice(msg) },
@@ -321,6 +322,7 @@ func New(o Options) (*Agent, error) {
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice, a.direct.shellOutput = a.homes.notice, a.boot.keepLoginShellOutput
+	a.direct.agentSocket = newContainerSockets(containers, o.Executable).open
 	// A registered host's sshd is its operator's, who turns this on.
 	a.direct.gateway.own = newOwnSSHD(o.System, o.StateDir, a.clock, a.log, func() bool { return a.host.Load() && !a.ownSSHD.Load() })
 	a.boot.homes, a.boot.homeNotice = a.homes, a.direct.notice

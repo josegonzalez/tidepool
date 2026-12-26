@@ -181,6 +181,11 @@ esac
 	if _, err := RunDocker(t.Context(), "/bin/sh", "-c", "exit 3"); !errors.As(err, &ee) || errors.Is(err, ErrNoContainer) {
 		t.Errorf("failed = %v", err)
 	}
+	// No more than so much is read of one that never stops.
+	if out, err := RunDocker(t.Context(), "/bin/sh", "-c", "while :; do echo yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy; done"); err == nil ||
+		len(out) > maxDockerOutput {
+		t.Errorf("an endless answer = %d bytes, %v", len(out), err)
+	}
 	// The default inspect is RunDocker, warnings and all.
 	rec := good()
 	o, _ := session(t, &rec)

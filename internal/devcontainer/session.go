@@ -164,8 +164,11 @@ const (
 	// NoticeSkipped names the variables that couldn't follow a session
 	// into the container.
 	NoticeSkipped = "these variables hold a line break, aren't UTF-8 or are too long to pass into the devcontainer: %s"
-	// NoticeAgent says agent forwarding stops at the server.
-	NoticeAgent = "agent forwarding reaches the server but not the devcontainer; connect to <server>~host to use it there"
+	// NoticeAgentEnv says that the devcontainer names another SSH agent
+	// than the forwarded one, and NoticeAgentFailed why that one didn't get
+	// there.
+	NoticeAgentEnv    = "the devcontainer's remoteEnv sets SSH_AUTH_SOCK, so your forwarded agent isn't used in it"
+	NoticeAgentFailed = "your forwarded agent doesn't reach the devcontainer in this session: %s; connect to <server>~host to use it there"
 )
 
 // Options configures Enter.
@@ -364,6 +367,26 @@ func DockerEnv(configDir string) []string {
 	return []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + configDir, "DOCKER_CONFIG=" + configDir}
 }
 
+// maxDockerOutput is the most RunDocker reads. What docker is asked here
+// takes a line, but a script it runs in a container prints what the
+// container likes.
+const maxDockerOutput = 8 << 10
+
+// errDockerOutput means docker printed more than maxDockerOutput.
+var errDockerOutput = errors.New("devcontainer: docker printed too much")
+
+// boundedOutput keeps what is written to it, and fails past
+// maxDockerOutput, which closes the pipe docker writes to.
+type boundedOutput struct{ b []byte }
+
+func (o *boundedOutput) Write(p []byte) (int, error) {
+	if len(o.b)+len(p) > maxDockerOutput {
+		return 0, errDockerOutput
+	}
+	o.b = append(o.b, p...)
+	return len(p), nil
+}
+
 // RunDocker runs docker with the args and DockerEnv, within
 // dockerTimeout, and returns what it printed on stdout: a warning on
 // stderr changes nothing. A missing container is ErrNoContainer.
@@ -373,12 +396,14 @@ func RunDocker(ctx context.Context, docker string, args ...string) ([]byte, erro
 	cmd := exec.CommandContext(ctx, docker, args...) //nolint:gosec // G204: docker by absolute path
 	cmd.Env = DockerEnv(configOf(args))
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	var out, said boundedOutput
+	cmd.Stdout, cmd.Stderr = &out, &said
+	err := cmd.Run()
 	var ee *exec.ExitError
-	if errors.As(err, &ee) && strings.Contains(string(ee.Stderr), "No such container") {
-		return out, ErrNoContainer
+	if errors.As(err, &ee) && strings.Contains(string(said.b), "No such container") {
+		return out.b, ErrNoContainer
 	}
-	return out, err
+	return out.b, err
 }
 
 // configOf is the --config of docker's args, "" when they have none.
@@ -459,7 +484,7 @@ func Passable(value string) bool {
 // CleanupArgs are docker's arguments, after its name, that end what the
 // plan's session left running in the container, as its remote user.
 func (p Plan) CleanupArgs() []string {
-	return append(DockerArgs(p.ConfigDir), "exec", "-u", p.User, "--", p.Container, "/bin/sh", "-c", cleanupScript, "sh", p.Token)
+	return p.scriptArgs(cleanupScript, p.Token)
 }
 
 // Cleanup ends what the plan's session left running in the container
