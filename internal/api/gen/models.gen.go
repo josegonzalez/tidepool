@@ -4780,6 +4780,9 @@ type HomeRestore struct {
 
 // Host defines model for Host.
 type Host struct {
+	// Access The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts.
+	Access *HostAccess `json:"access,omitempty"`
+
 	// Address An agentless host's address.
 	Address         *string    `json:"address,omitempty"`
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
@@ -4840,6 +4843,34 @@ type HostMode string
 
 // HostState defines model for Host.State.
 type HostState string
+
+// HostAccess The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts.
+type HostAccess struct {
+	// AnyLogin Whether they may use any account of the host, as an admin.
+	AnyLogin bool `json:"any_login"`
+
+	// CanRequest Logins they may ask for and don't have without a grant, their own account as `@self`.
+	CanRequest []HostAccessLogin `json:"can_request"`
+
+	// CanRequestAny Whether they may ask for any account of the host, as an admin.
+	CanRequestAny bool `json:"can_request_any"`
+
+	// Logins Ordered by name.
+	Logins []HostAccessLogin `json:"logins"`
+}
+
+// HostAccessLogin defines model for HostAccessLogin.
+type HostAccessLogin struct {
+	// EndsAt When the grant that gives it, or its sudo, ends; absent when none does.
+	EndsAt *time.Time `json:"ends_at,omitempty"`
+	Login  string     `json:"login"`
+
+	// Own Whether it is the caller's own account there.
+	Own bool `json:"own"`
+
+	// Sudo Whether it has sudo, or sudo can be asked for.
+	Sudo bool `json:"sudo"`
+}
 
 // HostDeregistered defines model for HostDeregistered.
 type HostDeregistered struct {

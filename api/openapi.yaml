@@ -15331,11 +15331,52 @@ components:
           type: string
           enum: [pinned, pending, changed]
           description: The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
+        access:
+          $ref: "#/components/schemas/HostAccess"
         labels:
           type: array
           description: Ordered by key.
           items:
             $ref: "#/components/schemas/HostLabel"
+    HostAccess:
+      type: object
+      description: The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts.
+      additionalProperties: false
+      required: [logins, any_login, can_request, can_request_any]
+      properties:
+        logins:
+          type: array
+          description: Ordered by name.
+          items:
+            $ref: "#/components/schemas/HostAccessLogin"
+        any_login:
+          type: boolean
+          description: Whether they may use any account of the host, as an admin.
+        can_request:
+          type: array
+          description: Logins they may ask for and don't have without a grant, their own account as `@self`.
+          items:
+            $ref: "#/components/schemas/HostAccessLogin"
+        can_request_any:
+          type: boolean
+          description: Whether they may ask for any account of the host, as an admin.
+    HostAccessLogin:
+      type: object
+      additionalProperties: false
+      required: [login, own, sudo]
+      properties:
+        login:
+          type: string
+        own:
+          type: boolean
+          description: Whether it is the caller's own account there.
+        sudo:
+          type: boolean
+          description: Whether it has sudo, or sudo can be asked for.
+        ends_at:
+          type: string
+          format: date-time
+          description: When the grant that gives it, or its sudo, ends; absent when none does.
     HostEnforcement:
       type: object
       description: How users log in to the host (PRD §7.35.4), given for live hosts.

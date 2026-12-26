@@ -123,6 +123,8 @@ func testHostsCLI(t *testing.T, veraFile string) {
 	}
 	fail(t, "hosts", "enroll-token", "--profile", "web-servers", "--confirm-gateway-only", "--token-file", veraFile)
 
+	testAccessCLI(t, veraFile)
+
 	if out := ok(t, "hosts", "deregister", "nas"); !strings.Contains(out, "Deregistered nas") {
 		t.Errorf("hosts deregister = %q", out)
 	}

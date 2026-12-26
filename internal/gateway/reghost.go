@@ -95,7 +95,7 @@ func hostDenied(a hosts.Access) error {
 			"the profile of host %q has problems, so it allows no connections; ask an admin to fix it", name)}
 	case hosts.DeniedStanding:
 		return &Refusal{Code: CodeNoStandingAccess, Message: fmt.Sprintf(
-			"host %q allows no standing access: each session there needs a grant for a limited time", name)}
+			"host %q allows no standing access: each session there needs a grant for a limited time; ask for one with `tidepool access request`", name)}
 	}
 	return &Refusal{Code: CodeNotAllowed, Message: fmt.Sprintf(
 		"host %q allows only accounts Tidepool makes, and has no agent to make them; ask an admin to change its profile", name)}

@@ -87,15 +87,14 @@ request_access:
 
 On a host whose profile has `standing_access: false`, they can also ask for the logins that `host_logins` names. Anything else is refused at once. `sudo` is for `"@self"`, the user's own account, only.
 
-For now requests are made and decided through the API. This asks for `root` on every host labelled `env=prod` for two hours:
+`tidepool hosts show <host>` says what you can use on a host and what you can ask for. This asks for `root` on every host labelled `env=prod` for two hours, and for your own account with sudo on one host:
 
 ```bash
-curl -H "Authorization: Bearer $(cat token)" -H 'Content-Type: application/json' \
-  -d '{"labels": {"env": "prod"}, "login": "root", "duration_seconds": 7200, "reason": "INC-412"}' \
-  https://tidepool.example.com/api/access-requests
+tidepool access request --label env=prod --login root --duration 2h --reason INC-412
+tidepool access request db-1 --sudo --duration 30m --reason INC-412
 ```
 
-> **Note:** Tidepool doesn't tell approvers about a request yet, so tell one yourself. `GET /api/access-requests` lists the requests they can decide on.
+> **Note:** Tidepool doesn't tell approvers about a request yet, so tell one yourself. `tidepool access list` lists your requests and those you can decide on.
 
 The host's profile says who approves, with `approvers`: `admins`, `label_approvers` or both. The second are users with an `approve_access` entry whose labels the host matches:
 
@@ -106,11 +105,19 @@ approve_access:
 
 `approvals_required` is how many different people must approve, 1 or 2, and `jit_max_duration` the longest time to ask for. Nobody approves their own request, not even an admin. With several hosts, each needs the approvals of its own profile. An approval is for the hosts the approver sees when they give it; if they may approve for more of the request's hosts later, they approve again to add them. One denial ends the request, and so does 24 hours without a decision. A user can have 10 requests waiting and make 30 in an hour.
 
-An approver decides with `POST /api/access-requests/<id>/approve` or `/deny`, with a body such as `{"reason": "ok"}`; a denial needs a reason. The API token must be one they made themselves, with the scope `vm_control`, or `admin` to approve as an admin.
+An approver looks at a request and decides:
+
+```bash
+tidepool access show <request>
+tidepool access approve <request>
+tidepool access deny <request> --reason "use the runbook"
+```
+
+`tidepool access cancel <request>` withdraws one of your own. The API token must be one they made themselves, with the scope `vm_control`, or `admin` to approve as an admin.
 
 > **Note:** A token that an admin made for someone else can't request access or decide on it. That closes only the easy way for one admin to act as two people: an admin can still invite a second account for themselves and let it approve, or change the host's profile. Both are in the audit log.
 
-The request covers the hosts that matched its labels when it was made. One that no longer matches drops out, and one that matches later needs a new request. The time runs from the last approval. `GET /api/access-grants` lists the grants that run, and `DELETE /api/access-grants/<id>` ends one early and closes its connections. Its user can do that, an admin, and whoever may approve for all of its hosts that are still registered.
+The request covers the hosts that matched its labels when it was made. One that no longer matches drops out, and one that matches later needs a new request. The time runs from the last approval. `tidepool access grants` lists the grants that run, and `tidepool access revoke <grant>` ends one early and closes its connections. Its user can do that, an admin, and whoever may approve for all of its hosts that are still registered.
 
 A grant stops giving a login when its user may no longer ask for it, for instance because the `request_access` entry is removed.
 

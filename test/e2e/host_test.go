@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,7 +159,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-host: %q, %v\n%s", out, err, stderr)
 	}
-	h.mapped(t, s)
+	h.granted(t, s, h.mapped(t, s))
 	// An admin pasted the key for the other registration, so this one
 	// waits.
 	h.keys(t, s, gen.HostHostKeyStatePending)
@@ -392,7 +393,7 @@ func (h *host) others(t *testing.T) string {
 // mapped registers the host a second time, as an agentless one at this
 // machine's address, and logs in through the gateway to the account ada,
 // which the host's own sshd allows for the gateway's certificate.
-func (h *host) mapped(t *testing.T, s *suite) {
+func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	t.Helper()
 	// No packet is sent: it only picks the address of the default route,
 	// since the gateway connects to no loopback address.
@@ -435,6 +436,71 @@ func (h *host) mapped(t *testing.T, s *suite) {
 		}
 		return false, string(b)
 	})
+	return made.Host.Id
+}
+
+// granted takes standing access to the agentless host away and lets the
+// admin in with a grant that a second user approves, until it is ended.
+func (h *host) granted(t *testing.T, s *suite, id string) {
+	t.Helper()
+	const target = "ada+e2e-mapped"
+	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": "e2e-jit",
+		"spec": map[string]any{"standing_access": false}}, http.StatusCreated, nil)
+	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+id, map[string]any{"profile": "e2e-jit"}, http.StatusOK, nil)
+	if out, stderr, err := s.ssh.run(target, "true"); err == nil || !strings.Contains(stderr, "needs a grant") {
+		t.Fatalf("ssh %s without a grant: %q, %v\n%s", target, out, err, stderr)
+	}
+
+	var invite struct {
+		Token string `json:"token"`
+	}
+	s.api.do(t, http.MethodPost, "/api/invites", map[string]string{"role": "developer"}, http.StatusCreated, &invite)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approver := &client{base: s.api.base, http: &http.Client{Jar: jar, Timeout: 30 * time.Second}}
+	var user gen.User
+	approver.do(t, http.MethodPost, "/api/invites/accept",
+		map[string]string{"token": invite.Token, "username": "approver", "password": "the e2e approver's password"}, http.StatusCreated, nil)
+	approver.do(t, http.MethodGet, "/api/me", nil, http.StatusOK, &user)
+	var set gen.PermissionSet
+	s.api.do(t, http.MethodPost, "/api/admin/permission-sets", map[string]any{"name": "e2e-approvers",
+		"permissions": map[string]any{"approve_access": []map[string]any{{"labels": map[string]string{}}}}}, http.StatusCreated, &set)
+	s.api.do(t, http.MethodPut, "/api/users/"+user.Id+"/permission-sets/"+set.Id, nil, http.StatusNoContent, nil)
+
+	var req gen.AccessRequest
+	s.api.do(t, http.MethodPost, "/api/access-requests", map[string]any{"host": "e2e-mapped", "login": "ada", "duration_seconds": 600, "reason": "e2e"},
+		http.StatusCreated, &req)
+	approve := "/api/access-requests/" + req.Id + "/approve"
+	s.api.do(t, http.MethodPost, approve, map[string]any{}, http.StatusForbidden, nil)
+	approver.do(t, http.MethodPost, approve, map[string]any{}, http.StatusOK, &req)
+	if req.GrantId == nil {
+		t.Fatalf("the approved request = %+v", req)
+	}
+
+	// The session is open until the grant is ended.
+	ended := make(chan string, 1)
+	go func() {
+		out, stderr, err := s.ssh.run(target, "touch /tmp/granted; sleep 60")
+		ended <- fmt.Sprintf("%s%s%v", out, stderr, err)
+	}()
+	eventually(t, 30*time.Second, "the session with a grant", func() (bool, string) {
+		out, err := exec.Command("docker", "exec", h.name, "test", "-e", "/tmp/granted").CombinedOutput()
+		return err == nil, string(out)
+	})
+	s.api.do(t, http.MethodDelete, "/api/access-grants/"+*req.GrantId, nil, http.StatusNoContent, nil)
+	select {
+	case got := <-ended:
+		if !strings.Contains(got, "e2e-mapped") {
+			t.Errorf("the session ended with %q", got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the session goes on after its grant was ended")
+	}
+	if _, _, err := s.ssh.run(target, "true"); err == nil {
+		t.Error("logged in after the grant was ended")
+	}
 }
 
 // own connects through the gateway to the user's own account on the host,
