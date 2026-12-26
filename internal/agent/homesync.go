@@ -163,6 +163,16 @@ type syncer struct {
 	// new, and whether the server is the home's writer, for the
 	// home_seed and dotfiles steps after it (§7.9.2.1, §7.20.1).
 	noteNew func(isNew, writer bool)
+	// ask, when set, asks the control server for what a final push needs
+	// when the agent has no plan, as after it started again while its
+	// server is terminating, and gives the way to reach it and the
+	// server's id.
+	ask func(ctx context.Context) (gen.AgentSyncPush, syncRequester, string, error)
+	// current, when set, is the way to the control server with the open
+	// tunnel's certificate, nil when no tunnel opened yet. The one the plan
+	// was read with may be of an earlier certificate, revoked by a renewal
+	// since, when the server has no plan any more.
+	current func() syncRequester
 	// quiesce, when set, ends what writes into the home before the push
 	// that comes before a stop or terminate, and keeps it from starting
 	// until the func it returns is called with the push's error.
@@ -261,8 +271,19 @@ func (s *syncer) state() (*gen.AgentSyncPlan, int, int, syncRequester) {
 	return s.plan, s.uid, s.gid, s.req
 }
 
+// id is the server's id, as the plan was read with.
+func (s *syncer) id() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vmID
+}
+
 // errNoSyncPlan means the agent has no sync home in its plan.
 var errNoSyncPlan = errors.New("the server's plan has no sync home")
+
+// errNoSyncAccount means there is no uid and gid but root's to run the
+// worker as.
+var errNoSyncAccount = errors.New("the account has no uid and gid to sync the home as")
 
 // lease reads or takes the server's role in the home's write lease.
 func (s *syncer) lease(ctx context.Context, req syncRequester, take bool) (gen.AgentSyncLease, error) {
@@ -306,8 +327,8 @@ func (s *syncer) broker(req syncRequester) homesync.Broker {
 // report the control server didn't take failed (reportRestored); any other
 // report is best effort. final is a push the control server asked for
 // before it stops or terminates the server.
-func (s *syncer) run(ctx context.Context, op string, final bool, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
-	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: s.vmID, Final: final}
+func (s *syncer) run(ctx context.Context, op string, final bool, vmID string, plan *gen.AgentSyncPlan, uid, gid int, req syncRequester) (homesync.Result, error) {
+	job := homesync.Job{Op: op, Root: plan.Home, Excludes: plan.Excludes, MaxBytes: plan.MaxBytes, VMID: vmID, Final: final}
 	res, err := s.work(ctx, job, uid, gid, s.broker(req))
 	rep := gen.AgentSyncReport{Kind: gen.AgentSyncReportKind(op), Ok: err == nil}
 	if err != nil {
@@ -413,7 +434,7 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		return "", errNoSyncPlan
 	}
 	if uid <= 0 || gid <= 0 {
-		return "", errors.New("the account has no uid and gid to sync the home as")
+		return "", errNoSyncAccount
 	}
 	if err := s.push.lock(ctx); err != nil {
 		return "", errSyncUnderWay(err)
@@ -429,7 +450,7 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		// keeping them and the lease, and pushes again on its interval.
 		s.partial = false
 		s.note(false, true)
-		res, err := s.run(ctx, homesync.OpPush, false, plan, uid, gid, req)
+		res, err := s.run(ctx, homesync.OpPush, false, s.id(), plan, uid, gid, req)
 		if err != nil {
 			return fmt.Sprintf("couldn't push the changes this server kept, so it keeps them and the write lease and tries again "+
 				"every %ds: %s", plan.PushIntervalSeconds, keepStart(err.Error(), 512)), nil
@@ -437,7 +458,7 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		return fmt.Sprintf("pushed the changes this server kept (%d files, %d bytes); it holds the write lease", res.Files, res.Bytes), nil
 	}
 	s.partial = true
-	res, err := s.run(ctx, homesync.OpRestore, false, plan, uid, gid, req)
+	res, err := s.run(ctx, homesync.OpRestore, false, s.id(), plan, uid, gid, req)
 	if err != nil {
 		return "", err
 	}
@@ -462,8 +483,25 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 // upgrade in turn: it is left to the next interval.
 func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 	plan, uid, gid, req := s.state()
+	vmID := s.id()
+	if plan == nil && final && s.ask != nil {
+		// Only for this push: what else the server does stays its plan's
+		// to say.
+		p, r, id, err := s.ask(ctx)
+		if err != nil {
+			return false, fmt.Errorf("%w, and asking for its settings failed: %w", errNoSyncPlan, err)
+		}
+		plan, uid, gid, req, vmID = &p.Sync, p.Uid, p.Gid, r, id
+	} else if final && s.current != nil {
+		if r := s.current(); r != nil {
+			req = r
+		}
+	}
 	if plan == nil || req == nil {
 		return false, errNoSyncPlan
+	}
+	if uid <= 0 || gid <= 0 {
+		return false, errNoSyncAccount
 	}
 	if !final {
 		release, ok := s.holdUpgrade()
@@ -483,7 +521,7 @@ func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 	if l.Role != gen.AgentSyncLeaseRoleWriter || !l.Ready || s.partial {
 		return false, nil
 	}
-	_, err = s.run(ctx, homesync.OpPush, final, plan, uid, gid, req)
+	_, err = s.run(ctx, homesync.OpPush, final, vmID, plan, uid, gid, req)
 	return err == nil, err
 }
 
@@ -568,6 +606,29 @@ func (a *Agent) syncRequesterFor(cert *tls.Certificate) syncRequester {
 		defer cancel()
 		return a.do(rctx, method, path, cert, body, out, maxSyncResponse)
 	})
+}
+
+// tunnelRequester makes requests with the open tunnel's certificate
+// (syncer.current).
+func (a *Agent) tunnelRequester() syncRequester {
+	id := a.seedID.Load()
+	if id == nil {
+		return nil
+	}
+	return a.syncRequesterFor(&id.Cert)
+}
+
+// askSyncPush reads what a final push needs when there is no plan
+// (syncer.ask).
+func (a *Agent) askSyncPush(ctx context.Context) (gen.AgentSyncPush, syncRequester, string, error) {
+	var p gen.AgentSyncPush
+	id := a.seedID.Load()
+	if id == nil {
+		return p, nil, "", errors.New("the agent has no identity yet")
+	}
+	req := a.syncRequesterFor(&id.Cert)
+	err := req(ctx, http.MethodGet, "/agent/sync", nil, &p)
+	return p, req, serverID(*id), err
 }
 
 // Waits after a 429 from the sync routes: the server's Retry-After, at

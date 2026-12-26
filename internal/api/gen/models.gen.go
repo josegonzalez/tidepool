@@ -4030,6 +4030,18 @@ type AgentSyncPresignRequest struct {
 	Ops []AgentSyncOp `json:"ops"`
 }
 
+// AgentSyncPush What an agent without a plan needs for its sync home's final push (PRD §7.9.5).
+type AgentSyncPush struct {
+	// Gid The owner's gid.
+	Gid int `json:"gid"`
+
+	// Sync A sync home server's sync settings (PRD §7.9.5): the `sync_restore` step restores `home` from object storage, and while the server holds the home's write lease the agent pushes it every `push_interval_seconds`. Absent for any other server.
+	Sync AgentSyncPlan `json:"sync"`
+
+	// Uid The owner's uid, which the sync worker runs as.
+	Uid int `json:"uid"`
+}
+
 // AgentSyncReport defines model for AgentSyncReport.
 type AgentSyncReport struct {
 	Bytes   *int64              `json:"bytes,omitempty"`

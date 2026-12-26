@@ -556,7 +556,9 @@ var DefaultRules = map[string]Rule{
 	"POST /agent/recordings/{session}": {Agent: true},
 	// Sync homes (§7.9.5, #57): an agent takes its home's write lease,
 	// asks for presigned object storage URLs and reports its restores
-	// and pushes, with its certificate.
+	// and pushes, and reads what a final push needs when it has no plan,
+	// with its certificate.
+	"GET /agent/sync":          {Agent: true},
 	"POST /agent/sync/lease":   {Agent: true},
 	"POST /agent/sync/presign": {Agent: true},
 	"POST /agent/sync/report":  {Agent: true},

@@ -30,10 +30,12 @@ import (
 	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/logtest"
+	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
+	"github.com/josegonzalez/tidepool/internal/tunnel/tunnelapi"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
@@ -47,6 +49,10 @@ type agentEnv struct {
 	url  string
 	api  *apitest.Validator
 	logs *logtest.Buffer
+	// hub holds the tunnels of the servers' agents, and homes is the
+	// object storage syncServer sets up.
+	hub   *tunnel.Hub
+	homes *objstoretest.Fake
 	// fwd answers the Forwarding hook, and direct the DirectAllowed
 	// hook.
 	fwd    func(userID string) (bool, bool, error)
@@ -63,6 +69,10 @@ func newAgentEnv(t *testing.T, burst ...int) *agentEnv {
 	}
 	e := &agentEnv{Env: vmstest.New(t, nil), api: apitest.New(t), logs: &logtest.Buffer{}}
 	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
+	e.hub = tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: e.Clock, Logger: logger})
+	t.Cleanup(e.hub.Close)
+	messages := vmsapi.AgentMessages(e.Service)
+	messages[tunnel.MessageHostKeys] = tunnel.MessageType{Handle: func(context.Context, pki.Identity, json.RawMessage) error { return nil }}
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.Store, Recorder: e.Recorder, Config: func() *config.Config { return cfg },
 		Clock: e.Clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})
@@ -79,6 +89,7 @@ func newAgentEnv(t *testing.T, burst ...int) *agentEnv {
 			authSvc.AgentGate(enrollapi.Authenticator(e.Enroll)),
 		},
 		MountAgent: func(r chi.Router) {
+			enrollapi.Mount(enrollapi.Options{Service: e.Enroll, Logger: logger, Clock: e.Clock})(r)
 			vmsapi.MountAgent(vmsapi.AgentOptions{Service: e.Service, Logger: logger, Trust: func() ([]string, []byte) {
 				return e.PKI.SSHCAPublicKeys(), e.PKI.TLSCAPEM()
 			}, Forwarding: func(_ context.Context, userID string) (bool, bool, error) {
@@ -95,6 +106,7 @@ func newAgentEnv(t *testing.T, burst ...int) *agentEnv {
 			so.Service, so.Clock, so.Logger = e.Service, e.Clock, logger
 			vmsapi.MountSync(so)(r)
 		},
+		MountAgentStreams: tunnelapi.Mount(tunnelapi.Options{Service: e.Enroll, Hub: e.hub, Recorder: e.Recorder, Logger: logger, Messages: messages}),
 	})
 	ts := httptest.NewUnstartedServer(srv.AgentHandler())
 	tlsCfg, err := e.PKI.AgentTLSConfig("127.0.0.1")

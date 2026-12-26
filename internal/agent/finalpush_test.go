@@ -35,6 +35,8 @@ func (e *env) newRunless(t *testing.T) *Agent {
 	a.seedID.Store(&Identity{})
 	a.life.Store(&ctx)
 	a.account.Store(&acct)
+	// Its tests give the syncer their own way to the control server.
+	a.sync.current = nil
 	return a
 }
 

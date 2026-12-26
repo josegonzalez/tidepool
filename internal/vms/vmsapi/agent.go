@@ -171,8 +171,8 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 	}
 	out.Volumes = &vols
 	if p.Sync != nil {
-		out.Sync = &gen.AgentSyncPlan{Home: p.Sync.Home, PushIntervalSeconds: max(seconds(p.Sync.PushInterval), 1),
-			Excludes: list(p.Sync.Excludes), MaxBytes: p.Sync.MaxBytes}
+		sync := syncPlanJSON(*p.Sync)
+		out.Sync = &sync
 	}
 	if p.HomeSeed != nil {
 		onlyIfNew := p.HomeSeed.OnlyIfNew
@@ -188,6 +188,12 @@ func PlanJSON(p vms.Plan) gen.AgentBootstrap {
 		out.Repo = &gen.AgentRepoPlan{Url: p.Repo.URL, Branch: optional(p.Repo.Branch), Dir: p.Repo.Dir}
 	}
 	return out
+}
+
+// syncPlanJSON is a sync home's settings as the agent reads them.
+func syncPlanJSON(p vms.SyncPlan) gen.AgentSyncPlan {
+	return gen.AgentSyncPlan{Home: p.Home, PushIntervalSeconds: max(seconds(p.PushInterval), 1), Excludes: list(p.Excludes),
+		MaxBytes: p.MaxBytes}
 }
 
 // SecretStoresJSON are secret stores as the agent logs in to them.

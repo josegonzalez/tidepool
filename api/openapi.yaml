@@ -7003,6 +7003,53 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /agent/sync:
+    servers:
+      - url: "https://{host}"
+        description: The agent listener (`server.agent_listen`), with TLS Tidepool ends itself
+        variables:
+          host:
+            default: localhost:8443
+            description: The host name and port of `server.agent_url`.
+    get:
+      operationId: agentSyncPush
+      tags: [Agent]
+      summary: Read what a final push of the sync home needs
+      description: |
+        With its certificate as the TLS client certificate, an agent
+        without a plan reads what it needs to push its server's sync
+        home before a stop or terminate (PRD §7.9.5), as one that
+        started again while its server is terminating, which has no
+        plan (`/agent/bootstrap`). It holds the sync settings and the
+        owner's uid and gid, and nothing else of the plan. Only the
+        holder of the home's write lease whose restore finished gets it,
+        else `409 conflict`. A server whose home isn't a sync home
+        answers `409 not_sync`, a host's agent `403 not_a_server`, a
+        server that doesn't exist `404`. Served on the agent listener.
+      security: []
+      responses:
+        "200":
+          description: The push's settings.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentSyncPush"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /agent/sync/lease:
     servers:
       - url: "https://{host}"
@@ -10394,6 +10441,20 @@ components:
           type: integer
           format: int64
           description: The template's `home.size`, which caps a push.
+    AgentSyncPush:
+      type: object
+      required: [uid, gid, sync]
+      additionalProperties: false
+      description: What an agent without a plan needs for its sync home's final push (PRD §7.9.5).
+      properties:
+        uid:
+          type: integer
+          description: The owner's uid, which the sync worker runs as.
+        gid:
+          type: integer
+          description: The owner's gid.
+        sync:
+          $ref: "#/components/schemas/AgentSyncPlan"
     AgentSyncLeaseRequest:
       type: object
       required: [take]
