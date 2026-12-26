@@ -125,9 +125,13 @@ type Permissions struct {
 	// a server (§7.17.1), by name, or Any.
 	Grantable []string `json:"grantable,omitempty" yaml:"grantable"`
 	// Server are server actions (ServerActions).
-	Server          []string        `json:"server,omitempty" yaml:"server"`
-	Recordings      Recordings      `json:"recordings,omitzero" yaml:"recordings"`
-	HostLogins      []HostLogin     `json:"host_logins,omitempty" yaml:"host_logins"`
+	Server     []string    `json:"server,omitempty" yaml:"server"`
+	Recordings Recordings  `json:"recordings,omitzero" yaml:"recordings"`
+	HostLogins []HostLogin `json:"host_logins,omitempty" yaml:"host_logins"`
+	// RequestAccess are logins the user may ask for, for a limited time
+	// (§7.35.6), besides those of HostLogins on a host without standing
+	// access.
+	RequestAccess   []HostLogin     `json:"request_access,omitempty" yaml:"request_access"`
 	ApproveAccess   []ApproveAccess `json:"approve_access,omitempty" yaml:"approve_access"`
 	EnrollHosts     []EnrollHosts   `json:"enroll_hosts,omitempty" yaml:"enroll_hosts"`
 	BreakGlass      bool            `json:"break_glass,omitempty" yaml:"break_glass"`
@@ -234,22 +238,14 @@ func (p Permissions) Validate() error {
 			return err
 		}
 	}
-	if len(p.HostLogins) > MaxEntries || len(p.ApproveAccess) > MaxEntries || len(p.EnrollHosts) > MaxEntries {
+	if len(p.HostLogins) > MaxEntries || len(p.RequestAccess) > MaxEntries || len(p.ApproveAccess) > MaxEntries || len(p.EnrollHosts) > MaxEntries {
 		return bad("permissions", "lists must have at most %d entries", MaxEntries)
 	}
-	for i, h := range p.HostLogins {
-		f := fmt.Sprintf("host_logins[%d]", i)
-		if err := h.Labels.check(f + ".labels"); err != nil {
-			return err
-		}
-		if len(h.Logins) == 0 || len(h.Logins) > MaxEntries {
-			return bad(f+".logins", "must name 1 to %d logins", MaxEntries)
-		}
-		for j, l := range h.Logins {
-			if l != Self && !loginRE.MatchString(l) {
-				return bad(fmt.Sprintf("%s.logins[%d]", f, j), "must be a login name such as deploy, up to 32 lowercase letters, digits, _ and -, or %s for the user's own account", Self)
-			}
-		}
+	if err := checkLogins("host_logins", p.HostLogins); err != nil {
+		return err
+	}
+	if err := checkLogins("request_access", p.RequestAccess); err != nil {
+		return err
 	}
 	for i, a := range p.ApproveAccess {
 		if err := a.Labels.check(fmt.Sprintf("approve_access[%d].labels", i)); err != nil {
@@ -271,6 +267,24 @@ func (p Permissions) Validate() error {
 	return nil
 }
 
+func checkLogins(field string, list []HostLogin) error {
+	for i, h := range list {
+		f := fmt.Sprintf("%s[%d]", field, i)
+		if err := h.Labels.check(f + ".labels"); err != nil {
+			return err
+		}
+		if len(h.Logins) == 0 || len(h.Logins) > MaxEntries {
+			return bad(f+".logins", "must name 1 to %d logins", MaxEntries)
+		}
+		for j, l := range h.Logins {
+			if l != Self && !loginRE.MatchString(l) {
+				return bad(fmt.Sprintf("%s.logins[%d]", f, j), "must be a login name such as deploy, up to 32 lowercase letters, digits, _ and -, or %s for the user's own account", Self)
+			}
+		}
+	}
+	return nil
+}
+
 // Normalize sorts and deduplicates the name lists, so equal documents
 // compare and print the same.
 func (p Permissions) Normalize() Permissions {
@@ -286,9 +300,12 @@ func (p Permissions) Normalize() Permissions {
 	// p shares its slices with the caller's document, which may be the
 	// configuration in effect read by other goroutines: write to copies.
 	p.HostLogins = cloneLogins(p.HostLogins)
+	p.RequestAccess = cloneLogins(p.RequestAccess)
 	p.EnrollHosts = cloneEnroll(p.EnrollHosts)
-	for i := range p.HostLogins {
-		p.HostLogins[i].Logins = sortedSet(p.HostLogins[i].Logins)
+	for _, list := range [][]HostLogin{p.HostLogins, p.RequestAccess} {
+		for i := range list {
+			list[i].Logins = sortedSet(list[i].Logins)
+		}
 	}
 	for i := range p.EnrollHosts {
 		p.EnrollHosts[i].Profiles = sortedSet(p.EnrollHosts[i].Profiles)
@@ -337,6 +354,7 @@ func Union(docs ...Permissions) Permissions {
 		out.Recordings.Search = widest(out.Recordings.Search, d.Recordings.Search)
 		out.Recordings.Export = widest(out.Recordings.Export, d.Recordings.Export)
 		out.HostLogins = append(out.HostLogins, cloneLogins(d.HostLogins)...)
+		out.RequestAccess = append(out.RequestAccess, cloneLogins(d.RequestAccess)...)
 		out.ApproveAccess = append(out.ApproveAccess, d.ApproveAccess...)
 		out.EnrollHosts = append(out.EnrollHosts, cloneEnroll(d.EnrollHosts)...)
 		out.BreakGlass = out.BreakGlass || d.BreakGlass
@@ -406,7 +424,22 @@ func ValidLogin(s string) bool { return loginRE.MatchString(s) }
 // accounts the host has. self is set when the user's own account there is
 // granted, and sudo when it is with sudo.
 func (p Permissions) LoginsOn(host map[string]string) (logins []string, self, sudo bool) {
-	for _, h := range p.HostLogins {
+	return loginsOn(p.HostLogins, host)
+}
+
+// RequestsOn are the logins the user may ask for on a host with the
+// labels, as LoginsOn returns them: without standing access there, also
+// those HostLogins would give.
+func (p Permissions) RequestsOn(host map[string]string, standing bool) (logins []string, self, sudo bool) {
+	list := p.RequestAccess
+	if !standing {
+		list = slices.Concat(list, p.HostLogins)
+	}
+	return loginsOn(list, host)
+}
+
+func loginsOn(list []HostLogin, host map[string]string) (logins []string, self, sudo bool) {
+	for _, h := range list {
 		if !h.Labels.Matches(host) {
 			continue
 		}
@@ -478,10 +511,11 @@ func (p Permissions) EnrollEdits(profile string, before, after map[string]string
 }
 
 // SeesHost reports whether a host with the profile and labels is one the
-// user can see: some host_logins, approve_access or enroll_hosts entry
-// matches it.
+// user can see: some host_logins, request_access, approve_access or
+// enroll_hosts entry matches it.
 func (p Permissions) SeesHost(profile string, labels map[string]string) bool {
-	return slices.ContainsFunc(p.HostLogins, func(h HostLogin) bool { return h.Labels.Matches(labels) }) ||
+	matches := func(h HostLogin) bool { return h.Labels.Matches(labels) }
+	return slices.ContainsFunc(p.HostLogins, matches) || slices.ContainsFunc(p.RequestAccess, matches) ||
 		p.CanApprove(labels) || p.EnrollCovers(profile, labels)
 }
 

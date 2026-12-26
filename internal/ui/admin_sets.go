@@ -85,14 +85,15 @@ var serverActionLabels = map[string]string{
 // hostRules is the part of a document the editor takes as YAML.
 type hostRules struct {
 	HostLogins    []permissions.HostLogin     `yaml:"host_logins,omitempty"`
+	RequestAccess []permissions.HostLogin     `yaml:"request_access,omitempty"`
 	ApproveAccess []permissions.ApproveAccess `yaml:"approve_access,omitempty"`
 	EnrollHosts   []permissions.EnrollHosts   `yaml:"enroll_hosts,omitempty"`
 }
 
 // rulesText writes a document's host rules as YAML, or "" without any.
 func rulesText(p permissions.Permissions) string {
-	hr := hostRules{HostLogins: p.HostLogins, ApproveAccess: p.ApproveAccess, EnrollHosts: p.EnrollHosts}
-	if len(hr.HostLogins)+len(hr.ApproveAccess)+len(hr.EnrollHosts) == 0 {
+	hr := hostRules{HostLogins: p.HostLogins, RequestAccess: p.RequestAccess, ApproveAccess: p.ApproveAccess, EnrollHosts: p.EnrollHosts}
+	if len(hr.HostLogins)+len(hr.RequestAccess)+len(hr.ApproveAccess)+len(hr.EnrollHosts) == 0 {
 		return ""
 	}
 	b, _ := yaml.Marshal(hr)
@@ -106,7 +107,7 @@ func parseRules(text string) (hostRules, error) {
 	dec.KnownFields(true)
 	bad := func(why string) (hostRules, error) {
 		return hostRules{}, &auth.InputError{Field: "host rules",
-			Msg: "must be YAML or JSON with host_logins, approve_access and enroll_hosts (" + why + ")"}
+			Msg: "must be YAML or JSON with host_logins, request_access, approve_access and enroll_hosts (" + why + ")"}
 	}
 	if err := dec.Decode(&hr); err != nil && !errors.Is(err, io.EOF) {
 		return bad(err.Error())
@@ -316,7 +317,7 @@ func setForm(f url.Values) (permissions.Permissions, error) {
 		HostShell:       f.Get("host_shell") != "",
 	}
 	hr, err := parseRules(f.Get("rules"))
-	p.HostLogins, p.ApproveAccess, p.EnrollHosts = hr.HostLogins, hr.ApproveAccess, hr.EnrollHosts
+	p.HostLogins, p.RequestAccess, p.ApproveAccess, p.EnrollHosts = hr.HostLogins, hr.RequestAccess, hr.ApproveAccess, hr.EnrollHosts
 	return p, err
 }
 

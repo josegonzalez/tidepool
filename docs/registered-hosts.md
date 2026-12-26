@@ -72,7 +72,47 @@ PerSourcePenaltyExemptList 192.0.2.10/32
 
 Use the address the host sees, which sshd's log shows for the gateway's logins: the control server's, that of the NAT in front of it, or a relay's. Older versions of sshd don't know the option and refuse to start with it; `sshd -T -f /dev/null | grep -i persourcepenaltyexemptlist` prints a line when yours does. Logins from that address are then no longer slowed down, so list it only when nobody else can log in from there. `MaxStartups` and `PerSourceMaxStartups` limit how many connections may log in at once, and can turn the gateway away in the same way.
 
-A profile with `standing_access: false` lets nobody in by these rules alone, not even an admin: each login there needs a grant for a limited time. Tidepool can't hand out such grants yet, so for now nobody can connect to those hosts. When a grant is about to end, its sessions are told 5 minutes and 1 minute before. The profile's `grant_expiry` then decides. With `end`, the default, the connection closes. With `continue`, what is open goes on, but nothing new can be opened, and the connection closes with the last session or forward on it. Connections to an account that had sudo close either way when the grant for it ends, also those opened before it got sudo, since a root shell would otherwise stay open.
+A profile with `standing_access: false` lets nobody in by these rules alone, not even an admin: each login there needs a grant for a limited time. See [Asking for access](#asking-for-access) for how to get one. When a grant is about to end, its sessions are told 5 minutes and 1 minute before. The profile's `grant_expiry` then decides. With `end`, the default, the connection closes. With `continue`, what is open goes on, but nothing new can be opened, and the connection closes with the last session or forward on it. Connections to an account that had sudo close either way when the grant for it ends, also those opened before it got sudo, since a root shell would otherwise stay open.
+
+## Asking for access
+
+A user can ask for a login for a limited time, and others approve it. What they may ask for is in their permission sets, under `request_access`:
+
+```yaml
+request_access:
+  - labels: { env: prod }
+    logins: [root, "@self"]
+    sudo: true
+```
+
+On a host whose profile has `standing_access: false`, they can also ask for the logins that `host_logins` names. Anything else is refused at once. `sudo` is for `"@self"`, the user's own account, only.
+
+For now requests are made and decided through the API. This asks for `root` on every host labelled `env=prod` for two hours:
+
+```bash
+curl -H "Authorization: Bearer $(cat token)" -H 'Content-Type: application/json' \
+  -d '{"labels": {"env": "prod"}, "login": "root", "duration_seconds": 7200, "reason": "INC-412"}' \
+  https://tidepool.example.com/api/access-requests
+```
+
+> **Note:** Tidepool doesn't tell approvers about a request yet, so tell one yourself. `GET /api/access-requests` lists the requests they can decide on.
+
+The host's profile says who approves, with `approvers`: `admins`, `label_approvers` or both. The second are users with an `approve_access` entry whose labels the host matches:
+
+```yaml
+approve_access:
+  - labels: { env: prod }
+```
+
+`approvals_required` is how many different people must approve, 1 or 2, and `jit_max_duration` the longest time to ask for. Nobody approves their own request, not even an admin. With several hosts, each needs the approvals of its own profile. One denial ends the request, and so does 24 hours without a decision.
+
+An approver decides with `POST /api/access-requests/<id>/approve` or `/deny`, with a body such as `{"reason": "ok"}`; a denial needs a reason. The API token must be one they made themselves, with the scope `vm_control`, or `admin` to approve as an admin.
+
+> **Note:** A token that an admin made for someone else can't request access or decide on it. That closes only the easy way for one admin to act as two people: an admin can still invite a second account for themselves and let it approve, or change the host's profile. Both are in the audit log.
+
+The request covers the hosts that matched its labels when it was made. One that no longer matches drops out, and one that matches later needs a new request. The time runs from the last approval. `GET /api/access-grants` lists the grants that run, and `DELETE /api/access-grants/<id>` ends one early and closes its connections. Its user can do that, an admin, and whoever may approve for all of its hosts that are still registered.
+
+A grant stops giving a login when its user may no longer ask for it, for instance because the `request_access` entry is removed.
 
 ## Host keys
 
@@ -172,7 +212,7 @@ The command shows that warning and the SSH host keys the host's agent reported, 
 
 For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. Nobody has seen the keys of such a host, so they are only pinned as its agent reports them, and another host that reports one can still put it on hold. While it is closed, nobody can log in to it then until an admin accepts its keys. Run `tidepool hosts confirm-gateway-only` for it once it has enrolled to prevent that. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
 
-After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1, and the profile has `standing_access`. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing.
+After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, and your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1. A profile with `standing_access: false` can close a host too: users then get in with a grant only, and an admin whom nobody can approve has to change the profile. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing.
 
 With `login_mode: created` the gateway uses only the accounts that Tidepool makes, so an `AllowUsers deploy` keeps it out and the host isn't closed. Add the users' logins to the list, or use `AllowGroups` with a group that new accounts get. In `AllowUsers` and `DenyUsers`, write addresses such as `*@127.0.0.1`; the agent doesn't look up host names. An `AllowUsers *@localhost` keeps the host from being closed even with `UseDNS yes`, where sshd would accept it, and so does a `DenyUsers` with a host name when `UseDNS` is on and it covers every login.
 

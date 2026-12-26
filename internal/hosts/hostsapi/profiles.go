@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -92,6 +93,11 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
 			Message: "The request is not valid: " + ie.Problems[0] + ".",
 			Details: &map[string]any{"field": ie.Field(), "problems": ie.Problems}}})
+		return
+	}
+	if errors.Is(err, hosts.ErrRequestLapsed) {
+		_, why, _ := strings.Cut(err.Error(), "any more: ")
+		server.WriteError(w, http.StatusConflict, "request_lapsed", "The login can't be had on any of the request's hosts any more: "+why+".")
 		return
 	}
 	if writeKeysErr(w, err) || writeHostErr(w, err) {

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
 // grant gives ivy a grant for the login on db-1, for that long.
@@ -23,6 +25,14 @@ func (h *hostEnv) grant(id, login string, sudo bool, lasts time.Duration) {
 	}
 	h.gw.HostChanged(h.host.ID)
 	h.accounts.Check(h.host.ID)
+	h.accounts.Wait()
+}
+
+// mayAskForSudo lets ivy ask for her own account with sudo.
+func (h *hostEnv) mayAskForSudo(p permissions.Permissions) {
+	h.t.Helper()
+	p.RequestAccess = []permissions.HostLogin{{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"@self"}, Sudo: true}}
+	h.allow(p)
 	h.accounts.Wait()
 }
 
@@ -163,6 +173,7 @@ func TestSudoGrantEnds(t *testing.T) {
 			t.Parallel()
 			h := newAccountEnv(t, false)
 			h.publish(`{"login_mode": "both", "sudo": true, "grant_expiry": "` + expiry + `"}`)
+			h.mayAskForSudo(ownLogins(false, "@self"))
 			h.grant("g1", "@self", true, time.Hour)
 			c := h.mustDial("db-1", h.key)
 			tm := command(t, c, "hang")
@@ -188,12 +199,18 @@ func TestSudoReachesOpenConnections(t *testing.T) {
 		give func(h *hostEnv)
 		lose func(h *hostEnv, tm *term)
 	}{
-		"a grant that ends": {func(h *hostEnv) { h.grant("g1", "@self", true, time.Hour) }, func(h *hostEnv, tm *term) {
+		"a grant that ends": {func(h *hostEnv) {
+			h.mayAskForSudo(ownLogins(false, "@self"))
+			h.grant("g1", "@self", true, time.Hour)
+		}, func(h *hostEnv, tm *term) {
 			h.clock.Advance(59 * time.Minute)
 			tm.expect("your grant for sudo on host \"db-1\" ends in 1m")
 			h.clock.Advance(time.Minute)
 		}},
-		"a grant that is revoked": {func(h *hostEnv) { h.grant("g1", "@self", true, time.Hour) }, func(h *hostEnv, _ *term) {
+		"a grant that is revoked": {func(h *hostEnv) {
+			h.mayAskForSudo(ownLogins(false, "@self"))
+			h.grant("g1", "@self", true, time.Hour)
+		}, func(h *hostEnv, _ *term) {
 			h.caller.UserID, h.caller.Admin = h.ivy.ID, false
 			if _, err := h.svc.RevokeGrant(h.ctx, h.caller, "g1"); err != nil {
 				h.t.Fatal(err)
@@ -328,6 +345,7 @@ func TestLapsedThenSudo(t *testing.T) {
 	tm := command(t, c, "hang")
 	h.clock.Advance(time.Hour)
 	tm.expect("nothing new can be opened")
+	h.mayAskForSudo(ownLogins(false, "@self"))
 	h.grant("g2", "@self", true, time.Hour)
 	if !newWhoami(c) {
 		t.Error("nothing new can be opened with a new grant")
@@ -352,6 +370,7 @@ func TestTwoGrants(t *testing.T) {
 	h.grant("g1", "@self", false, 2*time.Hour)
 	c := h.mustDial("ivy+db-1", h.key)
 	tm := command(t, c, "hang")
+	h.mayAskForSudo(ownLogins(false, "@self"))
 	h.grant("g2", "@self", true, time.Hour)
 	if got := h.detailsOf("gateway.grant"); len(got) != 1 || !strings.Contains(got[0], `"grant_id":"g1"`) || !strings.Contains(got[0], `"sudo_grant_id":"g2"`) {
 		t.Errorf("audited %q", got)

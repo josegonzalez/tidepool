@@ -244,6 +244,19 @@ func TestPrincipalScope(t *testing.T) {
 		!tk.AllowsServer("s1") || tk.AllowsServer("s2") {
 		t.Error("token principal")
 	}
+	for _, tc := range []struct {
+		p    *Principal
+		want bool
+	}{
+		{nil, false},
+		{&Principal{Method: MethodSession, User: User{ID: "u"}}, false},
+		{&Principal{Method: MethodToken, User: User{ID: "u"}, TokenBy: "u"}, false},
+		{&Principal{Method: MethodToken, User: User{ID: "u"}, TokenBy: "admin"}, true},
+	} {
+		if got := tc.p.ByOthersToken(); got != tc.want {
+			t.Errorf("ByOthersToken of %+v = %v", tc.p, got)
+		}
+	}
 	if !(&Principal{Method: MethodToken, Scope: ScopeRead}).AllowsServer("any") {
 		t.Error("an unlimited token")
 	}

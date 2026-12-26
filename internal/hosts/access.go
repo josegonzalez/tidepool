@@ -264,6 +264,14 @@ func (a *Access) addGrants(c Caller, grants []Grant, mapped, own bool, now time.
 		if _, taken := a.made[login]; self && !own || !self && (!mapped || taken || !permissions.ValidLogin(login)) {
 			continue
 		}
+		may, maySudo := c.mayRequest(a.Host, a.Settings, g.Login)
+		if g.Source != SourceJIT {
+			may, maySudo = true, true
+		}
+		if !may {
+			// The user may no longer ask for what they were given.
+			continue
+		}
 		if !g.active(a.Settings, now) {
 			if g.lapsed(a.Settings, now) {
 				a.lapsed[g.ID] = login
@@ -273,7 +281,7 @@ func (a *Access) addGrants(c Caller, grants []Grant, mapped, own bool, now time.
 		has, end := standing.Allows(login), g.end(a.Settings)
 		if self {
 			has, a.Own = standing.IsOwn(login), login
-			if g.Sudo && a.Settings.Sudo && !sudo {
+			if g.Sudo && maySudo && a.Settings.Sudo && !sudo {
 				a.Sudo, a.grantedSudo = true, a.grantedSudo.last(g, end)
 			}
 		}
@@ -282,6 +290,21 @@ func (a *Access) addGrants(c Caller, grants []Grant, mapped, own bool, now time.
 		}
 		a.Logins = append(a.Logins, login)
 	}
+}
+
+// mayRequest reports whether the caller may ask for the login on a host
+// whose profile has the settings, and for sudo with it (§7.35.6): an
+// admin for any, and others for what a request_access entry names, or
+// without standing access a host_logins entry.
+func (c Caller) mayRequest(h Host, s config.HostProfileSettings, login string) (may, sudo bool) {
+	if c.Admin {
+		return true, login == permissions.Self
+	}
+	logins, self, sudo := c.Perms.RequestsOn(h.LabelMap(), s.StandingAccess)
+	if login == permissions.Self {
+		return self, sudo
+	}
+	return slices.Contains(logins, login), false
 }
 
 // Reachable lists the live hosts on which the user's permission sets or

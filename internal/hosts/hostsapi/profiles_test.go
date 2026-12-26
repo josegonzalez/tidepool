@@ -36,6 +36,8 @@ var start = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
 // harness serves the routes with the principal a request names in
 // X-Test-User: "ada" is an admin, any other name a developer.
+// "/limited" after it makes that an API token limited to a server, and
+// "/others" one that ada made.
 type harness struct {
 	t   *testing.T
 	st  *store.Store
@@ -74,7 +76,7 @@ func newHarness(t *testing.T) *harness {
 	h.keys = hostkeys.New(hostkeys.Options{Store: h.st, Recorder: rec, Clock: fake, Logger: logger})
 	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger, Keys: h.keys,
 		Creator: func(_ context.Context, id string) (hosts.Caller, bool, error) {
-			return hosts.Caller{UserID: id, Admin: true, Login: "ada", UID: 10000, GID: 10000}, true, h.usersErr
+			return hosts.Caller{UserID: id, Admin: id == "U1", Perms: h.perms[id], Login: "ada", UID: 10000, GID: 10000}, true, h.usersErr
 		},
 		Tokens: enroll.New(enroll.Options{Store: h.st, Recorder: rec, PKI: keys, Clock: fake})})
 	perms := func(_ context.Context, id string) (permissions.Permissions, error) {
@@ -85,10 +87,16 @@ func newHarness(t *testing.T) *harness {
 	}
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			name := r.Header.Get("X-Test-User")
+			name, token, _ := strings.Cut(r.Header.Get("X-Test-User"), "/")
 			p := &auth.Principal{User: auth.User{ID: name, Username: name}, Role: auth.RoleDeveloper}
 			if name == "ada" {
 				p.User.ID, p.Role = "U1", auth.RoleAdmin
+			}
+			switch token {
+			case "limited":
+				p.Method, p.TokenBy, p.Servers = auth.MethodToken, p.User.ID, []string{"S1"}
+			case "others":
+				p.Method, p.TokenBy = auth.MethodToken, "U1"
 			}
 			next.ServeHTTP(w, r.WithContext(audit.WithActor(auth.WithPrincipal(r.Context(), p), p.Actor())))
 		})

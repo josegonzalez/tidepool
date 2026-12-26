@@ -150,6 +150,8 @@ type Service struct {
 	onTrust []func(hostID string)
 	// onAccess are the OnAccess functions.
 	onAccess []func(hostID string)
+	// onRequest are the OnRequest functions.
+	onRequest []func(id string)
 }
 
 // New returns a Service.
