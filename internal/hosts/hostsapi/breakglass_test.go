@@ -155,8 +155,17 @@ func TestBreakGlass(t *testing.T) {
 	var mine gen.BreakGlassUseList
 	resp := h.expect("bob", http.MethodGet, all, "", http.StatusOK)
 	resp.JSON(t, &mine)
-	if len(mine.Items) != 10 || strings.Contains(string(resp.Body), "ada") || strings.Contains(string(resp.Body), "notes") {
+	if len(mine.Items) != 10 {
 		t.Errorf("bob's = %s", resp.Body)
+	}
+	var raw struct{ Items []map[string]any }
+	resp.JSON(t, &raw)
+	for _, x := range raw.Items {
+		for k, v := range x {
+			if k == "notes" || strings.HasPrefix(k, "reviewer") || v == "ada" {
+				t.Errorf("bob sees %s = %v", k, v)
+			}
+		}
 	}
 	h.expect("bob/limited", http.MethodGet, all, "", http.StatusOK).JSON(t, &mine)
 	if len(mine.Items) != 0 {
