@@ -14,6 +14,8 @@ The agent reads its plan again with its backoff until the keys are in place, als
 
 A periodic push of a sync home has a limit of one hour.
 
+Three rare gaps in how a revocation ends what was open (#335) are closed too, described in that issue's note: a mosh session that waits to be resumed after the clock was set back, a disk so slow that the keys are written more than a few seconds after the account is noted, and a process of the account's whose monitor goes just as the agent looks.
+
 PRD sections updated: §7.12, §7.9.5.
 
 ## Why

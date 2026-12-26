@@ -73,7 +73,7 @@ func TestDirectApplyWritesKeys(t *testing.T) {
 	t.Parallel()
 	e := newDirectEnv(t)
 	k1, _ := authorizedKey(t)
-	e.d.apply(plan("ada", 1000, gen.AgentBootstrapRecordingOutputInput, true, true, k1, "not a key", "ssh-ed25519 !!!", k1+" a comment"), "vm-1")
+	_ = e.d.apply(plan("ada", 1000, gen.AgentBootstrapRecordingOutputInput, true, true, k1, "not a key", "ssh-ed25519 !!!", k1+" a comment"), "vm-1")
 	got := e.m.Read(AuthorizedKeysDir + "/ada")
 	want := `restrict,pty,port-forwarding,agent-forwarding,command="/usr/local/bin/tidepool session-record" ` + k1 + "\n"
 	if !strings.HasSuffix(got, want) || strings.Count(got, "command=") != 1 {
@@ -100,24 +100,24 @@ func TestDirectApplyWritesKeys(t *testing.T) {
 		}
 	}
 	// An account the account step hasn't made yet gets no keys.
-	e.d.apply(plan("bob", 1001, "", false, false, k1), "vm-1")
+	_ = e.d.apply(plan("bob", 1001, "", false, false, k1), "vm-1")
 	if got := e.m.Read(AuthorizedKeysDir + "/bob"); strings.Contains(got, "ssh-") {
 		t.Errorf("keys = %q", got)
 	}
 	// Nor one whose shell can't be set.
 	e.m.Write("/etc/passwd", "bob:x:1001:1001::/home/bob:/bin/sh\n")
 	e.m.Fail("usermod", errors.New("exit status 1"), "")
-	e.d.apply(plan("bob", 1001, "", false, false, k1), "vm-1")
+	_ = e.d.apply(plan("bob", 1001, "", false, false, k1), "vm-1")
 	if got := e.m.Read(AuthorizedKeysDir + "/bob"); strings.Contains(got, "ssh-") {
 		t.Errorf("keys = %q", got)
 	}
 	e.m.Write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nada:x:1000:1000::/home/ada:"+directsession.ShellPath+"\n")
 	// No forwarding, no policy: output, and the same file is left alone.
-	e.d.apply(plan("ada", 1000, "", false, false, k1), "vm-1")
+	_ = e.d.apply(plan("ada", 1000, "", false, false, k1), "vm-1")
 	if got := e.m.Read(AuthorizedKeysDir + "/ada"); !strings.Contains(got, `restrict,pty,command=`) {
 		t.Errorf("keys = %q", got)
 	}
-	e.d.apply(plan("ada", 1000, "", false, false, k1), "vm-1")
+	_ = e.d.apply(plan("ada", 1000, "", false, false, k1), "vm-1")
 	if e.d.config().Policy != recording.PolicyOutput {
 		t.Errorf("policy = %q", e.d.config().Policy)
 	}
@@ -130,7 +130,7 @@ func TestDirectApplyWritesKeys(t *testing.T) {
 		t.Error("wrote a path with a quote")
 	}
 	e.d.self = DefaultExecutable
-	e.d.apply(plan("Bad Login", 1000, "", false, false), "vm-1") // logged
+	_ = e.d.apply(plan("Bad Login", 1000, "", false, false), "vm-1") // logged
 }
 
 func TestRevoked(t *testing.T) {
@@ -199,7 +199,7 @@ func TestDirectSessionRecordedAndRevoked(t *testing.T) {
 	k1, fp := authorizedKey(t)
 	k2, _ := authorizedKey(t)
 	uid := os.Getuid()
-	e.d.apply(plan("ada", uid, gen.AgentBootstrapRecordingOutputInput, false, false, k1, k2), "vm-1")
+	_ = e.d.apply(plan("ada", uid, gen.AgentBootstrapRecordingOutputInput, false, false, k1, k2), "vm-1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ran := make(chan struct{})
@@ -239,11 +239,11 @@ func TestDirectSessionRecordedAndRevoked(t *testing.T) {
 	expectOut("ready\n")
 	// A key added leaves it running: it still answers.
 	k3, _ := authorizedKey(t)
-	e.d.apply(plan("ada", uid, gen.AgentBootstrapRecordingOutputInput, false, false, k1, k2, k3), "vm-1")
+	_ = e.d.apply(plan("ada", uid, gen.AgentBootstrapRecordingOutputInput, false, false, k1, k2, k3), "vm-1")
 	_, _ = inW.WriteString("one\n")
 	expectOut("got one\n")
 	// A key deleted ends it.
-	e.d.apply(plan("ada", uid, gen.AgentBootstrapRecordingOutputInput, false, false, k1, k3), "vm-1")
+	_ = e.d.apply(plan("ada", uid, gen.AgentBootstrapRecordingOutputInput, false, false, k1, k3), "vm-1")
 	if code := <-done; code != 1 {
 		t.Fatalf("code = %d", code)
 	}

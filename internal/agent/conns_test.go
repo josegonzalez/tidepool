@@ -375,6 +375,37 @@ func TestEndConnectionsTitledLater(t *testing.T) {
 	}
 }
 
+// TestEndConnectionsBeforeLeftLater: a process that a monitor from before
+// the moment left is ended however late it started, when it shows after
+// the first listing. Those of later connections stay, with and without
+// their monitors.
+func TestEndConnectionsBeforeLeftLater(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	put := func(ppid, uid int, start, title string) int {
+		pid := f.process("sshd-session", ppid, uid, "sshd-session: "+title, -1)
+		f.put(pid, "sshd-session", ppid, uid, start, "sshd-session: "+title, -1)
+		return pid
+	}
+	old := put(f.listener, 0, "6000", "alice [priv]")
+	alone := put(1, fakeUID, "9000", "alice@notty")
+	monitor := put(f.listener, 0, "9000", "alice [priv]")
+	user := put(monitor, fakeUID, "9001", "alice@notty")
+	v := f.g.revokeBefore(fakeLogin, fakeUID, 70*time.Second)
+	// The new connection's monitor goes, and the old one's child shows.
+	f.Exit(monitor)
+	f.put(user, "sshd-session", 1, fakeUID, "9001", "sshd-session: alice@notty", -1)
+	left := put(1, fakeUID, "9002", "alice@notty")
+	done := finishing(v)
+	f.waiting()
+	f.clk.Advance(endMin)
+	f.finished(done, endedConnections{ended: 2, unsure: 1})
+	want := []string{fmt.Sprintf("kill terminated %d", old), fmt.Sprintf("kill terminated %d", left)}
+	if ran := f.Ran(); !slices.Equal(ran, want) {
+		t.Errorf("ran %q, want %q; %d and %d stay", ran, want, alone, user)
+	}
+}
+
 // changingSystem has a process become the user's between two reads: it
 // has the user's uid from the after-th read of one of its files on, and
 // the user's title from then on too, or gap reads later.
@@ -805,11 +836,11 @@ func TestRevocationInBackground(t *testing.T) {
 		slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
 	k1, _ := authorizedKey(t)
 	k2, _ := authorizedKey(t)
-	d.apply(plan(fakeLogin, fakeUID, "", false, false, k1, k2), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k1, k2), "vm-1")
 	first := f.logIn(f.accept("0B007BCB:C350"))
-	d.apply(plan(fakeLogin, fakeUID, "", false, false, k2), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k2), "vm-1")
 	second := f.logIn(f.accept("0B007BCB:C351"))
-	d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 	if keys := f.Read(AuthorizedKeysDir + "/" + fakeLogin); strings.Contains(keys, "ssh-ed25519") {
 		t.Errorf("the keys are still %q", keys)
 	}
@@ -861,9 +892,9 @@ func TestReplaceWaitsForRevocation(t *testing.T) {
 			execed := make(chan struct{})
 			a.up = &upgrader{exec: func(string, []string, []string) error { close(execed); return errors.New("exec failed") }}
 			k, _ := authorizedKey(t)
-			d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
+			_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
 			user := f.logIn(f.accept("0B007BCB:C350"))
-			d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+			_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			replaced := make(chan error, 1)
@@ -892,7 +923,7 @@ func TestReplaceWaitsForRevocation(t *testing.T) {
 			}
 			// The next plan is applied once the last revocation is over.
 			applied := make(chan struct{})
-			go func() { d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1"); close(applied) }()
+			go func() { _ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1"); close(applied) }()
 			slow.Advance(endFor)
 			waitFor(t, applied)
 			d.ending.Wait()

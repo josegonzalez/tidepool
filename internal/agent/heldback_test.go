@@ -163,7 +163,11 @@ func TestDirectAccessTriesAgain(t *testing.T) {
 			e.clock.Advance(time.Second)
 		}
 	}
-	t.Cleanup(func() { if t.Failed() { t.Logf("%s", e.agentLg.String()) } })
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("%s", e.agentLg.String())
+		}
+	})
 	eventually(t, "a first try", func() bool { return tries() > 0 })
 	eventually(t, "a second try", func() bool { step(); return tries() > 1 })
 	f.Fail("usermod", nil, "")

@@ -48,7 +48,9 @@ type tap struct {
 	started bool
 	ended   bool
 	sess    Session
-	owner   string
+	// uptime is the machine's at the session's start (SpoolEntry).
+	uptime time.Duration
+	owner  string
 	// retention is the target's template's or profile's recording
 	// retention when the session started (§7.16).
 	retention Retention

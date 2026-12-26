@@ -265,10 +265,12 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 	d.mu.Lock()
 	revoke := d.allowed != nil && revoked(d.allowed, allowed)
 	d.mu.Unlock()
+	var at moment
 	if revoke {
 		// Once the keys are written nothing else tells an agent that takes
 		// this one's place that the connections have to end.
-		d.note(who, d.now())
+		at = d.now()
+		d.note(who, at)
 	}
 	if err := d.writeKeys(cfg.Login, file); err != nil {
 		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
@@ -282,6 +284,10 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 	d.allowed = allowed
 	d.mu.Unlock()
 	if revoke {
+		// A disk that took long to write them has used up the margin.
+		if now := d.now(); now.Uptime > at.Uptime+noteMargin/2 {
+			d.noteAgain(who, now)
+		}
 		d.endAll(who, moment{})
 	}
 	return failed
@@ -369,7 +375,7 @@ func (d *directSessions) endHeld(who revokee, before moment) (finish func() int)
 	defer d.mu.Unlock()
 	select {
 	case <-d.ready:
-		return d.spool.EndHeld(who.Login, before.heldBefore())
+		return d.spool.EndHeld(who.Login, before.until())
 	default:
 		at := before
 		if at.At.IsZero() {
@@ -411,14 +417,13 @@ type moment struct {
 // now is the moment of a revocation that starts.
 func (d *directSessions) now() moment { return moment{Uptime: d.uptime(), At: d.clock.Now()} }
 
-// heldBefore is the time a held session of the moment may have started
-// by, zero for any. They are told apart by the clock, which may be wrong,
-// but one that is left has lost its connection all the same.
-func (m moment) heldBefore() time.Time {
+// until is the uptime by which a connection or session that ends for the
+// moment began, 0 for any.
+func (m moment) until() time.Duration {
 	if m.Uptime == 0 {
-		return time.Time{}
+		return 0
 	}
-	return m.At.Add(noteMargin)
+	return m.Uptime + noteMargin
 }
 
 // revokingNote is what the file holds.
@@ -452,11 +457,25 @@ func (d *directSessions) note(who revokee, at moment) {
 		d.revoking[who] = u
 	}
 	u.n++
-	// One whose uptime can't be told covers every connection.
+	u.cover(at)
+	d.saveRevoking()
+}
+
+// noteAgain has the note of a revocation under way cover the connections
+// up to a later moment.
+func (d *directSessions) noteAgain(who revokee, at moment) {
+	d.noteMu.Lock()
+	defer d.noteMu.Unlock()
+	d.revoking[who].cover(at)
+	d.saveRevoking()
+}
+
+// cover has u cover the connections up to at too. One whose uptime can't
+// be told covers every connection.
+func (u *underWay) cover(at moment) {
 	if at.Uptime == 0 || (u.last.Uptime != 0 && at.Uptime > u.last.Uptime) {
 		u.last = at
 	}
-	d.saveRevoking()
 }
 
 // noted says that a revocation of the account is over.
@@ -623,7 +642,7 @@ func (d *directSessions) writeKeys(login, file string) error {
 func (d *directSessions) openSpool() error {
 	sp, err := recording.NewSpool(recording.SpoolOptions{Dir: filepath.Join(d.stateDir, spoolDirName),
 		Policy: func() string { return d.config().Policy }, Changed: d.changed, ResumeWindow: directsession.DefaultResumeWindow,
-		Clock: d.clock, Logger: d.log})
+		Uptime: d.uptime, Clock: d.clock, Logger: d.log})
 	if err != nil {
 		return err
 	}
@@ -636,7 +655,7 @@ func (d *directSessions) openSpool() error {
 	close(d.ready)
 	d.mu.Unlock()
 	for _, who := range unheld {
-		sp.EndHeld(who.Login, who.heldBefore())()
+		sp.EndHeld(who.Login, who.until())()
 		d.noted(who.revokee)
 	}
 	return nil

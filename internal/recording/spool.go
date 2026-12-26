@@ -40,6 +40,8 @@ type SpoolEntry struct {
 	PTY        bool      `json:"pty"`
 	StartedAt  time.Time `json:"started_at"`
 	ClientAddr string    `json:"client_addr,omitempty"`
+	// Uptime is SpoolOptions.Uptime at its start, 0 when unknown.
+	Uptime time.Duration `json:"uptime,omitempty"`
 	// KeyFingerprint is the key the session logged in with, best
 	// effort (gateway.TapInfo.Key).
 	KeyFingerprint string `json:"key_fingerprint,omitempty"`
@@ -96,8 +98,11 @@ type SpoolOptions struct {
 	// ResumeWindow is how long a session an agent that stopped left open
 	// waits for its wrapper (Recover); zero ends them at once.
 	ResumeWindow time.Duration
-	Clock        clock.Clock
-	Logger       *slog.Logger
+	// Uptime is the time since the machine started, which no change of the
+	// clock moves, for EndHeld; 0 when it can't be told. Optional.
+	Uptime func() time.Duration
+	Clock  clock.Clock
+	Logger *slog.Logger
 }
 
 // DefaultSpoolBytes is a spool's size when SpoolOptions.MaxBytes is zero.
@@ -163,12 +168,13 @@ const maxResumeFails = 3
 
 // heldSession is a session waiting for its wrapper after a restart.
 type heldSession struct {
-	timer   clock.Timer
-	login   string
-	started time.Time
+	timer  clock.Timer
+	login  string
+	uptime time.Duration
 	// fails counts failed attempts to resume it. busy is set while an
-	// attempt reads and reopens it, or its end is saved; expired is set when its window ended
-	// meanwhile, and gone when its account's access was taken away.
+	// attempt reads and reopens it, or its end is saved; expired is set
+	// when its window ended meanwhile, and gone when its account's access
+	// was taken away.
 	fails               int
 	busy, expired, gone bool
 }
@@ -176,13 +182,13 @@ type heldSession struct {
 // hold keeps an open session of login for its wrapper for ResumeWindow,
 // then ends it. A failed attempt to resume it doesn't restart the
 // window.
-func (sp *Spool) hold(id, login string, started time.Time) {
+func (sp *Spool) hold(id, login string, uptime time.Duration) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if _, ok := sp.held[id]; ok {
 		return
 	}
-	sp.held[id] = &heldSession{login: login, started: started, timer: sp.svc.clk.AfterFunc(sp.o.ResumeWindow, func() { sp.expire(id) })}
+	sp.held[id] = &heldSession{login: login, uptime: uptime, timer: sp.svc.clk.AfterFunc(sp.o.ResumeWindow, func() { sp.expire(id) })}
 }
 
 // expire ends a held session whose wrapper didn't come back; one an
@@ -269,16 +275,18 @@ func (sp *Spool) release(id string, resumed, failed bool, undo func()) bool {
 	return false
 }
 
-// EndHeld ends login's held sessions that started by before, or all when
-// it is zero, as when its access is taken away. Once it returns none of
+// EndHeld ends login's held sessions that started while the machine's
+// uptime was at most before, or all when it is 0, as when its access is
+// taken away. One whose uptime isn't known ends too: a mosh session goes
+// on without sshd, so nothing else would end it. Once it returns none of
 // them may be resumed. The caller calls finish to save their ends, which
 // reads their recordings and returns how many sessions it ended. They
 // stay held, and busy, until then, so nothing else ends them meanwhile.
-func (sp *Spool) EndHeld(login string, before time.Time) (finish func() int) {
+func (sp *Spool) EndHeld(login string, before time.Duration) (finish func() int) {
 	sp.mu.Lock()
 	var ids []string
 	for id, h := range sp.held {
-		if h.login != login || (!before.IsZero() && h.started.After(before)) {
+		if h.login != login || (before > 0 && h.uptime > before) {
 			continue
 		}
 		h.gone = true
@@ -484,7 +492,7 @@ func (sp *Spool) Recover() error {
 			continue
 		}
 		if e.Resume != nil && sp.o.ResumeWindow > 0 && sp.cut(e) == nil {
-			sp.hold(e.ID, e.Login, e.StartedAt)
+			sp.hold(e.ID, e.Login, e.Uptime)
 			continue
 		}
 		if err := sp.endEntry(e); err != nil {
@@ -590,12 +598,15 @@ func (sp *Spool) recount() int64 {
 func (k *spoolSink) entry(t *tap) SpoolEntry {
 	return SpoolEntry{ID: t.sess.ID, Kind: t.sess.Kind, Login: t.sess.Login, Command: t.sess.Command, PTY: t.sess.PTY,
 		StartedAt: t.sess.StartedAt, ClientAddr: t.sess.ClientAddr, KeyFingerprint: t.info.Key, Recorded: t.sess.Recording != nil,
-		Resume: t.resume}
+		Uptime: t.uptime, Resume: t.resume}
 }
 
 func (k *spoolSink) started(_ context.Context, t *tap, rec *Recording) error {
 	if rec == nil && k.sp().recount() >= k.o.MaxBytes {
 		return ErrSpoolFull
+	}
+	if k.o.Uptime != nil {
+		t.uptime = k.o.Uptime()
 	}
 	e := k.entry(t)
 	e.Recorded = rec != nil
