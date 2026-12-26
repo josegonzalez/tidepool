@@ -267,7 +267,8 @@ func SpecFromMap(m map[string]any) (TemplateSpec, error) {
 
 func specFromMap(m map[string]any) (TemplateSpec, error) {
 	pruned, _ := prune(m).(map[string]any)
-	return TemplateSpec(canonicalJSON(reflect.TypeFor[TemplateSettings](), pruned)), nil
+	text, err := canonicalJSON(reflect.TypeFor[TemplateSettings](), pruned)
+	return TemplateSpec(text), err
 }
 
 // parseObject reads one JSON object, its numbers as json.Number.
@@ -290,18 +291,20 @@ func parseObject(data []byte) (map[string]any, error) {
 
 // canonicalJSON is the canonical text of a spec of the settings type t
 // holding the fields in m, already pruned: values in their canonical
-// form, keys sorted and no HTML escaping.
-func canonicalJSON(t reflect.Type, m map[string]any) string {
+// form, keys sorted and no HTML escaping. On an error the text is empty,
+// which is no spec: one that sets nothing is "{}".
+func canonicalJSON(t reflect.Type, m map[string]any) (string, error) {
 	if len(m) == 0 {
-		return "{}"
+		return "{}", nil
 	}
 	canonicalSpec(t, m, "")
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	// The values came from a JSON decoder, so they encode.
-	_ = enc.Encode(m)
-	return strings.TrimSuffix(buf.String(), "\n")
+	if err := enc.Encode(m); err != nil {
+		return "", fmt.Errorf("must hold plain values: %w", err)
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 // prune drops nulls and objects left empty, so they inherit.
@@ -665,6 +668,9 @@ func (n HomeNetwork) validate(ch *checker, p, mode string) {
 // or left out (inherited, which is none) when files is empty. Empty
 // fields of a file are left out.
 func (s TemplateSpec) WithHomeFiles(files []homeseed.File) TemplateSpec {
+	if s == "" {
+		return s
+	}
 	m := s.Map()
 	delete(m, "home_files")
 	if len(files) > 0 {
@@ -689,6 +695,9 @@ func (s TemplateSpec) WithHomeFiles(files []homeseed.File) TemplateSpec {
 // refs, or left out (inherited, which is none) when refs is empty.
 // Empty fields of a ref are left out.
 func (s TemplateSpec) WithSecretRefs(refs []secrets.Ref) TemplateSpec {
+	if s == "" {
+		return s
+	}
 	m := s.Map()
 	delete(m, "secret_refs")
 	if len(refs) > 0 {

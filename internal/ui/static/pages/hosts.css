@@ -10,7 +10,7 @@
 .host-more summary { color: var(--text-muted); display: inline-flex; align-items: center; cursor: pointer; list-style: none; }
 .host-more[open] summary { border-style: dashed; }
 .host-access { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.host-name { overflow-wrap: anywhere; }
+.host-name { min-width: 0; overflow-wrap: anywhere; }
 
 .hosts-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .hosts-filter input[type="search"] { flex: 1 1 220px; min-width: 0; max-width: 360px; }

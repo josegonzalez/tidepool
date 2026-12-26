@@ -28,7 +28,7 @@ async function shoot(page, name) {
 
 test("hosts are registered, found, decided on and connected to", async ({ page, join, request }) => {
   const suffix = crypto.randomBytes(4).toString("hex");
-  const profile = "web-" + suffix;
+  const profile = ("web-" + suffix + "-").padEnd(64, "longest");
   let answer = await request.post("/api/admin/host-profiles", { data: { name: profile, spec: {} } });
   expect(answer.status()).toBe(201);
   const label = "ui-test=" + suffix;
@@ -189,4 +189,60 @@ test("hosts are registered, found, decided on and connected to", async ({ page, 
   await expect(page.locator("#join-command")).toContainText("tidepool agent enroll --agent-url https://");
   await page.evaluate(() => document.getElementById("join-token").replaceChildren("tidepool_join_example"));
   await shoot(page, "host-enroll");
+});
+
+test("a host profile is made, changed and published", async ({ page }) => {
+  const name = ("strict-" + crypto.randomBytes(4).toString("hex") + "-").padEnd(64, "longest");
+  await page.goto("/admin/host-profiles/new");
+  await page.waitForFunction(() => window.Alpine !== undefined);
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("break-glass", { exact: true }).check();
+  await page.getByRole("button", { name: "Create host profile" }).click();
+  await expect(page.getByRole("status")).toHaveText("Created the host profile.");
+  await expect(page.locator('.tf[data-key="breakglass"]')).toHaveClass(/tf-set/);
+  await expect(page.locator('.tf[data-key="sudo"]')).not.toHaveClass(/tf-set/);
+
+  // With nothing to publish the dialog says so, and a missing name is
+  // pointed at instead of opening it.
+  await page.waitForFunction(() => window.Alpine !== undefined);
+  const dialog = page.getByRole("dialog", { name: `Publish ${name} v2` });
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await expect(dialog).toContainText("Nothing changed yet.");
+  await expect(dialog.getByRole("button", { name: "Publish", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("");
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
+  await expect(dialog).toBeHidden();
+  await page.getByLabel("Name", { exact: true }).fill(name);
+
+  // The dialog lists what changes before it is published, a field fixed at
+  // its default too.
+  await page.locator('select[name="f.recording"]').selectOption("off");
+  await page.locator('select[name="f.recording"]').selectOption("output_input");
+  await page.locator('select[name="f.approvals_required"]').selectOption("2");
+  await page.getByRole("button", { name: "Inherit the host default for breakglass" }).click();
+  await expect(page.locator(".tpl-changes")).toHaveText("3 unpublished changes");
+  await shoot(page, "host-profile");
+  await page.getByRole("button", { name: "Publish v2" }).click();
+  await expect(dialog.getByRole("row", { name: "Requests: approvals needed" })).toHaveText("Requests: approvals needed1 (default)2");
+  await expect(dialog.getByRole("row", { name: "Requests: break-glass" })).toHaveText("Requests: break-glasstruefalse (default)");
+  await expect(dialog.getByRole("row", { name: "Recording: record" })).toHaveText("Recording: recordoutput_input (default)output_input");
+  await shoot(page, "host-profile-publish");
+  await dialog.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Published version 2.");
+  await expect(page.locator(".tpl-versions")).toContainText("approvals_required, breakglass, recording");
+
+  // After Back, edits that weren't published are gone, not shown uncounted.
+  await page.waitForFunction(() => window.Alpine !== undefined);
+  await page.getByLabel("standing access", { exact: true }).uncheck();
+  await page.getByLabel("at most", { exact: true }).fill("3h");
+  page.once("dialog", (d) => d.accept());
+  await page.goto("/admin/host-profiles");
+  await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+  await shoot(page, "host-profiles");
+  await page.goBack();
+  await page.waitForFunction(() => window.Alpine !== undefined);
+  await expect(page.getByLabel("standing access", { exact: true })).toBeChecked();
+  await expect(page.locator(".tpl-changes")).toBeHidden();
 });

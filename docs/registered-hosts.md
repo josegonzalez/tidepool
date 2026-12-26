@@ -2,6 +2,8 @@
 
 ## Enrolling a host
 
+Every host has a host profile, which says how people log in to it and what is recorded; an admin makes the first one in the web UI under Admin, Host profiles, or with `tidepool host-profiles create`.
+
 `tidepool hosts enroll-token --profile <profile>` prints a join token, the CA certificate and the command to run. Save the certificate on the host and run the command there as root:
 
 ```bash
@@ -362,11 +364,7 @@ The sshd of an agentless host is yours to set up: Tidepool can't enforce anythin
 
 ### An sshd for the gateway alone
 
-sshd takes only so many connections at once that haven't logged in (`MaxStartups`, by default it drops some from 10 on and all from 100 on). The gateway's connections to a host with an agent count among them, so anyone with a shell on the host can keep everyone out by holding that many open. If that matters on your hosts, set `gateway_sshd: true` in their profile, or in `host_defaults` for all profiles:
-
-```
-tidepool host-profiles edit web
-```
+sshd takes only so many connections at once that haven't logged in (`MaxStartups`, by default it drops some from 10 on and all from 100 on). The gateway's connections to a host with an agent count among them, so anyone with a shell on the host can keep everyone out by holding that many open. If that matters on your hosts, turn on "sshd for the gateway alone" in their profile, in the web UI under Admin, Host profiles. In a file for `tidepool host-profiles publish` it is `gateway_sshd: true`; the file must have every field the profile sets, since publishing replaces them all. In `host_defaults` it is on for all profiles that don't set it.
 
 The agent then has a new sshd started for each login through the gateway, with the options of the one that listens on port 22. Before you turn it on, know that:
 

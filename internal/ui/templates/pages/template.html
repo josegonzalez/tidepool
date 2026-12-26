@@ -16,7 +16,7 @@
 <div class="admin-layout">
 {{template "admin-sidebar" .}}
 <div class="admin-main">
-<form id="editor" class="tpl-editor" method="post" action="{{.Action}}" x-data="templateEditor" @input="changed" @change="changed" @submit="submitting">
+<form id="editor" class="tpl-editor" method="post" action="{{.Action}}" autocomplete="off" x-data="templateEditor" @input="changed" @change="changed" @submit="submitting">
   <section class="tpl-head">
     {{- if .New}}
     <h1>New template</h1>
@@ -38,7 +38,7 @@
   <p class="notice" role="status">{{.}}</p>
   {{- end}}
   {{- with .Error}}
-  <p class="form-error" role="alert">{{.}}</p>
+  <p id="editor-error" class="form-error" role="alert">{{.}}</p>
   {{- end}}
   {{- if .Conflict}}
   <p class="notice notice-warn"><a href="{{.Action}}">Open the current version</a> to see what changed; your changes here are lost when you leave, so copy what you need first.</p>
@@ -58,6 +58,7 @@
   <p class="notice notice-warn" role="status" data-secret-id-uses>This template refreshes its servers' secrets on an interval, and Tidepool logs in to {{range $i, $s := .}}{{if $i}}, {{end}}{{$s}}{{end}} with a stored secret id. Each refresh of each server uses one of its uses, so a secret id with a <code>secret_id_num_uses</code> limit may run out.</p>
   {{- end}}
   <input type="hidden" name="inherit" value="" x-ref="inherit">
+  <input type="hidden" name="fields" value="" x-ref="fields">
   {{- if not .New}}
   <input type="hidden" name="base_version" value="{{.BaseVersion}}">
   {{- end}}
@@ -65,7 +66,7 @@
     <div class="tpl-row">
       <span class="caption tpl-row-label">Name</span>
       <div class="tpl-fields">
-        <label class="tf-name">Name <input type="text" name="name" value="{{.Name}}" data-published="{{.PublishedName}}" maxlength="64" required x-ref="name"{{if eq .Source "config"}} disabled{{end}}></label>
+        <label class="tf-name">Name <input type="text" name="name" value="{{.Name}}" data-published="{{.PublishedName}}" maxlength="64" required x-ref="name"{{if .NameError}} aria-invalid="true" aria-describedby="editor-error"{{end}}{{if eq .Source "config"}} disabled{{end}}></label>
       </div>
     </div>
     <fieldset class="tpl-fieldset"{{if .ReadOnly}} disabled{{end}}>
@@ -92,39 +93,10 @@
             {{- end}}
           </div>
           {{- else}}
-          <div class="tf{{if .Set}} tf-set{{end}}{{if .Error}} tf-error{{end}}{{if eq .Input "textarea"}} tf-wide{{end}}" data-key="{{.Key}}" data-default="{{.Default}}" data-published="{{.Published}}" data-published-set="{{.PublishedSet}}">
-            {{- if eq .Input "check"}}
-            <label class="tf-check"><input type="checkbox" name="f.{{.Key}}" value="true"{{if .Checked ""}} checked{{end}}>{{.Label}}</label>
-            {{- if eq .Key "sudo"}}
-            <p class="notice notice-warn tf-warning" role="status" data-docker-root-warning x-show="dockerRoot"{{if not $.Page.DockerRoot}} x-cloak{{end}}>devcontainers without owner sudo: a devcontainer needs the owner in the docker group, and the docker group makes the owner root on the server.</p>
-            {{- end}}
-            {{- else if eq .Input "checks"}}
-            <span class="tf-group" role="group" aria-label="{{.Label}}">{{.Label}}
-              {{- $f := .}}{{range .Options}}
-              <label class="tf-check"><input type="checkbox" name="f.{{$f.Key}}" value="{{.}}"{{if $f.Checked .}} checked{{end}}>{{.}}</label>
-              {{- end}}
-            </span>
-            {{- else if eq .Input "select"}}
-            {{- $v := .Value}}
-            <label>{{.Label}} <select name="f.{{.Key}}">
-              {{- range .Options}}
-              <option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>
-              {{- end}}
-            </select></label>
-            {{- else if eq .Input "textarea"}}
-            <label class="tf-area">{{.Label}} <textarea name="f.{{.Key}}" rows="6" spellcheck="false">{{.Value}}</textarea></label>
-            {{- if eq .Key "provider_options"}}
-            <p class="notice notice-warn tf-warning" role="status" data-privileged-warning x-show="privileged"{{if not .Privileged}} x-cloak{{end}}>runtime=privileged: with the Docker provider, each server is a privileged container, which is root on its Docker host.</p>
-            {{- end}}
-            {{- else}}
-            <label>{{.Label}} <input type="text" name="f.{{.Key}}" value="{{.Value}}" class="w-{{.Width}}{{if eq .Input "number"}} mono{{end}}"{{if eq .Input "number"}} inputmode="numeric"{{end}}></label>
-            {{- end}}
-            <span class="tf-inherit muted" title="Inherits from the global defaults">↺</span>
-            <button class="tf-reset" type="button" @click="inherit" title="Inherit the global default{{with .Default}}: {{.}}{{end}}" aria-label="Inherit the global default for {{.Key}}">↺ default</button>
-            {{- with .Error}}
-            <span class="tf-message">{{.}}</span>
-            {{- end}}
-          </div>
+          {{template "editor-field" .}}
+          {{- if eq .Key "sudo"}}
+          <p class="notice notice-warn tf-warning" role="status" data-docker-root-warning x-show="dockerRoot"{{if not $.Page.DockerRoot}} x-cloak{{end}}>devcontainers without owner sudo: a devcontainer needs the owner in the docker group, and the docker group makes the owner root on the server.</p>
+          {{- end}}
           {{- end}}
           {{- end}}
           {{- with .Note}}

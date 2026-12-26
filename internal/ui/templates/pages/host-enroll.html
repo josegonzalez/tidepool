@@ -72,7 +72,7 @@
     {{- else}}
     <div class="empty-state" data-empty="profiles">
       <p class="empty-title">No host profile to enroll with</p>
-      <p class="muted">{{if .Admin}}Make one with <code>tidepool host-profiles create</code> first.{{else}}Ask an admin.{{end}}</p>
+      <p class="muted">{{if .Admin}}<a href="/admin/host-profiles/new">Make one</a> first.{{else}}Ask an admin.{{end}}</p>
     </div>
     {{- end}}
   </section>

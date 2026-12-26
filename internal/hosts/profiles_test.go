@@ -159,6 +159,13 @@ func TestProfileLifecycle(t *testing.T) {
 		t.Errorf("rename to empty: %v", err)
 	}
 	name = "web-prod"
+	old, none := "web-old", config.HostProfileSpec("")
+	if _, err := e.svc.UpdateProfile(ctx, "u1", p.ID, ProfileChange{Name: &name, BaseName: &old}); !errors.Is(err, ErrRenamed) {
+		t.Errorf("a change from another name = %v", err)
+	}
+	if _, err := e.svc.UpdateProfile(ctx, "u1", p.ID, ProfileChange{Spec: &none}); !errors.As(err, &ie) || ie.Field() != "spec" {
+		t.Errorf("no spec = %v", err)
+	}
 	if r, err := e.svc.UpdateProfile(ctx, "u1", p.ID, ProfileChange{Name: &name}); err != nil || r.Profile.Name != "web-prod" || r.NewVersion {
 		t.Errorf("rename: %+v %v", r, err)
 	}

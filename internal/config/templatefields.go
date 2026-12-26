@@ -51,9 +51,15 @@ func fieldKinds(prefix string, t reflect.Type, out map[string]string) {
 // name=value per line (a line without = is a name with no value), a bool is
 // "true" or anything else for false, and a number that doesn't parse is
 // kept as text, so ResolveTemplate reports it against its key, as it does
-// a key that isn't a template field.
+// a key that isn't a template field. Values that make no spec return "",
+// which can't be saved.
 func SpecFromValues(values map[string]string) TemplateSpec {
-	kinds := TemplateFieldKinds()
+	spec, _ := specFromMap(mapFromValues(TemplateFieldKinds(), values))
+	return spec
+}
+
+// mapFromValues is SpecFromValues for the fields with the kinds.
+func mapFromValues(kinds, values map[string]string) map[string]any {
 	m := map[string]any{}
 	for key, text := range values {
 		var v any = text
@@ -61,8 +67,9 @@ func SpecFromValues(values map[string]string) TemplateSpec {
 		case FieldBool:
 			v = text == "true"
 		case FieldInt:
-			if _, err := strconv.Atoi(strings.TrimSpace(text)); err == nil {
-				v = json.Number(strings.TrimSpace(text))
+			// Written anew, as Atoi reads 010 and +10, which aren't JSON.
+			if n, err := strconv.Atoi(strings.TrimSpace(text)); err == nil {
+				v = json.Number(strconv.Itoa(n))
 			}
 		case FieldList:
 			list := []any{}
@@ -77,8 +84,7 @@ func SpecFromValues(values map[string]string) TemplateSpec {
 		}
 		setPath(m, strings.Split(key, "."), v)
 	}
-	spec, _ := specFromMap(m)
-	return spec
+	return m
 }
 
 // setPath sets the value at the path of keys in m, making the objects on

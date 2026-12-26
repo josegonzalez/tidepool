@@ -554,6 +554,10 @@ func checkName(name string) error {
 // invalid.
 func checkSpec(c *config.Config, spec config.TemplateSpec) (config.TemplateSettings, error) {
 	settings, problems := resolve(c, spec)
+	if spec == "" {
+		// Never read as one that sets nothing, which is "{}".
+		problems = []string{"spec: must be a JSON object"}
+	}
 	if len(problems) > 0 {
 		return settings, &InvalidError{Problems: problems}
 	}

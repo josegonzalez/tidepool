@@ -58,7 +58,8 @@ func ParseHostProfileSpec(data []byte) (HostProfileSpec, error) {
 	if err != nil {
 		return "", err
 	}
-	return HostProfileSpec(canonicalJSON(hostProfileType, pruneFields(hostProfileType, m))), nil
+	text, err := canonicalJSON(hostProfileType, pruneFields(hostProfileType, m))
+	return HostProfileSpec(text), err
 }
 
 // pruneFields drops the nulls and empty objects of the settings type t's
@@ -95,6 +96,30 @@ func (s HostProfileSpec) Keys() []string {
 	leafKeys(hostProfileType, "", s.Map(), &out)
 	sort.Strings(out)
 	return out
+}
+
+// UnknownKeys returns the dotted keys in the spec that are no host profile
+// field, sorted: another version of Tidepool may have set them.
+func (s HostProfileSpec) UnknownKeys() []string {
+	var out []string
+	unknownKeys(hostProfileType, "", s.Map(), &out)
+	sort.Strings(out)
+	return out
+}
+
+func unknownKeys(t reflect.Type, prefix string, m map[string]any, out *[]string) {
+	fields := specFields(t)
+	for k, v := range m {
+		f, known := fields[k]
+		group := known && f.Type.Kind() == reflect.Struct && !isText(f.Type)
+		sub, isObject := v.(map[string]any)
+		switch {
+		case group && isObject:
+			unknownKeys(f.Type, prefix+k+".", sub, out)
+		case group || !known:
+			*out = append(*out, prefix+k)
+		}
+	}
 }
 
 // HostProfileBase is what every host profile spec is applied to:
@@ -154,13 +179,35 @@ func (s HostProfileSettings) validate(ch *checker) {
 // and the audit log.
 func (s HostProfileSettings) Values() map[string]any { return settingsMap(reflect.ValueOf(s)) }
 
+// FlatValues returns the settings as dotted keys and their values as text,
+// as TemplateSettings.FlatValues does.
+func (s HostProfileSettings) FlatValues() map[string]string {
+	out := map[string]string{}
+	flattenValues("", s.Values(), out)
+	return out
+}
+
+// HostProfileFieldKinds maps the dotted key of every host profile field to
+// its kind, as TemplateFieldKinds does.
+func HostProfileFieldKinds() map[string]string {
+	out := map[string]string{}
+	fieldKinds("", hostProfileType, out)
+	return out
+}
+
+// HostProfileSpecFromValues returns the spec setting each dotted key in
+// values to its value as a form gives it, as SpecFromValues does.
+func HostProfileSpecFromValues(values map[string]string) HostProfileSpec {
+	m := mapFromValues(HostProfileFieldKinds(), values)
+	text, _ := canonicalJSON(hostProfileType, pruneFields(hostProfileType, m))
+	return HostProfileSpec(text)
+}
+
 // ChangedHostProfileKeys lists the dotted keys whose values differ
 // between two versions of a profile, or that one spec sets and the
 // other inherits, sorted.
 func ChangedHostProfileKeys(before, after HostProfileSettings, a, b HostProfileSpec) []string {
-	fa, fb := map[string]string{}, map[string]string{}
-	flattenValues("", before.Values(), fa)
-	flattenValues("", after.Values(), fb)
+	fa, fb := before.FlatValues(), after.FlatValues()
 	set := map[string]bool{}
 	for k, v := range fb {
 		if fa[k] != v {
