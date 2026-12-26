@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -169,11 +170,13 @@ func (s steps) matchCA() (string, error) {
 // trustSet reports whether the agent's setting is in place, in the
 // drop-in or sshd_config.
 func (s steps) trustSet() bool {
-	if s.holds(SSHDDropIn, []byte(hostDirective)) {
-		return true
+	for _, path := range []string{SSHDDropIn, SSHDConfig} {
+		b, err := s.sys.ReadFile(path)
+		if err == nil && hasLine(ownSettings(path, b), strings.TrimSpace(hostDirective)) {
+			return true
+		}
 	}
-	conf, err := s.sys.ReadFile(SSHDConfig)
-	return err == nil && bytes.Contains(conf, []byte(sshdBlockBegin+"\n"+hostDirective+sshdBlockEnd+"\n"))
+	return false
 }
 
 // errEdited is that a file of sshd's settings isn't what the agent read
@@ -184,10 +187,15 @@ var errEdited = errors.New("changed while the agent was changing sshd's settings
 // and the file to change as it was read then, e: the drop-in when
 // sshd_config includes it, and sshd_config, at its top, otherwise.
 func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdit) (string, error) {
-	block := []byte(sshdBlockBegin + "\n" + hostDirective + sshdBlockEnd + "\n")
+	directives := hostDirective
+	if closes(ownSettings(e.Path, e.Old)) {
+		// The other ways in stay closed (hostOnly).
+		directives += onlyDirectives
+	}
+	block := []byte(sshdBlockBegin + "\n" + directives + sshdBlockEnd + "\n")
 	checked := append(bytes.Clone(block), withoutBlock(orig)...)
 	mode := s.modeOf(SSHDConfig, 0o644)
-	e.New, e.Mode = []byte(hostDirective), s.modeOf(e.Path, 0o644)
+	e.New, e.Mode = []byte(directives), s.modeOf(e.Path, 0o644)
 	if e.Path == SSHDConfig {
 		if to, err := s.sys.Readlink(SSHDConfig); err == nil {
 			return "", fmt.Errorf("%s is a symbolic link to %s and doesn't include %s/*.conf, so the agent doesn't change it; add that Include at its top, or the line %q",
@@ -207,6 +215,25 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 			return "", err
 		}
 	}
+	did, err := s.editSSHD(ctx, sshd, e, func(ctx context.Context) error {
+		used, err := s.sshdTrusts(ctx, sshd)
+		if err == nil && used != SSHCAFile {
+			err = unused
+		}
+		return err
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	return "sshd trusts the SSH CA (" + e.Path + "); " + did, nil
+}
+
+// editSSHD makes the change e of sshd's settings and has sshd reload, once
+// sshd takes them and after says they do what they are for; otherwise it
+// puts the old file back. live, when it isn't nil, says the same of the
+// sshd that has read them, and it reads the old ones again when they
+// don't. It says what it did to sshd.
+func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, live func(context.Context) error) (string, error) {
 	if err := s.beginEdit(e); err != nil {
 		return "", fmt.Errorf("noting the change of sshd's settings: %w", err)
 	}
@@ -244,20 +271,34 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 	if err := s.runSSHD(ctx, out, sshd, "-t"); err != nil {
 		return fail(&outputError{err: fmt.Errorf("sshd refuses the new configuration, so the old one was put back: %w", err), output: out.String()})
 	}
-	switch used, err := s.sshdTrusts(ctx, sshd); {
-	case err != nil:
+	if err := after(ctx); err != nil {
 		return fail(err)
-	case used != SSHCAFile:
-		return fail(unused)
 	}
 	did, err := s.reloadHost(ctx)
+	if err != nil && ctx.Err() != nil {
+		// sshd may have read them, so the note stays, for the next plan to
+		// have it read the old ones.
+		return "", errors.Join(err, s.undoEdit(e))
+	}
 	if err != nil && !errors.Is(err, errUnseen) {
 		return fail(err)
+	}
+	if err == nil && live != nil {
+		if lerr := live(ctx); lerr != nil {
+			lerr = fmt.Errorf("once sshd had read the new settings: %w; the old ones were put back", lerr)
+			if uerr := s.undoEdit(e); uerr != nil {
+				return "", fmt.Errorf("%w, which failed, so it is tried again: %w", lerr, uerr)
+			}
+			if _, rerr := s.reloadHost(ctx); rerr != nil {
+				return "", fmt.Errorf("%w, but sshd didn't read them, so it is tried again: %w", lerr, rerr)
+			}
+			return "", errors.Join(lerr, s.endEdit())
+		}
 	}
 	if eerr := s.endEdit(); eerr != nil || err != nil {
 		return "", cmp.Or(eerr, err)
 	}
-	return "sshd trusts the SSH CA (" + e.Path + "); " + did, nil
+	return did, nil
 }
 
 // reloadHost has a registered host's sshd read its settings and says what
@@ -420,12 +461,12 @@ func (s steps) writeCheckKey() error {
 // criteria, such as LocalPort, need.
 const testConnection = "user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
 
-// showSSHD has sshd show its settings.
-func (s steps) showSSHD(ctx context.Context, sshd string) (string, error) {
+// showSSHD has sshd show its settings, as they are with more options.
+func (s steps) showSSHD(ctx context.Context, sshd string, opts ...string) (string, error) {
 	var out bytes.Buffer
-	if s.runSSHD(ctx, &out, sshd, "-T") != nil {
+	if s.runSSHD(ctx, &out, sshd, append([]string{"-T"}, opts...)...) != nil {
 		out.Reset()
-		if err := s.runSSHD(ctx, &out, sshd, "-T", "-C", testConnection); err != nil {
+		if err := s.runSSHD(ctx, &out, sshd, append([]string{"-T", "-C", testConnection}, opts...)...); err != nil {
 			return "", &outputError{err: fmt.Errorf("sshd can't show its settings, so the agent doesn't change them: %w", err),
 				output: keepEnd(out.String(), maxStepOutput)}
 		}
@@ -463,22 +504,38 @@ type sshdConf struct {
 	dropIn bool
 	// matchCA is another file of CA keys that a Match block names.
 	matchCA string
+	// matchOpens is the first setting of a Match block that undoes
+	// hostOnly's for the logins it matches, or leaves none that work from
+	// 127.0.0.1.
+	matchOpens string
+	// in is the file being read, sshd_config when "".
+	in string
+	// files are the included files, but the agent's, there or not.
+	files []string
+	// dirs are the folders where a file could be added or taken away that
+	// they include.
+	dirs []string
 }
 
 // scanSSHD reads conf, and the files it includes, into c. inMatch is set
-// inside a Match block.
+// inside a Match block, where a Match in an included file adds to it.
 func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error {
 	if depth > maxInclude {
 		return errors.New("its Includes are too deep")
 	}
+	outer := inMatch
 	for line := range strings.Lines(string(conf)) {
 		words := sshdWords(line)
 		if len(words) < 2 {
 			continue
 		}
-		switch args := words[1:]; strings.ToLower(words[0]) {
+		name, args := strings.ToLower(words[0]), words[1:]
+		if inMatch && c.matchOpens == "" && opensInMatch(name, args) {
+			c.matchOpens = fmt.Sprintf("%s (in %s)", strings.Join(words, " "), cmp.Or(c.in, SSHDConfig))
+		}
+		switch name {
 		case "match":
-			inMatch = len(args) != 1 || !strings.EqualFold(args[0], "all")
+			inMatch = outer || len(args) != 1 || !strings.EqualFold(args[0], "all")
 		case "trustedusercakeys":
 			if inMatch && c.matchCA == "" && args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") {
 				c.matchCA = args[0]
@@ -495,10 +552,16 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 				if err != nil {
 					return err
 				}
+				dirs, err := s.includeDirs(pattern)
+				if err != nil {
+					return err
+				}
+				c.dirs = append(c.dirs, dirs...)
 				for _, f := range files {
 					if f == SSHDDropIn {
 						continue
 					}
+					c.files = append(c.files, f)
 					b, err := s.sys.ReadFile(f)
 					if errors.Is(err, fs.ErrNotExist) {
 						continue
@@ -507,14 +570,45 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 						return err
 					}
 					// A Match in an included file ends with the file.
+					in := c.in
+					c.in = f
 					if err := s.scanSSHD(b, c, inMatch, depth+1); err != nil {
 						return err
 					}
+					c.in = in
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// includeDirs are the folders whose entries decide which files pattern, an
+// absolute one, matches: up to the last one that is there and can't change
+// without the ones below. The folder of sshd_config, where the agent
+// writes the settings it has sshd check, isn't one for a single file that
+// is there: that file's own change time tells when it was replaced.
+func (s steps) includeDirs(pattern string) ([]string, error) {
+	var out []string
+	if filepath.Dir(pattern) == filepath.Dir(SSHDConfig) && !strings.ContainsAny(pattern, `*?[\`) {
+		if _, err := s.sys.Stat(pattern); err == nil {
+			return nil, nil
+		}
+	}
+	for dir := filepath.Dir(filepath.Clean(pattern)); ; dir = filepath.Dir(dir) {
+		found, err := s.glob(dir)
+		if err != nil {
+			return nil, err
+		}
+		found = slices.DeleteFunc(found, func(d string) bool {
+			_, err := s.sys.Stat(d)
+			return err != nil
+		})
+		out = append(out, found...)
+		if dir == "/" || len(found) > 0 && !strings.ContainsAny(dir, `*?[\`) {
+			return out, nil
+		}
+	}
 }
 
 // sshdWords splits a line of sshd_config into its words as sshd does:

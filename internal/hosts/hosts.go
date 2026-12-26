@@ -54,6 +54,18 @@ var (
 	ErrForbidden = errors.New("hosts: not allowed")
 	// ErrDeregistered means the host is deregistered.
 	ErrDeregistered = errors.New("hosts: the host is deregistered")
+	// ErrEnforced means the gateway is the only way in to the host, or is
+	// about to be, so deregistering it would leave nobody a way in.
+	ErrEnforced = errors.New("hosts: the gateway is the only way in to the host")
+	// ErrForceConnected means a user who isn't an admin asked to force the
+	// deregistration of such a host while its agent is connected and could
+	// still open it.
+	ErrForceConnected = errors.New("hosts: only an admin forces this while the host's agent is connected")
+	// ErrConfirmAdmin means a user who isn't an admin asked for a join
+	// token that confirms in advance that the host may be closed.
+	ErrConfirmAdmin = errors.New("hosts: only an admin confirms that a host may be closed")
+	// ErrNoAgent means the host is agentless, so nothing is enforced on it.
+	ErrNoAgent = errors.New("hosts: the host has no agent")
 	// ErrMode means the change applies only to an agentless host.
 	ErrMode = errors.New("hosts: only an agentless host has an address")
 )
@@ -109,6 +121,22 @@ type Host struct {
 	TrustError     string
 	TrustMatchCA   string
 	TrustChangedAt time.Time
+	// GatewayOnly says that the gateway is the only way in (§7.35.4), and
+	// EnforceError what is wrong with that, as its agent last said;
+	// Enforcements has what it means. EnforceClosed says that the agent's
+	// settings for that are in place, also while something undoes them.
+	// EnforceChangedAt is when any of them last changed, and
+	// EnforceReportedAt when the agent last said them.
+	GatewayOnly       bool
+	EnforceClosed     bool
+	EnforceError      string
+	EnforceChangedAt  time.Time
+	EnforceReportedAt time.Time
+	// ConfirmedAt is when an admin confirmed that the gateway may become
+	// the only way in to the host, zero until one did, and ConfirmedBy
+	// that admin's username, empty when they are gone.
+	ConfirmedAt time.Time
+	ConfirmedBy string
 	// Labels are ordered by key.
 	Labels []Label
 }
@@ -177,19 +205,23 @@ func (s *Service) ProfileRefs(ctx context.Context) ([]Ref, error) {
 
 const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mode, coalesce(h.address, ''), h.port, h.state,
 	h.agent_last_seen_at, coalesce(h.agent_version, ''), h.enrolled_by, coalesce(u.username, ''), h.enrolled_at,
-	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.trust_changed_at
+	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.trust_changed_at,
+	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
+	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), '')
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
 	var h Host
-	var seen, gone, changed sql.NullTime
+	var seen, gone, changed, enforced, said, confirmed sql.NullTime
 	var trust sql.NullString
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
-		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &changed)
+		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &changed,
+		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
 	}
 	h.AgentLastSeenAt, h.DeregisteredAt, h.TrustChangedAt = seen.Time, gone.Time, changed.Time
+	h.EnforceChangedAt, h.EnforceReportedAt, h.ConfirmedAt = enforced.Time, said.Time, confirmed.Time
 	if trust.Valid {
 		h.Trust, h.TrustError = TrustOK, trust.String
 		if h.TrustError != "" {
@@ -643,9 +675,11 @@ type Deregistered struct {
 // Deregister deregisters a live host (§7.35.11): admins any host,
 // enrollers one within their scope. Its usable join tokens and its
 // agent's certificates are revoked, its name is free for another host,
-// and it is audited as host.deregister. Ending sessions, revoking grants
+// and it is audited as host.deregister. A host that the gateway is the
+// only way in to, or is about to be, is ErrEnforced without force, which
+// takes an admin while its agent is connected. Ending sessions, revoking grants
 // and the agent's clean-up come with health and full deregistration.
-func (s *Service) Deregister(ctx context.Context, c Caller, id string) (Deregistered, error) {
+func (s *Service) Deregister(ctx context.Context, c Caller, id string, force bool) (Deregistered, error) {
 	var out Deregistered
 	var notify func()
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
@@ -655,6 +689,16 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string) (Deregist
 		}
 		if !c.covers(h) {
 			return ErrForbidden
+		}
+		closed, err := s.closedTx(ctx, tx, h)
+		if err != nil {
+			return err
+		}
+		if closed && !force {
+			return ErrEnforced
+		}
+		if closed && !c.Admin && !stale(h, s.clock.Now()) {
+			return ErrForceConnected
 		}
 		now := s.clock.Now().UTC()
 		h.State, h.DeregisteredAt, h.UpdatedAt = StateDeregistered, now, now
@@ -666,8 +710,17 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string) (Deregist
 		if out.Tokens, out.Certs, notify, err = s.tokens.RevokeHostTx(ctx, tx, h.ID); err != nil {
 			return err
 		}
+		details := map[string]any{"join_tokens": out.Tokens, "agent_certs": out.Certs}
+		if closed {
+			// What the agent said last, for whoever has to get in again.
+			said := map[string]any{"gateway_only": h.GatewayOnly, "closed": h.EnforceClosed, "error": h.EnforceError}
+			if !h.EnforceReportedAt.IsZero() {
+				said["reported_at"] = h.EnforceReportedAt.UTC().Format(time.RFC3339)
+			}
+			details["forced"], details["enforcement"] = true, said
+		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host.deregister", Target: hostTarget(h), Before: hostView(h),
-			Details: map[string]any{"join_tokens": out.Tokens, "agent_certs": out.Certs}})
+			Details: details})
 	})
 	if err != nil {
 		return Deregistered{}, err
@@ -689,6 +742,9 @@ type NewJoinToken struct {
 	// Name, which only an admin gives, names the host instead of its
 	// agent.
 	Name string
+	// Confirm, which only an admin sets, confirms in advance that the
+	// gateway may become the only way in to the host (ConfirmEnforcement).
+	Confirm bool
 }
 
 // JoinToken is a host join token just made, with its value, which is
@@ -708,6 +764,9 @@ func (s *Service) CreateJoinToken(ctx context.Context, c Caller, n NewJoinToken)
 	if problems := checkLabels("labels", n.Labels); len(problems) > 0 {
 		return JoinToken{}, invalid(problems...)
 	}
+	if n.Confirm && !c.Admin {
+		return JoinToken{}, ErrConfirmAdmin
+	}
 	var out JoinToken
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var t enroll.NewToken
@@ -720,7 +779,7 @@ func (s *Service) CreateJoinToken(ctx context.Context, c Caller, n NewJoinToken)
 		if err != nil {
 			return err
 		}
-		t.Kind = pki.KindHost
+		t.Kind, t.ConfirmEnforcement = pki.KindHost, n.Confirm
 		out.Value, out.Token, err = s.tokens.CreateTokenTx(ctx, tx, t)
 		return err
 	})

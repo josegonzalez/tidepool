@@ -316,6 +316,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"hosts edit": func() (cli.Command, error) {
 			return &HostsEditCommand{apiCommand: api()}, nil
 		},
+		"hosts confirm-gateway-only": func() (cli.Command, error) {
+			return &HostsConfirmCommand{apiCommand: api()}, nil
+		},
 		"hosts deregister": func() (cli.Command, error) {
 			return &HostsDeregisterCommand{apiCommand: api()}, nil
 		},

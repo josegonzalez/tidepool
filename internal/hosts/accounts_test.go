@@ -255,7 +255,7 @@ func TestAccounts(t *testing.T) {
 	acts("create", "create", "sudo", "sudo", "end", "reopen")
 
 	// A deregistered host's are forgotten.
-	if _, err := e.svc.Deregister(ctx, admin, "h2"); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h2", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := list("", "", false); got != "h1:ivy" {

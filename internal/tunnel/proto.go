@@ -340,6 +340,9 @@ const (
 	// MessageHostTrust is AgentHostTrustMessage: whether a registered
 	// host's sshd follows the SSH CA's keys (PRD §7.35.1).
 	MessageHostTrust = "host_trust"
+	// MessageHostEnforcement is AgentHostEnforcementMessage: whether the
+	// gateway is the only way in to a registered host (PRD §7.35.4).
+	MessageHostEnforcement = "host_enforcement"
 
 	MaxStepBody      = 8 << 10
 	MaxBootstrapBody = 2 << 10
@@ -349,6 +352,8 @@ const (
 	MaxDotfilesBody  = 8 << 10
 	MaxSecretsBody   = 8 << 10
 	MaxHostTrustBody = 8 << 10
+
+	MaxHostEnforcementBody = 8 << 10
 )
 
 // Hello is MessageHello's body: the agent's version and architecture,

@@ -533,16 +533,11 @@ func (s steps) extraRights(ctx context.Context, req tunnel.GuestRequest) (string
 	if err := s.sys.Run(ctx, out, id, "-Gn", login); err != nil {
 		return "", &outputError{err: fmt.Errorf("reading the groups of the account: %w", err), output: out.String()}
 	}
-	usual := []string{login}
-	b, err := s.sys.ReadFile(useraddDefaults)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	usual, err := s.usualGroups()
+	if err != nil {
 		return "", err
 	}
-	for line := range strings.Lines(string(b)) {
-		if list, ok := strings.CutPrefix(strings.TrimSpace(line), "GROUPS="); ok {
-			usual = append(usual, strings.Split(strings.Trim(list, `"'`), ",")...)
-		}
-	}
+	usual = append(usual, login)
 	given := false // whether it is in a group of the defaults
 	for g := range strings.FieldsSeq(out.String()) {
 		if !slices.Contains(usual, g) {
@@ -565,6 +560,21 @@ func (s steps) extraRights(ctx context.Context, req tunnel.GuestRequest) (string
 	return "", nil
 }
 
+// usualGroups are the groups useradd puts every new account in.
+func (s steps) usualGroups() ([]string, error) {
+	b, err := s.sys.ReadFile(useraddDefaults)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var out []string
+	for line := range strings.Lines(string(b)) {
+		if list, ok := strings.CutPrefix(strings.TrimSpace(line), "GROUPS="); ok {
+			out = append(out, strings.Split(strings.Trim(list, `"'`), ",")...)
+		}
+	}
+	return out, nil
+}
+
 // sudos are the sudos a host may have beside each other, as Ubuntu has:
 // each reads its own settings its own way, and a user can run any.
 var sudos = []string{"sudo", "sudo.ws", "sudo-rs"}
@@ -582,7 +592,7 @@ func (s steps) extraSudo(ctx context.Context, sudo string, req tunnel.GuestReque
 	}
 	out := newTail(maxStepOutput)
 	if err := s.sys.Run(ctx, out, sudo, "-V"); err != nil {
-		return "", &outputError{err: fmt.Errorf("asking sudo which it is: %w", err), output: out.String()}
+		return "", &outputError{err: fmt.Errorf("asking %s which it is: %w", filepath.Base(sudo), err), output: out.String()}
 	}
 	rs := strings.HasPrefix(out.String(), "sudo-rs")
 	rules = slices.DeleteFunc(rules, func(r string) bool { return slices.Contains(all, r) })
@@ -799,13 +809,18 @@ func (s steps) sudoRules(ctx context.Context, sudo, login string) (rules, defaul
 	if strings.Contains(text, "is not allowed to run sudo") {
 		return nil, nil, nil
 	}
+	// sudo-rs says it like this in older versions, as Debian 13's 0.2.5,
+	// whatever root itself may do.
+	if strings.Contains(text, "sudo-rs: Sorry, user root is not allowed to execute 'list' as "+login+" on ") {
+		return nil, nil, nil
+	}
 	if strings.Contains(text, "root is not allowed to sudo") {
 		err = errors.New("the host's sudoers has \"Defaults !root_sudo\", which keeps the agent from asking")
 	}
 	if err == nil {
 		err = errors.New("its answer isn't known")
 	}
-	return nil, nil, &outputError{err: fmt.Errorf("asking sudo what %s may do: %w", login, err), output: text}
+	return nil, nil, &outputError{err: fmt.Errorf("asking %s what %s may do: %w", filepath.Base(sudo), login, err), output: text}
 }
 
 // hostSudoers gives the account passwordless sudo on a registered host, or

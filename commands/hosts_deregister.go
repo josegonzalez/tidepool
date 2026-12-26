@@ -14,6 +14,7 @@ import (
 // HostsDeregisterCommand deregisters a host.
 type HostsDeregisterCommand struct {
 	apiCommand
+	force bool
 }
 
 // Name returns the command's name.
@@ -37,7 +38,11 @@ func (c *HostsDeregisterCommand) Arguments() []command.Argument {
 }
 
 // FlagSet returns the command's flags.
-func (c *HostsDeregisterCommand) FlagSet() *flag.FlagSet { return c.flagSet(c.Name(), false) }
+func (c *HostsDeregisterCommand) FlagSet() *flag.FlagSet {
+	f := c.flagSet(c.Name(), false)
+	f.BoolVar(&c.force, "force", false, "deregister a host that is gone, although the gateway is the only way in to it: if it is still there, nobody can log in to it any more (admins only while its agent is connected)")
+	return f
+}
 
 // Run runs the command.
 func (c *HostsDeregisterCommand) Run(args []string) int {
@@ -47,7 +52,11 @@ func (c *HostsDeregisterCommand) Run(args []string) int {
 			return err
 		}
 		var out gen.HostDeregistered
-		if err := c.call(http.MethodPost, "/api/hosts/"+url.PathEscape(h.Id)+"/deregister", nil, &out); err != nil {
+		path := "/api/hosts/" + url.PathEscape(h.Id) + "/deregister"
+		if c.force {
+			path += "?force=true"
+		}
+		if err := c.call(http.MethodPost, path, nil, &out); err != nil {
 			return err
 		}
 		if c.IsJSON() {

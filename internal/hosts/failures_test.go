@@ -145,10 +145,10 @@ func TestHostWriteFailures(t *testing.T) {
 		{"UPDATE", "hosts", func() error { _, err := e.svc.Update(ctx, admin, "h1", HostChange{Profile: &prof}); return err }},
 		{"UPDATE", "join_tokens", func() error {
 			_, _ = e.svc.CreateJoinToken(ctx, admin, NewJoinToken{Profile: "web", HostID: "h1"})
-			_, err := e.svc.Deregister(ctx, admin, "h1")
+			_, err := e.svc.Deregister(ctx, admin, "h1", false)
 			return err
 		}},
-		{"UPDATE", "hosts", func() error { _, err := e.svc.Deregister(ctx, admin, "h1"); return err }},
+		{"UPDATE", "hosts", func() error { _, err := e.svc.Deregister(ctx, admin, "h1", false); return err }},
 		{"INSERT", "join_tokens", func() error { _, err := e.svc.CreateJoinToken(ctx, admin, NewJoinToken{Profile: "web"}); return err }},
 	} {
 		e.failOn(tc.op, tc.table)
@@ -166,7 +166,7 @@ func TestHostWriteFailures(t *testing.T) {
 	if _, err := e.svc.Update(ctx, admin, r.ID, HostChange{Address: &addr}); !isBoom(err) {
 		t.Errorf("update audit: %v", err)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, r.ID); !isBoom(err) {
+	if _, err := e.svc.Deregister(ctx, admin, r.ID, false); !isBoom(err) {
 		t.Errorf("deregister audit: %v", err)
 	}
 	e.allow("INSERT", "audit_events")

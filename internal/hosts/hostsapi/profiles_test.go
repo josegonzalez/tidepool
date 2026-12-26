@@ -46,6 +46,8 @@ type harness struct {
 	// perms are the developers' permissions by name, set before the
 	// requests; "broken" fails the lookup.
 	perms map[string]permissions.Permissions
+	// usersErr fails reading the users an agent's plan names.
+	usersErr error
 }
 
 func newHarness(t *testing.T) *harness {
@@ -68,6 +70,9 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger,
+		Creator: func(_ context.Context, id string) (hosts.Caller, bool, error) {
+			return hosts.Caller{UserID: id, Admin: true, Login: "ada", UID: 10000, GID: 10000}, true, h.usersErr
+		},
 		Tokens: enroll.New(enroll.Options{Store: h.st, Recorder: rec, PKI: keys, Clock: fake})})
 	perms := func(_ context.Context, id string) (permissions.Permissions, error) {
 		if id == "broken" {

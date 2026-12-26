@@ -306,7 +306,7 @@ func (a *Agent) forHost() bool {
 // until ctx ends. It takes none of a server's bootstrap steps. The users'
 // own accounts are made and ended as the control server asks (guest.go).
 func (a *Agent) hostWork(ctx context.Context, id Identity) {
-	a.trustSaid = ""
+	a.trustSaid, a.enforceSaid = "", ""
 	// The accounts ended before are swept again (§7.35.3).
 	swept := make(chan struct{})
 	go func() { a.sweepGuests(ctx); close(swept) }()
@@ -328,7 +328,7 @@ func (a *Agent) hostWork(ctx context.Context, id Identity) {
 		switch {
 		case err == nil:
 			wait.Reset()
-			a.applyHostPlan(ctx, p)
+			a.applyHostPlan(ctx, id, p)
 			if p.Heartbeat.IntervalSeconds != interval {
 				interval = p.Heartbeat.IntervalSeconds
 				select {
@@ -353,8 +353,8 @@ func (a *Agent) hostWork(ctx context.Context, id Identity) {
 
 // applyHostPlan takes the keys a host's plan names: the TLS CA bundle
 // the agent trusts, and the SSH CA's keys sshd does. What fails is tried
-// again with the next plan.
-func (a *Agent) applyHostPlan(ctx context.Context, p gen.AgentHostPlan) {
+// again with the next plan. Then it enforces how users log in (enforce).
+func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostPlan) {
 	a.trust.save([]byte(p.CaBundle))
 	tctx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
@@ -372,6 +372,7 @@ func (a *Agent) applyHostPlan(ctx context.Context, p gen.AgentHostPlan) {
 		return
 	}
 	a.reportTrust(matchCA, err)
+	defer a.enforce(tctx, s, id, p, err == nil && matchCA == "")
 	if err != nil {
 		msg, output := details(err)
 		a.log.Error("agent: having sshd trust the SSH CA failed; trying again with the next plan", slog.String("error", msg),

@@ -602,6 +602,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnAccessChanged(gw.AccessChanged)
 	hostSvc.OnAccess(gw.HostChanged)
 	hostSvc.OnAccess(hostAccounts.Check)
+	// A host's agent reads its plan again when how users log in to it may
+	// have changed (§7.35.4).
+	hostSvc.OnPolicy(hostRefresher(context.WithoutCancel(ctx), tunnels, c.clock, logger))
 	authSvc.OnAccessChanged(hostAccounts.AccessChanged)
 	authSvc.OnUserDisabled(func(id string) { hostAccounts.AccessChanged([]string{id}) })
 	authSvc.OnAccessChanged(guests.AccessChanged)
@@ -1407,6 +1410,22 @@ func directAllowed(authSvc *auth.Service) func(ctx context.Context, userID strin
 			return false, err
 		}
 		return !authSvc.ProxySignInStale(u), nil
+	}
+}
+
+// hostRefresher returns the function that has the agent of a registered
+// host, or of every one for "", read its plan again.
+func hostRefresher(ctx context.Context, tunnels *tunnel.Hub, clk clock.Clock, log *slog.Logger) func(hostID string) {
+	return func(hostID string) {
+		var ids []pki.Identity
+		for _, t := range tunnels.All() {
+			if id := t.Agent; id.Kind == pki.KindHost && (hostID == "" || id.ID == hostID) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			go tunnel.RefreshAgents(ctx, tunnels, ids, clk, log)
+		}
 	}
 }
 

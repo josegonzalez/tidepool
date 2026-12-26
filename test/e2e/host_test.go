@@ -61,7 +61,7 @@ func (h *host) write(t *testing.T, path, data string) {
 // the token on standard input, and waits until its log holds want.
 func (h *host) agent(t *testing.T, token, want string) {
 	t.Helper()
-	h.sh(t, `if [ -s /tmp/agent.pid ]; then pid=$(cat /tmp/agent.pid); kill "$pid"; while kill -0 "$pid" 2> /dev/null; do sleep 0.1; done; fi`)
+	h.stop(t)
 	h.runs++
 	log := fmt.Sprintf("/tmp/agent.%d.log", h.runs)
 	h.write(t, "/tmp/token", token)
@@ -71,6 +71,12 @@ func (h *host) agent(t *testing.T, token, want string) {
 		out, _ := exec.Command("docker", "exec", h.name, "cat", log).CombinedOutput()
 		return strings.Contains(string(out), want), "its log is\n" + string(out)
 	})
+}
+
+// stop stops the host's agent and waits until it is gone.
+func (h *host) stop(t *testing.T) {
+	t.Helper()
+	h.sh(t, `if [ -s /tmp/agent.pid ]; then pid=$(cat /tmp/agent.pid); ! kill "$pid" || while kill -0 "$pid" 2> /dev/null; do sleep 0.1; done; fi`)
 }
 
 // trusts is the file of CA keys the host's sshd uses, as sshd says.
@@ -211,7 +217,9 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	h.sh(t, `cp /etc/ssh/sshd_config /tmp/ours; mkdir /tmp/keys; mv /etc/ssh/ssh_host_* /tmp/keys/; rm -f `+agent.SSHDDropIn+`
 		cat /tmp/sshd_config > /etc/ssh/sshd_config`)
 	h.agent(t, "", "couldn't start again with its settings and host keys")
-	h.sh(t, `kill -0 "$(cat /run/own.pid)"; for f in /etc/ssh/ssh_host_* `+agent.SSHDDropIn+` /var/lib/tidepool-agent/sshd-check-key; do test ! -e "$f"; done; mv /tmp/keys/* /etc/ssh/; cat /tmp/ours > /etc/ssh/sshd_config`)
+	// Its next plan would try the settings again meanwhile.
+	h.stop(t)
+	h.sh(t, `set -x; kill -0 "$(cat /run/own.pid)"; for f in /etc/ssh/ssh_host_* `+agent.SSHDDropIn+` /var/lib/tidepool-agent/sshd-check-key; do test ! -e "$f"; done; mv /tmp/keys/* /etc/ssh/; cat /tmp/ours > /etc/ssh/sshd_config`)
 	if got := h.sh(t, login); got != "ada" {
 		t.Errorf("logged in as %q after the last change, want ada", got)
 	}
@@ -332,6 +340,36 @@ func (h *host) own(t *testing.T, s *suite) {
 		t.Fatalf("ssh %s without a pinned key: %q, %v\n%s", target, out, err, stderr)
 	}
 	h.sh(t, "! id "+login+" 2> /dev/null")
+	// Nor is the gateway the only way in: ada's own key opens her account.
+	const direct = `ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o CertificateFile=none -i /tmp/direct ada@127.0.0.1 id -un`
+	h.sh(t, `ssh-keygen -q -t ed25519 -N '' -f /tmp/direct; install -d -m 700 -o ada /home/ada/.ssh; install -m 600 -o ada /tmp/direct.pub /home/ada/.ssh/authorized_keys; `+direct)
+	enforced := func(inForce bool, problem gen.HostEnforcementProblem) {
+		t.Helper()
+		eventually(t, 30*time.Second, fmt.Sprintf("in force %v, %q", inForce, problem), func() (bool, string) {
+			var hosts gen.HostList
+			s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
+			for _, x := range hosts.Items {
+				if e := x.Enforcement; x.Name == "e2e-host" && e != nil {
+					got := gen.HostEnforcementProblem("")
+					if e.Problem != nil {
+						got = *e.Problem
+					}
+					return e.InForce == inForce && got == problem, fmt.Sprintf("%+v %q", *e, got)
+				}
+			}
+			return false, "no host"
+		})
+	}
+	// An admin confirms a host before it is closed the first time.
+	enforced(false, gen.HostEnforcementProblemUnconfirmed)
+	var hosts gen.HostList
+	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
+	for _, x := range hosts.Items {
+		if x.Name == "e2e-host" {
+			s.api.do(t, http.MethodPost, "/api/admin/hosts/"+x.Id+"/confirm-gateway-only", nil, http.StatusOK, nil)
+		}
+	}
+	enforced(false, gen.HostEnforcementProblemNoHostKey)
 	// Nothing pins the key of a host with an agent yet.
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(s.srv.dataDir, "tidepool.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -363,11 +401,15 @@ func (h *host) own(t *testing.T, s *suite) {
 		})
 	}
 	publish(map[string]any{"login_mode": "both"})
+	enforced(true, "")
+	h.sh(t, "! "+direct+" 2> /dev/null")
 	gone("the end of sudo", "test ! -e "+agent.SudoersFile+" && visudo -c")
 	if out, stderr, err := s.ssh.run(target, "sudo -n true 2> /dev/null || id -un"); err != nil || strings.TrimSpace(out) != login {
 		t.Fatalf("ssh %s without sudo: %q, %v\n%s", target, out, err, stderr)
 	}
-	publish(map[string]any{})
+	publish(map[string]any{"enforcement": "direct_allowed"})
+	enforced(false, "")
+	h.sh(t, direct)
 	gone("the end of the account", "getent passwd "+login+" | grep nologin && ! "+sleeps+" && test -d /home/"+login)
 }
 

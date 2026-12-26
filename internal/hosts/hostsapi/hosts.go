@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -27,6 +28,7 @@ func (a *api) mountHosts(r chi.Router) {
 	r.Patch("/api/hosts/{id}/labels", a.setLabels)
 	r.Post("/api/hosts/{id}/deregister", a.deregister)
 	r.With(auth.RequireAdmin).Patch("/api/admin/hosts/{id}", a.updateHost)
+	r.With(auth.RequireAdmin).Post("/api/admin/hosts/{id}/confirm-gateway-only", a.confirmEnforcement)
 	r.Post("/api/host-join-tokens", a.createToken)
 	r.Delete("/api/host-join-tokens/{id}", a.revokeToken)
 	r.With(auth.RequireAdmin).Get("/api/admin/host-join-tokens", a.listTokens)
@@ -79,8 +81,9 @@ func optTime(t time.Time) *time.Time {
 
 // HostJSON is a host in the API's form. Only an admin gets what keeps its
 // sshd from the SSH CA's keys, and the file a Match block names, which
-// quote the host's settings.
-func HostJSON(h hosts.Host, admin bool) gen.Host {
+// quote the host's settings, and the agent's words for what is wrong with
+// how it is enforced (e, nil for a host that is gone).
+func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 	out := gen.Host{Id: h.ID, Name: h.Name, ProfileId: h.ProfileID, ProfileName: h.ProfileName, Mode: gen.HostMode(h.Mode),
 		State: gen.HostState(h.State), AgentLastSeenAt: optTime(h.AgentLastSeenAt), AgentVersion: optional(h.AgentVersion),
 		EnrolledBy: optional(h.EnrolledBy), EnrolledByName: optional(h.EnrolledByName), EnrolledAt: h.EnrolledAt,
@@ -100,10 +103,47 @@ func HostJSON(h hosts.Host, admin bool) gen.Host {
 			out.CaTrustError, out.CaTrustMatchFile = optional(h.TrustError), optional(h.TrustMatchCA)
 		}
 	}
+	if e != nil {
+		out.Enforcement = &gen.HostEnforcement{InForce: e.InForce, Closed: e.Closed, Stale: e.Stale, ChangedAt: optTime(e.ChangedAt),
+			ReportedAt: optTime(e.ReportedAt), ConfirmedAt: optTime(e.ConfirmedAt), ConfirmedByName: optional(e.ConfirmedBy)}
+		if e.Policy != "" {
+			p := gen.HostEnforcementPolicy(e.Policy)
+			out.Enforcement.Policy = &p
+		}
+		if e.Problem != "" {
+			p := gen.HostEnforcementProblem(e.Problem)
+			out.Enforcement.Problem = &p
+		}
+		if admin {
+			out.Enforcement.Error = optional(e.Error)
+		}
+	}
 	for i, l := range h.Labels {
 		out.Labels[i] = gen.HostLabel{Key: l.Key, Value: l.Value, Source: gen.HostLabelSource(l.Source)}
 	}
 	return out
+}
+
+// hostsJSON is HostJSON for live hosts, with how each is enforced.
+func (a *api) hostsJSON(ctx context.Context, admin bool, hs ...hosts.Host) ([]gen.Host, error) {
+	es, err := a.svc.Enforcements(ctx, hs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gen.Host, len(hs))
+	for i, h := range hs {
+		out[i] = HostJSON(h, &es[i], admin)
+	}
+	return out, nil
+}
+
+// writeHost answers with one live host.
+func (a *api) writeHost(w http.ResponseWriter, r *http.Request, c hosts.Caller, h hosts.Host) error {
+	out, err := a.hostsJSON(r.Context(), c.Admin, h)
+	if err == nil {
+		server.WriteJSON(w, http.StatusOK, out[0])
+	}
+	return err
 }
 
 func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
@@ -112,22 +152,21 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out := gen.HostList{Items: make([]gen.Host, len(hs))}
-		for i, h := range hs {
-			out.Items[i] = HostJSON(h, c.Admin)
+		items, err := a.hostsJSON(r.Context(), c.Admin, hs...)
+		if err == nil {
+			server.WriteJSON(w, http.StatusOK, gen.HostList{Items: items})
 		}
-		server.WriteJSON(w, http.StatusOK, out)
-		return nil
+		return err
 	})
 }
 
 func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	a.withCaller(w, r, func(c hosts.Caller) error {
 		h, err := a.svc.Host(r.Context(), c, chi.URLParam(r, "id"))
-		if err == nil {
-			server.WriteJSON(w, http.StatusOK, HostJSON(h, c.Admin))
+		if err != nil {
+			return err
 		}
-		return err
+		return a.writeHost(w, r, c, h)
 	})
 }
 
@@ -155,7 +194,11 @@ func (a *api) register(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		server.WriteJSON(w, http.StatusCreated, gen.HostRegistered{Host: HostJSON(reg.Host, c.Admin), HostKeyFingerprint: optional(reg.Fingerprint)})
+		out, err := a.hostsJSON(r.Context(), c.Admin, reg.Host)
+		if err != nil {
+			return err
+		}
+		server.WriteJSON(w, http.StatusCreated, gen.HostRegistered{Host: out[0], HostKeyFingerprint: optional(reg.Fingerprint)})
 		return nil
 	})
 }
@@ -171,10 +214,10 @@ func (a *api) setLabels(w http.ResponseWriter, r *http.Request) {
 			ch.Remove = *body.Remove
 		}
 		h, err := a.svc.SetLabels(r.Context(), c, chi.URLParam(r, "id"), ch)
-		if err == nil {
-			server.WriteJSON(w, http.StatusOK, HostJSON(h, c.Admin))
+		if err != nil {
+			return err
 		}
-		return err
+		return a.writeHost(w, r, c, h)
 	})
 }
 
@@ -186,20 +229,39 @@ func (a *api) updateHost(w http.ResponseWriter, r *http.Request) {
 	a.withCaller(w, r, func(c hosts.Caller) error {
 		h, err := a.svc.Update(r.Context(), c, chi.URLParam(r, "id"),
 			hosts.HostChange{Profile: body.Profile, Address: body.Address, Port: body.Port})
-		if err == nil {
-			server.WriteJSON(w, http.StatusOK, HostJSON(h, c.Admin))
+		if err != nil {
+			return err
 		}
-		return err
+		return a.writeHost(w, r, c, h)
+	})
+}
+
+func (a *api) confirmEnforcement(w http.ResponseWriter, r *http.Request) {
+	a.withCaller(w, r, func(c hosts.Caller) error {
+		h, err := a.svc.ConfirmEnforcement(r.Context(), c, chi.URLParam(r, "id"))
+		if err != nil {
+			return err
+		}
+		return a.writeHost(w, r, c, h)
 	})
 }
 
 func (a *api) deregister(w http.ResponseWriter, r *http.Request) {
+	force := false
+	if f := r.URL.Query().Get("force"); f != "" {
+		var err error
+		if force, err = strconv.ParseBool(f); err != nil {
+			server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
+				Message: "The force is not valid: must be true or false.", Details: &map[string]any{"field": "force"}}})
+			return
+		}
+	}
 	a.withCaller(w, r, func(c hosts.Caller) error {
-		d, err := a.svc.Deregister(r.Context(), c, chi.URLParam(r, "id"))
+		d, err := a.svc.Deregister(r.Context(), c, chi.URLParam(r, "id"), force)
 		if err != nil {
 			return err
 		}
-		server.WriteJSON(w, http.StatusOK, gen.HostDeregistered{Host: HostJSON(d.Host, c.Admin), JoinTokensRevoked: d.Tokens, AgentCertsRevoked: d.Certs})
+		server.WriteJSON(w, http.StatusOK, gen.HostDeregistered{Host: HostJSON(d.Host, nil, c.Admin), JoinTokensRevoked: d.Tokens, AgentCertsRevoked: d.Certs})
 		return nil
 	})
 }
@@ -220,12 +282,13 @@ func (a *api) createToken(w http.ResponseWriter, r *http.Request) {
 		if body.Name != nil {
 			n.Name = *body.Name
 		}
+		n.Confirm = body.ConfirmGatewayOnly != nil && *body.ConfirmGatewayOnly
 		t, err := a.svc.CreateJoinToken(r.Context(), c, n)
 		if err != nil {
 			return err
 		}
 		server.WriteJSON(w, http.StatusCreated, gen.HostJoinToken{Id: t.ID, Token: t.Value, ProfileId: t.ProfileID,
-			ProfileName: t.ProfileName, Labels: t.Labels, HostId: optional(t.TargetID), Name: optional(t.HostName), ExpiresAt: t.ExpiresAt,
+			ProfileName: t.ProfileName, Labels: t.Labels, HostId: optional(t.TargetID), Name: optional(t.HostName), ConfirmGatewayOnly: t.ConfirmEnforcement, ExpiresAt: t.ExpiresAt,
 			AgentUrl: a.agentURL(), Ca: string(a.caPEM())})
 		return nil
 	})
@@ -251,7 +314,7 @@ func (a *api) listTokens(w http.ResponseWriter, r *http.Request) {
 		out := gen.HostJoinTokenList{Items: make([]gen.HostJoinTokenInfo, len(ts))}
 		for i, t := range ts {
 			out.Items[i] = gen.HostJoinTokenInfo{Id: t.ID, ProfileId: t.ProfileID, ProfileName: t.ProfileName, Labels: t.Labels,
-				HostId: optional(t.TargetID), Name: optional(t.HostName), CreatedBy: t.CreatedBy, CreatedByName: optional(t.CreatedByName),
+				HostId: optional(t.TargetID), Name: optional(t.HostName), ConfirmGatewayOnly: t.ConfirmEnforcement, CreatedBy: t.CreatedBy, CreatedByName: optional(t.CreatedByName),
 				CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt}
 		}
 		server.WriteJSON(w, http.StatusOK, out)
@@ -288,6 +351,10 @@ var hostErrors = []struct {
 }{
 	{hosts.ErrForbidden, http.StatusForbidden, "forbidden", "You may not do that to this host or token."},
 	{hosts.ErrDeregistered, http.StatusConflict, "deregistered", "The host is deregistered."},
+	{hosts.ErrEnforced, http.StatusConflict, "host_enforced", "The gateway is the only way in to this host, or is about to be, so nobody could log in once it is deregistered. Move it to a profile with direct_allowed first and wait until its own ways in are open, or use force for a host that is gone."},
+	{hosts.ErrForceConnected, http.StatusForbidden, "forbidden", "The host's agent is connected, or was within the last 90 seconds, so only an admin can force this. Have the host moved to a profile with direct_allowed instead."},
+	{hosts.ErrConfirmAdmin, http.StatusForbidden, "forbidden", "Only an admin can create a join token that confirms in advance that the gateway becomes the only way in to a host."},
+	{hosts.ErrNoAgent, http.StatusConflict, "agentless_host", "The host has no agent, so nothing is enforced on it."},
 	{enroll.ErrTooManyTokens, http.StatusConflict, "too_many_tokens", "You have 100 host join tokens that can still be used, the most allowed; revoke one or wait for one to expire."},
 	{hosts.ErrMode, http.StatusConflict, "agent_host", "Only an agentless host has an address and port."},
 }

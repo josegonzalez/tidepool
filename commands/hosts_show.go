@@ -46,7 +46,106 @@ func hostText(h gen.Host) string {
 	if h.Mode == gen.HostModeAgent {
 		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)
 	}
+	if h.Enforcement != nil {
+		out += "\nLogins:       " + enforcementText(h.Mode, *h.Enforcement)
+		if at := h.Enforcement.ConfirmedAt; at != nil {
+			out += "\nConfirmed:    " + at.UTC().Format("2006-01-02T15:04:05Z")
+			if by := h.Enforcement.ConfirmedByName; by != nil {
+				out += " by " + *by
+			}
+		}
+	}
 	return printable(out)
+}
+
+// directLogins is what a host with direct_allowed doesn't do.
+const directLogins = "its own ways in are open besides the gateway; Tidepool doesn't record logins made with them, and issues no certificates for direct logins yet"
+
+// notEnforced says why the gateway isn't, or may not stay, the only way in.
+var notEnforced = map[gen.HostEnforcementProblem]string{
+	gen.HostEnforcementProblemAgentless:        "the host has no agent, so its sshd is yours to set up",
+	gen.HostEnforcementProblemProfileProblems:  "its profile has problems",
+	gen.HostEnforcementProblemUnconfirmed:      "it waits for an admin to confirm it with `tidepool hosts confirm-gateway-only`, as " + closedWarning,
+	gen.HostEnforcementProblemNoStandingAccess: "its profile has standing_access off, so the gateway lets nobody in",
+	gen.HostEnforcementProblemNoHostKey:        "Tidepool has no pinned host key for it",
+	gen.HostEnforcementProblemCaNotTrusted:     "its sshd doesn't follow the SSH CA",
+	gen.HostEnforcementProblemMatchBlock:       "a Match block of its sshd trusts another CA",
+	gen.HostEnforcementProblemWaiting:          "its agent hasn't changed it yet",
+	gen.HostEnforcementProblemFailed:           "its agent couldn't, or found something that undoes it",
+}
+
+// enforcementText says how users log in to the host (PRD §7.35.4), and for
+// one with an agent, when that said so.
+func enforcementText(mode gen.HostMode, e gen.HostEnforcement) string {
+	out := loginsNow(e)
+	if mode != gen.HostModeAgent {
+		return out
+	}
+	if e.ReportedAt == nil {
+		return out + " (its agent hasn't said yet)"
+	}
+	out += " (as its agent said at " + e.ReportedAt.UTC().Format("2006-01-02T15:04:05Z")
+	if e.Stale {
+		out += ", which isn't connected, so it may be otherwise now"
+	}
+	return out + ")"
+}
+
+func loginsNow(e gen.HostEnforcement) string {
+	problem, policy := gen.HostEnforcementProblem(""), gen.HostEnforcementPolicy("")
+	if e.Problem != nil {
+		problem = *e.Problem
+	}
+	if e.Policy != nil {
+		policy = *e.Policy
+	}
+	why := notEnforced[problem]
+	if e.Error != nil {
+		why = *e.Error
+	}
+	const only = "only through the gateway"
+	direct := policy == gen.HostEnforcementPolicyDirectAllowed
+	switch {
+	case e.InForce && direct:
+		return only + ", though its profile has direct_allowed: " + why
+	case e.InForce && problem == "":
+		return only + ", on port 22; connections made before that stay open"
+	case e.InForce && problem == gen.HostEnforcementProblemUnconfirmed:
+		return only + ". It was enrolled again since an admin confirmed that, so it stays closed until one confirms it or gives it a profile with direct_allowed"
+	case e.InForce:
+		return only + ", which may not get in now: " + why
+	case direct && e.Closed:
+		return "its own ways in aren't open again yet: " + why
+	case direct && problem != "":
+		return directLogins + "; " + why
+	case direct:
+		return directLogins
+	case e.Closed:
+		return "the agent's settings for gateway_only are in place, but not known to be in force: " + why
+	}
+	return "gateway_only isn't enforced yet, so its own ways in are open and logins made with them aren't recorded: " + why
+}
+
+// loginsText is enforcementText in a few words, for a list.
+func loginsText(h gen.Host) string {
+	e := h.Enforcement
+	if e == nil {
+		return ""
+	}
+	out := "direct"
+	if e.InForce {
+		out = "gateway only"
+	}
+	switch {
+	case e.Problem != nil && *e.Problem == gen.HostEnforcementProblemUnconfirmed:
+		out += ", waiting for confirmation"
+	case e.Problem != nil:
+		out += ", " + string(*e.Problem)
+	}
+	if e.Stale {
+		out += " (stale)"
+	}
+	return out
 }
 
 // trustText says whether the host's sshd follows the SSH CA's keys.

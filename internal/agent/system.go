@@ -39,6 +39,8 @@ type System interface {
 	MkdirAll(path string, mode fs.FileMode) error
 	Chmod(path string, mode fs.FileMode) error
 	Stat(path string) (fs.FileInfo, error)
+	// Lstat is Stat of a symbolic link itself.
+	Lstat(path string) (fs.FileInfo, error)
 	ReadDir(path string) ([]fs.DirEntry, error)
 	// LookPath finds a command in the system's directories, or reports
 	// fs.ErrNotExist.
@@ -121,6 +123,8 @@ func (h HostSystem) MkdirAll(p string, mode fs.FileMode) error { return os.Mkdir
 func (h HostSystem) Chmod(p string, mode fs.FileMode) error { return os.Chmod(h.path(p), mode) }
 
 func (h HostSystem) Stat(p string) (fs.FileInfo, error) { return os.Stat(h.path(p)) }
+
+func (h HostSystem) Lstat(p string) (fs.FileInfo, error) { return os.Lstat(h.path(p)) }
 
 func (h HostSystem) ReadDir(p string) ([]fs.DirEntry, error) { return os.ReadDir(h.path(p)) }
 

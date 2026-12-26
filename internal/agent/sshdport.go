@@ -285,19 +285,66 @@ func (s steps) portsOf(ctx context.Context, sockets map[string]int) []int {
 	return ports
 }
 
-// settingsStamp says which files sshd's settings are in and when each was
-// last changed, moved or put in place, by its inode's change time, which
-// nobody can set.
+// settingsStamp says which files sshd's settings are in, also those they
+// include, and when each was last changed, moved or put in place, by its
+// inode's change time, which nobody can set. The folders of included files
+// are in it too, so it also changes for a file that came and went, and so
+// are the symbolic links on the way to each, which may have led elsewhere.
 func (s steps) settingsStamp() string {
 	var out strings.Builder
-	for _, f := range []string{SSHDConfig, SSHDDropIn} {
-		if fi, err := s.sys.Stat(f); err == nil {
-			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-				_, _ = fmt.Fprintf(&out, "%s %d %d\n", f, st.Ino, changeTime(st).UnixNano())
-			}
+	var found sshdConf
+	conf, _, err := s.readSSHDConfig()
+	if err == nil {
+		err = s.scanSSHD(conf, &found, false, 0)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(&out, err)
+	}
+	add := func(f string, fi fs.FileInfo, err error) {
+		if err != nil {
+			return
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_, _ = fmt.Fprintf(&out, "%s %d %d\n", f, st.Ino, changeTime(st).UnixNano())
 		}
 	}
+	for _, f := range slices.Concat([]string{SSHDConfig, SSHDDropIn}, found.files, found.dirs) {
+		for _, l := range s.linksTo(f) {
+			fi, err := s.sys.Lstat(l)
+			add(l, fi, err)
+		}
+		fi, err := s.sys.Stat(f)
+		add(f, fi, err)
+	}
 	return out.String()
+}
+
+// maxLinks bounds the symbolic links linksTo follows, as Linux does.
+const maxLinks = 40
+
+// linksTo are the symbolic links that lead to p, in every part of its path
+// and of theirs.
+func (s steps) linksTo(p string) []string {
+	var out []string
+	at, rest := "/", strings.Split(strings.Trim(filepath.Clean(p), "/"), "/")
+	for len(rest) > 0 {
+		next := filepath.Join(at, rest[0])
+		rest = rest[1:]
+		to, err := s.sys.Readlink(next)
+		if err != nil {
+			at = next
+			continue
+		}
+		if out = append(out, next); len(out) == maxLinks {
+			break
+		}
+		if filepath.IsAbs(to) {
+			at = "/"
+		}
+		// Not cleaned: ".." is that of where a link before it leads.
+		rest = slices.Concat(strings.FieldsFunc(to, func(r rune) bool { return r == '/' }), rest)
+	}
+	return out
 }
 
 // addrsOf are the addresses that sockets listen on, as sshd -T writes
