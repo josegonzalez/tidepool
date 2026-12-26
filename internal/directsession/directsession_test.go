@@ -396,6 +396,11 @@ func TestServerFull(t *testing.T) {
 		if b := expect(t, c, FrameRefuse); !strings.Contains(string(b), want) {
 			t.Errorf("%c: refused with %s, want %s", typ, b, want)
 		}
+		// The server closes the connection once it gave its place back,
+		// which the next one here counts on.
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%c: after the refusal, read = %v", typ, err)
+		}
 	}
 	const sessions, agents = "too many direct sessions open", "too many sessions with a forwarded agent open"
 	fill(MaxAgentSockets, useAgent)
