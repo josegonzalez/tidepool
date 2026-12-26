@@ -183,6 +183,8 @@ type Service struct {
 	revoked func(serials []string)
 	// hosts is Options.Hosts.
 	hosts HostEnroller
+	// joined is OnServerJoin's.
+	joined func(ctx context.Context, tx *sql.Tx, id string) error
 	// refusals count the names taken that each host token was refused
 	// for (MaxNameRefusals).
 	refusalsMu sync.Mutex
@@ -201,6 +203,15 @@ func New(o Options) *Service {
 		s.log = slog.Default()
 	}
 	return s
+}
+
+// OnServerJoin has fn run inside the transaction of each server agent's
+// Join, once the certificates the server had are revoked: what an agent
+// of theirs said of the server is of no use to the one that joins, when
+// that is another instance's. An error refuses the join and leaves its
+// token usable. Set it before Join is called.
+func (s *Service) OnServerJoin(fn func(ctx context.Context, tx *sql.Tx, id string) error) {
+	s.joined = fn
 }
 
 // NewToken is a join token to create.
@@ -675,8 +686,10 @@ func (s *Service) Join(ctx context.Context, value string, csr *x509.CertificateR
 				return err
 			}
 		}
-		e, revoked, err = s.useTx(ctx, tx, t, id, csr)
-		return err
+		if e, revoked, err = s.useTx(ctx, tx, t, id, csr); err != nil || s.joined == nil {
+			return err
+		}
+		return s.joined(ctx, tx, t.TargetID)
 	})
 	if err != nil {
 		return Enrollment{}, err

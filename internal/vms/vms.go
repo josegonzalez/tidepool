@@ -430,6 +430,9 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vms: reading the installation's id: %w", err)
 	}
+	if s.enroll != nil {
+		s.enroll.OnServerJoin(s.instanceJoinedTx)
+	}
 	s.register()
 	s.registerPools()
 	s.registerSnapshots()

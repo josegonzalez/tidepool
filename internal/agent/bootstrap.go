@@ -113,7 +113,8 @@ type booter struct {
 	claimed  bool
 	deferred *deferredPlan
 	// holds counts what else an upgrade waits for: a run of the owner's
-	// dotfiles they asked for (hold). held is closed when the last ends.
+	// dotfiles they asked for (hold) and a push of a sync home
+	// (holdPush). held is closed when the last ends.
 	holds int
 	held  chan struct{}
 	// paused counts the stops that keep a run from starting (pause), and
@@ -361,6 +362,27 @@ func (b *booter) hold() (func(), bool) {
 	if b.claimed || b.waiting > 0 {
 		return nil, false
 	}
+	return b.holdLocked(), true
+}
+
+// holdPush is hold for a push of the sync home. A final one, which a stop
+// or terminate waits for, holds an upgrade that waits too, and goes on
+// when one is already under way, which it may be cut short by: the control
+// server then asks again.
+func (b *booter) holdPush(final bool) (func(), bool) {
+	if !final {
+		return b.hold()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.claimed {
+		return func() {}, true
+	}
+	return b.holdLocked(), true
+}
+
+// holdLocked adds a hold, with b.mu held.
+func (b *booter) holdLocked() func() {
 	if b.holds == 0 {
 		b.held = make(chan struct{})
 	}
@@ -372,7 +394,7 @@ func (b *booter) hold() (func(), bool) {
 			close(b.held)
 			b.held = nil
 		}
-	}), true
+	})
 }
 
 // upgradingError is the answer to a run the owner asked for that is

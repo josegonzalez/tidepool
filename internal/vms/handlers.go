@@ -318,16 +318,17 @@ func (s *Service) runCreate(ctx context.Context, v VM, job jobs.Job) error {
 
 // create makes the server's instance with a new join token, which
 // replaces an earlier attempt's, and returns the token's id. The
-// server's bootstrap is forgotten first, so the new instance bootstraps
-// from the start; an earlier instance's agent certificates are revoked
-// once the new one is recorded (provisioned), since a later attempt may
-// still adopt the earlier instance if this one's call fails.
+// server's bootstrap is forgotten first, and that it restored its sync
+// home, so the new instance bootstraps from the start. An earlier
+// instance's agent goes on, since a later attempt may still adopt that
+// instance if this one's call fails, until the new instance's agent joins
+// (instanceJoinedTx) or the new instance is recorded (provisioned): its
+// certificates are revoked then.
 func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings) (providers.CreateResult, string, error) {
 	if _, err := s.enroll.RevokeTokensFor(ctx, pki.KindVM, v.ID); err != nil {
 		return providers.CreateResult{}, "", err
 	}
-	if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET bootstrapped_at = NULL, home_seeded_at = NULL, bootstrap_run = NULL, bootstrap_steps = NULL,
-		bootstrap_token = NULL, bootstrap_lines = 0 WHERE id = ?`, v.ID); err != nil {
+	if err := s.st.Tx(ctx, func(tx *sql.Tx) error { return s.forgetBootstrapTx(ctx, tx, v.ID) }); err != nil {
 		return providers.CreateResult{}, "", err
 	}
 	// The provider makes the server's new volumes first; the create
@@ -357,6 +358,32 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	s.setRate(ctx, v.ID, resp)
 	s.setVolumeRates(ctx, v.ID, resp)
 	return res, tok.ID, nil
+}
+
+// forgetBootstrapTx forgets the server's bootstrap, and that it restored
+// its sync home: they are an earlier instance's.
+func (s *Service) forgetBootstrapTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE vms SET bootstrapped_at = NULL, home_seeded_at = NULL, bootstrap_run = NULL, bootstrap_steps = NULL,
+		bootstrap_token = NULL, bootstrap_lines = 0 WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return s.forgetRestoreTx(ctx, tx, id)
+}
+
+// instanceJoinedTx forgets, as the agent of a server that is provisioning
+// joins, what an earlier attempt's instance did since the create forgot it:
+// each attempt's join token is used once, so the agent is a new
+// instance's, and the earlier one's certificates were revoked just now.
+// The new instance bootstraps from the start whether the create then
+// records it or a later attempt finds it. A server that joins again after
+// a start keeps what it has.
+func (s *Service) instanceJoinedTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var provisioning bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM vms WHERE id = ? AND state = ?)`, id, StateProvisioning).
+		Scan(&provisioning); err != nil || !provisioning {
+		return err
+	}
+	return s.forgetBootstrapTx(ctx, tx, id)
 }
 
 // userData is the server's user-data (§7.4.2) with the join token.
@@ -449,12 +476,18 @@ func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateRes
 		// this create did, after the create forgot the earlier one, isn't
 		// this instance's.
 		if !adopted {
-			if _, err := tx.ExecContext(wctx, `UPDATE vms SET bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL,
+			reset, err := tx.ExecContext(wctx, `UPDATE vms SET bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL,
 				bootstrap_lines = 0, bootstrapped_at = NULL, home_seeded_at = NULL WHERE id = ? AND (bootstrap_token IS NULL OR bootstrap_token != ?)`,
-				v.ID, tokenID); err != nil {
+				v.ID, tokenID)
+			if err != nil {
 				return err
 			}
-			var err error
+			if n, _ := reset.RowsAffected(); n > 0 {
+				// Nor is a restore of the sync home it finished.
+				if err := s.forgetRestoreTx(wctx, tx, v.ID); err != nil {
+					return err
+				}
+			}
 			if notify, err = s.enroll.RevokeReplacedTx(wctx, tx, v.ID, tokenID); err != nil {
 				return err
 			}
