@@ -21,6 +21,11 @@ import (
 // and its home is in place, before a new home is seeded.
 const StepSecrets = "secrets"
 
+// namesSecrets reports whether what a bootstrap step says can name the
+// owner's or the template's secrets and their stores: the secrets step, and
+// the home_seed step, for a home file that holds a secret (§7.9.2.1).
+func namesSecrets(step string) bool { return step == StepSecrets || step == StepHomeSeed }
+
 // SecretSource is where stores and users' refs come from
 // (internal/secretstores).
 type SecretSource interface {

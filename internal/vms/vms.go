@@ -226,9 +226,9 @@ type VM struct {
 
 // For is the line as someone sees it who is, or isn't, the server's owner or
 // an admin: which secrets and stores a server uses is theirs alone, so anyone
-// else gets a secrets step's status without its detail.
+// else gets the status of a step that can name them without its detail.
 func (e Event) For(owner bool) Event {
-	if !owner && e.Step == StepSecrets {
+	if !owner && namesSecrets(e.Step) {
 		e.Detail = ""
 	}
 	return e
