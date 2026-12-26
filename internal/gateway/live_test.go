@@ -172,10 +172,11 @@ func TestJoinOwnSessionNeedsNoAnswer(t *testing.T) {
 		t.Errorf("exit status %d", st)
 	}
 	l.owner.expect("tidepool: vera left this session\r\n")
-	seen := l.tap.seen()
-	if !slices.Contains(seen, "marker vera joined (view-only)") || !slices.Contains(seen, "marker vera left") {
-		t.Errorf("markers: %q", seen)
-	}
+	// The session's user is told before the recording is.
+	eventually(t, "the markers", func() bool {
+		seen := l.tap.seen()
+		return slices.Contains(seen, "marker vera joined (view-only)") && slices.Contains(seen, "marker vera left")
+	})
 	l.waitAudits("session.join success  vera", "session.leave success  vera")
 }
 

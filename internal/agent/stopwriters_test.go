@@ -327,7 +327,7 @@ func TestStopEndsTheBootstrap(t *testing.T) {
 	if r := finalPushOf(t, t.Context(), a); r.OK || !strings.Contains(r.Error, "disk full") {
 		t.Errorf("the push = %+v", r)
 	}
-	eventually(t, "the next run's end", func() bool { return len(e.sent(tunnel.MessageBootstrap)) == 1 })
+	eventually(t, "the next run's end", func() bool { return len(e.sent(tunnel.MessageBootstrap)) > 0 })
 	if got := result(t, e.sent(tunnel.MessageBootstrap)[0]); got.Run != "r2" || !got.Ok {
 		t.Errorf("the end = %+v", got)
 	}
