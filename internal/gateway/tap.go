@@ -411,9 +411,12 @@ func (r tapReader) Read(p []byte) (int, error) {
 func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 	return func(req *ssh.Request) bool {
 		if fromUser {
-			if t.moshed || t.cut() {
+			if t.moshed || t.cut() || t.started && startRequests[req.Type] {
 				// The channel was a mosh bootstrap's, which is over, or
 				// the connection is cut off: nothing else starts on it.
+				// Nor does anything after another start, also one the
+				// server refused, whose name the watch has the session
+				// under.
 				if req.WantReply {
 					_ = req.Reply(false, nil)
 				}
