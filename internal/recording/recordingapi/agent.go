@@ -114,8 +114,12 @@ func (a *agentAPI) start(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, maxReport, &in) {
 		return
 	}
-	d := recording.DirectStart{Ref: in.Ref, Kind: string(in.Kind), Login: in.Login, Command: deref(in.Command), PTY: in.Pty,
+	d := recording.DirectStart{Ref: in.Ref, Kind: string(in.Kind), Login: in.Login, Command: deref(in.Command),
+		PTY:       in.Pty,
 		StartedAt: in.StartedAt, ClientAddr: deref(in.ClientAddr), KeyFingerprint: deref(in.KeyFingerprint)}
+	if in.CommandBytes != nil {
+		d.CommandBytes = *in.CommandBytes
+	}
 	s, err := a.svc.StartDirect(r.Context(), id.ID, d)
 	if err != nil {
 		a.writeErr(w, id, err)

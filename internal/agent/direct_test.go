@@ -158,8 +158,10 @@ func TestRevoked(t *testing.T) {
 type fakeControl struct {
 	mu    sync.Mutex
 	calls []string
-	cast  []byte
-	ends  []gen.AgentSessionEnd
+	// starts are the sessions reported.
+	starts []gen.AgentSessionStart
+	cast   []byte
+	ends   []gen.AgentSessionEnd
 	// fail answers the next request to a path with the prefix.
 	fail map[string]error
 }
@@ -177,6 +179,9 @@ func (f *fakeControl) send(_ context.Context, method, path, ctype string, body [
 	var resp any
 	switch {
 	case path == "/agent/sessions":
+		var in gen.AgentSessionStart
+		_ = json.Unmarshal(body, &in)
+		f.starts = append(f.starts, in)
 		resp = gen.AgentSession{Id: "s-1", RecordingSize: int64(len(f.cast))}
 	case strings.HasPrefix(path, "/agent/recordings/"):
 		f.cast = append(f.cast, body...)
@@ -278,7 +283,7 @@ func spoolEntry(t *testing.T, d *directSessions, id string, cast string, end *re
 	t.Helper()
 	dir := filepath.Join(d.stateDir, spoolDirName)
 	e := recording.SpoolEntry{ID: id, Kind: recording.KindExec, Login: "ada", StartedAt: time.Now().UTC(), Command: "ls",
-		Recorded: cast != "", End: end}
+		CommandBytes: 5000, Recorded: cast != "", End: end}
 	b, _ := json.Marshal(e)
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), b, 0o600); err != nil {
 		t.Fatal(err)
@@ -326,6 +331,9 @@ func TestDirectUploadRetries(t *testing.T) {
 	}
 	if string(fc.cast) != "{}\nxy\n" || len(fc.ends) != 1 || fc.ends[0].Files == nil || len(*fc.ends[0].Files) != 1 {
 		t.Errorf("cast %q ends %+v", fc.cast, fc.ends)
+	}
+	if st := fc.starts[0]; st.CommandBytes == nil || *st.CommandBytes != 5000 {
+		t.Errorf("the start is %+v", st)
 	}
 }
 

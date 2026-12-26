@@ -39,6 +39,9 @@
       · recording {{.Recording}}{{if .Incomplete}} (incomplete){{end}}
       {{- with .End}} · {{.}}{{end}}
     </p>
+    {{- with .CommandCut}}
+    <p class="session-cut small">Command {{.}}</p>
+    {{- end}}
     {{- with .Command}}
     <p class="session-command mono"><span class="visually-hidden">Command: </span>{{.}}</p>
     {{- end}}

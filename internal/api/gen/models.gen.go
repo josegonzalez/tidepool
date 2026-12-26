@@ -4133,8 +4133,11 @@ type AgentSessionStart struct {
 	// ClientAddr The client's address, from sshd's `SSH_CONNECTION`.
 	ClientAddr *string `json:"client_addr,omitempty"`
 
-	// Command The command line, or a subsystem's name.
+	// Command The command line, at most its first 4 KiB, or a subsystem's name.
 	Command *string `json:"command,omitempty"`
+
+	// CommandBytes The command line's full length in bytes, only when `command` holds its start.
+	CommandBytes *int64 `json:"command_bytes,omitempty"`
 
 	// KeyFingerprint The SHA256 fingerprint of the key the session logged in with, as the server read it from sshd's `SSH_USER_AUTH`. Best effort, since the user can change it; the audit entry marks it unverified.
 	KeyFingerprint *string               `json:"key_fingerprint,omitempty"`
@@ -7000,8 +7003,11 @@ type Session struct {
 	BytesOut   int64   `json:"bytes_out"`
 	ClientAddr *string `json:"client_addr,omitempty"`
 
-	// Command An exec session's command line, or a subsystem's name.
+	// Command An exec session's command line, at most its first 4 KiB, or a subsystem's name.
 	Command *string `json:"command,omitempty"`
+
+	// CommandBytes The command line's full length in bytes, only when it was cut and `command` holds its start.
+	CommandBytes *int64 `json:"command_bytes,omitempty"`
 
 	// EndReason Why it ended.
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`

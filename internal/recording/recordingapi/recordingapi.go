@@ -280,11 +280,19 @@ func optional(s string) *string {
 	return &s
 }
 
+// optionalBytes is n, nil for 0.
+func optionalBytes(n int64) *int64 {
+	if n == 0 {
+		return nil
+	}
+	return &n
+}
+
 // SessionJSON is a session as the API shows it.
 func SessionJSON(s recording.Session) gen.Session {
 	out := gen.Session{Id: s.ID, TargetKind: gen.SessionTargetKind(s.TargetKind), TargetId: s.TargetID, Target: s.TargetName,
 		OwnerId: optional(s.OwnerID), UserId: s.UserID, User: s.Username, Login: optional(s.Login), Kind: gen.SessionKind(s.Kind),
-		Path: gen.SessionPath(s.Path), Command: optional(s.Command), Pty: s.PTY, StartedAt: s.StartedAt, ExitStatus: s.ExitStatus,
+		Path: gen.SessionPath(s.Path), Command: optional(s.Command), CommandBytes: optionalBytes(s.CommandBytes), Pty: s.PTY, StartedAt: s.StartedAt, ExitStatus: s.ExitStatus,
 		ClientAddr: optional(s.ClientAddr), BytesIn: s.BytesIn, BytesOut: s.BytesOut}
 	if !s.EndedAt.IsZero() {
 		out.EndedAt = &s.EndedAt

@@ -64,7 +64,15 @@ func TestServerPageSessions(t *testing.T) {
 	expectPage(t, w, http.StatusOK, `<tr role="row" data-session="s1">`, `href="/sessions/s1">Play`, "1m2s",
 		`<span class="session-live">live</span> 1h0m`, `href="/sessions/s3">Details`, "not recorded", "output&#43;input",
 		"(incomplete)", `data-local="seconds"`)
-	lacks(t, w, `data-empty="sessions"`)
+	lacks(t, w, `data-empty="sessions"`, "Command cut")
+
+	// A command that was cut says so wherever it is shown.
+	if _, err := s.Store.DB().Exec(`UPDATE sessions SET command = 'true;', command_bytes = 5000 WHERE id = 's1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{page, "/sessions", "/sessions/s1"} {
+		expectPage(t, s.send(http.MethodGet, p, nil), http.StatusOK, "Command cut: only the first 5 of its 5000 bytes were kept", "true;")
+	}
 
 	// A broken store fails the page.
 	if _, err := s.Store.DB().Exec(`DROP TABLE recordings`); err != nil {

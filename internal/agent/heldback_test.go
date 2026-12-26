@@ -371,7 +371,25 @@ func TestRemovalDuringTheShellStep(t *testing.T) {
 	if got := file(); strings.Contains(got, k2) || !strings.Contains(got, k1) || len(loginKeys(got)) != 0 {
 		t.Errorf("the keys while the first plan waits are\n%s", got)
 	}
+	// An agent that hands over meanwhile doesn't say that sessions are
+	// left: they have ended.
+	released := make(chan func(), 1)
+	go func() { released <- d.settle() }()
+	var release func()
+	eventually(t, "the hand-over", func() bool {
+		select {
+		case release = <-released:
+			return true
+		default:
+			f.clk.Advance(time.Second)
+			return false
+		}
+	})
+	if got := f.logs.String(); strings.Contains(got, "taken away have ended") || !strings.Contains(got, "before the login shell") {
+		t.Errorf("the hand-over logged\n%s", got)
+	}
 	let()
+	release()
 	eventually(t, "the key", func() bool { return slices.Equal(loginKeys(file()), []string{"restrict,pty " + k1}) })
 	if got := file(); strings.Contains(got, k2) || strings.Contains(got, k3) {
 		t.Errorf("a key of the first plan is back:\n%s", got)

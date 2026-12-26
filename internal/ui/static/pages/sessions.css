@@ -69,6 +69,7 @@
 .found:first-child { border-top: 0; }
 .found-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
 .found-title { font-weight: 600; overflow-wrap: anywhere; }
+.session-cut { margin: 0; font-weight: 600; }
 .found-command { margin: 0; overflow-wrap: anywhere; color: var(--text-muted); }
 .found-matches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .found-matches li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }

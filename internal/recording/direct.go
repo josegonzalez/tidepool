@@ -108,11 +108,13 @@ type DirectStart struct {
 	// Kind is ssh, exec, sftp or mosh.
 	Kind string
 	// Login is the account it logged in to.
-	Login      string
-	Command    string
-	PTY        bool
-	StartedAt  time.Time
-	ClientAddr string
+	Login   string
+	Command string
+	// CommandBytes is its full length when the agent sent only its start.
+	CommandBytes int64
+	PTY          bool
+	StartedAt    time.Time
+	ClientAddr   string
 	// KeyFingerprint is the key the session logged in with as the
 	// server's wrapper read it, kept in the audit entry marked
 	// unverified: the user can change what the wrapper reads.
@@ -199,7 +201,11 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 	}
 	sess := Session{ID: newID(), TargetKind: pki.KindVM, TargetID: serverID, TargetName: srv.name, OwnerID: srv.ownerID,
 		UserID: srv.ownerID, Username: srv.username, Login: srv.login, Kind: d.Kind, Path: PathDirect,
-		Command: cut(d.Command, maxCommand), PTY: d.PTY, StartedAt: at, ClientAddr: cut(d.ClientAddr, maxAddr)}
+		PTY: d.PTY, StartedAt: at, ClientAddr: cut(d.ClientAddr, maxAddr)}
+	sess.Command, sess.CommandBytes = cutCommand(d.Command)
+	if d.CommandBytes > int64(len(d.Command)) {
+		sess.CommandBytes = d.CommandBytes
+	}
 	sess.Transfer = fileTransfer(d.Kind, sess.Command, d.PTY)
 	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var open int
@@ -211,10 +217,10 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 			return ErrDirectTooMany
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind,
-			path, command, pty, started_at, client_addr, transfer, agent_ref)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			path, command, command_bytes, pty, started_at, client_addr, transfer, agent_ref)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			sess.ID, sess.TargetKind, sess.TargetID, sess.TargetName, sess.UserID, sess.Login, sess.Kind, PathDirect,
-			nullString(sess.Command), sess.PTY, at.UTC(), nullString(sess.ClientAddr), nullString(sess.Transfer), d.Ref); err != nil {
+			nullString(sess.Command), nullBytes(sess.CommandBytes), sess.PTY, at.UTC(), nullString(sess.ClientAddr), nullString(sess.Transfer), d.Ref); err != nil {
 			return err
 		}
 		if err := s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: at, Action: auditStart, Actor: directActor(sess),

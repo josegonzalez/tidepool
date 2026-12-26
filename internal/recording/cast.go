@@ -30,13 +30,16 @@ const (
 
 // Header is an asciicast v2 header.
 type Header struct {
-	Version   int               `json:"version"`
-	Width     int               `json:"width"`
-	Height    int               `json:"height"`
-	Timestamp int64             `json:"timestamp"`
-	Command   string            `json:"command,omitempty"`
-	Title     string            `json:"title,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
+	Version   int    `json:"version"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Timestamp int64  `json:"timestamp"`
+	Command   string `json:"command,omitempty"`
+	// CommandBytes is the command line's full length when Command holds
+	// only its start.
+	CommandBytes int64             `json:"command_bytes,omitempty"`
+	Title        string            `json:"title,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
 }
 
 // bufferSize is how much of a recording waits in memory before it is

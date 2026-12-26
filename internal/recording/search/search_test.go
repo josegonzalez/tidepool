@@ -212,6 +212,15 @@ func TestIndexAndSearch(t *testing.T) {
 	if n := f.count(`SELECT count(*) FROM recording_text`); n != 3 {
 		t.Errorf("%d chunks after reindexing", n)
 	}
+
+	// Of a command line that was cut only the start is searched.
+	f.exec(`UPDATE sessions SET command = 'true', command_bytes = 5000 WHERE id = (SELECT session_id FROM recordings WHERE id = ?)`, r1)
+	if err := f.x.Index(ctx, r1); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(`SELECT truncated FROM recording_docs WHERE recording_id = ?`, r1); n != 1 {
+		t.Error("a recording whose command was cut doesn't say that only its start is searched")
+	}
 }
 
 func TestTextGoesWithTheRecording(t *testing.T) {

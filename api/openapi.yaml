@@ -9847,7 +9847,11 @@ components:
           enum: [gateway, direct]
         command:
           type: string
-          description: An exec session's command line, or a subsystem's name.
+          description: An exec session's command line, at most its first 4 KiB, or a subsystem's name.
+        command_bytes:
+          type: integer
+          format: int64
+          description: The command line's full length in bytes, only when it was cut and `command` holds its start.
         pty:
           type: boolean
           description: Whether the session had a terminal.
@@ -12002,7 +12006,11 @@ components:
           description: The account the session logged in to.
         command:
           type: string
-          description: The command line, or a subsystem's name.
+          description: The command line, at most its first 4 KiB, or a subsystem's name.
+        command_bytes:
+          type: integer
+          format: int64
+          description: The command line's full length in bytes, only when `command` holds its start.
         pty:
           type: boolean
         started_at:

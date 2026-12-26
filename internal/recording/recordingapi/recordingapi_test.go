@@ -276,8 +276,15 @@ func TestGetAndDownload(t *testing.T) {
 	var s gen.Session
 	resp.JSON(t, &s)
 	if resp.StatusCode != http.StatusOK || s.Kind != gen.Exec || s.EndReason == nil || *s.EndReason != gen.Exit ||
-		s.Recording == nil || s.Recording.Url == nil || *s.Recording.Url != "/api/recordings/r-s1.cast" || *s.OwnerId != bob {
+		s.Recording == nil || s.Recording.Url == nil || *s.Recording.Url != "/api/recordings/r-s1.cast" || *s.OwnerId != bob ||
+		s.CommandBytes != nil {
 		t.Fatalf("session %+v", s)
+	}
+	// A command that was cut says how long it was.
+	h.exec(`UPDATE sessions SET command_bytes = 5000 WHERE id = 's1'`)
+	var cut gen.Session
+	if h.do(bob, "/api/sessions/s1").JSON(t, &cut); cut.CommandBytes == nil || *cut.CommandBytes != 5000 {
+		t.Errorf("a cut command's length is %v", cut.CommandBytes)
 	}
 	for _, c := range []struct{ user, target string }{{cat, "/api/sessions/s1"}, {bob, "/api/sessions/s2"},
 		{bob, "/api/sessions/nope"}, {cat, "/api/recordings/r-s1.cast"}, {bob, "/api/recordings/nope.cast"}} {

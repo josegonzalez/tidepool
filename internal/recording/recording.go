@@ -290,22 +290,25 @@ type Session struct {
 	TargetID   string
 	TargetName string
 	// OwnerID is the target's owner, "" when the target is gone.
-	OwnerID    string
-	UserID     string
-	Username   string
-	Login      string
-	Kind       string
-	Path       string
-	Command    string
-	PTY        bool
-	StartedAt  time.Time
-	EndedAt    time.Time
-	EndReason  string
-	ExitStatus *int
-	ClientAddr string
-	BytesIn    int64
-	BytesOut   int64
-	Recording  *Recording
+	OwnerID  string
+	UserID   string
+	Username string
+	Login    string
+	Kind     string
+	Path     string
+	Command  string
+	// CommandBytes is the command line's full length when Command holds
+	// only its start, 0 when it is whole.
+	CommandBytes int64
+	PTY          bool
+	StartedAt    time.Time
+	EndedAt      time.Time
+	EndReason    string
+	ExitStatus   *int
+	ClientAddr   string
+	BytesIn      int64
+	BytesOut     int64
+	Recording    *Recording
 	// Transfer is the protocol of a file transfer (scp, sftp or rsync),
 	// "" for any other session. Its files are read with Files; an rsync
 	// session lists none (§7.11.4).
@@ -401,6 +404,18 @@ func cut(s string, n int) string {
 	}
 	return strings.Clone(strings.ToValidUTF8(s[:n], ""))
 }
+
+// cutCommand shortens a command line to what is kept of it, and returns
+// its full length when that isn't all of it.
+func cutCommand(s string) (string, int64) {
+	if len(s) <= maxCommand {
+		return s, 0
+	}
+	return cut(s, maxCommand), int64(len(s))
+}
+
+// nullBytes is n for a column that is NULL for 0.
+func nullBytes(n int64) sql.NullInt64 { return sql.NullInt64{Int64: n, Valid: n > 0} }
 
 // Short is a duration as the activity feed says it: 1h2m, 4m12s, 9s.
 func Short(d time.Duration) string {

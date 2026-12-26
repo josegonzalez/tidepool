@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -80,7 +81,9 @@ type sessionView struct {
 	// Kind is "ssh via gateway" and the like.
 	Kind    string
 	Command string
-	Started dateText
+	// CommandCut says how much of a command line that was cut is kept.
+	CommandCut string
+	Started    dateText
 	// Ended is empty while the session runs.
 	Ended    dateText
 	Duration string
@@ -147,6 +150,9 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 	v := sessionView{ID: s.ID, Href: sessionsPage + "/" + s.ID, User: s.Username, Target: s.TargetName,
 		Kind: kindNames[s.Kind] + " via " + s.Path, Command: s.Command, Started: secondsOf(s.StartedAt), Live: s.Live(),
 		Recording: "not recorded"}
+	if s.CommandBytes > 0 {
+		v.CommandCut = fmt.Sprintf("cut: only the first %d of its %d bytes were kept", len(s.Command), s.CommandBytes)
+	}
 	if s.Path == recording.PathDirect {
 		// Recorded on the server by its agent, not by the gateway
 		// (§7.12).
