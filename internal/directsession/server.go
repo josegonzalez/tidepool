@@ -489,7 +489,17 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
-	typ, b, err := ReadFrame(c)
+	typ, n, err := readHeader(c)
+	// Before the rest is read, as a Hello may be long.
+	if err == nil && typ == FrameHello && !s.allow(acct.UID) {
+		s.log.Warn("agent: refused a direct session: too many started at once", slog.String("login", acct.Login))
+		s.refuse(c, "too many direct sessions started at once; try again in a moment")
+		return
+	}
+	var b []byte
+	if err == nil {
+		b, err = readPayload(c, n)
+	}
 	if err == nil && typ == FrameResume {
 		_ = c.SetReadDeadline(time.Time{})
 		s.resume(ctx, c, acct, b)
@@ -504,11 +514,6 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	if !s.allow(acct.UID) {
-		s.log.Warn("agent: refused a direct session: too many started at once", slog.String("login", acct.Login))
-		s.refuse(c, "too many direct sessions started at once; try again in a moment")
-		return
-	}
 	info := gateway.TapInfo{User: auth.User{Username: acct.Login, UID: acct.UID},
 		Target:   gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: s.o.ServerID()}, Name: s.o.ServerName(), Login: acct.Login},
 		ClientIP: cutString(h.ClientAddr, 64), Mosh: h.Mosh, Key: cutString(h.Key, 128)}

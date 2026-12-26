@@ -47,8 +47,24 @@ const (
 	FrameNotice byte = 'N'
 )
 
-// MaxFrame is the most a frame carries.
+// MaxFrame is the most a frame but a Hello carries.
 const MaxFrame = 64 << 10
+
+// MaxCommand is the longest command line a direct session runs: what Linux
+// takes as one argument or variable, so sshd passes on no longer one.
+const MaxCommand = 128 << 10
+
+// maxHello is the most a Hello carries: a command of MaxCommand bytes that
+// JSON escapes to six bytes each, and the rest.
+const maxHello = 6*MaxCommand + MaxFrame
+
+// maxPayload is the most a frame of the type carries.
+func maxPayload(typ byte) int {
+	if typ == FrameHello {
+		return maxHello
+	}
+	return MaxFrame
+}
 
 // ErrFrame means a frame broke the protocol.
 var ErrFrame = errors.New("directsession: a frame breaks the protocol")
@@ -127,12 +143,12 @@ type Message struct {
 
 // WriteFrame writes one frame.
 func WriteFrame(w io.Writer, typ byte, payload []byte) error {
-	if len(payload) > MaxFrame {
+	if len(payload) > maxPayload(typ) {
 		return fmt.Errorf("%w: %d bytes", ErrFrame, len(payload))
 	}
 	b := make([]byte, 5+len(payload))
 	b[0] = typ
-	binary.BigEndian.PutUint32(b[1:5], uint32(len(payload))) //nolint:gosec // at most MaxFrame, checked above
+	binary.BigEndian.PutUint32(b[1:5], uint32(len(payload))) //nolint:gosec // at most maxPayload, checked above
 	copy(b[5:], payload)
 	_, err := w.Write(b)
 	return err
@@ -149,20 +165,38 @@ func WriteJSON(w io.Writer, typ byte, v any) error {
 
 // ReadFrame reads one frame.
 func ReadFrame(r io.Reader) (byte, []byte, error) {
-	var h [5]byte
-	if _, err := io.ReadFull(r, h[:]); err != nil {
+	typ, n, err := readHeader(r)
+	if err != nil {
 		return 0, nil, err
 	}
-	n := binary.BigEndian.Uint32(h[1:])
-	if n > MaxFrame {
-		return 0, nil, fmt.Errorf("%w: %d bytes", ErrFrame, n)
+	b, err := readPayload(r, n)
+	if err != nil {
+		return 0, nil, err
 	}
+	return typ, b, nil
+}
+
+// readHeader reads a frame's type and how much it carries.
+func readHeader(r io.Reader) (typ byte, n int, err error) {
+	var h [5]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return 0, 0, err
+	}
+	size := binary.BigEndian.Uint32(h[1:])
+	if int64(size) > int64(maxPayload(h[0])) {
+		return 0, 0, fmt.Errorf("%w: %d bytes", ErrFrame, size)
+	}
+	return h[0], int(size), nil
+}
+
+// readPayload reads the n bytes a frame carries.
+func readPayload(r io.Reader, n int) ([]byte, error) {
 	b := make([]byte, n)
 	if _, err := io.ReadFull(r, b); err != nil {
 		if errors.Is(err, io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
-		return 0, nil, err
+		return nil, err
 	}
-	return h[0], b, nil
+	return b, nil
 }
