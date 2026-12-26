@@ -11,6 +11,9 @@
 # Environment:
 #   COVERAGE_THRESHOLD  minimum total coverage in percent (default 95.0)
 #   COVERAGE_PROFILE    where to write the profile (default coverage.out)
+#   GOMAXPROCS, or -p in GOFLAGS
+#                       how many packages run at once at most (default half
+#                       as many again as the cores)
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,15 +41,20 @@ export TIDEPOOL_STORETEST_TEMPLATES="$templates"
 
 # A test binary built with the race detector waits a second before it
 # exits, so that a race of a goroutine left behind still shows. Half as
-# many binaries again as there are cores run at once to use that time.
-procs="$(getconf _NPROCESSORS_ONLN)"
-procs=$((procs + (procs + 1) / 2))
+# many binaries again as there are cores run at once to use that time. A
+# limit the caller set, or the container's on its CPU time, wins.
+parallel=()
+limit="$(cut -d' ' -f1 /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
+if [[ -z "${GOMAXPROCS:-}" && " ${GOFLAGS:-}" != *" -p="* && ! "$limit" =~ ^[0-9]+$ ]]; then
+  procs="$(getconf _NPROCESSORS_ONLN)"
+  parallel=(-p "$((procs + (procs + 1) / 2))")
+fi
 
 # The SQLite engine (modernc.org/sqlite/lib, C translated to Go) is built
 # without the race detector's instrumentation, which made it most of the
 # tests' CPU time. Every other package keeps it; see docs/development.md
 # for why it is only that package.
-go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -p "$procs" -count=1 -covermode=atomic -coverprofile="$raw" "$@"
+go test -race -gcflags='modernc.org/sqlite/lib=-race=false' ${parallel[@]+"${parallel[@]}"} -count=1 -covermode=atomic -coverprofile="$raw" "$@"
 
 module="$(go list -m)"
 
