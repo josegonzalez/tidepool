@@ -19,7 +19,6 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
-	"github.com/josegonzalez/tidepool/internal/directsession"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -34,6 +33,10 @@ import (
 // processes are killed, and again each time a tunnel opens while it
 // stays ended. The account and its home stay until the server is
 // terminated.
+//
+// On a registered host the users' own accounts (§7.35.3) are made and
+// ended the same way, with sudo when the control server says so, and with
+// the checks of hostaccount.go, since the host isn't Tidepool's.
 
 // GuestsDir holds a file for each guest account the agent made, named
 // for its login and holding its uid on its first line: only those are
@@ -59,6 +62,8 @@ type guestMark struct {
 	// its uid may be another's by now, and only sub is still its own. It
 	// isn't in the file.
 	removed bool
+	// hostMark is set on a registered host alone.
+	hostMark
 }
 
 // parseMark reads a guest account's file, and reports whether it names
@@ -78,6 +83,7 @@ func parseMark(b []byte) (guestMark, bool) {
 			m.uid = uid
 			continue
 		}
+		m.parse(line)
 		if len(f) == 1 && f[0] == "take" {
 			m.take = true
 		}
@@ -102,6 +108,7 @@ func (m guestMark) bytes() []byte {
 	if m.take {
 		b.WriteString("take\n")
 	}
+	b.WriteString(m.lines())
 	return []byte(b.String())
 }
 
@@ -166,6 +173,7 @@ func (g *guests) account(ctx context.Context, login string) (func(), error) {
 func (a *Agent) guestSteps() steps {
 	st := a.boot.steps
 	st.accountReady = nil
+	st.host = a.host.Load()
 	st.guestFiles = &a.guests.files
 	return st
 }
@@ -190,12 +198,16 @@ func (a *Agent) guestStream(ctx context.Context, s *tunnel.Stream) {
 	var r tunnel.GuestResult
 	if err == nil {
 		gctx, cancel := context.WithTimeout(ctx, guestTimeout)
-		r.Killed, err = a.guest(gctx, req)
+		r, err = a.guest(gctx, req)
 		cancel()
 	}
 	if err != nil {
-		msg, _ := details(err)
-		r = tunnel.GuestResult{Error: keepStart(msg, maxReportedError)}
+		msg := err.Error()
+		if _, output := details(err); output != "" {
+			msg += ": " + strings.Join(strings.Fields(output), " ")
+		}
+		_, r.Refused = errors.AsType[untouchedError](err)
+		r.Error = keepStart(msg, maxReportedError)
 		a.log.Warn("agent: a guest account's request failed", slog.String("login", req.Login), slog.String("error", msg))
 	} else {
 		r.OK = true
@@ -205,41 +217,61 @@ func (a *Agent) guestStream(ctx context.Context, s *tunnel.Stream) {
 }
 
 // guest is steps.guest with the account's lock (guests).
-func (a *Agent) guest(ctx context.Context, req tunnel.GuestRequest) (int, error) {
+func (a *Agent) guest(ctx context.Context, req tunnel.GuestRequest) (r tunnel.GuestResult, err error) {
 	unlock, err := a.guests.account(ctx, req.Login)
 	if err != nil {
-		return 0, err
+		return r, err
 	}
 	defer unlock()
-	return a.guestSteps().guest(ctx, req)
+	st := a.guestSteps()
+	if st.host {
+		return st.hostGuest(ctx, req)
+	}
+	r.Killed, err = st.guest(ctx, req)
+	return r, err
+}
+
+// validGuest reports whether the request names an account the agent may
+// make.
+func validGuest(req tunnel.GuestRequest) bool {
+	return loginRE.MatchString(req.Login) && req.UID > 0 && req.GID > 0
 }
 
 // guest makes the guest account of the request, or ends it, returning
 // how many processes ending it killed.
 func (s steps) guest(ctx context.Context, req tunnel.GuestRequest) (int, error) {
-	if !loginRE.MatchString(req.Login) || req.UID <= 0 || req.GID <= 0 {
+	if !validGuest(req) {
 		return 0, fmt.Errorf("the account %q isn't one the agent makes", req.Login)
 	}
 	marker := GuestsDir + "/" + req.Login
+	if req.Sudo {
+		return 0, fmt.Errorf("the account %q can't have sudo here: only accounts on registered hosts may", req.Login)
+	}
 	if req.Remove {
 		return s.endGuest(ctx, marker, req)
 	}
 	defer s.lockFiles()()
+	return 0, s.makeGuest(ctx, marker, req)
+}
+
+// makeGuest makes the account of the request, or brings it in line with
+// it. The caller holds the server's lock on the account files.
+func (s steps) makeGuest(ctx context.Context, marker string, req tunnel.GuestRequest) error {
 	// The marker is written only once the name and ids are known to be
 	// the guest's to have: an account or group of another's is never
 	// marked as one the agent may end.
 	if err := s.guestIDs(req); err != nil {
-		return 0, err
+		return err
 	}
 	if err := s.sys.MkdirAll(GuestsDir, 0o755); err != nil {
-		return 0, err
+		return err
 	}
 	// The subordinate uids taken from the account when it was ended
 	// before stay in its file: a process may still hold one.
 	mark := guestMark{uid: req.UID}
 	b, err := s.sys.ReadFile(marker)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, err
+		return err
 	}
 	if old, ok := parseMark(b); ok && old.uid == req.UID {
 		mark.sub, mark.take = old.sub, old.take
@@ -252,33 +284,33 @@ func (s steps) guest(ctx context.Context, req tunnel.GuestRequest) (int, error) 
 	// it is ended.
 	entry, err := s.passwdEntry(req.Login)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	mark.take = mark.take || entry == nil
 	if _, err := s.writeIfChanged(marker, mark.bytes(), 0o644); err != nil {
-		return 0, err
+		return err
 	}
 	if _, err := s.editSubIDs(ctx, req.Login, mark, subIDsReserve); err != nil {
-		return 0, err
+		return err
 	}
 	// An account ended before logs in again, and may use cron and at.
 	if err := s.setEnded(ctx, req.Login, false); err != nil {
-		return 0, err
+		return err
 	}
 	if err := s.deny(req.Login, false); err != nil {
-		return 0, err
+		return err
 	}
-	_, err = s.account(ctx, gen.AgentAccount{Login: req.Login, Uid: req.UID, Gid: req.GID, Principal: req.Principal})
+	_, err = s.account(ctx, gen.AgentAccount{Login: req.Login, Uid: req.UID, Gid: req.GID, Principal: req.Principal, Sudo: req.Sudo})
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !mark.take {
-		return 0, nil
+		return nil
 	}
 	if mark, err = s.editSubIDs(ctx, req.Login, mark, subIDsTake); err != nil {
-		return 0, err
+		return err
 	}
-	return 0, s.sys.WriteFile(marker, mark.bytes(), 0o644)
+	return s.sys.WriteFile(marker, mark.bytes(), 0o644)
 }
 
 // subIDFiles list the subordinate uids and gids of each account, a line
@@ -626,7 +658,7 @@ func (s steps) setEnded(ctx context.Context, login string, ended bool) error {
 		if !ended {
 			args = []string{"-U", "-e", ""}
 			if slices.Contains(endedShells, entry[6]) {
-				args = append(args, "-s", directsession.ShellPath)
+				args = append(args, "-s", s.accountShell())
 			}
 			args = append(args, login)
 		}
@@ -639,11 +671,16 @@ func (s steps) setEnded(ctx context.Context, login string, ended bool) error {
 	if err := s.editEnded(login, shell, ended); err != nil {
 		return err
 	}
-	// Files written anew get their SELinux labels back.
+	s.relabel(ctx)
+	return nil
+}
+
+// relabel gives the account files, written anew, their SELinux labels
+// back.
+func (s steps) relabel(ctx context.Context) {
 	if p, err := s.sys.LookPath("restorecon"); err == nil {
 		_ = s.sys.Run(ctx, io.Discard, p, passwdFile, shadowFile)
 	}
-	return nil
 }
 
 // editEnded is setEnded by editing /etc/passwd and /etc/shadow under
@@ -658,7 +695,7 @@ func (s steps) editEnded(login, shell string, ended bool) error {
 		if ended {
 			f[6] = shell
 		} else if slices.Contains(endedShells, f[6]) {
-			f[6] = directsession.ShellPath
+			f[6] = s.accountShell()
 		}
 	}); err != nil {
 		return err

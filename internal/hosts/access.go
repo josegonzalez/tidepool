@@ -30,8 +30,9 @@ const (
 	// DeniedStanding is a profile that turns standing access off, so each
 	// session needs a just-in-time grant (§7.35.5).
 	DeniedStanding Denied = "no_standing_access"
-	// DeniedMapped is a profile that allows no mapped logins.
-	DeniedMapped Denied = "no_mapped_logins"
+	// DeniedAgent is a profile that allows only the users' own accounts
+	// on a host without an agent to make them.
+	DeniedAgent Denied = "needs_agent"
 )
 
 // Access is what a user may do on a host now: every way in asks for it
@@ -40,11 +41,21 @@ type Access struct {
 	Host Host
 	// Settings are the host's profile's in effect.
 	Settings config.HostProfileSettings
-	// Logins are the mapped logins the user's permission sets grant on
-	// the host, sorted.
+	// Logins are the logins the user's permission sets grant on the
+	// host, sorted: accounts it has, and Own.
 	Logins []string
-	// AnyLogin is set for an admin, who may use any login they name.
+	// Own is the user's own account there, "" when they may not use it,
+	// and Sudo whether it gets sudo. An admin has it without a set that
+	// grants it, and then it isn't among Logins.
+	Own  string
+	Sudo bool
+	// AnyLogin is set for an admin, who may use any account the host has
+	// that they name.
 	AnyLogin bool
+	// made are the logins of the accounts agents made there for users.
+	// They are those users' own: to anyone else no set and no role gives
+	// them.
+	made map[string]string
 	// Denied is why there are no logins, whatever the user's sets grant.
 	Denied Denied
 }
@@ -54,8 +65,16 @@ func (a Access) Allows(login string) bool {
 	if a.Denied != "" {
 		return false
 	}
-	return slices.Contains(a.Logins, login) || (a.AnyLogin && permissions.ValidLogin(login))
+	if a.IsOwn(login) || slices.Contains(a.Logins, login) {
+		return true
+	}
+	_, made := a.made[login]
+	return a.AnyLogin && permissions.ValidLogin(login) && !made
 }
+
+// IsOwn reports whether login is the user's own account, which the host's
+// agent makes before they log in to it.
+func (a Access) IsOwn(login string) bool { return a.Own != "" && login == a.Own }
 
 // Access returns what the user may do on the live host with the id, read
 // from the user, their permission sets, the host, its labels and its
@@ -103,7 +122,11 @@ func (s *Service) access(ctx context.Context, userID string, find func(q querier
 		if err != nil {
 			return err
 		}
-		a = accessOf(c, h, p)
+		made, err := madeLogins(ctx, tx, h.ID)
+		if err != nil {
+			return err
+		}
+		a = accessOf(c, h, p, made)
 		return nil
 	})
 	return a, err
@@ -124,9 +147,11 @@ func (s *Service) hostProfile(ctx context.Context, q querier, h Host) (Profile, 
 }
 
 // accessOf works out what the caller may do on the host with the profile
-// p.
-func accessOf(c Caller, h Host, p Profile) Access {
-	a := Access{Host: h, Settings: p.Settings}
+// p, and the accounts made there, by login.
+func accessOf(c Caller, h Host, p Profile, made map[string]string) Access {
+	a := Access{Host: h, Settings: p.Settings, made: made}
+	mapped := p.Settings.LoginMode == LoginMapped || p.Settings.LoginMode == LoginBoth
+	own := (p.Settings.LoginMode == LoginCreated || p.Settings.LoginMode == LoginBoth) && h.Mode == ModeAgent
 	switch {
 	case len(p.Problems) > 0:
 		// Settings that don't validate decide nothing.
@@ -135,15 +160,24 @@ func accessOf(c Caller, h Host, p Profile) Access {
 	case !p.Settings.StandingAccess:
 		a.Denied = DeniedStanding
 		return a
-	case p.Settings.LoginMode != LoginMapped && p.Settings.LoginMode != LoginBoth:
-		a.Denied = DeniedMapped
+	case !mapped && !own:
+		a.Denied = DeniedAgent
 		return a
 	}
-	a.AnyLogin = c.Admin
-	labels := h.LabelMap()
-	for _, g := range c.Perms.HostLogins {
-		if g.Labels.Matches(labels) {
-			a.Logins = append(a.Logins, g.Logins...)
+	a.AnyLogin = c.Admin && mapped
+	granted, self, sudo := c.Perms.LoginsOn(h.LabelMap())
+	for _, l := range granted {
+		if _, taken := made[l]; mapped && !taken {
+			a.Logins = append(a.Logins, l)
+		}
+	}
+	// A login another user's account has there, as after an account was
+	// renamed, is theirs.
+	by, taken := made[c.Login]
+	if own && (self || c.Admin) && permissions.ValidLogin(c.Login) && c.UID > 0 && c.GID > 0 && (!taken || by == c.UserID) {
+		a.Own, a.Sudo = c.Login, p.Settings.Sudo && (sudo || c.Admin)
+		if self {
+			a.Logins = append(a.Logins, a.Own)
 		}
 	}
 	slices.Sort(a.Logins)
@@ -172,7 +206,11 @@ func (s *Service) Reachable(ctx context.Context, userID string, limit int) ([]Ac
 			}
 			profiles[h.ProfileID] = p
 		}
-		if a := accessOf(c, h, p); len(a.Logins) > 0 {
+		made, err := madeLogins(ctx, s.st.ReadDB(), h.ID)
+		if err != nil {
+			return nil, err
+		}
+		if a := accessOf(c, h, p, made); len(a.Logins) > 0 {
 			if out = append(out, a); len(out) == limit {
 				break
 			}

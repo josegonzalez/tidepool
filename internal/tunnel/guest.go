@@ -10,7 +10,8 @@ import (
 )
 
 // TypeGuest asks the agent to make, or to end, the account of a user
-// the server is shared with (PRD §7.17.1): it answers, reads the
+// the server is shared with (PRD §7.17.1), or a user's own on a
+// registered host (§7.35.3): it answers, reads the
 // GuestRequest the control server then writes, does it, and writes a
 // GuestResult before closing the stream. An agent of a version without
 // it refuses it.
@@ -26,6 +27,9 @@ type GuestRequest struct {
 	UID       int    `json:"uid"`
 	GID       int    `json:"gid"`
 	Principal string `json:"principal,omitempty"`
+	// Sudo gives the account sudo, and without it any it has is taken
+	// away. Only a registered host's agent gives it.
+	Sudo bool `json:"sudo,omitempty"`
 	// Remove ends the account instead of making it: its principal is
 	// removed, so no certificate logs in to it, and its processes are
 	// killed. The account and its home stay.
@@ -39,6 +43,13 @@ type GuestResult struct {
 	Error string `json:"error,omitempty"`
 	// Killed is how many processes a removal killed.
 	Killed int `json:"killed,omitempty"`
+	// The rest are a registered host's. Made says that the host has the
+	// account and that its agent made it, Sudo that the account has the
+	// sudo asked for, and Refused, on a failure, that the request changed
+	// nothing or left the account ended.
+	Made    bool `json:"made,omitempty"`
+	Sudo    bool `json:"sudo,omitempty"`
+	Refused bool `json:"refused,omitempty"`
 }
 
 // ErrGuestFailed is a guest request the agent took and that failed; its
@@ -58,14 +69,14 @@ func WriteGuestResult(s *Stream, r GuestResult) error {
 	return writeFrame(s.Conn, r, MaxHeader)
 }
 
-// Guest asks the agent to make or end a guest account and returns how
-// many processes a removal killed. A request the agent failed answers
-// ErrGuestFailed with its error; an agent without guest streams answers
+// Guest asks the agent to make or end a guest account and returns what
+// it did. A request the agent failed answers ErrGuestFailed with its
+// error, and the result it wrote; an agent without guest streams answers
 // ErrRefused.
-func (t *Tunnel) Guest(ctx context.Context, req GuestRequest) (int, error) {
+func (t *Tunnel) Guest(ctx context.Context, req GuestRequest) (GuestResult, error) {
 	c, err := t.open(ctx, Header{Type: TypeGuest})
 	if err != nil {
-		return 0, err
+		return GuestResult{}, err
 	}
 	defer func() { _ = c.Close() }()
 	// open's streams are slotConns, whose expire is safe after Close.
@@ -78,21 +89,21 @@ func (t *Tunnel) Guest(ctx context.Context, req GuestRequest) (int, error) {
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return 0, ctx.Err()
+		return GuestResult{}, ctx.Err()
 	case err != nil:
-		return 0, fmt.Errorf("tunnel: asking for a guest account: %w", err)
+		return GuestResult{}, fmt.Errorf("tunnel: asking for a guest account: %w", err)
 	case !r.OK:
-		return 0, fmt.Errorf("%w: %s", ErrGuestFailed, strings.ToValidUTF8(r.Error, ""))
+		return r, fmt.Errorf("%w: %s", ErrGuestFailed, strings.ToValidUTF8(r.Error, ""))
 	}
-	return r.Killed, nil
+	return r, nil
 }
 
 // GuestAgent is Guest for the agent's open tunnel, ErrNoTunnel when it
 // has none.
-func GuestAgent(ctx context.Context, h *Hub, agent pki.Identity, req GuestRequest) (int, error) {
+func GuestAgent(ctx context.Context, h *Hub, agent pki.Identity, req GuestRequest) (GuestResult, error) {
 	t, ok := h.Get(agent)
 	if !ok {
-		return 0, ErrNoTunnel
+		return GuestResult{}, ErrNoTunnel
 	}
 	return t.Guest(ctx, req)
 }

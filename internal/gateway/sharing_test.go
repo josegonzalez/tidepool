@@ -27,28 +27,39 @@ import (
 type fakeGuestAgent struct {
 	mu   sync.Mutex
 	reqs []string
+	last tunnel.GuestRequest
 	err  error
+	// failed is the result with err, and noSudo a host without sudo.
+	failed tunnel.GuestResult
+	noSudo bool
 	// hook, when set (hold), is called for each request once it is
 	// recorded, and its error is the request's.
 	hook func(ctx context.Context, what string) error
 }
 
-func (f *fakeGuestAgent) do(ctx context.Context, vmID string, req tunnel.GuestRequest) (int, error) {
+func (f *fakeGuestAgent) do(ctx context.Context, vmID string, req tunnel.GuestRequest) (tunnel.GuestResult, error) {
 	what := "make "
 	if req.Remove {
 		what = "end "
 	}
 	what += req.Login + " on " + vmID
+	if req.Sudo {
+		what += " with sudo"
+	}
 	f.mu.Lock()
+	f.last = req
 	f.reqs = append(f.reqs, what)
-	err, hook := f.err, f.hook
+	err, hook, failed, sudo := f.err, f.hook, f.failed, req.Sudo && !f.noSudo
 	f.mu.Unlock()
 	if hook != nil {
 		if err := hook(ctx, what); err != nil {
-			return 0, err
+			return tunnel.GuestResult{}, err
 		}
 	}
-	return 2, err
+	if err != nil {
+		return failed, err
+	}
+	return tunnel.GuestResult{OK: true, Killed: 2, Made: true, Sudo: sudo}, nil
 }
 
 func (f *fakeGuestAgent) hold(hook func(ctx context.Context, what string) error) {
@@ -57,10 +68,20 @@ func (f *fakeGuestAgent) hold(hook func(ctx context.Context, what string) error)
 	f.hook = hook
 }
 
-func (f *fakeGuestAgent) fail(err error) {
+func (f *fakeGuestAgent) fail(err error) { f.failWith(tunnel.GuestResult{}, err) }
+
+// failWith fails with what the agent says of the account.
+func (f *fakeGuestAgent) failWith(r tunnel.GuestResult, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.err = err
+	f.failed, f.err = r, err
+}
+
+// withoutSudo makes it a host without sudo.
+func (f *fakeGuestAgent) withoutSudo() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noSudo = true
 }
 
 func (f *fakeGuestAgent) asked() []string {
@@ -416,7 +437,7 @@ func TestGuestAccountFailures(t *testing.T) {
 			t.Errorf("%v: %q", tc.err, msg)
 		}
 	}
-	if !strings.Contains(s.logs.String(), "couldn't make a guest's account") {
+	if !strings.Contains(s.logs.String(), "couldn't make a user's account") {
 		t.Error("the failure wasn't logged")
 	}
 	// A gateway that makes no accounts lets no guest in.
@@ -434,11 +455,11 @@ type guestStore struct {
 
 var errStore = errors.New("database is locked")
 
-func (g guestStore) ServerAccess(ctx context.Context, userID, vmID string) (auth.ServerAccess, error) {
+func (g guestStore) GuestAccess(ctx context.Context, userID, vmID string) (GuestAccess, error) {
 	if g.fail["access"] {
-		return auth.ServerAccess{}, errStore
+		return GuestAccess{}, errStore
 	}
-	return g.GuestStore.ServerAccess(ctx, userID, vmID)
+	return g.GuestStore.GuestAccess(ctx, userID, vmID)
 }
 
 func (g guestStore) RecordGuest(ctx context.Context, a auth.Guest) error {
@@ -462,11 +483,11 @@ func (g guestStore) RevokeGuest(ctx context.Context, vmID, userID string) error 
 	return g.GuestStore.RevokeGuest(ctx, vmID, userID)
 }
 
-func (g guestStore) ForgetGuest(ctx context.Context, vmID, userID string) error {
+func (g guestStore) ForgetGuest(ctx context.Context, vmID, userID string, made bool) error {
 	if g.fail["forget"] {
 		return errStore
 	}
-	return g.GuestStore.ForgetGuest(ctx, vmID, userID)
+	return g.GuestStore.ForgetGuest(ctx, vmID, userID, made)
 }
 
 func (g guestStore) ForgetTerminated(ctx context.Context) error {
@@ -481,7 +502,7 @@ func TestGuestAccountsEnd(t *testing.T) {
 	s := newSharingEnv(t, vms.StateRunning, []string{permissions.ServerConnect})
 	agent := &fakeGuestAgent{}
 	fail := map[string]bool{}
-	g := NewGuestAccounts(GuestOptions{Store: guestStore{GuestStore: s.auth, fail: fail}, Agent: agent.do})
+	g := NewGuestAccounts(GuestOptions{Store: guestStore{GuestStore: ServerGuests{s.auth}, fail: fail}, Agent: agent.do})
 	tgt := Target{Agent: pki.Identity{Kind: pki.KindVM, ID: vmID}, Name: "brave-otter", Login: "gus", Guest: true, Owner: "olga"}
 	left := func() []auth.Guest {
 		t.Helper()
@@ -574,13 +595,13 @@ func TestGuestAccountsEnd(t *testing.T) {
 	if err := g.Ensure(s.ctx, s.gus, tgt); !errors.As(err, &r) {
 		t.Errorf("after the grant went = %v", err)
 	}
-	if o := NewGuestAccounts(GuestOptions{Store: s.auth, Agent: agent.do, Timeout: time.Second}); o.o.Timeout != time.Second || o.o.Logger == nil {
+	if o := NewGuestAccounts(GuestOptions{Store: ServerGuests{s.auth}, Agent: agent.do, Timeout: time.Second}); o.o.Timeout != time.Second || o.o.Logger == nil {
 		t.Errorf("options = %+v", o.o)
 	}
-	if TunnelGuests(s.hub) == nil {
+	if TunnelGuests(s.hub, pki.KindVM) == nil {
 		t.Error("no tunnel guests")
 	}
-	if _, err := TunnelGuests(s.hub)(s.ctx, otherID, tunnel.GuestRequest{Login: "gus"}); !errors.Is(err, tunnel.ErrNoTunnel) {
+	if _, err := TunnelGuests(s.hub, pki.KindVM)(s.ctx, otherID, tunnel.GuestRequest{Login: "gus"}); !errors.Is(err, tunnel.ErrNoTunnel) {
 		t.Errorf("a server with no tunnel = %v", err)
 	}
 }
@@ -725,7 +746,7 @@ func TestGuestAccountsReconcile(t *testing.T) {
 	if left := guests(false); len(left) != 1 || "end "+left[0] != held {
 		t.Fatalf("after the end %q failed = %v", held, left)
 	}
-	if first.IsZero() || second.IsZero() || !second.After(first) {
+	if first.IsZero() || second.IsZero() || !second.Equal(first) {
 		t.Errorf("the ends' deadlines = %v, %v", first, second)
 	}
 	// From here each end waits for the test's answer.
@@ -752,12 +773,12 @@ func TestGuestAccountsReconcile(t *testing.T) {
 		ctx, cancel := context.WithCancel(s.ctx)
 		done := make(chan struct{})
 		go func() { g.Run(ctx); close(done) }()
-		return func() { cancel(); <-done }
+		return func() { cancel(); <-done; g.Wait() }
 	}
 	// With the forgetting failing, omar's account on a server that is
 	// gone is ended as any other; omar never had a grant, so his
 	// accounts are found at the start. The ends fail, and stay.
-	stop := run(NewGuestAccounts(GuestOptions{Store: guestStore{GuestStore: s.auth, fail: map[string]bool{"terminated": true}},
+	stop := run(NewGuestAccounts(GuestOptions{Store: guestStore{GuestStore: ServerGuests{s.auth}, fail: map[string]bool{"terminated": true}},
 		Agent: s.guestAgent.do, Clock: s.clock, Logger: logs}))
 	for range 3 {
 		<-entered
@@ -767,7 +788,7 @@ func TestGuestAccountsReconcile(t *testing.T) {
 	if got := guests(true); len(got) != 3 || !strings.Contains(s.logs.String(), "forgetting terminated servers' grants") {
 		t.Errorf("revoked after the start = %v", got)
 	}
-	g := NewGuestAccounts(GuestOptions{Store: s.auth, Agent: s.guestAgent.do, Clock: s.clock, Logger: logs})
+	g := NewGuestAccounts(GuestOptions{Store: ServerGuests{s.auth}, Agent: s.guestAgent.do, Clock: s.clock, Logger: logs})
 	stop = run(g)
 	for range 2 {
 		<-entered
@@ -776,6 +797,8 @@ func TestGuestAccountsReconcile(t *testing.T) {
 	if got := guests(true); len(got) != 2 || slices.Contains(got, "omar on gone") {
 		t.Errorf("revoked after the second start = %v", got)
 	}
+	// A sweep passes over a server that the last one still works on.
+	g.Wait()
 	s.clock.Advance(SweepInterval)
 	for range 2 {
 		<-entered
@@ -858,7 +881,7 @@ func TestGuestAccountEndAndNewGrant(t *testing.T) {
 	}
 	// A failing write leaves a kept account marked, for the next try.
 	fail := map[string]bool{"record": true}
-	g := NewGuestAccounts(GuestOptions{Store: guestStore{GuestStore: s.auth, fail: fail}, Agent: s.guestAgent.do})
+	g := NewGuestAccounts(GuestOptions{Store: guestStore{GuestStore: ServerGuests{s.auth}, fail: fail}, Agent: s.guestAgent.do})
 	if err := s.auth.RevokeGuest(s.ctx, vmID, s.gus.ID); err != nil {
 		t.Fatal(err)
 	}

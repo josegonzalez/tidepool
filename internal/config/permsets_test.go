@@ -20,7 +20,7 @@ permission_sets:
       recordings: { watch: all }
       host_logins:
         - labels: { env: prod }
-          logins: [deploy]
+          logins: [deploy, "@self"]
           sudo: true
       break_glass: true
 `)
@@ -36,7 +36,7 @@ permission_sets:
 		s.Permissions.Recordings.Watch != permissions.RecordingsAll || !s.Permissions.BreakGlass {
 		t.Errorf("set = %+v", s)
 	}
-	if ok, sudo := s.Permissions.HostLogin(map[string]string{"env": "prod"}, "deploy"); !ok || !sudo {
+	if logins, self, sudo := s.Permissions.LoginsOn(map[string]string{"env": "prod"}); strings.Join(logins, " ") != "deploy" || !self || !sudo {
 		t.Error("host login not granted")
 	}
 	if _, ok := c.PermissionSets.Find("nobody"); ok {

@@ -15,6 +15,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -114,46 +116,56 @@ func (c *apiCommand) sharedServerID(owner, name string) (string, error) {
 // gateway (§7.11.2). <owner>+<name> of a server shared with the caller
 // is named by its id, since a registered host may have the name, and
 // anything else of that form is sent as it is: it may be
-// <login>+<host>. Any other
-// argument is looked up: one of the caller's servers, by id or by
-// name, is named by its id, which names one server however it and its
-// owner are named, and a server the caller can see by id is named by
-// its id too, for the gateway to allow or refuse. A name that is none
-// of the caller's servers goes to the gateway as it is, which looks
-// for it among the registered hosts and the servers shared with the
-// caller and then follows
-// connect.on_missing (§7.1.3), as `ssh <name>@gateway` does. Whatever
-// is sent has a shape ssh reads only as a user name: it can't start
-// with "-" or hold anything ssh_config would expand.
+// <login>+<host>. Any other argument is looked up: one of the caller's
+// servers, by id or by name, is named by its id, which names one server
+// however it and its owner are named, and a server or registered host the
+// caller can see by id is named by its id too, for the gateway to allow
+// or refuse. A name that is none of the caller's servers goes to the
+// gateway as it is, which looks for it among the registered hosts and the
+// servers shared with the caller and then follows connect.on_missing
+// (§7.1.3), as `ssh <name>@gateway` does. Whatever is sent has a shape
+// ssh reads only as a user name: letters, digits and . _ @ + -, not
+// starting with "-", so nothing ssh_config would expand.
 func (c *apiCommand) gatewayUser(arg string) (string, error) {
-	notServer := command.NewUserError(fmt.Sprintf("%q isn't a server's name or id, or <owner>+<name>", arg),
-		"List servers with `tidepool list`.")
+	notServer := command.NewUserError(fmt.Sprintf("%q isn't a server's or host's name or id, <owner>+<name> or <login>+<host>", arg),
+		"List servers with `tidepool list`, and hosts with `tidepool hosts list`.")
 	if i := strings.LastIndex(arg, "+"); i >= 0 {
 		owner, name := arg[:i], arg[i+1:]
 		if owner == "join" && sessionIDShaped(name) {
 			return "", command.NewUserError(fmt.Sprintf("%q names a live session, not a server", arg),
 				fmt.Sprintf("Join it with `tidepool sessions join %s`.", name))
 		}
-		if !config.ValidUsername(owner) || !vms.ValidName(name) && !vms.ValidID(name) {
+		if !config.ValidUsername(owner) && !permissions.ValidLogin(owner) || !nameOrID(name) {
 			return "", notServer
 		}
-		if vms.ValidID(name) {
+		if !vms.ValidName(name) {
+			// An id, or a name only a host can have.
 			return arg, nil
 		}
 		return c.sharedServerID(owner, name)
 	}
-	if !vms.ValidName(arg) && !vms.ValidID(arg) {
+	if !nameOrID(arg) {
 		return "", notServer
 	}
 	var v gen.VM
 	if vms.ValidID(arg) {
 		err := c.call(http.MethodGet, "/api/vms/"+url.PathEscape(arg), nil, &v)
 		if isStatus(err, http.StatusNotFound) {
-			return "", command.NewUserError(fmt.Sprintf("you have no server %q", arg), "List servers with `tidepool list`.")
+			err = c.call(http.MethodGet, "/api/hosts/"+url.PathEscape(arg), nil, &gen.Host{})
+			if err == nil {
+				return arg, nil
+			}
+			if isStatus(err, http.StatusNotFound) {
+				return "", command.NewUserError(fmt.Sprintf("you have no server or host %q", arg),
+					"List servers with `tidepool list`, and hosts with `tidepool hosts list`.")
+			}
 		}
 		if err != nil {
 			return "", err
 		}
+	} else if !vms.ValidName(arg) {
+		// Only a host can have the name.
+		return arg, nil
 	} else {
 		var me gen.User
 		if err := c.call(http.MethodGet, "/api/me", nil, &me); err != nil {
@@ -185,6 +197,10 @@ func (c *apiCommand) gatewayUser(arg string) (string, error) {
 	}
 	return v.Id, nil
 }
+
+// nameOrID reports whether s can be the name or id of a server or a
+// registered host.
+func nameOrID(s string) bool { return vms.ValidName(s) || vms.ValidID(s) || hosts.ValidHostName(s) }
 
 // SSHArgs are ssh's arguments for reaching the server the gateway knows
 // as user, then extra. The destination comes before extra, without a

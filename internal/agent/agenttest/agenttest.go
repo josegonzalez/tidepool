@@ -5,9 +5,11 @@
 // /etc/passwd and make the home, usermod sets a shell, a password, a
 // lock or an expiry date, sshd -T says which CA keys the settings
 // trust, ssh-keygen -A
-// makes a host key, sshd -t -f checks its file exists, sshd -o
-// PidFile=FILE starts a fake sshd daemon (its pid in FILE and its
-// folder in /proc, as SSHD makes it), and the rest succeed, unless a test makes
+// makes a host key, groupdel removes a group, getent reads the files
+// alone, id prints the groups, sudo -l knows no rule, sshd -t -f checks
+// its file exists, sshd -o PidFile=FILE starts a fake sshd daemon (its pid
+// in FILE and its folder in /proc, as SSHD makes it), and the rest
+// succeed, unless a test makes
 // one fail.
 package agenttest
 
@@ -50,7 +52,7 @@ type Machine struct {
 }
 
 // Commands are the image's commands, under /usr/sbin and /usr/bin.
-var Commands = []string{"groupadd", "useradd", "usermod", "sshd", "ssh-keygen", "systemctl", "sudo", "visudo"}
+var Commands = []string{"groupadd", "useradd", "usermod", "sshd", "ssh-keygen", "systemctl", "sudo", "visudo", "groupdel", "getent", "id"}
 
 // HostKey is the machine's sshd host key, and HostKeyPub its public
 // half, which ssh-keygen -A writes as PublicHostKey.
@@ -80,7 +82,7 @@ func New(t testing.TB) *Machine {
 	}
 	for _, c := range Commands {
 		dir := "/usr/sbin"
-		if c == "sudo" || c == "systemctl" {
+		if c == "sudo" || c == "systemctl" || c == "getent" || c == "id" {
 			dir = "/usr/bin"
 		}
 		m.Exec(dir + "/" + c)
@@ -160,6 +162,14 @@ func (m *Machine) Handle(name string, fn func(ctx context.Context, out io.Writer
 	m.handlers[name] = fn
 }
 
+// ExitStatus is a command's exit status as an error, as exec.ExitError.
+type ExitStatus int
+
+func (e ExitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+// ExitCode is the status.
+func (e ExitStatus) ExitCode() int { return int(e) }
+
 // Run fakes a command, as agent.HostSystem's Command.
 func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...string) error {
 	base := filepath.Base(name)
@@ -197,6 +207,27 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 	case "adduser":
 		// adduser names the group; the fake gives the uid as the gid.
 		return m.addUser(fmt.Sprintf("%s:x:%s:%s::%s:%s\n", login, a(4), a(4), a(2), a(8)), login, a(2))
+	case "groupdel", "delgroup":
+		var kept strings.Builder
+		for line := range strings.Lines(m.Read("/etc/group")) {
+			if !strings.HasPrefix(line, login+":") {
+				kept.WriteString(line)
+			}
+		}
+		return os.WriteFile(m.Path("/etc/group"), []byte(kept.String()), 0o600)
+	case "getent":
+		for line := range strings.Lines(m.Read("/etc/" + a(0))) {
+			if f := strings.Split(line, ":"); len(f) > 2 && (f[0] == login || f[2] == login) {
+				_, err := io.WriteString(out, line)
+				return err
+			}
+		}
+		return ExitStatus(2)
+	case "id":
+		return m.groups(out, login)
+	case "sudo":
+		_, err := fmt.Fprintf(out, "User %s is not allowed to run sudo on machine.\n", login)
+		return err
 	case "usermod":
 		return m.usermod(login, args[:len(args)-1])
 	case "ssh-keygen":
@@ -229,6 +260,18 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 		}
 	}
 	return nil
+}
+
+// groups prints the login's own group and those that list it.
+func (m *Machine) groups(out io.Writer, login string) error {
+	names := []string{login}
+	for line := range strings.Lines(m.Read("/etc/group")) {
+		if f := strings.Split(strings.TrimSpace(line), ":"); len(f) == 4 && slices.Contains(strings.Split(f[3], ","), login) {
+			names = append(names, f[0])
+		}
+	}
+	_, err := fmt.Fprintln(out, strings.Join(names, " "))
+	return err
 }
 
 // trustedCA is the first TrustedUserCAKeys of the sshd settings at p and

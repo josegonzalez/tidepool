@@ -249,6 +249,13 @@ type Options struct {
 	// (HostDialer); without both the gateway reaches none.
 	Hosts    Hosts
 	DialHost func(ctx context.Context, h hosts.Host) (net.Conn, error)
+	// HostAccount, when set, is called for a connection to a user's own
+	// account on a registered host (§7.35.3), before the host is offered
+	// the certificate: it has the
+	// host's agent make the account and set its sudo, and returns a
+	// *Refusal when they have none there or it can't
+	// (GuestAccounts.Ensure).
+	HostAccount func(ctx context.Context, u auth.User, t Target) (sudo bool, err error)
 	// LiveChanged, when set, is told the server whose live sessions or
 	// join requests changed (§7.17.2), for its page to show them
 	// (vms.Service.SessionsChanged). It may be called with the gateway's

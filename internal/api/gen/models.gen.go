@@ -3358,6 +3358,9 @@ type AgentDotfilesPlan struct {
 
 // AgentEnrollRequest defines model for AgentEnrollRequest.
 type AgentEnrollRequest struct {
+	// Accounts The accounts an agent made on this machine for Tidepool users, as when it was registered before (§7.35.3). Their logins are kept for those users on this host; the list gives no one anything.
+	Accounts *[]AgentMadeAccount `json:"accounts,omitempty"`
+
 	// Arch The architecture, as Go names it, such as `amd64`.
 	Arch string `json:"arch"`
 
@@ -3517,6 +3520,13 @@ type AgentJoinRequest struct {
 
 	// Token The join token, `tpj_` and 64 hex digits.
 	Token string `json:"token"`
+}
+
+// AgentMadeAccount defines model for AgentMadeAccount.
+type AgentMadeAccount struct {
+	// Login The account's name, 1-32 characters.
+	Login string `json:"login"`
+	Uid   int    `json:"uid"`
 }
 
 // AgentNetworkHome A network home (PRD §7.9.6): the template's scripts the agent runs as root, the `network_mount` step's mount script at every boot and the unmount script before a stop or terminate, each with `TIDEPOOL_USER`, `TIDEPOOL_UID`, `TIDEPOOL_GID`, `TIDEPOOL_HOME`, `TIDEPOOL_SERVER_ID`, `TIDEPOOL_HOME_NEW` and `TIDEPOOL_HOME_CREDENTIALS` in its environment. Absent for any other home. Also the body of an unmount stream's request, with the account, so an agent that restarted can unmount.
@@ -5275,7 +5285,9 @@ type Permissions struct {
 	// Grantable Permission sets, by name, an owner may grant when sharing a server.
 	Grantable *[]string `json:"grantable,omitempty"`
 
-	// HostLogins Logins on registered hosts matching labels, with or without sudo.
+	// HostLogins Logins on registered hosts matching labels: accounts the host
+	// has, by name, and with `@self` the user's own, which the host's
+	// agent makes. `sudo` is for the user's own account only.
 	HostLogins *[]struct {
 		// Labels Host labels to match; `*` matches any value of the key, and no labels
 		// match every host. `os`, `arch` and `hostname` are what the machine says

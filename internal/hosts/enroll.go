@@ -78,7 +78,7 @@ func (s *Service) EnrollHostTx(ctx context.Context, tx *sql.Tx, t enroll.Token, 
 	if h.Labels, err = putAgentLabels(ctx, tx, h.ID, f); err != nil {
 		return enroll.EnrolledHost{}, err
 	}
-	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, nil)
+	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, f, nil)
 }
 
 // refused is ErrTokenInvalid with why, for the audit log: the agent
@@ -139,15 +139,23 @@ func (s *Service) enrollAgainTx(ctx context.Context, tx *sql.Tx, by Caller, t en
 	}
 	// Its agent's labels may have changed.
 	s.st.AfterCommit(tx, func() { go s.accessChanged(h.ID) })
-	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, replaced)
+	return enroll.EnrolledHost{ID: h.ID, Name: h.Name}, s.recordEnroll(ctx, tx, h, t, f, replaced)
 }
 
-// recordEnroll audits host.enroll; replaced are the certificates that a
+// recordEnroll reserves the accounts the agent reported (reserveAccounts)
+// and audits host.enroll; replaced are the certificates that a
 // host enrolled again had, or nil for a new host.
-func (s *Service) recordEnroll(ctx context.Context, tx *sql.Tx, h Host, t enroll.Token, replaced []replacedCert) error {
+func (s *Service) recordEnroll(ctx context.Context, tx *sql.Tx, h Host, t enroll.Token, f enroll.HostFacts, replaced []replacedCert) error {
+	kept, err := s.reserveAccounts(ctx, tx, h.ID, f.Accounts)
+	if err != nil {
+		return err
+	}
 	id := pki.Identity{Kind: pki.KindHost, ID: h.ID}
 	ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindAgent, ID: h.ID, Name: id.String()})
 	d := map[string]any{"join_token": t.ID, "token_created_by": t.CreatedBy, "again": replaced != nil}
+	if kept > 0 {
+		d["accounts"] = kept
+	}
 	if replaced != nil {
 		d["replaced_certs"] = replaced
 	}

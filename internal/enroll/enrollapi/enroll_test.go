@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -37,6 +39,8 @@ func TestEnroll(t *testing.T) {
 		return gen.AgentEnrollRequest{Token: tok, Csr: csr, Name: name, Os: "linux", Arch: "arm64", Hostname: name}
 	}
 	other := "h2"
+	const maxAccounts = 2000
+	many := make([]gen.AgentMadeAccount, maxAccounts+1)
 	for _, tc := range []struct {
 		body any
 		code int
@@ -49,13 +53,21 @@ func TestEnroll(t *testing.T) {
 		{gen.AgentEnrollRequest{Token: tok, Csr: k.csr, Name: "web1", HostId: &other}, http.StatusConflict, "already_enrolled"},
 		{body(tok, "-bad", k.csr), http.StatusBadRequest, "invalid_name"},
 		{body(tok, "web1", "nope"), http.StatusBadRequest, "invalid_csr"},
+		{gen.AgentEnrollRequest{Token: tok, Csr: k.csr, Name: "web1", Accounts: &many}, http.StatusBadRequest, "bad_request"},
 		{map[string]any{"token": 1}, http.StatusBadRequest, "bad_request"},
 	} {
 		if resp := e.post(t, c, "/agent/enroll", tc.body); resp.StatusCode != tc.code || code(t, resp) != tc.err {
 			t.Errorf("enroll %v = %d %s", tc.body, resp.StatusCode, resp.Body)
 		}
 	}
-	resp := e.post(t, c, "/agent/enroll", body(tok, "web1", k.csr))
+	// As many as there may be fit, at their longest.
+	many = many[:maxAccounts]
+	for i := range many {
+		many[i] = gen.AgentMadeAccount{Login: strings.Repeat("a", 28) + strconv.Itoa(1000+i%9000), Uid: 2147483647}
+	}
+	enroll := body(tok, "web1", k.csr)
+	enroll.Accounts = &many
+	resp := e.post(t, c, "/agent/enroll", enroll)
 	var cert gen.AgentCertificate
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(resp.Body, &cert) != nil || cert.Agent.Kind != "host" || cert.Agent.Id != "web1" || cert.Agent.Name == nil || *cert.Agent.Name != "web1" {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, resp.Body)

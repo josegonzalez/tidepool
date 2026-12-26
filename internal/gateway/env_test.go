@@ -168,7 +168,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	co := ConnectOptions{Fleet: e.servers, Templates: fleetTemplates{e.servers}, Permissions: e.auth.Permissions,
 		User: e.auth.GetUser, Config: e.config, MaxListed: ec.maxListed, Sharing: e.auth, Clock: e.clock, Logger: log}
 	e.guestAgent = &fakeGuestAgent{}
-	e.guests = NewGuestAccounts(GuestOptions{Store: e.auth, Agent: e.guestAgent.do, Logger: log})
+	e.guests = NewGuestAccounts(GuestOptions{Store: ServerGuests{e.auth}, Agent: e.guestAgent.do, Logger: log})
 	var o Options
 	if ec.options != nil {
 		ec.options(e, &co, &o)
@@ -177,7 +177,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	if ec.jump != nil {
 		jump = ec.jump(jump)
 	}
-	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
+	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostAccount: o.HostAccount, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, ContainerDial: ec.containerDial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
 		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Sharing: e.auth, Clock: e.clock, Logger: log}
 	if !ec.noGuests {

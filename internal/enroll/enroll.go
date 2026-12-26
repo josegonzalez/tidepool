@@ -133,6 +133,15 @@ type HostFacts struct {
 	// HostID is the host whose identity the agent already holds, if any:
 	// only a token for that host is taken.
 	HostID string
+	// Accounts are those an agent made on the machine for users
+	// (§7.35.3), as when it was registered before.
+	Accounts []MadeAccount
+}
+
+// MadeAccount is an account a host's agent says it made.
+type MadeAccount struct {
+	Login string
+	UID   int
 }
 
 // EnrolledHost is the host an agent enrolled.

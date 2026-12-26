@@ -50,13 +50,46 @@ host_logins:
     logins: [deploy]
 ```
 
-The accounts must exist on the host. Admins can use any account they name, `root` included. A connection ends as soon as its user loses the login, or the host's label, profile or address changes in a way that no longer allows it. It also ends when the profile starts to record more than one of its open sessions records. The sessions are told why.
+These accounts must exist on the host. Admins can use any account they name, `root` included. A connection ends as soon as its user loses the login, or the host's label, profile or address changes in a way that no longer allows it. It also ends when the profile starts to record more than one of its open sessions records. The sessions are told why.
 
 The host's profile sets how sessions are recorded (all output and input by default), how long they last and how long recordings are kept. While a profile has problems, nobody connects to its hosts.
 
 The gateway connects only to a host whose SSH host key Tidepool has pinned. For an agentless host, give the key when you register it (`tidepool hosts add --host-key-file`). Without one, or with a key that doesn't match, the gateway refuses the connection, and the audit log shows the key as `host_key.mismatch`. Hosts enrolled with an agent can't be connected to yet: their keys aren't reported.
 
 An agentless host also needs the SSH CA's public keys, which `tidepool keys list` prints, in a file that `TrustedUserCAKeys` names in its `sshd_config`. When the gateway says that a host didn't accept a login, check that file and that the account exists and may log in. Its address can't be a loopback, link-local, multicast or cloud metadata address. The gateway checks the address a name resolves to each time it connects.
+
+## Your own account on a host
+
+On a host with an agent, a user can have an account of their own instead of, or beside, a shared one like `deploy`. The agent makes it when they first connect. Two settings allow it: the host's profile, with `login_mode: created` or `both`, and a permission set that names `"@self"`:
+
+```yaml
+host_logins:
+  - labels: { env: prod }
+    logins: ["@self", deploy]
+    sudo: true
+```
+
+`sudo: true` gives the user's own account passwordless sudo, when the profile has `sudo: true` as well. It changes nothing for `deploy`. Admins have an account of their own on every host whose profile allows them, with sudo if the profile allows it.
+
+`ssh db-1@<gateway>` connects to it when it is the only login there, and `ssh ivy+db-1@<gateway>` names it. It has the same name and ids as on the user's servers, and a home that stays on the host.
+
+The agent makes an account only where the host has no account, group or home of that name and the ids are free. It also asks `getent`, so a directory such as LDAP counts, and refuses when that lookup fails. A directory client that is offline may answer that there is no such name, though, so keep Tidepool's names and ids apart from your directory's. When it refuses, the agent changes nothing, and the login stays with those who had it. Once an account is made for a user, nobody else can be granted its login, not even an admin.
+
+A new account that already has rights Tidepool didn't give it is ended, and the connection is refused with the reason: a sudo rule for its name, as one in `/etc/sudoers.d/90-ansible` left by an earlier account, or a group that lists the name. Rules that apply to everyone on the host (those `nobody` has too) and the groups in `/etc/default/useradd` are your choice and are accepted, and so are the sudo rules those groups get, as long as nothing in the host's sudoers names the account itself. Where `/etc/nsswitch.conf` also reads sudo rules from a directory, such as `sss`, the agent can't tell whom a rule is for and refuses. It checks the same way for sudo defaults of the account's own, such as `Defaults:ivy !authenticate`, for each sudo on the host, as Ubuntu has `sudo.ws` beside sudo-rs, and, where `doas` is installed, for a rule that permits the account in `/etc/doas.conf` and `/etc/doas.d`. This is checked when the account is made, so what you give it later is yours to decide as well.
+
+If you lock an account yourself, with `usermod --expiredate 1`, `usermod --lock` or a `nologin` shell, it stays locked: the agent opens only what it closed. That holds too after its user lost the account, and undoing your lock is enough to let them in again once they have it back. Don't use `passwd -l` for it on RHEL and its relatives, where it changes nothing on an account without a password. Accounts without a password don't age out, whatever `PASS_MAX_DAYS` says.
+
+When a user loses their account, their connections end, and the agent locks it, takes its sudo away, and removes its processes and what it scheduled. The account and its files stay on the host, and open again when the user gets the account back. When they lose only sudo, their connections end and the account keeps working without it.
+
+> **Warning:** Processes a user started as root with sudo keep running after they lose sudo or the account. The agent can't tell whose they are.
+
+> **Warning:** Someone who had sudo can have left anything behind as root: sudo rules, SSH keys, services, cron jobs, setuid files. Taking their sudo away removes none of it. If you no longer trust them, rebuild the host.
+
+> **Warning:** Removing a host from Tidepool doesn't end the accounts on it yet. They stay, with their sudo and their SSH keys, so remove them on the host yourself.
+
+A host that is enrolled again tells Tidepool which accounts its agent made, and they stay with their users.
+
+Sudo is one line an account in `/etc/sudoers.d/tidepool`. The agent checks every addition with `visudo`, and puts back what was there if the host's sudoers passed before and don't with it. It removes only its own lines, and adds none to the file once it holds anything else. The agent asks `sudo -l` what a new account may do, so a host with `Defaults !root_sudo` in its sudoers gets no new accounts until you remove that setting; `Defaults requiretty` is no problem. The host needs `sudo` installed and an `@includedir /etc/sudoers.d` in its sudoers, also in `/etc/sudoers-rs` if you made one, which sudo-rs reads instead. Without `sudo` the account works without it, and the user is told. When making an account or its sudo fails, admins see the agent's reason; other users are told to ask one.
 
 ## Labels
 
