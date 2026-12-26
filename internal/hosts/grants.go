@@ -78,28 +78,38 @@ func (g Grant) lapsed(s config.HostProfileSettings, now time.Time) bool {
 }
 
 // grantsFor reads the user's grants that cover the host, those that ended
-// by themselves included, for the sessions that go on. It is the only
-// place that says which hosts a grant covers.
+// by themselves included, for the sessions that go on.
 func grantsFor(ctx context.Context, q querier, userID string, h Host) ([]Grant, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+grantColumns+`, c.ended_at FROM access_grants g JOIN access_grant_hosts c ON c.grant_id = g.id
-		WHERE g.user_id = ? AND c.host_id = ? AND g.revoked_at IS NULL ORDER BY g.id`, userID, h.ID)
+	all, err := userGrants(ctx, q, `g.user_id = ? AND c.host_id = ?`, userID, h.ID)
+	return covering(all[h.ID], h), err
+}
+
+// userGrants reads the grants that weren't revoked for which where holds,
+// by the id of the host, which covering says whether they cover.
+func userGrants(ctx context.Context, q querier, where string, args ...any) (map[string][]Grant, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+grantColumns+`, c.ended_at, c.host_id FROM access_grants g JOIN access_grant_hosts c ON c.grant_id = g.id
+		WHERE g.revoked_at IS NULL AND `+where+` ORDER BY g.id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []Grant
+	out := map[string][]Grant{}
 	for rows.Next() {
 		var ended sql.NullTime
-		g, err := scanGrant(rows, &ended)
+		var host string
+		g, err := scanGrant(rows, &ended, &host)
 		if err != nil {
 			return nil, err
 		}
 		g.endedAt = ended.Time
-		if g.Selector == nil || g.Selector.Matches(h.LabelMap()) {
-			out = append(out, g)
-		}
+		out[host] = append(out[host], g)
 	}
 	return out, rows.Err()
+}
+
+// covering are those of the host's grants that cover it as it is now.
+func covering(all []Grant, h Host) []Grant {
+	return slices.DeleteFunc(all, func(g Grant) bool { return g.Selector != nil && !g.Selector.Matches(h.LabelMap()) })
 }
 
 const grantColumns = `g.id, g.user_id, g.login, g.sudo, g.label_selector, g.source, g.request_id, g.starts_at, g.expires_at, g.revoked_at`

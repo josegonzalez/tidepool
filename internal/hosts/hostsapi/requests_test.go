@@ -73,6 +73,13 @@ func TestAccessRequests(t *testing.T) {
 		t.Errorf("deciding again = %s", c)
 	}
 
+	// The host says what the caller may use and ask for.
+	var seen gen.Host
+	h.expect("bob", http.MethodGet, "/api/hosts/"+reg.Host.Id, "", http.StatusOK).JSON(t, &seen)
+	if a := seen.Access; a == nil || len(a.Logins) != 1 || a.Logins[0].Login != "deploy" || a.Logins[0].EndsAt == nil || len(a.CanRequest) != 2 || a.AnyLogin || a.CanRequestAny {
+		t.Errorf("bob's access = %+v", a)
+	}
+
 	// The grant.
 	var gs gen.AccessGrantList
 	for who, n := range map[string]int{"bob": 1, "ann": 1, "ada": 1, "vera": 0, "bob/limited": 0} {

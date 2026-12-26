@@ -20,7 +20,9 @@ Asking is limited to 30 requests an hour besides the 10 pending ones, as every r
 
 Users are read outside the transaction that reads requests and hosts. Both come from the same four connections, so a reader that held one while waiting for a second could block all others.
 
-`hosts.Service.OnRequest` is where the notices to approvers (§7.22) will start; nothing uses it yet. The pages are #77's, and until they exist requests need the API.
+`hosts.Service.OnRequest` is where the notices to approvers (§7.22) will start; nothing uses it yet. The pages are #77's. Until they exist requests are made with `tidepool access` or the API. The CLI also has `access show`, `access grants` and `access revoke`, which the PRD didn't list, and a host in the API has the caller's logins under `access`. Those are what the gateway would allow, which doesn't look at API tokens, so an admin's are the same with any token. What can be asked for goes by the token.
+
+`access approve` shows the request and asks before it approves, since a requester can describe it as something else. Reasons are printed in quotes, after the hosts, with their whitespace collapsed, so that they can't pass for lines of Tidepool's.
 
 §7.26.3, §7.26.4, §7.35.4, §7.35.5, §7.35.6, §10.1 and §13 are updated.
 

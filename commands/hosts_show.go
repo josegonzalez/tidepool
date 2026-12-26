@@ -3,6 +3,7 @@ package commands
 import (
 	"cmp"
 	"fmt"
+	"strings"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
@@ -63,7 +64,36 @@ func hostText(h gen.Host) string {
 			}
 		}
 	}
+	if h.Access != nil {
+		out += "\nYou can use:  " + hostLoginsText(h.Access.Logins, h.Access.AnyLogin) + "\nYou can ask:  " + hostLoginsText(h.Access.CanRequest, h.Access.CanRequestAny)
+	}
 	return printable(out)
+}
+
+// hostLoginsText lists logins of the caller's, or that they may ask for.
+func hostLoginsText(ls []gen.HostAccessLogin, anyLogin bool) string {
+	var parts []string
+	for _, l := range ls {
+		var notes []string
+		if l.Own {
+			notes = append(notes, "your own account")
+		}
+		if l.Sudo {
+			notes = append(notes, "with sudo")
+		}
+		if l.EndsAt != nil {
+			notes = append(notes, "until "+l.EndsAt.UTC().Format("2006-01-02T15:04:05Z"))
+		}
+		text := l.Login
+		if len(notes) > 0 {
+			text += " (" + strings.Join(notes, ", ") + ")"
+		}
+		parts = append(parts, text)
+	}
+	if anyLogin {
+		parts = append(parts, "any other account of the host")
+	}
+	return cmp.Or(strings.Join(parts, ", "), "nothing")
 }
 
 // directLogins is what a host with direct_allowed doesn't do.

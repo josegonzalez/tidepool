@@ -337,6 +337,30 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"hosts tokens": func() (cli.Command, error) {
 			return &HostsTokensCommand{apiCommand: api()}, nil
 		},
+		"access request": func() (cli.Command, error) {
+			return &AccessRequestCommand{apiCommand: api()}, nil
+		},
+		"access list": func() (cli.Command, error) {
+			return &AccessListCommand{apiCommand: api()}, nil
+		},
+		"access show": func() (cli.Command, error) {
+			return &AccessShowCommand{apiCommand: api()}, nil
+		},
+		"access approve": func() (cli.Command, error) {
+			return &AccessApproveCommand{apiCommand: api()}, nil
+		},
+		"access deny": func() (cli.Command, error) {
+			return &AccessDenyCommand{apiCommand: api()}, nil
+		},
+		"access cancel": func() (cli.Command, error) {
+			return &AccessCancelCommand{apiCommand: api()}, nil
+		},
+		"access grants": func() (cli.Command, error) {
+			return &AccessGrantsCommand{apiCommand: api()}, nil
+		},
+		"access revoke": func() (cli.Command, error) {
+			return &AccessRevokeCommand{apiCommand: api()}, nil
+		},
 		"host-profiles list": func() (cli.Command, error) {
 			return &HostProfilesListCommand{apiCommand: api()}, nil
 		},

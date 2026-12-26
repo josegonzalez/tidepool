@@ -3532,9 +3532,12 @@ type AccessRequestDecisionDecision string
 // AccessRequestHost defines model for AccessRequestHost.
 type AccessRequestHost struct {
 	// Approvals How many approvers who may still approve for it have done so.
-	Approvals         int    `json:"approvals"`
-	ApprovalsRequired int    `json:"approvals_required"`
-	Id                string `json:"id"`
+	Approvals         int `json:"approvals"`
+	ApprovalsRequired int `json:"approvals_required"`
+
+	// CanDecide Whether the caller may approve or deny the request for this host now. An admin is also shown hosts that only others may decide on.
+	CanDecide bool   `json:"can_decide"`
+	Id        string `json:"id"`
 
 	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
 	Labels HostLabels `json:"labels"`
@@ -4780,6 +4783,9 @@ type HomeRestore struct {
 
 // Host defines model for Host.
 type Host struct {
+	// Access The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
+	Access *HostAccess `json:"access,omitempty"`
+
 	// Address An agentless host's address.
 	Address         *string    `json:"address,omitempty"`
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
@@ -4840,6 +4846,34 @@ type HostMode string
 
 // HostState defines model for Host.State.
 type HostState string
+
+// HostAccess The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
+type HostAccess struct {
+	// AnyLogin Whether they may use any account of the host, as an admin.
+	AnyLogin bool `json:"any_login"`
+
+	// CanRequest Logins they may ask for and don't have without a grant, their own account as `@self`.
+	CanRequest []HostAccessLogin `json:"can_request"`
+
+	// CanRequestAny Whether they may ask for any account of the host, as an admin.
+	CanRequestAny bool `json:"can_request_any"`
+
+	// Logins Ordered by name.
+	Logins []HostAccessLogin `json:"logins"`
+}
+
+// HostAccessLogin defines model for HostAccessLogin.
+type HostAccessLogin struct {
+	// EndsAt When the grant that gives it, or its sudo, ends; absent when none does.
+	EndsAt *time.Time `json:"ends_at,omitempty"`
+	Login  string     `json:"login"`
+
+	// Own Whether it is the caller's own account there.
+	Own bool `json:"own"`
+
+	// Sudo Whether it has sudo, or sudo can be asked for.
+	Sudo bool `json:"sudo"`
+}
 
 // HostDeregistered defines model for HostDeregistered.
 type HostDeregistered struct {

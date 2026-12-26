@@ -139,22 +139,40 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 	return out
 }
 
-// hostsJSON is HostJSON for live hosts, with how each is enforced.
-func (a *api) hostsJSON(ctx context.Context, admin bool, hs ...hosts.Host) ([]gen.Host, error) {
+// hostsJSON is HostJSON for live hosts, with how each is enforced and the
+// caller's logins there.
+func (a *api) hostsJSON(ctx context.Context, c hosts.Caller, hs ...hosts.Host) ([]gen.Host, error) {
 	es, err := a.svc.Enforcements(ctx, hs)
+	if err != nil {
+		return nil, err
+	}
+	ls, err := a.svc.CallerLogins(ctx, c, hs)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]gen.Host, len(hs))
 	for i, h := range hs {
-		out[i] = HostJSON(h, &es[i], admin)
+		out[i] = HostJSON(h, &es[i], c.Admin)
+		if h.State != hosts.StateActive {
+			continue
+		}
+		out[i].Access = &gen.HostAccess{Logins: loginsJSON(ls[i].Logins), AnyLogin: ls[i].Any,
+			CanRequest: loginsJSON(ls[i].Requests), CanRequestAny: ls[i].AnyRequest}
 	}
 	return out, nil
 }
 
+func loginsJSON(ls []hosts.CallerLogin) []gen.HostAccessLogin {
+	out := make([]gen.HostAccessLogin, len(ls))
+	for i, l := range ls {
+		out[i] = gen.HostAccessLogin{Login: l.Login, Own: l.Own, Sudo: l.Sudo, EndsAt: optTime(l.EndsAt)}
+	}
+	return out
+}
+
 // writeHost answers with one live host.
 func (a *api) writeHost(w http.ResponseWriter, r *http.Request, c hosts.Caller, h hosts.Host) error {
-	out, err := a.hostsJSON(r.Context(), c.Admin, h)
+	out, err := a.hostsJSON(r.Context(), c, h)
 	if err == nil {
 		server.WriteJSON(w, http.StatusOK, out[0])
 	}
@@ -167,7 +185,7 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		items, err := a.hostsJSON(r.Context(), c.Admin, hs...)
+		items, err := a.hostsJSON(r.Context(), c, hs...)
 		if err == nil {
 			server.WriteJSON(w, http.StatusOK, gen.HostList{Items: items})
 		}
@@ -212,7 +230,7 @@ func (a *api) register(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out, err := a.hostsJSON(r.Context(), c.Admin, reg.Host)
+		out, err := a.hostsJSON(r.Context(), c, reg.Host)
 		if err != nil {
 			return err
 		}

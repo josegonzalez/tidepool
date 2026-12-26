@@ -33,7 +33,7 @@ func requestJSON(q hosts.Request) gen.AccessRequest {
 		Hosts: make([]gen.AccessRequestHost, len(q.Hosts)), Decisions: make([]gen.AccessRequestDecision, len(q.Decisions))}
 	for i, h := range q.Hosts {
 		out.Hosts[i] = gen.AccessRequestHost{Id: h.Host.ID, Name: h.Host.Name, ProfileName: h.Host.ProfileName, Labels: h.Host.LabelMap(),
-			Approvals: h.Has, ApprovalsRequired: h.Needs, Lapsed: optional(h.Lapsed)}
+			Approvals: h.Has, ApprovalsRequired: h.Needs, Lapsed: optional(h.Lapsed), CanDecide: h.CanDecide}
 	}
 	for i, d := range q.Decisions {
 		out.Decisions[i] = gen.AccessRequestDecision{UserId: d.UserID, Username: d.Username, Decision: gen.AccessRequestDecisionDecision(d.Decision),
