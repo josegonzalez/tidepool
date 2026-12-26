@@ -425,6 +425,12 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 			if !t.moshRequest(req) || !t.agentAllowed(req) {
 				return false
 			}
+			if !t.started && early(req) {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				return false
+			}
 			if startRequests[req.Type] {
 				t.started = true
 				if ct, ok := t.tap.(connTap); req.Type == "subsystem" || (ok && ct.ss.c.job != "") {
@@ -459,6 +465,20 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 		}
 		return true
 	}
+}
+
+// early reports whether a request is refused before the session starts, as
+// readSetup does: nothing takes it by then, but sshd writes a signal's name
+// that it doesn't know to its log, and a channel on which nothing starts
+// has no recording.
+func early(req *ssh.Request) bool {
+	switch req.Type {
+	case "signal", "break":
+		return true
+	case "window-change":
+		return len(req.Payload) != winchBytes
+	}
+	return false
 }
 
 // connOpen reports whether nobody closed the user's connection yet.

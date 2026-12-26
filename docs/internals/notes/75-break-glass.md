@@ -20,6 +20,8 @@ A review's session counts are read only for a single review, before the transact
 
 The commands are `breakglass`, `access reviews`, `access show-review` and `access complete-review`. The test of the command names refuses `access review` beside `access reviews` and `access revoke`, as too easy to confuse. `breakglass` lists the hosts it is for and what breaking the glass brings, and asks before it does, since an alarm by mistake costs the admins time. The hosts come from `POST /api/breakglass/check`, which runs the checks of the real request: what a host lets the caller ask for doesn't say where they have the login already and are covered too. The command sends the ids of the hosts it showed (`host_ids`, as `access approve` does), so a host that takes the name or comes to match the labels while the question is open isn't included. An access request takes them too.
 
+A channel on which nothing starts has no recording, so what could reach the host's log from it is refused (§7.35.7). The terminal's name and the environment aren't, since sshd doesn't log them at its default level; on a host whose operator set `LogLevel` to one of the debug levels it may, and Tidepool then has no trace of them.
+
 `hosts.Service.OnBreakGlass` is where the messages to admins (§7.32) will start; nothing uses it yet. The card on the "Needs attention" page is #77's. Its API has the open reviews.
 
 §7.35.7, §10.1 and §13 are updated.

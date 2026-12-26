@@ -14,6 +14,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -350,6 +352,153 @@ func TestTapSeesStderr(t *testing.T) {
 		}
 		if got := tap.seen(); !slices.Contains(got, want) {
 			t.Errorf("apart %v: seen %q", apart, got)
+		}
+	}
+}
+
+// TestRequestsBeforeTheStart: what sshd writes to its log, or nothing takes
+// yet, isn't passed on before a session starts, and the watch doesn't see
+// it, whether or not something starts later.
+func TestRequestsBeforeTheStart(t *testing.T) {
+	t.Parallel()
+	tap := newFakeTap()
+	e := newEnv(t, func(c *envConfig) { c.tap = tap })
+	vera := e.user("vera", auth.RoleDeveloper)
+	e.server(vera, "brave-otter", vms.StateRunning)
+	c := e.mustDial("brave-otter", e.key(vera))
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signal := ssh.Marshal(struct{ Name string }{"id;"})
+	for typ, payload := range map[string][]byte{"signal": signal, "break": {0, 0, 0, 1}, "window-change": []byte("id;")} {
+		if ok, err := s.SendRequest(typ, true, payload); ok || err != nil {
+			t.Errorf("%s before the start = %v, %v", typ, ok, err)
+		}
+	}
+	size := ssh.Marshal(winchReq{Columns: 100, Rows: 30})
+	if ok, err := s.SendRequest("window-change", true, size); !ok || err != nil {
+		t.Errorf("a size before the start = %v, %v", ok, err)
+	}
+	if err := s.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.SendRequest("signal", true, signal)
+	_ = s.Close()
+	if _, requests, _ := e.sshd.recorded(); !slices.Equal(requests, []string{"window-change", "shell", "signal"}) {
+		t.Errorf("sshd got %q", requests)
+	}
+	if got := tap.seen(); !slices.Equal(got[:3], []string{"user window-change", "user shell", "user signal"}) {
+		t.Errorf("the tap saw %q", got)
+	}
+}
+
+// TestRefusedForwardUnderBreakGlass: sshd logs the address of a forward it
+// refuses, so under break-glass the watch has it too, and sshd doesn't get
+// one that the watch can't record. Others are seen once they are open.
+func TestRefusedForwardUnderBreakGlass(t *testing.T) {
+	t.Parallel()
+	for name, glass := range map[string]bool{"break-glass": true, "standing access": false} {
+		tap := newFakeTap()
+		h := newHostEnv(t, func(c *envConfig) { c.tap = tap })
+		h.publish(`{"breakglass": true}`)
+		p := prodLogins("root")
+		if glass {
+			p = permissions.Permissions{BreakGlass: true, RequestAccess: []permissions.HostLogin{{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"root"}}}}
+		}
+		p.PortForwarding = true
+		h.allow(p)
+		if glass {
+			if _, err := h.svc.BreakGlass(h.ctx, hosts.Caller{UserID: h.ivy.ID}, hosts.NewRequest{Host: "db-1", Login: "root",
+				Duration: time.Hour, Reason: "the disk is full"}, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := h.mustDial("root+db-1", h.key)
+		h.forwardOpen(c)
+		h.sshd.mu.Lock()
+		h.sshd.denyDirect = true
+		h.sshd.mu.Unlock()
+		if _, err := c.Dial("tcp", "refused.example:80"); err == nil {
+			t.Fatalf("%s: a forward that sshd refuses opened", name)
+		}
+		if got := slices.Contains(tap.forwards(), "forward direct-tcpip refused.example:80 from 0.0.0.0:0"); got != glass {
+			t.Errorf("%s: seen %v", name, got)
+		}
+		if !glass {
+			_, _, _ = c.SendRequest(reqStreamForward, true, ssh.Marshal(struct{ Path string }{"/run/x"}))
+			if got := tap.forwards(); slices.Contains(got, "forward "+reqStreamForward+" /run/x") {
+				t.Errorf("an ordinary remote forward was seen: %q", got)
+			}
+			continue
+		}
+		if r := tap.waitClosed(t); r != EndTarget {
+			t.Errorf("closed %q", r)
+		}
+		_, _, before := h.sshd.recorded()
+		tap.mu.Lock()
+		tap.failReq = chanDirectTCPIP
+		tap.mu.Unlock()
+		if _, err := c.Dial("tcp", "unseen.example:80"); err == nil || !strings.Contains(err.Error(), "can't be recorded") {
+			t.Errorf("a forward that the watch refuses = %v", err)
+		}
+		if _, _, after := h.sshd.recorded(); len(after) != len(before) {
+			t.Errorf("sshd got it: %q", after[len(before):])
+		}
+		remote := func(typ string, payload any) {
+			t.Helper()
+			_, _, _ = c.SendRequest(typ, true, ssh.Marshal(payload))
+		}
+		type listen struct {
+			Addr string
+			Port uint32
+		}
+		remote(reqTCPIPForward, listen{"id;", 0})
+		remote(reqStreamForward, struct{ Path string }{"/x;id"})
+		remote(reqStreamForward, struct{ Path string }{strings.Repeat("x", maxNoted)})
+		for range 2 {
+			if r := tap.waitClosed(t); r != EndGateway && r != EndTarget {
+				t.Errorf("a remote forward's row closed %q", r)
+			}
+		}
+		got := tap.forwards()
+		if !slices.Contains(got, "forward "+reqTCPIPForward+" id;:0") || !slices.Contains(got, "forward "+reqStreamForward+" /x;id") {
+			t.Errorf("remote forwards seen: %q", got)
+		}
+		_, requests, _ := h.sshd.recorded()
+		tap.mu.Lock()
+		tap.failReq = reqTCPIPForward
+		tap.mu.Unlock()
+		remote(reqTCPIPForward, listen{"unseen", 0})
+		if _, after, _ := h.sshd.recorded(); len(after) != len(requests) {
+			t.Errorf("sshd got a remote forward that the watch refuses: %q", after[len(requests):])
+		}
+		// Nor one that only sshd can read.
+		h.waitAudited("gateway.connect success  ivy "+h.host.ID, "gateway.refuse failure forwarding_not_allowed ivy "+h.host.ID)
+		tap.mu.Lock()
+		tap.failReq = ""
+		tap.mu.Unlock()
+		seen := len(tap.forwards())
+		remote(reqTCPIPForward, struct {
+			Addr string
+			Port uint32
+			More byte
+		}{"id;", 0, 1})
+		if ch, _, err := c.OpenChannel(chanDirectTCPIP, ssh.Marshal(struct {
+			Addr     string
+			Port     uint32
+			OrigAddr string
+			OrigPort uint32
+			More     byte
+		}{"id;", 80, "", 0, 1})); err == nil {
+			_ = ch.Close()
+			t.Error("a forward that the gateway can't read opened")
+		}
+		if _, now, channels := h.sshd.recorded(); len(now) != len(requests) || len(channels) != len(before) || len(tap.forwards()) != seen {
+			t.Errorf("sshd got what the gateway can't read: %q, %q", now[len(requests):], channels[len(before):])
+		}
+		if n := strings.Count(strings.Join(requests, " "), reqStreamForward); n != 1 {
+			t.Errorf("sshd got %d socket forwards, want the short one alone", n)
 		}
 	}
 }

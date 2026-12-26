@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -273,12 +274,57 @@ func TestAllInputEdges(t *testing.T) {
 	tp.Close(gateway.EndClient)
 
 	// What comes while it isn't known whether a session is a transfer.
-	tp = run("held", "exec", "scp -t /tmp", nil, req("signal", struct{ Name string }{`\x`}))
-	if err := tp.Request(true, "break", make([]byte, maxHeldInput/4)); err != nil {
-		t.Error(err)
+	tp = run("held", "exec", "scp -t /tmp", nil, req("signal", struct{ Name string }{"TERM"}))
+	if err := env("A", strings.Repeat("x", maxHeldInput))(tp); err != nil || tp.cast == nil {
+		t.Errorf("held too much: %v, recorded %v", err, tp.cast != nil)
 	}
-	if got := input(tp); !strings.HasPrefix(got, `signal "\x00\x00\x00\x02\\x"`+"\nbreak ") {
+	if got := input(tp); !strings.HasPrefix(got, `signal "\x00\x00\x00\x04TERM"`+"\n"+`env "A"="xxx`) {
 		t.Errorf("held = %.60q", got)
+	}
+	long = strings.Repeat("x", maxSignal+1)
+	if got := input(run("fits", "exec", "bash", nil, raw("signal", long[1:]))); got != `signal "`+long[1:]+"\"\n" {
+		t.Errorf("a signal that fits = %.400q", got)
+	}
+	for _, typ := range []string{"signal", "break", "window-change"} {
+		for _, command := range []string{"bash", "scp -t /tmp"} {
+			tp = run("long-"+typ+command[:1], "exec", command, nil, in("id\n"))
+			if err := raw(typ, long)(tp); !errors.Is(err, refuseUnfit) {
+				t.Errorf("a long %s = %v", typ, err)
+			}
+			tp.Close(gateway.EndGateway)
+			sess := e.session(e.waitEnded(1)[0])
+			if sess.EndReason != EndRecordingFailed || sess.Recording == nil {
+				t.Errorf("after a long %s: %+v", typ, sess)
+			} else if _, evs := e.cast(sess.Recording); !strings.Contains(lastMarker(evs), "can't be recorded") {
+				t.Errorf("after a long %s: %q", typ, lastMarker(evs))
+			}
+		}
+		tp = e.directTap("early-" + typ)
+		_ = raw(typ, long)(tp)
+		if err := tp.Request(true, "exec", ssh.Marshal(execReq{Command: "bash"})); !errors.Is(err, refuseUnfit) {
+			t.Errorf("a long %s before the session starts = %v", typ, err)
+		}
+		tp.Close(gateway.EndClient)
+	}
+
+	// Only the last size before the session starts counts.
+	resized := func(tp *tap) error {
+		for i := range uint32(2 * maxGiven) {
+			if err := req("window-change", windowChange{Columns: 80, Rows: 24, Width: i})(tp); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if got := input(run("sizes", "exec", "bash", resized, nil)); got != "window 80x24, 199x0 pixels\n" {
+		t.Errorf("sizes = %q", got)
+	}
+	if got := input(run("two-terminals", "exec", "bash", both(resized, req("pty-req", ptyReq{Term: "xterm", Columns: 80, Rows: 24})), nil)); !strings.HasSuffix(got, "\nwindow 80x24, 199x0 pixels\n") {
+		t.Errorf("a size before a second terminal = %q", got)
+	}
+	even := req("window-change", windowChange{Columns: 80, Rows: 24})
+	if got := input(run("even", "exec", "bash", both(resized, even), nil)); got != "" {
+		t.Errorf("a size the recording has = %q", got)
 	}
 
 	// A file transfer keeps how many variables it was given.
@@ -289,9 +335,75 @@ func TestAllInputEdges(t *testing.T) {
 		t.Errorf("a transfer with %d variables, %v", vars, err)
 	}
 
+	// A file transfer has no recording for a request that says more than
+	// its type, also before it is known to be one.
+	sig := func(name string) func(*tap) error { return req("signal", struct{ Name string }{name}) }
+	for name, tc := range map[string]struct {
+		steps []func(*tap) error
+		send  func(*tap) error
+		ok    bool
+	}{
+		"known":      {[]func(*tap) error{out("\x00")}, sig("TERM"), true},
+		"unknown":    {[]func(*tap) error{out("\x00")}, sig("id;"), false},
+		"undecided":  {nil, sig("id;"), false},
+		"break":      {[]func(*tap) error{out("\x00")}, raw("break", "\x00\x00\x00\x01"), true},
+		"odd-break":  {[]func(*tap) error{out("\x00")}, raw("break", "id;"), false},
+		"odd-window": {[]func(*tap) error{out("\x00")}, raw("window-change", "id;"), false},
+	} {
+		tp = run("scp-"+name, "exec", "scp -t /tmp", append([]func(*tap) error{nil}, tc.steps...)...)
+		if len(tc.steps) == 0 {
+			_ = tp.Request(true, "exec", ssh.Marshal(execReq{Command: "scp -t /tmp"}))
+		}
+		if err := tc.send(tp); (err == nil) != tc.ok || err != nil && !errors.Is(err, refuseUnfit) {
+			t.Errorf("in a transfer, %s = %v", name, err)
+		}
+		tp.Close(gateway.EndTarget)
+		e.waitEnded(1)
+	}
+
+	// Sessions that don't record requests take a long one.
+	e.allInput(PolicyOutput)
+	tp = run("ordinary", "exec", "bash", raw("signal", long), raw("signal", long))
+	if tp.Close(gateway.EndTarget); e.session(e.waitEnded(1)[0]).EndReason != gateway.EndTarget {
+		t.Error("a long signal ended an ordinary session")
+	}
+	e.allInput(PolicyOutputInput)
+
 	// It adds nothing to a policy that records no input.
 	e.allInput(PolicyOutput)
 	if got := input(run("output", "exec", "bash", in("id\n"), in("ls\n"))); got != "" {
 		t.Errorf("input under output = %q", got)
+	}
+}
+
+// TestRequestsOnFullDisk: requests write to a recording as well, so they
+// end the session too once the disk is almost full.
+func TestRequestsOnFullDisk(t *testing.T) {
+	t.Parallel()
+	for typ, payload := range map[string][]byte{
+		"signal":        ssh.Marshal(struct{ Name string }{"USR1"}),
+		"window-change": ssh.Marshal(windowChange{Columns: 80, Rows: 24}),
+	} {
+		e := newEnv(t)
+		e.allInput(PolicyOutputInput)
+		var free atomic.Int64
+		free.Store(10 << 30)
+		e.withReserve(5<<30, &free)
+		tp := e.directTap(typ)
+		if err := tp.Request(true, "exec", ssh.Marshal(execReq{Command: "bash"})); err != nil {
+			t.Fatal(err)
+		}
+		if err := tp.Request(true, typ, payload); err != nil {
+			t.Errorf("%s = %v", typ, err)
+		}
+		free.Store(512 << 20)
+		e.svc.CheckDisk(e.ctx)
+		if err := tp.Request(true, typ, payload); !errors.Is(err, endDisk) {
+			t.Errorf("%s on a full disk = %v", typ, err)
+		}
+		tp.Close(gateway.EndClient)
+		if sess := e.session(e.waitEnded(1)[0]); sess.EndReason != EndDiskFull {
+			t.Errorf("%s: ended by %s", typ, sess.EndReason)
+		}
 	}
 }

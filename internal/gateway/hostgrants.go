@@ -296,6 +296,14 @@ func (c *conn) forwarding() (done func()) {
 	}
 }
 
+// onGlass reports whether the connection is one to a registered host whose
+// login depends on break-glass.
+func (c *conn) onGlass() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reg != nil && c.reg.glass
+}
+
 // reachGlass notes that the connection's login depends on break-glass now,
 // and reports whether it may go on: one with forwards open from before
 // can't, since what goes through them isn't recorded.

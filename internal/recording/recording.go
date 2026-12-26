@@ -139,6 +139,8 @@ var (
 		Message: "the session can't be recorded right now, and this server's template requires it; try again later"}
 	refuseEnv = &gateway.Refusal{Code: EndRecordingFailed,
 		Message: "this session sends more environment variables, or a longer terminal name (TERM), than can be recorded, and your access needs them recorded; send less (SendEnv and SetEnv in your SSH config)"}
+	refuseUnfit = &gateway.Refusal{Code: EndRecordingFailed,
+		Message: "session ended: your client sent a signal, a break or a change of the terminal's size that can't be recorded, and your access needs them recorded"}
 	refuseStart = &gateway.Refusal{Code: "session_failed",
 		Message: "the gateway couldn't start the session; try again in a moment"}
 )

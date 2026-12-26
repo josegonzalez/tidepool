@@ -310,6 +310,15 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 		return
 	}
 	asks := req.Type == reqTCPIPForward || req.Type == reqStreamForward
+	if asks && ss.c.onGlass() {
+		// Its channels have rows of their own, once somebody connects.
+		tap := ss.noteForward(ctx, t, req.Type, req.Payload)
+		if tap == nil {
+			refuseGlobal(req)
+			return
+		}
+		defer tap.Close(EndTarget)
+	}
 	if asks {
 		// It counts as asked for until the server refuses it: the server
 		// may open the forward's first channel before its answer is read.
@@ -482,8 +491,9 @@ func forwardCommand(typ string, extra []byte) string {
 	return typ
 }
 
-// forwardAddr is the address a forwarded channel names: the host and
-// port, or the socket path, it connects to.
+// forwardAddr is the address a forwarded channel, or a request for a remote
+// forward, names: the host and port, or the socket path, it connects to or
+// asks the server to listen on.
 func forwardAddr(typ string, extra []byte) string {
 	switch typ {
 	case chanDirectTCPIP, chanForwardedTCPIP:
@@ -496,7 +506,15 @@ func forwardAddr(typ string, extra []byte) string {
 		if ssh.Unmarshal(extra, &m) == nil {
 			return net.JoinHostPort(m.Addr, strconv.FormatUint(uint64(m.Port), 10))
 		}
-	case chanDirectStream, chanForwardedStream:
+	case reqTCPIPForward:
+		var m struct {
+			Addr string
+			Port uint32
+		}
+		if ssh.Unmarshal(extra, &m) == nil {
+			return net.JoinHostPort(m.Addr, strconv.FormatUint(uint64(m.Port), 10))
+		}
+	case chanDirectStream, chanForwardedStream, reqStreamForward:
 		var m struct {
 			Path string
 			Rest []byte `ssh:"rest"`
@@ -508,6 +526,72 @@ func forwardAddr(typ string, extra []byte) string {
 		return ""
 	}
 	return "?"
+}
+
+// forwardUnrecorded is why a forward is refused that noteForward refuses.
+const forwardUnrecorded = "this forward can't be recorded, and your access needs it recorded"
+
+// maxNoted is the longest command that noteForward takes. It is more than
+// any host name or socket path needs, and less than a session's row keeps.
+const maxNoted = 1 << 10
+
+// noteForward has the watch see a forward that the user asks for, by its
+// channel's type or its global request's, before sshd gets it: sshd writes
+// the addresses of one that it refuses to its log, where a later session
+// could run them. It is for break-glass. A nil tap is a refusal, for one
+// that the watch can't record, or whose addresses the gateway can't read
+// or are too long to be any.
+func (ss *session) noteForward(ctx context.Context, t Target, typ string, payload []byte) SessionTap {
+	command, from := forwardCommand(typ, payload), forwardOrigin(typ, payload)
+	// sshd may read what the gateway can't, as it ignores what follows.
+	unread := forwardAddr(typ, payload) == "?" || from == "?"
+	if from != "" {
+		command += " from " + from
+	}
+	if unread || len(command) > maxNoted {
+		ss.refuseForward(ctx, t, typ)
+		return nil
+	}
+	tap := ss.forwardTap(ctx, t, ForwardPort, command)
+	if err := tap.Request(true, typ, nil); err != nil {
+		tap.Close(EndGateway)
+		return nil
+	}
+	return tap
+}
+
+// forwardOrigin is where a channel that the user opens for a forward says
+// that its connection came from, "" for others.
+func forwardOrigin(typ string, extra []byte) string {
+	var addr string
+	var port uint32
+	switch typ {
+	case chanDirectTCPIP:
+		var m struct {
+			Addr     string
+			Port     uint32
+			OrigAddr string
+			OrigPort uint32
+		}
+		if ssh.Unmarshal(extra, &m) != nil {
+			return "?"
+		}
+		addr, port = m.OrigAddr, m.OrigPort
+	case chanDirectStream:
+		var m struct {
+			Path     string
+			OrigAddr string
+			OrigPort uint32
+		}
+		if ssh.Unmarshal(extra, &m) != nil {
+			return "?"
+		}
+		addr, port = m.OrigAddr, m.OrigPort
+	}
+	if addr == "" {
+		return ""
+	}
+	return net.JoinHostPort(addr, strconv.FormatUint(uint64(port), 10))
 }
 
 // proxyForward relays one forwarded channel: nc, opened by the user when
@@ -524,8 +608,18 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	}
 	defer ss.forwards.Add(-1)
 	defer ss.c.forwarding()()
+	var tap SessionTap
+	if fromUser && ss.c.onGlass() {
+		if tap = ss.noteForward(ctx, t, nc.ChannelType(), nc.ExtraData()); tap == nil {
+			_ = nc.Reject(ssh.Prohibited, forwardUnrecorded)
+			return
+		}
+	}
 	dst, dstReqs, err := open()
 	if err != nil {
+		if tap != nil {
+			tap.Close(EndTarget)
+		}
 		reason, msg := ssh.ConnectionFailed, "the other side refused the connection"
 		var oe *ssh.OpenChannelError
 		if errors.As(err, &oe) {
@@ -537,6 +631,9 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	src, srcReqs, err := nc.Accept()
 	if err != nil {
 		_ = dst.Close()
+		if tap != nil {
+			tap.Close(EndClient)
+		}
 		return
 	}
 	go ssh.DiscardRequests(dstReqs)
@@ -545,13 +642,18 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	if !fromUser {
 		user, server = dst, src
 	}
-	tap := ss.forwardTap(ctx, t, kind, command)
+	seen := tap != nil
+	if !seen {
+		tap = ss.forwardTap(ctx, t, kind, command)
+	}
 	f := &forwarded{user: user, server: server, tap: tap, cut: &ss.c.cut}
-	if err := tap.Request(fromUser, nc.ChannelType(), nil); err != nil {
-		// The watch can't see it, so it isn't relayed.
-		f.close()
-		tap.Close(EndGateway)
-		return
+	if !seen {
+		if err := tap.Request(fromUser, nc.ChannelType(), nil); err != nil {
+			// The watch can't see it, so it isn't relayed.
+			f.close()
+			tap.Close(EndGateway)
+			return
+		}
 	}
 	slot := ss.forwardSlot(t)
 	f.slot = slot
