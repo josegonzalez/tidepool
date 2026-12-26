@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
@@ -124,6 +125,9 @@ type Options struct {
 	Creator CreatorFunc
 	// Feed, when set, shows admins what hosts' agents can't do.
 	Feed *activity.Feed
+	// TryName asks a host's sshd, through its agent, whether it takes a
+	// certificate that names the host alone for the login (TryNames).
+	TryName func(ctx context.Context, h Host, login string) (bool, error)
 }
 
 // CreatorFunc looks up a user for Options.Creator. It must not write
@@ -146,6 +150,20 @@ type Service struct {
 	reports *agentlimit.Limits
 	// enforceReports bound its enforcement reports likewise.
 	enforceReports *agentlimit.Limits
+	// nameReports bound its reports of what certificates name likewise.
+	nameReports *agentlimit.Limits
+	// nameChecks bound NamesRefused, and nameCalls NamesCall.
+	nameChecks *agentlimit.Limits
+	nameCalls  *agentlimit.Limits
+	tryName    func(ctx context.Context, h Host, login string) (bool, error)
+	// namesMu guards the three below, and what they are compared with.
+	namesMu sync.Mutex
+	// namesOpened counts how often each host's agent connected, and
+	// namesTrying holds the hosts being tried (TryNames), and namesLogin
+	// the login each last took a certificate that names the host for.
+	namesOpened map[string]int
+	namesTrying map[string]bool
+	namesLogin  map[string]string
 	// onTrust are called when a report changes a host's trust (OnPolicy).
 	onTrust []func(hostID string)
 	// onAccess are the OnAccess functions.
@@ -158,7 +176,11 @@ type Service struct {
 func New(o Options) *Service {
 	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, clock: o.Clock, log: o.Logger, tokens: o.Tokens, keys: o.Keys, changed: o.Changed,
 		creator: o.Creator, feed: o.Feed, reports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents),
-		enforceReports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents)}
+		enforceReports: agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents),
+		nameReports:    agentlimit.New(trustReports, time.Hour, agentlimit.MaxAgents), tryName: o.TryName,
+		namesOpened: map[string]int{}, namesTrying: map[string]bool{}, namesLogin: map[string]string{},
+		nameChecks: agentlimit.New(namesChecks, namesCheckEvery, agentlimit.MaxAgents),
+		nameCalls:  agentlimit.New(namesCalls, namesCallEvery, agentlimit.MaxAgents)}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

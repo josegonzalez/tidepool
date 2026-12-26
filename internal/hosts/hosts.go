@@ -68,6 +68,10 @@ var (
 	ErrNoAgent = errors.New("hosts: the host has no agent")
 	// ErrMode means the change applies only to an agentless host.
 	ErrMode = errors.New("hosts: only an agentless host has an address")
+	// ErrNamesApplied means that the certificates for a host name it alone
+	// already, by the lines its agent set. Were its admin to say so too, the
+	// host would refuse every login once the agent takes these out.
+	ErrNamesApplied = errors.New("hosts: certificates for the host name it alone already")
 )
 
 // Label is one of a host's labels.
@@ -143,6 +147,14 @@ type Host struct {
 	// that admin's username, empty when they are gone.
 	ConfirmedAt time.Time
 	ConfirmedBy string
+	// CertNames is what an admin says certificates for the host name:
+	// CertNamesHost or CertNamesLogin. For an agent-enrolled host
+	// NamesApplied says that its sshd takes the host's own name, as its
+	// agent said on the tunnel that is open, and NamesError what keeps the
+	// agent from having it do so, for admins only.
+	CertNames    string
+	NamesApplied bool
+	NamesError   string
 	// KeyState is the state of its SSH host keys (§7.11.7):
 	// hostkeys.StatePinned; StatePending when none is pinned and one waits
 	// for an admin; StateChanged when one waits that doesn't match those
@@ -219,7 +231,7 @@ const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mo
 	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.sshd_warning, h.trust_changed_at,
 	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
 	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), ''),
-	h.named_by_admin
+	h.named_by_admin, h.cert_names, h.names_applied, h.names_error
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
@@ -228,7 +240,8 @@ func scanHost(sc scanner) (Host, error) {
 	var trust sql.NullString
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
 		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &h.SSHDWarning, &changed,
-		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin)
+		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin,
+		&h.CertNames, &h.NamesApplied, &h.NamesError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
 	}
@@ -389,7 +402,7 @@ func checkLabels(field string, l map[string]string) []string {
 func hostTarget(h Host) audit.Target { return audit.Target{Type: "host", ID: h.ID, Name: h.Name} }
 
 func hostView(h Host) map[string]any {
-	v := map[string]any{"name": h.Name, "profile_id": h.ProfileID, "mode": h.Mode, "labels": h.LabelMap()}
+	v := map[string]any{"name": h.Name, "profile_id": h.ProfileID, "mode": h.Mode, "labels": h.LabelMap(), "certificate_names": h.CertNames}
 	if h.Mode == ModeAgentless {
 		v["address"], v["port"] = h.Address, h.Port
 	}
@@ -411,6 +424,8 @@ type NewHost struct {
 	// HostKeySharing confirms the other machines that have the key
 	// (hostkeys.SharedError).
 	HostKeySharing string
+	// CertNames is what certificates for it name, CertNamesHost when "".
+	CertNames string
 }
 
 // Registered is a host just registered, with its pinned key's
@@ -439,6 +454,10 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 	if n.Port < 1 || n.Port > 65535 {
 		problems = append(problems, "port: must be 1-65535")
 	}
+	if n.CertNames == "" {
+		n.CertNames = CertNamesHost
+	}
+	problems = append(problems, checkCertNames(n.CertNames)...)
 	problems = append(problems, checkLabels("labels", n.Labels)...)
 	var pub ssh.PublicKey
 	if n.HostKey != "" {
@@ -451,6 +470,7 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		return Registered{}, invalid(problems...)
 	}
 	var out Registered
+	var also []hostkeys.Known
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		p, err := findProfile(ctx, s.cfg(), tx, n.Profile)
 		if errors.Is(err, ErrNotFound) {
@@ -461,10 +481,11 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		}
 		now := s.clock.Now().UTC()
 		h := Host{ID: newID(), Name: n.Name, ProfileID: p.ID, ProfileName: p.Name, Mode: ModeAgentless, Address: n.Address,
-			Port: n.Port, State: StateActive, EnrolledBy: c.UserID, NamedByAdmin: true, EnrolledAt: now, UpdatedAt: now}
+			Port: n.Port, State: StateActive, EnrolledBy: c.UserID, NamedByAdmin: true, EnrolledAt: now, UpdatedAt: now,
+			CertNames: n.CertNames}
 		_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, address, port, state, enrolled_by,
-			enrolled_at, updated_at, named_by_admin, enrolled_by_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
-			h.ID, h.Name, h.ProfileID, h.Mode, h.Address, h.Port, h.State, h.EnrolledBy, now, now)
+			enrolled_at, updated_at, cert_names, named_by_admin, enrolled_by_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
+			h.ID, h.Name, h.ProfileID, h.Mode, h.Address, h.Port, h.State, h.EnrolledBy, now, now, h.CertNames)
 		if isUnique(err) {
 			return ErrNameTaken
 		}
@@ -476,7 +497,6 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		}
 		details := map[string]any{}
 		if pub != nil {
-			var also []hostkeys.Known
 			if out.Fingerprint, also, err = s.keys.PinTx(ctx, tx, h.ID, pub, c.UserID, false, n.HostKeySharing); err != nil {
 				return err
 			}
@@ -489,6 +509,15 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 	})
 	if err != nil {
 		return Registered{}, err
+	}
+	// The agents of other hosts with the key may have to let certificates
+	// for this one in (AgentCertPrefix).
+	for _, k := range also {
+		if k.Kind == pki.KindHost && !k.Deregistered {
+			for _, fn := range s.onTrust {
+				fn(k.ID)
+			}
+		}
 	}
 	return out, nil
 }
@@ -616,10 +645,20 @@ type HostChange struct {
 	// Address and Port apply to an agentless host only.
 	Address *string
 	Port    *int
+	// CertNames is what certificates for the host name (Host.CertNames).
+	CertNames *string
 }
 
-// Update changes a live host's profile, or an agentless host's address
-// and port, audited as host.update. Only admins change hosts.
+// checkCertNames says what is wrong with a value of Host.CertNames.
+func checkCertNames(v string) []string {
+	if v == CertNamesHost || v == CertNamesLogin {
+		return nil
+	}
+	return []string{"certificate_names: must be host or login"}
+}
+
+// Update changes a live host's profile and what certificates for it name,
+// or an agentless host's address and port, audited as host.update. Only admins change hosts.
 func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange) (Host, error) {
 	if !c.Admin {
 		return Host{}, ErrForbidden
@@ -632,6 +671,9 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 	}
 	if ch.Port != nil && (*ch.Port < 1 || *ch.Port > 65535) {
 		problems = append(problems, "port: must be 1-65535")
+	}
+	if ch.CertNames != nil {
+		problems = append(problems, checkCertNames(*ch.CertNames)...)
 	}
 	if len(problems) > 0 {
 		return Host{}, invalid(problems...)
@@ -662,13 +704,19 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 		if ch.Port != nil {
 			h.Port = *ch.Port
 		}
+		if ch.CertNames != nil {
+			if *ch.CertNames == CertNamesHost && h.CertNames != CertNamesHost && h.Mode == ModeAgent && h.NamesApplied {
+				return ErrNamesApplied
+			}
+			h.CertNames = *ch.CertNames
+		}
 		after := hostView(h)
 		if fmt.Sprint(before) == fmt.Sprint(after) {
 			return errUnchanged
 		}
 		h.UpdatedAt = s.clock.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET profile_id = ?, address = nullif(?, ''), port = ?, updated_at = ?
-			WHERE id = ?`, h.ProfileID, h.Address, h.Port, h.UpdatedAt, h.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET profile_id = ?, address = nullif(?, ''), port = ?, cert_names = ?, updated_at = ?
+			WHERE id = ?`, h.ProfileID, h.Address, h.Port, h.CertNames, h.UpdatedAt, h.ID); err != nil {
 			return err
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host.update", Target: hostTarget(h), Before: before, After: after})

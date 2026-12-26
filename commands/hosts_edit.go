@@ -17,13 +17,16 @@ type HostsEditCommand struct {
 	apiCommand
 	profile, address string
 	port             int
+	certNames        string
 }
 
 // Name returns the command's name.
 func (c *HostsEditCommand) Name() string { return "hosts edit" }
 
 // Synopsis returns a one-line description of the command.
-func (c *HostsEditCommand) Synopsis() string { return "Change a host's profile or address (admins)" }
+func (c *HostsEditCommand) Synopsis() string {
+	return "Change a host's profile, address or certificates (admins)"
+}
 
 // Help returns the command's help text.
 func (c *HostsEditCommand) Help() string { return command.CommandHelp(c) }
@@ -43,6 +46,7 @@ func (c *HostsEditCommand) FlagSet() *flag.FlagSet {
 	f.StringVar(&c.profile, "profile", "", "the host profile's name or id")
 	f.StringVar(&c.address, "address", "", "an agentless host's new address")
 	f.IntVar(&c.port, "port", 0, "an agentless host's new SSH port")
+	f.StringVar(&c.certNames, "certificate-names", "", "what certificates for the host name: host, once its sshd has the lines that hosts show prints, or login for the plain login too")
 	return f
 }
 
@@ -59,8 +63,12 @@ func (c *HostsEditCommand) Run(args []string) int {
 		if c.port != 0 {
 			body.Port = &c.port
 		}
+		if c.certNames != "" {
+			n := gen.HostUpdateCertificateNames(c.certNames)
+			body.CertificateNames = &n
+		}
 		if body == (gen.HostUpdate{}) {
-			return command.NewUsageError("give --profile, --address or --port")
+			return command.NewUsageError("give --profile, --address, --port or --certificate-names")
 		}
 		h, err := c.findHost(arguments["host"].StringValue())
 		if err != nil {
@@ -73,6 +81,9 @@ func (c *HostsEditCommand) Run(args []string) int {
 			return c.OutputJSON(h)
 		}
 		c.Success(fmt.Sprintf("Changed %s: %s, profile %s", h.Name, hostWhere(h), h.ProfileName))
+		if c.certNames != "" && h.PrincipalsLines != nil {
+			c.Ui.Output("\nCertificates: " + certNamesText(h))
+		}
 		return nil
 	})
 }

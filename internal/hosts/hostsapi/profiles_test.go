@@ -47,6 +47,7 @@ type harness struct {
 	// logs is what the routes log.
 	logs *logtest.Buffer
 	keys *hostkeys.Service
+	pki  *pki.PKI
 	// perms are the developers' permissions by name, set before the
 	// requests; "broken" fails the lookup.
 	perms map[string]permissions.Permissions
@@ -54,7 +55,7 @@ type harness struct {
 	usersErr error
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, mods ...func(*hosts.Options)) *harness {
 	t.Helper()
 	h := &harness{t: t, st: storetest.New(t), v: apitest.New(t), logs: &logtest.Buffer{}, perms: map[string]permissions.Permissions{}}
 	if _, err := h.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at)
@@ -73,12 +74,17 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.pki = keys
 	h.keys = hostkeys.New(hostkeys.Options{Store: h.st, Recorder: rec, Clock: fake, Logger: logger})
-	h.svc = hosts.New(hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger, Keys: h.keys,
+	o := hosts.Options{Store: h.st, Recorder: rec, Config: cfgFn, Clock: fake, Logger: logger, Keys: h.keys,
 		Creator: func(_ context.Context, id string) (hosts.Caller, bool, error) {
 			return hosts.Caller{UserID: id, Admin: id == "U1", Perms: h.perms[id], Login: "ada", UID: 10000, GID: 10000}, true, h.usersErr
 		},
-		Tokens: enroll.New(enroll.Options{Store: h.st, Recorder: rec, PKI: keys, Clock: fake})})
+		Tokens: enroll.New(enroll.Options{Store: h.st, Recorder: rec, PKI: keys, Clock: fake})}
+	for _, mod := range mods {
+		mod(&o)
+	}
+	h.svc = hosts.New(o)
 	perms := func(_ context.Context, id string) (permissions.Permissions, error) {
 		if id == "broken" {
 			return permissions.Permissions{}, errors.New("broken")

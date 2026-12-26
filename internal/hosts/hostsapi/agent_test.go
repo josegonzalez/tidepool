@@ -49,7 +49,7 @@ func TestAgentPlan(t *testing.T) {
 	w := get("h1")
 	var p gen.AgentHostPlan
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil || len(p.SshCaKeys) != 2 || p.CaBundle != "bundle" ||
-		p.Enforcement != gen.AgentHostPlanEnforcementKeep || p.HostKeys == nil || p.LoginMode != gen.AgentHostPlanLoginModeMapped || p.OwnLogins == nil ||
+		p.Enforcement != gen.AgentHostPlanEnforcementKeep || p.HostKeys == nil || p.CertificateName != nil || p.LoginMode != gen.AgentHostPlanLoginModeMapped || p.OwnLogins == nil ||
 		p.Heartbeat.IntervalSeconds != 30 || p.Heartbeat.Signals == nil || p.Heartbeat.Processes == nil {
 		t.Errorf("plan = %d %s", w.Code, w.Body)
 	}
@@ -66,6 +66,9 @@ func TestAgentPlan(t *testing.T) {
 	if _, err := h.st.DB().Exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source, state, seen_at)
 		VALUES ('p', 'host', 'h1', 'ssh-ed25519', 'ssh-ed25519 AAAA', 'SHA256:x', 'agent', 'pinned', ?)`, start); err != nil {
 		t.Fatal(err)
+	}
+	if w := get("h1"); !strings.Contains(w.Body.String(), `"certificate_name":"tidepool:host:h1:"`) {
+		t.Errorf("the name = %s", w.Body)
 	}
 	if w := get("h1"); !strings.Contains(w.Body.String(), `"enforcement":"gateway_only"`) ||
 		!strings.Contains(w.Body.String(), `"login_mode":"created"`) || !strings.Contains(w.Body.String(), `"own_logins":["ada"]`) {
@@ -91,6 +94,13 @@ func TestAgentPlan(t *testing.T) {
 	}
 	if w := get("gone"); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "unknown_host") {
 		t.Errorf("no host = %d %s", w.Code, w.Body)
+	}
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET names_applied = 1; CREATE TRIGGER no BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'boom'); END;
+		DELETE FROM host_keys`); err != nil {
+		t.Fatal(err)
+	}
+	if w := get("h1"); w.Code != http.StatusInternalServerError {
+		t.Errorf("the names unkept = %d %s", w.Code, w.Body)
 	}
 	h.breakHosts()
 	if w := get("h1"); w.Code != http.StatusInternalServerError {

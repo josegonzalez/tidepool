@@ -43,7 +43,7 @@ func startHost(t *testing.T, s *suite, as, profile string) (*host, string) {
 	t.Helper()
 	h := &host{name: fmt.Sprintf("tidepool-%s-%d", as, os.Getpid()), as: as}
 	// Docker lets every user bind every port, which a host doesn't.
-	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
+	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--publish", "2022", "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := exec.Command("docker", "exec", h.name, "sh", "-c", "tail -n +1 /tmp/agent.*.log /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*").CombinedOutput()
@@ -90,10 +90,32 @@ func (h *host) agent(t *testing.T, token, want string) {
 	h.write(t, "/tmp/token", token)
 	run(t, "docker", "exec", "--detach", h.name, "sh", "-ec",
 		`echo $$ > /tmp/agent.pid; exec tidepool agent enroll --agent-url "$0" --ca-file /tmp/ca.pem --token-file - --name "$1" < /tmp/token > "$2" 2>&1`, h.url, h.as, log)
+	h.logged(t, want)
+}
+
+// logged waits until the log of the agent that runs holds want.
+func (h *host) logged(t *testing.T, want string) {
+	t.Helper()
 	eventually(t, 30*time.Second, "the agent logging "+want, func() (bool, string) {
-		out, _ := exec.Command("docker", "exec", h.name, "cat", log).CombinedOutput()
+		out, _ := exec.Command("docker", "exec", h.name, "cat", fmt.Sprintf("/tmp/agent.%d.log", h.runs)).CombinedOutput()
 		return strings.Contains(string(out), want), "its log is\n" + string(out)
 	})
+}
+
+// named is in the agent's log once sshd takes no certificates but the
+// host's.
+const named = "sshd takes only certificates that name this host ("
+
+// id is the id of the registered host with the name.
+func (h *host) id(t *testing.T, s *suite, name string) string {
+	t.Helper()
+	var hosts gen.HostList
+	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
+	i := slices.IndexFunc(hosts.Items, func(x gen.Host) bool { return x.Name == name })
+	if i < 0 {
+		t.Fatalf("no host %s in %+v", name, hosts.Items)
+	}
+	return hosts.Items[i].Id
 }
 
 // stop stops the host's agent and waits until it is gone.
@@ -145,9 +167,14 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	h.sh(t, "mv "+agent.SSHDDropIn+" /tmp/dropin; "+startSSHD+"none; mv /tmp/dropin "+agent.SSHDDropIn)
 	h.agent(t, "", "sshd trusts the SSH CA; reloaded sshd")
 	h.trust(t, s, gen.HostCaTrustOk, "")
-	// sshd took the setting: it lets in a certificate of the SSH CA, and no
-	// key without one.
-	h.certificate(t, s, "ada")
+	// sshd took the setting: it lets in a certificate of the SSH CA that
+	// names the host, none for the login on another, and no key without one.
+	h.logged(t, named)
+	for _, names := range [][]string{{"ada"}, {"tidepool:host:another:ada"}, {"tidepool:host:" + h.id(t, s, h.as) + ":root"}} {
+		h.certificate(t, s, names...)
+		h.sh(t, "! "+login+" 2> /dev/null")
+	}
+	h.certificate(t, s, "tidepool:host:"+h.id(t, s, h.as)+":ada")
 	if got := h.sh(t, login); got != "ada" {
 		t.Errorf("logged in as %q, want ada", got)
 	}
@@ -159,7 +186,10 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-host: %q, %v\n%s", out, err, stderr)
 	}
-	h.granted(t, s, h.mapped(t, s))
+	mapped := h.mapped(t, s)
+	h.certificate(t, s, "tidepool:host:"+mapped+":ada")
+	h.sh(t, "! "+login+" 2> /dev/null")
+	h.granted(t, s, mapped)
 	// An admin pasted the key for the other registration, so this one
 	// waits.
 	h.keys(t, s, gen.HostHostKeyStatePending)
@@ -276,7 +306,8 @@ func enrollHost(t *testing.T, s *suite, as string) (*host, string) {
 	others := h.others(t)
 	h.sh(t, startSSHD+"none")
 	h.agent(t, token, "sshd trusts the SSH CA ("+agent.SSHDDropIn+"); reloaded sshd")
-	h.certificate(t, s, "ada")
+	h.logged(t, named)
+	h.certificate(t, s, "ada", "tidepool:host:"+h.id(t, s, as)+":ada")
 	return h, others
 }
 
@@ -302,6 +333,9 @@ func (h *host) settings(t *testing.T, cases []settingsCase) {
 		sum := "find /etc/ssh ! -type d ! -path " + agent.SSHCAFile + " -exec ls -l {} + -exec sha256sum {} +"
 		before := h.sh(t, sum)
 		h.agent(t, "", c.want)
+		if c.trusts == agent.SSHCAFile {
+			h.logged(t, named)
+		}
 		if got := h.trusts(t); got != c.trusts {
 			t.Errorf("%s: sshd trusts %q, want %q", c.name, got, c.trusts)
 		}
@@ -391,8 +425,9 @@ func (h *host) others(t *testing.T) string {
 }
 
 // mapped registers the host a second time, as an agentless one at this
-// machine's address, and logs in through the gateway to the account ada,
-// which the host's own sshd allows for the gateway's certificate.
+// machine's address with an sshd of its own, and logs in through the
+// gateway to the account ada, which that sshd allows once its operator added
+// the lines that name the registration.
 func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	t.Helper()
 	// No packet is sent: it only picks the address of the default route,
@@ -403,7 +438,7 @@ func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	}
 	address := c.LocalAddr().(*net.UDPAddr).IP.String()
 	_ = c.Close()
-	port, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "22/tcp")}}{{.HostPort}} {{end}}`), " ")
+	port, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "2022/tcp")}}{{.HostPort}} {{end}}`), " ")
 	n, err := strconv.Atoi(port)
 	if err != nil {
 		t.Fatal(err)
@@ -419,10 +454,38 @@ func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	}
 	body["host_key_sharing"] = (*refused.Error.Details)["sharing"]
 	s.api.do(t, http.MethodPost, "/api/hosts", body, http.StatusCreated, &made)
+	// An sshd that trusts the CA and takes only the certificates of the
+	// other registration refuses this one's.
+	sshd := func(id string) {
+		t.Helper()
+		h.write(t, "/tmp/mapped", "Port 2022\nPidFile /run/mapped.pid\nUsePAM yes\nTrustedUserCAKeys "+agent.SSHCAFile+"\n"+
+			strings.ReplaceAll(strings.Join(*made.Host.PrincipalsLines, "\n"), made.Host.Id, id)+"\n")
+		h.sh(t, `if [ -s /run/mapped.pid ]; then kill "$(cat /run/mapped.pid)"; fi
+			while ssh-keyscan -p 2022 127.0.0.1 2> /dev/null | grep -q .; do sleep 0.1; done
+			rm -f /run/mapped.pid; /usr/sbin/sshd -f /tmp/mapped; until [ -s /run/mapped.pid ]; do sleep 0.1; done`)
+	}
+	sshd(h.id(t, s, h.as))
+	if out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un"); err == nil || !strings.Contains(stderr, "AuthorizedPrincipalsCommand /bin/echo tidepool:host:"+made.Host.Id) {
+		t.Errorf("ssh ada+e2e-mapped without its lines: %q, %v\n%s", out, err, stderr)
+	}
+	sshd(made.Host.Id)
 	out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un")
 	if err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-mapped: %q, %v\n%s", out, err, stderr)
 	}
+	// On the sshd that the agent sets up too, the agent has taken its own
+	// lines out, as they would refuse this registration's certificates.
+	h.logged(t, "sshd takes certificates that name only the login again (")
+	first, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "22/tcp")}}{{.HostPort}} {{end}}`), " ")
+	shared, err := strconv.Atoi(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+made.Host.Id, map[string]any{"port": shared, "certificate_names": "login"}, http.StatusOK, nil)
+	if out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
+		t.Errorf("ssh ada+e2e-mapped on the sshd of the host's agent: %q, %v\n%s", out, err, stderr)
+	}
+	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+made.Host.Id, map[string]any{"port": n, "certificate_names": "host"}, http.StatusOK, nil)
 	eventually(t, 30*time.Second, "the host's session", func() (bool, string) {
 		_, b := s.api.raw(t, http.MethodGet, "/api/sessions", nil)
 		var page gen.SessionPage
@@ -604,8 +667,8 @@ func (h *host) own(t *testing.T, s *suite) {
 }
 
 // certificate leaves a key on the host at /tmp/login, with a certificate
-// for login that the server's SSH CA signed.
-func (h *host) certificate(t *testing.T, s *suite, login string) {
+// for names that the server's SSH CA signed.
+func (h *host) certificate(t *testing.T, s *suite, names ...string) {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(s.srv.dataDir, "keys", "ssh-ca.key"))
 	if err != nil {
@@ -623,7 +686,7 @@ func (h *host) certificate(t *testing.T, s *suite, login string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := &ssh.Certificate{Key: key, CertType: ssh.UserCert, ValidPrincipals: []string{login},
+	cert := &ssh.Certificate{Key: key, CertType: ssh.UserCert, ValidPrincipals: names,
 		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(time.Hour).Unix())}
 	if err := cert.SignCert(rand.Reader, ca); err != nil {
 		t.Fatal(err)

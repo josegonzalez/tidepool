@@ -102,6 +102,7 @@ func TestServerAndHostCertificatesDontMix(t *testing.T) {
 		{"a server's certificate on the server", server, principal, true},
 		{"a host's certificate on the host", host, me.Username, true},
 		{"a host's certificate on the server", server, me.Username, false},
+		{"a certificate that names a host on the server", server, "tidepool:host:" + gatewayVM + ":" + me.Username, false},
 		{"a server's certificate on the host", host, principal, false},
 	} {
 		if err := login(c.port, c.principal); (err == nil) != c.ok {

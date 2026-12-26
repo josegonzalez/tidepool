@@ -144,15 +144,20 @@ func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 	}
 	switch {
 	case used != "":
-		return "", fmt.Errorf("sshd already trusts the CA keys in %s, which Tidepool's setting would replace; add the keys in %s to that file, or remove that setting", used, SSHCAFile)
+		return "", otherCAError(fmt.Sprintf("sshd already trusts the CA keys in %s, which Tidepool's setting would replace; add the keys in %s to that file, or remove that setting", used, SSHCAFile))
 	case found.matchCA != "":
-		return "", fmt.Errorf("a Match block has sshd trust the CA keys in %s, which Tidepool's setting wouldn't change for the logins it matches; add the keys in %s to that file and set TrustedUserCAKeys %s above the first Match block, or remove the block's setting",
-			found.matchCA, SSHCAFile, SSHCAFile)
+		return "", otherCAError(fmt.Sprintf("a Match block has sshd trust the CA keys in %s, which Tidepool's setting wouldn't change for the logins it matches; add the keys in %s to that file and set TrustedUserCAKeys %s above the first Match block, or remove the block's setting",
+			found.matchCA, SSHCAFile, SSHCAFile))
 	case found.dropIn:
 		return s.setTrust(ctx, sshd, orig, drop)
 	}
 	return s.setTrust(ctx, sshd, orig, conf)
 }
+
+// otherCAError is that sshd trusts CA keys of its operator's.
+type otherCAError string
+
+func (e otherCAError) Error() string { return string(e) }
 
 // matchCA is another file of CA keys than Tidepool's that a Match block
 // of sshd's settings names, "" for none: the agent doesn't keep its keys,
@@ -194,6 +199,7 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 		// The other ways in stay closed (hostOnly).
 		directives += onlyDirectives
 	}
+	directives += nameLines(ownSettings(e.Path, e.Old))
 	if s.ownExemptions(withoutOwn(orig)) == "" {
 		// With the trust, so sshd reads both at once.
 		if knows, _, _ := s.knowsPenalties(ctx); knows {
@@ -527,6 +533,10 @@ type sshdConf struct {
 	exempt string
 	// matchPort is set by a Match block for the port a login came to.
 	matchPort bool
+	// principals is the first setting besides the agent's that says which
+	// certificates log in, or in a Match block undoes names, the agent's
+	// command for that.
+	principals, names string
 }
 
 // scanSSHD reads conf, and the files it includes, into c. inMatch is set
@@ -552,6 +562,13 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 		case "trustedusercakeys":
 			if inMatch && c.matchCA == "" && args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") {
 				c.matchCA = args[0]
+			}
+		case "authorizedprincipalsfile", "authorizedprincipalscommand":
+			// A command of none in a Match block has its logins take plain
+			// names alone.
+			none := strings.EqualFold(args[0], "none") && (!inMatch || name == "authorizedprincipalsfile")
+			if c.principals == "" && !none && (c.names == "" || strings.Join(args, " ") != c.names) {
+				c.principals = fmt.Sprintf("%s (in %s)", strings.Join(words, " "), cmp.Or(c.in, SSHDConfig))
 			}
 		case "persourcepenaltyexemptlist":
 			if c.exempt == "" {

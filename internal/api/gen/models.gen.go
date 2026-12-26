@@ -688,6 +688,24 @@ func (e HostCaTrust) Valid() bool {
 	}
 }
 
+// Defines values for HostCertificateNames.
+const (
+	HostCertificateNamesHost  HostCertificateNames = "host"
+	HostCertificateNamesLogin HostCertificateNames = "login"
+)
+
+// Valid indicates whether the value is a known member of the HostCertificateNames enum.
+func (e HostCertificateNames) Valid() bool {
+	switch e {
+	case HostCertificateNamesHost:
+		return true
+	case HostCertificateNamesLogin:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostHostKeyState.
 const (
 	HostHostKeyStateChanged HostHostKeyState = "changed"
@@ -979,6 +997,42 @@ func (e HostProfileSpecRecording) Valid() bool {
 	case HostProfileSpecRecordingOutput:
 		return true
 	case HostProfileSpecRecordingOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostRegisterCertificateNames.
+const (
+	HostRegisterCertificateNamesHost  HostRegisterCertificateNames = "host"
+	HostRegisterCertificateNamesLogin HostRegisterCertificateNames = "login"
+)
+
+// Valid indicates whether the value is a known member of the HostRegisterCertificateNames enum.
+func (e HostRegisterCertificateNames) Valid() bool {
+	switch e {
+	case HostRegisterCertificateNamesHost:
+		return true
+	case HostRegisterCertificateNamesLogin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostUpdateCertificateNames.
+const (
+	HostUpdateCertificateNamesHost  HostUpdateCertificateNames = "host"
+	HostUpdateCertificateNamesLogin HostUpdateCertificateNames = "login"
+)
+
+// Valid indicates whether the value is a known member of the HostUpdateCertificateNames enum.
+func (e HostUpdateCertificateNames) Valid() bool {
+	switch e {
+	case HostUpdateCertificateNamesHost:
+		return true
+	case HostUpdateCertificateNamesLogin:
 		return true
 	default:
 		return false
@@ -3884,10 +3938,32 @@ type AgentHostKeysMessage struct {
 	Keys []string `json:"keys"`
 }
 
+// AgentHostNames defines model for AgentHostNames.
+type AgentHostNames struct {
+	// Login An account of the host that may log in, to try the setting with. Absent when sshd doesn't take the host's name.
+	Login *string `json:"login,omitempty"`
+
+	// Problem Why it doesn't, for admins.
+	Problem *string `json:"problem,omitempty"`
+}
+
+// AgentHostNamesAnswer defines model for AgentHostNamesAnswer.
+type AgentHostNamesAnswer struct {
+	Accepted bool `json:"accepted"`
+}
+
 // AgentHostPlan What a registered host's agent applies. It never holds a server's bootstrap steps.
 type AgentHostPlan struct {
 	// CaBundle The TLS CA's certificates the agent trusts, PEM.
 	CaBundle string `json:"ca_bundle"`
+
+	// CertificateName What the certificates for the host name before the login,
+	// `tidepool:host:<id>:` (PRD §7.35.3): the agent has sshd take
+	// that name alone. Absent when the control server is older than
+	// that, when an agentless host has the same SSH host key, and until
+	// the agent has reported the host's keys; the agent then takes its
+	// setting out.
+	CertificateName *string `json:"certificate_name,omitempty"`
 
 	// Enforcement How users log in to the host (PRD §7.35.4): `gateway_only`
 	// has sshd take only certificates of the SSH CA, `direct_allowed`
@@ -4837,8 +4913,20 @@ type Host struct {
 	CaTrustMatchBlock *bool `json:"ca_trust_match_block,omitempty"`
 
 	// CaTrustMatchFile The file that Match block names, while ca_trust is ok. Admins only.
-	CaTrustMatchFile *string    `json:"ca_trust_match_file,omitempty"`
-	DeregisteredAt   *time.Time `json:"deregistered_at,omitempty"`
+	CaTrustMatchFile *string `json:"ca_trust_match_file,omitempty"`
+
+	// CertificateNames What the certificates for the host name, as an admin set it (PRD
+	// §7.35.3): `host` for the host's own name alone, `login` for the
+	// plain login too. Those for an agent-enrolled host with `login`
+	// name the host alone while `certificate_names_applied` is true.
+	CertificateNames *HostCertificateNames `json:"certificate_names,omitempty"`
+
+	// CertificateNamesApplied Whether an agent-enrolled host's sshd takes only certificates that name the host, as its agent said since its tunnel opened and the control server checked. Absent for other hosts.
+	CertificateNamesApplied *bool `json:"certificate_names_applied,omitempty"`
+
+	// CertificateNamesError What keeps the agent from having sshd do so, as it last said. Admins only.
+	CertificateNamesError *string    `json:"certificate_names_error,omitempty"`
+	DeregisteredAt        *time.Time `json:"deregistered_at,omitempty"`
 
 	// Enforcement How users log in to the host (PRD §7.35.4), given for live hosts.
 	Enforcement    *HostEnforcement `json:"enforcement,omitempty"`
@@ -4856,8 +4944,11 @@ type Host struct {
 	Name   string      `json:"name"`
 
 	// Port An agentless host's SSH port.
-	Port      *int   `json:"port,omitempty"`
-	ProfileId string `json:"profile_id"`
+	Port *int `json:"port,omitempty"`
+
+	// PrincipalsLines The lines of sshd_config that have the host's sshd take certificates that name the host and no others. Absent for a deregistered host.
+	PrincipalsLines *[]string `json:"principals_lines,omitempty"`
+	ProfileId       string    `json:"profile_id"`
 
 	// ProfileName Empty for a deregistered host whose profile was deleted since.
 	ProfileName string `json:"profile_name"`
@@ -4870,6 +4961,12 @@ type Host struct {
 
 // HostCaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
 type HostCaTrust string
+
+// HostCertificateNames What the certificates for the host name, as an admin set it (PRD
+// §7.35.3): `host` for the host's own name alone, `login` for the
+// plain login too. Those for an agent-enrolled host with `login`
+// name the host alone while `certificate_names_applied` is true.
+type HostCertificateNames string
 
 // HostHostKeyState The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
 type HostHostKeyState string
@@ -5369,6 +5466,14 @@ type HostRegister struct {
 	// Address An IP address or host name, not an unspecified, loopback, link-local or multicast address in any spelling.
 	Address string `json:"address"`
 
+	// CertificateNames What the certificates for the host name (PRD §7.35.3), `host`
+	// when absent. `host` is the host's own name alone, which its
+	// sshd takes once it has the `principals_lines` of the answer;
+	// until then it refuses every login. `login` is the plain login
+	// too, which every host that trusts the SSH CA takes, so root on
+	// another host may get in to this one.
+	CertificateNames *HostRegisterCertificateNames `json:"certificate_names,omitempty"`
+
 	// HostKey The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
 	HostKey *string `json:"host_key,omitempty"`
 
@@ -5388,6 +5493,14 @@ type HostRegister struct {
 	Profile string `json:"profile"`
 }
 
+// HostRegisterCertificateNames What the certificates for the host name (PRD §7.35.3), `host`
+// when absent. `host` is the host's own name alone, which its
+// sshd takes once it has the `principals_lines` of the answer;
+// until then it refuses every login. `login` is the plain login
+// too, which every host that trusts the SSH CA takes, so root on
+// another host may get in to this one.
+type HostRegisterCertificateNames string
+
 // HostRegistered defines model for HostRegistered.
 type HostRegistered struct {
 	Host Host `json:"host"`
@@ -5399,11 +5512,23 @@ type HostRegistered struct {
 // HostUpdate defines model for HostUpdate.
 type HostUpdate struct {
 	Address *string `json:"address,omitempty"`
-	Port    *int    `json:"port,omitempty"`
+
+	// CertificateNames What the certificates for the host name, as in `HostRegister`.
+	// `host` on an agent-enrolled host is for one whose sshd has
+	// principals settings or another CA of its own, once they take
+	// the host's name; elsewhere the agent sees to it.
+	CertificateNames *HostUpdateCertificateNames `json:"certificate_names,omitempty"`
+	Port             *int                        `json:"port,omitempty"`
 
 	// Profile The profile's id or name.
 	Profile *string `json:"profile,omitempty"`
 }
+
+// HostUpdateCertificateNames What the certificates for the host name, as in `HostRegister`.
+// `host` on an agent-enrolled host is for one whose sshd has
+// principals settings or another CA of its own, once they take
+// the host's name; elsewhere the agent sees to it.
+type HostUpdateCertificateNames string
 
 // Invite defines model for Invite.
 type Invite struct {
@@ -9020,6 +9145,9 @@ type OpenTerminalParams struct {
 
 // AgentEnrollJSONRequestBody defines body for AgentEnroll for application/json ContentType.
 type AgentEnrollJSONRequestBody = AgentEnrollRequest
+
+// AgentHostNamesJSONRequestBody defines body for AgentHostNames for application/json ContentType.
+type AgentHostNamesJSONRequestBody = AgentHostNames
 
 // AgentIdentityTokenJSONRequestBody defines body for AgentIdentityToken for application/json ContentType.
 type AgentIdentityTokenJSONRequestBody = AgentIdentityTokenRequest

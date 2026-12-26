@@ -250,7 +250,7 @@ func (s *Service) Heartbeat(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("hosts: recording the heartbeat of %s: %w", id, err)
 	}
-	return errors.Join(s.recordTrust(ctx, id), s.recordEnforcement(ctx, id))
+	return errors.Join(s.recordTrust(ctx, id), s.recordEnforcement(ctx, id), s.recordNames(ctx, id))
 }
 
 // agentVersionRE is a version an agent may name.
@@ -262,8 +262,15 @@ func (s *Service) AgentConnected(ctx context.Context, id, version string) error 
 	if !agentVersionRE.MatchString(version) {
 		version = ""
 	}
-	if _, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET agent_last_seen_at = ?, agent_version = nullif(?, '')
-		WHERE id = ? AND state = ?`, s.clock.Now().UTC(), version, id, StateActive); err != nil {
+	now := s.clock.Now().UTC()
+	// This agent has yet to say that sshd takes the host's name: another
+	// release may not know of it.
+	s.namesMu.Lock()
+	defer s.namesMu.Unlock()
+	s.namesOpened[id]++
+	delete(s.namesLogin, id)
+	if _, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET agent_last_seen_at = ?, agent_version = nullif(?, ''),
+		names_applied = 0, names_error = '', names_opened_at = ? WHERE id = ? AND state = ?`, now, version, now, id, StateActive); err != nil {
 		return fmt.Errorf("hosts: recording the agent of %s: %w", id, err)
 	}
 	return nil

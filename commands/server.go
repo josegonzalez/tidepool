@@ -265,10 +265,15 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		SharingChanged: func(ctx context.Context, id string) { authSvc.SharingChanged(ctx, id) }})
 	// The SSH host keys of servers and registered hosts (§7.11.7).
 	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
+	// Set below, before anything asks it.
+	var gw *gateway.Server
 	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger, Keys: hostKeys,
 		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) },
 		Creator: func(ctx context.Context, id string) (hosts.Caller, bool, error) {
 			return tokenCreator(ctx, authSvc, id)
+		},
+		TryName: func(ctx context.Context, h hosts.Host, login string) (bool, error) {
+			return gw.TryHostName(ctx, h, login)
 		}})
 	authOpts := auth.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, HostProfiles: hostProfileRefs(hostSvc),
 		Logger: logger, HashParams: c.hashParams, Templates: templateRefs(tplSvc)}
@@ -548,7 +553,6 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// The users' own accounts on registered hosts (§7.35.3) work the same
 	// way. An access that lapses by itself, as an auth proxy's admin
 	// role, is noticed within the hour, or as it closes a connection.
-	var gw *gateway.Server
 	hostAccounts := gateway.NewGuestAccounts(gateway.GuestOptions{
 		Store: gateway.HostGuests{Service: hostSvc, Open: func(userID, hostID string) []string { return gw.GrantsInUse(userID, hostID) }},
 		Agent: gateway.TunnelGuests(tunnels, pki.KindHost), FullEvery: 60, Clock: c.clock, Logger: logger})
@@ -792,6 +796,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		MountAgent: func(r chi.Router) {
 			enrollapi.Mount(enrollapi.Options{Service: enrollSvc, Logger: logger, Clock: c.clock})(r)
 			oidcapi.MountAgent(oidcOpts)(r)
+			hostsapi.MountAgent(hostSvc, logger)(r)
 			trust := func() ([]string, []byte) { return keyring.SSHCAPublicKeys(), keyring.TLSCAPEM() }
 			vmsapi.MountAgent(vmsapi.AgentOptions{Service: vmSvc, Logger: logger, Trust: trust, Forwarding: forwardingOf(authSvc),
 				DirectAllowed: directAllowed(authSvc), Host: hostsapi.AgentPlan(hostSvc, trust, logger)})(r)

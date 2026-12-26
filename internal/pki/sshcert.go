@@ -26,6 +26,10 @@ type UserCertRequest struct {
 	Key ssh.PublicKey
 	// Principal is the one login the certificate names. Required.
 	Principal string
+	// Also are more names that may log in with it: a registered host's
+	// certificate names the plain login too until its sshd takes the one
+	// that names the host.
+	Also []string
 	// KeyID names the certificate in sshd's logs.
 	KeyID string
 	// Extensions and CriticalOptions are the certificate's (see
@@ -49,7 +53,7 @@ func (p *PKI) SignUserCert(r UserCertRequest) (*ssh.Certificate, error) {
 		Serial:          binary.BigEndian.Uint64(serial[:]),
 		CertType:        ssh.UserCert,
 		KeyId:           r.KeyID,
-		ValidPrincipals: []string{r.Principal},
+		ValidPrincipals: append([]string{r.Principal}, r.Also...),
 		ValidAfter:      uint64(now.Add(-UserCertSkew).Unix()),    //nolint:gosec // the clock is after 1970
 		ValidBefore:     uint64(now.Add(UserCertLifetime).Unix()), //nolint:gosec // the clock is after 1970
 		Permissions: ssh.Permissions{

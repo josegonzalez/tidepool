@@ -83,6 +83,7 @@ func New(t testing.TB) *Machine {
 	m.Write("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication no\n")
 	m.Write(HostKey, "key\n")
 	m.Exec("/bin/bash")
+	m.Exec("/bin/echo")
 	if err := os.Mkdir(m.Path("/proc"), 0o755); err != nil { // #nosec G301 -- a test machine's folder.
 		t.Fatal(err)
 	}

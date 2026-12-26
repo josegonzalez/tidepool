@@ -94,6 +94,9 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 		}
 		c.options = func(e *env, co *ConnectOptions, o *Options) {
 			h.svc = hosts.New(hosts.Options{Store: e.st, Recorder: e.rec, Config: e.config, Clock: e.clock,
+				TryName: func(ctx context.Context, host hosts.Host, login string) (bool, error) {
+					return h.gw.TryHostName(ctx, host, login)
+				},
 				Creator: func(ctx context.Context, id string) (hosts.Caller, bool, error) {
 					e.cfgMu.Lock()
 					bad := h.unreadable
@@ -220,7 +223,7 @@ func TestRegisteredHost(t *testing.T) {
 	}
 	certs, _, _ := h.sshd.recorded()
 	c := certs[len(certs)-1]
-	if !slices.Equal(c.ValidPrincipals, []string{"deploy"}) || len(c.CriticalOptions) != 0 || c.KeyId != "tidepool:ivy:host:"+h.host.ID ||
+	if !slices.Equal(c.ValidPrincipals, []string{"tidepool:host:" + h.host.ID + ":deploy"}) || len(c.CriticalOptions) != 0 || c.KeyId != "tidepool:ivy:host:"+h.host.ID ||
 		len(c.Extensions) != 1 {
 		t.Errorf("certificate = %+v", c)
 	}
@@ -309,7 +312,7 @@ func TestRegisteredHostChoosesALogin(t *testing.T) {
 	tm.send("hello\r")
 	tm.expect("hello")
 	certs, _, _ := h.sshd.recorded()
-	if got := certs[len(certs)-1].ValidPrincipals; !slices.Equal(got, []string{"ubuntu"}) {
+	if got := certs[len(certs)-1].ValidPrincipals; !slices.Equal(got, []string{"tidepool:host:" + h.host.ID + ":ubuntu"}) {
 		t.Errorf("chose %q", got)
 	}
 	// Taken away while the question waits.
@@ -678,7 +681,8 @@ func TestSharedServerWithAHostsName(t *testing.T) {
 	// The menu says what reaches the server. A host that has the user's
 	// own name opens it, whoever shares a server of that name.
 	h.register("ivy", map[string]string{"env": "prod"})
-	for answer, want := range map[string]string{"db-1": "deploy", "deploy+db-1": "deploy", vmID: vms.Principal(vmID, "ivy")} {
+	onHost := "tidepool:host:" + h.host.ID + ":deploy"
+	for answer, want := range map[string]string{"db-1": onHost, "deploy+db-1": onHost, vmID: vms.Principal(vmID, "ivy")} {
 		tm := shell(t, h.mustDial("ivy", h.key))
 		tm.expect("deploy+db-1: a registered host is named db-1 too; ssh " + vmID + "@<gateway> reaches the server")
 		tm.expect("Type a number")
@@ -1076,7 +1080,7 @@ func TestRegisteredHostMosh(t *testing.T) {
 		t.Fatal(err)
 	}
 	certs, _, _ := h.sshd.recorded()
-	if got := certs[len(certs)-1].ValidPrincipals; !slices.Equal(got, []string{"ubuntu"}) {
+	if got := certs[len(certs)-1].ValidPrincipals; !slices.Equal(got, []string{"tidepool:host:" + h.host.ID + ":ubuntu"}) {
 		t.Errorf("mosh logged in as %q", got)
 	}
 }

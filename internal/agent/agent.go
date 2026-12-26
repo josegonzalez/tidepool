@@ -185,9 +185,15 @@ type Agent struct {
 	trustSaid   string
 	enforceSaid string
 	// warned is the warning about sshd's settings that was logged last.
-	warned   string
-	dialSSHD func(ctx context.Context, network, addr string) (net.Conn, error)
-	account  atomic.Pointer[gen.AgentAccount]
+	warned string
+	// hostSettings is held while the settings of a host's sshd change.
+	hostSettings sync.Mutex
+	// namesSaid is what was logged last of certificates that name the host,
+	// and namesRefused when sshd last refused one (applyNames).
+	namesSaid    string
+	namesRefused time.Time
+	dialSSHD     func(ctx context.Context, network, addr string) (net.Conn, error)
+	account      atomic.Pointer[gen.AgentAccount]
 	// life ends when Run does, which a run of the owner's dotfiles the
 	// control server asked for runs on (§7.20.1), dots waits for those
 	// runs, and dotEnd is the end of one no tunnel took yet.
@@ -701,6 +707,15 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 				return false
 			}
 			arrived()
+			if host {
+				if err := a.leaveNames(ctx, id); err != nil {
+					a.boot.release()
+					a.log.Warn("agent: holding the upgrade, since the host isn't ready for another release", slog.String("target", sv),
+						slog.String("error", err.Error()))
+					upgradeAt.Reset(leaveRetry)
+					return false
+				}
+			}
 			failed := a.upgrade(ctx, id, sv, func() {
 				stop()
 				_ = t.Close()

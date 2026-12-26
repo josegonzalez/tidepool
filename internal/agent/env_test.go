@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -73,6 +74,8 @@ type env struct {
 	dotfiles *gen.AgentDotfiles
 	// syncPush answers GET /agent/sync, 404 when empty.
 	syncPush string
+	// names answers POST /agent/host-names; a failure when nil.
+	names func(gen.AgentHostNames) (bool, error)
 	// messages are the control messages the agents sent, each its type
 	// and body.
 	messages []message
@@ -267,6 +270,22 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 				}
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(body))
+			})
+			r.Post("/agent/host-names", func(w http.ResponseWriter, r *http.Request) {
+				var body gen.AgentHostNames
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				e.mu.Lock()
+				names := e.names
+				e.mu.Unlock()
+				ok, err := false, errors.New("no answer")
+				if names != nil {
+					ok, err = names(body)
+				}
+				if err != nil {
+					server.WriteError(w, http.StatusBadGateway, "host_unanswered", err.Error())
+					return
+				}
+				server.WriteJSON(w, http.StatusOK, gen.AgentHostNamesAnswer{Accepted: ok})
 			})
 			r.Get("/agent/sync", func(w http.ResponseWriter, _ *http.Request) {
 				e.mu.Lock()
