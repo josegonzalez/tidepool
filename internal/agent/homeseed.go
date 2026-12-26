@@ -431,8 +431,9 @@ func runHomeWrite(ctx context.Context, self string, a gen.AgentAccount, home str
 	errOut := newTail(maxReportedError)
 	cmd.Stdout, cmd.Stderr = out, errOut
 	cmd.WaitDelay = commandWait
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	setProcessGroup(cmd)
+	// It removes the file it was writing, and says what it wrote.
+	askFirst(cmd, askedWait)
 	switch euid := os.Geteuid(); {
 	case euid == 0:
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: []uint32{}} // #nosec G115 -- checked above 0.
@@ -508,15 +509,32 @@ func (a *Agent) seedDownload(ctx context.Context, path string, w io.Writer, limi
 // seed written into their home, for the account of the agent's last
 // plan. A confirmed apply works out again what it overwrites: when that
 // is what the preview showed, it writes the seed; otherwise it
-// overwrites only the files the preview listed, and skips the rest.
+// overwrites only the files the preview listed, and skips the rest. An
+// apply that writes ends before a stop's final push, as a run of the
+// dotfiles does (startDotfiles).
 func (a *Agent) homeApply(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error) {
 	acct := a.account.Load()
 	if acct == nil || acct.Login == "" {
 		return homeseed.Result{}, errors.New("the server has no owner's account yet")
 	}
+	if prev != nil {
+		wctx, ended, err := a.startWriting(ctx)
+		if err != nil {
+			return homeseed.Result{}, err
+		}
+		defer ended()
+		ctx = wctx
+		if err := a.homeThere(ctx); err != nil {
+			return homeseed.Result{}, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, homeSeedTimeout)
 	defer cancel()
-	return applyPreviewed(ctx, a.boot.steps.seeder, *acct, prev)
+	res, err := applyPreviewed(ctx, a.boot.steps.seeder, *acct, prev)
+	if err != nil && errors.Is(context.Cause(ctx), errStopping) {
+		err = fmt.Errorf("%w, so the apply was ended and may have written only some of the files", errStopping)
+	}
+	return res, err
 }
 
 // applyPreviewed is homeApply for the seeder.

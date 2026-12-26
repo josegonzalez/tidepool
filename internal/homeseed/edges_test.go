@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSkipReasons(t *testing.T) {
@@ -108,4 +109,64 @@ func TestEntryPathDots(t *testing.T) {
 	if p, why := entryPath("././a/"); p != "a" || why != "" {
 		t.Errorf("entryPath = %q, %q", p, why)
 	}
+}
+
+// TestApplyRemovesOldLeftovers: a write removes from the folders it writes
+// into the files that writes that were killed left there, and nothing
+// else: not one that may still be written, nor what isn't such a file.
+func TestApplyRemovesOldLeftovers(t *testing.T) {
+	t.Parallel()
+	dir, root := openHome(t)
+	old := time.Now().Add(-time.Hour)
+	make := func(p string, at time.Time) string {
+		t.Helper()
+		full := filepath.Join(dir, p)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o700), os.WriteFile(full, []byte("s"), 0o600), os.Chtimes(full, at, at)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	gone := []string{make(tmpName(), old), make(".config/"+tmpName(), old)}
+	kept := []string{make(tmpName(), time.Now()), make(tmpPrefix+"notes", old), make("other/"+tmpName(), old), "link"}
+	link := tmpName()
+	kept[3] = link
+	if err := os.Symlink("nowhere", filepath.Join(dir, link)); err != nil {
+		t.Fatal(err)
+	}
+	data := seed(t, func(s *Stream) {
+		_ = s.File("a", 0o600, []byte("x"))
+		_ = s.File("b", 0o600, []byte("x"))
+		_ = s.File(".config/c", 0o600, []byte("x"))
+	})
+	if res, err := Apply(root, bytes.NewReader(data), Options{DryRun: true}); err != nil || res.WrittenCount != 3 {
+		t.Fatalf("dry run = %+v, %v", res, err)
+	}
+	for _, p := range gone {
+		if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
+			t.Errorf("a dry run: %v", err)
+		}
+	}
+	if res, err := Apply(root, bytes.NewReader(data), Options{}); err != nil || res.WrittenCount != 3 {
+		t.Fatalf("apply = %+v, %v", res, err)
+	}
+	for _, p := range gone {
+		if _, err := os.Lstat(filepath.Join(dir, p)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", p, err)
+		}
+	}
+	for _, p := range kept {
+		if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	// A folder that can't be listed, or a file that can't be looked at, is
+	// left as it is.
+	f, err := root.Open("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := applier{root: root}
+	a.clean("missing", f)
+	_ = f.Close()
+	a.clean(".", f)
 }

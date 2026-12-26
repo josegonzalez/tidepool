@@ -1,11 +1,14 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/posener/complete"
@@ -89,6 +92,11 @@ func (c *HomeWriteCommand) Run(args []string) int {
 		if out == nil {
 			out = os.Stdout
 		}
+		// Asked to end, as when the server stops, it ends as with a seed
+		// that is cut: no half written file stays in the home.
+		ctx, stop := signal.NotifyContext(c.Context, syscall.SIGTERM)
+		defer stop()
+		in = readUntil(ctx, in)
 		if c.remove {
 			return removeFiles(c.home, in, out)
 		}
@@ -105,6 +113,20 @@ func (c *HomeWriteCommand) Run(args []string) int {
 		res, err := homeseed.ApplyDir(c.home, in, o)
 		return errors.Join(err, json.NewEncoder(out).Encode(res))
 	})
+}
+
+// errAsked ends a home-write that was asked to end.
+var errAsked = errors.New("it was asked to end")
+
+// readUntil reads r until ctx ends, also while a read of it waits.
+func readUntil(ctx context.Context, r io.Reader) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		_, err := io.Copy(pw, r)
+		_ = pw.CloseWithError(err)
+	}()
+	context.AfterFunc(ctx, func() { _ = pw.CloseWithError(errAsked) })
+	return pr
 }
 
 // removeFiles removes the files the request read from in names, and

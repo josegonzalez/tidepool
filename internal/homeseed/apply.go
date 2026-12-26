@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // MaxListed is the most paths each list of a Result names; the counts
@@ -198,6 +199,23 @@ func (s *Stream) Close() error { return s.tw.Close() }
 // tmpPrefix starts the name of the file a write makes beside its path.
 const tmpPrefix = ".tidepool-seed-"
 
+// tmpStale is how much older than one just written the file of another
+// write is when that write is over, as one that was killed. It is longer
+// than a write may take (the agent's limit is 10 minutes), and a file
+// that is being written is never old.
+const tmpStale = 15 * time.Minute
+
+// tmpName is the name of a new file for a write.
+func tmpName() string { return tmpPrefix + rand.Text() }
+
+// tmpLen is the length of a tmpName.
+var tmpLen = len(tmpName())
+
+// IsTemp reports whether name, without its folder, is that of a file a
+// write makes beside its path, whose content isn't whole and may be a
+// part of a secret.
+func IsTemp(name string) bool { return len(name) == tmpLen && strings.HasPrefix(name, tmpPrefix) }
+
 // Apply writes the seed read from r into root, the home, or, for a dry
 // run, works out what it would write without changing anything. It
 // never follows a link: a file or directory whose path, or a parent of
@@ -300,6 +318,8 @@ type applier struct {
 	// written holds the files this run wrote, which a later entry for
 	// the same path doesn't count as overwriting.
 	written map[string]bool
+	// cleaned holds the folders whose old files of other writes are gone.
+	cleaned map[string]bool
 }
 
 // kind is what's at p: missing, a directory, a regular file, a link or
@@ -405,13 +425,14 @@ func (a *applier) file(p string, mode fs.FileMode, r io.Reader) error {
 		}
 		return drain()
 	}
-	tmp := path.Join(path.Dir(p), tmpPrefix+rand.Text())
+	tmp := path.Join(path.Dir(p), tmpName())
 	f, err := a.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		a.res.Skip(p, "writing: "+err.Error())
 		return drain()
 	}
 	_, copyErr := io.Copy(f, r)
+	a.clean(path.Dir(p), f)
 	werr := f.Chmod(mode.Perm())
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
@@ -439,6 +460,39 @@ func (a *applier) file(p string, mode fs.FileMode, r io.Reader) error {
 		a.noteOverwrite(p)
 	}
 	return nil
+}
+
+// clean removes from the folder dir, once in a run, the files that writes
+// that were killed left there: those that are tmpStale older than now, a
+// file just written there.
+func (a *applier) clean(dir string, now *os.File) {
+	if a.cleaned[dir] {
+		return
+	}
+	if a.cleaned == nil {
+		a.cleaned = map[string]bool{}
+	}
+	a.cleaned[dir] = true
+	at, err := now.Stat()
+	if err != nil {
+		return
+	}
+	// Not blocking: a pipe put in the folder's place never holds it up.
+	d, err := a.root.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = d.Close() }()
+	names, _ := d.Readdirnames(-1)
+	for _, name := range names {
+		if !IsTemp(name) {
+			continue
+		}
+		p := path.Join(dir, name)
+		if fi, err := a.root.Lstat(p); err == nil && fi.Mode().IsRegular() && at.ModTime().Sub(fi.ModTime()) >= tmpStale {
+			_ = a.root.Remove(p)
+		}
+	}
 }
 
 // noteOverwrite records a path overwritten.

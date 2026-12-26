@@ -108,18 +108,28 @@ func TestNoRefreshDuringTheFinalPush(t *testing.T) {
 func TestNoRefreshWhileAStopEndsOne(t *testing.T) {
 	t.Parallel()
 	a := newEnv(t, server.AgentLimits{}).newRunless(t)
-	canceled, done := make(chan struct{}), make(chan struct{})
-	a.secRun.Store(&secretsRun{cancel: func(error) { close(canceled) }, done: done})
+	ctx, ended, err := a.startWriting(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	began := make(chan func(error), 1)
 	go func() { began <- a.beginFinalPush(t.Context()) }()
-	<-canceled
+	<-ctx.Done()
+	if !errors.Is(context.Cause(ctx), errStopping) {
+		t.Errorf("the refresh was ended by %v", context.Cause(ctx))
+	}
 	for what, start := range map[string]func(context.Context, tunnel.Header) tunnel.DotfilesAnswer{
 		"secrets": a.startSecrets, "dotfiles": a.startDotfiles} {
 		if ans := start(t.Context(), tunnel.Header{Run: 1}); ans.Started || ans.Error != stoppingError {
 			t.Errorf("%s while a stop waits = %+v", what, ans)
 		}
 	}
-	close(done)
+	select {
+	case <-began:
+		t.Fatal("the stop didn't wait")
+	default:
+	}
+	ended()
 	(<-began)(errors.New("no push"))
 	a.boot.waitIdle(t.Context())
 }
@@ -157,6 +167,7 @@ func TestStopEndsTheNextRefresh(t *testing.T) {
 	})
 	ends := make(chan string, 2)
 	next := false
+	var over chan struct{}
 	a.out.use(onEnd{next: func(typ string) {
 		if typ != tunnel.MessageSecrets {
 			return
@@ -172,9 +183,13 @@ func TestStopEndsTheNextRefresh(t *testing.T) {
 	if ans := a.startSecrets(t.Context(), tunnel.Header{Run: 1}); !ans.Started {
 		t.Fatalf("the first refresh = %+v", ans)
 	}
-	one := a.secRun.Load()
+	a.stop.mu.Lock()
+	for one := range a.stop.writers {
+		over = one.done
+	}
+	a.stop.mu.Unlock()
 	close(first)
-	<-one.done
+	<-over
 	<-ends
 	select {
 	case <-asked:
@@ -183,7 +198,7 @@ func TestStopEndsTheNextRefresh(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	a.stopSecretsRefresh(ctx)
+	a.beginFinalPush(ctx)(errors.New("no push"))
 	select {
 	case end := <-ends:
 		if !strings.Contains(end, `"run":2`) || !strings.Contains(end, errStopping.Error()) {

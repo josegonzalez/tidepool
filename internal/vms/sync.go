@@ -1210,9 +1210,11 @@ func (s *Service) terminatePush(ctx context.Context, v VM, deferErr func(string)
 // goes to to, the state it was terminated from or, for a system
 // terminate, stopped, with attention as its message, audited as
 // vm.terminate_stopped. A stopped or failed server keeps its lease,
-// unpushed, and a failed one's cleanup is queued again.
+// unpushed, and a failed one's cleanup is queued again. The agent of one
+// that is bootstrapping again is told, as its plan names a new run.
 func (s *Service) putBack(ctx context.Context, v VM, to State, attention string) error {
-	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+	back := false
+	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		cur, err := get(ctx, tx, v.ID)
 		if err != nil || cur.State != StateTerminating {
 			return err
@@ -1224,7 +1226,9 @@ func (s *Service) putBack(ctx context.Context, v VM, to State, attention string)
 			sync_system = 0 WHERE id = ?`, attention, attention, v.ID); err != nil {
 			return err
 		}
-		unpushed := to == StateStopped || to == StateFailed
+		// A bootstrapping server's next run restores the home, or pushes
+		// what the server holds when it is unpushed.
+		unpushed := to != StateRunning
 		if _, err := tx.ExecContext(ctx, `UPDATE sync_homes SET final_since = NULL, unpushed = max(unpushed, ?)
 			WHERE user_id = ? AND lease_vm_id = ?`, unpushed, v.OwnerID, v.ID); err != nil {
 			return err
@@ -1241,8 +1245,17 @@ func (s *Service) putBack(ctx context.Context, v VM, to State, attention string)
 		if err := s.eventTx(ctx, tx, v.ID, "sync", attention); err != nil {
 			return err
 		}
+		back = true
 		return record(s.entry(ctx, cur, "vm.terminate_stopped", "terminate stopped: the home couldn't be pushed"))
 	})
+	if err != nil || !back || to != StateBootstrapping || s.refresh == nil {
+		return err
+	}
+	// Best effort: the agent reads its plan again now and then too.
+	if err := s.refresh(ctx, v.ID); err != nil {
+		s.log.Warn("vms: telling the agent of its new bootstrap run failed", "vm", v.ID, "error", agentReason(err))
+	}
+	return nil
 }
 
 // HeldServer is a stopped server holding its sync home's write lease
