@@ -253,6 +253,23 @@ func TestHostAccountsAgentAway(t *testing.T) {
 	h.want("the full sweep", "end ivy")
 }
 
+// A sweep that read the accounts before another one ended them asks the
+// agent for nothing.
+func TestSweepWithAnOldList(t *testing.T) {
+	t.Parallel()
+	h := newAccountEnv(t, true)
+	h.as("db-1", h.key, "ivy")
+	h.want("connecting", "make ivy with sudo")
+	old, err := h.accounts.guests(h.host.ID, "", false)
+	if err != nil || len(old) != 1 {
+		t.Fatalf("accounts = %+v, %v", old, err)
+	}
+	h.allow(permissions.Permissions{})
+	h.want("losing the account", "end ivy")
+	h.accounts.sweep(old)
+	h.want("the old list")
+}
+
 // A connection that fails leaves the account the sudo it had, so losing it
 // is still put right.
 func TestFailedConnectionKeepsSudoKnown(t *testing.T) {
@@ -524,15 +541,20 @@ func TestAdminsOwnAccountIsNamed(t *testing.T) {
 	}
 }
 
-// stuckStore has a revoked account on each of its hosts.
+// stuckStore has the revoked accounts of its list, and any one account it
+// is asked for.
 type stuckStore struct {
 	GuestStore
 	list []auth.Guest
 }
 
-func (s stuckStore) Guests(context.Context, string, string, bool) ([]auth.Guest, error) {
+func (s stuckStore) Guests(_ context.Context, host, user string, _ bool) ([]auth.Guest, error) {
+	if user != "" {
+		return []auth.Guest{{VMID: host, UserID: user, Login: user, RevokedAt: time.Now()}}, nil
+	}
 	return s.list, nil
 }
+
 func (stuckStore) GuestAccess(context.Context, string, string) (GuestAccess, error) {
 	return GuestAccess{}, nil
 }

@@ -535,14 +535,13 @@ func (g *GuestAccounts) end(ctx context.Context, a auth.Guest) {
 		return
 	}
 	defer unlock()
-	if a.Asked {
-		// A connection may have learned meanwhile what became of it.
-		list, err := g.guests(a.VMID, a.UserID, false)
-		if err != nil || len(list) == 0 {
-			return
-		}
-		a = list[0]
+	// Another sweep may have ended it since the list was read, and a
+	// connection may have learned what became of it.
+	list, err := g.guests(a.VMID, a.UserID, false)
+	if err != nil || len(list) == 0 {
+		return
 	}
+	a = list[0]
 	acc, err := g.o.Store.GuestAccess(ctx, a.UserID, a.VMID)
 	if err != nil {
 		log.Error("gateway: reading a guest's access", slog.String("error", err.Error()))
