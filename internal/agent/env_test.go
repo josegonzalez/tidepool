@@ -90,6 +90,16 @@ func (e *env) setPlan(status int, body string) {
 	e.planStatus, e.plan = status, body
 }
 
+// setPlanOf has GET /agent/bootstrap answer with p.
+func (e *env) setPlanOf(t *testing.T, p gen.AgentBootstrap) {
+	t.Helper()
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setPlan(http.StatusOK, string(b))
+}
+
 // sent are the messages of type typ the agents sent.
 func (e *env) sent(typ string) []string {
 	e.mu.Lock()

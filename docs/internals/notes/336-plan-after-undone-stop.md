@@ -6,7 +6,7 @@ An agent of a server that is terminating gets `404 unknown_server` for its plan 
 
 ## What was done
 
-An agent that is told there is no plan as its tunnel opens asks again, waiting from a second up to a minute between tries, until it gets one or the tunnel ends. §7.4.1 is updated.
+An agent that is told there is no plan as its tunnel opens asks again, waiting from a second up to a minute between tries, until it gets one or the tunnel ends, and asks at once when the control server tells it that its plan changed, as it does when it puts a server back to `bootstrapping`. §7.4.1 is updated.
 
 ## Why
 

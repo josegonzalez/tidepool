@@ -168,6 +168,11 @@ type syncer struct {
 	// server is terminating, and gives the way to reach it and the
 	// server's id.
 	ask func(ctx context.Context) (gen.AgentSyncPush, syncRequester, string, error)
+	// current, when set, is the way to the control server with the open
+	// tunnel's certificate, nil when no tunnel opened yet. The one the plan
+	// was read with may be of an earlier certificate, revoked by a renewal
+	// since, when the server has no plan any more.
+	current func() syncRequester
 	// quiesce, when set, ends what writes into the home before the push
 	// that comes before a stop or terminate, and keeps it from starting
 	// until the func it returns is called with the push's error.
@@ -275,6 +280,10 @@ func (s *syncer) id() string {
 
 // errNoSyncPlan means the agent has no sync home in its plan.
 var errNoSyncPlan = errors.New("the server's plan has no sync home")
+
+// errNoSyncAccount means there is no uid and gid but root's to run the
+// worker as.
+var errNoSyncAccount = errors.New("the account has no uid and gid to sync the home as")
 
 // lease reads or takes the server's role in the home's write lease.
 func (s *syncer) lease(ctx context.Context, req syncRequester, take bool) (gen.AgentSyncLease, error) {
@@ -425,7 +434,7 @@ func (s *syncer) restore(ctx context.Context) (string, error) {
 		return "", errNoSyncPlan
 	}
 	if uid <= 0 || gid <= 0 {
-		return "", errors.New("the account has no uid and gid to sync the home as")
+		return "", errNoSyncAccount
 	}
 	if err := s.push.lock(ctx); err != nil {
 		return "", errSyncUnderWay(err)
@@ -483,9 +492,16 @@ func (s *syncer) pushIfHolder(ctx context.Context, final bool) (bool, error) {
 			return false, fmt.Errorf("%w, and asking for its settings failed: %w", errNoSyncPlan, err)
 		}
 		plan, uid, gid, req, vmID = &p.Sync, p.Uid, p.Gid, r, id
+	} else if final && s.current != nil {
+		if r := s.current(); r != nil {
+			req = r
+		}
 	}
 	if plan == nil || req == nil {
 		return false, errNoSyncPlan
+	}
+	if uid <= 0 || gid <= 0 {
+		return false, errNoSyncAccount
 	}
 	if !final {
 		release, ok := s.holdUpgrade()
@@ -590,6 +606,16 @@ func (a *Agent) syncRequesterFor(cert *tls.Certificate) syncRequester {
 		defer cancel()
 		return a.do(rctx, method, path, cert, body, out, maxSyncResponse)
 	})
+}
+
+// tunnelRequester makes requests with the open tunnel's certificate
+// (syncer.current).
+func (a *Agent) tunnelRequester() syncRequester {
+	id := a.seedID.Load()
+	if id == nil {
+		return nil
+	}
+	return a.syncRequesterFor(&id.Cert)
 }
 
 // askSyncPush reads what a final push needs when there is no plan

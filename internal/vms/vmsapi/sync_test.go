@@ -30,7 +30,8 @@ const syncSpec = `{"provider": "fake", "image": "img", "regions": ["local"], "ho
 func (e *agentEnv) syncServer(t *testing.T) vms.VM {
 	t.Helper()
 	if e.Config.Storage.ObjectStorage.Endpoint == "" {
-		e.ObjectStorage(objstoretest.New(t, e.Clock.Now).Config(), "")
+		e.homes = objstoretest.New(t, e.Clock.Now)
+		e.ObjectStorage(e.homes.Config(), "")
 	}
 	tpl := e.CreateTemplate("synced", syncSpec)
 	v, job, err := e.Service.Create(e.Ctx, vms.Creator{UserID: vmstest.Ada, Username: "ada",

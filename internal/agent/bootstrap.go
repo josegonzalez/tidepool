@@ -885,12 +885,18 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 		if errors.Is(err, errNoPlan) {
 			// A server that is going away has none, and gets one again when
 			// its terminate is given up (§7.9.5), so the agent goes on
-			// asking.
+			// asking, and at once when the control server says so.
 			if !none {
 				a.log.Info("agent: the control server has no plan for this agent; asking again until it does")
 			}
 			none = true
-			a.sleep(ctx, wait.Next())
+			t := a.clock.NewTimer(wait.Next())
+			select {
+			case <-ctx.Done():
+			case <-a.refresh:
+			case <-t.C():
+			}
+			t.Stop()
 			continue
 		}
 		if err == nil {
