@@ -104,7 +104,7 @@ func TestExtractInput(t *testing.T) {
 
 func TestExtractSkipsBadLines(t *testing.T) {
 	t.Parallel()
-	long := `[1, "o", "` + strings.Repeat("x", maxEventLine) + `"]`
+	long := `[1, "o", "` + strings.Repeat("x", 1<<20) + `"]`
 	in := `{"version":2}` + "\n" + "not json\n" + `[1, "o"]` + "\n" + `["a", "o", "x"]` + "\n" + `[1, 2, "x"]` + "\n" +
 		`[1, "o", 3]` + "\n" + long + "\n" + `[2.5, "o", "kept\n"]` + "\r\n"
 	got, err := Extract(strings.NewReader(in), true, "")

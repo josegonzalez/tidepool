@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ type RecordingsDownloadCommand struct {
 	output string
 	retry  bool
 	clock  clock.Clock
+	// terminal reports whether a file is one.
+	terminal func(*os.File) bool
 }
 
 // Name returns the command's name.
@@ -42,8 +45,8 @@ func (c *RecordingsDownloadCommand) Examples() []command.Example {
 	return []command.Example{
 		{Description: "Download a recording to <id>.cast, fetching it from the archive if needed",
 			Command: fmt.Sprintf("%s %s r5kq2m3n4p", c.AppName(), c.Name())},
-		{Description: "Play a recording with asciinema",
-			Command: fmt.Sprintf("%s %s r5kq2m3n4p -o - | asciinema play -", c.AppName(), c.Name())},
+		{Description: "Write a recording to another program; `recordings play` plays one safely in a terminal",
+			Command: fmt.Sprintf("%s %s r5kq2m3n4p -o - | gzip > r5kq2m3n4p.cast.gz", c.AppName(), c.Name())},
 	}
 }
 
@@ -64,18 +67,13 @@ func (c *RecordingsDownloadCommand) FlagSet() *flag.FlagSet {
 func (c *RecordingsDownloadCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
 		id := arguments["recording"].StringValue()
-		ctx := c.commandContext()
-		resp, err := c.send(ctx, http.MethodGet, "/api/recordings/"+url.PathEscape(id)+".cast", nil, "application/x-asciicast")
-		if s, ok := errors.AsType[*apiStatus](err); ok && s.Code == "recording_archived" {
-			if _, err := rehydrate(ctx, &c.apiCommand, c.clock, id, true, c.retry, func(r gen.Recording) {
-				if c.output != "-" && !c.IsQuiet() {
-					c.Ui.Info(progressLine(r))
-				}
-			}); err != nil {
-				return err
-			}
-			resp, err = c.send(ctx, http.MethodGet, "/api/recordings/"+url.PathEscape(id)+".cast", nil, "application/x-asciicast")
+		if c.terminal == nil {
+			c.terminal = command.IsTerminal
 		}
+		if c.output == "-" && c.terminal(os.Stdout) {
+			return onTerminal(id)
+		}
+		resp, err := openCast(c.commandContext(), &c.apiCommand, c.clock, id, c.retry, c.output != "-" && !c.IsQuiet())
 		if err != nil {
 			return err
 		}
@@ -92,16 +90,80 @@ func (c *RecordingsDownloadCommand) Run(args []string) int {
 		}
 		f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 		if err != nil {
-			return command.NewUserError("can't write the recording: "+err.Error(), "")
+			return unwritten(err)
 		}
-		n, err := io.Copy(f, resp.Body)
-		if cerr := f.Close(); err == nil {
-			err = cerr
+		if c.terminal(f) {
+			_ = f.Close()
+			return onTerminal(id)
+		}
+		n, err := save(f, resp.Body, unwritten)
+		if cerr := f.Close(); err == nil && cerr != nil {
+			err = unwritten(cerr)
 		}
 		if err != nil {
-			return unreadable(err)
+			return err
 		}
 		c.Success(fmt.Sprintf("Wrote recording %s to %s (%d bytes)", id, path, n))
 		return nil
 	})
+}
+
+// onTerminal is the error for writing a recording to a terminal, which would
+// act on whatever it holds.
+func onTerminal(id string) error {
+	return command.NewUserError("a recording can hold sequences that act on your terminal, so it isn't written to one",
+		"Play it safely with `tidepool recordings play "+id+"`, or write it to a file.")
+}
+
+// unwritten is the error for a file the recording can't be written to.
+func unwritten(err error) error {
+	return command.NewUserError("can't write the recording: "+err.Error(), "")
+}
+
+// save copies a recording from the server to a file. An error of the file,
+// such as a full disk, is what failed makes of it.
+func save(file io.Writer, body io.Reader, failed func(error) error) (int64, error) {
+	w := &fileWriter{w: file}
+	n, err := io.Copy(w, body)
+	switch {
+	case w.err != nil:
+		return n, failed(w.err)
+	case err != nil:
+		return n, unreadable(err)
+	}
+	return n, nil
+}
+
+// fileWriter keeps the error of a write.
+type fileWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (f *fileWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	f.err = err
+	return n, err
+}
+
+// castType is the media type of a recording's file.
+const castType = "application/x-asciicast"
+
+// openCast asks for a recording's file, fetching it back from the archive
+// first when it isn't on the control server's disk, and saying how that goes
+// with progress. The caller closes the response.
+func openCast(ctx context.Context, c *apiCommand, clk clock.Clock, id string, retry, progress bool) (*http.Response, error) {
+	path := "/api/recordings/" + url.PathEscape(id) + ".cast"
+	resp, err := c.send(ctx, http.MethodGet, path, nil, castType)
+	if s, ok := errors.AsType[*apiStatus](err); !ok || s.Code != "recording_archived" {
+		return resp, err
+	}
+	if _, err := rehydrate(ctx, c, clk, id, true, retry, func(r gen.Recording) {
+		if progress {
+			c.Ui.Info(progressLine(r))
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return c.send(ctx, http.MethodGet, path, nil, castType)
 }

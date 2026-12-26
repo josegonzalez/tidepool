@@ -174,16 +174,25 @@ func (s steps) sshdKeyFiles(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for line := range strings.Lines(conf) {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "HostKey") && v != filepath.Join(s.stateDir, checkKeyName) {
-			out = append(out, v)
-		}
-	}
+	out := s.keyFiles(conf)
 	if len(out) == 0 {
 		return nil, errors.New("sshd names no host keys")
 	}
 	return out, nil
+}
+
+// keyFiles are the host keys that sshd's settings conf name, but for the
+// agent's own.
+func (s steps) keyFiles(conf string) []string {
+	// sshd names it from the root, also when the state directory isn't.
+	own, _ := filepath.Abs(filepath.Join(s.stateDir, checkKeyName))
+	var out []string
+	for line := range strings.Lines(conf) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "HostKey") && v != own {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // heartbeat reports the keys with a heartbeat: when they changed, and

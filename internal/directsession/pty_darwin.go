@@ -10,8 +10,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openPTY opens a new pseudo-terminal's controlling side and terminal.
-func openPTY() (ptm, pts *os.File, err error) {
+// OpenPTY opens a new pseudo-terminal's controlling side and terminal.
+func OpenPTY() (ptm, pts *os.File, err error) {
 	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, nil, err

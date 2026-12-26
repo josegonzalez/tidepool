@@ -112,6 +112,13 @@ func TestSSHDKeyFiles(t *testing.T) {
 			t.Errorf("%s: keys = %q", name, got)
 		}
 	}
+	own, err := filepath.Abs(filepath.Join("state", checkKeyName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (steps{stateDir: "state"}).keyFiles("hostkey " + own + "\nhostkey /srv/ssh/key\n"); !slices.Equal(got, []string{"/srv/ssh/key"}) {
+		t.Errorf("with a relative state directory: %q", got)
+	}
 	if got, err := (steps{sys: noSSHD{s.sys}}).sshdKeyFiles(t.Context()); got != nil || err == nil {
 		t.Errorf("without sshd: %q, %v", got, err)
 	}

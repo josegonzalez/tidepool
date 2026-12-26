@@ -284,7 +284,7 @@ func TestWrapLooksUpTheShell(t *testing.T) {
 func TestWrapPTYStartFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 1000)
-	ptm, pts, err := openPTY()
+	ptm, pts, err := OpenPTY()
 	if err != nil {
 		t.Skip("no pty:", err)
 	}
@@ -304,7 +304,7 @@ func TestWrapSignals(t *testing.T) {
 	// ended the session.
 	for sig, want := range map[syscall.Signal]string{syscall.SIGHUP: gateway.EndClient, syscall.SIGTERM: gateway.EndTarget} {
 		h := newHarness(t, 1000)
-		ptm, pts, err := openPTY()
+		ptm, pts, err := OpenPTY()
 		if err != nil {
 			t.Skip("no pty:", err)
 		}

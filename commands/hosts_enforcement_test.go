@@ -84,6 +84,11 @@ func TestEnforcementTextOfAgents(t *testing.T) {
 			t.Errorf("in a list %q, want %q", got, tc.short)
 		}
 	}
+	// Another host's report locks nobody out of one that isn't to be closed.
+	open := gen.Host{Mode: gen.HostModeAgent, Enforcement: &gen.HostEnforcement{Policy: &direct, ConfirmedAt: &at}}
+	if got := hostText(open); !strings.Contains(got, "Confirmed:") || strings.Contains(got, "no admin has accepted") {
+		t.Errorf("a host with direct_allowed = %q", got)
+	}
 	if got := loginsText(gen.Host{}); got != "" {
 		t.Errorf("a host that is gone = %q", got)
 	}

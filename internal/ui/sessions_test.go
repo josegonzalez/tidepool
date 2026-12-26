@@ -88,7 +88,8 @@ func TestSessionPage(t *testing.T) {
 	expectPage(t, w, http.StatusOK, "<title>bob on brave-otter · Tidepool</title>",
 		`<h1 id="session-heading">bob on <a href="/vms/`+v.ID+`">brave-otter</a></h1>`, "ssh via gateway", "· 1m0s",
 		"recording output&#43;input (incomplete)", "exited 3", `href="/api/recordings/r-s1.cast" download>Download .cast</a>`, "2.4 KiB",
-		`data-cast="/api/recordings/r-s1.cast"`, "vendor/asciinema-player.min.", "vendor/asciinema-player.", "session-incomplete")
+		`data-cast="/api/recordings/r-s1.cast"`, "vendor/asciinema-player.min.", "vendor/asciinema-player.", "session-incomplete",
+		"<code>tidepool recordings play r-s1</code>")
 	if got := w.Header().Get("Content-Security-Policy"); got != PlayerContentSecurityPolicy {
 		t.Errorf("policy %q", got)
 	}

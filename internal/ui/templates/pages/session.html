@@ -66,7 +66,7 @@
   <section class="card session-player-card" aria-label="Recording">
     {{- if .CastURL}}
     <div id="session-player" class="session-player" data-cast="{{.CastURL}}"{{with .StartAt}} data-start="{{.}}"{{end}} role="region" aria-label="Session recording player"></div>
-    <noscript><p class="muted session-waiting">The player needs JavaScript; download the .cast file to play it with asciinema.</p></noscript>
+    <noscript><p class="muted session-waiting">The player needs JavaScript. Without it, play the recording in a terminal with <code>tidepool recordings play {{.RecordingID}}</code>.</p></noscript>
     {{- else}}
     <p class="muted session-waiting" data-waiting>{{.Waiting}}</p>
     {{- end}}

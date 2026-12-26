@@ -457,7 +457,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	if h.PTY {
 		var pts *os.File
 		var err error
-		if ptm, pts, err = openPTY(); err != nil {
+		if ptm, pts, err = OpenPTY(); err != nil {
 			w.close(gateway.EndTarget)
 			return w.fail("the session's terminal couldn't be made: " + err.Error())
 		}
