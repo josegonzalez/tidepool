@@ -279,6 +279,8 @@ type hostConn struct {
 	own, sudo bool
 	// noSudo is set when the agent said that the host has no sudo to give.
 	noSudo bool
+	// hadSudo is set once the agent said that the account has sudo.
+	hadSudo bool
 	// notice, when set, is written into each session that starts a shell
 	// or a command.
 	notice string
@@ -401,10 +403,6 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 			return nil, err
 		}
 		if c.seeHost(gen, a) {
-			if a.IsOwn(t.Login) && a.Sudo {
-				// The agent is about to give it.
-				s.sudoGiven(u.ID, a.Host.ID)
-			}
 			s.watchGrant(c, u.ID, a)
 			nc, err := s.o.DialHost(ctx, a.Host)
 			if errors.Is(err, hosts.ErrAddressRefused) {
@@ -424,20 +422,21 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 // access is read again as the account is made, and a change after that
 // closes the connection (checkHost).
 func (s *Server) ownAccount(ctx context.Context, c *conn, u auth.User, t Target) error {
-	if h, ok := c.hostOf(); !ok || !h.own {
+	h, ok := c.hostOf()
+	if !ok || !h.own {
 		return nil
 	}
 	if s.o.HostAccount == nil {
 		return &Refusal{Code: CodeNotAllowed, Message: "this gateway makes no accounts on registered hosts"}
 	}
 	sudo, err := s.o.HostAccount(ctx, u, t)
-	if err != nil {
-		return err
+	if err == nil {
+		c.setSudo(sudo)
 	}
-	if c.setSudo(sudo); sudo {
-		s.sudoGiven(u.ID, t.Agent.ID)
+	if h.sudo || sudo {
+		s.sudoAnswered(u.ID, t.Agent.ID, sudo, err)
 	}
-	return nil
+	return err
 }
 
 // setSudo notes whether the user's own account, now made, has sudo, and
@@ -456,7 +455,7 @@ func (c *conn) setSudo(sudo bool) {
 
 // gainSudo notes that the user's access to their own account came to have
 // sudo while the connection is open: whatever has the agent give it, the
-// connection can use it then (sudoGiven).
+// connection can use it then (sudoAnswered).
 func (c *conn) gainSudo(a hosts.Access) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

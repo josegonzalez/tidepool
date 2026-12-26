@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -217,6 +218,74 @@ func TestSudoReachesOpenConnections(t *testing.T) {
 			waitClosed(t, second)
 		})
 	}
+}
+
+// TestSudoGrantWithoutSudo checks that a connection isn't taken to have
+// sudo once the agent said that the host has none, unless its account had
+// it before.
+func TestSudoGrantWithoutSudo(t *testing.T) {
+	t.Parallel()
+	for name, had := range map[string]bool{"never had it": false, "had it before": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newAccountEnv(t, false)
+			h.publish(`{"login_mode": "both", "sudo": true, "grant_expiry": "continue"}`)
+			first := h.mustDial("db-1", h.key)
+			tm := command(t, first, "hang")
+			h.grant("g1", "@self", true, time.Hour)
+			if had && !newWhoami(h.mustDial("db-1", h.key)) {
+				t.Fatal("a connection with sudo opens nothing")
+			}
+			h.agent.withoutSudo()
+			if !newWhoami(h.mustDial("db-1", h.key)) {
+				t.Fatal("a connection without sudo opens nothing")
+			}
+			if had {
+				h.clock.Advance(time.Hour)
+				tm.expect(`your grant for sudo on host "db-1" ended`)
+				waitClosed(t, first)
+				return
+			}
+			// Nor does a later check bring it back.
+			h.gw.HostChanged(h.host.ID)
+			for _, c := range h.gw.userConns(h.ivy.ID, "") {
+				h.gw.checkHost(h.ctx, c, h.ivy.ID)
+				if r, ok := c.hostOf(); !ok || r.sudo || r.grant.sudo != "" || len(r.grant.timers) > 0 {
+					t.Errorf("a connection counts as having sudo: %+v", r.grant)
+				}
+			}
+			h.clock.Advance(time.Hour)
+			if !newWhoami(first) {
+				t.Error("the first connection ended with a sudo it never had")
+			}
+		})
+	}
+}
+
+// TestSudoAfterAnError checks that an account counts as having sudo when
+// its agent failed, as it may have given it.
+func TestSudoAfterAnError(t *testing.T) {
+	t.Parallel()
+	h := newAccountEnv(t, false)
+	first := h.mustDial("db-1", h.key)
+	if !newWhoami(first) {
+		t.Fatal("the first connection opens nothing")
+	}
+	conns := h.gw.userConns(h.ivy.ID, "")
+	if len(conns) != 1 {
+		t.Fatalf("%d connections", len(conns))
+	}
+	h.grant("g1", "@self", true, time.Hour)
+	h.gw.sudoAnswered(h.ivy.ID, h.host.ID, false, nil)
+	if r, _ := conns[0].hostOf(); r.sudo {
+		t.Error("sudo on a host without it")
+	}
+	h.gw.sudoAnswered(h.ivy.ID, h.host.ID, false, errors.New("the answer was lost"))
+	if r, _ := conns[0].hostOf(); !r.sudo || r.hadSudo {
+		t.Errorf("after an error: sudo %v, had it %v", r.sudo, r.hadSudo)
+	}
+	h.clock.Advance(time.Hour)
+	waitClosed(t, first)
 }
 
 // TestLapsedThenSudo checks that a connection that went on after its grant

@@ -192,19 +192,31 @@ func (c *conn) use() (done func()) {
 	}
 }
 
-// sudoGiven notes that the user's own account on the host has sudo, or is
-// about to, on all of their open connections to it: sudo is the account's,
-// so a shell opened before can use it too, and ends when it is taken away.
-func (s *Server) sudoGiven(userID, hostID string) {
+// sudoAnswered notes on all of the user's open connections to their own
+// account on the host what came of asking its agent for sudo: sudo is the
+// account's, so a shell opened before can use it too, and ends when it is
+// taken away. After an error the agent may have given it. Where the host
+// has none to give, only connections whose account had it before still
+// count as having it, as a root shell can be open there.
+func (s *Server) sudoAnswered(userID, hostID string, sudo bool, err error) {
 	for _, c := range s.userConns(userID, "") {
 		c.mu.Lock()
-		gained := c.reg != nil && c.reg.seen && c.reg.own && c.reg.target.Agent.ID == hostID && !c.reg.sudo
-		if gained {
-			c.reg.sudo, c.reg.noSudo = true, false
+		h := c.reg
+		if h == nil || !h.seen || !h.own || h.target.Agent.ID != hostID {
+			c.mu.Unlock()
+			continue
 		}
+		had := h.sudo
+		switch {
+		case sudo || err != nil:
+			h.sudo, h.noSudo, h.hadSudo = true, false, h.hadSudo || err == nil
+		case !h.hadSudo:
+			h.sudo, h.noSudo = false, true
+		}
+		changed := h.sudo != had
 		c.mu.Unlock()
-		if gained {
-			// It may have been taken away again since.
+		if changed {
+			// The access may have changed again since.
 			s.checkHost(context.Background(), c, userID)
 		}
 	}
