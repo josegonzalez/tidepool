@@ -568,6 +568,10 @@ func (t *tap) start(kind, command string) error {
 	if t.started {
 		return nil
 	}
+	if t.ended {
+		// Nothing would end it.
+		return refuseStart
+	}
 	s, ctx := t.s, t.ctx
 	target := t.info.Target
 	ti, err := s.sink.lookup(ctx, t.info)
@@ -829,10 +833,10 @@ func (t *tap) target() audit.Target {
 func (t *tap) Close(reason string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.ended = true
 	if !t.started || t.suspended {
 		return
 	}
-	t.ended = true
 	if t.sniff != nil {
 		if t.sniff.quiet() && t.heldInput == 0 {
 			t.stopSniffing()

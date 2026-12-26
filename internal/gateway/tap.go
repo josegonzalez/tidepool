@@ -101,8 +101,8 @@ func (noTap) Input([]byte) error                 { return nil }
 func (noTap) Close(string)                       {}
 
 // openTap returns the watcher of a session channel of ss to t, which
-// slot limits.
-func (ss *session) openTap(ctx context.Context, t Target, slot *SessionSlot) SessionTap {
+// slot limits. used is called once the session ended.
+func (ss *session) openTap(ctx context.Context, t Target, slot *SessionSlot, used func()) SessionTap {
 	var st SessionTap = noTap{}
 	if ss.srv.o.Tap != nil {
 		if o := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip,
@@ -110,7 +110,7 @@ func (ss *session) openTap(ctx context.Context, t Target, slot *SessionSlot) Ses
 			st = o
 		}
 	}
-	return connTap{SessionTap: st, ss: ss, slot: slot}
+	return connTap{SessionTap: st, ss: ss, slot: slot, used: used}
 }
 
 // connTap is a session's watch with its connection, which tells close
@@ -120,6 +120,9 @@ type connTap struct {
 	SessionTap
 	ss   *session
 	slot *SessionSlot
+	// used, when set, stops counting the session as open on its
+	// connection (conn.use).
+	used func()
 }
 
 // Stderr passes the server's stderr to the watch's Stderr, or its Output
@@ -142,12 +145,44 @@ func (c connTap) Output(p []byte) error {
 	return c.SessionTap.Output(p)
 }
 
+// userChannel is a session's channel to its user whose stderr takes one
+// write at a time: the server's stderr and the gateway's notices both go
+// there, and concurrent writes to one stream would share a packet's buffer
+// in golang.org/x/crypto/ssh.
+type userChannel struct {
+	ssh.Channel
+	stderr *stderrOnce
+}
+
+func newUserChannel(ch ssh.Channel) userChannel {
+	return userChannel{ch, &stderrOnce{ReadWriter: ch.Stderr()}}
+}
+
+func (c userChannel) Stderr() io.ReadWriter { return c.stderr }
+
+type stderrOnce struct {
+	io.ReadWriter
+	mu sync.Mutex
+}
+
+func (s *stderrOnce) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ReadWriter.Write(p)
+}
+
 // tapped is a proxied session channel's watch: the user's channel, the
 // server's, and how the session ended.
 type tapped struct {
 	tap      SessionTap
 	down, up ssh.Channel
+	clk      clock.Clock
 	ended    sync.Once
+	// relayed is closed once both channels ended and nothing uses them any
+	// more, and letGo when end stops waiting for that. over is set once the
+	// watch was told the session ended, after which it sees nothing.
+	relayed, letGo chan struct{}
+	over           atomic.Bool
 	// userGone is set once the user's channel is closed, before that
 	// reaches the server; targetFirst when the server's side ended while
 	// the user's was open (targetEnded); byTap when the watch ended the
@@ -220,8 +255,12 @@ func (t *tapped) noticeWait(msg string) {
 }
 
 // waitTold waits, once the server's side ended because the gateway cut it
-// off, until the user was told why or the connection closed.
+// off or the watch ended the session, until the user was told why, the
+// connection closed or an end gave up on telling them.
 func (t *tapped) waitTold() {
+	if t.byTap.Load() {
+		t.ended.Do(func() {})
+	}
 	if told := t.told.Load(); told != nil {
 		<-*told
 	}
@@ -264,53 +303,58 @@ func (t *tapped) writeNotices() {
 // error that isn't a Refusal.
 const tapMessage = "the gateway couldn't record this session, so it ended"
 
-// end ends the session for err, which the watch returned: its message on
-// the user's stderr, exit status 1, and both channels closed. It waits
-// for the turn, so the answer to a request the user is waiting on
-// reaches them first.
+// limitEndWait is how long the end of a session waits for its user to be
+// told why and for the server to let go of it, before the session ends
+// without them.
+const limitEndWait = 5 * time.Second
+
+// end ends the session for err, which the watch returned or its slot did at
+// a limit. The server's side closes first and nothing more goes there, so
+// a client that doesn't read what it is sent gets no more time on the
+// server. Then the user gets err's message on their stderr, the answer to a
+// request they are waiting on, exit status 1 and the end of their channel.
+// A client that doesn't take those within limitEndWait, or a server that
+// doesn't let go of the session, is left behind (letGo): the session and
+// its recording end without them.
 func (t *tapped) end(err error) {
 	t.ended.Do(func() {
 		t.byTap.Store(true)
-		t.turn.Lock()
-		defer t.turn.Unlock()
-		t.tell(err)
-		t.finish()
+		timer := t.clk.NewTimer(limitEndWait)
+		// Not waited for: a tunnel that takes nothing holds it up.
+		go func() { _ = t.up.Close() }()
+		told := make(chan struct{})
+		go func() {
+			defer close(told)
+			t.tell(err)
+			// Closing the server's side fails a request that waits on its
+			// answer, so the turn comes, unless the server doesn't answer
+			// the close either. It is let go of whenever it comes.
+			t.turn.Lock()
+			defer t.turn.Unlock()
+			t.finish()
+		}()
+		select {
+		case <-told:
+			go func() {
+				defer timer.Stop()
+				select {
+				case <-t.relayed:
+				case <-timer.C():
+					t.leave()
+				}
+			}()
+		case <-timer.C():
+			t.leave()
+			go t.finish()
+		}
 	})
 }
 
-// limitEndWait is how long a session's limit, ending it, waits for the
-// turn before ending it anyway.
-const limitEndWait = 5 * time.Second
-
-// endLimit ends the session for err, which its slot returned at a limit,
-// as end does, but without waiting on the server: the message goes out
-// and the server's side is closed first, so a request waiting on its
-// answer fails rather than holding the turn, and a server that answers
-// nothing gets limitEndWait.
-func (t *tapped) endLimit(err error, clk clock.Clock) {
-	t.ended.Do(func() {
-		t.byTap.Store(true)
-		t.tell(err)
-		_ = t.up.Close()
-		got := make(chan struct{})
-		go func() {
-			t.turn.Lock()
-			close(got)
-		}()
-		timer := clk.NewTimer(limitEndWait)
-		select {
-		case <-got:
-			timer.Stop()
-			defer t.turn.Unlock()
-		case <-timer.C():
-			// The turn is let go of whenever it comes.
-			go func() {
-				<-got
-				t.turn.Unlock()
-			}()
-		}
-		t.finish()
-	})
+// leave has bridge end the session without waiting for its channels.
+func (t *tapped) leave() {
+	if t.letGo != nil {
+		close(t.letGo)
+	}
 }
 
 // tell writes why the session ended, err's message, on the user's
@@ -347,6 +391,9 @@ type tapWriter struct {
 func (w tapWriter) Write(p []byte) (int, error) {
 	if w.t.cut() {
 		w.t.short.Store(true)
+		return 0, io.EOF
+	}
+	if w.t.over.Load() {
 		return 0, io.EOF
 	}
 	if err := w.see(p); err != nil {
@@ -391,6 +438,10 @@ func (r tapReader) Read(p []byte) (int, error) {
 			if n > 0 {
 				t.short.Store(true)
 			}
+			return 0, io.EOF
+		}
+		if t.byTap.Load() {
+			// The session is ending: this doesn't reach the server.
 			return 0, io.EOF
 		}
 		if n > 0 {
@@ -544,5 +595,6 @@ func (t *tapped) close() {
 			reason = EndClient
 		}
 	}
+	t.over.Store(true)
 	t.tap.Close(reason)
 }

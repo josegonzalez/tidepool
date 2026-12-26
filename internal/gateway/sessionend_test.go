@@ -158,11 +158,11 @@ func TestEndLimitWaitsABoundedTime(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC))
 	down, up := &nopChannel{}, &nopChannel{}
-	tp := &tapped{tap: noTap{}, down: down, up: up}
+	tp := &tapped{tap: noTap{}, down: down, up: up, clk: clk}
 	tp.turn.Lock()
 	done := make(chan struct{})
 	go func() {
-		tp.endLimit(&Refusal{Message: "time is up"}, clk)
+		tp.end(&Refusal{Message: "time is up"})
 		close(done)
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -170,6 +170,12 @@ func TestEndLimitWaitsABoundedTime(t *testing.T) {
 	if err := clk.BlockUntil(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
+	// The message is written apart from the timer.
+	eventually(t, "the message", func() bool {
+		down.mu.Lock()
+		defer down.mu.Unlock()
+		return down.stderr.Len() > 0
+	})
 	clk.Advance(limitEndWait)
 	<-done
 	down.mu.Lock()
@@ -177,8 +183,9 @@ func TestEndLimitWaitsABoundedTime(t *testing.T) {
 		t.Errorf("stderr %q", got)
 	}
 	down.mu.Unlock()
-	if down.closed.Load() == 0 || up.closed.Load() == 0 || !tp.byTap.Load() {
-		t.Error("the session wasn't ended")
+	eventually(t, "both sides to be closed", func() bool { return down.closed.Load() > 0 && up.closed.Load() > 0 })
+	if !tp.byTap.Load() {
+		t.Error("the watch didn't end the session")
 	}
 	// The turn, given up, is taken by the end and let go of again.
 	tp.turn.Unlock()
@@ -189,4 +196,67 @@ func TestEndLimitWaitsABoundedTime(t *testing.T) {
 		defer tp.turn.Unlock()
 		return true
 	})
+}
+
+// chattyChannel is a server's channel that writes a lot on its stderr and
+// then ends.
+type chattyChannel struct {
+	nopChannel
+	left atomic.Int32
+}
+
+func (c *chattyChannel) Stderr() io.ReadWriter { return chattyStderr{c} }
+
+type chattyStderr struct{ c *chattyChannel }
+
+func (s chattyStderr) Read(p []byte) (int, error) {
+	if s.c.left.Add(-1) < 0 {
+		return 0, io.EOF
+	}
+	return copy(p, "x"), nil
+}
+func (s chattyStderr) Write(p []byte) (int, error) { return len(p), nil }
+
+// oneWriter is a user's channel that notes two writes to its stderr at once.
+type oneWriter struct {
+	nopChannel
+	writing  atomic.Bool
+	together atomic.Bool
+}
+
+func (c *oneWriter) Stderr() io.ReadWriter { return oneStderr{c} }
+
+type oneStderr struct{ c *oneWriter }
+
+func (s oneStderr) Read([]byte) (int, error) { return 0, io.EOF }
+func (s oneStderr) Write(p []byte) (int, error) {
+	if !s.c.writing.CompareAndSwap(false, true) {
+		s.c.together.Store(true)
+	}
+	time.Sleep(10 * time.Microsecond)
+	s.c.writing.Store(false)
+	return nopStderr{&s.c.nopChannel}.Write(p)
+}
+
+// The gateway's own lines and the server's stderr don't go to the user at the
+// same moment: golang.org/x/crypto/ssh has one packet buffer for both.
+func TestStderrTakesOneWriteAtATime(t *testing.T) {
+	t.Parallel()
+	up, down := &chattyChannel{}, &oneWriter{}
+	up.left.Store(200)
+	var notes []string
+	for range 200 {
+		notes = append(notes, "a note")
+	}
+	reqs := make(chan *ssh.Request)
+	close(reqs)
+	bridge(up, reqs, down, reqs, noTap{}, clock.Real{}, true, nil, notes...)
+	if down.together.Load() {
+		t.Error("two writes at once")
+	}
+	down.mu.Lock()
+	defer down.mu.Unlock()
+	if n := strings.Count(down.stderr.String(), "x"); n != 200 {
+		t.Errorf("%d of the server's 200 writes arrived", n)
+	}
 }

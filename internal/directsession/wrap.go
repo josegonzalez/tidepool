@@ -212,6 +212,19 @@ func (w *wrapper) fail(msg string) int {
 	return 1
 }
 
+// failSoon is fail, waiting at most stopGrace for a client that doesn't
+// read what it is sent.
+func (w *wrapper) failSoon(msg string) int {
+	told := make(chan int, 1)
+	go func() { told <- w.fail(msg) }()
+	select {
+	case status := <-told:
+		return status
+	case <-w.clk.After(stopGrace):
+		return 1
+	}
+}
+
 // accountShell is the account's shell: Shell, what the account's own
 // file or else ShellFile names when only root may change it, or the
 // first fallback shell that exists. Tidepool's own shell is never it.
@@ -581,7 +594,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 			// No part of the session runs on unrecorded.
 			w.cleanup(ctx, plan)
 			_ = w.stop(cmd, done)
-			return w.fail(msg)
+			return w.failSoon(msg)
 		case <-winches:
 			if ptm != nil {
 				if cols, rows, err := term.GetSize(int(w.o.Stdin.Fd())); err == nil {

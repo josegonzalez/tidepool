@@ -476,18 +476,20 @@ func (ct connTap) Close(reason string) {
 		ct.ss.c.sessionEnded(ct.slot)
 	}
 	ct.SessionTap.Close(reason)
+	if ct.used != nil {
+		ct.used()
+	}
 }
 
 // bind starts the timers of the session's slot: its warnings go to the
 // user's stderr, and its end ends the session as a refusal of the watch
-// does, with the message on stderr and exit status 1, without waiting
-// long on the server (endLimit).
+// does (tapped.end).
 func (t *tapped) bind() {
 	ct, ok := t.tap.(connTap)
 	if !ok || ct.slot == nil {
 		return
 	}
-	ct.slot.Start(t.notice, func(r *Refusal) { t.endLimit(r, ct.ss.srv.clock) })
+	ct.slot.Start(t.notice, func(r *Refusal) { t.end(r) })
 	t.bindNotices(ct)
 }
 
