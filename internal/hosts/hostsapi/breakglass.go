@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -105,6 +106,26 @@ func (a *api) breakGlass(w http.ResponseWriter, r *http.Request) {
 			server.WriteJSON(w, http.StatusCreated, useJSON(u))
 		}
 		return err
+	})
+}
+
+func (a *api) checkGlass(w http.ResponseWriter, r *http.Request) {
+	n, ok := newRequest(w, r)
+	if !ok {
+		return
+	}
+	a.withCaller(w, r, func(c hosts.Caller) error {
+		hs, err := a.svc.CheckBreakGlass(r.Context(), c, n)
+		if err != nil {
+			return err
+		}
+		audit.Skip(r.Context())
+		out := gen.BreakGlassCheck{Hosts: make([]gen.BreakGlassCheckHost, len(hs))}
+		for i, h := range hs {
+			out.Hosts[i] = gen.BreakGlassCheckHost{Id: h.ID, Name: h.Name, HaveAlready: h.Has}
+		}
+		server.WriteJSON(w, http.StatusOK, out)
+		return nil
 	})
 }
 

@@ -61,30 +61,9 @@ func (c *AccessRequestCommand) FlagSet() *flag.FlagSet {
 func (c *AccessRequestCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
 		host := arguments["host"]
-		if host.HasValue == (len(c.labels) > 0) {
-			return command.NewUsageError("pass a host or --label")
-		}
-		if c.duration == "" || c.reason == "" {
-			return command.NewUsageError("--duration and --reason are required")
-		}
-		d, err := config.ParseDuration(c.duration)
+		body, err := accessBody(host, c.labels, c.login, c.sudo, c.duration, c.reason)
 		if err != nil {
-			return command.NewUsageError("--duration %s", err)
-		}
-		if d%time.Second != 0 {
-			return command.NewUsageError("--duration must be in whole seconds")
-		}
-		body := gen.AccessRequestCreate{Login: c.login, Sudo: &c.sudo, Reason: c.reason, DurationSeconds: int64(d / time.Second)}
-		if host.HasValue {
-			name := host.StringValue()
-			body.Host = &name
-		} else {
-			set, err := parseLabels("label", c.labels)
-			if err != nil {
-				return err
-			}
-			l := gen.Labels(set)
-			body.Labels = &l
+			return err
 		}
 		var out gen.AccessRequest
 		if err := c.call(http.MethodPost, "/api/access-requests", body, &out); err != nil {
@@ -97,6 +76,37 @@ func (c *AccessRequestCommand) Run(args []string) int {
 		c.Ui.Output("Tidepool doesn't tell approvers yet, so ask one to look at it with: " + c.AppName() + " access show " + out.Id)
 		return nil
 	})
+}
+
+// accessBody is what access request and breakglass ask for: a login on the
+// host the argument names or on those with the labels.
+func accessBody(host command.Argument, labels []string, login string, sudo bool, duration, reason string) (body gen.AccessRequestCreate, err error) {
+	if host.HasValue == (len(labels) > 0) {
+		return body, command.NewUsageError("pass a host or --label")
+	}
+	if duration == "" || reason == "" {
+		return body, command.NewUsageError("--duration and --reason are required")
+	}
+	d, err := config.ParseDuration(duration)
+	if err != nil {
+		return body, command.NewUsageError("--duration %s", err)
+	}
+	if d%time.Second != 0 {
+		return body, command.NewUsageError("--duration must be in whole seconds")
+	}
+	body = gen.AccessRequestCreate{Login: login, Sudo: &sudo, Reason: reason, DurationSeconds: int64(d / time.Second)}
+	if host.HasValue {
+		name := host.StringValue()
+		body.Host = &name
+	} else {
+		set, err := parseLabels("label", labels)
+		if err != nil {
+			return body, err
+		}
+		l := gen.Labels(set)
+		body.Labels = &l
+	}
+	return body, nil
 }
 
 // accessLogin is a login as people read it.

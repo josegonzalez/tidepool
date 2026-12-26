@@ -112,7 +112,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [x] M11.1 host profiles, enrollment and labels
 - [x] M11.2 logins, accounts, sudo and enforcement
 - [x] M11.3 standing grants and just-in-time requests
-- [ ] M11.4 break-glass and reviews
+- [x] M11.4 break-glass and reviews
 - [ ] M11.5 health and deregistration
 - [ ] M11.6 hosts and access UI
 - [ ] M11.7 registered hosts end-to-end suite

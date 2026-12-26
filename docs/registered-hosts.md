@@ -151,13 +151,15 @@ A grant stops giving a login when its user may no longer ask for it, for instanc
 In an emergency a user can give themselves access without waiting for an approval, where the host's profile has `breakglass: true` and their permission sets have `break_glass: true`. Admins don't need the permission. It gives only a login they could [ask for](#asking-for-access), for a limited time and with a reason, and at most 10 times in an hour:
 
 ```bash
-curl -H "Authorization: Bearer $TIDEPOOL_TOKEN" --json '{"host": "db-1", "login": "root", "duration_seconds": 3600, "reason": "INC-412: the disk is full"}' \
-  https://tidepool.example.com/api/breakglass
+tidepool breakglass db-1 --login root --duration 1h --reason "INC-412: the disk is full"
+tidepool breakglass --label env=prod --sudo --duration 30m --reason INC-412
 ```
+
+The command shows every host the access is for, says on which of them you have it already, and asks you to confirm. What you can't have is refused before that question. `--yes` skips the question. With labels it covers the hosts that match now and allow it. The API token must be one you made yourself, with the scope `vm_control`, or `admin` to do it as an admin.
 
 > **Warning:** Tidepool messages nobody about it yet. Admins see it in their activity feed and as an open review, so tell one yourself.
 
-Sessions that depend on it are recorded with output and input, whatever the profile says. That includes data you pipe to a command, such as `ssh root+db-1@tidepool.example.com 'psql app' < dump.sql`: all of it is in the recording, with any secrets in it. Bytes that aren't text show there as `\xNN`. The environment variables your SSH client sends are in it too, with their values; a session that sends more than 100 of them, or more than 32 KiB, is refused. Copy large or secret files with `scp`, `sftp` or `rsync`, of which only the metadata is kept. If it gives your own account sudo, your open connections to that account close if they have sessions or forwards open, whatever the profile records, and you connect again. It ends like any other grant: by itself, or with `tidepool access revoke <grant>`.
+Sessions that depend on it are recorded with output and input, whatever the profile says. That includes data you pipe to a command, such as `ssh root+db-1@tidepool.example.com 'psql app' < dump.sql`: all of it is in the recording, with any secrets in it. Bytes that aren't text show there as `\xNN`. The environment variables your SSH client sends are in it too, with their values; a session that sends more than 100 of them, or more than 32 KiB, is refused. Copy large or secret files with `scp`, `sftp` or `rsync`, of which only the metadata is kept. If it gives your own account sudo, your open connections to that account close if they have sessions or forwards open, whatever the profile records, and you connect again. The same goes for the open connections to a login that you already have by an ordinary grant and break glass for. It ends like any other grant: by itself, or with `tidepool access revoke <grant>`.
 
 The recording doesn't have everything a user can do in that time. It leaves out:
 
@@ -168,7 +170,15 @@ The recording doesn't have everything a user can do in that time. It leaves out:
 
 > **Tip:** Keep `enforcement: gateway_only` in profiles with `breakglass: true`, so that everyone comes in through the gateway.
 
-Once it is over, an admin reviews each use as justified or not, going by the reason and the sessions the user had on the hosts in that time. `GET /api/admin/breakglass-reviews` lists the open reviews, the oldest first, and a `POST` to `/api/admin/breakglass-reviews/<grant>` completes one. Nobody reviews their own use, except an admin while they are the only one; the review then says so. Each review also names the other admins who were disabled, demoted or unlinked from their proxy identity in the 30 days before the grant and since, and who did it, and says how many of the sessions still run. With `grant_expiry: continue`, sessions can go on after the review is completed. The user sees the outcome in `GET /api/breakglass`, but not the notes.
+Once it is over, an admin reviews each use as justified or not, going by the reason and the sessions the user had on the hosts in that time:
+
+```bash
+tidepool access reviews
+tidepool access show-review <grant>
+tidepool access complete-review <grant> --outcome not_justified --notes "use the runbook"
+```
+
+`access reviews` lists the open reviews, the oldest first, and with `--completed` the others. Completing one is for good and takes an `admin` token that the admin made themselves. Nobody reviews their own use, except an admin while they are the only one; the review then says so. Each review also names the other admins who were disabled, demoted or unlinked from their proxy identity in the 30 days before the grant and since, and who did it, and says how many of the sessions still run, which `access complete-review` shows before it asks. With `grant_expiry: continue`, sessions can go on after the review is completed. The user sees the outcome in `GET /api/breakglass`, but not the notes.
 
 > **Note:** A use that wasn't justified has no consequences by itself. Take `break_glass` out of the user's permission sets if they shouldn't do it again, which also ends their break-glass grants that run.
 

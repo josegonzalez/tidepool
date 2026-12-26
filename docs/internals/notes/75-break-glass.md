@@ -18,6 +18,8 @@ A host in the API has `can_break_glass` for the caller, for what `can_request` l
 
 A review's session counts are read only for a single review, before the transaction that completes it: counting goes through all of the user's sessions. The admins who were made none come from the audit log, where `user.disable` and `user.proxy_unlink` now say `admin_lost` when the user was an admin.
 
+The commands are `breakglass`, `access reviews`, `access show-review` and `access complete-review`. The test of the command names refuses `access review` beside `access reviews` and `access revoke`, as too easy to confuse. `breakglass` lists the hosts it is for and what breaking the glass brings, and asks before it does, since an alarm by mistake costs the admins time. The hosts come from `POST /api/breakglass/check`, which runs the checks of the real request: what a host lets the caller ask for doesn't say where they have the login already and are covered too.
+
 `hosts.Service.OnBreakGlass` is where the messages to admins (§7.32) will start; nothing uses it yet. The card on the "Needs attention" page is #77's. Its API has the open reviews.
 
 §7.35.7, §10.1 and §13 are updated.

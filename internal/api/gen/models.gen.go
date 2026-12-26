@@ -4635,6 +4635,20 @@ type BreakGlassAdminLost struct {
 // BreakGlassAdminLostHow Whether they were disabled, given another role, or unlinked from the proxy identity that made them an admin.
 type BreakGlassAdminLostHow string
 
+// BreakGlassCheck defines model for BreakGlassCheck.
+type BreakGlassCheck struct {
+	// Hosts By name.
+	Hosts []BreakGlassCheckHost `json:"hosts"`
+}
+
+// BreakGlassCheckHost defines model for BreakGlassCheckHost.
+type BreakGlassCheckHost struct {
+	// HaveAlready Whether the caller has the login there, and sudo when they ask for it, without a grant.
+	HaveAlready bool   `json:"have_already"`
+	Id          string `json:"id"`
+	Name        string `json:"name"`
+}
+
 // BreakGlassHost defines model for BreakGlassHost.
 type BreakGlassHost struct {
 	Id   string `json:"id"`
@@ -9515,6 +9529,9 @@ type PublishTemplateJSONRequestBody = TemplatePublish
 
 // BreakGlassJSONRequestBody defines body for BreakGlass for application/json ContentType.
 type BreakGlassJSONRequestBody = AccessRequestCreate
+
+// CheckBreakGlassJSONRequestBody defines body for CheckBreakGlass for application/json ContentType.
+type CheckBreakGlassJSONRequestBody = AccessRequestCreate
 
 // StartCLILoginJSONRequestBody defines body for StartCLILogin for application/json ContentType.
 type StartCLILoginJSONRequestBody = CLILoginStart

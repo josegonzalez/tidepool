@@ -138,35 +138,18 @@ func (c Caller) mayHave(source string, h Host, s config.HostProfileSettings, log
 // is the API token they use, "" for none. The admins read of it in their
 // activity feed.
 func (s *Service) BreakGlass(ctx context.Context, by Caller, n NewRequest, tokenID string) (Use, error) {
-	if err := n.check(); err != nil {
-		return Use{}, err
-	}
-	// What they have already goes by the user, as the gateway does, and
-	// what they may do here by the token too.
-	user, err := s.whole(ctx, Caller{UserID: by.UserID, Admin: true})
+	user, c, r, err := s.glassFor(ctx, by, n)
 	if err != nil {
 		return Use{}, err
-	}
-	c := user
-	c.Admin = user.Admin && by.Admin
-	r := Request{UserID: c.UserID, Login: n.Login, Sudo: n.Sudo, Reason: n.Reason, Duration: n.Duration}
-	if n.Host == "" {
-		r.Selector = maps.Clone(n.Labels)
 	}
 	var g Grant
 	var ids []string
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-		hs, err := s.requestable(ctx, tx, c, n, r, SourceBreakglass)
+		hs, _, err := s.glassHosts(ctx, tx, user, c, n, r)
 		if err != nil {
 			return err
 		}
-		if err := s.needsGlass(ctx, tx, user, r, hs); err != nil {
-			return err
-		}
 		now := s.clock.Now().UTC()
-		if err := roomForGlass(ctx, tx, r.UserID, now); err != nil {
-			return err
-		}
 		token := ""
 		if tokenID != "" {
 			if err := tx.QueryRowContext(ctx, `SELECT name FROM api_tokens WHERE id = ?`, tokenID).Scan(&token); err != nil {
@@ -201,28 +184,88 @@ func (s *Service) BreakGlass(ctx context.Context, by Caller, n NewRequest, token
 	return uses[0], nil
 }
 
-// needsGlass refuses to break glass for what the user has on all of the
-// hosts without a grant: it would only raise an alarm.
-func (s *Service) needsGlass(ctx context.Context, q querier, user Caller, r Request, hs []Host) error {
+// GlassHost is a host that breaking glass would give access to. Has is set
+// when the user has it there already, without a grant.
+type GlassHost struct {
+	ID, Name string
+	Has      bool
+}
+
+// CheckBreakGlass returns the hosts that BreakGlass would give the caller
+// access to with n now, or the error it would return, and changes nothing.
+func (s *Service) CheckBreakGlass(ctx context.Context, by Caller, n NewRequest) ([]GlassHost, error) {
+	user, c, r, err := s.glassFor(ctx, by, n)
+	if err != nil {
+		return nil, err
+	}
+	var out []GlassHost
+	err = s.st.ReadTx(ctx, func(tx *sql.Tx) error {
+		hs, has, err := s.glassHosts(ctx, tx, user, c, n, r)
+		for i, h := range hs {
+			out = append(out, GlassHost{ID: h.ID, Name: h.Name, Has: has[i]})
+		}
+		return err
+	})
+	return out, err
+}
+
+// glassFor checks n, and returns whom it is for: user, by whom goes what
+// they have already, as at the gateway, and c, by whom goes what they may
+// do here, which the API token limits too.
+func (s *Service) glassFor(ctx context.Context, by Caller, n NewRequest) (user, c Caller, r Request, err error) {
+	if err := n.check(); err != nil {
+		return user, c, r, err
+	}
+	if user, err = s.whole(ctx, Caller{UserID: by.UserID, Admin: true}); err != nil {
+		return user, c, r, err
+	}
+	c = user
+	c.Admin = user.Admin && by.Admin
+	r = Request{UserID: c.UserID, Login: n.Login, Sudo: n.Sudo, Reason: n.Reason, Duration: n.Duration}
+	if n.Host == "" {
+		r.Selector = maps.Clone(n.Labels)
+	}
+	return user, c, r, nil
+}
+
+// glassHosts are the hosts that breaking glass for r gives access to, and
+// on which of them the user has it already. It refuses what they can't
+// have, what they have on all of them, and one use too many.
+func (s *Service) glassHosts(ctx context.Context, tx *sql.Tx, user, c Caller, n NewRequest, r Request) (hs []Host, has []bool, err error) {
+	if hs, err = s.requestable(ctx, tx, c, n, r, SourceBreakglass); err != nil {
+		return nil, nil, err
+	}
+	if has, err = s.haveAlready(ctx, tx, user, r, hs); err != nil {
+		return nil, nil, err
+	}
+	if !slices.Contains(has, false) {
+		// It would only raise an alarm.
+		return nil, nil, ErrHaveAccess
+	}
+	return hs, has, roomForGlass(ctx, tx, r.UserID, s.clock.Now().UTC())
+}
+
+// haveAlready reports on which of the hosts the user has what r asks for
+// without a grant.
+func (s *Service) haveAlready(ctx context.Context, q querier, user Caller, r Request, hs []Host) ([]bool, error) {
 	login := r.Login
 	if login == permissions.Self {
 		login = user.Login
 	}
-	for _, h := range hs {
+	has := make([]bool, len(hs))
+	for i, h := range hs {
 		p, err := s.hostProfile(ctx, q, h)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		made, err := madeLogins(ctx, q, h.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		a := accessOf(user, h, p, made, nil, s.clock.Now())
-		if !a.Allows(login) || r.Login == permissions.Self && !a.IsOwn(login) || r.Sudo && !a.Sudo {
-			return nil
-		}
+		has[i] = a.Allows(login) && (r.Login != permissions.Self || a.IsOwn(login)) && (!r.Sudo || a.Sudo)
 	}
-	return ErrHaveAccess
+	return has, nil
 }
 
 // roomForGlass refuses a use beyond those a user may make in an hour.
