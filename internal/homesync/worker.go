@@ -43,8 +43,8 @@ const (
 	progressRefill = time.Second
 )
 
-// maxWorkerError bounds the failure a worker reports, which goes into the
-// agent's log.
+// maxWorkerError bounds what Drive's errors say, which goes into the
+// agent's log and can hold anything the worker said.
 const maxWorkerError = 2 << 10
 
 // agentMessage is one line to the worker after the Job: the answer to a
@@ -133,8 +133,19 @@ func sometimes(now func() time.Time, f func()) func() {
 
 // Drive is the agent's side: it sends job to the worker's stdin, w,
 // answers its presigns with broker, and returns its result, read from
-// its stdout, r.
+// its stdout, r. Its error is cut to maxWorkerError.
 func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker) (Result, error) {
+	res, err := drive(ctx, job, w, r, broker)
+	if err != nil {
+		if msg := err.Error(); len(msg) > maxWorkerError {
+			err = errWorker{msg: strings.ToValidUTF8(msg[:maxWorkerError], "")}
+		}
+	}
+	return res, err
+}
+
+// drive is Drive with its errors whole.
+func drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker) (Result, error) {
 	lw := &lineWriter{w: w}
 	job.Progress = job.OnProgress != nil
 	gotOn := func() {
@@ -166,7 +177,7 @@ func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker
 		case m.Result != nil:
 			return *m.Result, nil
 		case m.Error != "":
-			return Result{}, errWorker{msg: strings.ToValidUTF8(m.Error[:min(len(m.Error), maxWorkerError)], "")}
+			return Result{}, errWorker{msg: m.Error}
 		}
 		var a agentMessage
 		signed, err := broker.Presign(ctx, m.Presign)

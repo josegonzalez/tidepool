@@ -328,3 +328,39 @@ func TestFinishingWorkerGetsAMoment(t *testing.T) {
 		})
 	}
 }
+
+// TestStoppingAgentKillsAFinishingWorker: a worker that is storing its
+// manifest gets no moment when the agent stops, also when a final push had
+// ended its push before.
+func TestStoppingAgentKillsAFinishingWorker(t *testing.T) {
+	t.Parallel()
+	for name, final := range map[string]bool{"stop": false, "final push, then stop": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The clock stands still, so finishWait never passes.
+			r := finishingRunner{op: homesync.Op{Op: objstore.OpPut, Key: homesync.ManifestKey}, asked: make(chan struct{})}
+			s, _ := newSyncer(r, clock.NewFake(time.Now()))
+			c := writerLease()
+			c.presign = func(gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+				return gen.AgentSyncPresign{}, nil
+			}
+			s.configure(t.Context(), testSyncPlan("/home/ada"), c.req, "vm-1")
+			s.stop()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			interval := make(chan error, 1)
+			go func() {
+				_, err := s.pushIfHolder(ctx, false)
+				interval <- err
+			}()
+			within(t, "the worker's question", r.asked)
+			if final {
+				defer s.ending()()
+			}
+			stop()
+			if err := within(t, "the killed worker", interval); err == nil {
+				t.Error("the push succeeded")
+			}
+		})
+	}
+}

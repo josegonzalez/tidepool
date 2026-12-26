@@ -212,10 +212,14 @@ var (
 	errPushStalled = fmt.Errorf("ended, as it got nowhere for %s; the next push goes on from the files it stored", pushStall)
 )
 
+// pushParent is the key of the context an interval's push began on, which
+// ends when the agent stops.
+type pushParent struct{}
+
 // yielding returns ctx for an interval's push, which a final push ends
 // (ending), and the func to call once the push is over.
 func (s *syncer) yielding(ctx context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, pushParent{}, ctx))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finals > 0 {
@@ -263,10 +267,17 @@ func (s *syncer) whileMoving(ctx context.Context) (context.Context, func(), func
 	}
 }
 
+// endedPush reports whether the agent ended the push of ctx for a final one
+// or as it got nowhere.
+func endedPush(ctx context.Context) bool {
+	c := context.Cause(ctx)
+	return errors.Is(c, errFinalPush) || errors.Is(c, errPushStalled)
+}
+
 // ended is err, or why the agent ended the push of ctx when it did.
 func ended(ctx context.Context, err error) error {
-	if c := context.Cause(ctx); err != nil && (errors.Is(c, errFinalPush) || errors.Is(c, errPushStalled)) {
-		return c
+	if err != nil && endedPush(ctx) {
+		return context.Cause(ctx)
 	}
 	return err
 }
@@ -458,8 +469,10 @@ func (s *syncer) run(ctx context.Context, op string, final bool, vmID string, pl
 }
 
 // work runs the worker, with push held, and kills it once ctx ends, or
-// finishWait later when it is storing its manifest or deleting files, but
-// for a final push, whose ctx is its limit. It gets no URL after ctx ended.
+// at most finishWait later when the agent ended the push (endedPush) while
+// the worker was storing its manifest or deleting files. An agent that stops
+// kills it at once, or it could outlive the agent. It gets no URL after ctx
+// ended.
 // work returns ctx's error when the worker hasn't ended soon after it was
 // killed, as one that another process of the owner's traces, which the
 // agent can't collect: nothing waits for it past its limit but the next
@@ -484,12 +497,13 @@ func (s *syncer) work(ctx context.Context, job homesync.Job, uid, gid int, broke
 		res, err = s.runner.Run(wctx, job, uid, gid, asked)
 	}()
 	waitDone(ctx, ended)
-	if finishing.Load() && !job.Final {
+	if parent, ok := ctx.Value(pushParent{}).(context.Context); ok && finishing.Load() && endedPush(ctx) {
 		late := s.clock.NewTimer(finishWait)
 		defer late.Stop()
 		select {
 		case <-ended:
 		case <-late.C():
+		case <-parent.Done():
 		}
 	}
 	kill()

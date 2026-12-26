@@ -184,6 +184,10 @@ func TestWorkerErrorIsCut(t *testing.T) {
 	if err := drive(homesync.Job{}, string(b)+"\n"); err == nil || len(err.Error()) != 2048 {
 		t.Errorf("an error of %d bytes", len(err.Error()))
 	}
+	digits := `{"result":{"files":` + strings.Repeat("9", 3<<20) + "}}\n"
+	if err := drive(homesync.Job{}, digits); err == nil || len(err.Error()) != 2048 || !strings.Contains(err.Error(), "answer isn't valid") {
+		t.Errorf("a number of 3 MiB: an error of %d bytes", len(err.Error()))
+	}
 	if err := drive(homesync.Job{}, `{"error":"no room"}`+"\n"); err == nil || err.Error() != "no room" {
 		t.Errorf("a short error: %v", err)
 	}
