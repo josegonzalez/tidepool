@@ -159,7 +159,7 @@ type ownerSteps struct {
 	// secMu holds one fetch of the server's secrets at a time: the
 	// bootstrap's secrets step, or a refresh the owner asked for
 	// (§7.19.2).
-	secMu sync.Mutex
+	secMu ctxLock
 	// stateDir keeps where the owner's secret files are (secretFilesName).
 	stateDir string
 	// now names a folder moved aside; the real time when nil.

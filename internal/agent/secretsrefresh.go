@@ -27,10 +27,10 @@ const secretsRefreshTimeout = 2 * time.Minute
 func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
 	if h.Probe {
-		if !o.secMu.TryLock() {
+		if !o.secMu.tryLock() {
 			return tunnel.DotfilesAnswer{Busy: true}
 		}
-		o.secMu.Unlock()
+		o.secMu.unlock()
 		// A refresh whose end is being sent, or that no tunnel took
 		// yet, isn't over for the control server: the end goes out now,
 		// and the next answer names the refresh and how it ended, as the
@@ -55,7 +55,7 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 	if err != nil {
 		return tunnel.DotfilesAnswer{Error: err.Error()}
 	}
-	if !o.secMu.TryLock() {
+	if !o.secMu.tryLock() {
 		ended()
 		return tunnel.DotfilesAnswer{Busy: true}
 	}
@@ -67,7 +67,7 @@ func (a *Agent) startSecrets(_ context.Context, h tunnel.Header) tunnel.Dotfiles
 		// secEndMu.
 		a.secEndMu.Lock()
 		a.secEnd, a.secLast = end, last
-		o.secMu.Unlock()
+		o.secMu.unlock()
 		a.secEndMu.Unlock()
 		a.sendSecretsEnd()
 	})
