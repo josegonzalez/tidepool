@@ -229,6 +229,9 @@ func (ss *session) run(ctx context.Context) {
 			// and ends at its target's longest session (sessions.go).
 			slot, err := ss.openSlot(ctx, t, opened)
 			if err != nil {
+				if r := (&Refusal{}); errors.As(err, &r) {
+					ss.c.refusal.CompareAndSwap(nil, r)
+				}
 				_ = nc.Reject(ssh.ResourceShortage, slotMessage(err))
 				return
 			}
@@ -275,7 +278,11 @@ func (ss *session) closed(ctx context.Context, t Target) {
 // its nested connection, and otherwise the server its user name names.
 func (ss *session) resolve(ctx context.Context) (Route, error) {
 	if ss.jumpTo == "" {
-		return ss.srv.o.Resolve(ctx, ss.user, ss.sconn.User())
+		r, err := ss.srv.o.Resolve(ctx, ss.user, ss.sconn.User())
+		if ss.c.hostID != "" {
+			return onlyHost(ss.c.hostID, r, err)
+		}
+		return r, err
 	}
 	r, found, err := ss.srv.o.Jump(ctx, ss.user, ss.jumpTo)
 	if err == nil && !found {

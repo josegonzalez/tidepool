@@ -5434,6 +5434,61 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/hosts/{id}/terminal:
+    parameters:
+      - $ref: "#/components/parameters/IDPath"
+    get:
+      operationId: openHostTerminal
+      tags: [Hosts]
+      summary: Open a web terminal on a registered host
+      description: |
+        Upgrades to a WebSocket carrying a web terminal session on a
+        registered host the caller can see (PRD §7.14, §13.6, §7.35.9),
+        as the account `login` there. It is routed as
+        `ssh <login>+<id>@gateway` with a terminal is, and to no other
+        host or server, and it is limited, recorded and closed as that is.
+        Whether the caller has the login is decided then, and a refusal is
+        written to the terminal as `tidepool: <reason>`, with exit status
+        1. The messages, their limits, the origin the request must come
+        from and who may open one are those of
+        `/api/vms/{id}/terminal`: an API token gets
+        `403 session_required`, and another origin `403 cross_origin`.
+      parameters:
+        - name: login
+          in: query
+          required: true
+          description: The login to use on the host.
+          schema:
+            type: string
+        - name: cols
+          in: query
+          required: false
+          description: The terminal's columns, 1-500; 80 when left out.
+          schema:
+            type: integer
+        - name: rows
+          in: query
+          required: false
+          description: The terminal's rows, 1-500; 24 when left out.
+          schema:
+            type: integer
+      responses:
+        "101":
+          description: The WebSocket opened.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/hosts/{id}/labels:
     patch:
       operationId: setHostLabels

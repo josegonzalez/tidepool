@@ -81,6 +81,25 @@ function singleKey(data) {
   return arrow ? { arrow: arrow[1] } : null;
 }
 
+// openLink opens a link that a program wrote in the terminal, once the user
+// agrees to its address. One to Tidepool itself isn't opened, since a page
+// here can act on the visit alone, and no other learns where it came from.
+function openLink(event, text) {
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return;
+  }
+  if (url.hostname === location.hostname) {
+    window.alert(`This link leads to Tidepool itself, so the terminal doesn't open it:\n\n${url.href}`);
+    return;
+  }
+  if (window.confirm(`Do you want to open this link? A program in the terminal wrote it.\n\n${url.href}`)) {
+    window.open(url.href, "_blank", "noopener,noreferrer");
+  }
+}
+
 function startTerminal() {
   const el = document.getElementById("terminal");
   if (!el || !window.Terminal || !window.FitAddon) {
@@ -96,6 +115,7 @@ function startTerminal() {
     cursorBlink: true,
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono"),
     fontSize: 14,
+    linkHandler: { activate: openLink },
     scrollback: 5000,
     theme: terminalTheme(el),
   });
@@ -221,13 +241,17 @@ function startTerminal() {
     const query = new URLSearchParams({ cols: String(term.cols), rows: String(term.rows) });
     // A shell on the server itself rather than its devcontainer.
     if (el.dataset.host === "true") query.set("host", "true");
+    // The login on a registered host.
+    if (el.dataset.login) query.set("login", el.dataset.login);
     const sock = new WebSocket(`${scheme}//${location.host}${el.dataset.socket}?${query}`);
     ws = sock;
     sock.binaryType = "arraybuffer";
+    // The WebSocket opens before the gateway has reached the machine, so it
+    // is connected once something comes from there.
+    let connected = false;
     // An earlier socket's events, arriving after Reconnect, are ignored.
     sock.addEventListener("open", () => {
       if (ws === sock) {
-        say("Connected");
         term.focus();
       }
     });
@@ -236,6 +260,10 @@ function startTerminal() {
         return;
       }
       if (typeof ev.data !== "string") {
+        if (!connected) {
+          connected = true;
+          say("Connected");
+        }
         term.write(new Uint8Array(ev.data));
         return;
       }
@@ -292,8 +320,23 @@ function startTerminal() {
   connect();
 }
 
+// askFirst starts the terminal once the user clicks Connect, where the
+// page asks (host-terminal.html), and at once elsewhere.
+function askFirst() {
+  const ask = document.querySelector("[data-terminal-ask]");
+  if (!ask) {
+    startTerminal();
+    return;
+  }
+  ask.querySelector("[data-terminal-connect]").addEventListener("click", () => {
+    ask.remove();
+    document.querySelector("[data-terminal-page]").hidden = false;
+    startTerminal();
+  });
+}
+
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", startTerminal);
+  document.addEventListener("DOMContentLoaded", askFirst);
 } else {
-  startTerminal();
+  askFirst();
 }

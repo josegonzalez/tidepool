@@ -9372,6 +9372,18 @@ type DeregisterHostParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 }
 
+// OpenHostTerminalParams defines parameters for OpenHostTerminal.
+type OpenHostTerminalParams struct {
+	// Login The login to use on the host.
+	Login string `form:"login" json:"login"`
+
+	// Cols The terminal's columns, 1-500; 80 when left out.
+	Cols *int `form:"cols,omitempty" json:"cols,omitempty"`
+
+	// Rows The terminal's rows, 1-500; 24 when left out.
+	Rows *int `form:"rows,omitempty" json:"rows,omitempty"`
+}
+
 // ListRunJobsParams defines parameters for ListRunJobs.
 type ListRunJobsParams struct {
 	// Owner Only the jobs of this user, by user id or username. A developer sees only their own.

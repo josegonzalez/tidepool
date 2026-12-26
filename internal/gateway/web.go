@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
 // WebRequest is a web terminal session to open (§7.14).
@@ -31,6 +32,11 @@ type WebRequest struct {
 	// Host asks for the server itself rather than its devcontainer
 	// (§7.20.3), as HostSuffix does.
 	Host bool
+	// HostID, when set, is the id of a registered host to connect to in
+	// place of Server, as the login Login there (§7.35.9). The gateway
+	// decides as it does for `ssh <login>+<id>@gateway`, and reaches no
+	// other target.
+	HostID, Login string
 }
 
 // WebSession is an open web terminal or mosh session. Read returns the
@@ -67,7 +73,13 @@ func (s *Server) OpenWeb(ctx context.Context, r WebRequest) (*WebSession, error)
 	if r.Host {
 		server += HostSuffix
 	}
-	return s.openMem(ctx, memRequest{via: viaWeb, user: r.User, ip: r.ClientIP, server: server, term: r.Term,
+	if r.HostID != "" {
+		if !permissions.ValidLogin(r.Login) {
+			return nil, &Refusal{Code: CodeNotAllowed, Message: "that is no login a host can have"}
+		}
+		server = r.Login + "+" + r.HostID
+	}
+	return s.openMem(ctx, memRequest{via: viaWeb, user: r.User, ip: r.ClientIP, server: server, hostID: r.HostID, term: r.Term,
 		cols: r.Cols, rows: r.Rows})
 }
 
@@ -78,6 +90,9 @@ type memRequest struct {
 	user   auth.User
 	ip     string
 	server string
+	// hostID is the registered host the session is for, when it is for
+	// one (WebRequest.HostID).
+	hostID string
 	// keyID and fp name the key that authenticated a mosh session's
 	// bootstrap; slot is the session slot it handed over.
 	keyID, fp  string
@@ -129,6 +144,10 @@ func (s *Server) openMem(ctx context.Context, r memRequest) (*WebSession, error)
 	w, err := startMem(client, r)
 	if err != nil {
 		_ = client.Close()
+		if r := c.refusal.Load(); r != nil {
+			// The session itself was refused, as one over the user's limit.
+			return nil, r
+		}
 		return nil, err
 	}
 	w.refusal = c.refusal.Load
@@ -138,7 +157,7 @@ func (s *Server) openMem(ctx context.Context, r memRequest) (*WebSession, error)
 // admitMem counts an in-memory connection as its user's, and its
 // goroutine in s.wg, or refuses it.
 func (s *Server) admitMem(ctx context.Context, raw net.Conn, r *memRequest) (*conn, error) {
-	c := &conn{srv: s, raw: raw, ip: r.ip, via: r.via, job: r.job, webCtx: ctx, slot: r.slot, closers: []func(){}}
+	c := &conn{srv: s, raw: raw, ip: r.ip, via: r.via, hostID: r.hostID, job: r.job, webCtx: ctx, slot: r.slot, closers: []func(){}}
 	s.mu.Lock()
 	switch {
 	case s.closed:

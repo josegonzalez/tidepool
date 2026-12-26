@@ -10,9 +10,12 @@
   height: calc(100dvh - var(--topbar-height) - 2 * var(--space-6));
   min-height: 240px;
 }
+.terminal-page[hidden] { display: none; }
 .terminal-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .terminal-head [hidden] { display: none; }
 .terminal-title { font-size: var(--text-lg); overflow-wrap: anywhere; }
+/* The logins to pick from before a terminal on a registered host. */
+.terminal-logins { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .terminal-screen {
   flex: 1 1 auto;
   min-height: 0;
@@ -31,6 +34,7 @@
     gap: var(--space-2);
   }
   .terminal-screen { padding: var(--space-1); border-radius: var(--radius-control); }
+  .terminal-other { display: inline-flex; align-items: center; min-height: var(--touch-target); }
   .terminal-keys {
     display: grid;
     grid-template-columns: repeat(6, 1fr);

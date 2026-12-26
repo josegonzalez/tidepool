@@ -346,6 +346,9 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(templatesPage+"/{id}/home-files", u.templateHomePage)
 			r.Post(templatesPage+"/{id}/home-files", u.saveTemplateHome)
 		}
+		if u.hosts != nil && u.terminal {
+			r.Get(hostsPage+"/{id}/terminal", u.hostTerminalPage)
+		}
 		if u.vms != nil {
 			r.Get(serversPage, u.serversList)
 			r.Get(serversPage+"/new", u.newServerPage)

@@ -200,6 +200,22 @@ func (c *connector) registeredHost(ctx context.Context, u auth.User, requested s
 	return r, true, err
 }
 
+// onlyHost is the route r, or its err, for a connection that asked for the
+// registered host with the id and a login there: any other target is
+// refused, as is a route with a connect flow, which such an address has
+// none of. An address that no longer names the host, as when it was just
+// deregistered, would otherwise go on to name one of the user's servers,
+// or one to create.
+func onlyHost(id string, r Route, err error) (Route, error) {
+	if err != nil && !errors.As(err, new(*Refusal)) {
+		return r, err
+	}
+	if r.Connect == nil && r.Target.Agent == (pki.Identity{Kind: pki.KindHost, ID: id}) {
+		return r, err
+	}
+	return Route{}, &Refusal{Code: CodeNoServer, Message: "you can no longer reach that host"}
+}
+
 // plainHost is the route to a host named without a login.
 func plainHost(a hosts.Access) (Route, error) {
 	name := a.Host.Name

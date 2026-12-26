@@ -52,6 +52,9 @@ type conn struct {
 	// and viaMosh for a mosh session's (mosh.go), which its bootstrap's
 	// SSH connection did. It is empty for an SSH client's.
 	via string
+	// hostID is the only registered host a web terminal's connection may
+	// be routed to, when it asked for one (onlyHost).
+	hostID string
 	// job is which of a job's sessions an in-memory connection that came
 	// viaJob carries: JobCommand or JobArtifacts.
 	job string
