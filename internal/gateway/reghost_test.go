@@ -142,7 +142,8 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 	h.svc.OnAccess(h.gw.HostChanged)
 	h.svc.OnAccess(h.accounts.Check)
 	h.auth.OnAccessChanged(h.accounts.AccessChanged)
-	t.Cleanup(h.accounts.Wait)
+	// A connection that closes can have the accounts checked.
+	h.stopped = append(h.stopped, h.accounts.Wait)
 	h.sshd.plain = true
 	h.caller = hosts.Caller{UserID: h.admin.ID, Admin: true}
 	var err error

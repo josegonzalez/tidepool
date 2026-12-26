@@ -304,6 +304,73 @@ func TestGrants(t *testing.T) {
 	}
 }
 
+// TestGrantOnGoneHost checks that a deregistered host, whose profile was
+// deleted since, keeps no grant from ending and nobody from revoking one.
+func TestGrantOnGoneHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	web, old := e.profile("web", jitOnly), e.profile("old", jitOnly)
+	e.agentHost("h1", "h1", web.ID, map[string]string{"env": "prod"})
+	e.agentHost("h2", "h2", old.ID, map[string]string{"env": "prod"})
+	e.madeBy(Caller{UserID: "u2", Perms: grants("env", "prod", "deploy")}, true, nil)
+	g := e.addGrant(Grant{Login: "deploy", ExpiresAt: start.Add(time.Hour)}, "h1", "h2")
+	gone := e.addGrant(Grant{Login: "deploy", ExpiresAt: start.Add(time.Hour)}, "h2")
+	if _, err := e.svc.Deregister(ctx, admin, "h2", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteProfile(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.svc.EndGrants(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := e.st.DB().Query(`SELECT actor_kind || ' ' || target_id FROM audit_events WHERE action = 'access.expire'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	n := 0
+	for rows.Next() {
+		var got string
+		if err := rows.Scan(&got); err != nil || got != "system h2" {
+			t.Errorf("audited %q, %v", got, err)
+		}
+		n++
+	}
+	if n != 2 {
+		t.Errorf("%d expiries audited", n)
+	}
+	approver := Caller{UserID: "u3", Perms: permissions.Permissions{ApproveAccess: []permissions.ApproveAccess{{}}}}
+	if _, err := e.svc.RevokeGrant(ctx, approver, gone.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("one for gone hosts alone, as an approver: %v", err)
+	}
+	if _, err := e.svc.RevokeGrant(ctx, admin, gone.ID); !errors.Is(err, ErrGrantOver) {
+		t.Errorf("one for gone hosts alone, as an admin: %v", err)
+	}
+	if _, err := e.svc.RevokeGrant(ctx, approver, g.ID); err != nil {
+		t.Errorf("one for a host that is left: %v", err)
+	}
+}
+
+// TestGrantAfterClockSetBack checks that a grant that was seen to have
+// ended stays so when the clock had jumped ahead.
+func TestGrantAfterClockSetBack(t *testing.T) {
+	t.Parallel()
+	now := start
+	g := Grant{StartsAt: start, ExpiresAt: start.Add(time.Hour), endedAt: start.Add(time.Hour)}
+	s := config.HostProfileSettings{JITMaxDuration: config.Duration(8 * time.Hour)}
+	if g.active(s, now) || g.lapsed(s, now) {
+		t.Error("a grant that ended counts again")
+	}
+	s.GrantExpiry = ExpiryContinue
+	if g.active(s, now) || !g.lapsed(s, now) {
+		t.Error("a grant that ended counts again, or its sessions don't go on")
+	}
+}
+
 // TestGrantFailures checks that what can't be read or written changes
 // nothing and gives nobody access.
 func TestGrantFailures(t *testing.T) {

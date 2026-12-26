@@ -61,21 +61,19 @@ func (g Grant) end(s config.HostProfileSettings) time.Time {
 	if most := g.StartsAt.Add(s.JITMaxDuration.Std()); most.Before(end) {
 		end = most
 	}
-	if !g.endedAt.IsZero() && g.endedAt.Before(end) {
-		end = g.endedAt
-	}
 	return end
 }
 
-// active reports whether the grant counts at now.
+// active reports whether the grant counts at now. One that was seen to have
+// ended doesn't, also when the clock was set back since.
 func (g Grant) active(s config.HostProfileSettings, now time.Time) bool {
-	return g.RevokedAt.IsZero() && !now.Before(g.StartsAt) && now.Before(g.end(s))
+	return g.RevokedAt.IsZero() && g.endedAt.IsZero() && !now.Before(g.StartsAt) && now.Before(g.end(s))
 }
 
 // lapsed reports whether the grant ended by itself on a host whose
 // profile lets the open sessions go on.
 func (g Grant) lapsed(s config.HostProfileSettings, now time.Time) bool {
-	return g.RevokedAt.IsZero() && s.GrantExpiry == ExpiryContinue && !now.Before(g.end(s))
+	return g.RevokedAt.IsZero() && s.GrantExpiry == ExpiryContinue && (!g.endedAt.IsZero() || !now.Before(g.end(s)))
 }
 
 // grantsFor reads the user's grants that cover the host, those that ended
@@ -171,8 +169,8 @@ func (s *Service) addGrantTx(ctx context.Context, tx *sql.Tx, g Grant, hostIDs [
 	return g, s.rec.RecordTx(ctx, tx, audit.Entry{Action: "access.grant", Target: grantTarget(g), After: grantView(g, hostIDs)})
 }
 
-// grantHosts are the hosts the grant was given for, with those it has
-// ended on.
+// grantHosts are the hosts the grant was given for, with how many of them
+// it has ended on.
 func grantHosts(ctx context.Context, q querier, id string) (ids []string, ended int, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT host_id, ended_at IS NOT NULL FROM access_grant_hosts WHERE grant_id = ? ORDER BY host_id`, id)
 	if err != nil {
@@ -260,14 +258,24 @@ func mayApprove(c Caller, h Host, p Profile) bool {
 		c.Perms.CanApprove(h.LabelMap()) && slices.Contains(p.Settings.Approvers, "label_approvers")
 }
 
-func (s *Service) approvesAll(ctx context.Context, q querier, c Caller, ids []string) (bool, error) {
+// approvesAll reports whether the caller may approve for all of the hosts
+// that are still registered, and there are some.
+func (s *Service) approvesAll(ctx context.Context, q querier, c Caller, ids []string) (some bool, err error) {
 	for _, id := range ids {
 		h, p, err := s.hostAndProfile(ctx, q, id)
-		if err != nil || !mayApprove(c, h, p) {
+		if err != nil {
 			return false, err
 		}
+		if h.State != StateActive {
+			// The grant gives nothing there any more.
+			continue
+		}
+		if !mayApprove(c, h, p) {
+			return false, nil
+		}
+		some = true
 	}
-	return len(ids) > 0, nil
+	return some, nil
 }
 
 func (s *Service) anyContinues(ctx context.Context, q querier, ids []string) (bool, error) {
@@ -283,10 +291,15 @@ func (s *Service) anyContinues(ctx context.Context, q querier, ids []string) (bo
 	return false, nil
 }
 
+// hostAndProfile reads the host with its profile, and a deregistered one
+// without, whose profile may be deleted.
 func (s *Service) hostAndProfile(ctx context.Context, q querier, id string) (Host, Profile, error) {
 	h, err := getHost(ctx, q, id)
 	if err != nil {
 		return Host{}, Profile{}, err
+	}
+	if h.State != StateActive {
+		return h, Profile{}, nil
 	}
 	p, err := s.hostProfile(ctx, q, h)
 	return h, p, err
@@ -343,7 +356,11 @@ func (s *Service) endGrant(ctx context.Context, id, hostID string) (ended bool, 
 			return err
 		}
 		now, end := s.clock.Now().UTC(), g.ExpiresAt
-		if len(p.Problems) == 0 {
+		switch {
+		case h.State != StateActive:
+			// It ended with the host.
+			end = minTime(end, now)
+		case len(p.Problems) == 0:
 			end = g.end(p.Settings)
 		}
 		if now.Before(end) {
@@ -353,9 +370,16 @@ func (s *Service) endGrant(ctx context.Context, id, hostID string) (ended bool, 
 			return err
 		}
 		ended = true
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "access.expire", Target: hostTarget(h), Before: grantView(g, []string{hostID})})
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &audit.System, Action: "access.expire", Target: hostTarget(h), Before: grantView(g, []string{hostID})})
 	})
 	return ended && err == nil, err
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // grantsEvery is how often RunGrants looks for grants that ended.

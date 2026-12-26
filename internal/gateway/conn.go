@@ -118,6 +118,8 @@ type conn struct {
 	// regGen counts the changes to its access. Both are guarded by mu.
 	reg    *hostConn
 	regGen uint64
+	// uses counts what is open on the connection (use), guarded by mu.
+	uses int
 	// host is set once the connection hopped to the server itself
 	// rather than its devcontainer (§7.20.3).
 	host bool
@@ -770,6 +772,8 @@ const (
 	auditConnect     = "gateway.connect"
 	auditRefuse      = "gateway.refuse"
 	auditAuthFailure = "gateway.auth_failure"
+	// auditGrant is an open connection that came to depend on a grant.
+	auditGrant = "gateway.grant"
 )
 
 // audit records one gateway entry; a code makes it a failure. Refusals

@@ -277,6 +277,8 @@ type hostConn struct {
 	host hosts.Host
 	// own is set for the user's own account, and sudo when it has it.
 	own, sudo bool
+	// noSudo is set when the agent said that the host has no sudo to give.
+	noSudo bool
 	// notice, when set, is written into each session that starts a shell
 	// or a command.
 	notice string
@@ -399,6 +401,10 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 			return nil, err
 		}
 		if c.seeHost(gen, a) {
+			if a.IsOwn(t.Login) && a.Sudo {
+				// The agent is about to give it.
+				s.sudoGiven(u.ID, a.Host.ID)
+			}
 			s.watchGrant(c, u.ID, a)
 			nc, err := s.o.DialHost(ctx, a.Host)
 			if errors.Is(err, hosts.ErrAddressRefused) {
@@ -425,10 +431,13 @@ func (s *Server) ownAccount(ctx context.Context, c *conn, u auth.User, t Target)
 		return &Refusal{Code: CodeNotAllowed, Message: "this gateway makes no accounts on registered hosts"}
 	}
 	sudo, err := s.o.HostAccount(ctx, u, t)
-	if err == nil {
-		c.setSudo(sudo)
+	if err != nil {
+		return err
 	}
-	return err
+	if c.setSudo(sudo); sudo {
+		s.sudoGiven(u.ID, t.Agent.ID)
+	}
+	return nil
 }
 
 // setSudo notes whether the user's own account, now made, has sudo, and
@@ -439,7 +448,21 @@ func (c *conn) setSudo(sudo bool) {
 	if c.reg.sudo && !sudo {
 		c.reg.notice = fmt.Sprintf("your account on host %q should have sudo, but sudo isn't installed there", c.reg.target.Name)
 	}
-	c.reg.sudo = c.reg.sudo && sudo
+	c.reg.sudo, c.reg.noSudo = c.reg.sudo && sudo, c.reg.sudo && !sudo
+	if !sudo {
+		c.reg.grant.sudo = ""
+	}
+}
+
+// gainSudo notes that the user's access to their own account came to have
+// sudo while the connection is open: whatever has the agent give it, the
+// connection can use it then (sudoGiven).
+func (c *conn) gainSudo(a hosts.Access) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg.own && a.Sudo && !c.reg.noSudo {
+		c.reg.sudo = true
+	}
 }
 
 // PolicyTap is a SessionTap that knows the recording policy of the
@@ -511,8 +534,7 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	// A grant that ended can leave what is open to go on.
 	login := h.target.Login
 	goesOn := !a.Allows(login) && h.seen && a.Continues(h.grant.login, login)
-	noSudo := h.sudo && !a.Sudo
-	sudoGoesOn := noSudo && (goesOn || a.Continues(h.grant.sudo, login))
+	ended := !h.grant.ends.IsZero() && !s.clock.Now().Before(h.grant.ends)
 	switch {
 	case errors.Is(err, hosts.ErrNotFound):
 		why = "the host is gone or the user no longer sees it"
@@ -522,7 +544,7 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 		says = fmt.Sprintf("your access to host %q couldn't be checked", name)
 		s.log.Error("gateway: reading a user's access to a host", slog.String("host", h.target.Agent.ID),
 			slog.String("error", err.Error()))
-	case !a.Allows(login) && !goesOn && !h.grant.ends.IsZero() && !s.clock.Now().Before(h.grant.ends):
+	case !a.Allows(login) && !goesOn && ended:
 		why = "the user's grant for the host ended"
 		says = fmt.Sprintf("your grant for %s on host %q ended", shown(login), name)
 	case !a.Allows(login) && !goesOn:
@@ -535,7 +557,12 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	case h.own != a.IsOwn(login) && !goesOn:
 		why = "the login is no longer the account it was"
 		says = fmt.Sprintf("the login %s on host %q is no longer the account it was", shown(h.target.Login), name)
-	case noSudo && !sudoGoesOn:
+	// Also where the login goes on: a root shell that is open would keep
+	// root with no end.
+	case h.sudo && !a.Sudo && h.grant.sudo != "" && ended:
+		why = "the user's grant for sudo on the host ended"
+		says = fmt.Sprintf("your grant for sudo on host %q ended", name)
+	case h.sudo && !a.Sudo:
 		why = "the user no longer has sudo on the host"
 		says = fmt.Sprintf("you no longer have sudo on host %q", name)
 	case a.Host.Mode != h.host.Mode || a.Host.Address != h.host.Address || a.Host.Port != h.host.Port:
@@ -546,12 +573,13 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 		says = fmt.Sprintf("more of the sessions on host %q is recorded now", name)
 	}
 	if why == "" && h.seen {
-		if goesOn || sudoGoesOn {
-			s.grantLapsed(c, goesOn)
+		if goesOn {
+			s.grantLapsed(c)
+			return
 		}
-		if !goesOn {
-			s.watchGrant(c, userID, a)
-		}
+		c.gainSudo(a)
+		s.watchGrant(c, userID, a)
+		s.auditGrants(ctx, c)
 	}
 	if why == "" || !c.cutOff() {
 		return

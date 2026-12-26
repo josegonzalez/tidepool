@@ -102,9 +102,9 @@ func (a Access) Grants(login string) (forLogin, forSudo string) {
 }
 
 // Continues reports whether the sessions the user opened as login with
-// the grant go on, though it ended, or gave them sudo with it: nothing new
-// may be opened then, and sudo is gone, or a session left open would have
-// root with no end. Anything else that takes the login away, such as the
+// the grant go on, though it ended: nothing new may be opened then, and
+// those that had sudo end, or a root shell left open would have no end.
+// Anything else that takes the login away, such as the
 // grant's revocation or a changed profile, ends them.
 func (a Access) Continues(grant, login string) bool {
 	l, ok := a.lapsed[grant]

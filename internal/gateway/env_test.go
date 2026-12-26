@@ -77,6 +77,8 @@ type env struct {
 	// shared with, through guestAgent (sharing_test.go).
 	guests     *GuestAccounts
 	guestAgent *fakeGuestAgent
+	// stopped are called once the gateway stopped, before the hub does.
+	stopped []func()
 }
 
 type envConfig struct {
@@ -222,6 +224,9 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		cancel()
 		if err := <-e.served; err != nil {
 			t.Errorf("Serve = %v", err)
+		}
+		for _, fn := range e.stopped {
+			fn()
 		}
 		e.hub.Close()
 	})

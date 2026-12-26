@@ -92,19 +92,25 @@ func TestGrantContinues(t *testing.T) {
 	t.Parallel()
 	h := newAccountEnv(t, false)
 	h.publish(`{"standing_access": false, "login_mode": "both", "sudo": true, "grant_expiry": "continue"}`)
-	h.grant("g1", "@self", true, time.Hour)
+	h.grant("g1", "@self", false, time.Hour)
 	h.want("before")
 	c := h.mustDial("ivy+db-1", h.key)
 	tm := command(t, c, "hang")
-	h.want("connecting", "make ivy with sudo")
+	idle := h.mustDial("ivy+db-1", h.key)
+	if !newWhoami(idle) {
+		t.Error("a second connection opens nothing")
+	}
+	h.want("connecting", "make ivy", "make ivy")
 	h.clock.Advance(59 * time.Minute)
 	tm.expect("nothing new can be opened on this connection then")
 	h.clock.Advance(time.Minute)
-	tm.expect("what is open goes on, but nothing new can be opened, and sudo is gone")
+	tm.expect("what is open goes on, but nothing new can be opened")
+	// One with nothing open on it would only keep the account.
+	waitClosed(t, idle)
 	if err := h.svc.EndGrants(h.ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.want("after its end", "make ivy")
+	h.want("after its end")
 	if newWhoami(c) {
 		t.Error("a new session was opened after the grant ended")
 	}
@@ -116,8 +122,10 @@ func TestGrantContinues(t *testing.T) {
 	if n := strings.Count(h.logs.String(), "goes on after its grant ended"); n != 1 {
 		t.Errorf("logged %d times", n)
 	}
-	// Its account ends with the last session.
-	_ = c.Close()
+	// The connection ends with its last session, though its client keeps it
+	// open, and the account with it.
+	_ = tm.s.Close()
+	waitClosed(t, c)
 	eventually(t, "the connection's end", func() bool { return len(h.gw.GrantsInUse(h.ivy.ID, h.host.ID)) == 0 })
 	eventually(t, "the account's end", func() bool {
 		h.agent.mu.Lock()
@@ -146,8 +154,9 @@ func TestOldGrantKeepsNothingOpen(t *testing.T) {
 func TestSudoGrantEnds(t *testing.T) {
 	t.Parallel()
 	for expiry, want := range map[string]string{
-		"end":      `you no longer have sudo on host "db-1", so this connection closed`,
-		"continue": `your grant for sudo on host "db-1" ended`,
+		"end": `your grant for sudo on host "db-1" ended, so this connection closed`,
+		// A root shell would go on without an end.
+		"continue": `your grant for sudo on host "db-1" ended, so this connection closed`,
 	} {
 		t.Run(expiry, func(t *testing.T) {
 			t.Parallel()
@@ -157,16 +166,114 @@ func TestSudoGrantEnds(t *testing.T) {
 			c := h.mustDial("db-1", h.key)
 			tm := command(t, c, "hang")
 			h.clock.Advance(59 * time.Minute)
-			tm.expect(`your grant for sudo on host "db-1" ends in 1m`)
+			tm.expect(`your grant for sudo on host "db-1" ends in 1m, and this connection closes then`)
 			h.clock.Advance(time.Minute)
 			tm.expect(want)
-			if expiry == "end" {
-				waitClosed(t, c)
-			} else if !newWhoami(c) {
-				t.Error("the standing account opens nothing new")
+			waitClosed(t, c)
+			if got := newWhoami(h.mustDial("db-1", h.key)); !got {
+				t.Error("the standing account no longer works")
 			}
 		})
 	}
+}
+
+// TestSudoReachesOpenConnections checks that a connection opened before its
+// account got sudo ends with that too: sudo is the account's, not the
+// connection's.
+func TestSudoReachesOpenConnections(t *testing.T) {
+	t.Parallel()
+	const over = `sudo on host "db-1"`
+	for name, tc := range map[string]struct {
+		give func(h *hostEnv)
+		lose func(h *hostEnv, tm *term)
+	}{
+		"a grant that ends": {func(h *hostEnv) { h.grant("g1", "@self", true, time.Hour) }, func(h *hostEnv, tm *term) {
+			h.clock.Advance(59 * time.Minute)
+			tm.expect("your grant for sudo on host \"db-1\" ends in 1m")
+			h.clock.Advance(time.Minute)
+		}},
+		"a grant that is revoked": {func(h *hostEnv) { h.grant("g1", "@self", true, time.Hour) }, func(h *hostEnv, _ *term) {
+			h.caller.UserID, h.caller.Admin = h.ivy.ID, false
+			if _, err := h.svc.RevokeGrant(h.ctx, h.caller, "g1"); err != nil {
+				h.t.Fatal(err)
+			}
+		}},
+		"a permission set": {func(h *hostEnv) { h.allow(ownLogins(true, "@self")) }, func(h *hostEnv, _ *term) { h.allow(ownLogins(false, "@self")) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newAccountEnv(t, false)
+			h.publish(`{"login_mode": "both", "sudo": true, "grant_expiry": "continue"}`)
+			c := h.mustDial("db-1", h.key)
+			tm := command(t, c, "hang")
+			tc.give(h)
+			second := h.mustDial("db-1", h.key)
+			if !newWhoami(second) {
+				t.Error("a second connection opens nothing")
+			}
+			tc.lose(h, tm)
+			tm.expect(over)
+			waitClosed(t, c)
+			waitClosed(t, second)
+		})
+	}
+}
+
+// TestLapsedThenSudo checks that a connection that went on after its grant
+// ended, and that a grant with sudo reaches, ends with that one.
+func TestLapsedThenSudo(t *testing.T) {
+	t.Parallel()
+	h := newAccountEnv(t, false)
+	h.publish(`{"standing_access": false, "login_mode": "both", "sudo": true, "grant_expiry": "continue"}`)
+	h.grant("g1", "@self", false, time.Hour)
+	c := h.mustDial("ivy+db-1", h.key)
+	tm := command(t, c, "hang")
+	h.clock.Advance(time.Hour)
+	tm.expect("nothing new can be opened")
+	h.grant("g2", "@self", true, time.Hour)
+	if !newWhoami(c) {
+		t.Error("nothing new can be opened with a new grant")
+	}
+	if got := h.detailsOf("gateway.grant"); len(got) != 1 || !strings.Contains(got[0], `"grant_id":"g2"`) || strings.Contains(got[0], "sudo_grant_id") {
+		t.Errorf("audited %q", got)
+	}
+	h.clock.Advance(59 * time.Minute)
+	tm.expect("ends in 1m, and this connection closes then")
+	h.clock.Advance(time.Minute)
+	tm.expect(`your grant for sudo on host "db-1" ended, so this connection closed`)
+	waitClosed(t, c)
+}
+
+// TestTwoGrants checks what is said and audited where one grant gives the
+// login and a shorter one sudo, and that a warning goes by the profile as
+// it is then.
+func TestTwoGrants(t *testing.T) {
+	t.Parallel()
+	h := newAccountEnv(t, false)
+	h.publish(`{"standing_access": false, "login_mode": "both", "sudo": true, "grant_expiry": "continue"}`)
+	h.grant("g1", "@self", false, 2*time.Hour)
+	c := h.mustDial("ivy+db-1", h.key)
+	tm := command(t, c, "hang")
+	h.grant("g2", "@self", true, time.Hour)
+	if got := h.detailsOf("gateway.grant"); len(got) != 1 || !strings.Contains(got[0], `"grant_id":"g1"`) || !strings.Contains(got[0], `"sudo_grant_id":"g2"`) {
+		t.Errorf("audited %q", got)
+	}
+	if !newWhoami(h.mustDial("ivy+db-1", h.key)) {
+		t.Error("a second connection opens nothing")
+	}
+	if d := h.connectDetails(); !strings.Contains(d[len(d)-1], `"sudo_grant_id":"g2"`) {
+		t.Errorf("details %q", d)
+	}
+	h.clock.Advance(55 * time.Minute)
+	tm.expect(`your grant for sudo on host "db-1" ends in 5m, and this connection closes then`)
+	h.clock.Advance(5 * time.Minute)
+	waitClosed(t, c)
+
+	c = h.mustDial("ivy+db-1", h.key)
+	tm = command(t, c, "hang")
+	h.publish(`{"standing_access": false, "login_mode": "both", "grant_expiry": "end"}`)
+	h.clock.Advance(55 * time.Minute)
+	tm.expect(`your grant for "ivy" on host "db-1" ends in 5m, and this connection closes then`)
 }
 
 // TestGrantLapsedForwards checks that nothing but what is open goes on
@@ -199,6 +306,11 @@ func TestGrantLapsedForwards(t *testing.T) {
 		t.Errorf("a new remote forward at %s", ln.Addr())
 	}
 	echo(t, fwd, "still open")
+	// The forward alone keeps the connection open.
+	_ = tm.s.Close()
+	echo(t, fwd, "on its own")
+	_ = fwd.Close()
+	waitClosed(t, c)
 }
 
 // TestGrantEndsMosh checks that a mosh session ends with its grant too.

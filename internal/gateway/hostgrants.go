@@ -15,6 +15,8 @@ import (
 // only a grant gives lasts until the grant ends. The connection's sessions
 // are warned before, and at the end the profile says whether they end with
 // it (checkHost) or go on, while nothing new is opened on the connection.
+// One whose account had sudo never goes on without it: the agent can take
+// the right away, but not a root shell that is open.
 
 // grantWarnings are how long before a grant's end its sessions are told.
 var grantWarnings = []time.Duration{5 * time.Minute, time.Minute}
@@ -36,6 +38,9 @@ type grantUse struct {
 	lapsed bool
 	// watched is set once closing the connection stops the timers.
 	watched bool
+	// audited are the grants the audit log has for the connection, nil
+	// before its gateway.connect.
+	audited *grantIDs
 }
 
 func (g *grantUse) stop() {
@@ -80,7 +85,7 @@ func (s *Server) watchGrant(c *conn, userID string, a hosts.Access) {
 	left := ends.Sub(s.clock.Now())
 	for _, w := range grantWarnings {
 		if left > w {
-			g.timers = append(g.timers, s.clock.AfterFunc(left-w, func() { s.warnGrant(c, a, ends, w) }))
+			g.timers = append(g.timers, s.clock.AfterFunc(left-w, func() { s.warnGrant(c, userID, ends, w) }))
 		}
 	}
 	g.timers = append(g.timers, s.clock.AfterFunc(max(left, 0), func() {
@@ -94,19 +99,32 @@ func (s *Server) watchGrant(c *conn, userID string, a hosts.Access) {
 	}))
 }
 
-// warnGrant tells the connection's sessions that its grant ends in left.
-func (s *Server) warnGrant(c *conn, a hosts.Access, ends time.Time, left time.Duration) {
+// warnGrant tells the connection's sessions that a grant of theirs ends in
+// left, and what then, as the host's profile says now.
+func (s *Server) warnGrant(c *conn, userID string, ends time.Time, left time.Duration) {
 	c.mu.Lock()
-	same, what := c.reg.grant.ends.Equal(ends), "your grant for "+shown(c.reg.target.Login)
-	if c.reg.grant.login == "" {
-		what = "your grant for sudo"
-	}
+	same, t, sudo := c.reg.grant.ends.Equal(ends), c.reg.target, c.reg.sudo
 	c.mu.Unlock()
 	if !same {
 		return
 	}
+	a, err := s.o.Hosts.Access(context.Background(), userID, t.Agent.ID)
+	if err != nil {
+		// The check at the end reads it again.
+		return
+	}
+	if now, ok := a.Ends(t.Login, sudo); !ok || !now.Equal(ends) {
+		s.watchGrant(c, userID, a)
+		return
+	}
+	what := "your grant for " + shown(t.Login)
+	login, ok := a.Ends(t.Login, false)
+	ofLogin := ok && login.Equal(ends)
+	if !ofLogin {
+		what = "your grant for sudo"
+	}
 	then := "and this connection closes then"
-	if a.Settings.GrantExpiry == hosts.ExpiryContinue {
+	if ofLogin && !sudo && a.Settings.GrantExpiry == hosts.ExpiryContinue {
 		then = "and nothing new can be opened on this connection then"
 	}
 	c.tellSessions(fmt.Sprintf("%s on host %q ends in %s, %s", what, a.Host.Name, config.FormatDuration(left), then))
@@ -124,34 +142,118 @@ func (c *conn) tellSessions(msg string) {
 	}
 }
 
-// grantLapsed notes what goes on after a grant of the connection ended:
-// with the login's, nothing new may be
-// opened, and with sudo's, the user has it no more.
-func (s *Server) grantLapsed(c *conn, login bool) {
+// grantLapsed notes that the connection goes on after its grant ended:
+// nothing new may be opened on it, and it closes with the last session or
+// forward.
+func (s *Server) grantLapsed(c *conn) {
 	c.mu.Lock()
 	h := *c.reg
 	was := h.grant.lapsed
-	c.reg.grant.lapsed = login
-	c.reg.sudo = false
+	c.reg.grant.lapsed = true
 	c.reg.grant.stop()
-	open := c.closers != nil
-	if login && !was && h.own && open && s.o.HostDone != nil {
+	idle := c.uses == 0
+	if !was && h.own && c.closers != nil && s.o.HostDone != nil {
 		c.closers = append(c.closers, func() { s.o.HostDone(h.target.Agent.ID) })
 	}
 	c.mu.Unlock()
-	if was || !login && !h.sudo {
+	if idle {
+		s.closeLapsed(c)
 		return
 	}
-	msg := fmt.Sprintf("your grant for %s on host %q ended: what is open goes on, but nothing new can be opened", shown(h.target.Login), h.target.Name)
-	if !login {
-		msg = fmt.Sprintf("your grant for sudo on host %q ended", h.target.Name)
+	if was {
+		return
 	}
-	if login && h.sudo {
-		msg += ", and sudo is gone"
-	}
-	c.tellSessions(msg)
+	c.tellSessions(fmt.Sprintf("your grant for %s on host %q ended: what is open goes on, but nothing new can be opened", shown(h.target.Login), h.target.Name))
 	s.log.Info("gateway: a connection goes on after its grant ended", slog.String("host", h.target.Agent.ID),
 		slog.String("login", h.target.Login), slog.String("client_ip", c.ip))
+}
+
+func (s *Server) closeLapsed(c *conn) {
+	s.log.Info("gateway: closing a connection: its grant ended and nothing is open on it", slog.String("client_ip", c.ip))
+	s.closeSoon(c)
+}
+
+// use counts a session, a forward or a ProxyJump open on the connection
+// until the function it returns is called. One that goes on after its
+// grant ended closes with the last: open and unused, it would keep the
+// user's own account on the host for good.
+func (c *conn) use() (done func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.uses++
+	return func() {
+		c.mu.Lock()
+		c.uses--
+		over := c.uses == 0 && c.reg != nil && c.reg.grant.lapsed
+		c.mu.Unlock()
+		if over {
+			c.srv.closeLapsed(c)
+		}
+	}
+}
+
+// sudoGiven notes that the user's own account on the host has sudo, or is
+// about to, on all of their open connections to it: sudo is the account's,
+// so a shell opened before can use it too, and ends when it is taken away.
+func (s *Server) sudoGiven(userID, hostID string) {
+	for _, c := range s.userConns(userID, "") {
+		c.mu.Lock()
+		gained := c.reg != nil && c.reg.seen && c.reg.own && c.reg.target.Agent.ID == hostID && !c.reg.sudo
+		if gained {
+			c.reg.sudo, c.reg.noSudo = true, false
+		}
+		c.mu.Unlock()
+		if gained {
+			// It may have been taken away again since.
+			s.checkHost(context.Background(), c, userID)
+		}
+	}
+}
+
+// auditGrants audits that the open connection came to depend on other
+// grants than those audited last, with gateway.connect at first.
+func (s *Server) auditGrants(ctx context.Context, c *conn) {
+	c.mu.Lock()
+	g, t, u := &c.reg.grant, c.reg.target, c.fwdUser
+	ids := g.ids()
+	news := g.audited != nil && *g.audited != ids
+	if news {
+		g.audited = &ids
+	}
+	c.mu.Unlock()
+	if news && ids != (grantIDs{}) {
+		s.audit(ctx, c, &u, auditGrant, t, "", ids.details(map[string]any{"login": t.Login}))
+	}
+}
+
+// grantIDs are the grants that give a login, and sudo with it.
+type grantIDs struct{ login, sudo string }
+
+func (g grantUse) ids() grantIDs { return grantIDs{g.login, g.sudo} }
+
+// details adds the grants to an audit entry's details: sudo's is named
+// when it isn't the login's.
+func (g grantIDs) details(d map[string]any) map[string]any {
+	if g.login != "" {
+		d["grant_id"] = g.login
+	}
+	if g.sudo != "" && g.sudo != g.login {
+		d["sudo_grant_id"] = g.sudo
+	}
+	return d
+}
+
+// connectGrants are the connection's grants for gateway.connect, after
+// which auditGrants audits those that change.
+func (c *conn) connectGrants() grantIDs {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg == nil {
+		return grantIDs{}
+	}
+	ids := c.reg.grant.ids()
+	c.reg.grant.audited = &ids
+	return ids
 }
 
 // refusesNew is why nothing new may be opened on the connection, "" when

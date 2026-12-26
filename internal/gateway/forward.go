@@ -523,6 +523,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 		return
 	}
 	defer ss.forwards.Add(-1)
+	defer ss.c.use()()
 	dst, dstReqs, err := open()
 	if err != nil {
 		reason, msg := ssh.ConnectionFailed, "the other side refused the connection"
