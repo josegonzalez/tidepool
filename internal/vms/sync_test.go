@@ -91,7 +91,7 @@ func (e *syncEnv) syncOpWith(b homesync.Broker, id, op, root string) (homesync.R
 // lease reads or takes the server's lease.
 func (e *syncEnv) lease(id string, take bool) vms.SyncLease {
 	e.t.Helper()
-	l, err := e.svc.SyncLeaseOf(e.ctx, id, take)
+	l, err := e.svc.SyncLeaseOf(e.ctx, id, "", take)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestSyncPresignChecks(t *testing.T) {
 	if _, err := e.svc.PresignSync(e.ctx, plain.ID, []homesync.Op{{Op: "GET", Key: homesync.ManifestKey}}); !errors.Is(err, vms.ErrNotSync) {
 		t.Errorf("plain = %v", err)
 	}
-	if _, err := e.svc.SyncLeaseOf(e.ctx, plain.ID, false); !errors.Is(err, vms.ErrNotSync) {
+	if _, err := e.svc.SyncLeaseOf(e.ctx, plain.ID, "", false); !errors.Is(err, vms.ErrNotSync) {
 		t.Errorf("plain lease = %v", err)
 	}
 	if _, err := e.svc.SyncStatusOf(e.ctx, plain); !errors.Is(err, vms.ErrNotSync) {
@@ -354,10 +354,10 @@ func TestSyncPresignChecks(t *testing.T) {
 		t.Errorf("bad kind = %v", err)
 	}
 	// Taking the lease is only for a server whose restore begins.
-	if _, err := e.svc.SyncLeaseOf(e.ctx, v.ID, true); !errors.Is(err, vms.ErrState) {
+	if _, err := e.svc.SyncLeaseOf(e.ctx, v.ID, "", true); !errors.Is(err, vms.ErrState) {
 		t.Errorf("take while running = %v", err)
 	}
-	if _, err := e.svc.SyncLeaseOf(e.ctx, "nope", false); !errors.Is(err, vms.ErrNotFound) {
+	if _, err := e.svc.SyncLeaseOf(e.ctx, "nope", "", false); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("missing = %v", err)
 	}
 }

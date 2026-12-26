@@ -361,7 +361,7 @@ func (s *Service) cleanupJobTx(ctx context.Context, tx *sql.Tx, id string) error
 // and each live one list finds with its labels, as a create that failed
 // may have made one all the same. It returns the ids it destroyed.
 func (s *Service) destroyAll(ctx context.Context, v VM) ([]string, error) {
-	found, err := s.findInstances(ctx, v)
+	found, _, err := s.findInstances(ctx, v)
 	if err != nil {
 		return nil, err
 	}

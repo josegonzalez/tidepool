@@ -13,6 +13,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -102,6 +103,16 @@ func (a *syncAPI) identity(w http.ResponseWriter, r *http.Request) (pki.Identity
 	return agent.Identity, true
 }
 
+// replacedAgent answers an agent whose certificate was revoked since its
+// request began.
+const replacedAgent = "The certificate was revoked: the server has another agent now."
+
+// serialOf is the serial of the certificate the request came with.
+func serialOf(r *http.Request) string {
+	agent, _ := enrollapi.AgentFrom(r.Context())
+	return agent.Serial
+}
+
 // take takes a request from limit for id; false when it answered 429.
 func (a *syncAPI) take(w http.ResponseWriter, limit *agentlimit.Limits, id pki.Identity) bool {
 	if ok, wait := limit.Take(id, a.clk.Now()); !ok {
@@ -121,7 +132,7 @@ func (a *syncAPI) lease(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, maxSyncBody, &in) {
 		return
 	}
-	l, err := a.svc.SyncLeaseOf(r.Context(), id.ID, in.Take)
+	l, err := a.svc.SyncLeaseOf(r.Context(), id.ID, serialOf(r), in.Take)
 	if err != nil {
 		a.writeErr(w, id, err)
 		return
@@ -180,7 +191,7 @@ func (a *syncAPI) report(w http.ResponseWriter, r *http.Request) {
 	if !server.DecodeJSON(w, r, maxSyncBody, &in) {
 		return
 	}
-	rep := vms.SyncReport{Kind: string(in.Kind), OK: in.Ok, Error: deref(in.Error)}
+	rep := vms.SyncReport{Kind: string(in.Kind), OK: in.Ok, Error: deref(in.Error), Serial: serialOf(r)}
 	if in.New != nil {
 		rep.Result.New = *in.New
 	}
@@ -213,6 +224,8 @@ func (a *syncAPI) writeErr(w http.ResponseWriter, id pki.Identity, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, enroll.ErrCertInvalid):
+		server.WriteError(w, http.StatusUnauthorized, "invalid_certificate", replacedAgent)
 	case errors.Is(err, vms.ErrNotSync):
 		server.WriteError(w, http.StatusConflict, "not_sync", "The server's home isn't a sync home.")
 	case errors.Is(err, vms.ErrNotLeaseHolder):

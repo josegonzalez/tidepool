@@ -172,7 +172,8 @@ type HeartbeatPlan struct {
 // provisioning or bootstrapping gets a bootstrap run, made the first time
 // its agent asks and kept until the server leaves those states, so an
 // agent that reconnects carries on with the same run. A server that is
-// terminating or terminated, or doesn't exist, answers ErrUnknown.
+// terminating or terminated, or doesn't exist, answers ErrUnknown, and an
+// agent another replaced that would begin a run enroll.ErrCertInvalid.
 func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 	var (
 		p            Plan
@@ -324,6 +325,11 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		return p, nil
 	}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		// An earlier instance's agent starts no run once the new one's
+		// joined.
+		if err := s.enroll.ReplacedTx(ctx, tx, serial); err != nil {
+			return err
+		}
 		// Another request may have made the run, or the server moved on,
 		// since the read.
 		if err := tx.QueryRowContext(ctx, `SELECT state, bootstrap_run, coalesce(bootstrap_steps, '') FROM vms WHERE id = ?`,

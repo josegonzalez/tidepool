@@ -2,11 +2,51 @@ package enroll_test
 
 import (
 	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/enroll"
 )
+
+// TestReplaced: a certificate is no longer the server's once it was
+// revoked, but for a renewal; a join token is its server's only.
+func TestReplaced(t *testing.T) {
+	t.Parallel()
+	e, _ := newNotifyEnv(t)
+	check := func(serial string) (err error) {
+		_ = e.st.Tx(e.ctx, func(tx *sql.Tx) error {
+			err = e.svc.ReplacedTx(e.ctx, tx, serial)
+			return nil
+		})
+		return err
+	}
+	old, _ := e.join(t, "vm1")
+	if err := check(old.Cert.Serial); err != nil {
+		t.Errorf("a live certificate = %v", err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE agent_certs SET revoked_at = issued_at, revoke_reason = ? WHERE serial = ?`,
+		enroll.ReasonRenewed, old.Cert.Serial); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(old.Cert.Serial); err != nil {
+		t.Errorf("a renewed certificate = %v", err)
+	}
+	cur, _ := e.join(t, "vm1")
+	e.join(t, "vm1")
+	if err := check(cur.Cert.Serial); !errors.Is(err, enroll.ErrCertInvalid) {
+		t.Errorf("a replaced certificate = %v", err)
+	}
+	if err := check(""); err != nil {
+		t.Errorf("no certificate = %v", err)
+	}
+	_, tok := e.vmToken(t, "vm1")
+	for id, want := range map[string]bool{"vm1": true, "vm2": false} {
+		if ok, err := e.svc.ServerToken(t.Context(), id, tok.ID); ok != want || err != nil {
+			t.Errorf("ServerToken(%s) = %v, %v", id, ok, err)
+		}
+	}
+}
 
 // TestRevokeReplaced: the server's certificates that don't come from the
 // kept join token, directly or by renewal, are revoked (reason

@@ -616,6 +616,28 @@ func (s *Service) JoinTokenOfTx(ctx context.Context, tx *sql.Tx, serial string) 
 	return tokens[0], nil
 }
 
+// ReplacedTx returns ErrCertInvalid, inside tx, when the certificate with
+// serial was revoked, but for a renewal, which leaves the same agent: what
+// it asked for before that, and only sent whole after, is no longer the
+// server's.
+func (s *Service) ReplacedTx(ctx context.Context, tx *sql.Tx, serial string) error {
+	serials, err := queryStrings(ctx, tx, `SELECT serial FROM agent_certs WHERE serial = ? AND revoked_at IS NOT NULL AND
+		revoke_reason != ?`, serial, ReasonRenewed)
+	if err == nil && len(serials) > 0 {
+		return ErrCertInvalid
+	}
+	return err
+}
+
+// ServerToken reports whether tokenID is a join token made for the server
+// id.
+func (s *Service) ServerToken(ctx context.Context, id, tokenID string) (bool, error) {
+	var ok bool
+	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM join_tokens WHERE id = ? AND kind = ? AND target_id = ?)`,
+		tokenID, pki.KindVM, id).Scan(&ok)
+	return ok, err
+}
+
 // querier is a *sql.DB or a *sql.Tx.
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)

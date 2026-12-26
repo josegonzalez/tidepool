@@ -24,10 +24,4 @@ An upgrade that cut a push short lost no files, since the stored manifest is rep
 
 ## What is left
 
-One order still gives a new instance an earlier one's word, as it did before. The earlier instance runs again while the second create makes the new one, that create isn't recorded, as when the control server restarts, and the next attempt finds the new instance before its agent has joined. The provider must leave the earlier instance out of its list all along: with both listed, the attempt fails and asks for a terminate.
-
-It would show up as a server whose bootstrap failed before its restore and that is kept, stopped, with unpushed changes it doesn't have; its next start would push its empty home over the stored one, which only a snapshot of the home brings back. When the earlier instance had finished its bootstrap, the server becomes `running` though its progress log has no step of its own and nobody can connect to it. The stored home is lost there too: the push of the server's stop fails, so the server is kept as unpushed, and its next start pushes the new, empty home.
-
-A report the earlier instance's agent began before the join and finished after it is taken as well, since its certificate is checked when the request begins.
-
-Both are #363. An instance is told apart only by the certificate its agent joins with, so closing this needs a record of which create attempt made the instance.
+A later attempt that found an instance didn't know which attempt had made it, and what an earlier instance's agent began to send before the join was taken when it arrived after. Both are done with #363 ([note](363-create-attempt.md)).

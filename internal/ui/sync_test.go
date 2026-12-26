@@ -31,7 +31,7 @@ func TestServerPageSync(t *testing.T) {
 	s.ObjectStorage(objstoretest.New(t, s.Clock.Now).Config(), "")
 	s.CreateTemplate("synced", `{"provider": "fake", "image": "img", "regions": ["local"], "home": {"mode": "sync", "size": "10M"}}`)
 	first := s.syncServer("first")
-	if _, err := s.Service.SyncLeaseOf(s.Ctx, first.ID, true); err != nil {
+	if _, err := s.Service.SyncLeaseOf(s.Ctx, first.ID, "", true); err != nil {
 		t.Fatal(err)
 	}
 	w := s.send(http.MethodGet, "/vms/"+first.ID, nil)
@@ -47,7 +47,7 @@ func TestServerPageSync(t *testing.T) {
 	expectPage(t, w, http.StatusOK, "the home's last was by first", `data-sync-pushed><time`)
 	// A second server restores read-only, and links to the holder.
 	second := s.syncServer("second")
-	if _, err := s.Service.SyncLeaseOf(s.Ctx, second.ID, true); err != nil {
+	if _, err := s.Service.SyncLeaseOf(s.Ctx, second.ID, "", true); err != nil {
 		t.Fatal(err)
 	}
 	expectPage(t, s.send(http.MethodGet, "/vms/"+second.ID, nil), http.StatusOK, "restored the home read-only",

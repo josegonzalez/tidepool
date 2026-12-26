@@ -3,9 +3,12 @@ package vmsapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -137,6 +140,49 @@ func TestAgentSyncRoutes(t *testing.T) {
 	}
 }
 
+// TestAgentSyncReplacedAgent: a request whose body ends only once another
+// agent joined for the server is refused: its certificate was checked as
+// the request began.
+func TestAgentSyncReplacedAgent(t *testing.T) {
+	t.Parallel()
+	for path, body := range map[string]any{
+		"/agent/sync/report": gen.AgentSyncReport{Kind: gen.AgentSyncReportKindRestore, Ok: true},
+		"/agent/sync/lease":  gen.AgentSyncLeaseRequest{Take: true},
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			e := newAgentEnv(t)
+			v := e.syncServer(t)
+			c := e.agent(t, v.ID)
+			b, _ := json.Marshal(body)
+			pr, pw := io.Pipe()
+			req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+path, pr)
+			req.Header.Set("Content-Type", "application/json")
+			// The server asks for the body once it checked the certificate
+			// and began to read.
+			req.Header.Set("Expect", "100-continue")
+			asked := make(chan struct{})
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{Got100Continue: func() { close(asked) }}))
+			c.Transport.(*http.Transport).ExpectContinueTimeout = time.Minute
+			go func() {
+				<-asked
+				e.agent(t, v.ID)
+				_, _ = pw.Write(b)
+				_ = pw.Close()
+			}()
+			resp, err := c.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			got, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(got), "invalid_certificate") {
+				t.Errorf("answered %d %s", resp.StatusCode, got)
+			}
+		})
+	}
+}
+
 func TestAgentSyncRateLimitAndHosts(t *testing.T) {
 	t.Parallel()
 	e := newAgentEnv(t, 5)
@@ -198,7 +244,7 @@ func TestSyncTerminateAndDetail(t *testing.T) {
 	h.CreateTemplate("synced", syncSpec)
 	id := h.create("bob", `{"template":"synced"}`).Vm.Id
 	h.RunAll()
-	if _, err := h.Service.SyncLeaseOf(t.Context(), id, true); err != nil {
+	if _, err := h.Service.SyncLeaseOf(t.Context(), id, "", true); err != nil {
 		t.Fatal(err)
 	}
 	got := h.get("bob", id)
