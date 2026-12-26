@@ -561,6 +561,49 @@ func (s steps) dropTold() error {
 	return nil
 }
 
+// startedAgain finds l, which had the addresses had and was told to start
+// over when the sockets before listened, by its new sockets; it has none
+// when it doesn't listen yet, or any more. Another sshd that starts
+// meanwhile isn't l, however many sockets it has: while l's process is
+// there, only that counts. Once it is gone, l may go on in another, which
+// has the same arguments, and of those with an address that l had or its
+// settings name, it is the one with all of them, or else with the most.
+func (s steps) startedAgain(l sshdListener, before map[string]int, had []string, names func() []string) sshdListener {
+	// Before the listeners, so that a process that goes on in another in
+	// between isn't missed for more than this try.
+	stat, err := s.sys.ReadFile(procPath(l.pid, "stat"))
+	_, state, ok := procStat(s.sys, l.pid)
+	runs := err == nil && startTime(stat) == l.start && ok && state != "Z" && state != "X"
+	found := s.sshdListeners(s.listeningSockets())
+	if runs {
+		for _, o := range found {
+			if o.pid == l.pid && o.start == l.start && o.newSince(before) {
+				return o
+			}
+		}
+		return sshdListener{}
+	}
+	found = slices.DeleteFunc(found, func(o sshdListener) bool { return !o.newSince(before) || o.conf == otherConf })
+	if len(found) == 0 {
+		return sshdListener{}
+	}
+	want := slices.Concat(had, names())
+	slices.Sort(want)
+	want = slices.Compact(want)
+	var best sshdListener
+	most := 0
+	for _, o := range found {
+		n := len(want) - len(s.lacks(want, o.sockets))
+		if n > 0 && s.hasAll(o.sockets, had, names) {
+			return o
+		}
+		if n > most {
+			best, most = o, n
+		}
+	}
+	return best
+}
+
 // hangUpSSHD has the sshd that findSSHD finds read its settings again,
 // with a SIGHUP, unless it has already, and waits until it listens again.
 // It says so when sshd did, or had, and otherwise whether an sshd runs
@@ -630,14 +673,10 @@ func (s steps) hangUpSSHD(ctx context.Context) (did string, runs bool, err error
 	}
 	// sshd binds one address after the other.
 	var now sshdListener
+	names := s.namedAddrs(ctx)
 	all := s.await(ctx, func() bool {
-		now = sshdListener{}
-		for _, o := range s.sshdListeners(s.listeningSockets()) {
-			if o.newSince(told.Sockets) && len(o.sockets) > len(now.sockets) {
-				now = o
-			}
-		}
-		return len(now.sockets) > 0 && s.hasAll(ctx, now.sockets, had)
+		now = s.startedAgain(l, told.Sockets, had, names)
+		return len(now.sockets) > 0 && s.hasAll(now.sockets, had, names)
 	})
 	if err := ctx.Err(); err != nil && !all {
 		return "", true, err
