@@ -62,7 +62,7 @@ func TestEnforcement(t *testing.T) {
 	}
 	trust := func(problem, match string) {
 		t.Helper()
-		if err := e.svc.TrustReported(ctx, "h1", problem, match); err != nil {
+		if err := e.svc.TrustReported(ctx, "h1", problem, match, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -433,7 +433,7 @@ func TestDeregisterEnforced(t *testing.T) {
 	// Its agent was told to close it and hasn't said that it did.
 	e.sql(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source, state, seen_at)
 		VALUES ('p', 'host', 'h1', 'ssh-ed25519', 'ssh-ed25519 AAAA', 'SHA256:x', 'agent', 'pinned', ?)`, e.clock.Now())
-	if err := e.svc.TrustReported(ctx, "h1", "", ""); err != nil {
+	if err := e.svc.TrustReported(ctx, "h1", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", hostkeys.Confirm{}); err != nil {

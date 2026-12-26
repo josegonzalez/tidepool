@@ -489,6 +489,9 @@ type testSSHD struct {
 	// turnAway, when set, has it write that to a new connection, unless
 	// it is "-", and close it.
 	turnAway string
+	// before, when set, runs for a new connection once the client's
+	// handshake began, before the sshd answers it.
+	before func()
 	// exec, when set, runs the commands the tiny shell doesn't know, and
 	// returns their exit status.
 	exec func(command string, ch ssh.Channel) uint32
@@ -599,8 +602,12 @@ func (d *testSSHD) authorizedHostKeys() []string {
 
 func (d *testSSHD) serve(c net.Conn, cfg *ssh.ServerConfig) {
 	d.mu.Lock()
-	away := d.turnAway
+	away, before := d.turnAway, d.before
 	d.mu.Unlock()
+	if before != nil {
+		_, _ = c.Read(make([]byte, 1))
+		before()
+	}
 	if away != "" {
 		if away != "-" {
 			_, _ = io.WriteString(c, away)

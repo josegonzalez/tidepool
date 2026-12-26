@@ -59,7 +59,7 @@ func TestAgentPlan(t *testing.T) {
 	if w := get("h1"); !strings.Contains(w.Body.String(), `"enforcement":"keep"`) || !strings.Contains(w.Body.String(), `"own_logins":["ada"]`) {
 		t.Errorf("kept = %s", w.Body)
 	}
-	if err := h.svc.TrustReported(t.Context(), "h1", "", ""); err != nil {
+	if err := h.svc.TrustReported(t.Context(), "h1", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	h.expect("ada", http.MethodPost, "/api/admin/hosts/h1/confirm-gateway-only", `{"fingerprints":[]}`, http.StatusOK)
@@ -146,14 +146,14 @@ func TestAgentMessagesAndOpened(t *testing.T) {
 		t.Errorf("a developer's view = %+v", theirs)
 	}
 	// Nor does she see which file a Match block names.
-	if err := trust.Handle(t.Context(), host, json.RawMessage(`{"error":"","match_ca":"/etc/corp"}`)); err != nil {
+	if err := trust.Handle(t.Context(), host, json.RawMessage(`{"error":"","match_ca":"/etc/corp","warning":"add a line"}`)); err != nil {
 		t.Fatal(err)
 	}
 	for user, file := range map[string]string{"ada": "/etc/corp", "vera": ""} {
 		var h1 gen.Host
 		h.expect(user, http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &h1)
 		if *h1.CaTrust != gen.HostCaTrustOk || h1.CaTrustMatchBlock == nil || !*h1.CaTrustMatchBlock || (h1.CaTrustMatchFile != nil) != (file != "") ||
-			file != "" && *h1.CaTrustMatchFile != file {
+			file != "" && (*h1.CaTrustMatchFile != file || h1.SshdWarning == nil || *h1.SshdWarning != "add a line") || file == "" && h1.SshdWarning != nil {
 			t.Errorf("%s sees %+v", user, h1)
 		}
 	}

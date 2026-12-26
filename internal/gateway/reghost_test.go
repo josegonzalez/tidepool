@@ -815,6 +815,30 @@ func TestTurnedAway(t *testing.T) {
 	}
 }
 
+// TestTunnelLostInHandshake: a tunnel that ends before a server's sshd
+// said anything isn't said to be its sshd turning the gateway away.
+func TestTunnelLostInHandshake(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	vera := e.user("vera", auth.RoleDeveloper)
+	e.server(vera, "brave-otter", vms.StateRunning)
+	key := e.key(vera)
+	const away = "takes no new connections"
+	e.sshd.mu.Lock()
+	e.sshd.turnAway = "-"
+	e.sshd.mu.Unlock()
+	if msg := e.refused("brave-otter", key); !strings.Contains(msg, away) {
+		t.Errorf("turned away: %q", msg)
+	}
+	tun, _ := e.hub.Get(pki.Identity{Kind: pki.KindVM, ID: vmID})
+	e.sshd.mu.Lock()
+	e.sshd.before = func() { _ = tun.Close() }
+	e.sshd.mu.Unlock()
+	if msg := e.refused("brave-otter", key); strings.Contains(msg, away) || !strings.Contains(msg, "couldn't connect to server") {
+		t.Errorf("a lost tunnel: %q", msg)
+	}
+}
+
 func TestHostSessionLimitMessages(t *testing.T) {
 	t.Parallel()
 	var h *hostEnv

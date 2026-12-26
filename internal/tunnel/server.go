@@ -403,6 +403,7 @@ func (t *Tunnel) openKeeping(ctx context.Context, hdr Header, kept int) (net.Con
 	}
 	st := t.mux.stream(yst)
 	c := newSlotConn(st, t.slots)
+	c.ended = t.Done()
 	// The header and the reply are bounded by dialTimeout, and by ctx.
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
 	stop := context.AfterFunc(ctx, c.expire)

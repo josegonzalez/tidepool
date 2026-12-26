@@ -39,7 +39,62 @@ func TestPenaltiesWithSSHD(t *testing.T) { //nolint:paralleltest // it is alone 
 	}
 	version, _ := exec.Command("ssh", "-V").CombinedOutput()
 	conf, _ := os.ReadFile(SSHDDropIn)
-	t.Logf("%s%s\nexempt: %v", version, did, strings.Contains(string(conf), penaltyExemption))
+	t.Logf("%s%s\nexempt: %v", version, did, strings.Contains(string(conf), exemptOption))
+	hammer(t)
+}
+
+// TestHostPenaltiesWithSSHD: the same of a registered host that followed
+// the SSH CA before, closed or not, whose own sshd runs.
+func TestHostPenaltiesWithSSHD(t *testing.T) { //nolint:paralleltest // it is alone in its container
+	if os.Getenv(realPenalties) == "" {
+		t.Skip("set " + realPenalties + " in a container of its own")
+	}
+	s := steps{sys: HostSystem{}, stateDir: t.TempDir(), clock: clock.New()}
+	if out, err := exec.Command("sh", "-c", "ssh-keygen -A && mkdir -p /run/sshd && rm -f "+SSHDDropIn+" && /usr/sbin/sshd").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if err := os.WriteFile(SSHDDropIn, []byte(hostDirective), 0o644); err != nil { // #nosec G306 -- as the agent writes it.
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(PrincipalsDir, 0o755); err != nil { // #nosec G301 -- as the agent makes it.
+		t.Fatal(err)
+	}
+	did, err := s.hostTrust(t.Context(), []string{testCAKey})
+	if err != nil {
+		t.Fatal(detail(err))
+	}
+	exempted, warning := s.hostExempt(t.Context())
+	conf, _ := os.ReadFile(SSHDDropIn)
+	t.Logf("%s\n%s\n%s\n%s", did, exempted, warning, conf)
+	// One too old to know the option has nothing new to read.
+	if warning != "" || exempted != "" && !s.loaded() {
+		t.Fatalf("warned %q, sshd read its settings: %v", warning, s.loaded())
+	}
+	hammer(t)
+	if did, warning := s.hostExempt(t.Context()); did != "" || warning != "" {
+		t.Errorf("again: did %q, warned %q", did, warning)
+	}
+	if exempted == "" {
+		return // It is too old to know the option.
+	}
+	// The host gets a list of its own, whose fix nobody has sshd read.
+	own := "/etc/ssh/sshd_config.d/50-own.conf"
+	for _, tc := range []struct{ list, warns string }{{"10.0.0.0/8", "leaves out 127.0.0.1"}, {"10.0.0.0/8,127.0.0.1", ""}} {
+		if err := os.WriteFile(own, []byte(exemptOption+" "+tc.list+"\n"), 0o644); err != nil { // #nosec G306 -- as an admin's file is.
+			t.Fatal(err)
+		}
+		did, warning := s.hostExempt(t.Context())
+		if did == "" || (warning == "") != (tc.warns == "") || !strings.Contains(warning, tc.warns) || !s.loaded() {
+			t.Errorf("%s: did %q, warned %q, sshd read its settings: %v", tc.list, did, warning, s.loaded())
+		}
+	}
+	hammer(t)
+}
+
+// hammer has logins from the loopback fail, and connections there never
+// log in, and checks that sshd still answers the next.
+func hammer(t *testing.T) {
+	t.Helper()
 	greets := func() string {
 		c, err := net.DialTimeout("tcp", "127.0.0.1:22", 5*time.Second)
 		if err != nil {

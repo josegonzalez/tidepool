@@ -458,11 +458,11 @@ func TestTrustRestoredPastLimit(t *testing.T) {
 	e := newEnv(t)
 	e.agentHost("h1", "web1", e.profile("web", `{}`).ID, nil)
 	for i := range trustReports {
-		if err := e.svc.TrustReported(t.Context(), "h1", fmt.Sprintf("problem %d", i), ""); err != nil {
+		if err := e.svc.TrustReported(t.Context(), "h1", fmt.Sprintf("problem %d", i), "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := e.svc.TrustReported(t.Context(), "h1", "", ""); err != nil {
+	if err := e.svc.TrustReported(t.Context(), "h1", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if h, err := e.svc.Host(t.Context(), admin, "h1"); err != nil || h.Trust != TrustOK {
@@ -485,7 +485,7 @@ func TestTrustRecordedOnce(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.agentHost("h1", "web1", e.profile("web", `{}`).ID, nil)
-	if err := e.svc.TrustReported(t.Context(), "h1", "no sshd", ""); err != nil {
+	if err := e.svc.TrustReported(t.Context(), "h1", "no sshd", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.Tx(t.Context(), func(tx *sql.Tx) error { return e.svc.recordTrustTx(t.Context(), tx, "h1") }); err != nil {
@@ -506,7 +506,7 @@ func TestTrustReported(t *testing.T) {
 	e.agentHost("h1", "web1", web.ID, nil)
 	report := func(problem string) {
 		t.Helper()
-		if err := e.svc.TrustReported(ctx, "h1", problem, ""); err != nil {
+		if err := e.svc.TrustReported(ctx, "h1", problem, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -530,7 +530,7 @@ func TestTrustReported(t *testing.T) {
 	hub := events.New(events.Options{Clock: e.clock})
 	feed := activity.New(activity.Options{Store: e.st, Hub: hub, Clock: e.clock})
 	e.svc.SetFeed(feed)
-	if err := e.svc.TrustReported(ctx, "gone", "x", ""); err != nil {
+	if err := e.svc.TrustReported(ctx, "gone", "x", "", ""); err != nil {
 		t.Errorf("no host = %v", err)
 	}
 	report("bad\x1b[31m " + strings.Repeat("a", 2*maxProblem))
@@ -596,7 +596,7 @@ func TestTrustReported(t *testing.T) {
 	for _, tc := range []struct{ op, table string }{{"INSERT", "activity_events"}, {"INSERT", "audit_events"}, {"UPDATE", "hosts"}} {
 		e.clock.Advance(time.Hour)
 		e.failOn(tc.op, tc.table)
-		if err := e.svc.TrustReported(ctx, "h1", "with "+tc.table, ""); !isBoom(err) {
+		if err := e.svc.TrustReported(ctx, "h1", "with "+tc.table, "", ""); !isBoom(err) {
 			t.Errorf("%s %s = %v", tc.op, tc.table, err)
 		}
 		e.allow(tc.op, tc.table)
@@ -611,14 +611,14 @@ func TestTrustReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.clock.Advance(time.Hour)
-	if err := e.svc.TrustReported(ctx, "h1", "y", ""); !isBoom(err) {
+	if err := e.svc.TrustReported(ctx, "h1", "y", "", ""); !isBoom(err) {
 		t.Errorf("a failed note = %v", err)
 	}
 	e.clock.Advance(time.Hour)
 	if _, err := e.st.DB().Exec(`DROP TRIGGER keep; UPDATE hosts SET enrolled_at = 'x'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.TrustReported(ctx, "h1", "x", ""); err == nil {
+	if err := e.svc.TrustReported(ctx, "h1", "x", "", ""); err == nil {
 		t.Error("an unreadable host was recorded")
 	}
 }

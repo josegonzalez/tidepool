@@ -528,18 +528,20 @@ func (s steps) closeEdit() (e sshdEdit, ok bool, err error) {
 	if err := s.scanSSHD(conf, &found, false, 0); err != nil {
 		return e, false, fmt.Errorf("reading sshd's settings: %w", err)
 	}
-	settings := []byte(hostDirective + onlyDirectives)
+	// The exemption from sshd's penalties stays as it is (hostExempt).
+	settings := func(old []byte) []byte { return []byte(hostDirective + onlyDirectives + exemptLine(old)) }
 	if found.dropIn {
-		e = sshdEdit{Path: SSHDDropIn, New: settings}
+		e = sshdEdit{Path: SSHDDropIn}
 		e.Old, err = s.sys.ReadFile(SSHDDropIn)
 		if e.Existed = err == nil; err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return e, false, err
 		}
+		e.New = settings(e.Old)
 	} else {
 		if to, err := s.sys.Readlink(SSHDConfig); err == nil {
 			return e, false, fmt.Errorf("%s is a symbolic link to %s, so the agent doesn't change it", SSHDConfig, to)
 		}
-		block := slices.Concat([]byte(sshdBlockBegin+"\n"), settings, []byte(sshdBlockEnd+"\n"))
+		block := slices.Concat([]byte(sshdBlockBegin+"\n"), settings(ownSettings(SSHDConfig, conf)), []byte(sshdBlockEnd+"\n"))
 		e = sshdEdit{Path: SSHDConfig, New: append(block, withoutOwn(conf)...), Existed: own}
 		if own {
 			e.Old = conf
@@ -551,8 +553,9 @@ func (s steps) closeEdit() (e sshdEdit, ok bool, err error) {
 
 // withoutOwn is withoutBlock, also for a block whose last line is gone:
 // then the settings right after its first one go, once, when they are the
-// agent's as it writes them, all of hostOnly's or its trust alone. What
-// follows, or differs, may be the operator's.
+// agent's as it writes them, all of hostOnly's or its trust alone, and its
+// exemption from sshd's penalties. What follows, or differs, may be the
+// operator's.
 func withoutOwn(conf []byte) []byte {
 	start, end := blockIn(conf)
 	if start < 0 || end >= 0 {
@@ -565,11 +568,12 @@ func withoutOwn(conf []byte) []byte {
 			break
 		}
 	}
+	rest = bytes.TrimPrefix(rest, []byte(exemption("")))
 	return slices.Concat(conf[:start], rest)
 }
 
-// openEdits are the changes that leave the agent's trust in the SSH CA
-// alone in its settings, wherever they are.
+// openEdits are the changes that take hostOnly's settings out of the
+// agent's, wherever they are.
 func (s steps) openEdits() ([]sshdEdit, error) {
 	var out []sshdEdit
 	for _, path := range []string{SSHDDropIn, SSHDConfig} {
@@ -583,15 +587,12 @@ func (s steps) openEdits() ([]sshdEdit, error) {
 		if !closes(ownSettings(path, old)) {
 			continue
 		}
-		e := sshdEdit{Path: path, Existed: true, Old: old, New: []byte(hostDirective), Mode: s.modeOf(path, 0o644)}
-		if path == SSHDConfig {
-			start, end := blockIn(old)
-			if end < 0 {
-				return nil, fmt.Errorf("%s has Tidepool's settings, but not the line %q after them, so the agent can't tell which are its own; remove them and reload sshd",
-					path, sshdBlockEnd)
-			}
-			e.New = slices.Concat(old[:start], []byte(sshdBlockBegin+"\n"+hostDirective+sshdBlockEnd+"\n"), old[end:])
+		f := ownFile{path: path, old: old}
+		b, err := f.withSettings(hostDirective + exemptLine(ownSettings(path, old)))
+		if err != nil {
+			return nil, err
 		}
+		e := sshdEdit{Path: path, Existed: true, Old: old, New: b, Mode: s.modeOf(path, 0o644)}
 		out = append(out, e)
 	}
 	return out, nil

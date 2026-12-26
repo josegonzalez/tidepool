@@ -15,6 +15,7 @@
 package agenttest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -258,6 +259,9 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 					text += d[0] + " " + v + "\n"
 				}
 			}
+			if m.Knows != "" {
+				text += exemptList + " " + cmp.Or(m.sshdSetting("/etc/ssh/sshd_config", exemptList, new(bool)), "none") + "\n"
+			}
 			_, err := io.WriteString(out, text)
 			return err
 		}
@@ -301,6 +305,9 @@ var sshdDefaults = [][2]string{{"trustedusercakeys", "none"}, {"passwordauthenti
 	{"authorizedprincipalscommand", "none"}, {"authenticationmethods", "any"},
 	{"allowusers", ""}, {"denyusers", ""}, {"allowgroups", ""}, {"denygroups", ""},
 	{"casignaturealgorithms", "ssh-ed25519,rsa-sha2-512"}, {"pubkeyacceptedalgorithms", "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519"}}
+
+// exemptList is a setting that only an sshd which Knows it shows.
+const exemptList = "persourcepenaltyexemptlist"
 
 // sshdSettings are the settings of an sshd started with args, whose -o
 // options come first.

@@ -80,7 +80,7 @@ func AgentMessages(svc *hosts.Service, servers map[string]tunnel.MessageType) ma
 			if agent.Kind != pki.KindHost {
 				return fmt.Errorf("only a host reports its trust: %w", tunnel.ErrProtocol)
 			}
-			return svc.TrustReported(ctx, agent.ID, m.Error, m.MatchCa)
+			return svc.TrustReported(ctx, agent.ID, m.Error, m.MatchCa, m.Warning)
 		}}
 	out[tunnel.MessageHostEnforcement] = tunnel.MessageType{MaxBody: tunnel.MaxHostEnforcementBody,
 		Handle: func(ctx context.Context, agent pki.Identity, body json.RawMessage) error {

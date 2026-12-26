@@ -20,4 +20,4 @@ The lead chose to reload at the first step and check after it, and to let the st
 
 Nothing keeps the port itself during a reload: sshd can't take over a socket, and the kernel lets any user bind a port beside another socket that doesn't listen on it. Getting the port back afterwards would mean ending users' processes, and in a container the agent often can't tell which one has the port.
 
-The agent doesn't raise the limit on a registered host, since `TrustedUserCAKeys` is the only setting it changes there. A program with `CAP_NET_BIND_SERVICE` can still bind sshd's port during a reload.
+The agent doesn't raise the limit on a registered host, since the host is its operator's and the agent changes only sshd's settings there. A program with `CAP_NET_BIND_SERVICE` can still bind sshd's port during a reload.

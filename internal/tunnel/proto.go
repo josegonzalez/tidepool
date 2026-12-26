@@ -631,6 +631,8 @@ type slotConn struct {
 	// closed is closed by Close, under mu so expire sees it in order.
 	closed chan struct{}
 	mu     sync.Mutex
+	// ended is closed when the tunnel ends.
+	ended <-chan struct{}
 }
 
 func newSlotConn(c net.Conn, s slots) *slotConn {
@@ -658,6 +660,18 @@ func (c *slotConn) Read(b []byte) (int, error) {
 func (c *slotConn) isClosed() bool {
 	select {
 	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// TunnelEnded reports whether the tunnel has ended, and the stream with
+// it. A read then returns io.EOF, as when the other side closes the
+// stream.
+func (c *slotConn) TunnelEnded() bool {
+	select {
+	case <-c.ended:
 		return true
 	default:
 		return false

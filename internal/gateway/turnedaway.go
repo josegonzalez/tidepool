@@ -35,7 +35,11 @@ func (g *greeting) Read(b []byte) (int, error) {
 
 // turnedAway reports whether an sshd whose handshake failed never began
 // SSH, given that it closed the connection, and what it said, if anything.
+// A connection that ended with its tunnel was closed by nobody.
 func (g *greeting) turnedAway() (string, bool) {
+	if t, ok := g.Conn.(interface{ TunnelEnded() bool }); ok && t.TunnelEnded() {
+		return "", false
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if bytes.HasPrefix(g.read, []byte("SSH-")) || bytes.Contains(g.read, []byte("\nSSH-")) || len(g.read) == maxGreeting {

@@ -46,6 +46,9 @@ func hostText(h gen.Host) string {
 	out += "\nHost key:     " + hostKeyText(h)
 	if h.Mode == gen.HostModeAgent {
 		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)
+		if h.SshdWarning != nil {
+			out += "\nWarning:      " + *h.SshdWarning
+		}
 	}
 	if h.Enforcement != nil {
 		out += "\nLogins:       " + enforcementText(h.Mode, *h.Enforcement)
