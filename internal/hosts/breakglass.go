@@ -89,10 +89,12 @@ type ReviewHost struct{ ID, Name string }
 // that has no recording. CommandBytes is the command's full length when
 // Command holds only its start, 0 otherwise. Transfer is the protocol of a
 // file transfer, "" for any other session, and BytesIn and BytesOut what
-// the user and the host sent, 0 while it runs.
+// the user and the host sent, 0 while it runs. EnvVars is how many
+// environment variables came with a transfer, which aren't recorded.
 type ReviewSession struct {
 	ID, HostID, Login, Kind, Command, RecordingID, Transfer string
 	CommandBytes, BytesIn, BytesOut                         int64
+	EnvVars                                                 int
 	StartedAt, EndedAt                                      time.Time
 }
 
@@ -508,7 +510,7 @@ func reviewSessions(ctx context.Context, q querier, now time.Time, r *Review) er
 	}
 	found, err := q.QueryContext(ctx, `SELECT s.id, s.target_id, COALESCE(s.login, ''), s.kind, COALESCE(s.command, ''),
 		COALESCE((SELECT e.id FROM recordings e WHERE e.session_id = s.id), ''), COALESCE(s.transfer, ''), COALESCE(s.command_bytes, 0),
-		s.bytes_in, s.bytes_out, s.started_at, s.ended_at`+
+		COALESCE(s.env_vars, 0), s.bytes_in, s.bytes_out, s.started_at, s.ended_at`+
 		from+` ORDER BY s.seq LIMIT ?`, append(args, maxReviewSessions)...)
 	if err != nil {
 		return err
@@ -517,7 +519,7 @@ func reviewSessions(ctx context.Context, q querier, now time.Time, r *Review) er
 	for found.Next() {
 		var x ReviewSession
 		var ended sql.NullTime
-		if err := found.Scan(&x.ID, &x.HostID, &x.Login, &x.Kind, &x.Command, &x.RecordingID, &x.Transfer, &x.CommandBytes, &x.BytesIn, &x.BytesOut, &x.StartedAt, &ended); err != nil {
+		if err := found.Scan(&x.ID, &x.HostID, &x.Login, &x.Kind, &x.Command, &x.RecordingID, &x.Transfer, &x.CommandBytes, &x.EnvVars, &x.BytesIn, &x.BytesOut, &x.StartedAt, &ended); err != nil {
 			return err
 		}
 		x.EndedAt = ended.Time

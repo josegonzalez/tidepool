@@ -479,6 +479,16 @@ func TestCheckBreakGlass(t *testing.T) {
 	if got, err := check(NewRequest{Labels: prod, Login: "root"}); err != nil || got != "h1 h1 false, h2 h2 false, h4 h4 true" {
 		t.Errorf("hosts = %q, %v", got, err)
 	}
+	// Only what the user was shown, however many match since.
+	if got, err := check(NewRequest{Labels: prod, Login: "root", HostIDs: []string{"h2", "h3"}}); err != nil || got != "h2 h2 false" {
+		t.Errorf("of the hosts shown = %q, %v", got, err)
+	}
+	if _, err := check(NewRequest{Labels: prod, Login: "root", HostIDs: []string{}}); !errors.Is(err, ErrCantBreakGlass) {
+		t.Errorf("of no hosts shown = %v", err)
+	}
+	if _, err := check(NewRequest{Labels: prod, Login: "root", HostIDs: make([]string, MaxRequestHosts+1)}); err == nil {
+		t.Error("too many hosts shown")
+	}
 	if _, err := check(NewRequest{Host: "h4", Login: "root"}); !errors.Is(err, ErrHaveAccess) {
 		t.Errorf("what they have = %v", err)
 	}

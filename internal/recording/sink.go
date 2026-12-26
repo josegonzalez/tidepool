@@ -72,11 +72,11 @@ func (s *Service) started(ctx context.Context, t *tap, rec *Recording) error {
 	kind := t.sess.Kind
 	return s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind,
-			path, command, command_bytes, pty, started_at, client_addr, transfer)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			path, command, command_bytes, pty, started_at, client_addr, transfer, env_vars)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.sess.ID, t.sess.TargetKind, t.sess.TargetID, t.sess.TargetName, t.sess.UserID, nullString(t.sess.Login),
 			kind, PathGateway, nullString(t.sess.Command), nullBytes(t.sess.CommandBytes), t.sess.PTY, now.UTC(), nullString(t.sess.ClientAddr),
-			nullString(t.sess.Transfer)); err != nil {
+			nullString(t.sess.Transfer), nullBytes(int64(t.sess.EnvVars))); err != nil {
 			return err
 		}
 		details := map[string]any{"session": t.sess.ID, "kind": kind, "login": t.sess.Login, "policy": PolicyOff}

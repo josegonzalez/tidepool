@@ -80,8 +80,9 @@ func (c *BreakglassCommand) Run(args []string) int {
 		if c.IsJSON() {
 			show = c.Ui.Error
 		}
-		names := make([]string, len(check.Hosts))
+		names, ids := make([]string, len(check.Hosts)), make([]string, len(check.Hosts))
 		for i, h := range check.Hosts {
+			ids[i] = h.Id
 			if names[i] = h.Name; h.HaveAlready {
 				names[i] += " (you have it there already)"
 			}
@@ -100,6 +101,12 @@ func (c *BreakglassCommand) Run(args []string) int {
 				return command.NewUserError("the glass wasn't broken, and nobody was alerted", "")
 			}
 		}
+		// It is for the hosts they were shown: not for one that has the
+		// name, or the labels, only since.
+		if body.Host != nil && len(ids) == 1 {
+			body.Host = &ids[0]
+		}
+		body.HostIds = &ids
 		var out gen.BreakGlassUse
 		if err := c.call(http.MethodPost, "/api/breakglass", body, &out); err != nil {
 			return err

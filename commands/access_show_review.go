@@ -73,7 +73,7 @@ func reviewText(r gen.BreakGlassReview, now time.Time) string {
 		out += ", ended early at " + utc(*r.EndedAt)
 	}
 	if r.Labels != nil {
-		out += "\nAsked for: every host with the labels " + labelList(*r.Labels) + " then"
+		out += "\nAsked for: hosts with the labels " + labelList(*r.Labels) + " then"
 	}
 	if r.TokenName != nil {
 		out += "\nAPI token: " + reasonText(*r.TokenName)
@@ -110,6 +110,9 @@ func reviewText(r gen.BreakGlassReview, now time.Time) string {
 		}
 		if s.Transfer != nil && s.BytesIn != nil && s.BytesOut != nil {
 			out += fmt.Sprintf(", %d bytes to the host and %d from it", *s.BytesIn, *s.BytesOut)
+		}
+		if s.EnvVars != nil && s.RecordingId == nil {
+			out += fmt.Sprintf(", with %d environment variables", *s.EnvVars)
 		}
 		if s.Command != nil {
 			out += ": " + reasonText(*s.Command)

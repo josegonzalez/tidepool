@@ -94,14 +94,17 @@ type tap struct {
 	// earlyLost is set when there was more than maxEarly of it.
 	early     []byte
 	earlyLost bool
-	// env are the environment variables the user set before the session
-	// started, at most maxEnv of them in maxEnvBytes, and envLost why one
-	// isn't among them. preface is what a recording with allInput has
+	// given are the environment variables, the terminal and what else the
+	// user's requests gave the session before it started, as lines of
+	// input (give), at most maxGiven of them with givenBytes up to
+	// maxGivenBytes, and givenLost why one isn't among them. envVars is how
+	// many are variables. preface is what a recording with allInput has
 	// before its input (writePreface).
-	env      []envReq
-	envBytes int
-	envLost  error
-	preface  []string
+	given      []string
+	givenBytes int
+	givenLost  error
+	envVars    int
+	preface    []string
 	// text is the input's, with allInput (writeInput).
 	text inputText
 
@@ -114,12 +117,13 @@ type tap struct {
 	suspended bool
 }
 
-// maxEnv and maxEnvBytes are the most environment variables, and bytes of
-// their names and values, that a session with allInput may set: one that
-// sets more is refused, as they are all recorded.
+// maxGiven and maxGivenBytes are the most environment variables and
+// terminal requests, and bytes of what they hold, that a session with
+// allInput may start with: one with more is refused, as they are all
+// recorded.
 const (
-	maxEnv      = 100
-	maxEnvBytes = 32 << 10
+	maxGiven      = 100
+	maxGivenBytes = 32 << 10
 )
 
 // maxEarly is the most input before a session starts that is kept for
@@ -136,6 +140,8 @@ type heldData struct {
 	at   time.Time
 	code string
 	data []byte
+	// line is set for a line of give's, which is recorded as it is.
+	line bool
 }
 
 // The payloads of the session requests a tap reads (RFC 4254 §6).
@@ -203,6 +209,9 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 			t.pty, t.term = true, cut(m.Term, 64)
 			t.width, t.height = size(m.Columns, defaultWidth), size(m.Rows, defaultHeight)
 		}
+		return t.give(terminalLine(payload), len(payload))
+	case "signal", "break":
+		return t.give(fmt.Sprintf("%s %q\n", typ, payload), len(payload))
 	case "env":
 		return t.setEnv(payload)
 	case "window-change":
@@ -210,9 +219,15 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 		if ssh.Unmarshal(payload, &m) == nil {
 			t.width, t.height = size(m.Columns, t.width), size(m.Rows, t.height)
 			if t.cast != nil {
-				return t.check(t.cast.Resize(t.width, t.height))
+				if err := t.check(t.cast.Resize(t.width, t.height)); err != nil {
+					return err
+				}
+			}
+			if m == (windowChange{Columns: uint32(t.width), Rows: uint32(t.height)}) { //nolint:gosec // At most 1000.
+				return nil
 			}
 		}
+		return t.give(windowLine(payload), len(payload))
 	case "shell":
 		if len(payload) != 0 {
 			// A server might still start a shell it can't read the
@@ -246,35 +261,66 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 	return nil
 }
 
-// setEnv notes an environment variable that the user sets, and records one
-// that comes once the session started. t.mu is held.
+// setEnv notes an environment variable that the user sets. t.mu is held.
 func (t *tap) setEnv(payload []byte) error {
 	var m envReq
-	err := ssh.Unmarshal(payload, &m)
-	if t.started {
-		if t.cast == nil || !t.allInput {
-			return nil
-		}
-		if err != nil {
+	if err := ssh.Unmarshal(payload, &m); err != nil {
+		if t.started && t.allInput {
 			return refuseEnv
 		}
-		return t.check(t.cast.Event(EventInput, []byte(m.line())))
+		t.givenLost = fmt.Errorf("an environment variable that can't be read: %w", err)
+		return nil
 	}
-	n := len(m.Name) + len(m.Value)
+	if !t.started {
+		t.envVars++
+	}
+	return t.give(fmt.Sprintf("env %q=%q\n", m.Name, m.Value), len(m.Name)+len(m.Value))
+}
+
+// give notes what a request of the user's gives the session, n bytes of
+// it, as the line that a recording's input has for it with allInput. What
+// comes once the session started is recorded at once, or held as a
+// transfer's input is. What the user chose
+// is quoted there, so that it stays on one line and can't pass for more
+// than it is. t.mu is held.
+func (t *tap) give(line string, n int) error {
 	switch {
-	case err != nil:
-		t.envLost = fmt.Errorf("an environment variable that can't be read: %w", err)
-	case len(t.env) == maxEnv || t.envBytes+n > maxEnvBytes:
-		t.envLost = fmt.Errorf("more than %d environment variables or %d bytes of them", maxEnv, maxEnvBytes)
+	case t.started && t.cast != nil && t.allInput:
+		return t.check(t.cast.Event(EventInput, []byte(line)))
+	case t.sniff != nil && t.allInput:
+		// It is recorded with the rest when this isn't a transfer.
+		t.held = append(t.held, heldData{at: t.s.clk.Now(), code: EventInput, data: []byte(line), line: true})
+		if t.heldInput += len(line); t.heldInput > maxHeldInput {
+			return t.sniffed(doesnt)
+		}
+	case t.started:
+	case len(t.given) == maxGiven || t.givenBytes+n > maxGivenBytes:
+		t.givenLost = fmt.Errorf("more than %d environment variables and terminal requests, or %d bytes of them", maxGiven, maxGivenBytes)
 	default:
-		t.env, t.envBytes = append(t.env, m), t.envBytes+n
+		t.given, t.givenBytes = append(t.given, line), t.givenBytes+n
 	}
 	return nil
 }
 
-// line is the variable as a recording's input has it. Its value is
-// quoted, so it stays on one line and can't pass for more than it is.
-func (e envReq) line() string { return fmt.Sprintf("env %q=%q\n", e.Name, e.Value) }
+// terminalLine and windowLine are a pty-req and a window-change whole, for
+// give: a recording's header and size changes hold only the start of the
+// terminal's name and sizes that can be played, and neither its modes nor
+// its size in pixels, all of which the session can read.
+func terminalLine(payload []byte) string {
+	var m ptyReq
+	if ssh.Unmarshal(payload, &m) != nil {
+		return fmt.Sprintf("terminal %q\n", payload)
+	}
+	return fmt.Sprintf("terminal %q %dx%d, %dx%d pixels, modes %x\n", m.Term, m.Columns, m.Rows, m.Width, m.Height, m.Modes)
+}
+
+func windowLine(payload []byte) string {
+	var m windowChange
+	if ssh.Unmarshal(payload, &m) != nil {
+		return fmt.Sprintf("window %q\n", payload)
+	}
+	return fmt.Sprintf("window %dx%d, %dx%d pixels\n", m.Columns, m.Rows, m.Width, m.Height)
+}
 
 // writeInput records input that came at at. t.mu is held.
 func (t *tap) writeInput(at time.Time, p []byte) error {
@@ -483,8 +529,8 @@ func (t *tap) start(kind, command string) error {
 			slog.String("target", target.Agent.String()))
 		return refuseRecording
 	}
-	if t.allInput && t.envLost != nil {
-		s.sink.refused(ctx, t.info, kind, t.envLost)
+	if t.allInput && t.givenLost != nil {
+		s.sink.refused(ctx, t.info, kind, t.givenLost)
 		return refuseEnv
 	}
 	t.sess = Session{ID: newID(), TargetKind: target.Agent.Kind, TargetID: target.Agent.ID, TargetName: target.Name,
@@ -495,6 +541,9 @@ func (t *tap) start(kind, command string) error {
 	t.targetPolicy = policy
 	transfer := fileTransfer(kind, command, t.pty)
 	t.sess.Transfer = transfer
+	if transfer != "" && t.allInput {
+		t.sess.EnvVars = t.envVars
+	}
 	switch {
 	case t.info.Job == gateway.JobArtifacts:
 		// A job's artifacts are files, whose contents are never recorded
@@ -533,16 +582,14 @@ func (t *tap) start(kind, command string) error {
 		t.timer = s.clk.AfterFunc(sniffTimeout, t.sniffExpired)
 	}
 	if t.allInput {
-		for _, e := range t.env {
-			t.preface = append(t.preface, e.line())
-		}
+		t.preface = t.given
 		if len(command) > len(t.sess.Command) || !utf8.ValidString(command) {
 			// What the session's command lacks is as good a place to hide
 			// as the input.
 			t.preface = append(t.preface, string(keepBytes([]byte(command)))+"\n")
 		}
 	}
-	t.env = nil
+	t.given = nil
 	if t.cast != nil {
 		if err := t.writePreface(t.cast); err != nil {
 			return err
@@ -658,7 +705,7 @@ func (t *tap) recordLate(proto string, held []heldData, marker, logMsg string) e
 	}
 	for _, h := range held {
 		write := func() error { return t.check(c.eventAt(h.at, h.code, h.data)) }
-		if h.code == EventInput {
+		if h.code == EventInput && !h.line {
 			write = func() error { return t.writeInput(h.at, h.data) }
 		}
 		if err := write(); err != nil {

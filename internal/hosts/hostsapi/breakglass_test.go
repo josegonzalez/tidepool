@@ -85,8 +85,8 @@ func TestBreakGlass(t *testing.T) {
 		t.Errorf("while it runs = %s", c)
 	}
 	h.expect("bob", http.MethodDelete, "/api/access-grants/"+u.Id, "", http.StatusNoContent)
-	if _, err := h.st.DB().Exec(`INSERT INTO sessions (id, seq, target_kind, target_id, user_id, login, kind, path, started_at, ended_at, transfer, command, command_bytes, bytes_in, bytes_out)
-		VALUES ('s1', 1, 'host', ?, 'bob', 'root', 'exec', 'gateway', ?, ?, 'rsync', 'rsync', 5000, 7, 8), ('s2', 2, 'host', ?, 'bob', 'root', 'ssh', 'gateway', ?, NULL, NULL, NULL, NULL, 0, 0)`,
+	if _, err := h.st.DB().Exec(`INSERT INTO sessions (id, seq, target_kind, target_id, user_id, login, kind, path, started_at, ended_at, transfer, command, command_bytes, bytes_in, bytes_out, env_vars)
+		VALUES ('s1', 1, 'host', ?, 'bob', 'root', 'exec', 'gateway', ?, ?, 'rsync', 'rsync', 5000, 7, 8, 2), ('s2', 2, 'host', ?, 'bob', 'root', 'ssh', 'gateway', ?, NULL, NULL, NULL, NULL, 0, 0, NULL)`,
 		u.Hosts[0].Id, start, start.Add(time.Minute), u.Hosts[0].Id, start); err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +100,10 @@ func TestBreakGlass(t *testing.T) {
 		len(*r.AdminsLost) != 1 || (*r.AdminsLost)[0].How != "disabled" || (*r.AdminsLost)[0].ByName != "ada" {
 		t.Errorf("review = %+v", r)
 	}
-	if x := (*r.Sessions)[0]; *x.Transfer != "rsync" || *x.CommandBytes != 5000 || *x.BytesIn != 7 || *x.BytesOut != 8 {
+	if x := (*r.Sessions)[0]; *x.Transfer != "rsync" || *x.CommandBytes != 5000 || *x.BytesIn != 7 || *x.BytesOut != 8 || *x.EnvVars != 2 {
 		t.Errorf("a file transfer = %+v", x)
 	}
-	if x := (*r.Sessions)[1]; x.Transfer != nil || x.CommandBytes != nil || x.BytesIn != nil || x.BytesOut != nil {
+	if x := (*r.Sessions)[1]; x.Transfer != nil || x.CommandBytes != nil || x.BytesIn != nil || x.BytesOut != nil || x.EnvVars != nil {
 		t.Errorf("a shell that runs = %+v", x)
 	}
 	h.expect("ada", http.MethodGet, one, "", http.StatusOK)

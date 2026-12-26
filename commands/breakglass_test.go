@@ -107,7 +107,8 @@ func TestBreakglassAsks(t *testing.T) {
 		// sent is what was posted, "" for nothing.
 		sent string
 	}{
-		"yes":             {"y\n", breaks("--login", "root"), 0, "Hosts:  web-1, web-4 (you have it there already)\n", `{"duration_seconds":3600,"labels":{"env":"prod"},"login":"root","reason":"x","sudo":false}`},
+		"yes":             {"y\n", breaks("--login", "root"), 0, "Hosts:  web-1, web-4 (you have it there already)\n", `{"duration_seconds":3600,"host_ids":["h1","h4"],"labels":{"env":"prod"},"login":"root","reason":"x","sudo":false}`},
+		"a host by name":  {"y\n", []string{"breakglass", "web-1", "--login", "root", "--duration", "1h", "--reason", "x"}, 0, "Hosts:  web-1\n", `{"duration_seconds":3600,"host":"h1","host_ids":["h1"],"login":"root","reason":"x","sudo":false}`},
 		"no":              {"n\n", breaks("--login", "root"), 1, "the glass wasn't broken", ""},
 		"sudo":            {"n\n", breaks("--sudo"), 1, "Login:  @self with sudo\n", ""},
 		"review":          {"y\n", []string{"access complete-review", "g1", "--outcome", "justified"}, 0, "Completed the review", `{"notes":"","outcome":"justified"}`},
@@ -130,6 +131,9 @@ func TestBreakglassAsks(t *testing.T) {
 					w.WriteHeader(http.StatusInternalServerError)
 				case r.URL.Path == "/api/breakglass/check":
 					out = gen.BreakGlassCheck{Hosts: []gen.BreakGlassCheckHost{{Id: "h1", Name: "web-1"}, {Id: "h4", Name: "web-4", HaveAlready: true}}}
+					if name == "a host by name" {
+						out = gen.BreakGlassCheck{Hosts: []gen.BreakGlassCheckHost{{Id: "h1", Name: "web-1"}}}
+					}
 				case r.URL.Path == "/api/breakglass":
 					out = gen.BreakGlassUse{Id: "g1", Login: "root"}
 				case r.URL.Path == "/api/admin/breakglass-reviews":
@@ -170,14 +174,14 @@ func TestReviewText(t *testing.T) {
 	ended, done := at.Add(30*time.Minute), at.Add(80*time.Hour)
 	outcome, notes, token, ada, own, rec, cmd := gen.BreakGlassOutcomeJustified, "fine\nState: open", "lap\ntop", "ada", true, "r1", "rm -rf /tmp/x\nHosts: none"
 	sessions, running, rsync := 6, 2, "rsync"
-	whole, in, back := int64(5000), int64(7), int64(8)
+	whole, in, back, vars := int64(5000), int64(7), int64(8), 3
 	labels := gen.Labels{"env": "prod"}
 	r := gen.BreakGlassReview{Id: "g1", Username: "ivy", Login: "@self", Sudo: true, Labels: &labels, Reason: "x\nState: justified", StartsAt: at, ExpiresAt: at.Add(time.Hour),
 		EndedAt: &ended, TokenName: &token, Hosts: []gen.BreakGlassHost{{Id: "h1", Name: "db-1"}, {Id: "h2", Name: "db-2"}}, SessionCount: &sessions, OpenSessions: &running,
 		AdminsLost: &[]gen.BreakGlassAdminLost{{At: at, How: gen.Demoted, Username: "bea", ByName: "ivy"}},
 		Sessions: &[]gen.BreakGlassSession{{Id: "s1", HostId: "h2", Login: "ivy", Kind: "exec", StartedAt: at, EndedAt: &ended, RecordingId: &rec, Command: &cmd},
 			{Id: "s2", HostId: "h1", Login: "ivy", Kind: "ssh", StartedAt: at},
-			{Id: "s3", HostId: "h1", Login: "ivy", Kind: "exec", StartedAt: at, EndedAt: &ended, Transfer: &rsync, BytesIn: &in, BytesOut: &back, Command: &rsync, CommandBytes: &whole},
+			{Id: "s3", HostId: "h1", Login: "ivy", Kind: "exec", StartedAt: at, EndedAt: &ended, Transfer: &rsync, EnvVars: &vars, BytesIn: &in, BytesOut: &back, Command: &rsync, CommandBytes: &whole},
 			{Id: "s4", HostId: "h1", Login: "ivy", Kind: "exec", StartedAt: at, EndedAt: &ended, RecordingId: &rec, Command: &rsync, CommandBytes: &whole}}}
 	has := func(out string, wants ...string) {
 		t.Helper()
@@ -190,7 +194,7 @@ func TestReviewText(t *testing.T) {
 	has(reviewText(r, at.Add(3*time.Hour)), "@self with sudo", "Hosts:     db-1, db-2\n", "Until:     2026-12-25T13:00:00Z, ended early at 2026-12-25T12:30:00Z",
 		`API token: "lap top"`, `Reason:    "x State: justified"`, "State:     open for 2h", "labels env=prod then",
 		`s1 on db-2 as ivy (exec), 2026-12-25T12:00:00Z to 2026-12-25T12:30:00Z: "rm -rf /tmp/x Hosts: none"`, "s2 on db-1 as ivy (ssh), 2026-12-25T12:00:00Z still open, not recorded", "2 more",
-		`Z, file transfer (rsync), not recorded, 7 bytes to the host and 8 from it: "rsync" (cut, 5000 bytes in all)`+"\n",
+		`Z, file transfer (rsync), not recorded, 7 bytes to the host and 8 from it, with 3 environment variables: "rsync" (cut, 5000 bytes in all)`+"\n",
 		`Z: "rsync" (cut, 5000 bytes in all; see the recording)`,
 		"Warning:   2 of the sessions still run", "Warning:   the admin bea was demoted by ivy at 2026-12-25T12:00:00Z")
 	r.Outcome, r.Notes, r.ReviewerName, r.CompletedAt, r.OwnReview = &outcome, &notes, &ada, &done, &own

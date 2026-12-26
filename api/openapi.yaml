@@ -16098,6 +16098,15 @@ components:
           description: The host's id or name; or give `labels`.
         labels:
           $ref: "#/components/schemas/Labels"
+        host_ids:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+          description: |
+            The hosts that the caller was shown for `labels`. It is for those
+            of them that still match, and never for another; without this,
+            for all that match.
         login:
           type: string
           description: An account the host has, such as `deploy`, or `@self` for the caller's own.
@@ -16487,6 +16496,9 @@ components:
         transfer:
           type: string
           description: The protocol of a file transfer, `scp`, `sftp` or `rsync`, of which nothing else is recorded. Absent for any other session.
+        env_vars:
+          type: integer
+          description: How many environment variables came with a file transfer, whose names and values aren't kept unless the session was recorded after all. Absent for none and for any other session.
         bytes_in:
           type: integer
           format: int64

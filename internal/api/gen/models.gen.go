@@ -3675,6 +3675,11 @@ type AccessRequestCreate struct {
 	// Host The host's id or name; or give `labels`.
 	Host *string `json:"host,omitempty"`
 
+	// HostIds The hosts that the caller was shown for `labels`. It is for those
+	// of them that still match, and never for another; without this,
+	// for all that match.
+	HostIds *[]string `json:"host_ids,omitempty"`
+
 	// Labels Host labels to match; `*` matches any value of the key, and no labels
 	// match every host. `os`, `arch` and `hostname` are what the machine says
 	// about itself: a compromised or malicious host can report anything, so
@@ -4771,10 +4776,13 @@ type BreakGlassSession struct {
 	// CommandBytes The command line's length when `command` holds only its first 4KiB. The recording of a session that depends on break-glass has it whole. Absent otherwise.
 	CommandBytes *int64     `json:"command_bytes,omitempty"`
 	EndedAt      *time.Time `json:"ended_at,omitempty"`
-	HostId       string     `json:"host_id"`
-	Id           string     `json:"id"`
-	Kind         string     `json:"kind"`
-	Login        string     `json:"login"`
+
+	// EnvVars How many environment variables came with a file transfer, whose names and values aren't kept unless the session was recorded after all. Absent for none and for any other session.
+	EnvVars *int   `json:"env_vars,omitempty"`
+	HostId  string `json:"host_id"`
+	Id      string `json:"id"`
+	Kind    string `json:"kind"`
+	Login   string `json:"login"`
 
 	// RecordingId Absent for a session without a recording, such as a file transfer.
 	RecordingId *string   `json:"recording_id,omitempty"`

@@ -65,6 +65,9 @@ func oneReview(r hosts.Review) gen.BreakGlassReview {
 		if s.CommandBytes > 0 {
 			sessions[i].CommandBytes = &s.CommandBytes
 		}
+		if s.EnvVars > 0 {
+			sessions[i].EnvVars = &s.EnvVars
+		}
 		if !s.EndedAt.IsZero() {
 			sessions[i].BytesIn, sessions[i].BytesOut = &s.BytesIn, &s.BytesOut
 		}

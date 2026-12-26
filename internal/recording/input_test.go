@@ -215,17 +215,17 @@ func TestAllInputEdges(t *testing.T) {
 	if got != want+"id\n" {
 		t.Errorf("environment of what was a transfer = %q", got)
 	}
-	many := make([]func(*tap) error, maxEnv)
+	many := make([]func(*tap) error, maxGiven)
 	for i := range many {
 		many[i] = env("A", "1")
 	}
 	tp = run("env-most", "exec", "bash", both(many...), nil)
-	if got := strings.Count(input(tp), "\n"); got != maxEnv {
-		t.Errorf("%d of %d variables recorded", got, maxEnv)
+	if got := strings.Count(input(tp), "\n"); got != maxGiven {
+		t.Errorf("%d of %d variables recorded", got, maxGiven)
 	}
 	unreadable := func(tp *tap) error { return tp.Request(true, "env", []byte{1}) }
 	for name, set := range map[string]func(*tap) error{"many": both(append(many, env("B", "1"))...),
-		"long": env("A", strings.Repeat("x", maxEnvBytes)), "unreadable": unreadable} {
+		"long": env("A", strings.Repeat("x", maxGivenBytes)), "unreadable": unreadable} {
 		e.allInput(PolicyOutput)
 		if got := input(run("may-"+name, "exec", "bash", set, nil)); got != "" {
 			t.Errorf("%s variables under output = %q", name, got)
@@ -245,6 +245,49 @@ func TestAllInputEdges(t *testing.T) {
 		t.Errorf("an unreadable variable later = %v", err)
 	}
 	_ = input(tp)
+
+	// What the header and the size changes of a recording leave out of
+	// the user's other requests.
+	req := func(typ string, v any) func(*tap) error {
+		return func(tp *tap) error { return tp.Request(true, typ, ssh.Marshal(v)) }
+	}
+	raw := func(typ, payload string) func(*tap) error {
+		return func(tp *tap) error { return tp.Request(true, typ, []byte(payload)) }
+	}
+	name := strings.Repeat("x", 64) + ";id\n"
+	tp = run("terminal", "exec", `eval "$TERM"`, req("pty-req", ptyReq{Term: name, Columns: 70000, Rows: 24, Width: 7, Height: 8, Modes: "\x81\x00\x00\x96\x00"}),
+		req("window-change", windowChange{Columns: 80, Rows: 24}), req("window-change", windowChange{Columns: 80, Rows: 24, Width: 640, Height: 480}),
+		raw("window-change", "?"), req("signal", struct{ Name string }{"USR1"}), raw("break", "\x01"))
+	if got := input(tp); got != "terminal \""+strings.Repeat("x", 64)+`;id\n" 70000x24, 7x8 pixels, modes 8100009600`+"\n"+"window 80x24, 640x480 pixels\n"+`window "?"`+"\n"+
+		`signal "\x00\x00\x00\x04USR1"`+"\n"+`break "\x01"`+"\n" {
+		t.Errorf("terminal = %q", got)
+	}
+	if got := input(run("terminal-odd", "exec", "bash", raw("pty-req", "??"), nil)); got != `terminal "??"`+"\n" {
+		t.Errorf("a terminal that can't be read = %q", got)
+	}
+	tp = e.directTap("terminal-long")
+	_ = req("pty-req", ptyReq{Term: strings.Repeat("x", maxGivenBytes)})(tp)
+	if err := tp.Request(true, "exec", ssh.Marshal(execReq{Command: "bash"})); !errors.Is(err, refuseEnv) {
+		t.Errorf("a terminal's name that is too long = %v", err)
+	}
+	tp.Close(gateway.EndClient)
+
+	// What comes while it isn't known whether a session is a transfer.
+	tp = run("held", "exec", "scp -t /tmp", nil, req("signal", struct{ Name string }{`\x`}))
+	if err := tp.Request(true, "break", make([]byte, maxHeldInput/4)); err != nil {
+		t.Error(err)
+	}
+	if got := input(tp); !strings.HasPrefix(got, `signal "\x00\x00\x00\x02\\x"`+"\nbreak ") {
+		t.Errorf("held = %.60q", got)
+	}
+
+	// A file transfer keeps how many variables it was given.
+	tp = run("transfer-env", "exec", "scp -t /tmp", both(env("A", "1"), env("B", "2")), nil)
+	tp.Close(gateway.EndTarget)
+	var vars int
+	if err := e.st.DB().QueryRow(`SELECT env_vars FROM sessions WHERE id = ?`, e.waitEnded(1)[0]).Scan(&vars); err != nil || vars != 2 {
+		t.Errorf("a transfer with %d variables, %v", vars, err)
+	}
 
 	// It adds nothing to a policy that records no input.
 	e.allInput(PolicyOutput)

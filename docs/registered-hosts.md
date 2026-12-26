@@ -157,16 +157,18 @@ tidepool breakglass db-1 --login root --duration 1h --reason "INC-412: the disk 
 tidepool breakglass --label env=prod --sudo --duration 30m --reason INC-412
 ```
 
-The command shows every host the access is for, says on which of them you have it already, and asks you to confirm. What you can't have is refused before that question. `--yes` skips the question. With labels it covers the hosts that match now and allow it. The API token must be one you made yourself, with the scope `vm_control`, or `admin` to do it as an admin.
+The command shows every host the access is for, says on which of them you have it already, and asks you to confirm. What you can't have is refused before that question. A host that comes to match the labels, or takes the name, after you were shown the hosts isn't included. `--yes` skips the question. With labels it covers the hosts that match now and allow it. The API token must be one you made yourself, with the scope `vm_control`, or `admin` to do it as an admin.
 
 > **Warning:** Tidepool messages nobody about it yet. Admins see it in their activity feed and as an open review, so tell one yourself.
 
-Sessions that depend on it are recorded with output and input, whatever the profile says. That includes data you pipe to a command, such as `ssh root+db-1@tidepool.example.com 'psql app' < dump.sql`: all of it is in the recording, with any secrets in it. Bytes that aren't text show there as `\xNN`. The environment variables your SSH client sends are in it too, with their values; a session that sends more than 100 of them, or more than 32 KiB, is refused. Copy large or secret files with `scp`, `sftp` or `rsync`, of which only the metadata is kept. If it gives your own account sudo, your open connections to that account close if they have sessions or forwards open, whatever the profile records, and you connect again. The same goes for the open connections to a login that you already have by an ordinary grant and break glass for. It ends like any other grant: by itself, or with `tidepool access revoke <grant>`.
+Sessions that depend on it are recorded with output and input, whatever the profile says. That includes data you pipe to a command, such as `ssh root+db-1@tidepool.example.com 'psql app' < dump.sql`: all of it is in the recording, with any secrets in it. Bytes that aren't text show there as `\xNN`. The environment variables your SSH client sends are in it too, with their values; a session that sends more than 100 of them, or more than 32 KiB together with the name of its terminal (`TERM`), is refused. Copy large or secret files with `scp`, `sftp` or `rsync`, of which only the metadata is kept. If it gives your own account sudo, your open connections to that account close if they have sessions or forwards open, whatever the profile records, and you connect again. The same goes for the open connections to a login that you already have by an ordinary grant and break glass for. It ends like any other grant: by itself, or with `tidepool access revoke <grant>`.
 
 The recording doesn't have everything a user can do in that time. It leaves out:
 
 - direct logins with their own key, where the profile has `enforcement: direct_allowed`
 - what goes through a port forward, such as a shell on another port
+- what goes through a forwarded SSH agent
+- the environment variables that come with a file transfer; the review says how many there were
 - processes they left running before
 - a program of their own that poses as `scp`, `sftp` or `rsync`, which passes for a file transfer; the review says which sessions were file transfers and how much they moved
 
