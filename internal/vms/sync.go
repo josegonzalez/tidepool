@@ -1300,11 +1300,15 @@ func (s *Service) stopInstance(ctx context.Context, v VM) (left State, gone bool
 	}
 	req.Mode = providers.ModeStatus
 	resp, serr := s.call(ctx, v, req, "")
-	if serr != nil {
-		return "", false, err
+	if serr != nil && !errors.Is(serr, providers.ErrUnsupported) {
+		// Not the stop's error, which is final when the provider has none.
+		return "", false, serr
 	}
+	// Nothing is known of an instance whose provider has no status.
 	var st providers.StatusResult
-	_ = resp.Decode(&st)
+	if serr == nil {
+		_ = resp.Decode(&st)
+	}
 	switch {
 	case st.State == providers.StateGone, st.State == providers.StateStopped:
 		return StateStopped, st.State == providers.StateGone, nil

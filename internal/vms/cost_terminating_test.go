@@ -263,9 +263,11 @@ func (e *syncEnv) loseInstance(id string) {
 }
 
 // noStop has the provider's next stop answer that it has none.
-func (e *syncEnv) noStop() {
-	e.fake.FailNext(providers.ModeStop, &providers.Error{Provider: "fake", Mode: providers.ModeStop,
-		Kind: providers.KindUnsupported, Err: providers.ErrUnsupported})
+func (e *syncEnv) noStop() { e.without(providers.ModeStop) }
+
+// without has the provider's next call of mode answer that it has none.
+func (e *syncEnv) without(mode providers.Mode) {
+	e.fake.FailNext(mode, &providers.Error{Provider: "fake", Mode: mode, Kind: providers.KindUnsupported, Err: providers.ErrUnsupported})
 }
 
 // A terminate that can't push ends though the machine to stop is gone, or
@@ -336,6 +338,36 @@ func TestTerminateThatCantPushOrStop(t *testing.T) {
 			e.wantState(v.ID, vms.StateTerminated)
 		})
 	}
+}
+
+// With a provider that can't stop a server, a status that fails is asked
+// again, and one it doesn't have either leaves the server running.
+func TestTerminateThatCantPushOrStopOrAsk(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	v := e.writer()
+	e.failPushes()
+	_, job, err := e.svc.Terminate(e.ctx, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.run(job); err == nil {
+		t.Fatal("terminated without the push")
+	}
+	if _, _, err := e.svc.StopFor(e.ctx, v.ID, "quota"); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(vms.FinalPushLimit)
+	e.noStop()
+	e.fake.FailNext(providers.ModeStatus, errors.New("busy"))
+	if err := e.run(job); err == nil || jobs.IsPermanent(err) {
+		t.Errorf("a status that failed = %v", err)
+	}
+	e.wantState(v.ID, vms.StateTerminating)
+	e.noStop()
+	e.without(providers.ModeStatus)
+	e.runOK(job)
+	e.wantState(v.ID, vms.StateRunning)
 }
 
 // A failed server with unpushed changes whose machine is gone is stopped by
