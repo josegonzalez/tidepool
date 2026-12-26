@@ -41,13 +41,15 @@ type cmdlines struct {
 // read is the start of the command line of the process pid, nil when the
 // process is gone. ok is false when it couldn't be read before ctx ended,
 // or because of a read that is stuck.
-func (c *cmdlines) read(ctx context.Context, sys System, pid string) (line []byte, ok bool) {
+func (c *cmdlines) read(ctx context.Context, sys System, pid string) (_ []byte, ok bool) {
 	c.mu.Lock()
 	skip := c.stuck[pid] || len(c.stuck) >= maxStuckReads
 	c.mu.Unlock()
 	if skip || ctx.Err() != nil {
 		return nil, false
 	}
+	// The read's own, which this only looks at once done is closed.
+	var line []byte
 	done := make(chan struct{})
 	go func() {
 		line, _ = readProc(sys, pid, "cmdline")

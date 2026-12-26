@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"slices"
@@ -165,6 +166,34 @@ func TestHeartbeatStuckCommandLine(t *testing.T) {
 		eventually(t, "the reads' end", func() bool { p.cmdlines.mu.Lock(); defer p.cmdlines.mu.Unlock(); return len(p.cmdlines.stuck) == 0 })
 	}
 	beat(maxStuckReads + 1)
+}
+
+// lateSystem has a read end just as ctx does.
+type lateSystem struct {
+	HostSystem
+	ctx context.Context
+}
+
+func (s lateSystem) ReadFileMax(string, int64) ([]byte, error) {
+	<-s.ctx.Done()
+	return []byte("sshd: dev@pts/0"), nil
+}
+
+// TestCommandLineReadAtTheLimit: a read that ends as the time runs out is
+// returned whole or not at all. The race detector sees one that is still
+// being written.
+func TestCommandLineReadAtTheLimit(t *testing.T) {
+	t.Parallel()
+	for range 200 {
+		ctx, cancel := context.WithCancel(t.Context())
+		c := &cmdlines{}
+		time.AfterFunc(0, cancel)
+		line, ok := c.read(ctx, lateSystem{ctx: ctx}, "10")
+		if got := string(line); (ok && got != "sshd: dev@pts/0") || (!ok && got != "") {
+			t.Fatalf("read %q, %v", got, ok)
+		}
+		eventually(t, "the read's end", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.stuck) == 0 })
+	}
 }
 
 // TestReadSSHDReadsNoUsersMemory: a user's process named sshd can't have
