@@ -133,6 +133,12 @@ func (s *Service) CheckSecretsRefreshes(ctx context.Context, late bool) error {
 	if err != nil {
 		return err
 	}
+	// A refresh first tried before its owner was disabled has its time again
+	// once they are enabled.
+	if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET secrets_refresh_tried_at = NULL WHERE secrets_refresh_tried_at IS NOT NULL
+		AND owner_id IN (SELECT id FROM users WHERE disabled_at IS NOT NULL)`); err != nil {
+		return err
+	}
 	known, err := s.dueSecrets(ctx)
 	if err != nil {
 		return err
@@ -257,7 +263,8 @@ func (s *Service) dueSecrets(ctx context.Context) (map[string]dueSecrets, error)
 func (s *Service) scheduledRefresh(ctx context.Context, d dueSecrets) error {
 	now := s.clock.Now().UTC()
 	first := now
-	if d.tried.Valid && d.tried.Time.Before(now) {
+	// A first try before it was due was another one's.
+	if d.tried.Valid && d.tried.Time.Before(now) && !d.tried.Time.Before(d.due.Time) {
 		first = d.tried.Time
 	}
 	over := now.Sub(first) >= secretsAskFor
